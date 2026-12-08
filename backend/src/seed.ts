@@ -316,6 +316,17 @@ export async function seed(ds: DataSource) {
     await roles.save(roles.create(def));
   }
   const staffRole = await roles.findOne({ where: { name: 'vendor_receptionist' } });
+  // F32-employee — منى تحمل دورها الحي (موظف استقبال) في البذر نفسه،
+  // كما هو مسند لها في قاعدة البيانات الحية (user.role_assigned
+  // 2026-12-07 16:22، customRoleName «vendor_receptionist»). بدونه
+  // كانت على قاعدة جديدة عميلةً عادية بلا أي صلاحية موظفين — فلا
+  // لوحة موظفين ولا تبويب طلبات/حجوزات لها أصلًا، رغم أنها موظفة
+  // الاستقبال الثابتة في كل التدقيقات. عمود الدور الأساسي يبقى
+  // 'customer' (لا قيمة 'employee' فيه)؛ الدور المخصص هو ما يمنحها
+  // صلاحياتها، وينطبق عليها إسقاط الدور المخصص نفسه (يستبدل قاعدة
+  // العميل، ويُسحب تلقائيًا عند الإنهاء).
+  employeeUser.customRoleId = staffRole!.id;
+  await users.save(employeeUser);
 
   // Categories
   const cats = ds.getRepository(Category);

@@ -36,6 +36,7 @@ import {
   BookableResource, Order, Booking, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import type { PaymentDetails, PaymentMethod } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
@@ -494,6 +495,7 @@ async function enrichVendors(
 @Injectable()
 export class CatalogService {
   constructor(
+    private push: PushService,
     @InjectRepository(Category) private cats: Repository<Category>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
@@ -635,6 +637,21 @@ export class CatalogService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   /** The owner's bell: every admin user is notified of join requests. */
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -644,14 +661,49 @@ export class CatalogService {
 
   // categories
   listCategories() { return this.cats.find({ order: { sortOrder: 'ASC' } }); }
+  /** OWNER-24 (2026-12-08): the panel's add-category form already
+   *  refuses a duplicate Arabic name client-side («يوجد قسم بهذا الاسم
+   *  بالفعل»), but the API accepted the same name with a different
+   *  slug — two identically-named sections confuse the owner, the
+   *  vendors and the storefront, and a second tab/race bypassed the
+   *  client guard entirely. The server is the authority now: a
+   *  duplicate name (trimmed, case-insensitive) or a duplicate slug
+   *  is a 409, never a second row and never a 500 from the slug's
+   *  unique index. */
+  private async categoryNameTaken(name: string, excludeId?: string): Promise<boolean> {
+    const qb = this.cats.createQueryBuilder('c')
+      .where('LOWER(TRIM(c."nameAr")) = LOWER(:n)', { n: name.trim() });
+    if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
+    return (await qb.getCount()) > 0;
+  }
+  private async categorySlugTaken(slug: string, excludeId?: string): Promise<boolean> {
+    const qb = this.cats.createQueryBuilder('c').where('c.slug = :s', { s: slug });
+    if (excludeId) qb.andWhere('c.id != :id', { id: excludeId });
+    return (await qb.getCount()) > 0;
+  }
   async createCategory(dto: CategoryDto) {
-    return this.cats.save(this.cats.create(dto));
+    const nameAr = (dto.nameAr ?? '').trim();
+    if (!nameAr) throw new BadRequestException('nameAr is required');
+    if (await this.categoryNameTaken(nameAr)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+    if (await this.categorySlugTaken(dto.slug)) throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+    return this.cats.save(this.cats.create({ ...dto, nameAr }));
   }
   async updateCategory(id: string, dto: Partial<CategoryDto>) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Category not found');
+    // OWNER-24: renaming onto another category's name (or slug) is
+    // the same duplicate the create path refuses.
+    if (dto.nameAr !== undefined) {
+      const nameAr = dto.nameAr.trim();
+      if (!nameAr) throw new BadRequestException('nameAr is required');
+      if (await this.categoryNameTaken(nameAr, id)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
+      dto = { ...dto, nameAr };
+    }
+    if (dto.slug !== undefined && dto.slug !== c.slug && await this.categorySlugTaken(dto.slug, id)) {
+      throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
+    }
     Object.assign(c, dto);
     const saved = await this.cats.save(c);
     // F21 (role-audit): the news category's isActive and the
@@ -2734,7 +2786,7 @@ export class ProductsController {
 }
 
 @Module({
-  imports: [PeopleModule, UploadsModule, TypeOrmModule.forFeature([
+  imports: [PushModule, PeopleModule, UploadsModule, TypeOrmModule.forFeature([
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
     BookableResource,
   ])],

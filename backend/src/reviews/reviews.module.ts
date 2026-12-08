@@ -24,7 +24,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
-import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog } from '../entities';
+import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -52,16 +53,38 @@ function presentReview(r: Review, customerName: string) {
 @Injectable()
 export class ReviewsService {
   constructor(
+    private push: PushService,
     @InjectRepository(Review) private reviews: Repository<Review>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Order) private orders: Repository<Order>,
     @InjectRepository(Booking) private bookings: Repository<Booking>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
   ) {}
 
   /** R64 (D1-1) — owner-only guard (F6): the DB role must be admin —
    *  a route permission alone is not the check. */
+  /** F32 (notifs-matrix): reviews had NO notification at all — a
+   *  vendor never learned a customer reviewed him. Same sender
+   *  derivation + best-effort push as the other modules. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
+  }
+
   private async assertOwner(user: AuthedUser) {
     const db = await this.users.findOne({ where: { id: user.id } });
     if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
@@ -209,6 +232,13 @@ export class ReviewsService {
       created = true;
     }
     const rating = await this.recomputeVendorRating(dto.vendorId);
+    // F32 (notifs-matrix): a NEW review is an event for the vendor —
+    // tell him who rated him and how many stars (edits stay silent).
+    if (created) {
+      await this.notify(vendor.ownerId, 'review', 'تقييم جديد لنشاطك',
+        `قيّم «${user.fullName}» نشاط «${vendor.nameAr}» بـ ${dto.stars} من 5 نجوم${comment ? ` — «${comment}»` : ''}`,
+        { vendorId: dto.vendorId, merchantName: vendor.nameAr, customerId: userId, customerName: user.fullName, stars: dto.stars, reviewId: review.id });
+    }
     return {
       created,
       review: presentReview(review, user.fullName),
@@ -261,7 +291,7 @@ export class ReviewsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource, AuditLog])],
+  imports: [PushModule, TypeOrmModule.forFeature([Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification])],
   controllers: [ReviewsController],
   providers: [ReviewsService],
   exports: [ReviewsService],

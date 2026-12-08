@@ -27,6 +27,7 @@ import {
   RefundRequest, WalletLedgerEntry, Review, Settlement,
   PushSubscription, SubscriptionPaymentReceipt,
 } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
@@ -127,6 +128,7 @@ export class ResetDto {
 @Injectable()
 export class AdminService {
   constructor(
+    private push: PushService,
     @InjectRepository(RoleEntity) private roles: Repository<RoleEntity>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
@@ -156,6 +158,27 @@ export class AdminService {
   private async assertOwner(admin: AuthedUser) {
     const db = await this.users.findOne({ where: { id: admin.id } });
     if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  }
+  /** F32 (notifs-matrix): AdminService has no notify() helper (house
+   *  pattern here: directory reads go through the shared DataSource).
+   *  One place that writes the bell row AND best-efforts a web push,
+   *  so owner-driven account events also wake the user's device.
+   *  A push failure must never fail the admin action. */
+  private async notifyUser(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.ds.getRepository(Notification).save(this.ds.getRepository(Notification).create({ userId, type, titleAr, bodyAr, data: d }));
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   /** One role shape for every role read: the stored code array plus
    *  the editor's map view of it (additive — the array stays the
@@ -1029,13 +1052,9 @@ export class AdminService {
       resourceName: u.fullName, details: { wasLocked, strikesCleared: strikes },
     }));
     if (wasLocked) {
-      // No notifications repo in this service (house pattern here:
-      // directory reads go through the shared DataSource).
-      await this.ds.getRepository(Notification).save(this.ds.getRepository(Notification).create({
-        userId: id, type: 'payment', titleAr: 'الدفع أونلاين اتفتح تاني',
-        bodyAr: 'الإدارة راجعت حسابك وفتحت الدفع أونلاين تاني — تقدر تدفع أونلاين عادي',
-        data: { actionKind: 'online_pay_unlocked' },
-      }));
+      await this.notifyUser(id, 'payment', 'الدفع أونلاين اتفتح تاني',
+        'الإدارة راجعت حسابك وفتحت الدفع أونلاين تاني — تقدر تدفع أونلاين عادي',
+        { actionKind: 'online_pay_unlocked', senderName: 'مالك المنصة' });
     }
     return { id: u.id, fullName: u.fullName, onlinePayLocked: false, receiptFraudStrikes: 0 };
   }
@@ -1848,6 +1867,12 @@ export class AdminService {
       action: 'user.password_reset', resourceType: 'user', resourceId: id,
       details: { targetRole: u.role },
     }));
+    // F32 (notifs-matrix): a password reset is a security event the
+    // account holder must hear about — the temp password reaches him
+    // out of band, but the bell must record that the owner reset it.
+    await this.notifyUser(id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+      'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور المؤقتة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
+      { senderName: 'مالك المنصة' });
     // R44 (observability only — activation semantics unchanged): tell the
     // caller whether this reset also activated the account, so the reset
     // dialog can state it. R48: true for every account that has a
@@ -1894,6 +1919,13 @@ export class AdminService {
       action: 'user.activated', resourceType: 'user', resourceId: id,
       details: { targetRole: u.role, wasPending },
     }));
+    // F32 (notifs-matrix): a manual (owner) activation told the user
+    // nothing — he only learned by retrying login. Tell him.
+    if (wasPending) {
+      await this.notifyUser(id, 'account', 'تم تفعيل حسابك',
+        'فعّل مالك المنصة حسابك — تقدر تسجّل الدخول دلوقتي وتستخدم المنصة',
+        { senderName: 'مالك المنصة' });
+    }
     return {
       userId: u.id, fullName: u.fullName,
       activated: u.emailVerified || u.phoneVerified, wasPending,
@@ -2759,7 +2791,7 @@ export class AdminController {
 }
 
 @Module({
-  imports: [PeopleModule, CatalogModule, ResetModule, TypeOrmModule.forFeature([
+  imports: [PushModule, PeopleModule, CatalogModule, ResetModule, TypeOrmModule.forFeature([
     RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
     BookableResource, Category, Order,
   ])],

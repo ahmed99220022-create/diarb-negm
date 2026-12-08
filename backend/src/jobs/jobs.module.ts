@@ -12,7 +12,8 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, ILike } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
-import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';import { JwtAuthGuard, CurrentUser } from '../common';
+import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';
+import { PushModule, PushService } from '../push/push.module';import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -108,6 +109,7 @@ function presentSeeker(s: SeekerProfile) {
 @Injectable()
 export class JobsService {
   constructor(
+    private push: PushService,
     @InjectRepository(Job) private jobs: Repository<Job>,
     @InjectRepository(JobApplication) private apps: Repository<JobApplication>,
     @InjectRepository(SeekerProfile) private seekers: Repository<SeekerProfile>,
@@ -143,6 +145,21 @@ export class JobsService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -437,9 +454,21 @@ export class JobsService {
     }
     a.status = dto.status;
     const saved = await this.apps.save(a);
-    // R35 HOOK (F-AuthNotify owns notifications): notify the applicant
-    // here when the notification helper lands — a status change
-    // currently creates NO notification (S4-D07).
+    // F32 (notifs-matrix): the employer changing an application's
+    // review status created NO notification (known open hook S4-D07)
+    // — the applicant only learned by re-opening his list. Tell him
+    // the outcome, FROM the business (or the platform when the owner
+    // decided it).
+    const _f32employer = v?.nameAr ?? j.companyName ?? null;
+    const _f32from = user.role === 'admin' ? 'مالك المنصة' : _f32employer;
+    await this.notify(a.userId, 'job',
+      dto.status === 'accepted' ? 'تم قبول طلب توظيفك' : dto.status === 'rejected' ? 'تم رفض طلب توظيفك' : 'طلب توظيفك قيد المراجعة',
+      dto.status === 'accepted'
+        ? `قبل «${_f32employer ?? 'صاحب العمل'}» طلب توظيفك لوظيفة «${j.title}» — تواصل معه لاستكمال الإجراءات`
+        : dto.status === 'rejected'
+          ? `رفض «${_f32employer ?? 'صاحب العمل'}» طلب توظيفك لوظيفة «${j.title}»`
+          : `طلب توظيفك لوظيفة «${j.title}» قيد المراجعة لدى «${_f32employer ?? 'صاحب العمل'}»`,
+      { applicationId: saved.id, jobId: j.id, jobTitle: j.title, customerId: a.userId, customerName: a.name, merchantName: _f32employer, vendorId: j.vendorId, senderName: _f32from });
     return (await this.presentApplications([saved]))[0];
   }
 
@@ -555,7 +584,7 @@ export class JobsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog])],
+  imports: [PushModule, TypeOrmModule.forFeature([Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog])],
   providers: [JobsService],
   controllers: [JobsController],
   exports: [JobsService],

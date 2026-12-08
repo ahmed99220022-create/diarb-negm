@@ -17,6 +17,7 @@ import {
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee,
 } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS } from '../delivery-math';
 import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
@@ -264,6 +265,7 @@ export type SubscriptionContext = {
 @Injectable()
 export class PeopleService {
   constructor(
+    private push: PushService,
     @InjectRepository(Address) private addresses: Repository<Address>,
     @InjectRepository(DeliveryFee) private deliveryFees: Repository<DeliveryFee>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
@@ -538,7 +540,13 @@ export class PeopleService {
       existing.vehicleType = vehicleType ?? existing.vehicleType;
       existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
       existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
-      existing.company = company;
+      // F32 (courier-deep): a re-registration re-opens with the NEW
+      // details — but only the fields the new form actually carries.
+      // Company was unconditionally overwritten (null when the form
+      // sent none), while vehicle/coverage right above preserve on
+      // undefined — so a rejected courier who re-applied via the join
+      // form (no company field) silently lost his affiliation.
+      if (dto.company !== undefined) existing.company = company;
       existing.note = dto.note ?? existing.note ?? null;
       existing.status = 'pending_approval';
       existing.gpsAcknowledged = true;
@@ -559,14 +567,11 @@ export class PeopleService {
     // real name + userId in the body AND in `data`.
     const _r16applicant = await this.users.findOne({ where: { id: userId } });
     const _r16applicantName = _r16applicant?.fullName ?? null;
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
-    for (const a of admins) {
-      await this.notifications.save(this.notifications.create({
-        userId: a.id, type: 'courier', titleAr: 'طلب انضمام مسؤول توصيل جديد',
-        bodyAr: `طلب انضمام مسؤول توصيل جديد من «${_r16applicantName ?? 'مستخدم'}» — راجع طلبه وفعّل حسابه`,
-        data: { courierId: saved.id, actionKind: 'courier_approval', customerId: userId, customerName: _r16applicantName, userId },
-      }));
-    }
+    // F32 (notifs-matrix): same notice via notifyAdmins — adds the
+    // best-effort push (the direct save never woke a device).
+    await this.notifyAdmins('courier', 'طلب انضمام مسؤول توصيل جديد',
+      `طلب انضمام مسؤول توصيل جديد من «${_r16applicantName ?? 'مستخدم'}» — راجع طلبه وفعّل حسابه`,
+      { courierId: saved.id, actionKind: 'courier_approval', customerId: userId, customerName: _r16applicantName, userId });
     return this.courierView(saved);
   }
   async registerCourier(userId: string, dto: CourierRegisterDto) {
@@ -602,7 +607,14 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Courier not found');
-    c.company = dto.company?.trim() ? dto.company.trim() : null;
+    // F32 (courier-deep): PATCH is partial — a vehicle/coverage-only
+    // correction must NOT wipe the affiliation. The line below used to
+    // assign unconditionally (null when the body carried no company),
+    // although the vehicle/coverage lines right after preserve on
+    // undefined. Explicit '' / null still clears it → freelance («حر»).
+    if (dto.company !== undefined) {
+      c.company = dto.company?.trim() ? dto.company.trim() : null;
+    }
     const vehicleType = normalizeVehicleType(dto.vehicleType);
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
@@ -694,24 +706,22 @@ export class PeopleService {
       // open tasks to a courier whose delivery profile is still
       // empty (no vehicle / no coverage areas) — his pool stays gated
       // until he completes «بيانات التوصيل»; say so plainly instead.
-      await this.notifications.save(this.notifications.create({
-        userId: c.userId, type: 'courier', titleAr: 'تم اعتماد حساب التوصيل',
-        bodyAr: courierProfileIncomplete(c)
+      // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+      await this.notify(c.userId, 'courier', 'تم اعتماد حساب التوصيل',
+        courierProfileIncomplete(c)
           ? 'اعتمد مالك المنصة حساب التوصيل الخاص بك — أكمل بيانات التوصيل (وسيلة النقل ومناطق التغطية) من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.'
           : 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
-        data: { courierId: c.id },
-      }));
+        { courierId: c.id, senderName: 'مالك المنصة' });
     }
     // Fix round 18 (B-03): suspending notifies the courier (mirrors the
     // approve notification; same type/data shape). The status alone
     // gates everything — availableCouriers excludes non-approved and
     // updateLocation 403s non-approved — so the role is NOT demoted.
     if (status === 'suspended') {
-      await this.notifications.save(this.notifications.create({
-        userId: c.userId, type: 'courier', titleAr: 'تم إيقاف حساب التوصيل مؤقتًا',
-        bodyAr: 'أوقف مالك المنصة حساب التوصيل الخاص بك مؤقتًا — لن تصلك مهام جديدة حتى يعيد تفعيله.',
-        data: { courierId: c.id },
-      }));
+      // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+      await this.notify(c.userId, 'courier', 'تم إيقاف حساب التوصيل مؤقتًا',
+        'أوقف مالك المنصة حساب التوصيل الخاص بك مؤقتًا — لن تصلك مهام جديدة حتى يعيد تفعيله.',
+        { courierId: c.id, senderName: 'مالك المنصة' });
     }
     return this.courierView(c);
   }
@@ -775,10 +785,9 @@ export class PeopleService {
         await this.users.save(u);
       }
     }
-    await this.notifications.save(this.notifications.create({
-      userId, type: 'courier', titleAr: 'تم حذف حساب التوصيل',
-      bodyAr: 'حذف مالك المنصة حساب التوصيل الخاص بك نهائيًا.', data: { courierId: id },
-    }));
+    // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+    await this.notify(userId, 'courier', 'تم حذف حساب التوصيل',
+      'حذف مالك المنصة حساب التوصيل الخاص بك نهائيًا.', { courierId: id, senderName: 'مالك المنصة' });
     return { deleted: true, courierId: id };
   }
   async setAvailability(userId: string, availability: 'available' | 'busy') {
@@ -1625,6 +1634,12 @@ export class PeopleService {
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // F32-VENDOR — the vendor's own subscription view is where his
+    // panel reads the grace: the owner-set base grace window
+    // (subscription_grace_days, default 7) was never exposed to him,
+    // so his «الاشتراك الشهري» tab could not say how long the grace
+    // lasts before suspension. One read, shared by both shapes below.
+    const graceDays = await this.subscriptionGraceDays();
     const raw = await this.vendorSubscription(vendorId);
     if (!raw) {
       // R65 — no subscription row does NOT mean no commission: a
@@ -1635,6 +1650,7 @@ export class PeopleService {
       return {
         vendorId, subscription: null, amountMonthly: null, planName: null,
         standing: 'none', status: 'none', subscriptionStatus: 'none', subscriptionRowStatus: null, startsAt: null, endsAt: null, graceUntil: null,
+        subscriptionGraceDays: graceDays,
         pattern: 'none', patternLabel: 'لم يدفع أي اشتراك بعد', paidMonths: [],
         totalPaidLifetime: 0, totalCommissionLifetime: s0.totalCommissionLifetime, paidThisMonth: 0,
         owedMonths: 0, owedAmount: 0, pendingRefundDeductions: 0, pendingRefundDeductionCount: 0, lastPaidAt: null, lastPaymentMethod: null,
@@ -1668,6 +1684,8 @@ export class PeopleService {
       commissionAccrued: s.commissionAccrued,
       commissionPaid: s.commissionPaid,
       commissionOwed: s.commissionOwed,
+      // F32-VENDOR — base grace window (see above).
+      subscriptionGraceDays: graceDays,
     };
   }
 
@@ -3009,11 +3027,10 @@ export class PeopleService {
     // recorded — mirroring the commission notice in
     // markCommissionCashPaid below.
     if (v) {
-      await this.notifications.save(this.notifications.create({
-        userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفع الاشتراك نقدًا',
-        bodyAr: `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
-        data: { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0) },
-      }));
+      // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+      await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
+        `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+        { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
     }
     return { ...s, settled: fresh, totalAmount: freshTotal };
   }
@@ -3060,11 +3077,10 @@ export class PeopleService {
       details: { vendorId: s.vendorId, method: opts.method, ...(opts.auditDetails ?? {}) },
     }));
     if (v) {
-      await this.notifications.save(this.notifications.create({
-        userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
-        bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
-        data: { vendorId: v.id, subscriptionId: s.id, method: opts.method },
-      }));
+      // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+      await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
+        `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
+        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة' });
     }
     return s;
   }
@@ -3141,11 +3157,10 @@ export class PeopleService {
         commissionPercent: Number(v.commissionPercent),
       },
     }));
-    await this.notifications.save(this.notifications.create({
-      userId: v.ownerId, type: 'commission', titleAr: 'تم تسجيل دفعة العمولة',
-      bodyAr: `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
-      data: { vendorId, amount, method },
-    }));
+    // F32: via notify() — adds sender + best-effort push.
+    await this.notify(v.ownerId, 'commission', 'تم تسجيل دفعة العمولة',
+      `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      { vendorId, amount, method, senderName: 'مالك المنصة' });
     // R35 (S11-D-06) — commission payments were audit + vendor-notice
     // only; the owner (who records the receipt) gets the bell record too.
     await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
@@ -3313,14 +3328,11 @@ export class PeopleService {
       status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
-    for (const a of admins) {
-      await this.notifications.save(this.notifications.create({
-        userId: a.id, type: 'subscription', titleAr: 'إيصال اشتراك جديد بانتظار تأكيدك',
-        bodyAr: `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
-        data: { vendorId, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null },
-      }));
-    }
+    // F32: via notifyAdmins — adds the best-effort push; the vendor is
+    // the sender (merchantName + vendorId feed the derivation).
+    await this.notifyAdmins('subscription', 'إيصال اشتراك جديد بانتظار تأكيدك',
+      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+      { vendorId, merchantName: v.nameAr, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null });
     return { ...saved, vendorName: v.nameAr };
   }
   /** R65 — the merchant submits the evidence of a COMMISSION payment
@@ -3373,14 +3385,11 @@ export class PeopleService {
       status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
-    for (const a of admins) {
-      await this.notifications.save(this.notifications.create({
-        userId: a.id, type: 'subscription', titleAr: 'إيصال عمولة جديد بانتظار تأكيدك',
-        bodyAr: `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
-        data: { vendorId, subscriptionReceiptId: saved.id, amount, method, receiptNumber: receiptNumber || null, kind: 'commission' },
-      }));
-    }
+    // F32: via notifyAdmins — adds the best-effort push; the vendor is
+    // the sender (merchantName + vendorId feed the derivation).
+    await this.notifyAdmins('subscription', 'إيصال عمولة جديد بانتظار تأكيدك',
+      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+      { vendorId, merchantName: v.nameAr, subscriptionReceiptId: saved.id, amount, method, receiptNumber: receiptNumber || null, kind: 'commission' });
     return { ...saved, vendorName: v.nameAr };
   }
   /** Owner-only: pending subscription receipts, newest first, with the
@@ -3487,11 +3496,10 @@ export class PeopleService {
             settledVia: 'commission.cash_paid', paidSinceSubmit: Math.round(paidSinceSubmit * 100) / 100,
           },
         }));
-        await this.notifications.save(this.notifications.create({
-          userId: v.ownerId, type: 'commission', titleAr: 'تم تأكيد إيصال عمولتك',
-          bodyAr: `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
-          data: { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true },
-        }));
+        // F32: via notify() — adds sender + best-effort push.
+        await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
+          `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+          { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
         return { ...r, alreadySettled: true };
       }
       r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
@@ -3506,11 +3514,10 @@ export class PeopleService {
         resourceId: r.id, resourceName: v?.nameAr ?? null,
         details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null },
       }));
-      await this.notifications.save(this.notifications.create({
-        userId: v.ownerId, type: 'commission', titleAr: 'تم تأكيد إيصال عمولتك',
-        bodyAr: `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
-        data: { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method },
-      }));
+      // F32: via notify() — adds sender + best-effort push.
+      await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
+        `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+        { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
       return { ...r };
     }
     // Revenue-followup-2 W1 — the paid-months set is computed the
@@ -3555,11 +3562,10 @@ export class PeopleService {
         },
       }));
       if (v) {
-        await this.notifications.save(this.notifications.create({
-          userId: v.ownerId, type: 'subscription', titleAr: 'تم تسجيل دفعة اشتراكك',
-          bodyAr: `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
-          data: { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, alreadySettled: true },
-        }));
+        // F32: via notify() — adds sender + best-effort push.
+        await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
+          `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
+          { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
       }
       return { ...r, alreadySettled: true };
     }
@@ -3593,14 +3599,13 @@ export class PeopleService {
     const isCommission = (r as SubscriptionPaymentReceipt).kind === 'commission';
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
-      await this.notifications.save(this.notifications.create({
-        userId: v.ownerId, type: isCommission ? 'commission' : 'subscription',
-        titleAr: isCommission ? 'إيصال عمولتك لم يُعتمد' : 'إيصال اشتراكك لم يُعتمد',
-        bodyAr: isCommission
+      // F32: via notify() — adds sender + best-effort push.
+      await this.notify(v.ownerId, isCommission ? 'commission' : 'subscription',
+        isCommission ? 'إيصال عمولتك لم يُعتمد' : 'إيصال اشتراكك لم يُعتمد',
+        isCommission
           ? `لم يعتمد المالك إيصال دفع عمولة «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`
           : `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
-        data: { vendorId: v.id, subscriptionReceiptId: r.id },
-      }));
+        { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: isCommission ? 'commission.receipt_rejected' : 'subscription.receipt_rejected', resourceType: 'subscription_payment_receipt',
@@ -3721,11 +3726,10 @@ export class PeopleService {
     }));
     // R35 (N-D3): the VENDOR OWNER is told his payment deadline moved.
     if (v) {
-      await this.notifications.save(this.notifications.create({
-        userId: v.ownerId, type: 'subscription', titleAr: 'تم تمديد مهلة السداد',
-        bodyAr: `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
-        data: { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil },
-      }));
+      // F32: via notify() — adds sender + best-effort push.
+      await this.notify(v.ownerId, 'subscription', 'تم تمديد مهلة السداد',
+        `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
+        { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil, senderName: 'مالك المنصة' });
     }
     return s;
   }
@@ -3769,11 +3773,10 @@ export class PeopleService {
       actorId: admin.id, action: 'subscription.cancelled', resourceType: 'subscription', resourceId: row.id,
       resourceName: v.nameAr, details: { vendorId, endsAt: today },
     }));
-    await this.notifications.save(this.notifications.create({
-      userId: v.ownerId, type: 'subscription', titleAr: 'تم إنهاء اشتراك نشاطك',
-      bodyAr: `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
-      data: { vendorId },
-    }));
+    // F32: via notify() — adds sender + best-effort push.
+    await this.notify(v.ownerId, 'subscription', 'تم إنهاء اشتراك نشاطك',
+      `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
+      { vendorId, senderName: 'مالك المنصة' });
     return { ...row, amountMonthly: s.amountMonthly ?? null, planName: s.planName ?? null };
   }
   /** R35 (P1-4) — the shared suspension writer: manual (owner button)
@@ -3789,20 +3792,14 @@ export class PeopleService {
       actorId: actorId ?? undefined, action: 'vendor.suspended', resourceType: 'vendor', resourceId: vendorId,
       details: { reason },
     }));
-    await this.notifications.save(this.notifications.create({
-      userId: v.ownerId, type: 'subscription_suspended', titleAr: 'تم تعليق نشاطك مؤقتًا',
-      bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
-      data: { vendorId, reason },
-    }));
-    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
-    for (const a of admins) {
-      if (actorId && a.id === actorId) continue;
-      await this.notifications.save(this.notifications.create({
-        userId: a.id, type: 'subscription_suspended', titleAr: 'تم تعليق نشاط بسبب تأخر السداد',
-        bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري (${reason}).`,
-        data: { vendorId, reason },
-      }));
-    }    return v;
+    // F32: via notify()/notifyAdmins — adds sender + best-effort push.
+    await this.notify(v.ownerId, 'subscription_suspended', 'تم تعليق نشاطك مؤقتًا',
+      `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
+      { vendorId, reason, senderName: 'مالك المنصة' });
+    await this.notifyAdmins('subscription_suspended', 'تم تعليق نشاط بسبب تأخر السداد',
+      `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري (${reason}).`,
+      { vendorId, reason }, actorId ? [actorId] : []);
+    return v;
   }
   /** R35 (P1-5) — ONE real due reminder: a Notification row to the
    *  vendor's owner (type 'subscription_due_reminder'), deduped to
@@ -3848,11 +3845,10 @@ export class PeopleService {
     const body = owedMonths > 0
       ? `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه عن ${owedMonths} شهر${graceUntil ? ` — فترة السماح تنتهي ${graceUntil}` : ''} — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي) قبل التعليق المؤقت.`
       : `اشتراك نشاط «${v.nameAr}» ينتهي ${endsAt} — ${Number((summary as any).amountMonthly ?? 0)} جنيه شهريًا — جدّد قبل انتهاء الفترة.`;
-    await this.notifications.save(this.notifications.create({
-      userId: v.ownerId, type: 'subscription_due_reminder', titleAr: 'تذكير بدفع الاشتراك الشهري',
-      bodyAr: body,
-      data: { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt },
-    }));
+    // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+    await this.notify(v.ownerId, 'subscription_due_reminder', 'تذكير بدفع الاشتراك الشهري',
+      body,
+      { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, senderName: 'مالك المنصة' });
     // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
     // the last time ANY due reminder went out for this vendor (daily
     // job or sweep — both go through here now). It is a record, not
@@ -4035,11 +4031,10 @@ export class PeopleService {
           actorId: ownerAdmin?.id ?? v.ownerId, action: 'vendor.suspended', resourceType: 'vendor',
           resourceId: v.id, details: { vendorId: v.id, source: 'due-sweep', oldestUnpaidMonth: oldestUnpaid, owedAmount },
         }));
-        await this.notifications.save(this.notifications.create({
-          userId: v.ownerId, type: 'subscription', titleAr: 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
-          bodyAr: `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
-          data: { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid },
-        }));
+        // F32: via notify() — adds sender + best-effort push.
+        await this.notify(v.ownerId, 'subscription', 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
+          `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
+          { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid, senderName: 'مالك المنصة' });
         suspended++; suspendedVendors.push(v.id);
       }
     }
@@ -4075,6 +4070,21 @@ export class PeopleService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -4594,7 +4604,7 @@ export class NotificationsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,

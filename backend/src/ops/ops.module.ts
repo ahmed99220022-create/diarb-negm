@@ -23,6 +23,7 @@ import {
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
   ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,} from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
@@ -225,6 +226,7 @@ const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
 @Injectable()
 export class OpsService {
   constructor(
+    private push: PushService,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Order) private orders: Repository<Order>,
@@ -277,6 +279,21 @@ export class OpsService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -678,9 +695,21 @@ export class OpsService {
       const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
       if (days > 7) throw new BadRequestException('Closed tickets can only be reopened within 7 days of closing — open a new ticket instead');
     }
-    t.status = 'in_progress'; t.resolvedAt = undefined; t.closedAt = undefined;
+    t.status = 'in_progress';
     await this.tickets.save(t);
-    return t;
+    // F32-SUP — the old code assigned `undefined` here, which TypeORM
+    // `save` silently skips, so a reopened ticket KEPT its old
+    // resolvedAt/closedAt: the detail showed a close stamp on an open
+    // ticket and the KPIs counted it as resolved with the stale stamp.
+    // Null them explicitly (the `() => 'NULL'` form is the
+    // QueryDeepPartialEntity-accepted way to write SQL NULL).
+    await this.tickets
+      .createQueryBuilder()
+      .update(SupportTicket)
+      .set({ resolvedAt: () => 'NULL', closedAt: () => 'NULL' })
+      .where('id = :id', { id: t.id })
+      .execute();
+    return { ...t, resolvedAt: null, closedAt: null };
   }
   async ticketKpis() {
     const all = await this.tickets.find();
@@ -709,10 +738,18 @@ export class OpsService {
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('User not found');
     try {
-      return await this.team.save(this.team.create({
+      const saved = await this.team.save(this.team.create({
         vendorId, userId: dto.userId, role: dto.role ?? 'staff',
         permissions: dto.permissions ?? [], status: 'active', addedBy: user.id,
       }));
+      // F32 (notifs-matrix): being added to a vendor's team told the
+      // member NOTHING — he only discovered it by opening the vendor
+      // panel. Tell him, FROM the business.
+      const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
+      await this.notify(dto.userId, 'team', 'أُضفت إلى فريق نشاط',
+        `أضافك «${_f32v?.nameAr ?? 'صاحب النشاط'}» إلى فريق نشاطه بدور «${dto.role ?? 'staff'}»`,
+        { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: saved.id, role: dto.role ?? 'staff', senderName: _f32v?.nameAr ?? 'صاحب النشاط' });
+      return saved;
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('User is already a team member of this vendor');
@@ -736,6 +773,12 @@ export class OpsService {
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
     await this.team.remove(m);
+    // F32 (notifs-matrix): being removed from a vendor's team told the
+    // member NOTHING — mirror of the add notification above.
+    const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
+    await this.notify(m.userId, 'team', 'تمت إزالتك من فريق نشاط',
+      `أزالك «${_f32v?.nameAr ?? 'صاحب النشاط'}» من فريق نشاطه`,
+      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط' });
     return { deleted: true };
   }
 
@@ -977,6 +1020,37 @@ export class OpsService {
     const crossMethod = rows.some((r) => r.method !== method && r.adId !== adId);
     return { crossMethod };
   }
+  /** F32-ADS — campaign-side half of the duplicate-receipt rule (see
+   *  createAd): campaign receipts live on the ad row (no ad_receipts
+   *  row is written at creation), so a second campaign re-using the
+   *  same transfer reference under the same method must 409 here, or
+   *  one transfer would pay for two campaigns and double-count ad
+   *  revenue. Same S4 semantics as assertAdReceiptNumberFree: a live
+   *  (non-rejected) row under the same method clashes; a rejected
+   *  row frees the number for ITS owner only; another method never
+   *  clashes. */
+  private async assertAdCampaignReceiptFree(receiptNumber: string, method: PaymentMethod, userId: string): Promise<void> {
+    const norm = normalizeReceiptRef(receiptNumber);
+    if (!norm) return;
+    const rows = await this.ads.find({
+      select: { id: true, receiptNumber: true, paymentMethod: true, status: true, createdById: true },
+    });
+    const same = rows.filter(
+      (a) => a.paymentMethod === method && normalizeReceiptRef(a.receiptNumber ?? '') === norm,
+    );
+    if (same.some((a) => a.status !== 'rejected')) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    if (same.some((a) => a.status === 'rejected' && a.createdById !== userId)) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+  }
   private async assertOwner(user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can confirm listing-fee receipts');
@@ -1159,7 +1233,21 @@ export class OpsService {
         if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('paymentMethod must be one of the four real methods (cash / wallet / instapay / bank)');
       }
     }
-    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);    const ad = await this.ads.save(this.ads.create({
+    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);
+    // F32-ADS — duplicate receipt at creation: a paid campaign is
+    // receipt-backed, so the SAME transfer reference (same method,
+    // normalised) must not pay for two campaigns. The S4 rule that
+    // submitAdReceipt enforces via assertAdReceiptNumberFree only
+    // covers ad_receipts rows (estate listing fees); campaign ads
+    // carry their receipt on the ad row itself, so the ad table is
+    // checked too (assertAdCampaignReceiptFree). A deleted campaign
+    // is gone from the table, so its number is free again; a
+    // rejected campaign frees its number for ITS owner only.
+    if (paid > 0 && dto.receiptNumber?.trim() && dto.paymentMethod?.trim()) {
+      await this.assertAdReceiptNumberFree('', dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
+      await this.assertAdCampaignReceiptFree(dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
+    }
+    const ad = await this.ads.save(this.ads.create({
       vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
       imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
       targetZone: dto.targetZone, price: serverPrice,
@@ -2292,6 +2380,12 @@ export class OpsService {
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
     await this.log(user.id, 'employee.password_reset', 'employee', id, {});
+    // F32 (notifs-matrix): a password reset is a security event the
+    // account holder must hear about — the temp password reaches him
+    // out of band, but the bell must record that the owner reset it.
+    await this.notify(u.id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+      'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور المؤقتة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
+      { senderName: 'مالك المنصة' });
     return { tempPassword };
   }
   async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
@@ -2316,6 +2410,10 @@ export class OpsService {
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
     await this.log(user.id, 'employee.password_reset', 'employee', id, {});
+    // F32 (notifs-matrix): same security notice as tempPasswordForEmployee above.
+    await this.notify(u.id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+      'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور الجديدة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
+      { senderName: 'مالك المنصة' });
     return { reset: true };
   }
   async employeeActivity(id: string) {
@@ -2686,7 +2784,7 @@ export class OpsAdminController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
