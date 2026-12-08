@@ -821,6 +821,11 @@ export class FinanceService {
               rate: effectiveCommissionPercentForModel('subscription', 0, false, globalPct),
               model: 'subscription', accrues: false, reason: 'اشتراك فقط — لا عمولة',
             };
+        // قرار منتج 3 — لقطة الطلب تغلب شروط التاجر الحالية: طلب
+        // أُنشئ قبل تغيير النموذج/النسبة يفضل على لقطته (لا رجعية).
+        // طلب قديم بلا لقطة (null) يُحسب بالشروط الحالية كما كان.
+        const rate = o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : terms.rate;
+        const accrues = o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : terms.accrues;
         const refundEntry = refunds.get(`o:${o.id}`);
         const refunded = refundEntry?.amount ?? 0;
         const money = orderMoney({
@@ -832,7 +837,7 @@ export class FinanceService {
           // المرتجع السالب: paid هو المال المستلم فعلًا (لقطة الإجمالي
           // الأصلي للجزئي) — لا الإجمالي المقلَّل بعد القبول الجزئي.
           paidTotal: refundEntry?.originalTotal ?? undefined,
-          commissionRate: terms.rate, commissionAccrues: terms.accrues,
+          commissionRate: rate, commissionAccrues: accrues,
         });
         const cu = userById.get(o.userId);
         lines.push({

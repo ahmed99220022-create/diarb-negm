@@ -795,6 +795,13 @@ export class Order {
    *  Names are stripped before the snapshot reaches the customer.
    *  Added by synchronize (house style, no SQL migration). */
   @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null;
+  /** قرار منتج 3 (Subs F3) — لقطة شروط عمولة التاجر وقت إنشاء الطلب:
+   *  النسبة الفعالة + هل تستحق أصلًا (حسب نموذجه يومها). تغيير نموذج
+   *  التاجر/نسبته لاحقًا يسري من تاريخ التغيير وبس — الطلبات القديمة
+   *  تفضل على لقطتها، فلا عمولة بأثر رجعي. null = طلب قديم بلا لقطة
+   *  (يُحسب بشروط التاجر الحالية كما كان). */
+  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true }) commissionRateSnapshot?: number | null;
+  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?: boolean | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
   /** Fix round 2 (D7) — server-side coupons: the discount the server
    *  computed at creation from the coupon code (never a client claim),

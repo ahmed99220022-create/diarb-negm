@@ -5522,7 +5522,7 @@ function vendorProducts(b){
   }
   h += '<section><div class="grid" style="gap:10px">';
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
-  /* Fix round 2 (F9) — «طلبات سابقة» كانت عدادًا محليًا (p.orders)
+  /* Fix round 2 (F9) — «مبيعات سابقة» (قرار منتج 1) كانت عدادًا محليًا (p.orders)
      يُبنى من الخادم بصفر دائمًا، فأظهر 0 رغم وجود طلبات. العدد
      الصحيح من الخادم: تقرير النشاط byProduct (مباعة لكل منتج،
      بمعرف المنتج). إن لم يكن محمّلًا بعد يُطلَب تحميله وتُعرض
@@ -5536,7 +5536,7 @@ function vendorProducts(b){
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px;background:'+(p.color||'#11603f')+';color:#fff;border:0">'+icon(p.icon||'food')+'</span>'
       + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.kind==='service' ? '<span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
       + '<span class="price">'+egp(p.price)+'</span>'+(p.oldPrice?' <span class="old-price">'+egp(p.oldPrice)+'</span>':'')
-      + ' <span class="muted small">— المخزون: '+p.stock+' — طلبات سابقة: '+(_sold === null ? (_vfin.loading ? 'جارٍ تحميل…' : '—') : fmt(_sold))+'</span><br />'
+      + ' <span class="muted small">— المخزون: '+p.stock+' — مبيعات سابقة: '+(_sold === null ? (_vfin.loading ? 'جارٍ تحميل…' : '—') : fmt(_sold))+'</span><br />'
       + '<span class="small muted">'+esc(p.desc)+'</span></div>'
       + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="editingProd=\''+p.id+'\';render();window.scrollTo(0,0)">'+icon('edit')+' تعديل</button>'
       + '<button class="btn '+(p.active===false?'btn-green':'btn-gold')+' btn-sm" onclick="toggleProductActive(\''+p.id+'\')">'+(p.active===false?'إعادة النشر':'إيقاف المنتج')+'</button>'

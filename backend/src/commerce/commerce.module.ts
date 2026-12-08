@@ -63,6 +63,11 @@ import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/up
 // Fix round 2 (D7) — server-side coupons: discount validated +
 // computed here at order creation, never trusted from the client.
 import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons/coupons.module';
+// قرار منتج 3 (Subs F3) — لقطة شروط عمولة التاجر وقت إنشاء الطلب.
+import {
+  effectiveCommissionPercentForModel, commissionAccrues,
+  parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
+} from '../commission';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
@@ -2421,9 +2426,20 @@ export class CommerceService {
           size: itemSize || null,
         }));
       }
+      // قرار منتج 3 — لقطة شروط عمولة التاجر وقت الإنشاء (النسبة
+      // الفعالة + هل تستحق): تغيير النموذج/النسبة لاحقًا لا يرجّع
+      // على الطلبات القديمة — كل طلب يفضل على لقطته.
+      const globalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+        ?? await this.config.findOne({ where: { key: 'commission_global' } });
+      const snapRate = effectiveCommissionPercentForModel(
+        vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
+        vendor.commissionExplicit, parseGlobalCommissionRate(globalPctRow?.value),
+      );
+      const snapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
       const o = tx.create(Order, {
         orderNumber: orderNumber('DN'),
         userId: user.id, vendorId: vendor.id,
+        commissionRateSnapshot: snapRate, commissionAccruesSnapshot: snapAccrues,
         addressId: address?.id,
         // R61 — the explicit per-order recipient mobile (null = fall
         // back to address/account phone in the presenters).

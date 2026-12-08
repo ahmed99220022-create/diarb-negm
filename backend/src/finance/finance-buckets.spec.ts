@@ -61,6 +61,9 @@ describe('order money', () => {
     expect(delivered.paid).toBe(100);
     expect(delivered.hold).toBe(0);
     expect(delivered.supplied).toBe(100);
+    // قرار منتج 2: عمولة COD تستحق عند التسليم (10% من الإجمالي)،
+    // لا عند الإنشاء — طلب ملغي لا عمولة عليه (أعلاه: 0 وهو new).
+    expect(delivered.commission).toBe(10);
   });
   it('a receipt-submitted order holds its total', () => {
     const m = orderMoney({ ...base, status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted' });

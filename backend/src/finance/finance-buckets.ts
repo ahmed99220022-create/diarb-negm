@@ -153,7 +153,11 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const paidCash = paid > 0 && cod ? paid : 0;
   const holdOnline = hold > 0 && !cod ? hold : 0;
   const holdCash = hold > 0 && cod ? hold : 0;
-  const commission = sold && !cod && isDirectPaymentMethod(o.paymentMethod) && o.commissionAccrues
+  // قرار منتج 2 (Subs F2): عمولة الدفع عند الاستلام تستحق عند
+  // التسليم لا عند الإنشاء — طلب COD ملغي لا عمولة عليه، والمسلَّم
+  // عمولته كالمدفوع أونلاين تمامًا (نفس النسبة وعلى الإجمالي).
+  const commission = sold && o.commissionAccrues
+    && (!cod ? isDirectPaymentMethod(o.paymentMethod) : o.status === 'delivered')
     ? round2((total * Number(o.commissionRate || 0)) / 100)
     : 0;
   return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
