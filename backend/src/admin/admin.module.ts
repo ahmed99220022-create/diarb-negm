@@ -1628,6 +1628,15 @@ export class AdminService {
       // row means the 7-day default, so only the shape is validated.
       const o = asObj(value, 'expected {days: integer 0..60}');
       if (!Number.isInteger(o.days) || (o.days as number) < 0 || (o.days as number) > 60) bad('expected {days: integer 0..60}');
+    } else if (key === 'whatsapp') {
+      // تنبيهات واتساب (Ahmed 2026-12-08 22:33): إعدادات القناة كما
+      // يديرها WhatsappService — قيمة فاسدة هنا (رقم مش مصري،
+      // enabled مش boolean) كانت ستكسر صفحة التفعيل، فتُرفض 400.
+      // التوكن نفسه ليس هنا أبدًا (متغير بيئة على Railway).
+      const o = asObj(value, 'expected {enabled, senderNumber, verifyToken}');
+      if (typeof o.enabled !== 'boolean') bad('enabled must be a boolean');
+      if (typeof o.senderNumber !== 'string' || !/^01[0-9]{9}$/.test(o.senderNumber)) bad('senderNumber must be an 11-digit Egyptian mobile');
+      if (typeof o.verifyToken !== 'string' || !o.verifyToken.trim()) bad('verifyToken must be a non-empty string');
     } else if (key === 'ad_packages') {
       const o = asObj(value, 'expected {packages: [...]} with at least one package');
       if (!Array.isArray(o.packages) || !o.packages.length) bad('expected {packages: [...]} with at least one package');

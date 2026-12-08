@@ -19,6 +19,7 @@ import { SettlementsModule } from './settlements/settlements.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { TryAlsoModule } from './try-also';
 import { PushModule } from './push/push.module';
+import { WhatsappModule } from './whatsapp/whatsapp.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { FinanceModule } from './finance/finance.module';
 import { HostingModule } from './hosting/hosting.module';
@@ -135,6 +136,7 @@ export class HealthController {
     ReviewsModule,
     TryAlsoModule,
     PushModule,
+    WhatsappModule,
     UploadsModule,
     FinanceModule,
     HostingModule,

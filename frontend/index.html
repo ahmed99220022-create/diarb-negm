@@ -6046,6 +6046,26 @@ function adminSettings(){
     + statCard('food','حجوزات طاولات', S.tableBookings.filter(function(t){return t.status!=='cancelled';}).length, 'إجمالي العربونات: '+egp(S.tableBookings.filter(function(t){return t.status!=='cancelled';}).reduce(function(a,t){return a+t.deposit;},0)))
     + statCard('box','طلبات بتدفق التتبع الجديد', S.orders.filter(function(o){return o.flow==='v2';}).length, 'تم الاستلام ← تحضير ← مسؤول توصيل ← تسليم')
     + '</div>';
+  /* تنبيهات واتساب — زرّا تفعيل/عدم تفعيل (Ahmed 2026-12-08 22:33):
+     القناة موجودة مع المالك بس في الغالب مش هيستخدمها — الافتراضي
+     غير مفعّل. الضغطة تفعّل مباشرة؛ ولو الربط مع Meta لسه متعملش،
+     أول ضغطة تفتح صفحة التفعيل جاهزة على التأكيد بس (الرقم والقوالب
+     والـ webhook مجهزة مسبقًا). الحالة تُجلب مرة واحدة من الخادم. */
+  if(typeof W4 !== 'undefined' && W4 && !W4.waStatus && !W4._waLoading && typeof apiGet === 'function'){
+    W4._waLoading = true;
+    apiGet('/admin/whatsapp/status').then(function(st){ W4.waStatus = st; W4._waLoading = false; try{ render(); }catch(e){} }).catch(function(){ W4._waLoading = false; W4.waStatus = {error:true}; try{ render(); }catch(e){} });
+  }
+  var __wa = (typeof W4 !== 'undefined' && W4 && W4.waStatus) ? W4.waStatus : null;
+  var __waState = !__wa ? 'جارٍ التحميل…' : (__wa.error ? 'تعذّر تحميل الحالة' : (__wa.enabled ? 'مفعّل' : 'غير مفعّل'));
+  var __waNum = (__wa && __wa.senderNumber) ? __wa.senderNumber : '01091463109';
+  var __waCheck = (__wa && __wa.checklist) ? __wa.checklist.map(function(c){ return '<div class="small" style="margin-top:4px">'+(c.ready ? 'جاهز ✓' : 'مش جاهز ✗')+' — '+esc(c.labelAr)+(c.noteAr ? ' <span class="muted">('+esc(c.noteAr)+')</span>' : '')+'</div>'; }).join('') : '';
+  h += '<section class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تنبيهات واتساب <span class="demo-badge">للمالك فقط</span></h3>'
+    + '<p class="small muted" style="margin:0 0 12px">القناة موجودة معك بس في الغالب مش هتستخدمها — الافتراضي غير مفعّل. لما تكون مفعّلة، كل طرف يتنبّه على واتساب بكل ما يخصه (رسايل معاملات فقط — طلب/توصيل/دفع/استرداد — ومفيش رسايل تسويقية أبدًا). ولما تكون غير مفعّلة مفيش أي رسالة واتساب بتتبعت، وإشعارات التطبيق بتكمل عادي.</p>'
+    + '<div class="small" style="margin-bottom:10px">الحالة: <b id="wa-status-line">'+esc(__waState)+'</b></div>'
+    + '<div class="form-grid"><div class="field"><label for="wa-number">رقم الإرسال (واتساب بيزنس)</label><input id="wa-number" type="text" inputmode="tel" value="'+esc(__waNum)+'" /></div></div>'
+    + '<div class="form-actions" style="gap:8px"><button class="btn btn-green" id="wa-btn-enable" onclick="waEnable()">تفعيل</button><button class="btn" id="wa-btn-disable" onclick="waDisable()">عدم تفعيل</button><button class="btn" onclick="waSaveNumber()">حفظ الرقم</button>'+((__wa && !__wa.connected) ? '<button class="btn" onclick="waCheckConnection()">تحقق من الربط</button>' : '')+'</div>'
+    + (__waCheck ? '<div style="margin-top:12px"><b class="small">جاهزية التفعيل:</b>'+__waCheck+'</div>' : '')
+    + '<p class="small muted" style="margin:10px 0 0">أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مسبقًا. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
   return h;
 }
 /* R35 (S12-D-02): the local city form is gone — the single
@@ -6065,6 +6085,71 @@ function saveSettings(){
   addLog('حدّث المالك إعدادات المنصة: عربون حجز الطاولة '+egp(dep)+(S.settings.newsVisible ? ' — قسم الأخبار: ظاهر للمستخدمين.' : ' — قسم الأخبار: مخفي.'));
   saveState(); render();
   toast('تم حفظ إعدادات المنصة — قيمة العربون الجديدة '+egp(dep)+' تظهر الآن في شاشة حجز الطاولات عند المستخدم.');
+}
+/* ---- تنبيهات واتساب: زرّا تفعيل/عدم تفعيل (Ahmed 2026-12-08 22:33) ----
+   الافتراضي غير مفعّل؛ الضغطة تفعّل مباشرة، ولو الربط مع Meta لسه
+   متعملش أول ضغطة تفتح صفحة التفعيل جاهزة على التأكيد بس. حارس
+   الرحلة الواحدة (D10): ضغطة ثانية أثناء رحلة جارية لا تفعل شيئًا،
+   ويُمسح الحارس عند النجاح والفشل معًا. */
+function waRefreshStatus(){
+  if(typeof apiGet !== 'function') return;
+  apiGet('/admin/whatsapp/status').then(function(st){ if(typeof W4 !== 'undefined' && W4) W4.waStatus = st; try{ render(); }catch(e){} }).catch(function(){ toast('تعذّر تحميل حالة واتساب.', true); });
+}
+function waEnable(){
+  if(guardOwnerOnly('تفعيل تنبيهات واتساب')) return;
+  if(window.__waBusy) return; window.__waBusy = true;
+  apiPost('/admin/whatsapp/enable', {}).then(function(res){
+    window.__waBusy = false;
+    if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+    if(res && res.needsConnection && res.activationUrl){
+      window.open(res.activationUrl, '_blank');
+      toast('الربط مع Meta لسه متعملش — اتفتحت صفحة التفعيل جاهزة على التأكيد. بعد ما تخلص الربط اضغط «تحقق من الربط» وبعدها «تفعيل».');
+    } else {
+      toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
+    }
+    try{ render(); }catch(e){}
+  }).catch(function(){
+    window.__waBusy = false;
+    toast('تعذّر تفعيل واتساب — حاول تاني.', true);
+  });
+}
+function waDisable(){
+  if(guardOwnerOnly('عدم تفعيل تنبيهات واتساب')) return;
+  if(window.__waBusy) return; window.__waBusy = true;
+  apiPost('/admin/whatsapp/disable', {}).then(function(res){
+    window.__waBusy = false;
+    if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+    toast('تم عدم تفعيل تنبيهات واتساب — مفيش أي رسالة واتساب هتتبعت، وإشعارات التطبيق بتكمل عادي.');
+    try{ render(); }catch(e){}
+  }).catch(function(){
+    window.__waBusy = false;
+    toast('تعذّر عدم تفعيل واتساب — حاول تاني.', true);
+  });
+}
+function waSaveNumber(){
+  if(guardOwnerOnly('تغيير رقم إرسال واتساب')) return;
+  var el = document.getElementById('wa-number');
+  var num = el ? String(el.value || '').replace(/[^0-9+]/g, '') : '';
+  if(!/^01[0-9]{9}$/.test(num)){ toast('أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01).', true); return; }
+  if(window.__waBusy) return; window.__waBusy = true;
+  apiPost('/admin/whatsapp/sender-number', {number: num}).then(function(res){
+    window.__waBusy = false;
+    if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+    toast('تم حفظ رقم إرسال واتساب: '+num+' — التنبيهات المعلّقة هتطلع من الرقم الجديد.');
+    try{ render(); }catch(e){}
+  }).catch(function(){
+    window.__waBusy = false;
+    toast('تعذّر حفظ الرقم — حاول تاني.', true);
+  });
+}
+function waCheckConnection(){
+  if(guardOwnerOnly('التحقق من ربط واتساب')) return;
+  apiPost('/admin/whatsapp/check-connection', {}).then(function(res){
+    if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+    if(res && res.connected) toast('الربط مع Meta تم — اضغط «تفعيل» لتفعيل القناة.');
+    else toast('الربط لسه متعملش — كمّل صفحة التفعيل الأول.', true);
+    try{ render(); }catch(e){}
+  }).catch(function(){ toast('تعذّر التحقق من الربط.', true); });
 }
 function subRevenue(){
   return S.businesses.reduce(function(a,b){
