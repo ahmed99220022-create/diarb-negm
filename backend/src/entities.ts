@@ -461,6 +461,19 @@ export class Vendor {
   @Column({ nullable: true }) imageUrl?: string;
   /** Working hours as shown on the business page, e.g. '10 صباحًا — 10 مساءً'. */
   @Column({ nullable: true }) hours?: string;
+  /** «فاتح دلوقتي» (better-features فكرة 5) — الحد الأدنى من ميزة
+   *  «مغلق/إجازة + مواعيد عمل» (فرع fix-f32-feat-vendorops غير
+   *  المدموج): workingDays أرقام أيام الأسبوع 0 = الأحد … 6 = السبت،
+   *  null = كل يوم؛ workingHours {from, to} "HH:MM" بتوقيت القاهرة،
+   *  null = بلا قيد ساعات؛ closedFrom/closedUntil نطاق إجازة
+   *  YYYY-MM-DD شامل الطرفين؛ closedReason يظهر للعميل والمحل في
+   *  إجازة. نفس الأسماء والدلالات في vendorops عشان الدمج الجاي.
+   *  Added by synchronize (NULL لكل الصفوف القديمة = فاتح على طول). */
+  @Column({ type: 'jsonb', nullable: true }) workingDays?: number[] | null;
+  @Column({ type: 'jsonb', nullable: true }) workingHours?: { from: string; to: string } | null;
+  @Column({ type: 'varchar', nullable: true }) closedFrom?: string | null;
+  @Column({ type: 'varchar', nullable: true }) closedUntil?: string | null;
+  @Column({ type: 'varchar', nullable: true }) closedReason?: string | null;
   @Column({ nullable: true }) city?: string;
   @Column({ nullable: true }) area?: string;
   /** Business contact mobile (mandatory at join-request time: 01 + 9 digits).

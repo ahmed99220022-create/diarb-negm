@@ -2329,6 +2329,10 @@ var view = {page:'home', cat:null, biz:null, q:''};
 var mapOrigin = '';      /* منطقة المستخدم المرجعية لترتيب «الأقرب» — '' تعني: من العنوان الافتراضي */
 var mapZoneFilter = 'all'; /* فلتر المنطقة المعروضة في القائمة: 'all' أو معرّف منطقة */
 var mapCatFilter = 'all';  /* فلتر القسم المعروض في القائمة: 'all' أو معرّف قسم */
+/* «فاتح دلوقتي» (better-features فكرة 5) — حالة شريحة الفلتر: صفحة
+   القسم وصفحة البحث، كل واحدة شريحتها الخاصة في شريط الفلاتر الموجود. */
+var catOpenNowOnly = false;
+var searchOpenNowOnly = false;
 var vendorTab = 'products';
 var adminTab = 'dash';
 var editingProd = null;
@@ -2564,6 +2568,23 @@ function catCardHTML(c){
   var col = c.color || '#11603f';
   return '<button class="cat-card" onclick="goCat(\''+c.id+'\')"><span class="cat-band" style="background:linear-gradient(140deg,'+col+','+shade(col)+')"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+bizCount(c.id)+' نشاط</span></span></button>';
 }
+/* «فاتح دلوقتي» (better-features فكرة 5) — شارة الفاتح/المغلق على
+   بطاقة التاجر، من closedStatus الحي اللي الخادم بيركبه على كل قراءة
+   تاجر. بلا closedStatus (بيانات محلية قديمة بلا مواعيد) مفيش شارة —
+   مش بنخترع حالة. isBizOpenNow: الفلتر — بلا بيانات مواعيد يبقى
+   فاتح (سلوك الخادم الافتراضي: اللي مظبطش حاجة فاتح على طول). */
+function isBizOpenNow(b){
+  if(!b) return false;
+  var cs = b.closedStatus;
+  if(!cs) return true;
+  return !cs.closed;
+}
+function openNowBadgeHTML(b){
+  var cs = b.closedStatus;
+  if(!cs) return '';
+  if(cs.closed) return ' <span class="pill pill-late">مغلق حاليًا</span>';
+  return ' <span class="pill pill-done">فاتح الآن</span>';
+}
 function bizCard(b){
   var c = catOf(b.cat);
   /* Final-audit W6 (D-W4-2) — the professional title before the
@@ -2580,7 +2601,7 @@ function bizCard(b){
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
     + '<div class="biz-body">'
     + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span></div>'
-    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(b.phone!=='—'?'<span>'+icon('tel')+esc(b.phone)+'</span>':'')+'</div>'
+    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(b.phone!=='—'?'<span>'+icon('tel')+esc(b.phone)+'</span>':'')+openNowBadgeHTML(b)+'</div>'
     + '<p>'+esc(b.desc)+'</p>'
     + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button></div>'
     + '</div></article>';
@@ -2693,7 +2714,7 @@ function renderMapPage(){
     list.forEach(function(b){
       var z = bizZoneId(b);
       h += '<article class="card biz-card">' + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-body">'
-        + '<b>' + esc(b.name) + '</b>'
+        + '<b>' + esc(b.name) + '</b>' + openNowBadgeHTML(b)
         + '<div class="biz-meta"><span>' + icon('pin') + esc(b.area) + '</span></div>'
         + '<div class="biz-meta"><span>المنطقة: ' + esc(z ? zoneName(z) : 'غير محددة من اسم المكان') + '</span>'
         + (z ? '<span>رسوم التوصيل ' + egp(zoneFee(z)) + ' — ≈ ' + zoneEtaMin(z) + ' دقيقة</span>' : '') + '</div>'
@@ -2714,10 +2735,17 @@ function renderSearchPage(){
   var q = (view.q||'').trim();
   var h = '<span id="resultsAnchor"></span><nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>نتائج البحث</span></nav>';
   h += '<form class="search-box" style="border:1.5px solid var(--line);max-width:640px;margin-bottom:18px" onsubmit="doSearch();return false" role="search">'
-     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>';
+     + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث عن نشاط أو منتج…" aria-label="بحث شامل" /><button type="submit">بحث</button></form>'
+     /* «فاتح دلوقتي» — شريحة واحدة تحت صندوق البحث: الفاتحين بس. */
+     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px"><button class="btn btn-sm' + (searchOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="searchOpenNowOnly=!searchOpenNowOnly;render()">فاتح دلوقتي</button></div>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في الأنشطة والمنتجات.</div>'; return h; }
   var bizRes = S.businesses.filter(function(b){ return b.active && (b.name.indexOf(q)>-1 || b.desc.indexOf(q)>-1 || (catOf(b.cat)&&catOf(b.cat).name.indexOf(q)>-1)); });
   var prodRes = S.products.filter(function(p){ var b = bizOf(p.biz); if(!b || !b.active) return false; return p.name.indexOf(q)>-1 || p.desc.indexOf(q)>-1; });
+  /* «فاتح دلوقتي» — الشريحة بتخفي المقفولين دلوقتي ومنتجاتهم معاهم. */
+  if(searchOpenNowOnly){
+    bizRes = bizRes.filter(function(b){ return isBizOpenNow(b); });
+    prodRes = prodRes.filter(function(p){ var b = bizOf(p.biz); return b && isBizOpenNow(b); });
+  }
   h += '<div class="sec-head" style="margin-top:4px"><h2>نتائج «'+esc(q)+'»</h2><span class="demo-badge">بحث</span><span class="line"></span><p>'+(bizRes.length+prodRes.length)+' نتيجة</p></div>';
   if(!bizRes.length && !prodRes.length){ h += '<div class="empty">لا توجد نتائج مطابقة. جرّب كلمات مثل: مشويات، صيدلية، ملعب، سماعات، أرز.</div>'; return h; }
   if(bizRes.length){ h += '<h3 style="margin:8px 0 10px">أنشطة</h3><div class="grid biz-grid">'; bizRes.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
@@ -4224,6 +4252,7 @@ function renderVendor(){
     + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs();render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
     + (vendorVis('sub') ? '<button class="tab-btn'+(vendorTab==='sub'?' active':'')+'" onclick="vendorTab=\'sub\';render()">الاشتراك الشهري</button>' : '')
     + '<button class="tab-btn'+(vendorTab==='reports'?' active':'')+'" onclick="vendorTab=\'reports\';render()">تقاريري</button>'
+    + '<button class="tab-btn'+(vendorTab==='hours'?' active':'')+'" onclick="vendorTab=\'hours\';render()">مواعيد العمل والإجازات</button>'
     + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
     + (vendorVis('ads') ? '<button class="tab-btn'+(vendorTab==='ads'?' active':'')+'" onclick="vendorTab=\'ads\';render()">الإعلانات المدفوعة ('+((S.adCampaignsAdmin||[]).filter(function(a){return a.biz===VENDOR_BIZ;}).length)+')</button>' : '')
     + ((vendorVis('team') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='team'?' active':'')+'" onclick="vendorTab=\'team\';render()">فريقي ('+teamOf(VENDOR_BIZ).length+')</button>' : '')
@@ -4250,8 +4279,12 @@ function renderVendor(){
      قيد أيضًا — كان غائبًا هنا فيُعاد ضبط vendorTab إلى 'products'
      (نموذج إضافة المنتج) بينما الزر نفسه يبقى مضاءً على 'reports'. */
   _vtAllowed.push('reports');
+  /* «فاتح دلوقتي» — «مواعيد العمل والإجازات» زرّه بلا قيد مثل
+     «تقاريري» أعلاه، فتبويبه بلا قيد أيضًا. */
+  _vtAllowed.push('hours');
   if(_vtAllowed.indexOf(vendorTab)<0) vendorTab = _vtAllowed.length ? _vtAllowed[0] : '';
   if(vendorTab==='reports') h += wfinMyReportHTML('vendor', 'تقاريري — مبيعات نشاطي وحجوزاته: المباعة والمؤكدة، والبانتظار، والمستردة');
+  else if(vendorTab==='hours') h += vendorHoursTab(b);
   else if(vendorTab==='products') h += vendorProducts(b);
   else if(vendorTab==='orders') h += vendorOrders(myOrders);
   else if(vendorTab==='payments') h += vendorPaymentsTab(b);
@@ -4269,6 +4302,57 @@ function renderVendor(){
   else if(vendorTab==='sub') h += vendorSub(b, sub);
   else h += '<div class="notice notice-gold">'+icon('info')+'<span><b>لا توجد تبويبات ظاهرة في لوحتك حاليًا.</b> أخفى مالك المنصة كل تبويبات لوحة صاحب النشاط من شاشة «الأدوار والصلاحيات» — تواصل مع الإدارة لإظهار ما تحتاجه.</span></div>';
   return h;
+}
+/* «فاتح دلوقتي» — مواعيد العمل والإجازات. صاحب النشاط يحدد أيام
+   وساعات عمله، ويقدر يقفل المحل لفترة (إجازة) بتاريخ بداية ونهاية
+   وسبب؛ الشارة على بطاقته وفلتر «فاتح دلوقتي» بيتحدثوا من الحالة
+   دي لحظيًا. اللي مظبطش حاجة فاتح على طول. */
+var VENDOR_WEEKDAYS = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+function vendorHoursTab(b){
+  var wd = Array.isArray(b.workingDays) ? b.workingDays : null;
+  var wh = (b.workingHours && typeof b.workingHours === 'object') ? b.workingHours : null;
+  var cs = b.closedStatus || null;
+  var h = '<section class="card form-card"><h2 style="margin-top:0">مواعيد العمل والإجازات</h2>'
+    + '<p class="muted" style="margin-top:0">حدد أيام وساعات عملك — بطاقتك بتظهر «فاتح الآن» أو «مغلق حاليًا»، وفلتر «فاتح دلوقتي» بيخفي محلك من النتائج والمحل مقفول.</p>'
+    + (cs && cs.closed ? '<div class="notice notice-red">'+icon('info')+'<span><b>محلك مقفول حاليًا.</b> '+esc(cs.messageAr||'')+'</span></div>' : '<div class="notice notice-gold">'+icon('info')+'<span>محلك <b>مفتوح</b> حاليًا حسب مواعيدك.</span></div>')
+    + '<div class="field"><label>أيام العمل</label><div style="display:flex;gap:8px;flex-wrap:wrap">'
+    + VENDOR_WEEKDAYS.map(function(name, i){ var on = !wd || wd.indexOf(i) > -1; return '<label class="small" style="display:flex;gap:4px;align-items:center"><input type="checkbox" class="vh-day" value="'+i+'"'+(on?' checked':'')+' /> '+name+'</label>'; }).join('')
+    + '</div><p class="small muted" style="margin:4px 0 0">علّم كل الأيام لو بتفتح كل يوم.</p></div>'
+    + '<div class="form-grid"><div class="field"><label for="vh-from">يفتح الساعة</label><input id="vh-from" type="time" value="'+esc(wh ? (wh.from||'') : '')+'" /></div>'
+    + '<div class="field"><label for="vh-to">يقفل الساعة</label><input id="vh-to" type="time" value="'+esc(wh ? (wh.to||'') : '')+'" /></div></div>'
+    + '<p class="small muted">سيب الساعتين فاضيين لو مفيش ساعات عمل محددة.</p>'
+    + '<div class="form-grid"><div class="field"><label for="vh-closed-from">إجازة من يوم</label><input id="vh-closed-from" type="date" value="'+esc(b.closedFrom||'')+'" /></div>'
+    + '<div class="field"><label for="vh-closed-until">إجازة حتى يوم</label><input id="vh-closed-until" type="date" value="'+esc(b.closedUntil||'')+'" /></div></div>'
+    + '<div class="field"><label for="vh-reason">سبب الإجازة (بيظهر للعميل — اختياري)</label><input id="vh-reason" value="'+esc(b.closedReason||'')+'" placeholder="مثال: سفر" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="saveVendorHours(\''+b.id+'\')">حفظ مواعيد العمل</button>'
+    + '<button class="btn btn-ghost" onclick="clearVendorVacation(\''+b.id+'\')">إنهاء الإجازة</button></div>'
+    + '</section>';
+  return h;
+}
+function saveVendorHours(bizId){
+  var days = [];
+  document.querySelectorAll('.vh-day:checked').forEach(function(c){ days.push(parseInt(c.value, 10)); });
+  var from = (document.getElementById('vh-from')||{}).value || '';
+  var to = (document.getElementById('vh-to')||{}).value || '';
+  var cf = (document.getElementById('vh-closed-from')||{}).value || '';
+  var cu = (document.getElementById('vh-closed-until')||{}).value || '';
+  var reason = ((document.getElementById('vh-reason')||{}).value || '').trim();
+  if(!days.length){ toast('اختر يوم عمل واحدًا على الأقل.', true); return; }
+  if((from && !to) || (!from && to)){ toast('حدد ساعتي الفتح والإغلاق معًا، أو سيبهما فاضيين.', true); return; }
+  if((cf && !cu) || (!cf && cu)){ toast('حدد تاريخي بداية الإجازة ونهايتها معًا، أو سيبهما فاضيين.', true); return; }
+  var payload = {workingDays: (days.length === 7 ? null : days), workingHours: (from && to) ? {from: from, to: to} : null, closedFrom: cf || null, closedUntil: cu || null, closedReason: reason || null};
+  apiPatch('/vendors/' + bizId, payload).then(function(v){
+    try{ upsertBizFromServer(v); }catch(e){}
+    render();
+    toast('تم حفظ مواعيد العمل والإجازات.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر حفظ مواعيد العمل — حاول مرة أخرى.'), true); });
+}
+function clearVendorVacation(bizId){
+  apiPatch('/vendors/' + bizId, {closedFrom: null, closedUntil: null, closedReason: null}).then(function(v){
+    try{ upsertBizFromServer(v); }catch(e){}
+    render();
+    toast('تم إنهاء الإجازة — محلك مفتوح حسب مواعيد عملك.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'تعذّر إنهاء الإجازة.'), true); });
 }
 /* ================= إدارة فريق صاحب النشاط — موظفون بصلاحيات محددة =================
    صاحب النشاط لا يشارك كلمة مروره أبدًا: كل عضو فريق يدخل بحسابه الخاص
@@ -18325,6 +18409,8 @@ function renderCatPage(){
   if(!c) return '<div class="empty">القسم غير موجود.</div>';
   if(c.id==='news' && !(S.settings && S.settings.newsVisible)) return '<div class="empty">قسم الأخبار والفعاليات مخفي حاليًا بقرار من مالك المنصة.<br /><br /><button class="btn btn-green btn-sm" onclick="goHome()">الرئيسية</button></div>';
   var list = S.businesses.filter(function(b){return b.cat===c.id && b.active && b.id!=='b-cls2' && b.reviewStatus!=='pending' && b.reviewStatus!=='rejected';});
+  /* «فاتح دلوقتي» — شريحة الفلتر بتخفي المقفولين دلوقتي من القائمة. */
+  if(catOpenNowOnly) list = list.filter(function(b){ return isBizOpenNow(b); });
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+esc(c.name)+'</span></nav>';
   /* R46 (owner-options S9): owner preview banner + way back to the
      panel. The extras banner (w46ReadOnlyExtras) sits further down
@@ -18335,7 +18421,9 @@ function renderCatPage(){
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   if(c.id==='doctors'){ h += extras; }
   if(!list.length && c.id!=='doctors'){ h += '<div class="empty">لا توجد أنشطة مفعّلة في هذا القسم بعد. يمكن للإدارة إضافة صاحب نشاط جديد من لوحة تحكم المنصة.</div>'; if(c.id!=='doctors') h += extras; return h; }
-  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div></section>';
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div>'
+    /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
+    + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
   if(list.length){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){ h += bizCard(withColor(b)); });
@@ -20685,6 +20773,15 @@ function srvVendorToBiz(v){
        الخادم، وإلا ما في المرآة، وإلا الافتراضي 30/30 دقيقة. */
     prepMinutes: (v.prepMinutes == null ? (((bizOf(v.id) || {}).prepMinutes ?? 30)) : v.prepMinutes),
     pickupWindowMinutes: (v.pickupWindowMinutes == null ? (((bizOf(v.id) || {}).pickupWindowMinutes ?? 30)) : v.pickupWindowMinutes),
+    /* «فاتح دلوقتي» — مواعيد العمل والإجازة + حالة الفتح الحية من
+       الخادم؛ إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا
+       تحملها دائمًا). */
+    workingDays: Array.isArray(v.workingDays) ? v.workingDays.slice() : (((bizOf(v.id) || {}).workingDays) || null),
+    workingHours: (v.workingHours && typeof v.workingHours === 'object') ? { from: (v.workingHours.from || ''), to: (v.workingHours.to || '') } : (((bizOf(v.id) || {}).workingHours) || null),
+    closedFrom: (v.closedFrom !== undefined ? (v.closedFrom || null) : (((bizOf(v.id) || {}).closedFrom) || null)),
+    closedUntil: (v.closedUntil !== undefined ? (v.closedUntil || null) : (((bizOf(v.id) || {}).closedUntil) || null)),
+    closedReason: (v.closedReason !== undefined ? (v.closedReason || null) : (((bizOf(v.id) || {}).closedReason) || null)),
+    closedStatus: v.closedStatus || (((bizOf(v.id) || {}).closedStatus) || null),
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))  };
 }
 /* R35 (D-MOB-1): مفتاح مقارنة مشتق من اسم المنتج — منتجا تاجرين
