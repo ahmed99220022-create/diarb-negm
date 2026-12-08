@@ -5966,6 +5966,7 @@ function adminMerchants(){
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon(catOf(b.cat)?catOf(b.cat).icon:'store')+'</span>'
       + '<div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + trustBadgeHTML(b.id) + '<br />'
       + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+' — '+esc(b.phone)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span><br />'
+      + (b.recruiterId ? '<span class="small">الموظف اللي جاب التاجر: <b>'+esc(empCommEmpName(b.recruiterId))+'</b></span><br />' : '')
       + '<span class="small"><button class="btn btn-ghost btn-sm" onclick="adminTab=\'trust\';render()">إدارة التوثيق والشارات</button> <button class="btn btn-ghost btn-sm" onclick="w14GoTab(\'subs\',\'' + b.id + '\')">عرض اشتراك هذا النشاط</button></span><br />'
       + '<span class="small">نموذج الإيراد: </span>'+(revHasSub(b) ? subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading') : '')+' <span class="small muted">('+revTermsText(b)+')</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
       + '<div class="row-actions"><label style="display:inline-flex;gap:8px;align-items:center;font-weight:800;font-size:.88rem"><span class="switch"><input type="checkbox" '+(b.active?'checked':'')+' onchange="toggleMerchant(\''+b.id+'\',this.checked,this)" /><span class="tr"></span></span>'+(b.active?'الحساب نشط':'الحساب معطّل')+'</label>'
@@ -8892,7 +8893,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    الحذف. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -8967,6 +8968,7 @@ function adminRoles(){
     + '<div class="field"><label for="emp-f-hire">تاريخ التعيين</label><input id="emp-f-hire" type="date" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="onleave">إجازة</option></select></div>'
     + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات)</label><select id="emp-f-role"><option value="">لا دور مُسندًا — بلا صلاحيات</option>'+S.roles.map(function(x){ return '<option value="'+x.id+'">'+esc(x.name)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="emp-f-commrate">نسبة عمولة التجار اللي جابهم (%) — يحددها المالك (تتغير براحتك وتسري من تاريخ التغيير لقدام)</label><input id="emp-f-commrate" type="number" min="0" max="100" step="0.5" placeholder="مثال: 2" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveEmployeeForm()">حفظ سجل الموظف</button><button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته. عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة، ويُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
   h += '<div class="sec-head"><h2>الموظفون وإسناد الأدوار</h2><span class="demo-badge">موظفون مسجَّلون</span><span class="line"></span></div><div class="grid" style="gap:10px">';
@@ -9133,6 +9135,17 @@ function openEmpForm(empId){
   set('emp-f-id', e.id); set('emp-f-name', e.name); set('emp-f-title', e.title||'');
   set('emp-f-dept', e.deptId||''); set('emp-f-manager', e.managerId||'');
   set('emp-f-hire', e.hireDate||''); set('emp-f-status', e.status||'active'); set('emp-f-role', e.roleId||'');
+  /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — النسبة
+     الحالية من الخادم (موظف خادم بس — id بصيغة UUID). */
+  var __crEl = document.getElementById('emp-f-commrate'); if(__crEl) __crEl.value = '';
+  window.__empCommRateLoaded = null;
+  if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(e.id)){
+    apiGet('/admin/employees/' + e.id + '/commission-rate').then(function(rr){
+      var n = document.getElementById('emp-f-commrate');
+      if(n && rr && rr.currentRate !== undefined && rr.currentRate !== null) n.value = rr.currentRate;
+      window.__empCommRateLoaded = (rr && rr.currentRate !== undefined && rr.currentRate !== null) ? Number(rr.currentRate) : 0;
+    }).catch(function(){});
+  }
   var n2 = document.getElementById('emp-f-name'); if(n2) n2.focus();
   toast('عدّل بيانات '+e.name+' في النموذج ثم اضغط «حفظ سجل الموظف».');
 }
@@ -9140,6 +9153,7 @@ function clearEmployeeForm(){
   var set = function(id, v){ var n = document.getElementById(id); if(n) n.value = v; };
   set('emp-f-id', ''); set('emp-f-name', ''); set('emp-f-title', '');
   set('emp-f-manager', ''); set('emp-f-status', 'active'); set('emp-f-role', '');
+  set('emp-f-commrate', ''); window.__empCommRateLoaded = null;
 }
 /* حفظ سجل موظف (إضافة أو تعديل) — يتحقق قبل أي تغيير (نمط QA-fix M21). */
 function saveEmployeeForm(){
@@ -9172,6 +9186,23 @@ function saveEmployeeForm(){
     saveState(); render();
     openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>أُضيف الموظف — كلمة مروره المؤقتة</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> أصبح في سجلات الشركة ويستطيع الدخول بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(temp)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ سيُجبر على تغييرها عند أول دخول، ويمكنك إعادة تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقته.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
   }
+  /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — حفظ
+     النسبة على الخادم إن تغيّرت (موظف خادم بس — id بصيغة UUID؛ موظف محلي
+     جديد بلا سجل خادم بعد تُضبط نسبته لاحقًا من بطاقته). */
+  try{
+    var crEl = document.getElementById('emp-f-commrate');
+    var crVal = crEl ? crEl.value.trim() : '';
+    if(crVal !== '' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)){
+      var crNum = parseFloat(crVal);
+      if(!isNaN(crNum) && crNum >= 0 && crNum <= 100 && crNum !== window.__empCommRateLoaded){
+        apiPatch('/admin/employees/' + id + '/commission-rate', {ratePercent: crNum}).then(function(){
+          window.__empCommRateLoaded = crNum;
+          addLog('حدّد المالك نسبة عمولة التجار اللي جابهم للموظف '+name+': '+crNum+'% — تسري من النهارده لقدام، والطلبات القديمة بنسبتها القديمة.');
+          toast('تم حفظ نسبة عمولة الموظف '+crNum+'%.');
+        }).catch(function(err){ toast('تعذّر حفظ نسبة العمولة: ' + srvErrMsg(err, 'حاول مرة أخرى.'), true); });
+      }
+    }
+  }catch(e){}
 }
 /* تغيير حالة حساب موظف (نشط/موقوف/إجازة) — الإيقاف يمنعه من تنفيذ أفعال
    إدارية عبر وضع «تصرّف كموظف» حتى إعادة تفعيله (يُفحص في startActAs لاحقًا
@@ -13867,6 +13898,10 @@ function w18HasReportsPerm(){
 }
 function adminTabVisible(tab){
   var d = ADMIN_TAB_DOMAINS[tab];
+  /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — التبويب
+     يظهر لمن يحمل employee_commissions.view أو manage (المالك دائمًا)؛
+     الخادم نفسه يفرض سكوب الموظف على القراءة. */
+  if(tab === 'empcomm') return canNow('employee_commissions','r') || canNow('employee_commissions','m');
   if(d === undefined) return true;
   if(d === null) return true;
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
@@ -19035,7 +19070,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -19073,6 +19108,7 @@ function renderAdmin(){
   else if(adminTab==='resprices' && typeof adminResPrices==='function') h += adminResPrices();
   else if(adminTab==='prodreview') h += adminProdReview();
   else if(adminTab==='finance') h += adminFinance();
+  else if(adminTab==='empcomm') h += adminEmpComm();
   else if(adminTab==='pendreceipts') h += adminPendingReceipts();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
@@ -19262,6 +19298,81 @@ function adminHosting(){
     h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>طلب تغيير مزود معلّق.</b><br />المزود: <b>' + esc(pend.provider || '') + '</b> — الرابط: <b dir="ltr">' + esc(pend.newBaseUrl || '') + '</b><br />فُحص /health بتاريخ ' + esc((pend.healthCheckedAt || '').slice(0, 10)) + ' — النتيجة: سليم. طُلب بتاريخ ' + esc((pend.requestedAt || '').slice(0, 10)) + '.<br />' + esc(pend.noteAr || '') + '</span></div>';
   }
   h += '</section>';
+/* ---------- عمولات الموظفين على التجار اللي جابهم (Ahmed 2026-12-08 19:01) ---------- */
+/* حالة التقرير: آخر بيانات من الخادم + الفلاتر. الموظف يرى تقريره هو بس
+   (الخادم يفرض النطاق)؛ المالك يرى الكل مع فلتر الموظف/التاجر/الفترة. */
+var EMPCOMM = {data: null, loading: false, error: null, emp: '', vendor: '', from: '', to: ''};
+function empCommLoad(){
+  if(EMPCOMM.loading) return;
+  EMPCOMM.loading = true; EMPCOMM.error = null;
+  var q = [];
+  if(EMPCOMM.emp) q.push('employeeId=' + encodeURIComponent(EMPCOMM.emp));
+  if(EMPCOMM.vendor) q.push('vendorId=' + encodeURIComponent(EMPCOMM.vendor));
+  if(EMPCOMM.from) q.push('from=' + encodeURIComponent(EMPCOMM.from));
+  if(EMPCOMM.to) q.push('to=' + encodeURIComponent(EMPCOMM.to));
+  apiGet('/admin/employee-commissions' + (q.length ? '?' + q.join('&') : '')).then(function(d){
+    EMPCOMM.data = d; EMPCOMM.loading = false;
+    try{ render(); }catch(e){}
+  }).catch(function(e){
+    EMPCOMM.data = null; EMPCOMM.loading = false;
+    EMPCOMM.error = (e && e.status === 403) ? 'لا تملك صلاحية عرض عمولات الموظفين.' : 'تعذّر تحميل التقرير — حاول مرة أخرى.';
+    try{ render(); }catch(e2){}
+  });
+}
+function empCommSetFilter(){
+  var ge = function(id){ var n = document.getElementById(id); return n ? n.value : ''; };
+  EMPCOMM.emp = ge('empc-f-emp'); EMPCOMM.vendor = ge('empc-f-vendor');
+  EMPCOMM.from = ge('empc-f-from'); EMPCOMM.to = ge('empc-f-to');
+  EMPCOMM.data = null;
+  empCommLoad();
+}
+function empCommMarkPaid(empId){
+  if(guardOwnerOnly('تعليم عمولة موظف «اتدفعت»')) return;
+  if(!EMPCOMM.from || !EMPCOMM.to){ toast('حدّد فترة «من» و«إلى» أولًا — التعليمة تُسجَّل على هذه الفترة بالذات.', true); return; }
+  apiPost('/admin/employee-commissions/' + empId + '/mark-paid', {from: EMPCOMM.from, to: EMPCOMM.to}).then(function(){
+    addLog('علّم المالك عمولة الموظف عن الفترة من ' + EMPCOMM.from + ' إلى ' + EMPCOMM.to + ' بأنها «اتدفعت» — الدفع نفسه تم برّه التطبيق، وهذا سجل إثبات فقط.');
+    toast('تم تعليم الفترة «اتدفعت».');
+    empCommLoad();
+  }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر تعليم الفترة «اتدفعت».'), true); });
+}
+function adminEmpComm(){
+  var isOwner = !!(typeof S !== 'undefined' && S && S.isOwner);
+  if(!EMPCOMM.data && !EMPCOMM.loading && !EMPCOMM.error) empCommLoad();
+  var h = '<p class="muted" style="margin-top:0">عمولة كل موظف على طلبات التجار اللي جابهم: <b>الصافي = المنفذ − المسترد</b>، والعمولة المستحقة = مجموع (قيمة كل طلب منفذ × نسبة الموظف وقت الطلب) − (كل استرداد معتمد × النسبة وقت اعتماده). النسبة تتغير من بطاقة الموظف وتسري من تاريخ التغيير لقدام — الطلبات القديمة بنسبتها القديمة. المعلّق (بانتظار تأكيد الدفع) لا يدخل الصافي ولا العمولة، والملغي لا يُحسب أصلًا. الدفع نفسه برّه التطبيق — «اتدفعت» سجل إثبات فقط.</p>';
+  var empOpts = '<option value="">كل الموظفين</option>' + empCommActiveEmployees().map(function(e){ return '<option value="'+e.id+'"'+(EMPCOMM.emp===e.id?' selected':'')+'>'+esc(e.name||'')+'</option>'; }).join('');
+  var vendorOpts = '<option value="">كل التجار</option>';
+  (EMPCOMM.data && EMPCOMM.data.employees || []).forEach(function(emp){ (emp.vendors||[]).forEach(function(v){ vendorOpts += '<option value="'+v.vendorId+'"'+(EMPCOMM.vendor===v.vendorId?' selected':'')+'>'+esc(v.vendorName)+'</option>'; }); });
+  h += '<section class="card form-card" style="margin-bottom:14px"><div class="form-grid">'
+    + (isOwner ? '<div class="field"><label for="empc-f-emp">الموظف</label><select id="empc-f-emp">'+empOpts+'</select></div>' : '')
+    + '<div class="field"><label for="empc-f-vendor">التاجر</label><select id="empc-f-vendor">'+vendorOpts+'</select></div>'
+    + '<div class="field"><label for="empc-f-from">من</label><input id="empc-f-from" type="date" value="'+esc(EMPCOMM.from)+'" /></div>'
+    + '<div class="field"><label for="empc-f-to">إلى</label><input id="empc-f-to" type="date" value="'+esc(EMPCOMM.to)+'" /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="empCommSetFilter()">عرض التقرير</button><button class="btn btn-ghost" onclick="EMPCOMM.emp=\'\';EMPCOMM.vendor=\'\';EMPCOMM.from=\'\';EMPCOMM.to=\'\';EMPCOMM.data=null;empCommLoad()">مسح الفلاتر</button></div></section>';
+  if(EMPCOMM.loading && !EMPCOMM.data) return h + '<div class="empty">جارٍ تحميل التقرير من المنصة…</div>';
+  if(EMPCOMM.error) return h + '<div class="empty">' + esc(EMPCOMM.error) + '</div>';
+  var d = EMPCOMM.data;
+  if(!d) return h + '<div class="empty">لا توجد بيانات بعد.</div>';
+  var t = d.totals || {};
+  h += '<div class="grid bucket-grid">'
+    + '<div class="card bucket"><h4>المنفذ</h4><span class="amt">'+egp(Number(t.executedTotal||0))+'</span><div class="small muted">'+fmt(t.executedCount||0)+' طلب</div></div>'
+    + '<div class="card bucket"><h4>المعلّق (بانتظار تأكيد الدفع)</h4><span class="amt">'+egp(Number(t.pendingTotal||0))+'</span><div class="small muted">'+fmt(t.pendingCount||0)+' طلب — لا يدخل الصافي ولا العمولة</div></div>'
+    + '<div class="card bucket"><h4>المسترد (معتمد)</h4><span class="amt">'+egp(Number(t.refundedTotal||0))+'</span><div class="small muted">'+fmt(t.refundedCount||0)+' استرداد</div></div>'
+    + '<div class="card bucket"><h4>الصافي (منفذ − مسترد)</h4><span class="amt">'+egp(Number(t.net||0))+'</span></div>'
+    + '<div class="card bucket"><h4>العمولة المستحقة</h4><span class="amt">'+egp(Number(t.commission||0))+'</span></div>'
+    + '</div>';
+  if(!(d.employees||[]).length) return h + '<div class="empty">لا توجد عمولات في هذا النطاق بعد — جرّب توسيع الفترة أو مسح الفلاتر.</div>';
+  d.employees.forEach(function(emp){
+    h += '<div class="sec-head"><h2>'+esc(emp.employeeName||'')+' — النسبة الحالية '+fmt(emp.currentRate)+'%</h2><span class="line"></span><p>الصافي '+egp(Number(emp.net||0))+' — العمولة '+egp(Number(emp.commission||0))+'</p></div>';
+    if((emp.paidPeriods||[]).length){
+      h += '<p class="small">فترات معلَّمة «اتدفعت»: ' + emp.paidPeriods.map(function(p){ return esc(p.fromDate)+' إلى '+esc(p.toDate); }).join('، ') + '</p>';
+    }
+    if(isOwner) h += '<p><button class="btn btn-gold btn-sm" onclick="empCommMarkPaid(\''+emp.employeeId+'\')">تعليم الفترة المحددة «اتدفعت»</button> <span class="small muted">تُعلَّم فترة «من–إلى» المحددة في الفلاتر أعلاه لهذا الموظف.</span></p>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>التاجر</th><th>المنفذ (عدد)</th><th>المنفذ (ج.م)</th><th>المعلّق (عدد)</th><th>المعلّق (ج.م)</th><th>المسترد (عدد)</th><th>المسترد (ج.م)</th><th>الصافي (ج.م)</th><th>النسب المستخدمة</th><th>العمولة (ج.م)</th></tr></thead><tbody>';
+    (emp.vendors||[]).forEach(function(v){
+      h += '<tr><td><b>'+esc(v.vendorName)+'</b></td><td>'+fmt(v.executedCount)+'</td><td><b>'+egp(Number(v.executedTotal||0))+'</b></td><td>'+fmt(v.pendingCount)+'</td><td>'+egp(Number(v.pendingTotal||0))+'</td><td>'+fmt(v.refundedCount)+'</td><td>'+egp(Number(v.refundedTotal||0))+'</td><td><b>'+egp(Number(v.net||0))+'</b></td><td>'+((v.ratesUsed||[]).map(function(r){ return fmt(r)+'%'; }).join('، ')||'—')+'</td><td><b>'+egp(Number(v.commission||0))+'</b></td></tr>';
+    });
+    h += '</tbody></table></section>';
+  });
   return h;
 }
 /* ---------- العمولات والمتابعة: صلاحية مالك فقط + متابعة المبيعات والمشاهدات ---------- */
@@ -20521,6 +20632,8 @@ function srvVendorToBiz(v){
     active: (typeof v.active === 'boolean') ? v.active : (v.status === 'approved'), status: v.status || '',
     commissionPercent: parseFloat(v.commissionPercent) || 0,
     commissionExplicit: !!v.commissionExplicit,
+    /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — الجالب. */
+    recruiterId: v.recruitedByEmployeeId || null,
     /* REV-W2: نموذج الإيراد — من الخادم، وإلا ما في المرآة، وإلا يحسمه bizRevenueModel. */
     revenueModel: (v.revenueModel ? String(v.revenueModel) : ((bizOf(v.id) || {}).revenueModel || undefined)),
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
@@ -20650,7 +20763,9 @@ function srvVendorToJoinReq(v){
     cat: (S.catByUuid && S.catByUuid[v.categoryId]) || '', detail: v.description || '',
     status: v.status || 'pending', time: v.createdAt ? w3FmtCairoDate(v.createdAt) : '',
     subAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
-    commRate: parseFloat(v.commissionPercent) || 0, revenueModel: v.revenueModel || undefined, hours: v.hours || '', area: v.area || '', city: v.city || ''
+    commRate: parseFloat(v.commissionPercent) || 0, revenueModel: v.revenueModel || undefined, hours: v.hours || '', area: v.area || '', city: v.city || '',
+    /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — الجالب. */
+    recruiterId: v.recruitedByEmployeeId || null
   };
 }
 function mergeServerJoinRequests(list){
@@ -20858,6 +20973,33 @@ submitAdvertise = function(){
 /* قيم نموذج الاعتماد المكتوبة (قسم النشر/الاشتراك/العمولة) تُحفظ عند كل إدخال
    في JR_FORM حتى لا تمسحها أي إعادة رسم أثناء كتابة المالك — تُستعاد كما هي
    عند إعادة بناء التبويب، والتبويب لا يُعاد بناؤه من حدث كتابة نفسه */
+/* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — قائمة
+   «الموظف اللي جاب التاجر» من الموظفين النشطين (S.employees مرآة الإقلاع
+   من /auth/employees: {id, name, title, status})، والاسم يُحلّ منها. */
+var __empCommEmpsLoading = false;
+function empCommActiveEmployees(){
+  var list = (typeof S !== 'undefined' && Array.isArray(S.employees)) ? S.employees : [];
+  return list.filter(function(e){ return e && e.id && (e.status === undefined || e.status === 'active'); });
+}
+function empCommEmpName(id){
+  var e = null;
+  if(typeof S !== 'undefined' && Array.isArray(S.employees)) S.employees.forEach(function(x){ if(x && x.id === id) e = x; });
+  return e ? (e.name || e.fullName || '') : '';
+}
+function empCommRecruiterOptions(selectedId){
+  return empCommActiveEmployees().map(function(e){
+    return '<option value="'+e.id+'"'+(String(selectedId)===String(e.id) ? ' selected' : '')+'>'+esc(e.name || '')+(e.title ? ' — '+esc(e.title) : '')+'</option>';
+  }).join('');
+}
+function empCommEnsureEmployees(){
+  if(__empCommEmpsLoading) return;
+  if(typeof S !== 'undefined' && Array.isArray(S.employees) && S.employees.length) return;
+  __empCommEmpsLoading = true;
+  try{
+    if(typeof w8LoadActAsEmployees === 'function'){ w8LoadActAsEmployees(); __empCommEmpsLoading = false; return; }
+  }catch(e){}
+  __empCommEmpsLoading = false;
+}
 var JR_FORM = {};
 function jrFormInput(id){
   var s = document.getElementById('jr-sub-' + id);
@@ -20869,10 +21011,13 @@ function jrFormInput(id){
   if(k){ for(var i = 0; i < k.selectedOptions.length; i++){ if(k.selectedOptions[i].value) cats.push(k.selectedOptions[i].value); } }
   var _rm = null;
   try{ var _rmEl = document.querySelector('input[name="jr-model-' + id + '"]:checked'); if(_rmEl) _rm = _rmEl.value; }catch(e){}
-  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, model: _rm || undefined, cat: cats.length ? cats : (k ? k.value : undefined), cats: cats};
+  var rc = document.getElementById('jr-recruiter-' + id);
+  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, model: _rm || undefined, cat: cats.length ? cats : (k ? k.value : undefined), cats: cats, recruiter: rc ? rc.value : undefined};
 }
 adminJoinRequests = function(){
   if(guardOwnerOnly('اعتماد طلبات الانضمام')) return '<div class="empty">هذا القسم خاص بمالك المنصة فقط.</div>';
+  /* عمولة الموظف على التجار اللي جابهم — قائمة الموظفين للجالب. */
+  try{ if(typeof empCommEnsureEmployees === 'function') empCommEnsureEmployees(); }catch(e){}
   var list = joinStore().filter(function(r){ return !(r.type==='deliver' && !r.serverJoinSent); });
   var h = '<p class="muted" style="margin-top:0">طلبات المستخدمين للانضمام (بيع على المنصة / توصيل طلبات). الاعتماد أو الرفض قرارك اليدوي فقط — لا يُفعَّل أي حساب تلقائيًا. <b>ومع كل اعتماد أنت من يحدد بنفسك قيمة الاشتراك الشهري ونسبة عمولة الشراء الأونلاين لهذا النشاط</b> — حتى لو النسبة صفر، الاعتماد ييجي منك هنا ويتسجل باسمك ووقته. الحجوزات بالاشتراك فقط، والعمولة على الشراء الأونلاين فقط.</p>';
   if(!list.length) return h + '<div class="empty">لا توجد طلبات انضمام بعد.</div>';
@@ -20886,18 +21031,22 @@ adminJoinRequests = function(){
     var jrSaved = JR_FORM[r.id] || null;
     var jrSubVal = (jrSaved && jrSaved.sub !== undefined) ? jrSaved.sub : defSub;
     var jrCommVal = (jrSaved && jrSaved.comm !== undefined) ? jrSaved.comm : (globalCommRate()===null?'':globalCommRate());
-    var jrCatVal = (jrSaved && jrSaved.cats) ? jrSaved.cats : ((jrSaved && jrSaved.cat) ? (Array.isArray(jrSaved.cat) ? jrSaved.cat : [jrSaved.cat]) : (r.cat ? [r.cat] : [])); /* R35 F-Ads (N46): array of sections, never a single 'food' default */    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
+    var jrCatVal = (jrSaved && jrSaved.cats) ? jrSaved.cats : ((jrSaved && jrSaved.cat) ? (Array.isArray(jrSaved.cat) ? jrSaved.cat : [jrSaved.cat]) : (r.cat ? [r.cat] : [])); /* R35 F-Ads (N46): array of sections, never a single 'food' default */
+    /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — الجالب
+       المختار يُستعاد من JR_FORM بعد أي إعادة رسم. */
+    var jrRecVal = (jrSaved && jrSaved.recruiter !== undefined && jrSaved.recruiter !== null) ? jrSaved.recruiter : (r.recruiterId || '');    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
     var jrCurModel = revIsBookingCat(r.cat) ? 'subscription' : revNormModel((jrSaved && jrSaved.model) || r.revenueModel || 'subscription');
       + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + esc(r.phone) : '') + '</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>' + esc(r.bizName) + '</b></span><br />' : '')
       + (r.type === 'sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>' + esc(catOf(r.cat).name) + '</b></span><br />' : '')
-      + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: ' + revTermsText({revenueModel: r.revenueModel, subscriptionAmount: (r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub), commissionPercent: (r.commRate !== undefined && r.commRate !== null ? r.commRate : null), cat: r.cat}) + '' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + '</span><br />' : '')
+      + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: ' + revTermsText({revenueModel: r.revenueModel, subscriptionAmount: (r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub), commissionPercent: (r.commRate !== undefined && r.commRate !== null ? r.commRate : null), cat: r.cat}) + '' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + (r.recruiterId ? ' — الموظف اللي جاب التاجر: <b>' + esc(empCommEmpName(r.recruiterId)) + '</b>' : '') + '</span><br />' : '')
       + (r.detail ? '<span class="small muted">' + esc(r.detail) + '</span><br />' : '')
       + '<span class="small muted">' + esc(r.time || '') + '</span></div>'
       + (r.status === 'pending' ? '<div class="row-actions">'
         + (r.type === 'sell' ? '<label class="small" style="font-weight:800">أقسام النشر عند القبول (اختر واحدًا أو أكثر — أو «الكل») <select multiple size="6" id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\');revJrCatChanged(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + '<option value="all"' + (jrCatVal.indexOf('all') > -1 ? ' selected' : '') + '>الكل — كل الأقسام</option>' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal.indexOf(c.id) > -1 ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>' + revModelChoiceHTML('jr', r.id, jrCurModel, revIsBookingCat(r.cat))
           + '<span id="jr-sub-wrap-' + r.id + '"' + ((jrCurModel === 'subscription' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-' + r.id + '" type="number" min="0" step="10" value="' + jrSubVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
-          + '<span id="jr-comm-wrap-' + r.id + '"' + ((jrCurModel === 'commission' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-' + r.id + '" type="number" min="0" max="100" step="0.5" value="' + jrCommVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>' : '')
+          + '<span id="jr-comm-wrap-' + r.id + '"' + ((jrCurModel === 'commission' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-' + r.id + '" type="number" min="0" max="100" step="0.5" value="' + jrCommVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
+          + '<label class="small" style="font-weight:800">الموظف اللي جاب التاجر <select id="jr-recruiter-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)"><option value="">مباشر / مفيش موظف</option>' + empCommRecruiterOptions(jrRecVal) + '</select></label>' : '')
         + '<button class="btn btn-green btn-sm" data-enter-action onclick="approveJoinRequest(\'' + r.id + '\')">' + (r.type === 'sell' ? 'قبول واعتماد الاشتراك والعمولة وفتح النشر' : 'قبول ومنح الإمكانية') + '</button><button class="btn btn-danger btn-sm" onclick="rejectJoinRequest(\'' + r.id + '\')">رفض</button></div>' : '')
       + (r.status === 'approved' && r.type === 'sell' ? '<div class="row-actions"><button class="btn btn-ghost btn-sm" onclick="w14GoTab(\'grants\',\'' + r.id + '\')">فتح نشاطه في منح الصلاحيات</button></div>' : '')
       + '</div>';
@@ -20954,6 +21103,11 @@ approveJoinRequest = function(id){
   if(r.planId) approveBody.planId = r.planId;
   else if(plan && plan.id) approveBody.planId = plan.id;
   if(jrModel === 'commission') delete approveBody.planId;
+  /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01): الجالب
+     المختار من القائمة — فاضي يعني «مباشر / مفيش موظف» (null). */
+  var recEl = document.getElementById('jr-recruiter-' + id);
+  var recruiterId = recEl ? recEl.value : ((typeof JR_FORM !== 'undefined' && JR_FORM[id] && JR_FORM[id].recruiter) || '');
+  approveBody.recruitedByEmployeeId = recruiterId || null;
   var w14DoApprove = function(){
   apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0}).catch(function(perr){ if(perr && perr.status === 409) return {w14Already: true}; throw perr; }).then(function(res){
     if(res && res.vendor) upsertBizFromServer(res.vendor);
@@ -20976,6 +21130,9 @@ approveJoinRequest = function(id){
     if(!S.subs[id]) S.subs[id] = {status: w6DerivedSubStatus(id), amount: subAmt, comm: commRate, commExplicit: true, graceExtra:0, reminders:0, lastReminder:''};
     else { S.subs[id].amount = subAmt; S.subs[id].comm = commRate; S.subs[id].commExplicit = true; }
     r.status = 'approved'; r.subAmount = subAmt; r.commRate = commRate; r.revenueModel = jrModel;
+    /* عمولة الموظف على التجار اللي جابهم — الجالب يُحفظ على الطلب لعرضه. */
+    r.recruiterId = recruiterId || null;
+    addLog('الموظف اللي جاب التاجر «' + r.bizName + '»: ' + (recruiterId ? '«' + empCommEmpName(recruiterId) + '» — عمولته على طلبات هذا التاجر تُحسب من نسبة عمولته.' : 'مباشر — مفيش موظف جابه.'));
     try{ if(S.subs[id]) S.subs[id].revenueModel = jrModel; var _ab2 = bizOf(id); if(_ab2) _ab2.revenueModel = jrModel; }catch(e){}
     addLog('اعتمد المالك طلب «' + r.bizName + '» وحدّد له بنفسه: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + ' وفتح له النشر في قسم «' + w15RespCatName + '» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
     if(typeof notify === 'function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + '، وفُتحت لك صلاحية النشر في قسم «' + w15RespCatName + '» — نشاطك ظاهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي».', null, r.userId || null);

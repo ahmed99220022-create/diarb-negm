@@ -12,8 +12,8 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min } from 'class-validator';
+import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
+import { IsString, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min, Max } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
@@ -22,7 +22,9 @@ import {
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
-  ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,} from '../entities';
+  ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,
+  // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
+  RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
@@ -33,6 +35,14 @@ import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../r
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
+/** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+ *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
+import { computeEmployeeCommission, rateAt } from '../employee-commission';
+import type { CommissionRateRow } from '../employee-commission';
+/** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
+ *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
+ *  النشاط. أي تغيير هناك يجب أن ينعكس هنا. */
+const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet'] as const;
 
 function ref(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -91,6 +101,18 @@ export class GrantBadgeDto {
   @IsOptional() subscriptionPaid?: unknown;
   @IsOptional() adPaid?: unknown;
   @IsOptional() paidForBadge?: unknown;
+}
+/** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01). */
+export class SetRecruiterDto {
+  /** Employee.id أو null/غياب = «مباشر / مفيش موظف». */
+  @IsOptional() @IsString() employeeId?: string | null;
+}
+export class SetCommissionRateDto {
+  @IsNumber() @Min(0) @Max(100) ratePercent!: number;
+}
+export class MarkCommissionPaidDto {
+  @IsString() from!: string;
+  @IsString() to!: string;
 }
 export class ViolationDto {
   @IsString() reason!: string;
@@ -286,6 +308,10 @@ export class OpsService {
     @InjectRepository(Category) private categories: Repository<Category>,
     @InjectRepository(PaymentReceipt) private adReceipts: Repository<PaymentReceipt>,
     @InjectRepository(NewsItem) private news: Repository<NewsItem>,
+    // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
+    @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
+    @InjectRepository(EmployeeCommissionRate) private empCommRates: Repository<EmployeeCommissionRate>,
+    @InjectRepository(EmployeeCommissionPayment) private empCommPayments: Repository<EmployeeCommissionPayment>,
     @InjectDataSource() private ds: DataSource,  ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -2456,6 +2482,272 @@ export class OpsService {
     if (!e) throw new NotFoundException('Employee not found');
     return this.empActivity.find({ where: { employeeId: id }, order: { createdAt: 'DESC' }, take: 200 });
   }
+
+  // ---------------- عمولة الموظف على التجار اللي جابهم ----------------
+  // (Ahmed 2026-12-08 19:01 — «الموظف اللي جاب التاجر» + نسبة لكل
+  // موظف + تقرير «عمولات الموظفين» + تعليم «اتدفعت».)
+
+  /** موظف نشط موجود وإلا 404/400 — نفس قاعدة التحقق في catalog. */
+  private async requireActiveEmployee(id: string): Promise<Employee> {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
+    const e = await this.employees.findOne({ where: { id } });
+    if (!e) throw new NotFoundException('Employee not found');
+    if (e.accountStatus !== 'active') throw new BadRequestException('Only an active employee can recruit vendors or earn commission');
+    return e;
+  }
+
+  /** اسم الموظف للعرض من حسابه المرتبط. */
+  private async employeeDisplayName(e: Employee): Promise<string> {
+    const u = await this.users.findOne({ where: { id: e.userId } });
+    return (u?.fullName ?? '').trim() || e.jobTitle || e.id.slice(0, 8);
+  }
+
+  /** المالك بس: تعيين/تغيير الموظف اللي جاب التاجر (تصحيح بعد
+   *  الاعتماد). employeeId null = «مباشر / مفيش موظف». تدقيق. */
+  async setVendorRecruiter(vendorId: string, employeeId: string | null | undefined, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const emp = employeeId ? await this.requireActiveEmployee(employeeId) : null;
+    const prev = v.recruitedByEmployeeId ?? null;
+    v.recruitedByEmployeeId = emp ? emp.id : null;
+    await this.vendors.save(v);
+    await this.log(admin.id, 'vendor.recruiter_changed', 'vendor', vendorId, {
+      nameAr: v.nameAr, fromEmployeeId: prev, toEmployeeId: v.recruitedByEmployeeId,
+    });
+    return { vendorId, recruitedByEmployeeId: v.recruitedByEmployeeId };
+  }
+
+  /** المالك بس: نسبة عمولة موظف (0–100). سطر تاريخ جديد يسري من
+   *  الآن لقدام؛ السطور القديمة تبقى لتاريخها (مش بأثر رجعي). تدقيق. */
+  async setEmployeeCommissionRate(employeeId: string, ratePercent: number, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const emp = await this.requireActiveEmployee(employeeId);
+    const rate = Number(ratePercent);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      throw new BadRequestException('ratePercent must be a number between 0 and 100');
+    }
+    const row = await this.empCommRates.save(this.empCommRates.create({
+      employeeId: emp.id, ratePercent: rate, effectiveFrom: new Date(), createdById: admin.id,
+    }));
+    await this.log(admin.id, 'employee.commission_rate_set', 'employee', emp.id, {
+      name: await this.employeeDisplayName(emp), ratePercent: rate,
+    });
+    return { employeeId: emp.id, ratePercent: rate, effectiveFrom: row.effectiveFrom, id: row.id };
+  }
+
+  /** النسبة الحالية لموظف + تاريخ نسبه (لملف الموظف). المالك أو
+   *  الموظف نفسه؛ غيرهما 403. */
+  async getEmployeeCommissionRate(employeeId: string, user: AuthedUser) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    const own = await this.employees.findOne({ where: { userId: user.id, accountStatus: 'active' } });
+    if (dbUser?.role !== 'admin' && (!own || own.id !== employeeId)) {
+      throw new ForbiddenException('Not your commission rate');
+    }
+    if (!UUID_RE.test(employeeId)) throw new NotFoundException('Employee not found');
+    const emp = await this.employees.findOne({ where: { id: employeeId } });
+    if (!emp) throw new NotFoundException('Employee not found');
+    const rows = await this.empCommRates.find({ where: { employeeId }, order: { effectiveFrom: 'DESC', createdAt: 'DESC' } });
+    const current = rows.length ? Number(rows[0].ratePercent) : 0;
+    return {
+      employeeId, employeeName: await this.employeeDisplayName(emp),
+      currentRate: current, effectiveFrom: rows[0]?.effectiveFrom ?? null,
+      history: rows.map((r) => ({ id: r.id, ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom })),
+    };
+  }
+
+  /** تقرير «عمولات الموظفين»: إجمالي المنفذ/المعلّق/المسترد والصافي
+   *  والعمولة المستحقة + تفصيلة كل تاجر + فترات «اتدفعت».
+   *  - المالك: الكل، مع فلاتر الموظف/التاجر/الفترة.
+   *  - الموظف: تقريره هو بس — employeeId آخر يرفض 403، وفلاتر
+   *  التاجر تقتصر على تجاره هو.
+   *  - الفترة حسب تاريخ إنشاء الطلب (نفس قاعدة التقارير المالية)،
+   *    والاسترداد حسب وقت اعتماده (reviewedAt وإلا createdAt).
+   *  - المنفذ = حالة مباعة (isSoldOrderStatus)؛ المعلّق = بانتظار
+   *    تأكيد الدفع/جديد؛ الملغي لا يُحسب في أي عمود. */
+  async employeeCommissionsReport(user: AuthedUser, q: { employeeId?: string; vendorId?: string; from?: string; to?: string }) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser) throw new ForbiddenException('Unknown user');
+    const isOwner = dbUser.role === 'admin';
+    let scopedEmployeeIds: string[] | null = null; // null = الكل (مالك)
+    if (!isOwner) {
+      const own = await this.employees.findOne({ where: { userId: user.id, accountStatus: 'active' } });
+      if (!own) throw new ForbiddenException('Only the owner or an active employee can read commission reports');
+      if (q.employeeId && q.employeeId !== own.id) throw new ForbiddenException('An employee can only read their own commission report');
+      scopedEmployeeIds = [own.id];
+    } else if (q.employeeId) {
+      if (!UUID_RE.test(q.employeeId)) throw new NotFoundException('Employee not found');
+      const emp = await this.employees.findOne({ where: { id: q.employeeId } });
+      if (!emp) throw new NotFoundException('Employee not found');
+      scopedEmployeeIds = [emp.id];
+    }
+    const from = q.from ? new Date(`${q.from}T00:00:00.000Z`) : null;
+    const to = q.to ? new Date(`${q.to}T23:59:59.999Z`) : null;
+    if (from && Number.isNaN(from.getTime())) throw new BadRequestException('from must be a YYYY-MM-DD date');
+    if (to && Number.isNaN(to.getTime())) throw new BadRequestException('to must be a YYYY-MM-DD date');
+    if (from && to && from > to) throw new BadRequestException('from must be <= to');
+    let vendorFilter: Vendor | null = null;
+    if (q.vendorId) {
+      if (!UUID_RE.test(q.vendorId)) throw new NotFoundException('Vendor not found');
+      vendorFilter = await this.vendors.findOne({ where: { id: q.vendorId } });
+      if (!vendorFilter) throw new NotFoundException('Vendor not found');
+      if (scopedEmployeeIds && vendorFilter.recruitedByEmployeeId !== scopedEmployeeIds[0]) {
+        throw new ForbiddenException('This vendor was not recruited by you');
+      }
+      if (vendorFilter.recruitedByEmployeeId) scopedEmployeeIds = [vendorFilter.recruitedByEmployeeId];
+      else scopedEmployeeIds = []; // تاجر مباشر — لا عمولة موظف عليه
+    }
+    // التجار في النطاق: المجالَبون من الموظفين المطلوبين. قائمة
+    // موظفين فارغة = تاجر مباشر بلا جالب → لا تجار في النطاق أصلًا
+    // (In([]) يولّد SQL باطلًا، فتُتخطى القراءة).
+    const vendorWhere: any = {};
+    if (scopedEmployeeIds) vendorWhere.recruitedByEmployeeId = In(scopedEmployeeIds);
+    if (vendorFilter) vendorWhere.id = vendorFilter.id;
+    const vendors = scopedEmployeeIds && scopedEmployeeIds.length === 0
+      ? []
+      : await this.vendors.find({ where: vendorWhere });
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    const vendorIds = vendors.map((v) => v.id);
+    // الموظفون في النطاق (للأسماء والنسب)، حتى لو بلا تجار في الفترة.
+    const employeeIds = scopedEmployeeIds ?? [...new Set(vendors.map((v) => v.recruitedByEmployeeId).filter((x): x is string => !!x))];
+    const emps = employeeIds.length
+      ? await this.employees.find({ where: employeeIds.map((id) => ({ id })) })
+      : [];
+    const ratesByEmp = new Map<string, CommissionRateRow[]>();
+    if (employeeIds.length) {
+      const rateRows = await this.empCommRates.find({ where: employeeIds.map((id) => ({ employeeId: id })), order: { effectiveFrom: 'ASC' } });
+      for (const r of rateRows) {
+        const list = ratesByEmp.get(r.employeeId) ?? [];
+        list.push({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom });
+        ratesByEmp.set(r.employeeId, list);
+      }
+    }
+    // الطلبات: حسب تاريخ الإنشاء في الفترة.
+    const orders = vendorIds.length
+      ? await this.orders.find({
+        where: {
+          vendorId: In(vendorIds),
+          ...(from || to ? { createdAt: Between(from ?? new Date(0), to ?? new Date(8640000000000000)) } : {}),
+        },
+        order: { createdAt: 'ASC' },
+      })
+      : [];
+    // الاستردادات المعتمدة: حسب وقت الاعتماد (reviewedAt وإلا createdAt).
+    const refundRows = vendorIds.length
+      ? await this.refunds.createQueryBuilder('r')
+        .where('r.kind = :kind', { kind: 'order' })
+        .andWhere('r."vendorId" IN (:...vids)', { vids: vendorIds })
+        .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
+        .getMany()
+      : [];
+    const refundsInRange = refundRows.filter((r) => {
+      const at = r.reviewedAt ?? r.createdAt;
+      if (from && at < from) return false;
+      if (to && at > to) return false;
+      return true;
+    });
+    // فترات «اتدفعت» المتداخلة مع الفترة المطلوبة.
+    const paidRows = employeeIds.length
+      ? await this.empCommPayments.find({ where: employeeIds.map((id) => ({ employeeId: id })), order: { fromDate: 'DESC' } })
+      : [];
+    const paidByEmp = new Map<string, { fromDate: string; toDate: string; paidAt: Date }[]>();
+    for (const p of paidRows) {
+      if (from && p.toDate < (q.from as string)) continue;
+      if (to && p.fromDate > (q.to as string)) continue;
+      const list = paidByEmp.get(p.employeeId) ?? [];
+      list.push({ fromDate: p.fromDate, toDate: p.toDate, paidAt: p.paidAt });
+      paidByEmp.set(p.employeeId, list);
+    }
+    const ordersByVendor = new Map<string, typeof orders>();
+    for (const o of orders) {
+      const list = ordersByVendor.get(o.vendorId) ?? [];
+      list.push(o);
+      ordersByVendor.set(o.vendorId, list);
+    }
+    const refundsByVendor = new Map<string, typeof refundsInRange>();
+    for (const r of refundsInRange) {
+      if (!r.orderId) continue;
+      const list = refundsByVendor.get(r.vendorId) ?? [];
+      list.push(r);
+      refundsByVendor.set(r.vendorId, list);
+    }
+    const employeesOut: Array<Record<string, any>> = [];
+    let grand = { executedCount: 0, executedTotal: 0, pendingCount: 0, pendingTotal: 0, refundedCount: 0, refundedTotal: 0, net: 0, commission: 0 };
+    for (const emp of emps) {
+      const rates = ratesByEmp.get(emp.id) ?? [];
+      const empVendors = vendors.filter((v) => v.recruitedByEmployeeId === emp.id);
+      const perVendor: Array<{
+        vendorId: string; vendorName: string;
+        executedCount: number; executedTotal: number;
+        pendingCount: number; pendingTotal: number;
+        refundedCount: number; refundedTotal: number;
+        net: number; commission: number; ratesUsed: number[];
+      }> = [];
+      for (const v of empVendors) {
+        const c = computeEmployeeCommission(
+          (ordersByVendor.get(v.id) ?? []).map((o) => ({ vendorId: v.id, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
+          (refundsByVendor.get(v.id) ?? []).map((r) => ({ vendorId: v.id, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
+          rates,
+        );
+        perVendor.push({
+          vendorId: v.id, vendorName: v.nameAr,
+          executedCount: c.executedCount, executedTotal: c.executedTotal,
+          pendingCount: c.pendingCount, pendingTotal: c.pendingTotal,
+          refundedCount: c.refundedCount, refundedTotal: c.refundedTotal,
+          net: c.net, commission: c.commission, ratesUsed: c.ratesUsed,
+        });
+      }
+      const tot = perVendor.reduce((a, v) => ({
+        executedCount: a.executedCount + v.executedCount, executedTotal: a.executedTotal + v.executedTotal,
+        pendingCount: a.pendingCount + v.pendingCount, pendingTotal: a.pendingTotal + v.pendingTotal,
+        refundedCount: a.refundedCount + v.refundedCount, refundedTotal: a.refundedTotal + v.refundedTotal,
+        net: a.net + v.net, commission: a.commission + v.commission,
+      }), { executedCount: 0, executedTotal: 0, pendingCount: 0, pendingTotal: 0, refundedCount: 0, refundedTotal: 0, net: 0, commission: 0 });
+      grand = {
+        executedCount: grand.executedCount + tot.executedCount, executedTotal: grand.executedTotal + tot.executedTotal,
+        pendingCount: grand.pendingCount + tot.pendingCount, pendingTotal: grand.pendingTotal + tot.pendingTotal,
+        refundedCount: grand.refundedCount + tot.refundedCount, refundedTotal: grand.refundedTotal + tot.refundedTotal,
+        net: grand.net + tot.net, commission: grand.commission + tot.commission,
+      };
+      employeesOut.push({
+        employeeId: emp.id, employeeName: await this.employeeDisplayName(emp),
+        currentRate: rates.length ? rateAt(rates, new Date()) : 0,
+        ...tot,
+        ratesUsed: [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort((a, b) => a - b),
+        paidPeriods: paidByEmp.get(emp.id) ?? [],
+        vendors: perVendor,
+      });
+    }
+    return {
+      from: q.from ?? null, to: q.to ?? null,
+      scope: isOwner ? 'owner' : 'employee',
+      employeeId: scopedEmployeeIds?.length === 1 ? scopedEmployeeIds[0] : null,
+      vendorId: vendorFilter?.id ?? null,
+      totals: grand,
+      employees: employeesOut,
+    };
+  }
+
+  /** المالك بس: تعليم فترة موظف «اتدفعت» (من-إلى). الدفع نفسه برّه
+   *  التطبيق — هذا سجل إثبات فقط. تكرار نفس الفترة بالضبط 409. */
+  async markEmployeeCommissionPaid(employeeId: string, from: string, to: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    const emp = await this.requireActiveEmployee(employeeId);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+      throw new BadRequestException('from and to must be YYYY-MM-DD dates');
+    }
+    if (from > to) throw new BadRequestException('from must be <= to');
+    const existing = await this.empCommPayments.findOne({ where: { employeeId: emp.id, fromDate: from, toDate: to } });
+    if (existing) throw new ConflictException('This period is already marked as paid for this employee');
+    const row = await this.empCommPayments.save(this.empCommPayments.create({
+      employeeId: emp.id, fromDate: from, toDate: to, paidAt: new Date(), paidById: admin.id,
+    }));
+    await this.log(admin.id, 'employee.commission_marked_paid', 'employee', emp.id, {
+      name: await this.employeeDisplayName(emp), fromDate: from, toDate: to,
+    });
+    return { employeeId: emp.id, fromDate: row.fromDate, toDate: row.toDate, paidAt: row.paidAt };
+  }
 }
 
 // ---------------- Controllers ----------------
@@ -2814,6 +3106,36 @@ export class OpsAdminController {
   tempPw(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.tempPasswordForEmployee(id, u); }
   @RequirePermissions('employees.manage') @Get('employees/:id/activity')
   activity(@Param('id') id: string) { return this.svc.employeeActivity(id); }
+
+  // ---- عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) ----
+  /** المالك بس: تعيين/تغيير الموظف اللي جاب التاجر. */
+  @RequirePermissions('employee_commissions.manage') @Patch('vendors/:id/recruiter')
+  setRecruiter(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SetRecruiterDto) {
+    return this.svc.setVendorRecruiter(id, dto.employeeId ?? null, u);
+  }
+  /** نسبة عمولة موظف: قراءة (مالك أو الموظف نفسه) وضبط (مالك بس). */
+  @RequirePermissions('employee_commissions.view') @Get('employees/:id/commission-rate')
+  getCommRate(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getEmployeeCommissionRate(id, u); }
+  @RequirePermissions('employee_commissions.manage') @Patch('employees/:id/commission-rate')
+  setCommRate(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: SetCommissionRateDto) {
+    return this.svc.setEmployeeCommissionRate(id, dto.ratePercent, u);
+  }
+  /** تقرير «عمولات الموظفين»: المالك الكل، والموظف بتاعه بس (الخدمة
+   *  تفرض النطاق). فلاتر: employeeId / vendorId / from / to. */
+  @RequirePermissions('employee_commissions.view') @Get('employee-commissions')
+  empCommissions(@CurrentUser() u: AuthedUser,
+    @Query('employeeId') employeeId?: string, @Query('vendorId') vendorId?: string,
+    @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.employeeCommissionsReport(u, { employeeId, vendorId, from, to });
+  }
+  /** المالك بس: تعليم فترة موظف «اتدفعت». */
+  @RequirePermissions('employee_commissions.manage') @Post('employee-commissions/:employeeId/mark-paid')
+  markCommPaid(@Param('employeeId') employeeId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: MarkCommissionPaidDto) {
+    return this.svc.markEmployeeCommissionPaid(employeeId, dto.from, dto.to, u);
+  }
 }
 
 @Module({
@@ -2822,7 +3144,9 @@ export class OpsAdminController {
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
     VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
-    EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,    AppConfig, ViewingRequest, DeliveryFee, Category, PaymentReceipt, NewsItem,  ])],
+    EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,    AppConfig, ViewingRequest, DeliveryFee, Category, PaymentReceipt, NewsItem,
+    // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
+    RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,  ])],
   providers: [OpsService],
   controllers: [
     BadgesController, TicketsController, VendorTeamController,

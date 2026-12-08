@@ -37,6 +37,12 @@ describe('role permissions — map to code array', () => {
     expect(() => normalizeRolePermissions(['orders.view', '  '])).toThrow();
     expect(() => normalizeRolePermissions(42)).toThrow();
   });
+  it('عمولة الموظف (Ahmed 2026-12-08 19:01): employee_commissions.view/manage قابلتان للمنح', () => {
+    expect(normalizeRolePermissions(['employee_commissions.view']))
+      .toEqual(['employee_commissions.view']);
+    expect(normalizeRolePermissions(['employee_commissions.manage', 'employee_commissions.view']))
+      .toEqual(['employee_commissions.manage', 'employee_commissions.view']);
+  });
 });
 
 describe('role permissions — code array to map (round-trip)', () => {

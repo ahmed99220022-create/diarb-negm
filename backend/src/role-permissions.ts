@@ -61,7 +61,7 @@ function emptyPermsRow(): { r: number; w: number; a: number; d: number; m: numbe
  *  cannot be invented. */
 const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
   'addresses', 'ads', 'badges', 'bookings', 'categories', 'couriers',
-  'deliveries', 'departments', 'employees', 'hall-pricing', 'hosting', 'jobs',
+  'deliveries', 'departments', 'employee_commissions', 'employees', 'hall-pricing', 'hosting', 'jobs',
   'myorders', 'notifications', 'ops', 'orders', 'products', 'refunds',
   'resources', 'seekers', 'service_requests', 'subscriptions', 'tasks',
   'tickets', 'vendor_team', 'vendors', 'viewing', 'wallet',
