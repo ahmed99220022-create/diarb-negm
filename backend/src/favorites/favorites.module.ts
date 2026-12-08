@@ -28,7 +28,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsIn, IsString } from 'class-validator';
-import { Favorite, Vendor, Product } from '../entities';
+import { Favorite, Vendor, Product, VendorStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 
@@ -119,8 +119,8 @@ export class FavoritesService {
       ? await this.vendors.find({ where: productVendorIds.map((id) => ({ id })) }) : [];
     const vendorById = new Map([...vendors, ...productVendors].map((v) => [v.id, v]));
     const productById = new Map(products.map((p) => [p.id, p]));
-    const outVendors = [];
-    const outProducts = [];
+    const outVendors: Array<{ id: string; nameAr: string; categoryId: string; area: string | null; city: string | null; status: VendorStatus; imageUrl: string | null; pinnedAt: Date }> = [];
+    const outProducts: Array<{ id: string; nameAr: string; price: number; stock: number; isAvailable: boolean; vendorId: string; vendorName: string | null; imageUrl: string | null; pinnedAt: Date }> = [];
     for (const r of rows) {
       if (r.targetType === 'vendor') {
         const v = vendorById.get(r.targetId);

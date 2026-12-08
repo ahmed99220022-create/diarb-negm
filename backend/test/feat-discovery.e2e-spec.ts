@@ -13,6 +13,11 @@
 //      silent), a new sell-out re-arms the watch, unwatch, 401 guard.
 //      Push is NOT configured in this env (no VAPID keys) — the
 //      restock must still succeed and still write the in-app row.
+// Contended-VM note (2026-12-08): two bcrypt logins + several
+// sequential requests in beforeAll exceed the 60 s hook budget when
+// the VM is loaded, so the hook gets 180 s and every test 120 s
+// (same precedent as app.e2e-spec.ts / finish-notifs.e2e-spec.ts).
+jest.setTimeout(120000);
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -99,7 +104,7 @@ describe('F32 discovery (favorites + nearest-first + back-in-stock)', () => {
     expect(stocked.length).toBeGreaterThanOrEqual(2);
     prodId = stocked[0].id;
     prodInStockId = stocked[1].id;
-  }, 60000);
+  }, 180000); // bcrypt logins + sequential setup; 60 s trips on a loaded VM
 
   test('favorites: pin/unpin vendor + product, my-favorites list, favorites-first order', async () => {
     const a = await freshCustomer('Fav');
