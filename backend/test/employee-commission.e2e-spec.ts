@@ -43,8 +43,7 @@ async function ownerToken(): Promise<string> {
   const ownerPassword = process.env.OWNER_PASSWORD;
   if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required (R35 D-40)');
   const { status, body } = await req('POST', '/auth/login', undefined, {
-    phone: '01000000000',
-password: <redacted>
+    phone: '01000000000', password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
@@ -65,7 +64,7 @@ function freshPhone(): string {
 async function freshCustomer() {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'عمولة اختبار عام',
+    phone, password: 'TestPass2026!', fullName: 'عمولة اختبار عام أحمد',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -90,10 +89,22 @@ async function freshEmployee(tag: string) {
   expect([200, 201]).toContain(ls);
   expect(lb.mustChangePassword).toBe(true);
   expect(lb.token).toBeTruthy();
+  // جلسة كلمة المرور المؤقتة تُرفض على مسارات الإدارة (403 «غيّر كلمة
+  // المرور المؤقتة أولًا») — نفس نمط security-finish: تغييرها ثم دخول
+  // جديد بكلمة المرور الدائمة.
+  const changed = await req('POST', '/auth/change-password', lb.token, {
+    currentPassword: body.tempPassword as string, newPassword: 'EmpPass2026!',
+  });
+  expect([200, 201]).toContain(changed.status);
+  const { status: ls2, body: lb2 } = await req('POST', '/auth/login', undefined, {
+    phone, password: 'EmpPass2026!',
+  });
+  expect([200, 201]).toContain(ls2);
+  expect(lb2.token).toBeTruthy();
   return {
     employeeId: body.employee.id as string,
     userId: (body.employee.userId ?? body.userId) as string,
-    phone, token: lb.token as string,
+    phone, tempPassword: body.tempPassword as string, token: lb2.token as string,
   };
 }
 
@@ -154,8 +165,8 @@ async function paidOrder(customerToken: string, vendorTok: string, vendorId: str
 
 describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
   let owner = '';
-  let empA: { employeeId: string; userId: string; phone: string; token: string };
-  let empB: { employeeId: string; userId: string; phone: string; token: string };
+  let empA: { employeeId: string; userId: string; phone: string; tempPassword: string; token: string };
+  let empB: { employeeId: string; userId: string; phone: string; tempPassword: string; token: string };
   let vendorA: { vendorId: string; productId: string; name: string };
   let vendorB: { vendorId: string; productId: string; name: string };
   let vendorOwner: { id: string; token: string; phone: string };
@@ -178,6 +189,8 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
       const as = await req('POST', `/admin/users/${emp.userId}/assign-role`, owner, { customRoleId: role.id });
       expect([200, 201]).toContain(as.status);
     }
+    // (الصلاحيات تُقرأ من قاعدة البيانات عند كل طلب، فلا حاجة لدخول
+    // جديد بعد إسناد الدور.)
     vendorOwner = await freshCustomer();
     buyer = await freshCustomer();
     vendorA = await makeVendor(vendorOwner, empA.employeeId, 'أ');
@@ -339,7 +352,11 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
     const got = await get(`/admin/employees/${empA.employeeId}/commission-rate`, owner);
     expect(Number(got.body.currentRate)).toBe(1);
     expect(got.body.history.length).toBe(2);
-    const o4 = await paidOrder(buyer.token, vendorOwner.token, vendorA.vendorId, vendorA.productId, 1);
+    // مشترٍ جديد تمامًا: محفظة المشتري القديم فيها 100 (استرداد الطلب
+    // الملغي المعتمد)، فيدفع رصيد المحفظة الطلب الجديد تلقائيًا ويُرفض
+    // الإيصال بـ«Order is already paid» — ليس عطلًا في المنتج.
+    const buyer2 = await freshCustomer();
+    const o4 = await paidOrder(buyer2.token, vendorOwner.token, vendorA.vendorId, vendorA.productId, 1);
     expect(o4.total).toBe(100);
     // منفذ: 200 @2% + 100 @1% = 5؛ مسترد: 100 @2% = 2 → عمولة 3، صافي 200.
     const rep = await get(`/admin/employee-commissions?employeeId=${empA.employeeId}`, owner);
