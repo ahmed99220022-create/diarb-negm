@@ -287,11 +287,16 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect(pays.status).toBe(200);
     const ledger = await get('/finance/ledger', owner);
     expect(ledger.status).toBe(200);
-    const ledgerIds = new Set((ledger.body as any[]).map((r) => r.id));
+    // شريحة استكمال التقارير المالية: الرد الآن {items,total,truncated}
+    // مع ترقيم limit/offset حقيقي — لا مصفوفة مقطوعة صامتًا عند 500.
+    expect(Array.isArray((ledger.body as any).items)).toBe(true);
+    expect(typeof (ledger.body as any).total).toBe('number');
+    expect(typeof (ledger.body as any).truncated).toBe('boolean');
+    const ledgerIds = new Set(((ledger.body as any).items as any[]).map((r) => r.id));
     for (const p of pays.body as any[]) {
       expect(ledgerIds.has(p.id)).toBe(true);
     }
-    const subRow = (ledger.body as any[]).find((r) => r.id === subPaymentId);
+    const subRow = ((ledger.body as any).items as any[]).find((r) => r.id === subPaymentId);
     expect(subRow).toBeTruthy();
     expect(subRow.kind).toBe('subscription');
     expect(Number(subRow.amount)).toBeGreaterThanOrEqual(1);
