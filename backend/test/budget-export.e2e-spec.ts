@@ -31,8 +31,17 @@ async function getText(path: string, token?: string) {
   const res = await fetch(BASE + path, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  const text = await res.text();
-  return { status: res.status, text, contentType: res.headers.get('content-type') || '', disposition: res.headers.get('content-disposition') || '' };
+  // البايتات الخام أولًا: response.text() يفك UTF-8 ويشيل BOM
+  // التوقيع تلقائيًا، ففحص BOM يجب أن يكون على البايتات لا النص.
+  const buf = await res.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(buf);
+  return { status: res.status, text, bytes, contentType: res.headers.get('content-type') || '', disposition: res.headers.get('content-disposition') || '' };
+}
+
+/** البايتات الثلاث الأولى BOM UTF-8 (EF BB BF). */
+function hasBom(r: { bytes: Uint8Array }): boolean {
+  return r.bytes[0] === 0xef && r.bytes[1] === 0xbb && r.bytes[2] === 0xbf;
 }
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -273,7 +282,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     expect(csv.status).toBe(200);
     expect(csv.contentType).toMatch(/text\/csv/);
     expect(csv.disposition).toMatch(/attachment/);
-    expect(csv.text.charCodeAt(0)).toBe(0xfeff);
+    expect(hasBom(csv)).toBe(true);
     const rows = parseCsv(csv.text);
     // ترويسة السطور العربية.
     const head = rows.find((r) => r[0] === 'التاريخ' && r.includes('رقم الطلب/الحجز'));
@@ -410,7 +419,7 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     const csv = await getText('/finance/export/ledger.csv', owner);
     expect(csv.status).toBe(200);
     expect(csv.contentType).toMatch(/text\/csv/);
-    expect(csv.text.charCodeAt(0)).toBe(0xfeff);
+    expect(hasBom(csv)).toBe(true);
     const rows = parseCsv(csv.text);
     const head = rows.find((r) => r[0] === 'التاريخ' && r.includes('البيان'));
     expect(head).toBeTruthy();
