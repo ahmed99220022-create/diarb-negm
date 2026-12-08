@@ -1,0 +1,335 @@
+// تنبيهات واتساب — زرّا «تفعيل» و«عدم تفعيل» في لوحة المالك
+// (Ahmed 2026-12-08 22:33 + توضيح 22:34).
+//
+// الفكرة: واتساب يفضل موجودًا مع المالك بس في الغالب مش هيستخدمه —
+// فالخيار موجود بزرّين والافتراضي غير مفعّل. الضغطة تفعّل مباشرة،
+// ولو الربط مع Meta لسه متعملش، أول ضغطة تفتح صفحة التفعيل جاهزة
+// على التأكيد بس: الرقم من إعدادات المالك، القوالب معرّفة في الكود،
+// الـ webhook منفَّذ هنا — فيبقى على المالك التأكيد مرة واحدة في Meta
+// وربط التوكن في تدفق آمن (متغير بيئة على Railway، لا يُكتب أبدًا
+// في ملف أو شات).
+//
+// حدود صريحة:
+//  - التوكن (WHATSAPP_ACCESS_TOKEN) ورقم الهاتف في Meta
+//    (WHATSAPP_PHONE_NUMBER_ID) متغيرا بيئة على Railway — بلا توكن
+//    القناة «مش متربطة» والتفعيل يفتح صفحة التفعيل بدل ما يفعّل.
+//  - الإرسال قوالب معاملات (Utility) فقط — بلا أي رسالة تسويقية.
+//  - لما يكون غير مفعّل: صفر رسالة واتساب؛ إشعارات التطبيق (push)
+//    والجرس يكملان عادي.
+//  - الإرسال best-effort مثل الـ push تمامًا: أي فشل (بلا توكن، رقم
+//    غلط، Meta رفض) لا يفشل أبدًا الانتقال الذي استدعى الإشعار.
+//  - التكلفة على المالك: سعر Meta لمصر ~0.0036 دولار للرسالة
+//    (~0.19 ج)؛ أول 1,000 رسالة خدمة شهريًا مجانًا. فوق الحد Meta
+//    يطلب وسيلة دفع في حسابه — قرار المالك وقتها، مش قرارنا.
+import {
+  Module, Injectable, Controller, Get, Post, Body, Query, Res,
+  UseGuards, ForbiddenException, BadRequestException, Optional, Inject,
+  HttpCode,
+} from '@nestjs/common';
+import { TypeOrmModule, InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { IsString } from 'class-validator';
+import { randomBytes } from 'crypto';
+import type { Response } from 'express';
+import { AppConfig, AuditLog, User } from '../entities';
+import { JwtAuthGuard, CurrentUser } from '../common';
+import type { AuthedUser } from '../common';
+import { PermissionsGuard } from '../rbac';
+import {
+  WHATSAPP_SETTINGS_KEY, WHATSAPP_DEFAULT_SENDER, WHATSAPP_GRAPH_BASE,
+  WHATSAPP_GRAPH_VERSION, WHATSAPP_SEND_TIMEOUT_MS, WHATSAPP_TEMPLATES,
+  toE164Egyptian, buildActivationPackage,
+} from './whatsapp-metrics';
+
+/** حقن مرسل واتساب (للاختبار): افتراضيًا fetch الحقيقي. */
+export const WHATSAPP_SENDER_TOKEN = 'WHATSAPP_SENDER';
+export type WhatsappSenderFn = (args: {
+  url: string; token: string; body: unknown;
+}) => Promise<{ ok: boolean; status: number }>;
+
+/** إعدادات واتساب كما تُحفظ في AppConfig (بلا أسرار — التوكن في البيئة). */
+export interface WhatsappSettings {
+  /** هل القناة مفعّلة (زر «تفعيل»)؟ الافتراضي false. */
+  enabled: boolean;
+  /** رقم الإرسال كما يراه المالك (11 رقمًا). */
+  senderNumber: string;
+  /** توكن تحقق الـ webhook — مولّد من الخادم ويُلصق في Meta مرة واحدة. */
+  verifyToken: string;
+  /** آخر مرة طُلب فيها التفعيل بلا ربط (تدقيق خفيف). */
+  activationRequestedAt?: string | null;
+}
+
+export const WHATSAPP_DEFAULT_SETTINGS: WhatsappSettings = {
+  enabled: false,
+  senderNumber: WHATSAPP_DEFAULT_SENDER,
+  verifyToken: '',
+  activationRequestedAt: null,
+};
+
+export class SenderNumberDto {
+  @IsString() number!: string;
+}
+
+@Injectable()
+export class WhatsappService {
+  constructor(
+    @InjectRepository(AppConfig) private config: Repository<AppConfig>,
+    @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectRepository(User) private users: Repository<User>,
+    @Optional() @Inject(WHATSAPP_SENDER_TOKEN) private sender?: WhatsappSenderFn,
+  ) {}
+
+  /** الربط مع Meta تم؟ التوكن + رقم الهاتف معرّفان في البيئة. */
+  connected(): boolean {
+    return !!process.env.WHATSAPP_ACCESS_TOKEN
+      && !!process.env.WHATSAPP_PHONE_NUMBER_ID;
+  }
+
+  /** المالك وحده (الدور admin في قاعدة البيانات) — نفس قاعدة setConfig. */
+  private async assertOwner(user: AuthedUser): Promise<void> {
+    const db = await this.users.findOne({ where: { id: user.id } });
+    if (!db || db.role !== 'admin') {
+      throw new ForbiddenException('Only the owner can do this');
+    }
+  }
+
+  private async readSettings(): Promise<WhatsappSettings> {
+    const row = await this.config.findOne({ where: { key: WHATSAPP_SETTINGS_KEY } });
+    const v = (row?.value ?? {}) as Partial<WhatsappSettings>;
+    return {
+      ...WHATSAPP_DEFAULT_SETTINGS,
+      ...v,
+      enabled: v.enabled === true,
+      senderNumber: typeof v.senderNumber === 'string' && v.senderNumber.trim()
+        ? v.senderNumber.trim() : WHATSAPP_DEFAULT_SENDER,
+      verifyToken: typeof v.verifyToken === 'string' ? v.verifyToken : '',
+    };
+  }
+
+  private async writeSettings(s: WhatsappSettings): Promise<void> {
+    const existing = await this.config.findOne({ where: { key: WHATSAPP_SETTINGS_KEY } });
+    if (existing) await this.config.save(Object.assign(existing, { value: s }));
+    else await this.config.save(this.config.create({ key: WHATSAPP_SETTINGS_KEY, value: s }));
+  }
+
+  /** توكن تحقق الـ webhook: مولّد مرة واحدة ويُحفظ (بلا إعادة توليد). */
+  private async ensureVerifyToken(s: WhatsappSettings): Promise<WhatsappSettings> {
+    if (s.verifyToken && s.verifyToken.trim()) return s;
+    const next = { ...s, verifyToken: 'wa-verify-' + randomBytes(16).toString('hex') };
+    await this.writeSettings(next);
+    return next;
+  }
+
+  private async log(actorId: string, action: string, details: Record<string, unknown> = {}) {
+    const actor = actorId ? await this.users.findOne({ where: { id: actorId } }) : null;
+    await this.audit.save(this.audit.create({
+      actorId, actorName: actor?.fullName ?? null,
+      action, resourceType: 'whatsapp', resourceId: 'whatsapp', details,
+    }));
+  }
+
+  private activationPackage(s: WhatsappSettings) {
+    return buildActivationPackage({
+      senderNumber: s.senderNumber,
+      verifyToken: s.verifyToken,
+      connected: this.connected(),
+      appId: process.env.WHATSAPP_APP_ID ?? null,
+      publicBackendUrl: process.env.PUBLIC_BACKEND_URL ?? null,
+    });
+  }
+
+  /** GET /admin/whatsapp/status — الحالة + حزمة التفعيل الجاهزة. */
+  async getStatus(user: AuthedUser) {
+    await this.assertOwner(user);
+    const s = await this.ensureVerifyToken(await this.readSettings());
+    return { enabled: s.enabled, ...this.activationPackage(s) };
+  }
+
+  /** POST /admin/whatsapp/enable — تفعيل بضغطة واحدة.
+   *  لو الربط مع Meta لسه متعملش: لا يتغير أي شيء، والرد يحمل حزمة
+   *  التفعيل فيفتحها الفرونت في تبويب جديد — الضغطة نفسها هي التي
+   *  تفتح صفحة التفعيل. لو متربط: يفعّل فورًا ويُسجَّل في التدقيق. */
+  async enable(user: AuthedUser) {
+    await this.assertOwner(user);
+    const s = await this.ensureVerifyToken(await this.readSettings());
+    const pkg = this.activationPackage(s);
+    if (!pkg.connected) {
+      await this.writeSettings({ ...s, activationRequestedAt: new Date().toISOString() });
+      return {
+        enabled: false, ...pkg,
+        needsConnection: true,
+        messageAr: 'الربط مع Meta لسه متعملش — افتح صفحة التفعيل وأكّد الربط مرة واحدة، وبعدها زر «تفعيل» يفعّل مباشرة.',
+      };
+    }
+    if (!s.enabled) {
+      await this.writeSettings({ ...s, enabled: true });
+      await this.log(user.id, 'whatsapp.enabled', { senderNumber: s.senderNumber });
+    }
+    return { enabled: true, ...pkg, needsConnection: false };
+  }
+
+  /** POST /admin/whatsapp/disable — عدم تفعيل فورًا. */
+  async disable(user: AuthedUser) {
+    await this.assertOwner(user);
+    const s = await this.ensureVerifyToken(await this.readSettings());
+    if (s.enabled) {
+      await this.writeSettings({ ...s, enabled: false });
+      await this.log(user.id, 'whatsapp.disabled', { senderNumber: s.senderNumber });
+    }
+    const pkg = this.activationPackage({ ...s, enabled: false });
+    return { enabled: false, ...pkg, needsConnection: !pkg.connected };
+  }
+
+  /** POST /admin/whatsapp/sender-number — تغيير رقم الإرسال (المالك بس). */
+  async setSenderNumber(user: AuthedUser, number: string) {
+    await this.assertOwner(user);
+    const clean = String(number || '').replace(/[^0-9+]/g, '');
+    if (!/^01[0-9]{9}$/.test(clean)) {
+      throw new BadRequestException('senderNumber must be an 11-digit Egyptian mobile (01XXXXXXXXX)');
+    }
+    const s = await this.ensureVerifyToken(await this.readSettings());
+    const prev = s.senderNumber;
+    await this.writeSettings({ ...s, senderNumber: clean });
+    await this.log(user.id, 'whatsapp.sender_changed', { from: prev, to: clean });
+    return { enabled: s.enabled, ...this.activationPackage({ ...s, senderNumber: clean }) };
+  }
+
+  /** POST /admin/whatsapp/check-connection — أعد قراءة البيئة (زر «تحقق من الربط»). */
+  async checkConnection(user: AuthedUser) {
+    await this.assertOwner(user);
+    const s = await this.ensureVerifyToken(await this.readSettings());
+    return { enabled: s.enabled, ...this.activationPackage(s) };
+  }
+
+  /** تحقق الـ webhook: يرد التحدي فقط لو الوضع والتوكن صحيحان. */
+  async verifyWebhook(mode: string | undefined, token: string | undefined, challenge: string | undefined): Promise<string | null> {
+    if (mode !== 'subscribe' || !challenge) return null;
+    const s = await this.readSettings();
+    if (!s.verifyToken || token !== s.verifyToken) return null;
+    return challenge;
+  }
+
+  private async defaultSender(args: { url: string; token: string; body: unknown }): Promise<{ ok: boolean; status: number }> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), WHATSAPP_SEND_TIMEOUT_MS);
+    try {
+      const res = await fetch(args.url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + args.token,
+        },
+        body: JSON.stringify(args.body),
+        signal: ctrl.signal,
+      });
+      return { ok: res.ok, status: res.status };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** أرسل قالبًا لمستلم E.164 — لا يرمي أبدًا (يرجع النتيجة). */
+  async sendTemplate(toE164: string, templateName: string, params: string[]): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+    if (!this.connected()) return { ok: false, skipped: 'not-connected' };
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID as string;
+    const token = process.env.WHATSAPP_ACCESS_TOKEN as string;
+    const url = WHATSAPP_GRAPH_BASE + '/' + WHATSAPP_GRAPH_VERSION + '/' + phoneNumberId + '/messages';
+    const body = {
+      messaging_product: 'whatsapp',
+      to: toE164,
+      type: 'template',
+      template: {
+        name: templateName,
+        language: { code: 'ar' },
+        components: [{ type: 'body', parameters: params.map((t) => ({ type: 'text', text: String(t).slice(0, 1000) })) }],
+      },
+    };
+    try {
+      const send = this.sender ?? ((a: { url: string; token: string; body: unknown }) => this.defaultSender(a));
+      const res = await send({ url, token, body });
+      if (!res.ok) return { ok: false, error: 'meta-http-' + res.status };
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'send-failed' };
+    }
+  }
+
+  /** أرسل إشعارًا لمستخدم عبر واتساب — البوابة التي يستدعيها notify().
+   *  best-effort تمامًا: مغلق/غير متربط/بلا رقم = تخطٍّ صامت، وأي فشل
+   *  لا يرمي — الانتقال الذي استدعى الإشعار لا يتأثر أبدًا. */
+  async sendNotification(userId: string, titleAr: string, bodyAr: string): Promise<{ ok: boolean; skipped?: string; error?: string }> {
+    try {
+      const s = await this.readSettings();
+      if (!s.enabled) return { ok: false, skipped: 'disabled' };
+      if (!this.connected()) return { ok: false, skipped: 'not-connected' };
+      const u = await this.users.findOne({ where: { id: userId } });
+      const to = u?.phone ? toE164Egyptian(u.phone) : null;
+      if (!to) return { ok: false, skipped: 'no-phone' };
+      return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name, [titleAr, bodyAr]);
+    } catch {
+      return { ok: false, error: 'send-failed' };
+    }
+  }
+}
+
+@Controller('admin/whatsapp')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class WhatsappController {
+  constructor(private svc: WhatsappService) {}
+
+  @Get('status') status(@CurrentUser() u: AuthedUser) { return this.svc.getStatus(u); }
+
+  @Post('enable')
+  @HttpCode(200)
+  enable(@CurrentUser() u: AuthedUser) { return this.svc.enable(u); }
+
+  @Post('disable')
+  @HttpCode(200)
+  disable(@CurrentUser() u: AuthedUser) { return this.svc.disable(u); }
+
+  @Post('sender-number')
+  @HttpCode(200)
+  setSenderNumber(@CurrentUser() u: AuthedUser, @Body() dto: SenderNumberDto) {
+    return this.svc.setSenderNumber(u, dto.number);
+  }
+
+  @Post('check-connection')
+  @HttpCode(200)
+  checkConnection(@CurrentUser() u: AuthedUser) {
+    return this.svc.checkConnection(u);
+  }
+}
+
+/** Webhook واتساب — عام بلا حراس (Meta يستدعيه من الخارج).
+ *  GET للتحقق (hub.challenge)، وPOST يستقبل إيصالات التسليم/القراءة
+ *  والرسائل الواردة ويرد 200 — بلا رد تلقائي وبلا تخزين. */
+@Controller('whatsapp/webhook')
+export class WhatsappWebhookController {
+  constructor(private svc: WhatsappService) {}
+
+  @Get()
+  async verify(
+    @Query('hub.mode') mode: string,
+    @Query('hub.verify_token') token: string,
+    @Query('hub.challenge') challenge: string,
+    @Res() res: Response,
+  ) {
+    const ok = await this.svc.verifyWebhook(mode, token, challenge);
+    if (ok === null) return res.status(403).send('Forbidden');
+    return res.status(200).send(ok);
+  }
+
+  @Post()
+  @HttpCode(200)
+  receive(@Body() _body: unknown) {
+    return { received: true };
+  }
+}
+
+@Module({
+  imports: [TypeOrmModule.forFeature([AppConfig, AuditLog, User])],
+  controllers: [WhatsappController, WhatsappWebhookController],
+  providers: [WhatsappService],
+  exports: [WhatsappService],
+})
+export class WhatsappModule {}
