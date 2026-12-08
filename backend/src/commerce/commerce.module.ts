@@ -22,7 +22,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty, ArrayMinSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
@@ -147,6 +147,70 @@ export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | s
 export const ORDER_STATUSES = [
   'awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way', 'delivered', 'cancelled',
 ] as const;
+/** تعديل الطلب بعد الإرسال (فكرة 7 من better-features-PROPOSAL.md §ب):
+ *  العميل يعدّل بنود طلبه (كمية / حذف / إضافة من نفس التاجر) ما دام
+ *  الطلب لسه في انتظار تأكيد التاجر؛ نافذة التعديل تتقفل لحظة تأكيد
+ *  التاجر. دالة نقية (بلا DB) تحدد سبب المنع — تُختبر وحدويًا وتُستخدم
+ *  في الخدمة وفي presentOrder (حقل canEdit) بنفس القواعد:
+ *  - الحالة: قابل للتعديل بس وهو 'awaiting_payment_confirmation' أو
+ *    'new' (COD بانتظار قبول التاجر). بعد التأكيد ('confirmed' وما
+ *    بعدها) أو الإلغاء/التسليم → 409.
+ *  - قاعدة الدفع الصارمة: طلب اتدفع أصلًا بإيصال (إنستاباي/حساب بنكي)
+ *    ممنوع تعديله → 409، لأن قاعدة حماية الإيصالات S4 تلزم تطابق
+ *    المبلغ مع الإيصال بالظبط — وأي تغيير في البنود يغيّر الإجمالي
+ *    فيكسر التطابق ويولّد نزاع إيصال. المنع يشمل الإيصال المُرسَل
+ *    بانتظار التأكيد (receipt_submitted / receiptStatus pending)
+ *    مش المدفوع المؤكد بس: الفلوس اتحوّلت فعلًا بالمبلغ القديم.
+ *    التعديل مسموح بس للطلبات غير المدفوعة بعد (كاش عند التسليم أو
+ *    بانتظار الدفع بلا إيصال مرسَل).
+ *  - رصيد محفظة مطبَّق (walletCreditApplied > 0): ممنوع أيضًا → 409،
+ *    لأن الرصيد اتحسب من الإجمالي القديم وإعادة حسابه تحتاج فكّ
+ *    قيد المحفظة وإعادة تطبيقه — خارج نطاق التعديل البسيط. */
+export type OrderEditBlockCode =
+  | 'not_editable_status' | 'already_paid' | 'receipt_submitted' | 'wallet_credit_applied';
+export interface OrderEditBlock { code: OrderEditBlockCode; message: string; }
+export function orderEditBlockReason(o: {
+  status: string; paymentStatus: string; receiptStatus?: string | null;
+  walletCreditApplied?: number | null;
+}): OrderEditBlock | null {
+  if (o.status !== 'awaiting_payment_confirmation' && o.status !== 'new') {
+    return {
+      code: 'not_editable_status',
+      message: `لا يمكن تعديل الطلب بعد تأكيده من صاحب النشاط — الطلب الآن بحالة «${o.status}»`,
+    };
+  }
+  if (o.paymentStatus === 'paid' || o.receiptStatus === 'confirmed') {
+    return {
+      code: 'already_paid',
+      message: 'الطلب مدفوع بالفعل بإيصال — لا يمكن تعديله، لأن قاعدة حماية الإيصالات (S4) تلزم تطابق المبلغ مع الإيصال بالظبط',
+    };
+  }
+  if (o.paymentStatus === 'receipt_submitted' || o.receiptStatus === 'pending') {
+    return {
+      code: 'receipt_submitted',
+      message: 'أُرسل إيصال دفع لهذا الطلب — لا يمكن تعديله قبل تأكيد التاجر، لأن المبلغ يجب أن يطابق الإيصال بالظبط (قاعدة S4)',
+    };
+  }
+  if (Number(o.walletCreditApplied ?? 0) > 0) {
+    return {
+      code: 'wallet_credit_applied',
+      message: 'طُبّق رصيد محفظة على هذا الطلب — لا يمكن تعديله لأن الرصيد اتحسب من الإجمالي القديم',
+    };
+  }
+  return null;
+}
+/** هل الطلب قابل للتعديل من الواجهة؟ نفس قواعد orderEditBlockReason
+ *  + طلب الروشتة بلا أصناف (يحدد سعره الصيدلي) غير قابل للتعديل.
+ *  `items` اختياري: حين لا تكون العلاقة محمّلة (بعض مسارات العرض)
+ *  لا يُحجب الزر بسببها — نقطة النهاية نفسها ترفض الروشتة بـ 400. */
+export function isOrderEditable(o: {
+  status: string; paymentStatus: string; receiptStatus?: string | null;
+  walletCreditApplied?: number | null; items?: unknown[] | null;
+}): boolean {
+  if (orderEditBlockReason(o) !== null) return false;
+  if (Array.isArray(o.items) && o.items.length === 0) return false;
+  return true;
+}
 /** "HH:MM" -> numeric hour (16:30 -> 16.5) for renderers that add hours. */
 function hourNum(t: string | null | undefined): number | null {
   if (!t) return null;
@@ -622,6 +686,16 @@ export class OrderItemDto {
 export class ExchangeOrderItemDto {
   @IsString() itemId!: string;
   @IsString() size!: string;
+}
+/** تعديل الطلب بعد الإرسال (فكرة 7 من better-features-PROPOSAL.md §ب):
+ *  القائمة الكاملة الجديدة للبنود — تستبدل بنود الطلب كلها: تغيير كمية
+ *  = نفس المنتج بكمية مختلفة، حذف = غياب المنتج من القائمة، إضافة =
+ *  منتج جديد من نفس التاجر. الأسعار من الخادم دائمًا (سعر الكتالوج
+ *  الحالي) — العميل يرسل productId + quantity (+ size) فقط، بلا أي
+ *  مبلغ. قائمة فارغة مرفوضة: الطلب لازم يفضل فيه بند واحد على الأقل
+ *  (الحذف الكامل = إلغاء الطلب عبر POST /orders/:id/cancel). */
+export class EditOrderDto {
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => OrderItemDto) items!: OrderItemDto[];
 }
 /** Fix round 14 (note 27) — multi-merchant delivery-fee quote, called by
  *  the checkout BEFORE the customer pays: the customer sees the fee per
@@ -1815,6 +1889,15 @@ export class CommerceService {
       payDetailsSnapshot: this.stripPaymentDetailNames(o.payDetailsSnapshot?.details, o.paymentMethod),
       payDetailsChanged: this.payDetailsChanged(o.payDetailsSnapshot, vendor),
       ...this.receiptDeadlineFields(o),
+      /** تعديل الطلب (فكرة 7): هل الطلب قابل للتعديل الآن؟ نفس قواعد
+       *  orderEditBlockReason — الواجهة تُظهر زر «تعديل الطلب» بس
+       *  حين تكون true، والخادم يعيد التحقق في نقطة النهاية نفسها. */
+      canEdit: isOrderEditable({
+        status: o.status, paymentStatus: o.paymentStatus,
+        receiptStatus: o.receiptStatus ?? null,
+        walletCreditApplied: Number((o as Order).walletCreditApplied ?? 0),
+        items: (o as Order).items ?? null,
+      }),
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -2712,6 +2795,168 @@ export class CommerceService {
         `العميل طلب استبدال مقاس «${item.nameSnapshot}» في الطلب ${o.orderNumber} من ${oldSize ?? '—'} إلى ${newSize}`,
         { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
     }
+    return this.getOrder(o.id, user);
+  }
+
+  /** تعديل الطلب بعد الإرسال (فكرة 7 من better-features-PROPOSAL.md §ب):
+   *  العميل يعدّل بنود طلبه (كمية / حذف / إضافة من نفس التاجر) قبل ما
+   *  التاجر يأكده؛ نافذة التعديل تتقفل لحظة تأكيد التاجر. القواعد:
+   *  - المُعدِّل هو عميل الطلب نفسه بس — أي عميل تاني → 403 (التاجر
+   *    والمالك أيضًا: التعديل حق العميل وحده، والتاجر يأكد أو يرفض).
+   *  - الحالة: 'awaiting_payment_confirmation' أو 'new' بس — بعد
+   *    التأكيد → 409 (orderEditBlockReason).
+   *  - قاعدة الدفع الصارمة: طلب مدفوع بإيصال (مدفوع مؤكد، أو إيصال
+   *    مرسَل بانتظار التأكيد) → 409 — قاعدة S4 تلزم تطابق المبلغ مع
+   *    الإيصال بالظبط، وأي تعديل يغيّر الإجمالي فيكسر التطابق.
+   *    التعديل مسموح بس للطلبات غير المدفوعة بعد (كاش عند التسليم
+   *    أو بانتظار الدفع بلا إيصال).
+   *  - طلب الروشتة بلا أصناف (يسعّره الصيدلي) → 400.
+   *  - المخزون: زيادة الكمية تتحقق من المخزون المتاح (المخزون
+   *    الحالي بعد خصم الحجز الأصلي) → غير كافٍ 400؛ نقصان الكمية أو
+   *    حذف بند يرجّع المخزون. كله في معاملة واحدة.
+   *  - إعادة الحساب كاملة من أسعار الخادم: subtotal من سعر الكتالوج
+   *    الحالي × الكمية، والكوبون يُعاد حسابه من الـ subtotal الجديد
+   *    (ولو انتهت صلاحيته بعد الإنشاء يُحفَظ الخصم الممنوح أصلًا
+   *    م capped بالـ subtotal الجديد — التعديل لا يلغي خصمًا مُنح)،
+   *    ورسوم التوصيل تُعاد حسابها من مكان الطلب (ما عدا طلبات
+   *    المجموعة deliveryGroupId: الرسوم ملك المجموعة، فتُحفَظ كما هي
+   *    ويُستدعى repriceGroupLegs لتبقى أرجل المجموعة متسقة).
+   *  - إشعار (جرس + push عبر notify) لصاحب النشاط بكل تعديل، وسجل
+   *    تدقيق 'order.edited' + سطر في سجل حالة الطلب. */
+  async editOrder(orderId: string, user: AuthedUser, dto: EditOrderDto) {
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    // التعديل لعميل الطلب نفسه بس — أي عميل تاني (أو التاجر أو المالك) 403.
+    if (o.userId !== user.id) {
+      throw new ForbiddenException('Only the customer who placed the order can edit it');
+    }
+    const oldItems = await this.orderItems.find({ where: { orderId: o.id } });
+    if (!oldItems.length) {
+      throw new BadRequestException('طلبات الروشتة بلا أصناف يحدد سعرها الصيدلي — لا يمكن تعديل أصنافها هنا');
+    }
+    const block = orderEditBlockReason({
+      status: o.status, paymentStatus: o.paymentStatus,
+      receiptStatus: o.receiptStatus ?? null,
+      walletCreditApplied: Number(o.walletCreditApplied ?? 0),
+    });
+    if (block) throw new ConflictException(block.message);
+    if (!dto.items?.length) {
+      throw new BadRequestException('items must list at least one product — to remove everything, cancel the order instead');
+    }
+    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    // مفتاح البند = المنتج + المقاس: نفس المنتج بمقاسين مختلفين بندان
+    // مختلفان (المخزون لكل منتج، والمقاس صفة على البند).
+    const keyOf = (productId: string, size?: string | null) => `${productId}|${(size ?? '').trim()}`;
+    const seen = new Set<string>();
+    for (const it of dto.items) {
+      const k = keyOf(it.productId, it.size);
+      if (seen.has(k)) throw new BadRequestException(`Product ${it.productId} is listed twice — combine it into one line`);
+      seen.add(k);
+    }
+    const oldSubtotal = Number(o.subtotal);
+    const oldTotal = Number(o.total);
+    const oldLines = oldItems.map((i) => ({ productId: i.productId, name: i.nameSnapshot, quantity: i.quantity, size: i.size ?? null }));
+    // رسوم التوصيل تُعاد حسابها من مكان الطلب (طلبات غير مجمّعة فقط —
+    // المجموعة رسومها ملك المجموعة، انظر أدناه).
+    const newDeliveryFee = o.deliveryGroupId ? null
+      : o.deliveryType === 'pickup' ? 0 : await this.deliveryFeeFor(o.place);
+    const updated = await this.ds.transaction(async (tx) => {
+      // الكيانات داخل المعاملة تُحمَّل من مديرها نفسه — لا كيانات
+      // محمّلة خارجها — حتى لا يرفض TypeORM الحفظ/الحذف.
+      const orderInTx = await tx.findOneOrFail(Order, { where: { id: o.id } });
+      const oldInTx = await tx.find(OrderItem, { where: { orderId: o.id } });
+      const oldByKey = new Map(oldInTx.map((i) => [keyOf(i.productId, i.size), i]));
+      // تحقق أولًا من كل البنود الجديدة (منتج من نفس التاجر + مقاس
+      // صحيح + مخزون كافٍ للزيادة) قبل أي تغيير في المخزون.
+      let subtotal = 0;
+      const lines: { p: Product; quantity: number; size: string; delta: number }[] = [];
+      for (const it of dto.items) {
+        // R55: a non-UUID productId must 404, never reach Postgres as a uuid cast and 500.
+        if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        const p = await tx.findOne(Product, { where: { id: it.productId, vendorId: v.id } });
+        if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        const size = (it.size ?? '').trim();
+        const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
+        if (size && Array.isArray(sizes) && sizes.length && !sizes.includes(size)) {
+          throw new BadRequestException(`Size ${size} is not available for ${p.nameAr}`);
+        }
+        // الزيادة تُخصم من المخزون الحالي (المتاح بعد حجز الكمية
+        // الأصلية) — النقصان يرجّع الفرق.
+        const oldQty = oldByKey.get(keyOf(it.productId, size))?.quantity ?? 0;
+        const delta = it.quantity - oldQty;
+        if (delta > 0 && p.stock < delta) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
+        subtotal += Number(p.price) * it.quantity;
+        lines.push({ p, quantity: it.quantity, size, delta });
+      }
+      // طبّق حركة المخزون: زيادة/نقصان للبنود الباقية، واسترجاع كامل
+      // للبنود المحذوفة (غير موجودة في القائمة الجديدة).
+      for (const l of lines) {
+        if (l.delta !== 0) { l.p.stock -= l.delta; await tx.save(l.p); }
+      }
+      const newKeys = new Set(lines.map((l) => keyOf(l.p.id, l.size)));
+      for (const oldIt of oldInTx) {
+        if (!newKeys.has(keyOf(oldIt.productId, oldIt.size))) {
+          const p = await tx.findOne(Product, { where: { id: oldIt.productId } });
+          if (p) { p.stock += oldIt.quantity; await tx.save(p); }
+        }
+      }
+      // استبدال البنود: حذف القديم كله وإدخال الجديد بأسعار الخادم.
+      await tx.remove(oldInTx);
+      const newItems = lines.map((l) => tx.create(OrderItem, {
+        productId: l.p.id, nameSnapshot: l.p.nameAr,
+        priceSnapshot: Number(l.p.price), quantity: l.quantity,
+        total: Number(l.p.price) * l.quantity, size: l.size || null,
+      }));
+      await tx.save(newItems);
+      // إعادة حساب الخصم: الكوبون يُعاد التحقق منه على الـ subtotal
+      // الجديد؛ لو لم يعد صالحًا (انتهى/تعطّل بعد الإنشاء) يُحفَظ
+      // الخصم الممنوح أصلًا م capped بالـ subtotal الجديد.
+      let discount = 0;
+      if (o.couponCode) {
+        try {
+          const { discount: d } = await this.coupons.resolveForOrder(o.couponCode, subtotal, v.id);
+          discount = d;
+        } catch {
+          discount = Math.min(Number(o.discount ?? 0), subtotal);
+        }
+      }
+      orderInTx.subtotal = subtotal;
+      orderInTx.discount = discount;
+      orderInTx.total = subtotal - discount;
+      if (newDeliveryFee !== null) {
+        orderInTx.deliveryFee = newDeliveryFee;
+        orderInTx.cashOnDeliveryFee = newDeliveryFee;
+      }
+      await tx.save(orderInTx);
+      await tx.save(tx.create(OrderStatusHistory, {
+        orderId: o.id, status: o.status, changedBy: user.id,
+        note: `العميل عدّل الطلب — الإجمالي من ${oldTotal} إلى ${Number(orderInTx.total)} جنيه`,
+      }));
+      return { order: orderInTx, subtotal, discount };
+    });
+    // طلبات المجموعة: أرجل رسوم المجموعة تُعاد حسابها بعد التعديل.
+    if (o.deliveryGroupId) await this.repriceGroupLegs(updated.order);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'order.edited', resourceType: 'order',
+      resourceId: o.id, resourceName: o.orderNumber,
+      details: {
+        orderNumber: o.orderNumber, oldSubtotal, newSubtotal: updated.subtotal,
+        oldTotal, newTotal: Number(updated.order.total),
+        oldItems: oldLines,
+        newItems: dto.items.map((i) => ({ productId: i.productId, quantity: i.quantity, size: (i.size ?? '').trim() || null })),
+      },
+    }));
+    const customerName = await this.customerNameOf(o.userId);
+    await this.notify(v.ownerId, 'order', 'تم تعديل الطلب',
+      `عدّل العميل «${customerName ?? 'صاحب الطلب'}» الطلب ${o.orderNumber} — الإجمالي الجديد ${Number(updated.order.total)} جنيه (كان ${oldTotal})`,
+      { orderId: o.id, customerId: o.userId, customerName, merchantName: v.nameAr, vendorId: v.id, actionKind: 'order_edited' });
+    await this.notifyAdmins('order', 'تم تعديل طلب',
+      `عدّل العميل «${customerName ?? ''}» الطلب ${o.orderNumber} — الإجمالي الجديد ${Number(updated.order.total)} جنيه — النشاط: «${v.nameAr}»`,
+      { orderId: o.id, customerId: o.userId, customerName, merchantName: v.nameAr, vendorId: v.id, actionKind: 'order_edited' }, [v.ownerId]);
     return this.getOrder(o.id, user);
   }
 
@@ -8407,6 +8652,12 @@ export class OrdersController {
   @RequirePermissions('orders.cancel')
   @Post(':id/exchange') exchange(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ExchangeOrderItemDto) {
     return this.svc.exchangeOrderItem(id, u, dto);
+  }
+
+  /** تعديل الطلب بعد الإرسال (فكرة 7): عميل الطلب نفسه يعدّل بنوده
+   *  قبل تأكيد التاجر — بعد التأكيد 409، وطلب مدفوع بإيصال 409. */
+  @Post(':id/edit') edit(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: EditOrderDto) {
+    return this.svc.editOrder(id, u, dto);
   }
   /** Fix round 14 (note 8) — the business refuses a paid order:
    *  full refund incl. delivery fee (when paid online), after admin
