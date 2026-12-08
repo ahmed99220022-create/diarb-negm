@@ -572,6 +572,14 @@ export class Address {
 @Index(['orderNumber'], { unique: true })
 @Index(['vendorId'])
 @Index(['userId'])
+// Finish-line perf slice (2026-12-07): the report/list hot paths filter
+// and sort by these columns — see perf-REPORT.md. Explicit names so the
+// synchronize-created index and backend/migrations/perf-report-indexes.sql
+// converge on the same object (no duplicate index on a live deploy).
+@Index('IDX_perf_orders_created_at', ['createdAt'])
+@Index('IDX_perf_orders_status', ['status'])
+@Index('IDX_perf_orders_payment_status', ['paymentStatus'])
+@Index('IDX_perf_orders_vendor_created', ['vendorId', 'createdAt'])
 export class Order {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderNumber!: string;
@@ -690,6 +698,10 @@ export class Order {
 }
 
 @Entity('order_items')
+// Finish-line perf slice (2026-12-07): every order-items read is keyed
+// by orderId (GET /orders relations, GET /finance/report) and the table
+// had no index on it — a sequential scan per read.
+@Index('IDX_perf_order_items_order', ['orderId'])
 export class OrderItem {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => Order, (o) => o.items) @JoinColumn({ name: 'orderId' }) order!: Order;
@@ -807,6 +819,12 @@ export class BookableResource {
   where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
 })
 @Index(['userId'])
+// Finish-line perf slice (2026-12-07): report/list hot paths filter by
+// vendor + creation day and by status (see perf-REPORT.md).
+@Index('IDX_perf_bookings_vendor', ['vendorId'])
+@Index('IDX_perf_bookings_created_at', ['createdAt'])
+@Index('IDX_perf_bookings_status', ['status'])
+@Index('IDX_perf_bookings_vendor_created', ['vendorId', 'createdAt'])
 export class Booking {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() bookingNumber!: string;
@@ -941,6 +959,9 @@ export class Courier {
 @Entity('deliveries')
 @Index(['orderId'], { unique: true })
 @Index(['courierId'])
+// Finish-line perf slice (2026-12-07): the courier finance report reads
+// a courier's deliveries in creation order.
+@Index('IDX_perf_deliveries_courier_created', ['courierId', 'createdAt'])
 export class Delivery {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderId!: string;
@@ -1202,6 +1223,10 @@ export class RoleEntity {
 
 @Entity('audit_log')
 @Index(['action'])
+// Finish-line perf slice (2026-12-07): GET /finance/report approvals
+// and GET /admin/audit-log read ORDER BY createdAt DESC LIMIT 500 —
+// the table had no createdAt index (sequential scan + sort per read).
+@Index('IDX_perf_audit_log_created_at', ['createdAt'])
 export class AuditLog {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ nullable: true }) actorId?: string;
@@ -1572,6 +1597,9 @@ export class AdCampaign {
 @Entity('ad_payments')
 @Index(['adId'])
 @Index(['vendorId'])
+// Finish-line perf slice (2026-12-07): GET /finance/report filters ad
+// payments by paidAt when a date range is given.
+@Index('IDX_perf_ad_payments_paid_at', ['paidAt'])
 export class AdPayment {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'varchar', nullable: true }) adId?: string | null;
@@ -1781,6 +1809,11 @@ export class SeekerProfile {
   unique: true,
   where: `"status" IN ('pending','confirmed') AND "receiptPhotoHash" IS NOT NULL`,
 })
+// Finish-line perf slice (2026-12-07): the finance ledger resolves every
+// confirmed receipt to its order/booking and filters by confirmation time.
+@Index('IDX_perf_receipts_order', ['orderId'])
+@Index('IDX_perf_receipts_booking', ['bookingId'])
+@Index('IDX_perf_receipts_confirmed_at', ['confirmedAt'])
 export class PaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** R35 (D-01): 'ad' = a real-estate listing-fee receipt (adId set,

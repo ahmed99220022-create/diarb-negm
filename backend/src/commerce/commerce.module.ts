@@ -1015,6 +1015,16 @@ export class CommerceService {
     const storedFee = Number(d.fee ?? 0);
     const orderFee = o ? Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0) : 0;
     const displayFee = storedFee > 0 ? storedFee : orderFee;
+    // Finish-line DATA (F17 legacy rows) — why the old fallback still
+    // showed 0 on the seven seed tasks: they are PICKUP orders
+    // confirmed before the F17 fix, so BOTH the stored fee and the
+    // order's fee are genuinely 0 — there is no "real fee" to fall
+    // back to, and a pickup needs no courier at all. The row is
+    // therefore flagged isPickup (the pool filters it out; owner /
+    // vendor lists render «استلام» instead of «أجر 0») rather than
+    // inventing a fee. A task whose order is gone entirely (o null)
+    // likewise carries no fee to display.
+    const isPickup = o?.deliveryType === 'pickup';
     // R35 courier fix (S10/S9-D8): the delivery row's stored address
     // used to be «street, area» only. Resolve the order's chosen
     // address fresh here so every listing carries the FULL address
@@ -1027,6 +1037,14 @@ export class CommerceService {
       // F17 — الأجرة المعروضة (انظر أعلاه): المخزن 0 يُستبدل عرضًا
       // بأجرة الطلب؛ الصف المخزن نفسه لا يُمس.
       fee: displayFee,
+      // Finish-line DATA (F17 legacy rows) — pickup flag + order
+      // delivery type, so the pool can drop pickup jobs and the
+      // owner/vendor lists can render «استلام» instead of «أجر 0».
+      // payableTotal is the same all-in number the finance report
+      // shows for the order (items after discount + cash fee).
+      isPickup,
+      deliveryType: o?.deliveryType ?? null,
+      payableTotal: o ? round2(Number(o.total) + displayFee) : null,
       deliveryAddress: fullAddress,
       deliveryAddressDetails: addr ? {
         label: addr.label ?? null, street: addr.street ?? null,
@@ -1692,6 +1710,16 @@ export class CommerceService {
       cashOnDeliveryFee: fee,
       total: Number(o.total),
       onlinePayableTotal: Number(o.total),
+      /** Finish-line DATA (35-vs-50) — ONE canonical all-in payable:
+       *  items after discount (total) + cash delivery fee. The
+       *  finance report's line `amount` is exactly this number; the
+       *  order cards used to headline `total` alone (35) while finance
+       *  showed 50. `total` itself is UNCHANGED (online merchant
+       *  money — the receipt flow must equal it); `payableTotal` is
+       *  the display number, `itemsAmount` the pre-fee items sum, and
+       *  `discount` (carried above) is shown separately next to it. */
+      payableTotal: round2(Number(o.total) + fee),
+      itemsAmount: Number(o.subtotal),
       /** R35 courier fix (S9-D8): the vendor's order read used to
        *  carry only `addressId` — no resolved address at all. The
        *  full chosen address (building/floor/apartment/phone) now
@@ -6556,6 +6584,17 @@ export class CommerceService {
         const b = tx.create(Booking, {
           bookingNumber: orderNumber('BK'),
           userId: user.id, resourceId: r.id,
+          // Finish-line DATA (orphan bookings) — a resource booking
+          // used to be created with vendorId NULL (the vendor was
+          // only derivable from the resource), so every resource
+          // booking was unowned in its own row: the vendor's bookings
+          // list, the finance by-vendor split and the «unknown»
+          // category all had to re-derive it, and a booking whose
+          // resource was deleted lost its vendor entirely. The vendor
+          // is loaded + verified above, so stamp it here like the
+          // service-booking path already does. Reads keep the
+          // resource-derivation as a fallback for legacy rows.
+          vendorId: r.vendorId,
           productId: product?.id ?? null,
           date: dto.date, startTime: startTime, endTime,
           hoursCount: hours, totalPrice,
@@ -7584,10 +7623,16 @@ export class CommerceService {
     // a courier's pool, unfiltered); couriers keep the approved-only
     // path below.
     if (user.role === 'admin') {
-      return this.enrichDeliveries(await this.deliveries.find({
+      const all = await this.enrichDeliveries(await this.deliveries.find({
         where: [{ status: 'pending' }],
         order: { createdAt: 'ASC' },
       }));
+      // Finish-line DATA (F17 legacy rows) — a pickup order needs no
+      // courier, so its leftover 0-fee task never belongs in the pool
+      // (new pickup orders create no task at all since F17; this
+      // covers the pre-fix rows still stored). Owner/vendor lists
+      // keep them, flagged isPickup.
+      return all.filter((d) => !d.isPickup);
     }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
@@ -7602,7 +7647,10 @@ export class CommerceService {
       order: { createdAt: 'ASC' },
     });
     const mine = list.filter((d) => (!d.courierId || d.courierId === c.id) && !(d.declinedCourierIds ?? []).includes(c.id));
-    return this.enrichDeliveries(mine);
+    // Finish-line DATA (F17 legacy rows) — same pickup exclusion as
+    // the owner branch above: a courier is never offered a pickup
+    // job, new or legacy.
+    return (await this.enrichDeliveries(mine)).filter((d) => !d.isPickup);
   }
 
   /** Deliveries of the vendor's own orders (for his panel: assign a free

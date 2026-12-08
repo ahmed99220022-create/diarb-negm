@@ -80,6 +80,7 @@ export interface PushPayload {
 /** A fresh unique tag for a send that carries no explicit one (e.g. the
  *  test push): two such sends must never share a tag, or the second
  *  notification would replace the first on the device. */
+// وسم فريد لكل إشعار حتى لا يدمج المتصفح إشعارين في واحد.
 function uniqueTag(): string {
   return 'dn-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 }
@@ -88,6 +89,7 @@ function uniqueTag(): string {
  *  is safe for FCM, so same-order messages also collapse in transit
  *  while different orders do not. Falls back to no topic (no
  *  collapsing) for tags with characters FCM rejects. */
+// موضوع FCM المقابل لوسم الإشعار (إن وُجد)؛ undefined بلا موضوع.
 function fcmTopic(tag: string): string | undefined {
   return /^[A-Za-z0-9\-_.~%]{1,64}$/.test(tag) ? tag : undefined;
 }
@@ -100,6 +102,7 @@ export interface PushSendResult {
   error?: string;
 }
 
+// اقرأ مفاتيح VAPID من متغيرات البيئة (بلا مفاتيح لا إشعارات ويب إطلاقًا) — القيم نفسها لا تُسجَّل أبدًا.
 function vapidConfig(): { publicKey: string; privateKey: string; subject: string } | null {
   const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
   const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
@@ -115,10 +118,12 @@ export class PushService {
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
   ) {}
 
+  // هل إشعارات الويب مهيأة (مفاتيح VAPID موجودة)؟
   configured(): boolean {
     return vapidConfig() !== null;
   }
 
+  // المفتاح العام فقط — هو ما يحتاجه المتصفح للاشتراك؛ الخاص لا يغادر الخادم.
   vapidPublicKey(): string | null {
     return vapidConfig()?.publicKey ?? null;
   }
@@ -149,6 +154,7 @@ export class PushService {
   }
 
   /** Store (or refresh) one browser subscription for the user. */
+  // سجّل اشتراك إشعارات جديدًا لهذا المستخدم (نقطة نهاية المتصفح + مفاتيحه).
   async subscribe(userId: string, dto: SubscribeDto) {
     this.requireConfigured();
     const endpoint = dto.endpoint.trim();
@@ -173,11 +179,13 @@ export class PushService {
     return { subscribed: true, endpoint, updated: false };
   }
 
+  // احذف اشتراك إشعارات (أوقف الإشعارات لهذا الجهاز).
   async unsubscribe(userId: string, endpoint: string) {
     const res = await this.subs.delete({ userId, endpoint: endpoint.trim() });
     return { removed: (res.affected ?? 0) > 0, endpoint };
   }
 
+  // اشتراكات الإشعارات الخاصة بالمستخدم الحالي.
   listMine(userId: string) {
     return this.subs.find({ where: { userId }, order: { createdAt: 'ASC' } })
       .then((rows) => rows.map((r) => ({
@@ -187,6 +195,7 @@ export class PushService {
 
   /** Send one payload to every subscription of a user. Endpoints the
    *  push service reports as gone (404/410) are pruned. */
+  // أرسل إشعارًا لمستخدم: لكل اشتراكاته، واحذف الاشتراكات الميتة (410/404) تلقائيًا.
   async sendToUser(userId: string, payload: PushPayload): Promise<{
     subscriptions: number; sent: number; failed: number; results: PushSendResult[];
   }> {
@@ -242,6 +251,7 @@ export class PushService {
   }
 
   /** Test push to the caller's own subscriptions. */
+  // إشعار تجريبي للمستخدم الحالي للتأكد أن الإشعارات تصله فعلًا.
   sendTest(userId: string) {
     return this.sendToUser(userId, {
       title: 'ديرب نجم — إشعار تجريبي',

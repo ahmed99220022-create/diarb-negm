@@ -67,6 +67,7 @@ export function normalizeArea(area?: string | null): string {
  *  R35 (S12/F-D8): `keywords` defaults to the compiled table; callers
  *  pass the server-owned `city.zoneKeywords` so an owner keyword edit
  *  changes server and UI together. */
+// من نص العنوان إلى معرّف منطقة التوصيل (بكلمات مفتاحية لكل منطقة)؛ null إن لم يُعرف العنوان.
 export function areaZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
   if (!area) return null;
   const bestIn = (text: string): string | null => {
@@ -102,6 +103,7 @@ export function areaZoneId(area?: string | null, keywords: Record<string, string
  *  not the city default. Hamlet-only on purpose: no other zone's
  *  keyword is a place-type designator.
  *  R35 (S12/F-D8): `keywords` defaults to the compiled table. */
+// منطقة سُمّيت على اسم مكان (مثل «عزبة X») — تُطابَق بالاسم لا بالكلمات المفتاحية.
 export function namesakeZoneId(area?: string | null, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): string | null {
   const base = normalizeArea(area);
   if (!base) return null;
@@ -126,6 +128,7 @@ export const DEFAULT_DELIVERY_FEE = 15;
 /** Read the owner-set default fee out of an app_config value ({fee});
  *  anything missing, non-numeric or negative falls back to the city
  *  rate — a corrupt row must never price a quote NaN or negative. */
+// الرسوم الافتراضية التي حددها المالك (15 ج.م إن لم تُضبط) — مصدر الحقيقة الوحيد لرسوم التوصيل.
 export function defaultDeliveryFeeOf(value: unknown): number {
   const fee = (value as { fee?: unknown } | null)?.fee;
   return typeof fee === 'number' && Number.isFinite(fee) && fee >= 0
@@ -137,6 +140,7 @@ export function defaultDeliveryFeeOf(value: unknown): number {
  *  row: the admin's place-type choice maps to a zone id. Per-village
  *  rows ('village') carry no link — the exact place-name match handles
  *  them; only the grouped tier rows need a zone. */
+// من نوع المكان (مدينة/قرية/عزبة) إلى معرّف المنطقة.
 export function zoneIdFromPlaceType(placeType?: string | null): string | null {
   switch ((placeType ?? '').trim()) {
     case 'center': return 'z-city';
@@ -147,12 +151,14 @@ export function zoneIdFromPlaceType(placeType?: string | null): string | null {
   }
 }
 
+// هل لهذا النشاط إحداثيات حقيقية مسجلة؟ (بلا إحداثيات لا دبوس على الخريطة أبدًا)
 function hasCoords(p: MerchantPoint): p is MerchantPoint & { lat: number; lng: number } {
   return typeof p.lat === 'number' && typeof p.lng === 'number'
     && Number.isFinite(p.lat) && Number.isFinite(p.lng);
 }
 
 /** Great-circle distance in kilometres (mean Earth radius 6371 km). */
+// المسافة بالكيلومتر بين نقطتين بخط مستقيم (معادلة هافرساين) — للترتيب «الأقرب» فقط، لا تُعرض كمسافة دقيقة.
 export function haversineKm(
   lat1: number, lng1: number, lat2: number, lng2: number,
 ): number {
@@ -168,6 +174,7 @@ export function haversineKm(
  *  Coordinates win when both merchants have them; otherwise the
  *  registered area name decides — same delivery zone (keyword), else
  *  the same normalised base area; no data at all means far. */
+// هل النشاطان في المنطقة نفسها (أو قريبان جغرافيًا)؟
 export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint, keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): boolean {
   if (hasCoords(a) && hasCoords(b)) {
     return haversineKm(a.lat, a.lng, b.lat, b.lng) < NEAR_MERCHANT_KM;
@@ -183,6 +190,7 @@ export function merchantsAreNear(a: MerchantPoint, b: MerchantPoint, keywords: R
 
 /** True when every pair in the list is near (a one-trip group). A list
  *  of 0–1 merchants is trivially one trip. */
+// هل كل الأنشطة في القائمة قريبة من بعضها؟
 export function allMerchantsNear(points: MerchantPoint[], keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS): boolean {
   for (let i = 0; i < points.length; i++) {
     for (let j = i + 1; j < points.length; j++) {
@@ -194,6 +202,7 @@ export function allMerchantsNear(points: MerchantPoint[], keywords: Record<strin
 
 /** Largest pairwise distance in km, or null when any pair lacks
  *  coordinates (the quote then says so instead of inventing a number). */
+// أكبر مسافة بين أي نشاطين في القائمة؛ null إن لم توجد إحداثيات كافية.
 export function maxPairwiseKm(points: MerchantPoint[]): number | null {
   let max: number | null = null;
   for (let i = 0; i < points.length; i++) {
@@ -223,22 +232,26 @@ export interface CourierPoint {
  *  columns as STRINGS, so a stored 30.7515 reads back as "30.7515" —
  *  a bare `typeof === 'number'` check would call every stored position
  *  «no coordinates» and every distance null. Coerce numeric strings. */
+// حوّل أي قيمة إلى رقم إحداثي صالح، أو null إن كانت غير صالحة.
 export function numCoord(v: unknown): number | null {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v);
   return null;
 }
 
+// هل لدى المندوب موقع حيّ مسجل؟
 function courierHasCoords(c: CourierPoint): c is CourierPoint & { lat: number; lng: number } {
   return numCoord(c.lat) !== null && numCoord(c.lng) !== null;
 }
 
+// وقت آخر موقع معروف للمندوب (بالمللي ثانية)؛ 0 إن لم يوجد.
 function courierLastAtMs(c: CourierPoint): number {
   if (!c.lastLocationAt) return 0;
   const ms = new Date(c.lastLocationAt).getTime();
   return Number.isFinite(ms) ? ms : 0;
 }
 
+// وقت إنشاء سجل المندوب (بالمللي ثانية) — بديل عند غياب آخر موقع.
 function courierCreatedMs(c: CourierPoint): number {
   if (!c.createdAt) return 0;
   const ms = new Date(c.createdAt).getTime();
@@ -248,6 +261,7 @@ function courierCreatedMs(c: CourierPoint): number {
 /** R35 — distance in km from the vendor's registered place to a courier's
  *  last reported position, or null when either side has no real
  *  coordinates. Never invented: a null means «no live distance», not 0. */
+// مسافة المندوب عن نقطة الطلب بالكيلومتر؛ null بلا إحداثيات.
 export function courierDistanceKm(
   vendor: MerchantPoint | null | undefined,
   c: CourierPoint,
@@ -260,6 +274,7 @@ export function courierDistanceKm(
   return haversineKm(vLat, vLng, cLat, cLng);
 }
 
+// رتّب المناديب المتاحين لتاجر واحد: الأقرب أولًا بالمسافة الحقيقية، ثم الأحدث موقعًا؛ بلا إحداثيات يبقى الترتيب الأصلي.
 /** R35 — order the free couriers for ONE vendor, nearest first by TRUE
  *  distance (haversine over real coordinates), with the F17 freshness
  *  rule kept as the frame:

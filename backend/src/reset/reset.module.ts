@@ -421,6 +421,15 @@ export class ResetService {
     const deletedBookingIdSet = new Set(deletedBookingIds);
     const deletedVendorIdSet = new Set(deletedVendorIds);
     const deletedUserIdSet = new Set(deletedUserIds);
+    // Finish-line DATA (orphan subscriptions) — the full vendor set:
+    // a subscription/payment/receipt whose vendorId points at NO
+    // vendor at all (orphaned by an earlier delete) matches neither
+    // the spared nor the deleted set, so the filters below would
+    // leave it behind in BOTH wipe modes. The WGF1 orphan rule
+    // (same pattern as payment receipts / ad payments above) deletes
+    // it too. A spared vendor's rows are safe: their vendorId IS in
+    // this set, so the orphan clause never fires for them.
+    const allVendorIdSet = new Set(vendors.map((v) => v.id));
 
     const products = await R(Product).find() as Product[];
     const deletedProductIds = products.filter((p) => deletedVendorIdSet.has(p.vendorId)).map((p) => p.id);
@@ -465,11 +474,23 @@ export class ResetService {
     const tasks = await R(CompanyTask).find() as CompanyTask[];
     const push = await R(PushSubscription).find() as PushSubscription[];
     const subReceipts = await R(SubscriptionPaymentReceipt).find() as SubscriptionPaymentReceipt[];
-    const deletedSubReceiptIds = subReceipts.filter((r) => deletedVendorIdSet.has(r.vendorId) || deletedUserIdSet.has(r.submittedBy)).map((r) => r.id);
+    // Finish-line DATA (WGF1 orphan rule — see allVendorIdSet above):
+    // a receipt whose vendor is already gone is orphaned and goes in
+    // both wipe modes, like the payment receipts / ad payments above.
+    const deletedSubReceiptIds = subReceipts.filter((r) => deletedVendorIdSet.has(r.vendorId) || deletedUserIdSet.has(r.submittedBy) || !allVendorIdSet.has(r.vendorId)).map((r) => r.id);
     const subs = await R(Subscription).find() as Subscription[];
-    const deletedSubscriptionIds = subs.filter((s) => deletedVendorIdSet.has(s.vendorId)).map((s) => s.id);
+    // Finish-line DATA (WGF1 orphan rule — the known gap): a
+    // subscription whose vendor is already gone survived BOTH wipe
+    // modes, because the old filter only matched vendors deleted in
+    // THIS wipe. An already-orphaned row matches no vendor at all,
+    // so it is deleted too; a spared vendor's subscription keeps its
+    // vendorId in allVendorIdSet and is untouched.
+    const deletedSubscriptionIds = subs.filter((s) => deletedVendorIdSet.has(s.vendorId) || !allVendorIdSet.has(s.vendorId)).map((s) => s.id);
     const subPayments = await R(SubscriptionPayment).find() as SubscriptionPayment[];
-    const deletedSubPaymentIds = subPayments.filter((s) => deletedVendorIdSet.has(s.vendorId)).map((s) => s.id);
+    // Finish-line DATA (WGF1 orphan rule, same gap as subscriptions):
+    // a payment row for a vendor that no longer exists is orphaned
+    // and goes in both wipe modes.
+    const deletedSubPaymentIds = subPayments.filter((s) => deletedVendorIdSet.has(s.vendorId) || !allVendorIdSet.has(s.vendorId)).map((s) => s.id);
     const planHistory = await R(PlanPriceHistory).find() as PlanPriceHistory[];
     const reports = await R(Report).find() as Report[];
     const addresses = await R(Address).find() as Address[];

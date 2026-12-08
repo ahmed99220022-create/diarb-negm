@@ -232,11 +232,15 @@ export class FinanceService {
     }
   }
 
-  /** مبالغ الاسترداد المعتمدة لكل طلب/حجز (مجموع — وإن كان الطبيعي طلبًا واحدًا). */
+  /** مبالغ الاسترداد المعتمدة لكل طلب/حجز (مجموع — وإن كان الطبيعي طلبًا واحدًا).
+   *  PERF — نطاق التاريخ يُدفع إلى قاعدة البيانات (COALESCE(reviewedAt,
+   *  createdAt)) بدل تحميل كل الاستردادات المعتمدة وتصفيتها في JS. */
   private async approvedRefundMap(scope: FinanceScope, range: { start: Date | null; end: Date | null }): Promise<Map<string, number>> {
-    const rows = await this.refunds.find({
-      where: { status: In([...APPROVED_REFUND_STATUSES]) },
-    });
+    const qb = this.refunds.createQueryBuilder('r')
+      .where('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] });
+    if (range.start) qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") >= :start', { start: range.start });
+    if (range.end) qb.andWhere('COALESCE(r."reviewedAt", r."createdAt") <= :end', { end: range.end });
+    const rows = await qb.getMany();
     const out = new Map<string, number>();
     for (const r of rows) {
       if (scope.kind === 'vendor' && scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
@@ -255,6 +259,7 @@ export class FinanceService {
   }
 
   // ---- GET /finance/report ----
+  // التقرير المالي الشامل (S1): سطور مباعة/معلّقة/مستردة بتفصيل كل سطر + إجماليات الفترة + الربح؛ النطاق يُفرض من الخادم (المالك الكل، والتاجر/العميل/المندوب بياناته فقط).
   async report(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string }) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
@@ -335,6 +340,10 @@ export class FinanceService {
     const lines: ReportLine[] = [];
 
     // ---- الطلبات (ليست للمندوب — المندوب يرى مهام التوصيل فقط) ----
+    // PERF — orderList/itemsByOrder مرفوعتان خارج الكتلة حتى يعيد
+    // byProduct استخدامها بدل إعادة تحميل الطلبات المباعة وعناصرها.
+    let orderList: Order[] = [];
+    let itemsByOrder = new Map<string, OrderItem[]>();
     if (scope.kind !== 'courier') {
       const orderWhere: Record<string, unknown>[] = [];
       const createdAt = between ? Between(between.start, between.end) : undefined;
@@ -346,7 +355,7 @@ export class FinanceService {
         orderWhere.push({ createdAt });
       }
       // personType=customer للمالك بلا personId: كل العملاء = بلا قيد إضافي.
-      const orderList = orderWhere.length
+      orderList = orderWhere.length
         ? await this.orders.find({ where: orderWhere as never, order: { createdAt: 'DESC' } })
         : await this.orders.find({ order: { createdAt: 'DESC' } });
       const orderIds = orderList.map((o) => o.id);
@@ -355,7 +364,7 @@ export class FinanceService {
         : [];
       // شروط أنشطة هذه الطلبات قبل بناء السطور (العمولة تُحسب منها).
       await this.ensureVendorTerms(orderList.map((o) => o.vendorId), vendorById, vendorTerms, globalPct);
-      const itemsByOrder = new Map<string, OrderItem[]>();
+      itemsByOrder = new Map<string, OrderItem[]>();
       for (const it of items) {
         const arr = itemsByOrder.get(it.orderId) ?? [];
         arr.push(it);
@@ -625,12 +634,14 @@ export class FinanceService {
     }
 
     // ---- التكاليف (المالك/الموظف فقط — لا تُعرض لغيرهما) ----
+    // PERF — نطاق التاريخ يُدفع إلى قاعدة البيانات بدل تحميل كل الصفوف.
     let costsTotal = 0;
     if (scope.isOwnerLike) {
-      const costRows = await this.costs.find({ order: { date: 'DESC' } });
+      const costQb = this.costs.createQueryBuilder('c');
+      if (range.from) costQb.andWhere('c.date >= :from', { from: range.from });
+      if (range.to) costQb.andWhere('c.date <= :to', { to: range.to });
+      const costRows = await costQb.getMany();
       for (const c of costRows) {
-        if (range.from && c.date < range.from) continue;
-        if (range.to && c.date > range.to) continue;
         costsTotal = round2(costsTotal + Number(c.amount));
       }
     }
@@ -746,13 +757,13 @@ export class FinanceService {
         lines.filter((l) => l.kind === 'order' && l.bucket === 'sold').map((l) => l.no),
       );
       if (soldOrderNos.size) {
-        const soldOrders = await this.orders.find({
-          where: [...soldOrderNos].map((no) => ({ orderNumber: no })),
-        });
-        const soldIds = soldOrders.map((o) => o.id);
-        const soldItems = await this.orderItems.find({
-          where: soldIds.map((id) => ({ orderId: id })),
-        });
+        // PERF — إعادة استخدام الطلبات وعناصرها المحمّلة أعلاه بدل
+        // إعادة تحميلها من قاعدة البيانات برقم الطلب.
+        const orderByNo = new Map(orderList.map((o) => [o.orderNumber, o]));
+        const soldOrders = [...soldOrderNos]
+          .map((no) => orderByNo.get(no))
+          .filter((o): o is Order => !!o);
+        const soldItems = soldOrders.flatMap((o) => itemsByOrder.get(o.id) ?? []);
         const orderById = new Map(soldOrders.map((o) => [o.id, o]));
         for (const it of soldItems) {
           const o = orderById.get(it.orderId);
@@ -1025,6 +1036,7 @@ export class FinanceService {
     }
   }
 
+  // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
   async listCosts(user: AuthedUser) {
     await this.assertOwner(user);
     const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
@@ -1034,6 +1046,7 @@ export class FinanceService {
     }));
   }
 
+  // سجّل تكلفة جديدة (المالك فقط) — تظهر في التقرير وتُطرح من الربح.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
     await this.assertOwner(user);
     const label = dto.label.trim();
@@ -1188,6 +1201,7 @@ export class FinanceService {
     return out;
   }
 
+  // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
   async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string }) {
     return this.listApprovalsInternal(user, q);
   }

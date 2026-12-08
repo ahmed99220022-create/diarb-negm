@@ -42,16 +42,19 @@ export const REVENUE_MODELS = ['subscription', 'commission', 'both'] as const;
 export type RevenueModel = (typeof REVENUE_MODELS)[number];
 export const DEFAULT_REVENUE_MODEL: RevenueModel = 'subscription';
 
+// هل هذه القيمة نموذج إيراد صحيح (اشتراك / عمولة / الاثنان)؟
 export function isRevenueModel(v: unknown): v is RevenueModel {
   return typeof v === 'string' && (REVENUE_MODELS as readonly string[]).includes(v);
 }
 
 /** True when subscription dues accrue under this model. */
+// هل تستحق رسوم الاشتراك الشهري في هذا النموذج؟ (نعم للاشتراك والاثنان، ولا للعمولة فقط)
 export function subscriptionAccrues(model: RevenueModel | string | null | undefined): boolean {
   return model === 'subscription' || model === 'both' || model == null;
 }
 
 /** True when commission accrues under this model. */
+// هل تستحق العمولة في هذا النموذج؟ (نعم للعمولة والاثنان، ولا للاشتراك فقط)
 export function commissionAccrues(model: RevenueModel | string | null | undefined): boolean {
   return model === 'commission' || model === 'both';
 }
@@ -63,6 +66,7 @@ export function commissionAccrues(model: RevenueModel | string | null | undefine
  *  explicit rate falls back to the global %. A stored % > 0 also
  *  counts as explicit (the seed/column default is 0, so a nonzero
  *  rate could only have come from an explicit owner terms-set). */
+// النسبة الفعلية للعمولة لتاجر ما: الاشتراك فقط = صفر دائمًا؛ وإلا نسبة المالك الصريحة، أو النسبة العامة إن لم تُحدد.
 export function effectiveCommissionPercentForModel(
   model: RevenueModel | string | null | undefined,
   storedPercent: number | null | undefined,
@@ -75,12 +79,14 @@ export function effectiveCommissionPercentForModel(
 }
 
 /** True when the section sells products online (commission can accrue). */
+// هل هذا القسم يبيع منتجات أونلاين (فيمكن أن تستحق عليه عمولة)؟
 export function isOrderCategorySlug(slug?: string | null): boolean {
   return !!slug && (ORDER_CATEGORY_SLUGS as readonly string[]).includes(slug);
 }
 
 /** Parse a stored global_commission_rate AppConfig value ({ percent });
  *  anything missing or out of range falls back to the 10% default. */
+// اقرأ النسبة العامة المخزنة (0–100)؛ أي قيمة ناقصة أو خارج النطاق تعود للافتراضي 10%.
 export function parseGlobalCommissionRate(value: unknown): number {
   const p = Number((value as any)?.percent);
   return Number.isFinite(p) ? Math.min(100, Math.max(0, p)) : DEFAULT_GLOBAL_COMMISSION_RATE;

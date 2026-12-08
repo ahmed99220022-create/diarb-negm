@@ -35,6 +35,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 /** Codes are stored uppercased (trimmed): «diarb10» and «DIARB10» are
  *  the same coupon, and the unique index on `code` is the backstop
  *  against a race. */
+// وحّد كود الكوبون قبل التخزين والمقارنة (إزالة المسافات والأحرف الكبيرة) حتى لا يتكرر الكود نفسه بصيغتين.
 export function normalizeCouponCode(code: string): string {
   return String(code ?? '').trim().toUpperCase();
 }
@@ -45,6 +46,7 @@ export function normalizeCouponCode(code: string): string {
  *  couponDiscount); a fixed coupon takes value EGP. Either way the
  *  discount never exceeds the subtotal and is never negative — a
  *  coupon can zero an order, never pay the customer. */
+// احسب قيمة الخصم: نسبة مئوية أو مبلغ ثابت، وبحد أقصى إجمالي الطلب — الخصم لا يجعل الإجمالي سالبًا أبدًا.
 export function computeCouponDiscount(
   coupon: { type: string; value: number | string }, subtotal: number,
 ): number {
@@ -78,6 +80,7 @@ export class UpdateCouponDto {
   @IsOptional() @IsBoolean() active?: boolean;
 }
 
+// شكل الكوبون كما يُرسل للواجهة (بلا حقول داخلية).
 function presentCoupon(c: Coupon) {
   return {
     id: c.id, code: c.code, type: c.type, value: Number(c.value),
@@ -102,6 +105,7 @@ export class CouponsService {
    *  Idempotent (creates it only when no coupon with that code
    *  exists); also runs lazily at the top of the public list, so the
    *  live DB gets it even if a boot heal was skipped. */
+  // بذرة الإصلاح: تأكد من وجود كوبون DIARB10 الافتراضي (10%) دون تكراره إن وُجد.
   async healCouponsSeed() {
     const existing = await this.coupons.findOne({ where: { code: 'DIARB10' } });
     if (existing) return { seeded: false, reason: 'DIARB10 already exists' };
@@ -119,6 +123,7 @@ export class CouponsService {
   /** Public read: active, unexpired coupons only, in creation order.
    *  The home / loyalty tab shows these; inactive or expired coupons
    *  never leak to customers. */
+  // الكوبونات المفعّلة فقط — هي ما يراه العميل.
   async listActive() {
     await this.healCouponsSeed();
     const rows = await this.coupons.find({ where: { active: true }, order: { createdAt: 'ASC' } });
@@ -126,6 +131,7 @@ export class CouponsService {
   }
 
   /** Owner admin list: everything, including inactive/expired. */
+  // كل الكوبونات (للمالك في لوحة الإدارة)، مفعّلة وموقوفة.
   listAll() {
     return this.coupons.find({ order: { createdAt: 'DESC' } }).then((rows) => rows.map(presentCoupon));
   }
@@ -155,6 +161,7 @@ export class CouponsService {
     return d;
   }
 
+  // أنشئ كوبونًا جديدًا (المالك فقط)؛ الكود المكرر مرفوض.
   async create(dto: CreateCouponDto, user?: AuthedUser) {
     const code = normalizeCouponCode(dto.code);
     if (!code) throw new BadRequestException('كود الكوبون مطلوب');
@@ -186,6 +193,7 @@ export class CouponsService {
     }
   }
 
+  // عدّل كوبونًا (نسبة/مبلغ/تفعيل/انتهاء) — المالك فقط.
   async update(id: string, dto: UpdateCouponDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Coupon not found');
@@ -221,6 +229,7 @@ export class CouponsService {
 
   /** R64 (D4 + D5) — coupon delete is owner-only (DB role first
    *  line), with an audit row after the delete. */
+  // احذف كوبونًا — المالك فقط.
   async remove(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
@@ -244,6 +253,7 @@ export class CouponsService {
    *  reason — and a code the preview rejected can never slip through
    *  creation. Returns the coupon + the discount for the given
    *  subtotal; any failure is a 400 with an Arabic message. */
+  // تحقق من الكوبون لطلب ما واحسب خصمه (الكود + الإجمالي + التاجر)؛ كود غير صالح أو منتهٍ أو موقوف يرفض.
   async resolveForOrder(code: string, subtotal: number, vendorId?: string): Promise<{ coupon: Coupon; discount: number }> {
     const normalized = normalizeCouponCode(code);
     if (!normalized) throw new BadRequestException('كود الكوبون مطلوب');
@@ -263,6 +273,7 @@ export class CouponsService {
   /** Cart preview: the discount this code would give on a subtotal.
    *  UX only — the discount that actually lands is recomputed at
    *  order creation from the order's own subtotal. */
+  // معاينة تحقق سريعة للكوبون قبل تأكيد الطلب: صالح أم لا، وكم الخصم.
   async validatePreview(code: string, subtotal: number, vendorId?: string) {
     const { coupon, discount } = await this.resolveForOrder(code, subtotal, vendorId);
     return {

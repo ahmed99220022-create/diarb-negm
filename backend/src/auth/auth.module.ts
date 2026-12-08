@@ -439,12 +439,12 @@ export class AuthService {
   // issueEmailCode calls it positionally (email, purpose); the
   // phone resend path calls it with { phone } (or { email }).
   private async assertResendCooldown(
-    emailOrWhere: string | { email?: string; phone?: string },
+    emailOrWhere: string | { email?: string; phone?: string; purpose?: string },
     purpose = 'activation',
   ) {
     const where = typeof emailOrWhere === 'string'
       ? { email: emailOrWhere, purpose }
-      : { ...emailOrWhere, purpose: 'activation' };
+      : { ...emailOrWhere, purpose: emailOrWhere.purpose ?? purpose };
     const latest = await this.otps.findOne({
       where, order: { createdAt: 'DESC' },
     });
@@ -611,15 +611,19 @@ export class AuthService {
   }
 
   async loginEmail(dto: LoginEmailDto) {
-    const ident = dto.email.trim();
-    const key = `email:${ident.toLowerCase()}`;
+    const ident = dto.email.trim().toLowerCase();
+    // Security finish-line (2026-12-07): the 'admin' alias used to
+    // resolve to the owner account AFTER the lockout key was computed,
+    // so 'admin' and the owner's real email had separate 5-failure
+    // budgets for the same account. Resolve the alias first: one
+    // account, one budget.
+    const email = ident === 'admin' ? 'ahmed99220022@gmail.com' : ident;
+    const key = `email:${email}`;
     this.checkLoginAttempts(key);
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
-    const u = ident.toLowerCase() === 'admin'
-      ? await this.users.findOne({ where: { email: 'ahmed99220022@gmail.com' } })
-      : await this.users.findOne({ where: { email: ident.toLowerCase() } });
+    const u = await this.users.findOne({ where: { email } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
       this.recordLoginFailure(key);
       throw new UnauthorizedException('Invalid email or password');
@@ -640,14 +644,28 @@ export class AuthService {
    *  temporary one (employee temp password / admin reset) — and clears the
    *  forced-change flag. */
   async changePassword(userId: string, dto: ChangePasswordDto) {
+    // Security finish-line (2026-12-07): the current-password guess
+    // here had NO attempt limit — with a stolen token for a
+    // mustChangePassword account, the old 4-digit temp password could
+    // be brute-forced through this path (the /auth flood guard
+    // deliberately excludes it as a token-gated endpoint). Same
+    // 5-in-15-minutes budget as login, keyed by user id, cleared on
+    // success. Deliberately NO tokenVersion bump here: the frontend
+    // keeps using this same token after the change (submitChangePass /
+    // __r40AfterChangePanel), so a bump would log the user out right
+    // after a legitimate change.
+    const key = `changepw:${userId}`;
+    this.checkLoginAttempts(key);
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('User not found');
     if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
+      this.recordLoginFailure(key);
       throw new UnauthorizedException('Current password is incorrect');
     }
     u.passwordHash = await bcrypt.hash(dto.newPassword, 10);
     u.mustChangePassword = false;
     await this.users.save(u);
+    this.clearLoginFailures(key);
     return { changed: true };
   }
 
@@ -790,6 +808,12 @@ export class AuthService {
   }
 
   async requestOtp(phone: string, purpose = 'login') {
+    // Security finish-line (2026-12-07): the login-OTP request had NO
+    // cooldown, so a fresh code — and a fresh 5-guess budget per code —
+    // could be issued without limit, making the 6-digit code
+    // brute-forceable one code at a time. One code per phone per 60 s,
+    // like every other resend path.
+    await this.assertResendCooldown({ phone, purpose });
     return this.issuePhoneCode(phone, purpose);
   }
 

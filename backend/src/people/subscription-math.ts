@@ -6,6 +6,7 @@ import { monthBoundsOf, shiftMonthKey } from '../calendar';
 /** Unpaid calendar months in [firstMonth .. throughMonth] (inclusive),
  *  in order. `paidMonths` is the set of 'YYYY-MM' keys with a ledger
  *  row. Returns [] when firstMonth is null (no obligation yet). */
+// الشهور غير المدفوعة بين أول شهر التزام وآخر شهر (بالترتيب)؛ [] إن لم يوجد التزام بعد.
 export function unpaidMonths(
   firstMonth: string | null,
   paidMonths: ReadonlySet<string> | string[],
@@ -32,6 +33,7 @@ export function unpaidMonths(
  *  legacy dues are unchanged. This is the D-17 fix: a plan-price edit
  *  is recorded as a new history row, so past unpaid months keep the
  *  price that was in effect when they accrued. */
+// سعر الخطة الساري في شهر ما — من سجل الأسعار؛ تعديل السعر لا يعيد تسعير الشهور القديمة.
 export function priceAtMonth(
   history: { priceMonthly: number; validFrom: Date | string; validTo?: Date | string | null }[],
   currentPrice: number,
@@ -72,6 +74,7 @@ export function priceAtMonth(
  *    month plus at least one earlier one) suspends any day.
  *  - Only the current month unpaid suspends once the reminder week
  *    has elapsed (day 8+ of the month). */
+// قاعدة الإيقاف المؤقت: شهر كامل غير مدفوع يوقف فورًا؛ الشهر الحالي وحده يوقف بعد أسبوع التذكير (اليوم 8+).
 export function shouldSuspendVendor(args: {
   owedMonths: number;
   dayOfMonth: number;
@@ -85,6 +88,7 @@ export function shouldSuspendVendor(args: {
 
 /** R43 — oldest unpaid month, or null when nothing is owed. First
  *  entry of unpaidMonths (same [firstMonth .. throughMonth] window). */
+// أقدم شهر غير مدفوع، أو null إن لم يوجد دين.
 export function oldestUnpaidMonth(
   firstMonth: string | null,
   paidMonths: ReadonlySet<string> | string[],
@@ -100,6 +104,7 @@ export function oldestUnpaidMonth(
  *  due sweep already applies (pastGraceWeek): the vendor has had a
  *  full month plus a week of reminders before suspension. Null (nothing
  *  owed) is false. */
+// هل انقضى أسبوع التذكير بعد نهاية أقدم شهر غير مدفوع؟
 export function oldestUnpaidMonthEndedOverWeekAgo(
   oldestUnpaid: string | null,
   today: string,
@@ -114,6 +119,7 @@ export function oldestUnpaidMonthEndedOverWeekAgo(
 /** R43 — was there a payment on `lastPaidDay` within the last `days`
  *  days before `today` (inclusive)? Same guard the due sweep applies:
  *  a payment in the last 7 days buys a fresh week. Null = no payment. */
+// هل دفع التاجر خلال الأيام الأخيرة؟ (دفع حديث يمنح أسبوعًا جديدًا قبل أي إيقاف)
 export function paidWithinDays(
   lastPaidDay: string | null,
   today: string,
@@ -141,6 +147,7 @@ export function paidWithinDays(
  *  The single-month branch is unchanged: only the current month
  *  unpaid still suspends on day 8+ (the reminder week IS the first
  *  7 days of that month, during which the job reminds daily). */
+// قاعدة الإيقاف للمهمة اليومية: القاعدة نفسها + حارسان (أسبوع تذكير بعد أقدم شهر، ودفع حديث).
 export function shouldSuspendVendorDaily(args: {
   owedMonths: number;
   dayOfMonth: number;
@@ -200,10 +207,12 @@ export const SEED_VENDOR_CREATED_BEFORE = '2026-12-01';
 /** The seed fixture owner phones (seed.ts:11-14, 197-207):
  *  01000000000–01000000006 and 01000000010–01000000012.
  *  01000000007/08/09 are NOT fixtures (real-or-unknown) and never match. */
+// هل هذا الهاتف من أرقام حسابات البذرة التجريبية (01000000000–06 و01000000010–12)؟
 export function isSeedFixtureOwnerPhone(phone: string | null | undefined): boolean {
   return /^010000000(0[0-6]|1[0-2])$/.test(phone ?? '');
 }
 
+// تاريخ اليوم بصيغة YYYY-MM-DD بتوقيت الجهاز (التطبيق مثبّت على Africa/Cairo).
 function dayKeyLocal(d: Date): string {
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
@@ -214,6 +223,7 @@ function dayKeyLocal(d: Date): string {
  *  self-registered vendor under a real phone never matches, whatever
  *  his creation date; a fixture-owned vendor created in December
  *  (e.g. a later demo row) never matches either. */
+// هل هذا التاجر من البذرة التجريبية (مالك تجريبي + أُنشئ في نافذة البذرة في نوفمبر)؟
 export function isSeedVendor(
   vendorCreatedAt: Date | string,
   ownerPhone: string | null | undefined,
@@ -226,6 +236,7 @@ export function isSeedVendor(
 /** startsAt for a NEWLY materialised subscription row: seed vendors
  *  start 2026-12-01 (no phantom November month); every other vendor
  *  keeps his real creation date, unchanged. */
+// بداية الاشتراك لصف جديد: تجار البذرة يبدؤون 2026-12-01 (بلا شهر نوفمبر الوهمي)؛ غيرهم من تاريخ إنشائهم.
 export function seedTermsStartsAt(
   vendorCreatedAt: Date | string,
   ownerPhone: string | null | undefined,
@@ -240,6 +251,7 @@ export function seedTermsStartsAt(
  *  months as prepayment once every month through `currentMonth` is
  *  paid. `firstMonth` is the first month of the obligation (null = no
  *  obligation — settles the current month). */
+// أي الشهور يسددها دفع نقدي بعدد شهور: الأقدم دينًا أولًا، ثم شهور مقدَّمة إن سُدد كل المستحق.
 export function pickSettlementMonths(args: {
   firstMonth: string | null;
   paidMonths: ReadonlySet<string> | string[];

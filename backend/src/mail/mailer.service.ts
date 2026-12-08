@@ -128,6 +128,7 @@ export class MailerService {
     }
   }
 
+  // اختر النقل عند الإقلاع: Gmail API إن وُجدت بياناته، وإلا SMTP إن ضُبط، وإلا ملف محلي في التطوير فقط.
   constructor() {
     this.from = process.env.MAIL_FROM ?? 'Diarb Negm <no-reply@diarb-negm.local>';
     this.outboxDir =
@@ -143,6 +144,7 @@ export class MailerService {
   }
 
   /** True when a real SMTP transport is configured. */
+  // هل النقل الحالي SMTP (طريق احتياطي)؟
   isSmtp(): boolean {
     return this.smtpHost !== undefined;
   }
@@ -187,6 +189,7 @@ export class MailerService {
   }
 
   /** R50 — true when the Gmail API transport is fully configured. */
+  // هل النقل الحالي Gmail API (الطريق الحيّ على Railway/Render)؟
   isGmailApi(): boolean {
     return (
       this.gmailClientId !== undefined &&
@@ -322,6 +325,7 @@ export class MailerService {
    * has no IPv4 address — the send then fails closed instead of
    * timing out against an unreachable IPv6/gateway address.
    */
+  // حلّ اسم مضيف SMTP إلى IPv4 صراحة (الخادم بلا IPv6) قبل الاتصال.
   async resolveSmtpIpv4(host: string): Promise<string> {
     if (net.isIP(host)) return host;
     const { address } = await dns.promises.lookup(host, { family: 4 });
@@ -354,6 +358,7 @@ export class MailerService {
     });
   }
 
+  // أرسل كود التفعيل المكوّن من 6 أرقام إلى إيميل المستخدم الحقيقي؛ فشل الإرسال لا يمنع إنشاء الحساب (يُفعَّل يدويًا من الإدارة).
   async sendActivationCode(
     email: string,
     code: string,
@@ -452,6 +457,7 @@ export class MailerService {
    * Returns null when nothing was recorded (including whenever SMTP is
    * configured — the code then exists only in the real inbox).
    */
+  // آخر كود تفعيل كُتب في ملف التطوير المحلي (للتطوير فقط — لا يُستخدم في الإنتاج).
   lastFileCode(email: string): string | null {
     const file = path.join(this.outboxDir, 'outbox.jsonl');
     if (!fs.existsSync(file)) return null;
@@ -472,6 +478,7 @@ export class MailerService {
   }
 }
 
+// هروب نص قبل وضعه في بريد HTML حتى لا يكسر التنسيق.
 function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')
