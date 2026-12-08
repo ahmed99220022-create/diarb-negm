@@ -86,7 +86,18 @@ describe('booking money', () => {
   it('a partially-paid booking pays only the paid portion, holds the rest', () => {
     const m = bookingMoney({ status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 0 });
     expect(m.paid).toBe(200);
+    // المعلّق = الباقي المنتظر (الإجمالي − المدفوع) — كان صفر غلط.
+    expect(m.hold).toBe(300);
+  });
+  it('a cancelled partially-paid booking holds nothing', () => {
+    const m = bookingMoney({ status: 'cancelled', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200, approvedRefundAmount: 0 });
+    expect(m.paid).toBe(200);
     expect(m.hold).toBe(0);
+  });
+  it('a receipt-submitted booking with a deposit paid holds the unpaid remainder', () => {
+    const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 10000, paidAmount: 3000, approvedRefundAmount: 0 });
+    expect(m.paid).toBe(0);
+    expect(m.hold).toBe(7000);
   });
   it('a receipt-submitted booking holds the unpaid remainder', () => {
     const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 0, approvedRefundAmount: 0 });

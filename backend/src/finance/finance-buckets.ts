@@ -132,7 +132,12 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
  *    (mark-paid يترك paymentStatus 'receipt_submitted' — انظر R35).
  *  - supplied: totalPrice عندما وصل الحجز إلى حالة مباعة.
  *  - hold: الباقي المنتظر (totalPrice − paidAmount) أثناء
- *    receipt_submitted / awaiting_payment_confirmation؛ الملغي صفر.
+ *    partially_paid (عربون قاعة اتأكد والباقي لسه — والطاولة
+ *    جزئي بالتصميم) أو receipt_submitted /
+ *    awaiting_payment_confirmation؛ الملغي صفر.
+ *    قرار أحمد 2026-12-08: الملعب والكشف دفع كامل بس، فـ
+ *    partially_paid مينفعش يطلع منهم أصلًا — السطر ده للقاعات
+ *    والطاولات بس.
  *  - commission: صفر دائمًا — الحجوزات اشتراك فقط بلا عمولة. */
 export interface BookingMoneyInput {
   status: string;
@@ -154,9 +159,15 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
       ? paidSoFar
       : 0;
   const supplied = sold ? total : 0;
+  // المعلّق = الباقي المنتظر (الإجمالي − المدفوع): للحجز الجزئي
+  // (عربون قاعة اتأكد والباقي لسه) وللإيصال المقدَّم/بانتظار التأكيد.
+  // الملغي/no-show صفر. اسم الاختبار «holds the rest» هو السلوك
+  // المقصود — القيمة كانت صفر غلط (2026-12-08).
   const hold = b.status === 'cancelled' || b.status === 'no_show'
     ? 0
-    : b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'awaiting_payment_confirmation'
+    : b.paymentStatus === 'partially_paid'
+      || b.paymentStatus === 'receipt_submitted'
+      || b.paymentStatus === 'awaiting_payment_confirmation'
       ? round2(total - paidSoFar)
       : 0;
   return { paid, supplied, hold, refunded, commission: 0, gross: total };

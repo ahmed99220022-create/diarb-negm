@@ -130,6 +130,12 @@ function cairoNowMinutes(): number {
  *  scheduler, F-Subs, cancels such rows for real; until it runs, the
  *  slot is already free here). */
 export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
+/** قرار أحمد 2026-12-08: حجز الملعب وحجز الدكتور (الكشف) لازم
+ *  يتدفع كامل — مفيش دفع جزئي للاتنين. القاعات (عربون + باقي)
+ *  والطاولات (العربون هو الإجمالي نفسه) جزئي بالتصميم ويفضلوا
+ *  كده. الأنواع دي هي اللي stagedReceiptExpectation بيطلب منها
+ *  الإجمالي كاملًا، وstageConfirmedReceipt بيرفض أي جزئي ليها. */
+export const FULL_PAY_BOOKING_TYPES = ['field', 'doctor'] as const;
 export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | string | null }): boolean {
   if (b.status !== 'awaiting_payment_confirmation') return false;
   if (!b.createdAt) return false;
@@ -3590,6 +3596,15 @@ export class CommerceService {
     const total = Number(bk.totalPrice);
     const paid = Number(bk.paidAmount ?? 0);
     if (paid >= total - 0.005) return null;
+    // قرار أحمد 2026-12-08 (ملعب + كشف: دفع كامل بس): لو الحجز ده
+    // مسجّل عليه دفعة جزئية قديمة (سطر قديم/تالف — الطرق الحية
+    // تمنع ده أصلًا)، نرفض بدل ما نطالب بالإجمالي كاملًا فوق
+    // الجزئي فيدفع العميل مرتين. submitBookingReceipt وmarkBookingPaid
+    // الاتنين بيعدّوا من هنا.
+    if (r && (FULL_PAY_BOOKING_TYPES as readonly string[]).includes(r.type)
+      && paid > 0 && paid < total - 0.005) {
+      throw new BadRequestException('هذا الحجز مسجّل عليه دفعة جزئية قديمة — حجز الملعب والكشف لازم يتدفع كامل، راجع الإدارة');
+    }
     if (r?.type !== 'hall') return { expected: total, stage: 'full' };
     const deposit = Number(r.depositAmount ?? 0);
     const depositPaid = Number(bk.depositPaid ?? 0);
@@ -3614,6 +3629,15 @@ export class CommerceService {
       if (deposit > 0 && Number(b.depositPaid ?? 0) < deposit) {
         b.depositPaid = Math.min(deposit, round2(Number(b.depositPaid ?? 0) + receipt));
       }
+    }
+    // قرار أحمد 2026-12-08 (ملعب + كشف: دفع كامل بس): دي نقطة
+    // الخنق الوحيدة اللي بيعدي منها كل تأكيد إيصال (confirm-receipt
+    // وconfirm-payment)، فلو أي مسار — حالي أو جاي — حاول يأكد
+    // إيصال أصغر من الإجمالي لنوع منهم، يتقفل هنا بدل ما الحجز
+    // يبقى partially_paid. الرمي قبل أي save فمفيش كتابة جزئية.
+    if (r && (FULL_PAY_BOOKING_TYPES as readonly string[]).includes(r.type)
+      && Number(b.paidAmount) < Number(b.totalPrice) - 0.005) {
+      throw new BadRequestException('حجز الملعب والكشف لازم يتدفع كامل — مفيش دفع جزئي');
     }
     b.status = 'confirmed';
     b.paymentStatus = Number(b.paidAmount) >= Number(b.totalPrice) - 0.005 ? 'paid' : 'partially_paid';
