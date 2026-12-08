@@ -1,6 +1,7 @@
 import { NestFactory } from '@nestjs/core';
 import { json } from 'express';
-import { ValidationPipe } from '@nestjs/common';
+import { ValidationPipe, BadRequestException } from '@nestjs/common';
+import { arabicValidationMessage } from './validation-ar';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
@@ -210,7 +211,17 @@ async function bootstrap() {
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
   app.use(json({ limit: '2mb' }));
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  // F32 api-contract (F1): the global pipe translates class-validator
+  // failures to Arabic — the API's users read Arabic, never the raw
+  // English constraint text. The global pipe runs BEFORE any
+  // per-route `new ValidationPipe(...)`, so one factory covers every
+  // DTO in the app; routes without a DTO still throw Arabic
+  // BadRequests from their services (see auth/commerce/ops).
+  app.useGlobalPipes(new ValidationPipe({
+    whitelist: true,
+    transform: true,
+    exceptionFactory: (errors) => new BadRequestException(arabicValidationMessage(errors)),
+  }));
   // R35 (D-67): brute-force flood guard on the auth surface — 300
   // requests/min per IP on the UNAUTHENTICATED brute-forceable paths
   // only (register/login/verify/resend/otp). The per-identifier caps
@@ -234,7 +245,7 @@ async function bootstrap() {
     const now = Date.now();
     const hits = (authHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
     if (hits.length >= 300) {
-      res.status(429).json({ statusCode: 429, message: 'Too many requests — try again in a minute' });
+      res.status(429).json({ statusCode: 429, message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة' });
       return;
     }
     hits.push(now);

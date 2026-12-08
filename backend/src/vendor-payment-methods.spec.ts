@@ -73,22 +73,22 @@ describe('R63 paymentDetailForMethod with enabled list', () => {
 
 describe('R63 validateVendorPaymentSave', () => {
   it('(e) empty explicit list -> 400', () => {
-    expect(validateVendorPaymentSave(DETAILS, [])).toMatch(/At least one payment method/);
+    expect(validateVendorPaymentSave(DETAILS, [])).toMatch(/يجب تفعيل طريقة دفع واحدة على الأقل/);
   });
 
   it('(e) enabled method without a number -> 400 naming the method', () => {
     expect(validateVendorPaymentSave(DETAILS, ['orange_cash', 'cash_on_delivery']))
-      .toMatch(/orange_cash.*requires a registered number/);
+      .toMatch(/orange_cash.*تحتاج رقمًا مسجلًا/);
     expect(validateVendorPaymentSave({ wallets: { vodafone: '01001234567' } }, ['instapay']))
-      .toMatch(/instapay.*requires a registered number/);
+      .toMatch(/instapay.*تحتاج رقمًا مسجلًا/);
     // Cash alone is a valid list (a cash-only vendor).
     expect(validateVendorPaymentSave(DETAILS, ['cash_on_delivery'])).toBeNull();
   });
 
   it('(e) bad wallet format -> 400 naming the method', () => {
     const bad: PaymentDetails = { wallets: { vodafone: '12345' } };
-    expect(validateVendorPaymentSave(bad, ['vodafone_cash'])).toMatch(/Invalid number.*vodafone_cash/);
-    expect(validateVendorPaymentSave(bad, null)).toMatch(/Invalid number.*vodafone_cash/);
+    expect(validateVendorPaymentSave(bad, ['vodafone_cash'])).toMatch(/الرقم المسجل لطريقة الدفع.*vodafone_cash/);
+    expect(validateVendorPaymentSave(bad, null)).toMatch(/الرقم المسجل لطريقة الدفع.*vodafone_cash/);
     // A bad number for a DISABLED method is inert data, never checked (D2).
     expect(validateVendorPaymentSave(bad, ['cash_on_delivery'])).toBeNull();
   });
@@ -96,13 +96,13 @@ describe('R63 validateVendorPaymentSave', () => {
   it('(e) unknown codes -> 400 (fawry, visa, cash_on_site, card)', () => {
     for (const code of ['fawry', 'visa', 'cash_on_site', 'mastercard']) {
       expect(validateVendorPaymentSave(DETAILS, [code as PaymentMethod]))
-        .toMatch(new RegExp(`Unknown payment method: ${code}`));
+        .toMatch(new RegExp(`طريقة دفع غير معروفة: ${code}`));
     }
   });
 
   it('(e) duplicate codes -> 400', () => {
     expect(validateVendorPaymentSave(DETAILS, ['vodafone_cash', 'vodafone_cash']))
-      .toMatch(/Duplicate payment method: vodafone_cash/);
+      .toMatch(/طريقة دفع مكررة: vodafone_cash/);
   });
 
   it('valid saves pass: explicit full list, legacy mode, cash-only', () => {
@@ -121,7 +121,7 @@ describe('R63 validateVendorPaymentSave', () => {
       instapay: 'chef@instapay',
     };
     expect(validateVendorPaymentSave(noName, ['vodafone_cash', 'cash_on_delivery']))
-      .toMatch(/vodafone_cash.*requires the account-holder name/);
+      .toMatch(/vodafone_cash.*تحتاج اسم صاحب الحساب/);
     // A number for a DISABLED method without a name is inert (legacy
     // rows without names skip payee matching quietly — no false warning).
     expect(validateVendorPaymentSave(noName, ['cash_on_delivery'])).toBeNull();
