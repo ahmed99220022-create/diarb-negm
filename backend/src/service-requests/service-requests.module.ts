@@ -35,6 +35,7 @@ import {
   ServiceRequest, SERVICE_REQUEST_TYPES, TRANSPORT_REQUEST_TYPES,
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category, Notification,
   ServiceRequestQuote, AuditLog } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
@@ -88,6 +89,7 @@ function requestNumber(): string {
 @Injectable()
 export class ServiceRequestsService {
   constructor(
+    private push: PushService,
     @InjectRepository(ServiceRequest) private requests: Repository<ServiceRequest>,
     @InjectRepository(ServiceRequestQuote) private quotes: Repository<ServiceRequestQuote>,
     @InjectRepository(User) private users: Repository<User>,
@@ -122,6 +124,21 @@ export class ServiceRequestsService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -520,6 +537,64 @@ export class ServiceRequestsService {
     r.status = dto.status;
     if (dto.bookingId !== undefined) r.bookingId = dto.bookingId || null;
     const saved = await this.requests.save(r);
+    // F32 (notifs-matrix): a status change created NO notification at
+    // all — a vendor accepting / finishing a job told the customer
+    // nothing, and a customer cancelling told the vendor nothing.
+    // Tell the counterparty (and the owner on a customer cancel):
+    // vendor/owner-driven change -> the customer; customer-driven
+    // change -> the targeted vendor (or the booking's vendor when the
+    // request was broadcast and a quote was chosen).
+    try {
+      const _f32cust = await this.users.findOne({ where: { id: r.userId } });
+      const _f32target = r.vendorId ? await this.vendors.findOne({ where: { id: r.vendorId } }) : null;
+      const _f32base = {
+        requestId: saved.id, customerId: r.userId, customerName: _f32cust?.fullName ?? null,
+        merchantName: _f32target?.nameAr ?? null, vendorId: r.vendorId ?? null, status: dto.status,
+      };
+      if (isMine || isOwner) {
+        // Customer cancelled / confirmed, or the owner moved it: the
+        // vendor on the job hears it; the customer hears owner moves.
+        let _f32vid = r.vendorId ?? null;
+        let _f32vname = _f32target?.nameAr ?? null;
+        if (!_f32vid && dto.bookingId && UUID_RE.test(dto.bookingId)) {
+          const _f32bk = await this.ds.query('SELECT "vendorId" FROM bookings WHERE id = $1', [dto.bookingId]);
+          _f32vid = _f32bk?.[0]?.vendorId ?? null;
+          if (_f32vid) _f32vname = (await this.vendors.findOne({ where: { id: _f32vid } }))?.nameAr ?? null;
+        }
+        const _f32vendorRow = _f32vid ? await this.vendors.findOne({ where: { id: _f32vid } }) : null;
+        if (isMine && dto.status === 'cancelled') {
+          if (_f32vendorRow) {
+            await this.notify(_f32vendorRow.ownerId, 'service_request', 'ألغى العميل طلب خدمة',
+              `ألغى العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`, { ..._f32base, vendorId: _f32vid, merchantName: _f32vname });
+          }
+          await this.notifyAdmins('service_request', 'ألغى عميل طلب خدمة',
+            `ألغى العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`, _f32base);
+        } else if (isMine && dto.status === 'confirmed') {
+          if (_f32vendorRow) {
+            await this.notify(_f32vendorRow.ownerId, 'service_request', 'أكّد العميل طلب الخدمة',
+              `أكّد العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}» — تم اختيار عرضك`, { ..._f32base, vendorId: _f32vid, merchantName: _f32vname });
+          }
+        } else if (isOwner) {
+          await this.notify(r.userId, 'service_request', 'تحديث على طلب الخدمة',
+            `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${dto.status}`, { ..._f32base, senderName: 'مالك المنصة' });
+        }
+      } else {
+        // A vendor moved it: the customer hears the outcome, FROM the business.
+        const _f32mine = await this.myServiceVendors(user.id);
+        const _f32actor = _f32target ?? _f32mine[0] ?? null;
+        const _f32title = dto.status === 'accepted' ? 'قبل صاحب النشاط طلب الخدمة'
+          : dto.status === 'assigned' ? 'تم إسناد طلب الخدمة'
+          : dto.status === 'done' ? 'تم تنفيذ طلب الخدمة'
+          : dto.status === 'cancelled' ? 'اعتذر صاحب النشاط عن طلب الخدمة' : 'تحديث على طلب الخدمة';
+        const _f32body = dto.status === 'accepted' ? `قبل «${_f32actor?.nameAr ?? 'صاحب النشاط'}» طلب الخدمة «${r.type}» — سيتواصل معك`
+          : dto.status === 'assigned' ? `تم إسناد طلب الخدمة «${r.type}» إلى فني من «${_f32actor?.nameAr ?? 'النشاط'}»`
+          : dto.status === 'done' ? `أكّد «${_f32actor?.nameAr ?? 'صاحب النشاط'}» تنفيذ طلب الخدمة «${r.type}»`
+          : dto.status === 'cancelled' ? `اعتذر «${_f32actor?.nameAr ?? 'صاحب النشاط'}» عن طلب الخدمة «${r.type}» — يمكنك طلب خدمة من نشاط آخر`
+          : `حدّث «${_f32actor?.nameAr ?? 'صاحب النشاط'}» طلب الخدمة «${r.type}» إلى: ${dto.status}`;
+        await this.notify(r.userId, 'service_request', _f32title, _f32body,
+          { ..._f32base, merchantName: _f32actor?.nameAr ?? _f32target?.nameAr ?? null, vendorId: _f32actor?.id ?? r.vendorId ?? null });
+      }
+    } catch { /* best-effort only — the status change already landed */ }
     return this.present(saved);
   }
 
@@ -588,7 +663,7 @@ export class ServiceRequestsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([ServiceRequest, ServiceRequestQuote, User, Vendor, Product, Category, Notification, AuditLog])],  providers: [ServiceRequestsService],
+  imports: [PushModule, TypeOrmModule.forFeature([ServiceRequest, ServiceRequestQuote, User, Vendor, Product, Category, Notification, AuditLog])],  providers: [ServiceRequestsService],
   controllers: [ServiceRequestsController],
   exports: [ServiceRequestsService],
 })

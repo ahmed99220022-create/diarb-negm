@@ -40,12 +40,19 @@ function makeService(rowsById: Map<string, Row>) {
     create: jest.fn((x: unknown) => x),
     save: jest.fn(async (x: unknown) => x),
   };
+  const notifications = {
+    create: jest.fn((x: unknown) => x),
+    save: jest.fn(async (x: unknown) => x),
+  };
+  // F32: AdminService now takes PushService first and notifyUser writes
+  // the bell row through the shared DataSource — stub both.
+  const ds = { getRepository: jest.fn(() => notifications) };
   const svc = new AdminService(
-    {} as never, users as never, {} as never, {} as never, audit as never,
-    {} as never, {} as never, {} as never, {} as never, {} as never,
+    {} as never, {} as never, users as never, {} as never, {} as never, audit as never,
+    {} as never, {} as never, {} as never, {} as never, ds as never,
     {} as never, {} as never,
   );
-  return { svc, saved };
+  return { svc, saved, notifications };
 }
 
 const ADMIN = { id: ADMIN_ID, role: 'admin' } as never;

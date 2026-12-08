@@ -22,6 +22,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsString, IsIn, IsOptional, IsBoolean } from 'class-validator';
 import { Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -60,6 +61,7 @@ function presentReport(r: Report) {
 @Injectable()
 export class ReportsService {
   constructor(
+    private push: PushService,
     @InjectRepository(Report) private reports: Repository<Report>,
     @InjectRepository(AdCampaign) private ads: Repository<AdCampaign>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
@@ -72,7 +74,33 @@ export class ReportsService {
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
     for (const a of admins) {
-      await this.notifications.save(this.notifications.create({ userId: a.id, type, titleAr, bodyAr, data }));
+      await this.notify(a.id, type, titleAr, bodyAr, data);
+    }
+  }
+
+  /** F32 (notifs-matrix): single-user notification with the same
+   *  sender derivation + best-effort push as the other modules'
+   *  notify(). Reports had only notifyAdmins, so the reporter could
+   *  never be told the outcome of his own report. */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row). Failure isolation is MANDATORY: a push failure —
+    // including unconfigured VAPID (sendToUser throws 503) — must NEVER
+    // fail the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
     }
   }
 
@@ -106,7 +134,7 @@ export class ReportsService {
     await this.notifyAdmins('report',
       'بلاغ جديد بانتظار مراجعتك',
       `بلاغ عن «${label}» — ${reason}`,
-      { reportId: r.id, kind: r.kind, targetId, no: r.no });
+      { reportId: r.id, kind: r.kind, targetId, no: r.no, customerId: user.id, customerName: reporter?.fullName ?? null });
     return presentReport(r);
   }
 
@@ -148,11 +176,10 @@ export class ReportsService {
       r.status = 'actioned'; r.actionTaken = 'ban';
       const v = await this.vendors.findOne({ where: { id: ad.vendorId } });
       if (v) {
-        await this.notifications.save(this.notifications.create({
-          userId: v.ownerId, type: 'ad', titleAr: 'تم حظر إعلانك',
-          bodyAr: `إعلان «${ad.titleAr}» حُظر بعد مراجعة بلاغ — ${note ?? 'راجعه المالك'}`,
-          data: { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId },
-        }));
+        // F32: via notify() — adds sender + best-effort push.
+        await this.notify(v.ownerId, 'ad', 'تم حظر إعلانك',
+          `إعلان «${ad.titleAr}» حُظر بعد مراجعة بلاغ — ${note ?? 'راجعه المالك'}`,
+          { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId, senderName: 'مالك المنصة' });
       }
     } else {
       // 'disable'
@@ -177,6 +204,17 @@ export class ReportsService {
       actorId: user.id, action: `report.${dto.action}`, resourceType: 'report', resourceId: id,
       resourceName: r.targetLabel ?? r.no, details: { kind: r.kind, targetId: r.targetId, banOwner: !!dto.banOwner, ...affected },
     }));
+    // F32 (notifs-matrix): deciding a report told NOBODY — the
+    // reporter who filed it never learned the outcome (dismissed, ad
+    // banned, vendor disabled). Tell him, FROM the platform.
+    if (r.reporterId) {
+      const _f32decided = dto.action === 'dismiss' ? 'تمت مراجعة بلاغك' : 'تم اتخاذ إجراء بشأن بلاغك';
+      await this.notify(r.reporterId, 'report', _f32decided,
+        dto.action === 'dismiss'
+          ? `راجع مالك المنصة بلاغك ${r.no} عن «${r.targetLabel ?? ''}» ولم يتخذ إجراءً بشأنه${note ? ` — ${note}` : ''}`
+          : `اتخذ مالك المنصة إجراءً بشأن بلاغك ${r.no} عن «${r.targetLabel ?? ''}» (${r.actionTaken ?? dto.action})${note ? ` — ${note}` : ''}`,
+        { reportId: r.id, kind: r.kind, targetId: r.targetId, no: r.no, actionTaken: r.actionTaken ?? dto.action, senderName: 'مالك المنصة' });
+    }
     return { ...presentReport(r), ...affected };
   }
 }
@@ -199,7 +237,7 @@ export class ReportsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription])],
+  imports: [PushModule, TypeOrmModule.forFeature([Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription])],
   providers: [ReportsService],
   controllers: [ReportsController],
   exports: [ReportsService],

@@ -1386,6 +1386,24 @@ export class CommerceService {
     await this.notifyAdmins('delivery', 'مهمة توصيل جديدة',
       `مهمة توصيل جديدة للطلب ${o.orderNumber} — العميل «${_r16dcn ?? 'عميل'}» من «${vendor.nameAr}»`,
       { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'delivery_review' });
+    // F32 (notifs-matrix): a new task in the pool notified only the
+    // owner — the available couriers it is FOR never heard about it
+    // (they had to poll the pool). Fan out to every approved +
+    // effectively-available courier with a complete delivery profile
+    // (same gate as availableCouriers). Best-effort: a courier-notify
+    // failure must never break the order confirmation that created
+    // the task. notify() also pushes to each courier's devices.
+    try {
+      const _f32all = await this.couriers.find({ where: { status: 'approved' } });
+      const _f32eff = await this.people.effectiveAvailability(_f32all);
+      for (const _f32c of _f32all) {
+        if (_f32eff.get(_f32c.id)?.availability !== 'available') continue;
+        if (courierProfileIncomplete(_f32c)) continue;
+        await this.notify(_f32c.userId, 'delivery', 'مهمة توصيل جديدة متاحة',
+          `مهمة توصيل جديدة للطلب ${o.orderNumber} من «${vendor.nameAr}» — أجرة ${Number(_r16delivery.fee)} جنيه — اقبلها من مجمّع المهام`,
+          { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'delivery_review', senderName: vendor.nameAr });
+      }
+    } catch { /* best-effort only — the task itself already exists */ }
     return _r16delivery;
   }
   /** Detach one order from its group job (cancel/delete). The job itself
@@ -1402,7 +1420,23 @@ export class CommerceService {
       d.courierId = null;
       d.groupOrderIds = [];
       await this.deliveries.save(d);
-      if (courierId) await this.freeCourierIfIdle(courierId);
+      if (courierId) {
+        await this.freeCourierIfIdle(courierId);
+        // F32 (notifs-matrix): cancelling the last order on a job
+        // silently dropped the courier's assigned task — he kept
+        // showing as busy until the free above, and never learned the
+        // job was gone. Tell him (FROM the platform) so he knows he
+        // is free for new tasks.
+        try {
+          const _f32c = await this.couriers.findOne({ where: { id: courierId } });
+          if (_f32c) {
+            const _f32o = await this.orders.findOne({ where: { id: orderId } });
+            await this.notify(_f32c.userId, 'delivery', 'أُلغيت مهمة توصيل مسندة إليك',
+              `أُلغي الطلب ${_f32o?.orderNumber ?? ''} فأُلغيت مهمة توصيله المسندة إليك — صرت متاحًا لمهام جديدة`,
+              { deliveryId: d.id, orderId, courierId, senderName: 'مالك المنصة' });
+          }
+        } catch { /* best-effort only — the cancel already landed */ }
+      }
       return;
     }
     const leaving = await this.orders.findOne({ where: { id: orderId } });
@@ -2454,6 +2488,11 @@ export class CommerceService {
     // stays 'confirmed' (D1) — preparation is still a separate vendor
     // step; only the wording carries «وجاري تجهيز طلبك».
     await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» استلم مبلغ الطلب ${o.orderNumber} وجاري تجهيز طلبك`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
+    // F32 (notifs-matrix): a payment confirmation is a money event —
+    // the owner saw the receipt submission, but never the confirmation
+    // itself. Same named notice to every active admin (skip the vendor
+    // owner when he is also an admin).
+    await this.notifyAdmins('payment', 'تم تأكيد دفع طلب', `تم تأكيد دفع الطلب ${o.orderNumber} — العميل: «${(await this.customerNameOf(o.userId)) ?? ''}» — النشاط: «${v.nameAr}» — ${Number(o.total)} جنيه`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, amount: Number(o.total) }, [v.ownerId]);
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -3579,11 +3618,14 @@ export class CommerceService {
         : '';
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
         `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${payeeAlert}${nameNudge}`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' });
+        // F32 (notifs-matrix): the vendor's receipt notice MUST carry
+        // amount + reference + method + customer name + phone in `data`
+        // too, not just in the body — the bell / pending queue read data.
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
         `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, method: input.method, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -3747,11 +3789,13 @@ export class CommerceService {
           : '';
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
           `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkNameNudge}`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
+          // F32 (notifs-matrix): same payload rule as orders — amount +
+          // reference + method + customer name + phone in `data` too.
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
           `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, method: input.method, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -3831,6 +3875,9 @@ export class CommerceService {
     // R60 (D2) — product orders: «استلم المبلغ وجاري تجهيز طلبك»
     // (same wording as the legacy confirmPayment alias above).
     await this.notify(o.userId, 'payment', 'تم تأكيد الدفع', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» استلم مبلغ الطلب ${o.orderNumber} وجاري تجهيز طلبك`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
+    // F32 (notifs-matrix): receipt confirmed — the owner hears the
+    // confirmation itself, not just the submission (see confirmPayment).
+    await this.notifyAdmins('payment', 'تم تأكيد دفع طلب', `تم تأكيد دفع الطلب ${o.orderNumber} — العميل: «${(await this.customerNameOf(o.userId)) ?? ''}» — النشاط: «${v.nameAr}» — ${Number(o.receiptAmount ?? o.total)} جنيه`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, amount: Number(o.receiptAmount ?? o.total), receiptNumber: o.receiptNumber ?? null, method: o.receiptMethod ?? null }, [v.ownerId]);
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -3883,6 +3930,11 @@ export class CommerceService {
       if (rejectedReceipt) await this.recordFakeReceiptStrike(o.userId, rejectedReceipt);
     }
     await this.notify(o.userId, 'payment', 'الإيصال مرفوض', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» رفض إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
+    // F32 (notifs-matrix): a rejected receipt is a money event the
+    // owner must see too (the submission already notified him; the
+    // rejection decides the order's fate and can start the S4 strike
+    // chain). Skip the vendor owner when he is also an admin.
+    await this.notifyAdmins('payment', 'تم رفض إيصال دفع', `رفض «${v.nameAr}» إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — العميل: «${(await this.customerNameOf(o.userId)) ?? ''}»`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, reason: reason ?? null, reasonCode: reasonCode ?? null }, [v.ownerId]);
     return this.presentOrderLoaded(o);
   }
 
@@ -3953,6 +4005,9 @@ export class CommerceService {
     // R60 (D2) — bookings are neutral: never «التجهيز والتوصيل» for
     // a doctor / field / hall — a booking is confirmed, not prepared.
     await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v?.nameAr ?? 'النشاط'}» استلم المبلغ — حجزك ${b.bookingNumber} مؤكد`, { bookingId: b.id, merchantName: v?.nameAr ?? null, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
+    // F32 (notifs-matrix): receipt confirmed — the owner hears the
+    // confirmation itself, not just the submission (see confirmPayment).
+    await this.notifyAdmins('booking', 'تم تأكيد دفع حجز', `تم تأكيد دفع الحجز ${b.bookingNumber} — العميل: «${(await this.customerNameOf(b.userId)) ?? ''}» — النشاط: «${v?.nameAr ?? ''}» — ${Number(b.receiptAmount ?? b.totalPrice)} جنيه`, { bookingId: b.id, customerId: b.userId, customerName: await this.customerNameOf(b.userId), merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null, amount: Number(b.receiptAmount ?? b.totalPrice), receiptNumber: b.receiptNumber ?? null, method: b.receiptMethod ?? null }, v ? [v.ownerId] : []);
     return this.presentBookingLoaded(b);
   }
 
@@ -4008,6 +4063,9 @@ export class CommerceService {
       if (rejectedReceipt) await this.recordFakeReceiptStrike(b.userId, rejectedReceipt);
     }
     await this.notify(b.userId, 'booking', 'الإيصال مرفوض', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v?.nameAr ?? 'النشاط'}» رفض إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { bookingId: b.id, merchantName: v?.nameAr ?? null, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
+    // F32 (notifs-matrix): a rejected booking receipt is a money event
+    // the owner must see too (see rejectOrderReceipt).
+    await this.notifyAdmins('booking', 'تم رفض إيصال دفع', `رفض «${v?.nameAr ?? 'النشاط'}» إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — العميل: «${(await this.customerNameOf(b.userId)) ?? ''}»`, { bookingId: b.id, customerId: b.userId, customerName: await this.customerNameOf(b.userId), merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null, reason: reason ?? null, reasonCode: reasonCode ?? null }, v ? [v.ownerId] : []);
     return this.presentBookingLoaded(b);
   }
 
@@ -7348,6 +7406,9 @@ export class CommerceService {
     // R60 (D2) — bookings are neutral (same wording as
     // confirmBookingReceipt above): no «التجهيز والتوصيل».
     await this.notify(b.userId, 'booking', 'تم تأكيد الحجز', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» استلم المبلغ — حجزك ${b.bookingNumber} مؤكد`, { bookingId: b.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
+    // F32 (notifs-matrix): legacy booking payment confirmation — the
+    // owner hears the confirmation itself (see confirmBookingReceipt).
+    await this.notifyAdmins('booking', 'تم تأكيد دفع حجز', `تم تأكيد دفع الحجز ${b.bookingNumber} — العميل: «${(await this.customerNameOf(b.userId)) ?? ''}» — النشاط: «${v.nameAr}» — ${Number(b.totalPrice)} جنيه`, { bookingId: b.id, customerId: b.userId, customerName: await this.customerNameOf(b.userId), merchantName: v.nameAr, vendorId: vendorId ?? null, amount: Number(b.totalPrice) }, [v.ownerId]);
     // Fix round 6, I3 — the confirm response used to return the RAW row
     // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
     // while create/list/single all return the enriched shape.
@@ -8305,6 +8366,37 @@ export class CommerceService {
       return d;
     }
     await this.deliveries.save(d);
+    // F32 (notifs-matrix): picked_up / on_way used to flip the status
+    // silently — the customer tracking his order learned nothing until
+    // delivery, and the vendor learned nothing either. Tell the
+    // customer (his wording) and every vendor on the job (theirs),
+    // FROM the courier who moved it.
+    const _f32dv = await this.deliveryVendors(d);
+    const _f32o = _f32dv.order;
+    const _f32cn = c ? await this.customerNameOf(c.userId) : null;
+    const _f32merchant = _f32dv.groupVendors[0]?.nameAr ?? null;
+    const _f32data = {
+      deliveryId: d.id, orderId: d.orderId, courierId: d.courierId,
+      courierName: _f32cn, customerId: _f32o?.userId ?? null,
+      customerName: _f32o ? await this.customerNameOf(_f32o.userId) : null,
+      merchantName: _f32merchant, vendorId: _f32dv.groupVendors[0]?.id ?? null,
+      senderName: _f32cn,
+    };
+    if (status === 'picked_up') {
+      if (_f32o) await this.notify(_f32o.userId, 'delivery', 'استلم مسؤول التوصيل طلبك',
+        `استلم مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}» طلبك ${_f32o.orderNumber} من «${_f32merchant ?? 'النشاط'}» — في الطريق إليك`, _f32data);
+      for (const _f32v of _f32dv.groupVendors) {
+        await this.notify(_f32v.ownerId, 'delivery', 'استلم مسؤول التوصيل الطلب',
+          `استلم مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}» الطلب ${_f32o?.orderNumber ?? ''} من نشاطك — في الطريق إلى العميل`, _f32data);
+      }
+    } else if (status === 'on_way') {
+      if (_f32o) await this.notify(_f32o.userId, 'delivery', 'طلبك في الطريق إليك',
+        `طلبك ${_f32o.orderNumber} في الطريق إليك مع مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}»`, _f32data);
+      for (const _f32v of _f32dv.groupVendors) {
+        await this.notify(_f32v.ownerId, 'delivery', 'الطلب في الطريق إلى العميل',
+          `الطلب ${_f32o?.orderNumber ?? ''} في الطريق إلى العميل مع مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}»`, _f32data);
+      }
+    }
     return d;
   }
 

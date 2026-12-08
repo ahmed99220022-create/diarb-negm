@@ -23,6 +23,7 @@ import {
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
   ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,} from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
@@ -225,6 +226,7 @@ const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
 @Injectable()
 export class OpsService {
   constructor(
+    private push: PushService,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Order) private orders: Repository<Order>,
@@ -277,6 +279,21 @@ export class OpsService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -721,10 +738,18 @@ export class OpsService {
     const u = await this.users.findOne({ where: { id: dto.userId } });
     if (!u) throw new NotFoundException('User not found');
     try {
-      return await this.team.save(this.team.create({
+      const saved = await this.team.save(this.team.create({
         vendorId, userId: dto.userId, role: dto.role ?? 'staff',
         permissions: dto.permissions ?? [], status: 'active', addedBy: user.id,
       }));
+      // F32 (notifs-matrix): being added to a vendor's team told the
+      // member NOTHING — he only discovered it by opening the vendor
+      // panel. Tell him, FROM the business.
+      const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
+      await this.notify(dto.userId, 'team', 'أُضفت إلى فريق نشاط',
+        `أضافك «${_f32v?.nameAr ?? 'صاحب النشاط'}» إلى فريق نشاطه بدور «${dto.role ?? 'staff'}»`,
+        { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: saved.id, role: dto.role ?? 'staff', senderName: _f32v?.nameAr ?? 'صاحب النشاط' });
+      return saved;
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         throw new ConflictException('User is already a team member of this vendor');
@@ -748,6 +773,12 @@ export class OpsService {
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
     await this.team.remove(m);
+    // F32 (notifs-matrix): being removed from a vendor's team told the
+    // member NOTHING — mirror of the add notification above.
+    const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
+    await this.notify(m.userId, 'team', 'تمت إزالتك من فريق نشاط',
+      `أزالك «${_f32v?.nameAr ?? 'صاحب النشاط'}» من فريق نشاطه`,
+      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط' });
     return { deleted: true };
   }
 
@@ -2349,6 +2380,12 @@ export class OpsService {
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
     await this.log(user.id, 'employee.password_reset', 'employee', id, {});
+    // F32 (notifs-matrix): a password reset is a security event the
+    // account holder must hear about — the temp password reaches him
+    // out of band, but the bell must record that the owner reset it.
+    await this.notify(u.id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+      'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور المؤقتة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
+      { senderName: 'مالك المنصة' });
     return { tempPassword };
   }
   async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
@@ -2373,6 +2410,10 @@ export class OpsService {
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
     await this.log(user.id, 'employee.password_reset', 'employee', id, {});
+    // F32 (notifs-matrix): same security notice as tempPasswordForEmployee above.
+    await this.notify(u.id, 'account', 'تمت إعادة تعيين كلمة المرور الخاصة بك',
+      'أعاد مالك المنصة تعيين كلمة المرور الخاصة بحسابك — استخدم كلمة المرور الجديدة التي سلّمها لك ثم غيّرها فور تسجيل الدخول',
+      { senderName: 'مالك المنصة' });
     return { reset: true };
   }
   async employeeActivity(id: string) {
@@ -2743,7 +2784,7 @@ export class OpsAdminController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,

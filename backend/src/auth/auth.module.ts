@@ -16,6 +16,7 @@ import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
@@ -902,6 +903,7 @@ export class AuthController {
     private svc: AuthService,
     @InjectDataSource() private ds: DataSource,
     private mailer: MailerService,
+    private push: PushService,
   ) {}
 
   /**
@@ -939,6 +941,10 @@ export class AuthController {
           bodyAr: `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`,
           data: { customerName: fullName },
         }));
+        // F32: the owner's registration notice also pushes to his devices.
+        try {
+          await this.push.sendToUser(a.id, { title: 'تسجيل جديد', body: `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`, url: '/' });
+        } catch { /* best-effort only */ }
       }
     } catch { /* best effort — never block registration */ }
   }
@@ -1063,6 +1069,7 @@ export class AuthController {
   imports: [
     TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity]),
     MailModule,
+    PushModule,
     JwtModule.registerAsync({      global: true,
       useFactory: () => {
         // R35 (D-41): NO hard-coded JWT secret. JWT_SECRET when set;

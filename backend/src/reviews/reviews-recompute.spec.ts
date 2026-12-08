@@ -41,12 +41,14 @@ function makeSvc(opts: {
     },
   };
   const svc = new ReviewsService(
+    {} as any, // F32: PushService first (notify best-efforts the push)
     repos.reviews as any,
     repos.users as any,
     repos.vendors as any,
     repos.orders as any,
     repos.bookings as any,
     repos.audit as any,
+    {} as any, // F32: notifications repo (submitReview notify)
   );
   return { svc, repos, qb, vendorUpdate, auditSave };
 }

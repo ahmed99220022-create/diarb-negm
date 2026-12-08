@@ -36,6 +36,7 @@ import {
   BookableResource, Order, Booking, RefundRequest,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
 import type { PaymentDetails, PaymentMethod } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
@@ -494,6 +495,7 @@ async function enrichVendors(
 @Injectable()
 export class CatalogService {
   constructor(
+    private push: PushService,
     @InjectRepository(Category) private cats: Repository<Category>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(Product) private products: Repository<Product>,
@@ -635,6 +637,21 @@ export class CatalogService {
       else if (d.customerName) d.senderName = d.customerName;
     }
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
+    // push (commerce had this since R60; the other modules only wrote
+    // the in-app row, so ticket replies, vendor approvals, job and
+    // subscription notices never woke a device). Failure isolation is
+    // MANDATORY: a push failure — including unconfigured VAPID
+    // (sendToUser throws 503 push-not-configured) — must NEVER fail
+    // the transition that called notify. Swallow everything.
+    const oid = data.orderId != null ? String(data.orderId) : '';
+    const bid = data.bookingId != null ? String(data.bookingId) : '';
+    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+    try {
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+    } catch {
+      // Best-effort only: the bell row above is the durable record.
+    }
   }
   /** The owner's bell: every admin user is notified of join requests. */
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -2769,7 +2786,7 @@ export class ProductsController {
 }
 
 @Module({
-  imports: [PeopleModule, UploadsModule, TypeOrmModule.forFeature([
+  imports: [PushModule, PeopleModule, UploadsModule, TypeOrmModule.forFeature([
     Category, Vendor, Product, User, Notification, AuditLog, Subscription, SubscriptionPlan,
     BookableResource,
   ])],
