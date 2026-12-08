@@ -118,6 +118,24 @@ export function cleanCoverageAreas(a?: string[] | null): string[] | undefined {
   if (out.length > 50) throw new BadRequestException('At most 50 coverage areas');
   return out;
 }
+/** Finish-line onboarding — a courier's delivery profile is COMPLETE
+ *  only when he recorded HOW he delivers (vehicleType) and WHERE (at
+ *  least one coverage area). The join form collects neither (only an
+ *  optional note + the mandatory GPS ack); they are completed in
+ *  «بيانات التوصيل» after approval. Until then the courier sees no
+ *  pool tasks, accepts none, and never appears in a vendor's
+ *  free-courier list — the join page already promises exactly that
+ *  («تُكمل بيانات التوصيل الخاصة بك فتظهر لك المهام»). Shared by the
+ *  people service (approval notification) and the commerce service
+ *  (pool / accept / available-couriers / assign gates). */
+export const COURIER_PROFILE_INCOMPLETE_MSG =
+  'أكمل بيانات التوصيل أولًا — وسيلة النقل ومناطق التغطية — من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.';
+export function courierProfileIncomplete(c: {
+  vehicleType?: string | null;
+  coverageAreas?: string[] | null;
+}): boolean {
+  return !c.vehicleType || !(c.coverageAreas ?? []).length;
+}
 export class CourierRegisterDto {
   @IsOptional() @IsString() vehicleType?: string;
   @IsOptional() @IsString() licenseNo?: string;
@@ -672,9 +690,15 @@ export class PeopleService {
           resourceId: u.id, details: { courierId: c.id },
         }));
       }
+      // Finish-line onboarding: the approval note must not promise
+      // open tasks to a courier whose delivery profile is still
+      // empty (no vehicle / no coverage areas) — his pool stays gated
+      // until he completes «بيانات التوصيل»; say so plainly instead.
       await this.notifications.save(this.notifications.create({
         userId: c.userId, type: 'courier', titleAr: 'تم اعتماد حساب التوصيل',
-        bodyAr: 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
+        bodyAr: courierProfileIncomplete(c)
+          ? 'اعتمد مالك المنصة حساب التوصيل الخاص بك — أكمل بيانات التوصيل (وسيلة النقل ومناطق التغطية) من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.'
+          : 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
         data: { courierId: c.id },
       }));
     }
@@ -4028,7 +4052,17 @@ export class PeopleService {
   /** R35 (S11-D-06) — owner notifications for subscription money
    *  events. Same notify/notifyAdmins pattern as commerce/ops. */
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+    // FINISH-LINE (notifications-audit — fill-test sender labels):
+    // derive the bell's «من:» sender once, from data the call sites
+    // already carry: a notice TO the customer is FROM the merchant;
+    // any other notice carrying a customerName is FROM that customer.
+    // An explicit data.senderName always wins.
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });

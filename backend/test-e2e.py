@@ -2067,6 +2067,14 @@ check("G7 order created for courier accept flow", s in (200, 201) and _g7_order.
 s, _b = pay_order(_g7_order, vendor, customer)
 check("G7 vendor confirms the order", s in (200, 201) and _b.get("status") == "confirmed", _b)
 s, _gpool = call("GET", "/deliveries/pool", _g7_token)
+# ONBOARDING (finish-line): the join form collects no vehicle/coverage, so an
+# approved courier with an empty delivery profile sees NO pool until he
+# completes «بيانات التوصيل» (403 + the setup message), then the pool opens.
+check("G7 approved courier with empty delivery profile: pool 403 with setup message",
+      s == 403 and "أكمل بيانات التوصيل" in str(_gpool.get("message", "")), _gpool)
+s, _g7_setup = call("PATCH", "/couriers/me", _g7_token, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"]})
+check("G7 courier completes delivery profile (vehicle + coverage)", s == 200 and _g7_setup.get("vehicleType") == "motorcycle", _g7_setup)
+s, _gpool = call("GET", "/deliveries/pool", _g7_token)
 _g7_task = next((d for d in _gpool if d["orderId"] == _g7_order["id"]), None) if s == 200 else None
 check("G7 approved courier sees the task in the pool", s == 200 and _g7_task is not None, _gpool)
 s, _b = call("POST", f"/deliveries/{_g7_task['id']}/accept", _g7_token)
@@ -2360,6 +2368,15 @@ check("G7/F17 owner approves the courier", s == 200 and _b.get("status") == "app
 s, _loc5 = call("POST", "/couriers/me/location", _h5c_tok, {"lat": 30.7515, "lng": 31.4574})
 check("F17 approved courier posts a live location",
       s in (200, 201) and _loc5.get("lastLocationAt"), _loc5)
+s, _free5 = call("GET", "/deliveries/available-couriers", vendor)
+_h5row = next((c for c in _free5 if c.get("id") == _h5_cid), None) if s == 200 else None
+# ONBOARDING (finish-line): the join form collects no vehicle/coverage, so
+# an approved courier with an empty delivery profile is NOT offered to
+# vendors until he completes «بيانات التوصيل» — he must not appear here.
+check("F17 join-form courier with empty delivery profile is NOT in available-couriers",
+      s == 200 and _h5row is None, _h5row)
+s, _h5_setup = call("PATCH", "/couriers/me", _h5c_tok, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"]})
+check("F17 courier completes delivery profile (vehicle + coverage)", s == 200 and _h5_setup.get("vehicleType") == "motorcycle", _h5_setup)
 s, _free5 = call("GET", "/deliveries/available-couriers", vendor)
 _h5row = next((c for c in _free5 if c.get("id") == _h5_cid), None) if s == 200 else None
 check("F17 courier with a fresh location appears with hasFreshLocation=true",

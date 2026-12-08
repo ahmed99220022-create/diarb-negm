@@ -266,7 +266,17 @@ export class OpsService {
     @InjectDataSource() private ds: DataSource,  ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+    // FINISH-LINE (notifications-audit — fill-test sender labels):
+    // derive the bell's «من:» sender once, from data the call sites
+    // already carry: a notice TO the customer is FROM the merchant;
+    // any other notice carrying a customerName is FROM that customer.
+    // An explicit data.senderName always wins.
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -601,6 +611,20 @@ export class OpsService {
       if (t.status === 'new') t.status = 'under_review';
       await this.tickets.save(t);
     }
+    // FINISH-LINE (notifications-audit): a reply told the other side
+    // nothing — the customer never learned support answered, and the
+    // assignee never learned the customer wrote back. Staff replies
+    // the customer cannot see (visibleToCustomer=false) stay silent.
+    const _rpAuthor = await this.users.findOne({ where: { id: user.id } });
+    if (staff) {
+      if (r.visibleToCustomer && user.id !== t.createdById) {
+        await this.notify(t.createdById, 'ticket', 'رد جديد على تذكرتك', `ردّ فريق الدعم على تذكرتك ${t.ticketNumber} «${t.subject}»`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+      }
+    } else if (t.assigneeId && t.assigneeId !== user.id) {
+      await this.notify(t.assigneeId, 'ticket', 'رد جديد على تذكرة مسندة إليك', `ردّ «${_rpAuthor?.fullName ?? 'صاحب التذكرة'}» على التذكرة ${t.ticketNumber} «${t.subject}»`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: _rpAuthor?.fullName ?? null });
+    } else if (!t.assigneeId) {
+      await this.notifyAdmins('ticket', 'رد جديد على تذكرة', `ردّ «${_rpAuthor?.fullName ?? 'صاحب التذكرة'}» على التذكرة ${t.ticketNumber} «${t.subject}»`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: _rpAuthor?.fullName ?? null });
+    }
     return r;
   }
   async assignTicket(id: string, user: AuthedUser, assigneeId: string) {
@@ -613,6 +637,12 @@ export class OpsService {
     if (t.status === 'new') t.status = 'under_review';
     await this.tickets.save(t);
     await this.log(user.id, 'ticket.assigned', 'support_ticket', id, { assigneeId });
+    // FINISH-LINE (notifications-audit): assigning a ticket was
+    // audit-log-only — the assignee never learned he owns it now.
+    if (assigneeId !== user.id) {
+      const _asAssigner = await this.users.findOne({ where: { id: user.id } });
+      await this.notify(assigneeId, 'ticket', 'أُسندت إليك تذكرة دعم', `أُسندت إليك التذكرة ${t.ticketNumber} «${t.subject}» — راجعها ورد عليها`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: _asAssigner?.fullName ?? null });
+    }
     return t;
   }
   async setTicketStatus(id: string, user: AuthedUser, status: TicketStatus) {
@@ -627,6 +657,14 @@ export class OpsService {
     if (status === 'resolved') t.resolvedAt = new Date();
     if (status === 'closed') t.closedAt = new Date();
     await this.tickets.save(t);
+    // FINISH-LINE (notifications-audit): resolving/closing a ticket
+    // told its creator nothing — he kept waiting for an answer that
+    // had already been given (or a closure he never saw).
+    if ((status === 'resolved' || status === 'closed') && user.id !== t.createdById) {
+      await this.notify(t.createdById, 'ticket', status === 'resolved' ? 'تم حل تذكرتك' : 'تم إغلاق تذكرتك', status === 'resolved'
+        ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — إن لم تُحل مشكلتك فعليًا يمكنك إعادة فتحها`
+        : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — يمكنك إعادة فتحها خلال 7 أيام إن لزم`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+    }
     return t;
   }
   async reopenTicket(id: string, user: AuthedUser) {
@@ -723,6 +761,12 @@ export class OpsService {
     }));
     if (dto.assigneeId) {
       await this.log(user.id, 'task.assigned', 'company_task', task.id, { assigneeId: dto.assigneeId });
+      // FINISH-LINE (notifications-audit): assigning an internal task
+      // was audit-log-only — the assignee never learned he has a task.
+      if (dto.assigneeId !== user.id) {
+        const _tkCreator = await this.users.findOne({ where: { id: user.id } });
+        await this.notify(dto.assigneeId, 'task', 'مهمة جديدة مسندة إليك', `أُسندت إليك مهمة «${dto.titleAr}»${dto.dueDate ? ` — مستحقة ${dto.dueDate}` : ''}`, { taskId: task.id, senderName: _tkCreator?.fullName ?? null });
+      }
     }
     return task;
   }
@@ -754,6 +798,12 @@ export class OpsService {
     const saved = await this.tasks.save(t);
     if (dto.assigneeId !== undefined && dto.assigneeId !== oldAssignee) {
       await this.log(user.id, 'task.assigned', 'company_task', id, { assigneeId: dto.assigneeId });
+      // FINISH-LINE (notifications-audit): re-assigning a task was
+      // audit-log-only too — the new assignee never learned it is his.
+      if (dto.assigneeId && dto.assigneeId !== user.id) {
+        const _tkReassigner = await this.users.findOne({ where: { id: user.id } });
+        await this.notify(dto.assigneeId, 'task', 'مهمة مسندة إليك', `أُسندت إليك مهمة «${t.titleAr}»${t.dueDate ? ` — مستحقة ${t.dueDate}` : ''}`, { taskId: t.id, senderName: _tkReassigner?.fullName ?? null });
+      }
     }
     return saved;
   }

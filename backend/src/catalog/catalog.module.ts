@@ -615,7 +615,17 @@ export class CatalogService {
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+    // FINISH-LINE (notifications-audit — fill-test sender labels):
+    // derive the bell's «من:» sender once, from data the call sites
+    // already carry: a notice TO the customer is FROM the merchant;
+    // any other notice carrying a customerName is FROM that customer.
+    // An explicit data.senderName always wins.
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
   }
   /** The owner's bell: every admin user is notified of join requests. */
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -968,6 +978,13 @@ export class CatalogService {
         editedBy: isAdmin ? 'owner' : 'vendor',
       },
     }));
+    // FINISH-LINE (notifications-audit): a vendor changing his own
+    // payment details was audit-log-only — the owner (who pays out
+    // against those details) never learned they changed. Owner edits
+    // need no notice: the owner is the actor.
+    if (!isAdmin) {
+      await this.notifyAdmins('vendor', 'تحديث بيانات الدفع لنشاط', `حدّث صاحب نشاط «${v.nameAr}» بيانات الدفع الخاصة به — راجعها قبل أي تحويل`, { vendorId, merchantName: v.nameAr });
+    }
     return this.enrichVendorRow(saved, true, await this.summaryFor(vendorId));
   }
   /** Fix round 19 (B-01, X7) — generic profile update for the
@@ -1286,7 +1303,7 @@ export class CatalogService {
       // metadata (no actionKind): the approve/reject actions belong to
       // the owner's bell only. The read path also strips them for
       // non-owners; this keeps them out of the stored row too.
-      { vendorId: id });
+      { vendorId: id, senderName: 'مالك المنصة' });
     // Fix round 34 (R34) — skipEnrich: the approve path re-reads the
     // vendor after the terms land (R30/N5), so this intermediate
     // summary + enrich is pure waste there. Return the saved row —
@@ -1771,7 +1788,7 @@ export class CatalogService {
     await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
       // F3 — the vendor's own notification carries NO action metadata.
-      { vendorId: id });
+      { vendorId: id, senderName: 'مالك المنصة' });
     // Fix round 34 (R34) — skipEnrich: the approve caller re-reads
     // the vendor after the terms land, so this intermediate summary +
     // enrich is pure waste there. Return the saved row (approve
@@ -1961,7 +1978,7 @@ export class CatalogService {
     // so that id would be an orphan link (the bell would open an empty
     // page). The message text already names the business.
     await this.notify(ownerId, 'vendor', 'تم حذف نشاطك من المنصة',
-      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`, { vendorName: nameAr });
+      `حذف مالك المنصة النشاط «${nameAr}» نهائيًا مع كل بياناته.`, { vendorName: nameAr, senderName: 'مالك المنصة' });
     return { deleted: true, vendorId: id, nameAr };
   }
 

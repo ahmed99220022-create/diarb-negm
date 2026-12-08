@@ -18268,6 +18268,10 @@ function sendRegCode(){
        تُترجم لعربي واضح بدل عرضها كما هي. */
     var __rgMsg = (err && err.message) || '';
     if(/phone already registered/i.test(__rgMsg)) __rgMsg = 'رقم الموبايل ده مسجّل في حساب تاني — اتأكد من الرقم، أو سجّل دخولك بالحساب القديم.';
+    /* Finish-line onboarding: الإيميل المسجّل أصلًا يصل بنفس الشكل —
+       رسالة الخادم الإنجليزية «Email already registered» كانت تظهر
+       كما هي للمستخدم؛ تُترجم وتوجّهه للدخول بدل التسجيل من جديد. */
+    if(/email already registered/i.test(__rgMsg)) __rgMsg = 'الإيميل ده مسجّل في حساب تاني — سجّل دخولك بالإيميل والرقم السري بدل ما تعمل حساب جديد.';
     toast(__rgMsg || 'تعذّر إنشاء الحساب — حاول مرة أخرى.', true);
   });
 }
@@ -20250,6 +20254,9 @@ function srvErrMsg(err, fallback){
   if(err && err.isNetwork) return 'تعذّر الاتصال بالمنصة… حاول مجددًا';
   var m = (err && err.message) || '';
   if(/phone must be an Egyptian mobile/i.test(m)) return 'رقم هاتف النشاط غير صحيح — لازم يبدأ بـ 01 ويكون 11 رقمًا.';
+  /* Finish-line onboarding: «Email already registered» كانت تمر كما
+     هي (إنجليزية) من أي مسار يستخدم srvErrMsg — تُترجم وتوجّه للدخول. */
+  if(/email already registered/i.test(m)) return 'الإيميل ده مسجّل في حساب تاني — سجّل دخولك بالإيميل والرقم السري بدل ما تعمل حساب جديد.';
   if(/vendor not found/i.test(m) || (err && err.status === 404 && /not found/i.test(m))) return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
   if(err && err.status === 403 && /delete/i.test(m)) return 'لا يمكن حذف حساب مالك المنصة';
   if(err && err.status === 403) return 'ليس لديك صلاحية تنفيذ هذا الإجراء — إدارة المنتجات وبيانات الدفع مقصورة على صاحب النشاط نفسه.';
@@ -22096,7 +22103,11 @@ function w3RefreshAll(){
      deliveries, so «تتبع طلباتي» can show the courier's live position —
      the tab used to read local mirrors only and never saw a server row. */
   if(S.account) jobs.push(apiGet('/deliveries/my-orders').then(function(l){ W3.myOrderDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.myOrderDeliveries=[]; }));
-  if(w3IsCourier()) jobs.push(apiGet('/deliveries/pool').then(function(l){ W3.pool=Array.isArray(l)?l:[]; }).catch(function(){ W3.pool=[]; }));
+  /* Finish-line onboarding: a gated pool (courier approved but delivery
+     profile still incomplete) must NOT look like «no tasks» — keep the
+     failure so the courier panel can point at «بيانات التوصيل» instead
+     of an empty list. */
+  if(w3IsCourier()) jobs.push(apiGet('/deliveries/pool').then(function(l){ W3.pool=Array.isArray(l)?l:[]; W3.poolError=null; }).catch(function(e){ W3.pool=[]; W3.poolError=e||null; }));
   if(S.meVendorId) jobs.push(apiGet('/deliveries/vendor').then(function(l){ W3.vendorDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.vendorDeliveries=[]; }));
   return Promise.all(jobs).then(function(){
     W3.lastSync=Date.now(); W3.ordersBookingsCycle = (W3.ordersBookingsCycle||0)+1; W3._refreshing=false;
@@ -24058,6 +24069,15 @@ renderCourier = function(){
     + '<span class="small muted">منطقة تغطيتك: <b>'+esc((me.coverageAreas||[]).join('، ')||'—')+'</b> — وسيلة النقل: <b>'+w3VehicleLabelAr(me.vehicleType)+'</b> — الانتماء: <b>'+esc(w8CourierCompanyLabel(me))+'</b> — أجرك حسب منطقة كل مشوار (من رسوم التوصيل المعتمدة).</span></div>'
     + w3GeoStatusHTML()
     + '<p class="small muted" style="margin:8px 0 0">مجمّع مهام موحّد من كل الأقسام (مطاعم، صيدليات، متاجر، سوبر ماركت): المهام غير المسندة تظهر لكل المتاحين، وأول من يقبل يأخذها — ولا يمكنك قبول مهمة جديدة أثناء مهمة نشطة.</p></section>'
+    /* Finish-line onboarding: an approved courier whose delivery
+       profile is still empty (no vehicle / no coverage areas) sees a
+       gated, empty pool — say why, and send him to setup in one tap,
+       instead of the bare «لا توجد مهام». */
+    + (function(){ try{
+        var __inc = !me.vehicleType || !(me.coverageAreas||[]).length;
+        if(!__inc) return '';
+        return '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('info')+'<span><b>أكمل بيانات التوصيل أولًا:</b> سجّل وسيلة النقل ومناطق التغطية من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل في المجمّع. <button class="btn btn-gold btn-sm" onclick="view={page:\'courier-setup\',cat:null,biz:null,q:\'\'};render();window.scrollTo(0,0)">إكمال بيانات التوصيل</button></span></div>';
+      }catch(e){ return ''; } })()
     + '<div class="grid stat-grid" style="margin-bottom:18px">'
     + statCard('bike','مهام نشطة', active.length, 'بانتظار القبول أو قيد التنفيذ')
     + statCard('wallet','مستحقات اليوم', egp(earnedToday), 'من '+done.length+' توصيلة مكتملة')
@@ -24068,7 +24088,7 @@ renderCourier = function(){
   var show = [];
   pool.forEach(function(d){ if(!d.courierId || d.courierId===me.id) show.push(d); });
   active.forEach(function(d){ if(show.indexOf(d)<0) show.push(d); });
-  if(!show.length) h += '<div class="empty">لا توجد مهام نشطة الآن.</div>';
+  if(!show.length) h += '<div class="empty">'+((!me.vehicleType || !(me.coverageAreas||[]).length) ? 'أكمل بيانات التوصيل أولًا من صفحة «بيانات التوصيل» — بعدها تظهر لك مهام المجمّع هنا.' : 'لا توجد مهام نشطة الآن.')+'</div>';
   h += '<div class="grid" style="gap:10px">';
   show.forEach(function(d){
     var mineTask = d.courierId===me.id;
@@ -32595,7 +32615,14 @@ function w4NotifPersonName(n){
   /* 1) server-enriched name (B-03) — any alias it lands under */
   /* R16 (R-33): BD-16-3 — اسم المتقدم لطلب انضمام مسؤول توصيل يصل في
      data كـ applicantName (مع applicantUserId). */
-  var name = n.applicantName || n.actorName || n.customerName || n.userName || d.applicantName || d.actorName || d.customerName || d.senderName || d.userName || '';
+  /* FINISH-LINE (notifications-audit — fill-test sender labels):
+     data.senderName is the AUTHORITATIVE sender the server derived
+     at send time (merchant for a notice to the customer, customer for
+     a notice to the vendor/owner, courier for accept/reject) — it
+     must win over every other alias AND over the mirror lookups
+     below, which used to name the recipient himself (a customer's own
+     order notice read «من: <his own name>»). */
+  var name = d.senderName || n.senderName || n.applicantName || n.actorName || n.customerName || n.userName || d.applicantName || d.actorName || d.customerName || d.userName || '';
   name = String(name || '').trim();
   /* 2) local mirror lookup by the ids carried in data */
   if(!name || w4NotifIsGenericName(name)){

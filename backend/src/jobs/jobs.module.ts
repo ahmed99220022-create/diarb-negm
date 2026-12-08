@@ -132,7 +132,17 @@ export class JobsService {
    *  application, a new job post, or a seeker profile never reached
    *  the owner's bell. Same notify/notifyAdmins pattern as commerce. */
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+    // FINISH-LINE (notifications-audit — fill-test sender labels):
+    // derive the bell's «من:» sender once, from data the call sites
+    // already carry: a notice TO the customer is FROM the merchant;
+    // any other notice carrying a customerName is FROM that customer.
+    // An explicit data.senderName always wins.
+    const d: Record<string, unknown> = { ...data };
+    if (d.senderName == null) {
+      if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
+      else if (d.customerName) d.senderName = d.customerName;
+    }
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });

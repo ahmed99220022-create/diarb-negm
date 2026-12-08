@@ -411,6 +411,18 @@ export class AdminService {
       resourceType: 'user',
       resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId },
     }));
+    // FINISH-LINE (notifications-audit): granting/revoking a staff
+    // role was audit-log-only — the employee never learned his powers
+    // changed (or were taken away).
+    const _roleNotifs = this.ds.getRepository(Notification);
+    await _roleNotifs.save(_roleNotifs.create({
+      userId, type: 'role',
+      titleAr: role ? 'تم منحك دورًا وظيفيًا' : 'تم سحب دورك الوظيفي',
+      bodyAr: role
+        ? `منحك مالك المنصة الدور «${role.name}» — صلاحياتك في اللوحة تغيّرت وفق هذا الدور`
+        : 'سحب مالك المنصة دورك الوظيفي — عادت صلاحياتك إلى حساب عميل عادي',
+      data: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, senderName: 'مالك المنصة' },
+    }));
     return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
   }
 
