@@ -833,7 +833,7 @@ export class FinanceService {
   }
 
   // ---- GET /finance/ledger (F7 — دفتر مشتق، لا جدول منفصل) ----
-  async ledger(user: AuthedUser, q: { from?: string; to?: string }) {
+  async ledger(user: AuthedUser, q: { from?: string; to?: string; limit?: string; offset?: string }) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
     const between = this.between(range.start, range.end);
@@ -1025,7 +1025,20 @@ export class FinanceService {
     }
 
     rows.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-    return rows.slice(0, 500);
+    // F32 (search-export): the old `rows.slice(0, 500)` silently
+    // dropped every row past 500 with no way to page — the on-screen
+    // ledger then disagreed with the report totals on long ranges.
+    // `limit` (default 500, clamped [1, 1000]) + `offset`; the array
+    // shape is UNCHANGED (fix-r2-finance reads the body as an array,
+    // and the frontend reads `l.items` when present, an array
+    // otherwise). Callers detect "more pages" as a full page, the
+    // same heuristic as the notifications bell.
+    let limit = parseInt(q.limit ?? '', 10);
+    if (!Number.isFinite(limit)) limit = 500;
+    limit = Math.min(1000, Math.max(1, limit));
+    let offset = parseInt(q.offset ?? '', 10);
+    if (!Number.isFinite(offset) || offset < 0) offset = 0;
+    return rows.slice(offset, offset + limit);
   }
 
   // ---- GET /finance/costs + POST /finance/costs (مالك فقط) ----
@@ -1064,7 +1077,7 @@ export class FinanceService {
   // ---- GET /finance/approvals ----
   private async listApprovalsInternal(
     user: AuthedUser,
-    opts: { from?: string; to?: string; actorId?: string; scope?: FinanceScope },
+    opts: { from?: string; to?: string; actorId?: string; scope?: FinanceScope; limit?: string; offset?: string },
   ) {
     const scope = opts.scope ?? await this.resolveScope(user);
     const range = this.parseRange({ from: opts.from, to: opts.to });
@@ -1075,8 +1088,17 @@ export class FinanceService {
       if (!UUID_RE.test(opts.actorId)) return [];
       where.actorId = opts.actorId;
     }
+    // F32 (search-export): the old hard `take: 500` cut the approvals
+    // list with no way to page. `limit` (default 500, clamped
+    // [1, 1000]) + `offset`; array shape unchanged. The finance-report
+    // embed calls without limit/offset, so it still gets the first 500.
+    let limit = parseInt(opts.limit ?? '', 10);
+    if (!Number.isFinite(limit)) limit = 500;
+    limit = Math.min(1000, Math.max(1, limit));
+    let offset = parseInt(opts.offset ?? '', 10);
+    if (!Number.isFinite(offset) || offset < 0) offset = 0;
     const rows = await this.audit.find({
-      where, order: { createdAt: 'DESC' }, take: 500,
+      where, order: { createdAt: 'DESC' }, take: limit, skip: offset,
     });
     const actorIds = [...new Set(rows.map((r) => r.actorId).filter((x): x is string => !!x))];
     const actors = actorIds.length
@@ -1202,7 +1224,7 @@ export class FinanceService {
   }
 
   // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
-  async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string }) {
+  async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string; limit?: string; offset?: string }) {
     return this.listApprovalsInternal(user, q);
   }
 }
@@ -1220,8 +1242,8 @@ export class FinanceController {
 
   @UseGuards(JwtAuthGuard)
   @Get('ledger')
-  ledger(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.ledger(u, { from, to });
+  ledger(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.svc.ledger(u, { from, to, limit, offset });
   }
 
   @UseGuards(JwtAuthGuard)
@@ -1239,8 +1261,8 @@ export class FinanceController {
   @UseGuards(JwtAuthGuard)
   @Get('approvals')
   approvals(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
-    @Query('actorId') actorId?: string) {
-    return this.svc.approvals(u, { from, to, actorId });
+    @Query('actorId') actorId?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.svc.approvals(u, { from, to, actorId, limit, offset });
   }
 }
 

@@ -654,15 +654,21 @@ export class AdminService {
    *  often the only number Ahmed knows for a merchant. Returns the same
    *  safe user rows as listUsers, plus the custom-role name. Minimum 2
    *  characters. */
-  async searchUsers(admin: AuthedUser, q: string, from?: string, to?: string) {
+  async searchUsers(admin: AuthedUser, q: string, from?: string, to?: string, opts: { limit?: string; offset?: string } = {}) {
     // R35 (S7-D8): owner-only, like listUsers.
     await this.assertOwner(admin);
     const term = (q ?? '').trim();
     if (term.length < 2) return [];
     const like = `%${term}%`;
+    // F32 (search-export): Arabic spelling tolerance — أ/إ/آ→ا، ة→ه،
+    // ى→ي on BOTH sides, so «احمد» finds «أحمد» (same normAr rule the
+    // frontend global search uses). translate() is a plain function
+    // call, so the pattern parameter stays a bound value.
+    const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
+    const normLike = `translate(:q,'أإآةى','ااهي')`;
     const vendorOwners = await this.ds.getRepository(Vendor).createQueryBuilder('v')
       .select('v.ownerId', 'ownerId')
-      .where('v.phone ILIKE :q', { q: like })
+      .where(`${norm('v.phone')} ILIKE ${normLike}`, { q: like })
       .getRawMany();
     const ownerIds = (vendorOwners || []).map((r) => r.ownerId).filter(Boolean);
     // W3 audit (note 47): optional registration-date window (YYYY-MM-DD,
@@ -674,9 +680,9 @@ export class AdminService {
     const toDay = typeof to === 'string' && dayRe.test(to) ? to : null;
     const qb = this.users.createQueryBuilder('u')
       .where(new Brackets((b) => {
-        b.where('u.fullName ILIKE :q', { q: like })
-          .orWhere('u.email ILIKE :q', { q: like })
-          .orWhere('u.phone ILIKE :q', { q: like });
+        b.where(`${norm('u.fullName')} ILIKE ${normLike}`, { q: like })
+          .orWhere(`${norm('u.email')} ILIKE ${normLike}`, { q: like })
+          .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like });
         if (ownerIds.length) b.orWhere('u.id IN (:...ownerIds)', { ownerIds });
       }));
     if (fromDay) qb.andWhere('u.createdAt >= :from', { from: `${fromDay}T00:00:00.000Z` });
@@ -686,7 +692,16 @@ export class AdminService {
       const [y, m, d] = toDay.split('-').map(Number);
       qb.andWhere('u.createdAt < :to', { to: new Date(Date.UTC(y, m - 1, d + 1)).toISOString() });
     }
-    const list = await qb.orderBy('u.createdAt', 'DESC').limit(50).getMany();
+    // F32 (search-export): pagination — the old hard `.limit(50)` cut
+    // every search at 50 rows with no way to see the rest and no signal
+    // that more matched. `limit` (default 50, clamped [1, 100]) +
+    // `offset`; the array shape is unchanged (app.e2e-spec asserts it).
+    let limit = parseInt(opts.limit ?? '', 10);
+    if (!Number.isFinite(limit)) limit = 50;
+    limit = Math.min(100, Math.max(1, limit));
+    let offset = parseInt(opts.offset ?? '', 10);
+    if (!Number.isFinite(offset) || offset < 0) offset = 0;
+    const list = await qb.orderBy('u.createdAt', 'DESC').limit(limit).offset(offset).getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
     return list.map(({ passwordHash: _h, ...rest }) => ({
@@ -1692,8 +1707,48 @@ export class AdminService {
    *  approved WHAT and WHEN in wall-clock Cairo time, whatever the
    *  viewer's browser timezone is. No audit action name is renamed
    *  here: GET /finance/approvals reads these rows by action. */
-  async listAudit() {
-    const rows = await this.audit.find({ order: { createdAt: 'DESC' }, take: 200 });
+  async listAudit(q: { q?: string; action?: string; limit?: string; before?: string; beforeId?: string } = {}) {
+    // F32 (search-export): the audit log had NO search, NO filter and
+    // NO pagination — a hard `take: 200` silently dropped every older
+    // row. Now: `q` (text over action / actor name / resource name,
+    // Arabic-normalised like searchUsers), `action` (exact action
+    // filter), `limit` (default 200, clamped [1, 500]) and a keyset
+    // cursor `before` (ISO instant) + `beforeId` — rows are ordered
+    // createdAt DESC, id DESC, and the cursor keeps rows that share
+    // the boundary timestamp (the notifications `LessThan(before)`
+    // bug: equal-timestamp rows were skipped between pages). The
+    // array shape is unchanged (app.e2e-spec + the frontend read it
+    // as an array).
+    const term = (q.q ?? '').trim();
+    const qb = this.audit.createQueryBuilder('a');
+    if (term) {
+      const like = `%${term}%`;
+      const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
+      const normLike = `translate(:aq,'أإآةى','ااهي')`;
+      qb.andWhere(new Brackets((b) => {
+        b.where(`${norm('a.action')} ILIKE ${normLike}`, { aq: like })
+          .orWhere(`${norm('a.actorName')} ILIKE ${normLike}`, { aq: like })
+          .orWhere(`${norm('a.resourceName')} ILIKE ${normLike}`, { aq: like });
+      }));
+    }
+    if (q.action) qb.andWhere('a.action = :action', { action: q.action });
+    if (q.before !== undefined && q.before !== '') {
+      const d = new Date(q.before);
+      if (!Number.isNaN(d.getTime())) {
+        if (q.beforeId && UUID_RE.test(q.beforeId)) {
+          qb.andWhere(new Brackets((b) => {
+            b.where('a.createdAt < :before', { before: d })
+              .orWhere('(a.createdAt = :before AND a.id < :beforeId)', { before: d, beforeId: q.beforeId });
+          }));
+        } else {
+          qb.andWhere('a.createdAt < :before', { before: d });
+        }
+      }
+    }
+    let limit = parseInt(q.limit ?? '', 10);
+    if (!Number.isFinite(limit)) limit = 200;
+    limit = Math.min(500, Math.max(1, limit));
+    const rows = await qb.orderBy('a.createdAt', 'DESC').addOrderBy('a.id', 'DESC').take(limit).getMany();
     const missing = rows.filter((r) => (!r.actorName || !r.actorRole) && r.actorId);
     const byId = new Map<string, { name: string; role: string; customRoleName: string | null; jobTitle: string | null }>();
     if (missing.length) {
@@ -2566,8 +2621,8 @@ export class AdminController {
   revokeUser(@Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: GrantDto, @CurrentUser() u: AuthedUser) {
     return this.svc.revokeUser(id, dto, u);
   }
-  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@CurrentUser() u: AuthedUser, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string) {
-    return this.svc.searchUsers(u, q ?? '', from, to);
+  @RequirePermissions('admin.users') @Get('users/search') searchUsers(@CurrentUser() u: AuthedUser, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.svc.searchUsers(u, q ?? '', from, to, { limit, offset });
   }
   @RequirePermissions('admin.users') @Get('users/:id/details') userDetails(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.userDetails(u, id);
@@ -2684,7 +2739,7 @@ export class AdminController {
   setConfig(@Body(new ValidationPipe({ whitelist: true })) dto: ConfigDto, @CurrentUser() u: AuthedUser) { return this.svc.setConfig(dto, u); }
 
   // audit
-  @RequirePermissions('admin.audit') @Get('audit-log') audit() { return this.svc.listAudit(); }
+  @RequirePermissions('admin.audit') @Get('audit-log') audit(@Query('q') q?: string, @Query('action') action?: string, @Query('limit') limit?: string, @Query('before') before?: string, @Query('beforeId') beforeId?: string) { return this.svc.listAudit({ q, action, limit, before, beforeId }); }
 
   // reports
   @RequirePermissions('admin.reports') @Get('reports/bookings-counts') counts(
