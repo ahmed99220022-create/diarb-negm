@@ -1112,6 +1112,41 @@ export class CatalogService {
     }));
     return this.getVendor(id, u);
   }
+
+  /** بطاقة مهمة المندوب (أحمد 2026-12-08 §3): التاجر يحدد وقت
+   *  التجهيز الافتراضي لطلباته (prepMinutes 0–480) ونافذة الاستلام
+   *  بعد الجاهزية (pickupWindowMinutes 5–240) — يظهرا على بطاقة
+   *  المهمة ويمنعا «تم الاستلام» قبل الجاهزية. التاجر نفسه أو
+   *  المالك؛ قيمة غير صالحة = 400. الطلبات القائمة لا تتأثر (لقطة
+   *  الجاهزية تُؤخذ عند إنشاء المهمة)، والمهام المقبولة لا تتغير
+   *  جاهزيتها. */
+  async setVendorPrep(id: string, u: AuthedUser, b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown }) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== u.id) {
+      const me = await this.users.findOne({ where: { id: u.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    }
+    const asInt = (key: string, val: unknown, min: number, max: number): number | null => {
+      if (val === undefined) return null;
+      if (typeof val !== 'number' || !Number.isInteger(val) || val < min || val > max) {
+        throw new BadRequestException(`${key} must be an integer between ${min} and ${max}`);
+      }
+      return val;
+    };
+    const pm = asInt('prepMinutes', b?.prepMinutes, 0, 480);
+    const pw = asInt('pickupWindowMinutes', b?.pickupWindowMinutes, 5, 240);
+    if (pm === null && pw === null) throw new BadRequestException('Nothing to update');
+    if (pm !== null) v.prepMinutes = pm;
+    if (pw !== null) v.pickupWindowMinutes = pw;
+    const saved = await this.vendors.save(v);
+    await this.audit.save(this.audit.create({
+      actorId: u.id, action: 'vendor.prep_updated', resourceType: 'vendor',
+      resourceId: id, details: { prepMinutes: saved.prepMinutes, pickupWindowMinutes: saved.pickupWindowMinutes },
+    }));
+    return this.getVendor(id, u);
+  }
   /** Fix round 14 (notes 1 + 21) — the vendor's FULL payment details
    *  for the payment-details screen: EVERY registered method with its
    *  value (wallet number per provider, InstaPay, bank account), not
@@ -2655,6 +2690,11 @@ export class VendorsController {
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
+  }
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Patch(':id/prep')
+  setPrep(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown }) {
+    return this.svc.setVendorPrep(id, u, b ?? {});
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser,

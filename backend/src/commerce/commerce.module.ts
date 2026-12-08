@@ -69,6 +69,26 @@ import type { MerchantPoint } from '../delivery-math';
 
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 export { formatAddressAr } from '../booking-contact';
+// بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08 §5): كود تأكيد
+// التسليم — دوال نقية منقولة من فرع F32-delivery (delivery-code.ts).
+// الفارق عن تصميم ذلك الفرع: الكود هناك كان يدخله المندوب عند
+// الاستلام؛ هنا يدخله العميل في تطبيقه بعد ضغطة المندوب «تم التسليم».
+import {
+  DELIVERY_CODE_MAX_ATTEMPTS, makeDeliveryCode, isDeliveryCodeFormat,
+  deliveryCodeActive, deliveryCodeLocked, deliveryCodeExpiryFrom,
+} from '../delivery-code';
+
+// بطاقة مهمة المندوب (أحمد 2026-12-08): وقت التجهيز بالدقائق —
+// عدد صحيح بين 0 و480 (8 ساعات حدًا أقصى)؛ أي قيمة أخرى = null
+// (يردّها المتصل 400). نافذة الاستلام بين 5 و240 دقيقة.
+function clampPrepMinutes(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 480) return null;
+  return v;
+}
+function clampPickupWindowMinutes(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < 5 || v > 240) return null;
+  return v;
+}
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -993,7 +1013,7 @@ export class CommerceService {
    *  Fix round 14: a NEAR group job also carries every member order
    *  (groupOrderIds / groupOrderNumbers / groupVendorNames) and
    *  isMultiMerchant, so the pool shows ONE job for the whole checkout. */
-  private async enrichDelivery(d: Delivery) {
+  private async enrichDelivery(d: Delivery, revealDeliveryCode = false) {
     const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
     const o = d.orderId ? await this.orders.findOne({ where: { id: d.orderId } }) : null;
     const groupOrders = groupIds.length > 1
@@ -1036,8 +1056,33 @@ export class CommerceService {
     // the fix, when only the truncated string was stored.
     const addr = o?.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
     const fullAddress = this.formatDeliveryAddress(addr) ?? d.deliveryAddress ?? null;
+    // بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): وقت الجاهزية
+    // ونافذة الاستلام — يُحسبان من readyAt المخزنة على المهمة. القبول
+    // قبل الجاهزية مسموح، فالبطاقة لازم تعرض الانتظار بوضوح («جاهز بعد
+    // X دقيقة / الساعة HH:MM») حتى يقبل المندوب وهو يعرف قدامه قد إيه.
+    const readyAtMs = d.readyAt ? new Date(d.readyAt).getTime() : null;
+    const readyInMinutes = readyAtMs == null ? null : Math.max(0, Math.ceil((readyAtMs - Date.now()) / 60000));
+    const pickupWindowEnd = readyAtMs != null && d.pickupWindowMinutes != null
+      ? new Date(readyAtMs + d.pickupWindowMinutes * 60000) : null;
     return {
       ...d,
+      // بطاقة مهمة المندوب — الجاهزية ونافذة الاستلام + لقطتا وقت
+      // التجهيز والنافذة الساريتين على المهمة (انظر أعلاه).
+      readyAt: d.readyAt ?? null,
+      readyInMinutes,
+      pickupWindowMinutes: d.pickupWindowMinutes ?? null,
+      pickupWindowEnd,
+      // رقم المندوب — يظهر للعميل والتاجر في سياق طلبهم فقط (قوائمهم
+      // مقيّدة بطلباتهم أصلًا؛ المجمّع لا يعرض مهمة مسندة إلا لصاحبها).
+      courierPhone: realPhone(cu?.phone) ?? null,
+      // كود تأكيد التسليم: القيمة نفسها لا تظهر إلا للعميل صاحب الطلب
+      // (revealDeliveryCode — تُمرَّر true من myOrderDeliveries فقط)؛
+      // كل القراءات الأخرى تحمل deliveryCodeSet (هل يوجد كود فعّال).
+      deliveryCodeSet: deliveryCodeActive(d),
+      deliveryCode: revealDeliveryCode && deliveryCodeActive(d) ? (d.deliveryCode ?? null) : null,
+      // بانتظار كود العميل: المندوب ضغط «تم التسليم» والسيستم ينتظر
+      // الكود من العميل قبل تأكيد التسليم.
+      handoverPending: !!(d.handoverRequestedAt && d.status === 'on_way'),
       // F17 — الأجرة المعروضة (انظر أعلاه): المخزن 0 يُستبدل عرضًا
       // بأجرة الطلب؛ الصف المخزن نفسه لا يُمس.
       fee: displayFee,
@@ -1095,8 +1140,8 @@ export class CommerceService {
       isMultiMerchant: groupOrders.length > 1,
     };
   }
-  private async enrichDeliveries(list: Delivery[]) {
-    return Promise.all(list.map((d) => this.enrichDelivery(d)));
+  private async enrichDeliveries(list: Delivery[], revealDeliveryCode = false) {
+    return Promise.all(list.map((d) => this.enrichDelivery(d, revealDeliveryCode)));
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -1372,11 +1417,20 @@ export class CommerceService {
         }
       }
     }
+    // بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): لحظة الجاهزية
+    // = لحظة إنشاء المهمة (تأكيد الطلب) + وقت تجهيز التاجر. القبول
+    // قبلها مسموح؛ «تم الاستلام» قبلها ممنوع. اللقطتان (وقت التجهيز
+    // ونافذة الاستلام) تُحفظان على المهمة حتى لو غيّر التاجر إعداداته
+    // بعدها. مهمة مجموعة NEAR تنضم لمهمة قائمة فتحتفظ بreadyAt الأصلية.
+    const prepMinutes = Math.max(0, Number(vendor.prepMinutes ?? 30) || 0);
+    const pickupWindowMinutes = Math.max(0, Number(vendor.pickupWindowMinutes ?? 30) || 0);
     const _r16delivery = await this.deliveries.save(this.deliveries.create({
       orderId: o.id, status: 'pending',
       fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
       groupOrderIds: [o.id],
       pickupAddress: vendor.nameAr, deliveryAddress, deliveryPhone,
+      readyAt: new Date(Date.now() + prepMinutes * 60000),
+      prepMinutes, pickupWindowMinutes,
     }));
     // Fix round 16 (R-33): a new delivery task notified nobody — the
     // owner only learned of it from the pool. Named notification to the
@@ -2458,7 +2512,7 @@ export class CommerceService {
     return this.presentOrderLoaded(fresh ?? o);
   }
 
-  async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean } = {}) {
+  async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean; prepMinutes?: unknown } = {}) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -2610,6 +2664,20 @@ export class CommerceService {
     if ((status === 'confirmed' || status === 'preparing') && o.paymentStatus === 'pending_cod') {
       const existing = await this.findDeliveryForOrder(o);
       if (!existing) await this.createDeliveryForOrder(o, v);
+    }
+    // بطاقة مهمة المندوب (أحمد 2026-12-08): تجاوز وقت التجهيز لهذا
+    // الطلب عند التأكيد/التجهيز — يُعيد حساب جاهزية المهمة. يسري فقط
+    // والمهمة لسه pending (لم يقبلها مندوب بعد)؛ بعد القبول لا يتغير
+    // وقت الجاهزية الذي قبله المندوب على أساسه. قيمة غير صالحة = 400.
+    if ((status === 'confirmed' || status === 'preparing') && opts.prepMinutes !== undefined && opts.prepMinutes !== null) {
+      const pm = clampPrepMinutes(opts.prepMinutes);
+      if (pm == null) throw new BadRequestException('prepMinutes must be an integer between 0 and 480');
+      const dj = await this.findDeliveryForOrder(o);
+      if (dj && dj.status === 'pending') {
+        dj.prepMinutes = pm;
+        dj.readyAt = new Date(Date.now() + pm * 60000);
+        await this.deliveries.save(dj);
+      }
     }
     // جولة إصلاح تدقيق الأدوار (F24): تأكيد الطلب عبر PATCH (قبول
     // COD من التاجر، أو إجبار المالك) كان صامتًا تمامًا للعميل —
@@ -8121,17 +8189,27 @@ export class CommerceService {
    *  vendor must know his order is on its way — or back in the pool
    *  because the courier declined. Notifications go out AFTER the
    *  transaction commits, never inside it. Reuses deliveryVendors so
-   *  there is ONE vendor-lookup path for accept/reject. */
-  private async notifyDeliveryAcceptReject(d: Delivery, verb: 'accepted' | 'rejected') {
+   *  there is ONE vendor-lookup path for accept/reject.
+   *  بطاقة مهمة المندوب (أحمد 2026-12-08): عند القبول يعرف العميل
+   *  والتاجر اسم المندوب ورقمه («هيروح يجيب الطلب» / «جاي يستلم») —
+   *  الرقم يظهر في سياق الطلب فقط. 'apologized' = اعتذار المندوب بعد
+   *  قبوله (المهمة ترجع للمجمّع)؛ نصوصها تختلف عن رفض العرض. */
+  private async notifyDeliveryAcceptReject(d: Delivery, verb: 'accepted' | 'rejected' | 'apologized') {
     const { order: o, groupVendors } = await this.deliveryVendors(d);
     const courier = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
     const courierName = courier ? await this.customerNameOf(courier.userId) : null;
+    // رقم المندوب من حسابه — يُذكر في نص الإشعار للعميل والتاجر فقط
+    // (سياق الطلب)، ويُحمل في data ليظهر في صف المهمة عند الطرفين.
+    const courierUser = courier ? await this.users.findOne({ where: { id: courier.userId } }) : null;
+    const courierPhone = realPhone(courierUser?.phone) ?? null;
+    const courierLabel = courierName ?? 'مسؤول التوصيل';
+    const courierWithPhone = courierPhone ? `«${courierLabel}» (هاتف: ${courierPhone})` : `«${courierLabel}»`;
     const merchantName = groupVendors[0]?.nameAr ?? null;
     const _custP = o ? await this.customerPersonOf(o.userId) : { name: null, gender: null };
     const customerName = _custP.name;
     const data = {
       deliveryId: d.id, orderId: d.orderId, courierId: d.courierId,
-      courierName, customerId: o?.userId ?? null, customerName,
+      courierName, courierPhone, customerId: o?.userId ?? null, customerName,
       customerTitle: titledCustomerName(_custP.gender, _custP.name) || null,
       merchantName, vendorId: groupVendors[0]?.id ?? null,
       actionKind: 'delivery_review',
@@ -8139,9 +8217,13 @@ export class CommerceService {
       // say so explicitly so the bell's «من:» line names him.
       senderName: courierName,
     };
-    const title = verb === 'accepted' ? 'قَبِل مسؤول التوصيل مهمة التوصيل' : 'اعتذر مسؤول التوصيل عن مهمة التوصيل';
+    const title = verb === 'accepted' ? 'قَبِل مسؤول التوصيل مهمة التوصيل'
+      : verb === 'apologized' ? 'اعتذر مسؤول التوصيل عن مهمة قبلها'
+      : 'اعتذر مسؤول التوصيل عن مهمة التوصيل';
     const body = verb === 'accepted'
-      ? `قَبِل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} — الطلب في طريقه إليك`
+      ? `قَبِل مسؤول التوصيل ${courierWithPhone} مهمة توصيل الطلب ${o?.orderNumber ?? ''} — جاي يستلم الطلب من «${merchantName ?? 'النشاط'}»`
+      : verb === 'apologized'
+      ? `اعتذر مسؤول التوصيل ${courierWithPhone} عن مهمة توصيل الطلب ${o?.orderNumber ?? ''} بعد قبوله — عادت المهمة إلى قائمة المهام، اختر مسؤولًا آخر`
       : `اعتذر مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» مهمة توصيل الطلب ${o?.orderNumber ?? ''} — عادت المهمة إلى قائمة المهام، اختر مسؤولًا آخر`;
     const ownerIds = [...new Set(groupVendors.map((x) => x.ownerId))];
     for (const ownerId of ownerIds) {
@@ -8155,7 +8237,9 @@ export class CommerceService {
     // body tells the vendor to pick another courier — not the customer).
     if (o) {
       const customerBody = verb === 'accepted'
-        ? `قَبِل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» مهمة توصيل طلبك ${o.orderNumber} — الطلب في طريقه إليك`
+        ? `قَبِل مسؤول التوصيل ${courierWithPhone} مهمة توصيل طلبك ${o.orderNumber} — هيروح يجيب الطلب من «${merchantName ?? 'النشاط'}» ويوصّله إليك`
+        : verb === 'apologized'
+        ? `اعتذر مسؤول التوصيل ${courierWithPhone} عن توصيل طلبك ${o.orderNumber} بعد قبوله — سنسند طلبك إلى مسؤول توصيل آخر`
         : `اعتذر مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» عن توصيل طلبك ${o.orderNumber} — سنسند طلبك إلى مسؤول توصيل آخر`;
       await this.notify(o.userId, 'delivery', title, customerBody, data);
     }
@@ -8212,7 +8296,59 @@ export class CommerceService {
     // R35 (D-58): acceptance notifies the vendor(s) + owner — mirror
     // of the reject notification. AFTER the transaction commits.
     await this.notifyDeliveryAcceptReject(accepted.d, 'accepted');
+    // بطاقة مهمة المندوب (أحمد 2026-12-08): المندوب نفسه يُشعَر
+    // «تم قبول الطلب» (لم يكن يصله أي إشعار بقبوله هو)، وكود التسليم
+    // يُولد للعميل من لحظة القبول ليراه في طلبه قبل وصول المندوب.
+    // القبول قبل وقت الجاهزية مسموح تمامًا — لا قيد هنا على readyAt.
+    const { order: _accO, groupVendors: _accV } = await this.deliveryVendors(accepted.d);
+    await this.notify(accepted.courierUserId, 'delivery', 'تم قبول الطلب',
+      `قبلت مهمة توصيل الطلب ${_accO?.orderNumber ?? ''} من «${_accV[0]?.nameAr ?? 'النشاط'}» — المهمة مسندة إليك الآن`,
+      { deliveryId: accepted.d.id, orderId: accepted.d.orderId, courierId: accepted.courierId, merchantName: _accV[0]?.nameAr ?? null, vendorId: _accV[0]?.id ?? null, actionKind: 'delivery_review' });
+    await this.issueDeliveryCode(accepted.d);
     return accepted.d;
+  }
+
+  /** كود تأكيد التسليم (منقول من F32-delivery — انظر delivery-code.ts):
+   *  يُولد عند قبول المندوب (لا عند التسليم) ليراه العميل في طلبه من
+   *  بدري. Idempotent: كود فعّال موجود يُعاد كما هو ولا يُعاد إصداره —
+   *  حتى لا يُبطل الكود الذي رآه العميل في إشعاره. مهمة الاستلام
+   *  (pickup) لا كود لها أبدًا — العميل يستلم بنفسه. الكود يسافر في
+   *  نص الإشعار فقط — أبدًا في `data` (تغذي رابط الجرس لا نصه). */
+  private async issueDeliveryCode(d: Delivery): Promise<{ code: string; fresh: boolean } | null> {
+    const anchor = await this.orders.findOne({ where: { id: d.orderId } });
+    if (anchor?.deliveryType === 'pickup') return null;
+    if (deliveryCodeActive(d)) return { code: d.deliveryCode as string, fresh: false };
+    const now = new Date();
+    const code = makeDeliveryCode();
+    d.deliveryCode = code;
+    d.deliveryCodeIssuedAt = now;
+    d.deliveryCodeExpiresAt = deliveryCodeExpiryFrom(now);
+    d.deliveryCodeAttempts = 0;
+    d.deliveryCodeUsedAt = null;
+    d.deliveryCodeLockedAt = null;
+    await this.deliveries.save(d);
+    const { groupOrders } = await this.deliveryVendors(d);
+    const customerIds = [...new Set(groupOrders.map((g) => g.userId))];
+    for (const userId of customerIds) {
+      const numbers = groupOrders.filter((g) => g.userId === userId).map((g) => g.orderNumber).join('، ');
+      await this.notify(userId, 'delivery', 'كود استلام طلبك',
+        `كود تسليم الطلب ${numbers} هو ${code} — أدخل الكود في تطبيقك عندما يطلب منك المندوب تأكيد التسليم، ولا تشاركه مع أي شخص آخر`,
+        { orderId: d.orderId, deliveryId: d.id });
+    }
+    return { code, fresh: true };
+  }
+
+  /** إبطال الكود (إلغاء / قفل): تُمسح حقوله ويبقى الصف؛ إرسال لاحق
+   *  يُصدر كودًا جديدًا ببساطة. لا يُستدعى عند القفل الإداري وحده —
+   *  القفل يحتفظ بعدّاد المحاولات كدليل (انظر confirmDeliveryCode). */
+  private async voidDeliveryCode(d: Delivery): Promise<void> {
+    if (!d.deliveryCode && !d.deliveryCodeIssuedAt) return;
+    d.deliveryCode = null;
+    d.deliveryCodeIssuedAt = null;
+    d.deliveryCodeExpiresAt = null;
+    d.deliveryCodeAttempts = 0;
+    d.deliveryCodeUsedAt = null;
+    await this.deliveries.save(d);
   }
 
   async reject(deliveryId: string, user: AuthedUser) {
@@ -8249,6 +8385,251 @@ export class CommerceService {
     return d;
   }
 
+  /** بطاقة مهمة المندوب (أحمد 2026-12-08 §4أ): اعتذار المندوب عن
+   *  مشوار قبله — يلغي قبوله من السيستم ويرجع الطلب للمجمّع فورًا.
+   *  يختلف عن reject() (رفض عرض قبل القبول): هنا الحالة 'accepted'
+   *  فقط؛ بعد الاستلام لا اعتذار (400 — يتواصل مع الإدارة). المعتذر
+   *  لا يُضاف إلى declinedCourierIds — رفض العرض فقط هو ما يمنع
+   *  إعادة العرض؛ المعتذر بعد القبول قد يقبل المهمة نفسها مجددًا.
+   *  يُشعر التاجر والمالك والعميل (verb 'apologized') + تدقيق. */
+  async apologize(deliveryId: string, user: AuthedUser, reason?: string) {
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    const c = await this.couriers.findOne({ where: { userId: user.id } });
+    if (!c) throw new ForbiddenException('Courier not found');
+    const d = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Delivery not found');
+      if (row.courierId !== c.id) throw new ForbiddenException('Not your delivery');
+      if (row.status !== 'accepted') {
+        throw new BadRequestException(row.status === 'pending'
+          ? 'المهمة لم تُقبل بعد — استخدم «رفض» من المجمّع'
+          : `لا يمكن الاعتذار عن مهمة ${row.status === 'picked_up' || row.status === 'on_way' ? 'قيد التنفيذ' : row.status} — تواصل مع الإدارة`);
+      }
+      row.status = 'pending';
+      row.courierId = null; // back to the pool — must be null, not undefined (see reject())
+      row.handoverRequestedAt = null;
+      await tx.save(row);
+      return row;
+    });
+    await this.freeCourierIfIdle(c.id);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'delivery.apologized', resourceType: 'delivery', resourceId: d.id,
+      details: { orderId: d.orderId, courierId: c.id, reason: reason ?? null },
+    }));
+    await this.notifyDeliveryAcceptReject({ ...d, courierId: c.id }, 'apologized');
+    return d;
+  }
+
+  /** بطاقة مهمة المندوب (أحمد 2026-12-08 §4ب): إعادة إسناد مهمة
+   *  مقبولة — الطريقة الوحيدة لفك القفل بعد القبول غير اعتذار
+   *  المندوب نفسه. المالك أو موظف عنده صلاحية إدارة المناديب فقط
+   *  (التاجر مرفوض هنا صراحة — القفل يمنعه من تبديل المندوب؛
+   *  وroute guard هو 'deliveries.assign' والخدمة تستبعد التاجر من
+   *  قاعدة بياناته). تسمح فقط والمهمة 'accepted' (بعد الاستلام لا
+   *  إعادة إسناد — الطلب مع المندوب). المندوب الجديد يُعرض عليه
+   *  (pending — يقبل أونلاين كما في assign)، والقديم يُفرَّغ ويُشعَر،
+   *  والتاجر يُشعَر بالتبديل، وكل شيء يُسجل في التدقيق. */
+  async reassign(deliveryId: string, user: AuthedUser, courierId: string, reason?: string) {
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (typeof courierId !== 'string' || !UUID_RE.test(courierId)) {
+      throw new BadRequestException('courierId must be a courier id (UUID)');
+    }
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser) throw new ForbiddenException('Only the owner can reassign a delivery');
+    // المالك أو موظف مخوّل — التاجر (role 'vendor') مرفوض حتى لو
+    // يحمل 'deliveries.assign' (به يسنِد مهامه غير المقبولة فقط).
+    let allowed = dbUser.role === 'admin';
+    if (!allowed && dbUser.customRoleId) {
+      const eff = await effectivePermissions(this.ds, user);
+      allowed = eff.permissions.includes('*') || eff.permissions.includes('deliveries.assign');
+    }
+    if (!allowed) throw new ForbiddenException('Only the owner or an authorized employee can reassign a delivery');
+    const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d0) throw new NotFoundException('Delivery not found');
+    if (d0.status !== 'accepted') {
+      throw new BadRequestException(d0.status === 'pending'
+        ? 'المهمة لم تُقبل بعد — استخدم الإسناد العادي'
+        : 'لا يمكن إعادة إسناد مهمة قيد التنفيذ — تواصل مع المندوب الحالي');
+    }
+    if (d0.courierId === courierId) throw new BadRequestException('Courier already assigned to this delivery');
+    const oldCourierId = d0.courierId;
+    const result = await this.ds.transaction(async (tx) => {
+      // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
+      // مع قبول/إسناد متزامن على نفس المندوب.
+      const nc = await tx.findOne(Courier, { where: { id: courierId, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
+      if (!nc) throw new BadRequestException('Courier not available');
+      if (courierProfileIncomplete(nc)) throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
+      const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!row) throw new NotFoundException('Delivery not found');
+      if (row.status !== 'accepted') throw new BadRequestException(`Delivery is ${row.status}`);
+      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
+      const active = await tx.findOne(Delivery, {
+        where: [
+          { courierId: nc.id, status: 'accepted' },
+          { courierId: nc.id, status: 'picked_up' },
+          { courierId: nc.id, status: 'on_way' },
+        ],
+      });
+      if (active) throw new BadRequestException('Courier not available');
+      if (nc.availability === 'busy' && nc.availabilitySource !== 'manual') {
+        nc.availability = 'available';
+        await tx.save(nc);
+      } else if (nc.availability !== 'available') {
+        throw new BadRequestException('Courier not available');
+      }
+      const offered = await tx.findOne(Delivery, { where: [{ courierId: nc.id, status: 'pending' }] });
+      if (offered) throw new ConflictException('Courier already offered another delivery');
+      row.courierId = courierId;
+      row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
+      row.handoverRequestedAt = null;
+      await tx.save(row);
+      return row;
+    });
+    // AFTER commit: فرّغ القديم، وأشعر الأطراف، وسجّل التدقيق.
+    if (oldCourierId) await this.freeCourierIfIdle(oldCourierId);
+    const { order: o, groupVendors } = await this.deliveryVendors(result);
+    const oldC = oldCourierId ? await this.couriers.findOne({ where: { id: oldCourierId } }) : null;
+    const newC = await this.couriers.findOne({ where: { id: courierId } });
+    const oldName = oldC ? await this.customerNameOf(oldC.userId) : null;
+    const newName = newC ? await this.customerNameOf(newC.userId) : null;
+    const newUser = newC ? await this.users.findOne({ where: { id: newC.userId } }) : null;
+    const newPhone = realPhone(newUser?.phone) ?? null;
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'delivery.reassigned', resourceType: 'delivery', resourceId: result.id,
+      details: { orderId: result.orderId, oldCourierId: oldCourierId ?? null, newCourierId: courierId, reason: reason ?? null },
+    }));
+    if (oldC) {
+      await this.notify(oldC.userId, 'delivery', 'أُلغي إسناد مهمة إليك',
+        `ألغت الإدارة إسناد مهمة توصيل الطلب ${o?.orderNumber ?? ''} إليك — أُسندت إلى مسؤول توصيل آخر`,
+        { deliveryId: result.id, orderId: result.orderId, actionKind: 'delivery_review' });
+    }
+    if (newC) {
+      await this.notify(newC.userId, 'delivery', 'مهمة توصيل جديدة',
+        `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber ?? ''} من «${groupVendors[0]?.nameAr ?? 'نشاط'}» (أُعيد إسنادها إليك من الإدارة)`,
+        { deliveryId: result.id, orderId: result.orderId, customerId: o?.userId ?? null, merchantName: groupVendors[0]?.nameAr ?? null, vendorId: groupVendors[0]?.id ?? null, senderName: groupVendors[0]?.nameAr ?? null });
+    }
+    const merchantName = groupVendors[0]?.nameAr ?? null;
+    for (const ownerId of [...new Set(groupVendors.map((x) => x.ownerId))]) {
+      await this.notify(ownerId, 'delivery', 'تم تغيير مسؤول التوصيل',
+        `غيّرت الإدارة مسؤول توصيل الطلب ${o?.orderNumber ?? ''} من «${oldName ?? 'مسؤول التوصيل'}» إلى ${newPhone ? `«${newName ?? 'مسؤول التوصيل'}» (هاتف: ${newPhone})` : `«${newName ?? 'مسؤول التوصيل'}»`} — بانتظار قبوله`,
+        { deliveryId: result.id, orderId: result.orderId, courierId, courierName: newName, courierPhone: newPhone, merchantName, vendorId: groupVendors[0]?.id ?? null, actionKind: 'delivery_review' });
+    }
+    return this.enrichDelivery(result);
+  }
+
+  /** إتمام التسليم المشترك — يُستدعى فقط بعد تأكيد كود العميل
+   *  (confirmDeliveryCode). يقلب المهمة وكل طلبات المجموعة إلى
+   *  delivered، ويفرّغ المندوب، ويُشعر العميل والتاجر والمالك. */
+  private async completeDelivery(d: Delivery, actor: AuthedUser): Promise<Delivery> {
+    d.status = 'delivered';
+    d.deliveredAt = new Date();
+    d.handoverRequestedAt = null;
+    await this.deliveries.save(d);
+    if (d.courierId) await this.freeCourierIfIdle(d.courierId);
+    const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
+    const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
+    const justDelivered: Order[] = [];
+    for (const o of groupOrders) {
+      if (o.status !== 'delivered') {
+        o.status = 'delivered';
+        await this.orders.save(o);
+        justDelivered.push(o);
+      }
+    }
+    for (const o of justDelivered) await this.notifyOrderDelivered(o, actor);
+    return d;
+  }
+
+  /** بطاقة مهمة المندوب (أحمد 2026-12-08 §5): العميل يدخل كود
+   *  التسليم في تطبيقه بعد ضغطة المندوب «تم التسليم» — الكود الصح
+   *  يؤكد التسليم والمندوب يراه قدامه على السيستم. الفارق عن تصميم
+   *  F32-delivery: الكود هناك كان يدخله المندوب؛ هنا يدخله العميل.
+   *  - بلا handover مطلوب (المندوب لم يضغط «تم التسليم» بعد): 400.
+   *  - كود مقفل إداريًا: 403 (يفكه المالك فقط — unlockDeliveryCode).
+   *  - بلا كود فعّال: يُصدر كود جديد للعميل وتُرفض المحاولة (400).
+   *  - صيغة غلط: 400 بلا استهلاك محاولة.
+   *  - كود غلط: تُحسب محاولة؛ عند الخامسة يُقفل الكود ويُصعَّد
+   *    للإدارة (إشعار + تدقيق) — ولا كود جديد تلقائيًا (أمر أحمد:
+   *    «يتقفل ويتصعّد للإدارة»، لا إعادة إصدار صامتة).
+   *  - كود صح: يُستهلك (مرة واحدة) ويُتم التسليم. */
+  async confirmDeliveryCode(deliveryId: string, user: AuthedUser, code: unknown) {
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d0) throw new NotFoundException('Delivery not found');
+    if (d0.status === 'delivered') throw new BadRequestException('Delivery already confirmed');
+    if (d0.status !== 'on_way' || !d0.handoverRequestedAt) {
+      throw new BadRequestException('المندوب لم يطلب تأكيد التسليم بعد — انتظر وصوله وضغطته «تم التسليم»');
+    }
+    const { groupOrders } = await this.deliveryVendors(d0);
+    const ownerIds = new Set(groupOrders.map((g) => g.userId));
+    if (!ownerIds.has(user.id)) throw new ForbiddenException('Not your order');
+    if (d0.deliveryCodeLockedAt) {
+      throw new ForbiddenException('كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة');
+    }
+    if (!deliveryCodeActive(d0)) {
+      await this.issueDeliveryCode(d0);
+      throw new BadRequestException('لا يوجد كود تسليم فعّال — أُرسل كود جديد إليك، أدخله');
+    }
+    if (!isDeliveryCodeFormat(code)) {
+      throw new BadRequestException('كود التسليم مكوّن من 6 أرقام — أدخل الكود كما وصلك');
+    }
+    if (code !== d0.deliveryCode) {
+      const attempts = (d0.deliveryCodeAttempts ?? 0) + 1;
+      d0.deliveryCodeAttempts = attempts;
+      if (attempts >= DELIVERY_CODE_MAX_ATTEMPTS) {
+        // القفل + التصعيد: الكود يُمسح قيمته ويبقى العدّاد دليلًا؛
+        // لا كود جديد تلقائيًا — المالك يفك القفل ويرسل كودًا جديدًا.
+        d0.deliveryCode = null;
+        d0.deliveryCodeLockedAt = new Date();
+        await this.deliveries.save(d0);
+        const { order: o, groupVendors } = await this.deliveryVendors(d0);
+        await this.audit.save(this.audit.create({
+          actorId: user.id, actorName: await this.auditActorName(user.id),
+          action: 'delivery.code_locked', resourceType: 'delivery', resourceId: d0.id,
+          details: { orderId: d0.orderId, attempts, orderNumber: o?.orderNumber ?? null },
+        }));
+        await this.notifyAdmins('delivery', 'كود تسليم اتقفل بعد محاولات خاطئة',
+          `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} (5 محاولات خاطئة) — الكود مقفل ويحتاج تدخل الإدارة — النشاط: «${groupVendors[0]?.nameAr ?? ''}»`,
+          { deliveryId: d0.id, orderId: d0.orderId, actionKind: 'delivery_review' });
+        throw new ForbiddenException('كود التسليم غير صحيح — استُنفدت المحاولات واتقفل الكود، تواصل مع إدارة المنصة');
+      }
+      await this.deliveries.save(d0);
+      throw new BadRequestException(`كود التسليم غير صحيح — تبقى ${DELIVERY_CODE_MAX_ATTEMPTS - attempts} ${DELIVERY_CODE_MAX_ATTEMPTS - attempts === 1 ? 'محاولة' : 'محاولات'}`);
+    }
+    // كود صح — يُستهلك مرة واحدة ويُتم التسليم.
+    d0.deliveryCodeUsedAt = new Date();
+    d0.deliveryCode = null;
+    d0.deliveryCodeLockedAt = null;
+    await this.deliveries.save(d0);
+    const done = await this.completeDelivery(d0, user);
+    return this.enrichDelivery(done, true);
+  }
+
+  /** فك قفل كود التسليم — المالك فقط (أو موظف مخوّل بصلاحية
+   *  deliveries.delete). يصفّر العدّاد ويرسل كودًا جديدًا للعميل. */
+  async unlockDeliveryCode(deliveryId: string, user: AuthedUser) {
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser || (dbUser.role !== 'admin' && !dbUser.customRoleId)) {
+      throw new ForbiddenException('Only the owner can unlock a delivery code');
+    }
+    const d = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d) throw new NotFoundException('Delivery not found');
+    if (!d.deliveryCodeLockedAt) throw new BadRequestException('Delivery code is not locked');
+    d.deliveryCodeLockedAt = null;
+    d.deliveryCodeAttempts = 0;
+    await this.deliveries.save(d);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'delivery.code_unlocked', resourceType: 'delivery', resourceId: d.id,
+      details: { orderId: d.orderId },
+    }));
+    await this.issueDeliveryCode(d);
+    return this.enrichDelivery(d);
+  }
+
   async setDeliveryStatus(deliveryId: string, user: AuthedUser, status: string, proofImageUrl?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
@@ -8260,32 +8641,41 @@ export class CommerceService {
     if (!['picked_up', 'on_way', 'delivered'].includes(status)) {
       throw new BadRequestException('Invalid delivery status');
     }
+    // بطاقة مهمة المندوب (أحمد 2026-12-08 §5): مراحل المشوار بالترتيب
+    // ولا تخطي — accepted -> picked_up -> on_way -> delivered.
+    // القبول قبل الجاهزية مسموح تمامًا (لا قيد على accept)؛ الممنوع
+    // هو «تم الاستلام» فقط قبل وقت الجاهزية (مفيش حاجة يستلمها أصلًا).
+    // و«تم التسليم» لا تُتم التسليم مباشرة — تطلب كود العميل
+    // (handoverPending) والتأكيد يأتي من confirmDeliveryCode.
+    const stageFrom: Record<string, string> = { picked_up: 'accepted', on_way: 'picked_up', delivered: 'on_way' };
+    if (d.status !== stageFrom[status]) {
+      throw new BadRequestException(`لا يمكن نقل المهمة إلى «${status}» من حالتها الحالية «${d.status}» — المراحل بالترتيب: قبول ثم استلام ثم على الطريق ثم تسليم`);
+    }
+    if (status === 'picked_up' && d.readyAt && new Date() < new Date(d.readyAt)) {
+      const ready = new Date(d.readyAt);
+      const hh = String(ready.getHours()).padStart(2, '0');
+      const mm = String(ready.getMinutes()).padStart(2, '0');
+      const wait = Math.max(0, Math.ceil((ready.getTime() - Date.now()) / 60000));
+      throw new BadRequestException(`الطلب ليس جاهزًا بعد — جاهز الساعة ${hh}:${mm} (بعد ${wait} دقيقة)`);
+    }
+    if (status === 'delivered') {
+      // طلب تسليم: يطلب من العميل إدخال كود التسليم في تطبيقه.
+      // لا يُتم التسليم هنا — ولا يُفرَّغ المندوب ولا تُقلب الطلبات.
+      d.handoverRequestedAt = new Date();
+      if (proofImageUrl) d.proofImageUrl = proofImageUrl;
+      await this.deliveries.save(d);
+      await this.issueDeliveryCode(d); // كود فعّال موجود يُعاد كما هو
+      const { order: o, groupVendors } = await this.deliveryVendors(d);
+      const courierName = await this.customerNameOf(c.userId);
+      if (o) {
+        await this.notify(o.userId, 'delivery', 'المندوب وصل — أكّد الاستلام بالكود',
+          `وصل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» لتسليم طلبك ${o.orderNumber} — أدخل كود التسليم في تطبيقك لتأكيد الاستلام`,
+          { deliveryId: d.id, orderId: d.orderId, courierId: c.id, courierName, merchantName: groupVendors[0]?.nameAr ?? null, vendorId: groupVendors[0]?.id ?? null, actionKind: 'delivery_review' });
+      }
+      return this.enrichDelivery(d);
+    }
     d.status = status as Delivery['status'];
     if (proofImageUrl) d.proofImageUrl = proofImageUrl;
-    if (status === 'delivered') {
-      d.deliveredAt = new Date();
-      // D5: free the courier — but only if he has no OTHER active
-      // delivery (accept() normally prevents multiples; this is the
-      // safety net). freeCourierIfIdle also heals a stale flag.
-      await this.deliveries.save(d);
-      await this.freeCourierIfIdle(c.id);
-      // Fix round 14: delivering a group job delivers ALL its orders.
-      const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
-      const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
-      const justDelivered: Order[] = [];
-      for (const o of groupOrders) {
-        if (o.status !== 'delivered') {
-          o.status = 'delivered';
-          await this.orders.save(o);
-          justDelivered.push(o);
-        }
-      }
-      // FINISH-LINE (notifications-audit): the courier marking the
-      // delivery done used to tell nobody — notify each order that
-      // flipped to delivered in this call (customer + vendor + owner).
-      for (const o of justDelivered) await this.notifyOrderDelivered(o, user);
-      return d;
-    }
     await this.deliveries.save(d);
     return d;
   }
@@ -8311,7 +8701,9 @@ export class CommerceService {
     if (!myIds.size) return [];
     const all = await this.deliveries.find({ order: { createdAt: 'DESC' } });
     const mine = all.filter((d) => myIds.has(d.orderId) || (d.groupOrderIds ?? []).some((id) => myIds.has(id)));
-    return this.enrichDeliveries(mine);
+    // كود تأكيد التسليم يُكشف هنا فقط: هذه طلبات العميل نفسه — هو
+    // الوحيد الذي يرى قيمة الكود (ليدخلها عند التسليم).
+    return this.enrichDeliveries(mine, true);
   }
 }
 
@@ -8437,11 +8829,13 @@ export class OrdersController {
     return this.svc.setOrderPaymentMethod(id, u, b?.paymentMethod);
   }
   @RequirePermissions('orders.update_status')
-  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean }) {
+  @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status?: string; force?: boolean; prepMinutes?: unknown }) {
     // Fix round 15 follow-up (PATCH-status bypass) — the owner-only
     // {force: true} override rides in the same body; the service
     // enforces it (a vendor's force flag is ignored).
-    return this.svc.setOrderStatus(id, u, b?.status ?? '', { force: b?.force === true });
+    // بطاقة مهمة المندوب: {prepMinutes} اختياري — تجاوز وقت تجهيز
+    // هذا الطلب عند التأكيد/التجهيز (يسري والمهمة لسه pending).
+    return this.svc.setOrderStatus(id, u, b?.status ?? '', { force: b?.force === true, prepMinutes: b?.prepMinutes });
   }
   /** F6 — owner-only hard delete (403 for everyone else, incl. vendors
    *  and staff). The service also checks the DB role = admin. */
@@ -8769,6 +9163,32 @@ export class DeliveriesController {
   @RequirePermissions('deliveries.accept')
   @Post(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.reject(id, u);
+  }
+  // بطاقة مهمة المندوب (أحمد 2026-12-08 §4أ): اعتذار المندوب عن
+  // مشوار قبله — المهمة ترجع للمجمّع فورًا. نفس صلاحية القبول
+  // (مندوب فقط)، والخدمة تتحقق أن المهمة مسندة إليه و'accepted'.
+  @RequirePermissions('deliveries.accept')
+  @Post(':id/apologize') apologize(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.apologize(id, u, b?.reason);
+  }
+  // بطاقة مهمة المندوب (§4ب): إعادة إسناد مهمة مقبولة — المالك أو
+  // موظف مخوّل فقط؛ الخدمة تستبعد التاجر صراحة (القفل يمنعه).
+  @RequirePermissions('deliveries.assign')
+  @Post(':id/reassign') reassign(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { courierId?: string; reason?: string }) {
+    return this.svc.reassign(id, u, b?.courierId ?? '', b?.reason);
+  }
+  // بطاقة مهمة المندوب (§5): العميل يدخل كود التسليم في تطبيقه بعد
+  // ضغطة المندوب «تم التسليم» — الكود الصح يؤكد التسليم. الخدمة
+  // تتحقق أن الطلب طلبه.
+  @RequirePermissions('deliveries.view')
+  @Post(':id/confirm-code') confirmCode(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { code?: unknown }) {
+    return this.svc.confirmDeliveryCode(id, u, b?.code);
+  }
+  // بطاقة مهمة المندوب (§5): فك قفل كود التسليم بعد استنفاد
+  // المحاولات — المالك فقط (أو موظف مخوّل)، ويرسل كودًا جديدًا.
+  @RequirePermissions('deliveries.delete')
+  @Post(':id/unlock-code') unlockCode(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.unlockDeliveryCode(id, u);
   }
   @RequirePermissions('deliveries.assign')
   @Post(':id/assign') assign(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('courierId') courierId: string) {
