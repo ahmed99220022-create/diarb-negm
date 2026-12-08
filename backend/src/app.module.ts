@@ -18,6 +18,8 @@ import { BannersModule } from './banners/banners.module';
 import { SettlementsModule } from './settlements/settlements.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { PushModule } from './push/push.module';
+import { FavoritesModule } from './favorites/favorites.module';
+import { StockWatchModule } from './stock-watch/stock-watch.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { FinanceModule } from './finance/finance.module';
 /** R56-F2b: identify the running build in /health. Railway injects
@@ -131,6 +133,8 @@ export class HealthController {
     SettlementsModule,
     ReviewsModule,
     PushModule,
+    FavoritesModule,
+    StockWatchModule,
     UploadsModule,
     FinanceModule,
   ],
