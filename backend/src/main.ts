@@ -8,7 +8,7 @@ import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
-import { RecurringService } from './recurring/recurring.module';
+import { RecurringService } from './recurring/recurring.service';
 import { AdminService } from './admin/admin.module';
 import { CatalogService } from './catalog/catalog.module';
 import { JobsService } from './jobs/jobs.module';
