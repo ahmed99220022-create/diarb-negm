@@ -26,12 +26,15 @@ export function expenseReportRange(from?: string, to?: string): { from: string; 
 }
 
 export interface ExpenseRowLike {
+  /** معرّف الفئة — null = بلا فئة. */
+  categoryId?: string | null;
   /** اسم الفئة — null/فارغ = غير مصنّف. */
   categoryName: string | null | undefined;
   amount: number;
 }
 
 export interface ExpenseCategoryTotal {
+  categoryId: string | null;
   categoryName: string;
   count: number;
   total: number;
@@ -45,17 +48,21 @@ export interface ExpenseTotals {
 
 // تجميع المصروفات حسب الفئة: إجمالي كل فئة + الإجمالي العام.
 // الترتيب: الأكبر أولًا (ثم الاسم للثبات)؛ صف «غير مصنّف» للصفوف بلا فئة.
+// المفتاح هو الاسم (فريد في قاعدة البيانات بقيد unique).
 export function groupExpensesByCategory(rows: ExpenseRowLike[]): ExpenseTotals {
-  const map = new Map<string, { count: number; total: number }>();
+  const map = new Map<string, { categoryId: string | null; count: number; total: number }>();
   for (const r of rows) {
     const name = (r.categoryName || '').trim() || UNCATEGORIZED_EXPENSE_NAME;
-    const cur = map.get(name) ?? { count: 0, total: 0 };
+    const cur = map.get(name) ?? {
+      categoryId: name === UNCATEGORIZED_EXPENSE_NAME ? null : (r.categoryId ?? null),
+      count: 0, total: 0,
+    };
     cur.count += 1;
     cur.total = round2(cur.total + Number(r.amount || 0));
     map.set(name, cur);
   }
   const byCategory = [...map.entries()]
-    .map(([categoryName, v]) => ({ categoryName, count: v.count, total: v.total }))
+    .map(([categoryName, v]) => ({ categoryId: v.categoryId, categoryName, count: v.count, total: v.total }))
     .sort((a, b) => b.total - a.total || a.categoryName.localeCompare(b.categoryName, 'ar'));
   return {
     byCategory,

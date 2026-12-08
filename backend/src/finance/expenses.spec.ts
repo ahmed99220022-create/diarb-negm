@@ -26,30 +26,30 @@ describe('expenses (pure)', () => {
 
   it('التجميع حسب الفئة: إجمالي كل فئة + الإجمالي العام + العدّ', () => {
     const t = groupExpensesByCategory([
-      { categoryName: 'رواتب الموظفين', amount: 5000 },
-      { categoryName: 'رواتب الموظفين', amount: 3000 },
-      { categoryName: 'إيجارات', amount: 2000 },
-      { categoryName: 'استضافات', amount: 150.5 },
+      { categoryId: 'c1', categoryName: 'رواتب الموظفين', amount: 5000 },
+      { categoryId: 'c1', categoryName: 'رواتب الموظفين', amount: 3000 },
+      { categoryId: 'c2', categoryName: 'إيجارات', amount: 2000 },
+      { categoryId: 'c3', categoryName: 'استضافات', amount: 150.5 },
     ]);
     expect(t.total).toBe(10150.5);
     expect(t.count).toBe(4);
     expect(t.byCategory).toEqual([
-      { categoryName: 'رواتب الموظفين', count: 2, total: 8000 },
-      { categoryName: 'إيجارات', count: 1, total: 2000 },
-      { categoryName: 'استضافات', count: 1, total: 150.5 },
+      { categoryId: 'c1', categoryName: 'رواتب الموظفين', count: 2, total: 8000 },
+      { categoryId: 'c2', categoryName: 'إيجارات', count: 1, total: 2000 },
+      { categoryId: 'c3', categoryName: 'استضافات', count: 1, total: 150.5 },
     ]);
   });
 
   it('مصروف بلا فئة يجمع في صف «غير مصنّف» ولا يضيع', () => {
     const t = groupExpensesByCategory([
-      { categoryName: null, amount: 100 },
-      { categoryName: '', amount: 50 },
-      { categoryName: 'عمولات', amount: 25 },
+      { categoryId: null, categoryName: null, amount: 100 },
+      { categoryId: null, categoryName: '', amount: 50 },
+      { categoryId: 'c4', categoryName: 'عمولات', amount: 25 },
     ]);
     expect(t.total).toBe(175);
     expect(t.byCategory).toEqual([
-      { categoryName: UNCATEGORIZED_EXPENSE_NAME, count: 2, total: 150 },
-      { categoryName: 'عمولات', count: 1, total: 25 },
+      { categoryId: null, categoryName: UNCATEGORIZED_EXPENSE_NAME, count: 2, total: 150 },
+      { categoryId: 'c4', categoryName: 'عمولات', count: 1, total: 25 },
     ]);
   });
 
@@ -59,8 +59,8 @@ describe('expenses (pure)', () => {
 
   it('التقريب لقروش: 0.1 + 0.2 = 0.3 لا 0.30000000000000004', () => {
     const t = groupExpensesByCategory([
-      { categoryName: 'لوازم للشركة', amount: 0.1 },
-      { categoryName: 'لوازم للشركة', amount: 0.2 },
+      { categoryId: 'c5', categoryName: 'لوازم للشركة', amount: 0.1 },
+      { categoryId: 'c5', categoryName: 'لوازم للشركة', amount: 0.2 },
     ]);
     expect(t.total).toBe(0.3);
   });
