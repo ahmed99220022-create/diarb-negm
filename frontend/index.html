@@ -19262,7 +19262,7 @@ function adminExpenses(){
    الخلفية؛ التوليد من زر «توليد مصروفات الشهر» أو من نقطة النهاية
    POST /finance/recurring-expenses/generate تُستدعى خارجيًا. القاعدة
    المولَّدة هذا الشهر لا تتولد تاني (قيد قاعدة/شهر على الخادم). */
-var RECURRING = {rules: null, reminders: null, cats: null, loading: false, error: null, editingId: null, lastGen: null, genBusy: false};
+var RECURRING = {rules: null, reminders: null, cats: null, loading: false, error: null, editingId: null, lastGen: null, genBusy: false, lastCheck: null, checkBusy: false};
 function recCanManage(){ return canNow('budget', 'm'); }
 function recCanView(){ return canNow('budget', 'r') || canNow('budget', 'm'); }
 function recLoad(){
@@ -19298,6 +19298,27 @@ function recGen(){
     RECURRING.rules = null; RECURRING.reminders = null;
     recLoad();
   }).catch(function(e){ RECURRING.genBusy = false; toast(srvErrMsg(e, 'تعذّر توليد مصروفات الشهر.'), true); });
+}
+/* فحص إشعارات التذكيرات (متابعة الإشعارات): يرسل تذكيرات القادم
+   خلال 7 أيام والمتأخرة push + صف جرس لمنشئ كل قاعدة والمالك —
+   مرة واحدة بس لكل قاعدة وحالة وشهر استحقاق (الخادم يحفظ الحالة
+   المرسلة). زر صريح للإدارة فقط؛ التطبيق مفيهوش مجدول داخلي ولا
+   فحص تلقائي عند فتح التبويب — الفتح قراءة فقط. */
+function recCheck(){
+  if(guardPerm('budget', 'm', 'فحص إشعارات التذكيرات')) return;
+  if(RECURRING.checkBusy) return;
+  if(typeof w6ConfirmDo !== 'function'){ toast('تعذّر فتح تأكيد الفحص — حدّث الصفحة وحاول مجددًا.', true); return; }
+  w6ConfirmDo('فحص إشعارات التذكيرات', 'سيرسل الفحص تذكيرات القواعد القادمة خلال 7 أيام والمتأخرة (push + صف جرس) لمنشئ كل قاعدة والمالك — مرة واحدة بس لكل قاعدة وحالة. هل أنت متأكد؟', 'فحص وإرسال', function(){
+    RECURRING.checkBusy = true;
+    apiPost('/finance/recurring-reminders/check', {}).then(function(d){
+      RECURRING.checkBusy = false;
+      var c = (d && d.createdCount != null) ? d.createdCount : 0;
+      var n = (d && d.checked != null) ? d.checked : 0;
+      RECURRING.lastCheck = 'تم فحص ' + fmt(n) + ' تذكير — وأُرسل ' + fmt(c) + ' تنبيه جديد لمنشئ القاعدة والمالك (push + صف جرس).';
+      toast(RECURRING.lastCheck);
+      try{ render(); }catch(e){}
+    }).catch(function(e){ RECURRING.checkBusy = false; toast(srvErrMsg(e, 'تعذّر فحص إشعارات التذكيرات.'), true); });
+  });
 }
 function recFormValues(){
   var ge = function(id){ var n = document.getElementById(id); return n ? n.value : ''; };
@@ -19382,6 +19403,17 @@ function adminBudgetRecurring(){
       h += '<tr><td>' + esc(i.dueDate || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + st + '</td></tr>';
     });
     h += '</tbody></table></section>';
+  }
+  /* زر فحص الإشعارات: للإدارة فقط — لا يُرسَم أصلًا للي معاه قراءة
+     فقط. الفحص يدوي — التطبيق مفيهوش مجدول داخلي ولا فحص تلقائي
+     عند فتح التبويب؛ والتنبيه نفسه يوصل push + صف جرس لمنشئ
+     القاعدة والمالك (مرة واحدة بس لكل قاعدة وحالة وشهر استحقاق). */
+  if(manage){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 10px">إشعارات التذكيرات</h3>'
+      + '<p class="muted" style="margin:0 0 10px">يرسل تذكيرات القواعد القادمة خلال 7 أيام والمتأخرة (push + صف جرس) لمنشئ كل قاعدة والمالك — مرة واحدة بس لكل قاعدة وحالة وشهر استحقاق، فلا سبام مع كل فحص. <b>الفحص يدوي — التطبيق مفيهوش مجدول داخلي</b>، ولا فحص تلقائي عند فتح التبويب.</p>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="recCheck()">فحص إشعارات التذكيرات</button></div>'
+      + (RECURRING.lastCheck ? '<p class="small" style="margin:10px 0 0">' + esc(RECURRING.lastCheck) + '</p>' : '')
+      + '</section>';
   }
   /* زر التوليد: للإدارة فقط — لا يُرسَم أصلًا للي معاه قراءة فقط. */
   if(manage){

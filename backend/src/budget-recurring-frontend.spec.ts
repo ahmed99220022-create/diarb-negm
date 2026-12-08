@@ -90,6 +90,20 @@ describe('budget-recurring — frontend pins', () => {
     expect(h).toContain('يوم 1');
   });
 
+  it('زر فحص الإشعارات: للإدارة فقط — والقراءة فقط لا تراه أصلًا', () => {
+    const h = runRecurring(true);
+    expect(h).toContain('إشعارات التذكيرات');
+    expect(h).toContain('فحص إشعارات التذكيرات');
+    expect(h).toContain('onclick="recCheck()"');
+    // الفحص يدوي موثّق في نص القسم (مفيش مجدول داخلي ولا فحص تلقائي).
+    expect(h).toContain('الفحص يدوي');
+    expect(h).toContain('مفيهوش مجدول داخلي');
+    const ro = runRecurring(false);
+    expect(ro).not.toContain('فحص إشعارات التذكيرات');
+    expect(ro).not.toContain('recCheck');
+    expect(ro).not.toContain('إشعارات التذكيرات');
+  });
+
   it('القراءة فقط: ترى القواعد والتذكيرات، ولا زر توليد ولا نموذج ولا أي زر تعديل — مخفية تمامًا لا معطلة', () => {
     const h = runRecurring(false);
     // الأرقام والتذكيرات ظاهرة.
