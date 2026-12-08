@@ -3493,7 +3493,175 @@ function renderMine(){
   if(mineTab==='addresses') return mineHead() + renderAddressesTab();
   if(mineTab==='apps') return mineHead() + '<div class="sec-head"><h2>تقديماتي على الوظائف</h2><span class="line"></span></div>' + applicationsListHTML();
   if(mineTab==='join') return mineHead() + (typeof renderJoinTab==='function' ? renderJoinTab() : '');
+  if(mineTab==='baskets') return mineHead() + recBasketsTabHTML();
   return mineHead() + renderMineOrders();
+}
+/* ================= «سلاتي المحفوظة» — الطلب الدوري المتكرر =================
+ * شريحة 6 (فكرة 4 من القسم (ب) في better-features-PROPOSAL.md):
+ * «اشتراك الطلب الأسبوعي» — العميل يضبط «كل خميس الساعة 10: نفس السلة
+ * من سوبر ماركت الخير» من سلة الشراء الحالية، والتطبيق يجهز مسودة
+ * «بانتظار التأكيد» ويبعت له إشعارًا. الإدارة كلها هنا، جوه «سلاتي
+ * المحفوظة» في «حسابي» — مفيش أي عنصر جديد على الرئيسية.
+ *
+ * قواعد الفلوس (مهم): لا خصم تلقائي أبدًا ولا طلب يتنفذ من غير موافقة
+ * صريحة كل مرة — زر «أكّد الطلب» في كل مسودة هو الموافقة، والطلب
+ * المنشأ ينتظر تأكيد الدفع بالإيصال كأي طلب عادي. المسودة تنتهي بعد
+ * 12 ساعة لو ما اتأكدتش، والإلغاء يوقف المسودات الجاية فورًا. */
+var REC_SUBS = null, REC_DRAFTS = null, REC_LOADING = false, REC_CANCEL_ARMED = null;
+var REC_DAYS = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+/* حمّل اشتراكاتي ومسوداتي من الخادم، ثم أعد الرسم إن كان التبويب مفتوحًا. */
+function recLoadAll(){
+  if(REC_LOADING) return;
+  REC_LOADING = true;
+  Promise.all([apiGet('/recurring-orders/mine'), apiGet('/recurring-orders/drafts/mine')]).then(function(res){
+    REC_SUBS = res[0] || []; REC_DRAFTS = res[1] || []; REC_LOADING = false;
+    try{ if(view.page==='mine' && mineTab==='baskets') render(); }catch(e){}
+  }).catch(function(e){ REC_LOADING = false; toast((e && e.message) || 'تعذّر تحميل سلاتك المحفوظة', true); });
+}
+/* سلة الشراء الحالية مجمّعة حسب التاجر: [{bizId, name, items:[{productId, quantity, size, name, price}]}] */
+function recCartGroups(){
+  var groups = [], byBiz = {};
+  (S.cart || []).forEach(function(c){
+    var p = prodOf(c.pid); if(!p) return;
+    var bizId = p.biz;
+    if(!byBiz[bizId]){ byBiz[bizId] = {bizId: bizId, name: (bizOf(bizId) || {}).name || bizId, items: []}; groups.push(byBiz[bizId]); }
+    byBiz[bizId].items.push({productId: p.id, quantity: c.qty || 1, size: c.size || '', name: p.name, price: p.price});
+  });
+  return groups;
+}
+function recDraftHoursLeft(d){
+  try{ return Math.max(0, Math.floor((new Date(d.expiresAt).getTime() - Date.now()) / 3600000)); }catch(e){ return 0; }
+}
+function recPayOptionsHTML(selected){
+  var codes = ['cash_on_delivery', 'cash_on_site', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer'];
+  return codes.map(function(code){
+    var label = code === 'cash_on_site' ? 'كاش في المحل' : (typeof r63MethodLabelAr === 'function' ? r63MethodLabelAr(code) : code);
+    return '<option value="' + code + '"' + (code === selected ? ' selected' : '') + '>' + esc(label) + '</option>';
+  }).join('');
+}
+/* تبويب «سلاتي المحفوظة»: مسودات بانتظار التأكيد + اشتراكاتي + إنشاء اشتراك من السلة الحالية. */
+function recBasketsTabHTML(){
+  if(REC_SUBS === null && !REC_LOADING){ recLoadAll(); }
+  var h = '<div class="sec-head"><h2>سلاتي المحفوظة — الطلب الأسبوعي</h2><span class="line"></span></div>'
+    + '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span>اضبط «كل خميس الساعة 10: نفس السلة من سوبر ماركت الخير» — والتطبيق يجهز لك مسودة قبل الموعد ويبعت لك إشعارًا. <b>مفيش خصم تلقائي أبدًا:</b> الطلب لا يتنفذ إلا لما تأكده بنفسك في كل مرة، والمسودة تنتهي بعد 12 ساعة لو ما اتأكدتش.</span></div>';
+  if(REC_LOADING && REC_SUBS === null){ return h + '<p class="muted">جارٍ تحميل سلاتك المحفوظة…</p>'; }
+  var drafts = REC_DRAFTS || [], subs = REC_SUBS || [];
+  /* (1) مسودات بانتظار التأكيد — أهم حاجة في التبويب. */
+  h += '<div class="sec-head"><h2>مسودات بانتظار تأكيدك (' + drafts.length + ')</h2><span class="line"></span></div>';
+  if(!drafts.length){
+    h += '<p class="muted">مفيش مسودات بانتظار التأكيد دلوقتي — لما ييجي موعد اشتراكك الأسبوعي هتظهر هنا مسودة جاهزة للتأكيد.</p>';
+  } else {
+    h += drafts.map(function(d){
+      var sub = null;
+      subs.forEach(function(s){ if(s.id === d.recurringOrderId) sub = s; });
+      var pref = (sub && sub.paymentMethod) || 'cash_on_delivery';
+      var items = (d.items || []).map(function(it){ return '<div class="kv"><span>' + esc(it.nameSnapshot) + ' × ' + it.quantity + '</span><b>' + egp(it.total) + '</b></div>'; }).join('');
+      return '<section class="card" style="padding:12px 16px;margin-bottom:12px"><b>' + esc(d.vendorName || 'طلب أسبوعي') + '</b> — مسودة جاهزة للتأكيد'
+        + ' <span class="pill pill-late">تنتهي بعد ' + recDraftHoursLeft(d) + ' ساعة</span>'
+        + '<div style="margin:8px 0">' + items + '</div>'
+        + '<div class="kv"><span>الإجمالي (بضاعة)</span><b>' + egp(d.total) + '</b></div>'
+        + '<div class="kv"><span>رسوم التوصيل (كاش للمندوب عند الاستلام)</span><b>' + egp(d.deliveryFee) + '</b></div>'
+        + '<p class="small muted" style="margin:6px 0">التأكيد ينشئ طلبًا عاديًا — تدفع بعدها بالإيصال كأي طلب، ومفيش أي خصم قبل التأكيد.</p>'
+        + '<div class="form-actions"><select id="rec-pay-' + d.id + '" class="input">' + recPayOptionsHTML(pref) + '</select>'
+        + '<button class="btn btn-green" onclick="recConfirmDraft(\'' + d.id + '\')">أكّد الطلب ونفّذه</button></div></section>';
+    }).join('');
+  }
+  /* (2) اشتراكاتي الدورية. */
+  h += '<div class="sec-head"><h2>اشتراكاتي الأسبوعية (' + subs.length + ')</h2><span class="line"></span></div>';
+  if(!subs.length){
+    h += '<p class="muted">لسه مفيش اشتراك أسبوعي — أنشئ واحدًا من سلة الشراء الحالية بالأسفل.</p>';
+  } else {
+    h += subs.map(function(s){
+      var next = '';
+      try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG', {weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
+      var cancelBtn = s.status === 'active'
+        ? (REC_CANCEL_ARMED === s.id
+          ? '<button class="btn btn-danger btn-sm" onclick="recCancelSub(\'' + s.id + '\', true)">اضغط تاني للتأكيد — الإلغاء يوقف المسودات الجاية فورًا</button>'
+          : '<button class="btn btn-ghost btn-sm" onclick="recCancelSub(\'' + s.id + '\', false)">إلغاء الاشتراك</button>')
+        : '<span class="pill pill-conf">ملغى</span>';
+      return '<section class="card" style="padding:12px 16px;margin-bottom:12px"><b>' + esc(s.name) + '</b> — ' + esc(s.vendorName || '')
+        + ' <span class="pill ' + (s.status === 'active' ? 'pill-paid' : 'pill-conf') + '">' + (s.status === 'active' ? 'نشط' : 'ملغى') + '</span>'
+        + '<div class="kv"><span>الموعد</span><b>كل ' + esc(REC_DAYS[s.dayOfWeek] || '') + ' الساعة ' + esc(s.timeOfDay) + '</b></div>'
+        + '<div class="kv"><span>التنفيذ الجاي</span><b>' + esc(next) + '</b></div>'
+        + '<div class="kv"><span>الأصناف</span><b>' + (s.items || []).length + ' صنف</b></div>'
+        + '<div class="kv"><span>طريقة الدفع المفضلة</span><b>' + esc(s.paymentMethod ? (typeof r63MethodLabelAr === 'function' ? r63MethodLabelAr(s.paymentMethod) : s.paymentMethod) : 'تُختار عند التأكيد') + '</b></div>'
+        + '<div class="form-actions">' + cancelBtn + '</div></section>';
+    }).join('');
+  }
+  /* (3) إنشاء اشتراك جديد من السلة الحالية. */
+  var groups = recCartGroups();
+  h += '<div class="sec-head"><h2>اشتراك أسبوعي جديد من سلتي الحالية</h2><span class="line"></span></div>';
+  if(!groups.length){
+    h += '<p class="muted">سلتك فاضية دلوقتي — أضف منتجات من أي محل للسلة، وبعدها ارجع هنا تحوّلها لطلب أسبوعي ثابت.</p>';
+  } else {
+    var vendorOpts = groups.map(function(g, i){
+      var total = g.items.reduce(function(a, it){ return a + (Number(it.price) || 0) * it.quantity; }, 0);
+      return '<option value="' + g.bizId + '"' + (i === 0 ? ' selected' : '') + '>' + esc(g.name) + ' — ' + g.items.length + ' صنف (' + egp(total) + ')</option>';
+    }).join('');
+    var groupsList = groups.map(function(g){
+      return '<div class="kv"><span>' + esc(g.name) + '</span><b>' + g.items.map(function(it){ return esc(it.name) + ' × ' + it.quantity; }).join('، ') + '</b></div>';
+    }).join('');
+    var addrOpts = (typeof addressOptionsHTML === 'function') ? addressOptionsHTML() : '';
+    var dayOpts = REC_DAYS.map(function(dn, i){ return '<option value="' + i + '"' + (i === 4 ? ' selected' : '') + '>' + dn + '</option>'; }).join('');
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:12px">'
+      + '<div style="margin-bottom:8px">' + groupsList + '</div>'
+      + '<div class="field"><label>اسم الاشتراك</label><input id="rec-name" class="input" maxlength="60" placeholder="مثال: طلب الخميس من سوبر ماركت الخير" /></div>'
+      + '<div class="field"><label>المحل (من السلة الحالية — التاجر الواحد = اشتراك واحد)</label><select id="rec-vendor" class="input">' + vendorOpts + '</select></div>'
+      + '<div class="field"><label>يوم التنفيذ كل أسبوع</label><select id="rec-day" class="input">' + dayOpts + '</select></div>'
+      + '<div class="field"><label>وقت التنفيذ</label><input id="rec-time" type="time" class="input" value="10:00" /></div>'
+      + '<div class="field"><label>عنوان التوصيل</label><select id="rec-addr" class="input">' + addrOpts + '</select></div>'
+      + '<div class="field"><label>نوع الاستلام</label><select id="rec-dtype" class="input"><option value="delivery">توصيل للعنوان</option><option value="pickup">استلام من المحل (0 رسوم)</option></select></div>'
+      + '<div class="field"><label>طريقة الدفع المفضلة (تُستخدم كافتراضي عند كل تأكيد — وتقدر تغيّرها كل مرة)</label><select id="rec-pay" class="input">' + recPayOptionsHTML('cash_on_delivery') + '</select></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="recCreateFromCart()">احفظ كطلب أسبوعي</button></div>'
+      + '<p class="small muted">الأسعار بتتقرأ من المحل لحظة كل تجهيز — السلة المحفوظة هنا أصناف وكميات بس، مش أسعار.</p>'
+      + '</section>';
+  }
+  return h;
+}
+/* أنشئ اشتراكًا أسبوعيًا من السلة الحالية (التاجر المختار في النموذج). */
+function recCreateFromCart(){
+  var name = (el('rec-name') && el('rec-name').value || '').trim();
+  var vendorId = el('rec-vendor') && el('rec-vendor').value;
+  var day = el('rec-day') && Number(el('rec-day').value);
+  var time = el('rec-time') && el('rec-time').value;
+  var addr = el('rec-addr') && el('rec-addr').value;
+  var dtype = el('rec-dtype') && el('rec-dtype').value;
+  var pay = el('rec-pay') && el('rec-pay').value;
+  if(!name){ toast('اكتب اسمًا للاشتراك الأسبوعي (مثال: طلب الخميس).', true); return; }
+  var group = null;
+  recCartGroups().forEach(function(g){ if(g.bizId === vendorId) group = g; });
+  if(!group || !group.items.length){ toast('اختار محلًا من السلة الحالية أولًا.', true); return; }
+  if(dtype === 'delivery' && !addr){ toast('التوصيل يحتاج عنوانًا — اختر عنوانًا من عناوينك.', true); return; }
+  var body = {
+    name: name, vendorId: vendorId,
+    items: group.items.map(function(it){ return {productId: it.productId, quantity: it.quantity, size: it.size || undefined}; }),
+    dayOfWeek: day, timeOfDay: time,
+    addressId: dtype === 'delivery' ? addr : undefined,
+    deliveryType: dtype, paymentMethod: pay || undefined,
+  };
+  dnCreatePost('/recurring-orders', body).then(function(){
+    toast('تم حفظ طلبك الأسبوعي — هيتجهز تلقائيًا كل ' + REC_DAYS[day] + ' الساعة ' + time + '، وتأكده بنفسك قبل ما يتنفذ.');
+    REC_SUBS = null; recLoadAll();
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر حفظ الطلب الأسبوعي', true); });
+}
+/* أكّد مسودة صراحة — الموافقة الوحيدة التي تنشئ طلبًا (لا خصم قبلها). */
+function recConfirmDraft(draftId){
+  var sel = el('rec-pay-' + draftId);
+  var method = sel && sel.value;
+  if(!method){ toast('اختار طريقة الدفع لتأكيد الطلب.', true); return; }
+  apiPost('/recurring-orders/drafts/' + draftId + '/confirm', {paymentMethod: method}).then(function(res){
+    toast('تم تأكيد طلبك الأسبوعي — رقم الطلب ' + ((res && res.order && (res.order.orderNumber || res.order.id)) || '') + ' — أكمل الدفع بالإيصال كأي طلب.');
+    REC_SUBS = null; REC_DRAFTS = null; recLoadAll();
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تأكيد المسودة', true); });
+}
+/* ألغِ اشتراكًا: الضغطة الأولى تسليح، والثانية تأكيد — الإلغاء يوقف المسودات الجاية فورًا. */
+function recCancelSub(id, armed){
+  if(!armed){ REC_CANCEL_ARMED = id; render(); return; }
+  REC_CANCEL_ARMED = null;
+  apiPatch('/recurring-orders/' + id + '/cancel', {}).then(function(){
+    toast('تم إلغاء الاشتراك الأسبوعي — مفيش مسودات جاية هتتجهز.');
+    REC_SUBS = null; recLoadAll();
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر إلغاء الاشتراك', true); });
 }
 function mineHead(){
   /* إشعارات الحساب الحالي فقط: أي إشعار موسوم بـ userId لا يظهر إلا لصاحبه */
@@ -3508,6 +3676,7 @@ function mineHead(){
     + '<button class="tab-btn'+(mineTab==='wallet'?' active':'')+'" onclick="mineTab=\'wallet\';render()">محفظتي</button>'
     + (loyaltyVisibleForCustomer() ? '<button class="tab-btn'+(mineTab==='loyalty'?' active':'')+'" onclick="mineTab=\'loyalty\';render()">نقاطي ومكافآتي</button>' : '')
     + '<button class="tab-btn'+(mineTab==='addresses'?' active':'')+'" onclick="mineTab=\'addresses\';render()">عناويني ('+(S.addresses?S.addresses.length:0)+')</button>'
+    + '<button class="tab-btn'+(mineTab==='baskets'?' active':'')+'" onclick="mineTab=\'baskets\';render()">سلاتي المحفوظة</button>'
     + '<button class="tab-btn'+(mineTab==='apps'?' active':'')+'" onclick="mineTab=\'apps\';render()">تقديماتي ('+(window.__API_BOOT ? (W8_MY_APPS ? W8_MY_APPS.length : '…') : S.applications.filter(function(a){return a.mine;}).length)+')</button>'
     + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
     + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
