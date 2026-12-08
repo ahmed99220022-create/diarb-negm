@@ -16652,14 +16652,14 @@ function exportStatsCSV(){
      لا مصدر ثانٍ، فلا يختلف الملف عن الصفوف والإجماليات على الشاشة. */
   var st = wfinState('owner');
   if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل وبعدين أعد المحاولة.', true); return; }
-  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش']];
+  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','خصم (ج.م)','كود الكوبون','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش']];
   wfinBucketFilter(st.data.lines || [], st.bucket).forEach(function(l){
-    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0]);
+    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.discount != null ? l.discount : '', l.couponCode || '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0]);
   });
   var t = st.data.totals || {};
   rows.push([]);
-  rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
+  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -42696,13 +42696,17 @@ function wfinLinesTableHTML(lines, opts){
     /* Fix round 2 (F9/35-vs-50) — «المبلغ» الواحد كان يجمع البضاعة
        + رسم التوصيل (35 + 15 = 50) بلا تفصيل، فيختلف عن مبلغ
        الطلب على صفحة العميل (35). الآن الأعمدة الثلاثة ظاهرة:
-       البضاعة + التوصيل = الإجمالي. */
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
+       البضاعة + التوصيل = الإجمالي.
+       Fix round 32 (orders-deep) — بلا عمود خصم لم تكن الأعمدة
+       تتطابق لطلب بكوبون: البضاعة (قبل الخصم) + التوصيل ≠ الإجمالي
+       (بعد الخصم). عمود «خصم» يفصّلها: البضاعة − الخصم + التوصيل
+       = الإجمالي. */
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>خصم</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
   shown.forEach(function(l){
     h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + ltr(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
       + (opts.hideCustomer ? '' : '<td>' + esc((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
-      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
+      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.discount || 0)) + (l.couponCode ? ' <span class="small muted">(' + esc(l.couponCode) + ')</span>' : '') + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
       + '<td>' + egp(Number(l.paid || 0)) + wfinSplitSub(l.paidOnline, l.paidCash) + '</td><td>' + egp(Number(l.supplied || 0)) + '</td><td>' + egp(Number(l.hold || 0)) + wfinSplitSub(l.holdOnline, l.holdCash) + '</td><td>' + egp(Number(l.refunded || 0)) + '</td></tr>';
   });
   h += '</tbody></table></div>';

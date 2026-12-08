@@ -62,6 +62,8 @@ export interface ExportReportInput {
     kind: string; no: string; date: string; time: string; item: string;
     vendorName: string | null; customerName: string | null; customerPhone: string | null;
     quantity: number; itemsAmount: number; deliveryFee: number; amount: number;
+    /** F32 orders-deep: coupon discount + code (order lines). */
+    discount?: number; couponCode?: string | null;
     paymentMethod: string; status: string; bucket: string;
     paid: number; supplied: number; hold: number; refunded: number; commission: number; gross: number;
     netSales: number;
@@ -137,7 +139,7 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
   // سطور التقرير — نفس أعمدة التصدير القديم على الشاشة + العمولة.
   rows.push([
     'التاريخ', 'الوقت', 'النوع', 'رقم الطلب/الحجز', 'الصنف', 'النشاط',
-    'العميل', 'هاتف العميل', 'الكمية', 'البضاعة (ج.م)', 'التوصيل (ج.م)',
+    'العميل', 'هاتف العميل', 'الكمية', 'البضاعة (ج.م)', 'خصم (ج.م)', 'كود الكوبون', 'التوصيل (ج.م)',
     'الإجمالي (ج.م)', 'طريقة الدفع', 'الحالة', 'المسار',
     'مدفوع', 'مورَّد', 'معلَّق', 'مسترد', 'عمولة (ج.م)',
   ]);
@@ -145,7 +147,7 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
     rows.push([
       l.date, l.time, REPORT_KIND_AR[l.kind] ?? l.kind, l.no, l.item,
       l.vendorName ?? '', l.customerName ?? '', l.customerPhone ?? '',
-      l.quantity, fmtMoney(l.itemsAmount), fmtMoney(l.deliveryFee), fmtMoney(l.amount),
+      l.quantity, fmtMoney(l.itemsAmount), fmtMoney(l.discount ?? 0), l.couponCode ?? '', fmtMoney(l.deliveryFee), fmtMoney(l.amount),
       l.paymentMethod, l.status, BUCKET_AR[l.bucket] ?? l.bucket,
       fmtMoney(l.paid), fmtMoney(l.supplied), fmtMoney(l.hold),
       fmtMoney(l.refunded), fmtMoney(l.commission),

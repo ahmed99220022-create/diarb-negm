@@ -233,6 +233,15 @@ export interface ReportLine extends LineMoney {
   amount: number;
   itemsAmount: number;
   deliveryFee: number;
+  /** Fix round 32 (orders-deep, fill-test 35-vs-50 / «no discount
+   *  column») — the server-computed coupon discount for this order
+   *  (0 when no coupon) and the code itself. The table shows
+   *  itemsAmount (before discount) + deliveryFee = amount (after
+   *  discount); without this column the two never reconciled and a
+   *  discounted order's «المبلغ» looked wrong. Bookings/subscriptions
+   *  carry 0 / null. */
+  discount: number;
+  couponCode: string | null;
   paymentMethod: string;
   status: string;
   bucket: FinanceBucket;
@@ -852,6 +861,8 @@ export class FinanceService {
           amount: round2(Number(o.total) + Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)),
           itemsAmount: round2(Number(o.subtotal)),
           deliveryFee: round2(Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)),
+          discount: round2(Number(o.discount ?? 0)),
+          couponCode: o.couponCode ?? null,
           paymentMethod: PAYMENT_METHOD_AR[o.paymentMethod ?? ''] ?? (o.paymentMethod ?? ''),
           status: ORDER_STATUS_AR[o.status] ?? o.status,
           bucket: orderBucket(o.status, refunded),
@@ -955,6 +966,7 @@ export class FinanceService {
           amount: round2(Number(b.totalPrice)),
           itemsAmount: round2(Number(b.totalPrice)),
           deliveryFee: 0,
+          discount: 0, couponCode: null,
           paymentMethod: PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? (b.paymentMethod ?? ''),
           status: BOOKING_STATUS_AR[b.status] ?? b.status,
           bucket: bookingBucket(b.status, refunded),
@@ -997,6 +1009,7 @@ export class FinanceService {
           customerId: null, customerName: null, customerPhone: null,
           quantity: 1, amount: round2(Number(sp.amount)),
           itemsAmount: round2(Number(sp.amount)), deliveryFee: 0,
+          discount: 0, couponCode: null,
           paymentMethod: sp.method ? (PAYMENT_METHOD_AR[sp.method] ?? sp.method) : '',
           status: sp.kind === 'commission' ? 'عمولة مسددة' : 'مدفوع',
           bucket: 'sold', commissionRate: 0, commissionModel: null,
@@ -1033,6 +1046,7 @@ export class FinanceService {
             customerId: null, customerName: null, customerPhone: null,
             quantity: 1, amount: round2(Number(cp.amount)),
             itemsAmount: round2(Number(cp.amount)), deliveryFee: 0,
+            discount: 0, couponCode: null,
             paymentMethod: cp.method ? (PAYMENT_METHOD_AR[cp.method] ?? cp.method) : '',
             status: cp.kind === 'commission' ? 'عمولة مسددة' : 'مدفوع',
             bucket: 'sold', commissionRate: 0, commissionModel: null,
@@ -1072,6 +1086,7 @@ export class FinanceService {
           customerId: null, customerName: null, customerPhone: null,
           quantity: 1, amount: round2(Number(ap.amount)),
           itemsAmount: round2(Number(ap.amount)), deliveryFee: 0,
+          discount: 0, couponCode: null,
           paymentMethod: '', status: 'مدفوع',
           bucket: 'sold', commissionRate: 0, commissionModel: null,
         });
@@ -1131,6 +1146,7 @@ export class FinanceService {
           customerId: o?.userId ?? null, customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
           quantity: 1, amount: fee, itemsAmount: 0, deliveryFee: fee,
+          discount: 0, couponCode: null,
           paymentMethod: 'نقدي', status: DELIVERY_STATUS_AR[d.status] ?? d.status,
           bucket, commissionRate: 0, commissionModel: null,
         });
