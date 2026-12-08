@@ -18485,6 +18485,72 @@ function prodCard(p, showBiz){
     + '</div></article>';
 }
 
+/* ---------- «جرّب كمان» (better-features فكرة 6): صف أفقي واحد جوه صفحة
+   التاجر بس — اقتراحات من سجل الطلبات الحقيقية («طلبته قبل كده» +
+   «اللي اشتروا ده اشتروا كمان») من GET /try-also. بلا سجل كافي الرد
+   فاضي والصف يتخفي خالص (مفيش رسالة خطأ ولا صف فاضي). الضيف (من غير
+   دخول) مفيش صف أصلًا — «طلبته قبل كده» محتاجة حساب. */
+var TRY_ALSO = {biz:'', data:null, loading:false};
+function tryAlsoCartIds(bizId){
+  var ids = [];
+  try{
+    (S.cart||[]).forEach(function(c){
+      var p = prodOf(c.pid);
+      if(p && p.biz===bizId && ids.indexOf(c.pid)<0) ids.push(c.pid);
+    });
+  }catch(e){}
+  return ids;
+}
+/* ملخص منتج من الخادم (nameAr/imageUrl) -> شكل منتج محلي (name/img)
+   عشان prodCard و«أضف للسلة» يشتغلوا عليه زي أي منتج في الصفحة. */
+function tryAlsoLocalProduct(s, bizId){
+  return {id:s.id, biz:bizId, name:s.nameAr, desc:'', price:s.price, oldPrice:(s.oldPrice==null?null:s.oldPrice), img:s.imageUrl, unit:s.unit, stock:s.stock, kind:s.kind, active:true, reviewStatus:'approved'};
+}
+function tryAlsoFetch(bizId){
+  if(!bizId || TRY_ALSO.biz===bizId) return;
+  TRY_ALSO = {biz:bizId, data:null, loading:true};
+  var q = '/try-also?vendorId='+encodeURIComponent(bizId);
+  var cart = tryAlsoCartIds(bizId);
+  if(cart.length) q += '&cart='+encodeURIComponent(cart.join(','));
+  apiGet(q).then(function(d){
+    if(!d || typeof d!=='object') d = {previouslyOrdered:[], boughtTogether:[]};
+    /* ثبّت المنتجات المقترحة في S.products (لو مش موجودة) عشان زر
+       «أضف للسلة» (w8AddToCart -> prodOf) وعرض السلة يلاقوها. */
+    try{
+      var all = (d.previouslyOrdered||[]).concat(d.boughtTogether||[]);
+      all.forEach(function(s){ if(s && s.id && !prodOf(s.id)) S.products.push(tryAlsoLocalProduct(s, bizId)); });
+    }catch(e){}
+    TRY_ALSO = {biz:bizId, data:d, loading:false};
+    if(view.page==='biz' && view.biz===bizId){ try{ render(); }catch(e){} }
+  }).catch(function(){
+    /* أي فشل (شبكة/خادم) -> صف مخفي، مش رسالة خطأ للمستخدم. */
+    TRY_ALSO = {biz:bizId, data:{previouslyOrdered:[], boughtTogether:[]}, loading:false};
+  });
+}
+function tryAlsoRowHTML(bizId){
+  /* ضيف (من غير دخول) -> مفيش صف أصلًا. */
+  if(!(typeof getToken==='function' && getToken())) return '';
+  if(TRY_ALSO.biz!==bizId){ tryAlsoFetch(bizId); return ''; }
+  if(TRY_ALSO.loading || !TRY_ALSO.data) return '';
+  /* فلترة لحظية: أي منتج دخل السلة بعد الجلب يتشال من الصف فورًا
+     (قاعدة «مش في السلة حاليًا» حتى لو الرد لسه قديم). */
+  var inCart = {};
+  tryAlsoCartIds(bizId).forEach(function(id){ inCart[id] = 1; });
+  var prev = (TRY_ALSO.data.previouslyOrdered||[]).filter(function(s){ return s && !inCart[s.id]; });
+  var tog = (TRY_ALSO.data.boughtTogether||[]).filter(function(s){ return s && !inCart[s.id]; });
+  if(!prev.length && !tog.length) return '';
+  var cards = '';
+  prev.forEach(function(s){
+    cards += '<div style="flex:0 0 230px;min-width:230px"><div style="margin-bottom:6px"><span class="pill">طلبته قبل كده</span></div>' + prodCard(tryAlsoLocalProduct(s, bizId), false) + '</div>';
+  });
+  tog.forEach(function(s){
+    var n = (s.timesBoughtTogether && s.timesBoughtTogether>1) ? ' ×'+s.timesBoughtTogether : '';
+    cards += '<div style="flex:0 0 230px;min-width:230px"><div style="margin-bottom:6px"><span class="pill">اشتروا مع بعض'+n+'</span></div>' + prodCard(tryAlsoLocalProduct(s, bizId), false) + '</div>';
+  });
+  return '<div class="sec-head"><h2>جرّب كمان</h2><span class="line"></span><p>اقتراحات من طلبات حقيقية عند هذا النشاط — بناءً على طلباتك السابقة</p></div>'
+    + '<div style="display:flex;gap:12px;overflow-x:auto;padding-bottom:6px">' + cards + '</div>';
+}
+
 /* ---------- صفحة النشاط: منتجات معتمدة فقط + زر حجز للأطباء + رقم تواصل مُتتبَّع ---------- */
 function renderBizPage(){
   var b = bizOf(view.biz);
@@ -18526,6 +18592,7 @@ function renderBizPage(){
   h += '<div class="sec-head"><h2>'+(b.cat==='food'?'قائمة الطعام والمنتجات':(b.cat==='gov'?'بيانات الجهة':'المنتجات والخدمات'))+'</h2><span class="line"></span></div>';
   if(!prods.length){ h += '<div class="empty">'+(b.cat==='gov' ? 'لا توجد بيانات إضافية مسجلة لهذه الجهة بعد.' : 'لا توجد منتجات معتمدة منشورة لهذا النشاط بعد — أي منتج جديد يمر بمراجعة الإدارة قبل ظهوره هنا.')+'</div>'; }
   else { h += '<div class="grid prod-grid">'; prods.forEach(function(p){ h += prodCard(p,false); }); h += '</div>'; }
+  h += tryAlsoRowHTML(b.id);
   if(b.cat==='grocery' || b.cat==='transport' || b.cat==='mobiles'){ w8EnsureFees(); h += w3DeliveryFeesTableHTML(); }
   h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b) : '');
   return h;
