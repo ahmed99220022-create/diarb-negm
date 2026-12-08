@@ -198,6 +198,10 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
   it('الإدارة تضيف مصروفات؛ التقرير الشهري وفترة من–إلى بإجماليات صح + فلتر فئة', async () => {
     const before = await get('/finance/expenses', owner);
     const baseTotal = Number(before.body.totals?.total ?? 0);
+    // خط أساس النطاق الواسع (يشمل الشهر الماضي — تشغيلات سابقة
+    // قد تكون تركت فيه مصروفات، فالفرق وحده هو المقياس).
+    const wideBefore = await get(`/finance/expenses?from=${prevMonthDate.slice(0, 7)}-01&to=${monthTo}`, owner);
+    const wideBaseTotal = Number(wideBefore.body.totals?.total ?? 0);
     const mk = async (date: string, label: string, amount: number, categoryId: string, receiptUrl?: string) => {
       const r = await req('POST', '/finance/expenses', empManage.token, {
         date, label, amount, categoryId, ...(receiptUrl ? { receiptUrl } : {}),
@@ -224,7 +228,7 @@ describe('company-expenses (Ahmed 2026-12-08 20:34)', () => {
     expect(byCat.has('استضافات')).toBe(false);
     // فترة من–إلى تشمل الشهر الماضي: الإجمالي 10150.
     const wide = await get(`/finance/expenses?from=${prevMonthDate.slice(0, 7)}-01&to=${monthTo}`, owner);
-    expect(Number(wide.body.totals.total) - baseTotal).toBe(10150);
+    expect(Number(wide.body.totals.total) - wideBaseTotal).toBe(10150);
     expect(new Map((wide.body.totals.byCategory as any[]).map((c: any) => [c.categoryName, Number(c.total)])).get('استضافات')).toBeGreaterThanOrEqual(150);
     // فلتر الفئة: فئة الاختبار بس.
     const filt = await get(`/finance/expenses?categoryId=${testCatId}`, owner);
