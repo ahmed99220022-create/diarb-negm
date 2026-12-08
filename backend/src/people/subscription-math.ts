@@ -65,25 +65,60 @@ export function priceAtMonth(
   return currentPrice;
 }
 
+// Owner-configurable subscription payment grace period (2026-12-08 —
+// Ahmed: the owner changes it from the panel like delivery fees,
+// never hardcoded). The app_config row `subscription_grace_days`
+// holds {days}; absent/invalid → the 7-day default. 0 = suspend from
+// day 1; 60 = effectively never on the current month alone.
+/** مفتاح إعداد فترة السماح في app_config. */
+export const SUBSCRIPTION_GRACE_DAYS_KEY = 'subscription_grace_days';
+/** فترة السماح الافتراضية (أيام بعد أول الشهر). */
+export const DEFAULT_SUBSCRIPTION_GRACE_DAYS = 7;
+/** أقصى فترة سماح يقبلها التحقق (0–60). */
+export const MAX_SUBSCRIPTION_GRACE_DAYS = 60;
+
+/** Read the owner-set grace days out of an app_config value
+ *  ({days}); anything missing, non-integer or out of 0..60 falls
+ *  back to the 7-day default — the same strict shape as
+ *  defaultDeliveryFeeOf in delivery-math.ts. */
+// اقرأ فترة السماح من قيمة الإعداد؛ الغائب/الفاسد يرجع الافتراضي 7.
+export function subscriptionGraceDaysOf(value: unknown): number {
+  const days = (value as { days?: unknown } | null)?.days;
+  return Number.isInteger(days)
+    && (days as number) >= 0
+    && (days as number) <= MAX_SUBSCRIPTION_GRACE_DAYS
+    ? (days as number)
+    : DEFAULT_SUBSCRIPTION_GRACE_DAYS;
+}
+
 /** R35 suspension rule (spec: due on the 1st, 1-week reminders before
  *  temporary suspension). `owedMonths` counts unpaid months through
  *  the CURRENT month; `dayOfMonth` is today's Cairo day-of-month.
  *  - Active grace never suspends.
  *  - Nothing owed never suspends.
+ *  - R45 follow-up (2026-12-08): a vendor who owes 0 EGP or less
+ *    (e.g. a 0-EGP subscription) is NEVER suspended for non-payment
+ *    — there is nothing owed, and the payment flow silently ignores
+ *    zero amounts, so he could never clear the debt. Only enforced
+ *    when the caller passes `owedAmount` (the daily job does).
  *  - A whole completed month unpaid (owedMonths >= 2 — the current
  *    month plus at least one earlier one) suspends any day.
- *  - Only the current month unpaid suspends once the reminder week
- *    has elapsed (day 8+ of the month). */
-// قاعدة الإيقاف المؤقت: شهر كامل غير مدفوع يوقف فورًا؛ الشهر الحالي وحده يوقف بعد أسبوع التذكير (اليوم 8+).
+ *  - Only the current month unpaid suspends once the grace period
+ *    has elapsed (dayOfMonth > graceDays; default 7, owner-settable
+ *    via `subscription_grace_days`). */
+// قاعدة الإيقاف المؤقت: شهر كامل غير مدفوع يوقف فورًا؛ الشهر الحالي وحده يوقف بعد فترة السماح (الافتراضي 7 أيام، يحددها المالك)؛ المستحق 0 جنيه لا يوقف أبدًا.
 export function shouldSuspendVendor(args: {
   owedMonths: number;
   dayOfMonth: number;
   graceActive: boolean;
+  graceDays?: number;
+  owedAmount?: number;
 }): boolean {
   if (args.graceActive) return false;
+  if (args.owedAmount !== undefined && args.owedAmount <= 0) return false;
   if (args.owedMonths <= 0) return false;
   if (args.owedMonths >= 2) return true;
-  return args.dayOfMonth > 7;
+  return args.dayOfMonth > (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS);
 }
 
 /** R43 — oldest unpaid month, or null when nothing is owed. First
@@ -144,9 +179,16 @@ export function paidWithinDays(
  *  - a payment in the last 7 days buys a fresh week (same guard as
  *    the due sweep — a paying vendor is never re-suspended the hour
  *    after he paid).
- *  The single-month branch is unchanged: only the current month
- *  unpaid still suspends on day 8+ (the reminder week IS the first
- *  7 days of that month, during which the job reminds daily). */
+ *  The single-month branch is the owner-configurable grace period
+ *  (2026-12-08): only the current month unpaid suspends once
+ *  dayOfMonth > graceDays (default 7 — the reminder week IS the
+ *  first 7 days of that month, during which the job reminds daily).
+ *  The >= 2-months branch and the two guards above keep their
+ *  fixed 7-day constants: they concern arrears that already
+ *  survived a whole month plus a week — the grace setting is the
+ *  reminder window for the CURRENT month's due, not a pardon for
+ *  older debt. The 0-EGP rule rides along from shouldSuspendVendor
+ *  (owedAmount <= 0 never suspends). */
 // قاعدة الإيقاف للمهمة اليومية: القاعدة نفسها + حارسان (أسبوع تذكير بعد أقدم شهر، ودفع حديث).
 export function shouldSuspendVendorDaily(args: {
   owedMonths: number;
@@ -155,6 +197,8 @@ export function shouldSuspendVendorDaily(args: {
   oldestUnpaidMonth: string | null;
   today: string;
   lastPaidDay: string | null;
+  graceDays?: number;
+  owedAmount?: number;
 }): boolean {
   if (!shouldSuspendVendor(args)) return false;
   if (args.owedMonths >= 2

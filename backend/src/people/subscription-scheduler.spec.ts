@@ -63,3 +63,44 @@ describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
     svc.stop();
   });
 });
+
+describe('SubscriptionSchedulerService — owner-configurable grace + 0-EGP rule (2026-12-08)', () => {
+  // The daily job reads the grace ONCE per run (PeopleService.
+  // subscriptionGraceDays) and passes it, with the owed amount, into
+  // shouldSuspendVendorDaily. Fake date Dec 10 (day 10): grace 15
+  // must NOT suspend a vendor owing only the current month, grace 7
+  // and grace 0 must, and a 0-EGP vendor must never suspend.
+  function fakePeople(graceDays: number, owedAmount: number) {
+    const suspended: string[] = [];
+    return {
+      suspended,
+      subscriptionGraceDays: async () => graceDays,
+      schedulerSnapshot: async () => [{
+        vendor: { id: 'v-grace', nameAr: 'نشاط اختبار المهلة', status: 'approved', manuallySuspended: false, revenueModel: 'subscription' },
+        summary: { owedMonths: 1, owedAmount, startsAt: '2026-12-01', paidMonths: [], lastPaidAt: null, endsAt: null },
+        subscription: { id: 's-grace', status: 'active', graceUntil: null },
+      }],
+      expireGrace: async () => false,
+      suspendVendorInternal: async (id: string) => { suspended.push(id); },
+      sendDueReminder: async () => ({ sent: false }),
+    };
+  }
+
+  it('day 10, current month only: grace 15 does NOT suspend, grace 7 does, grace 0 does', async () => {
+    const dec10 = new Date('2026-12-10T12:00:00');
+    const s15 = new SubscriptionSchedulerService(fakePeople(15, 300) as any);
+    expect((await s15.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
+    const s7 = new SubscriptionSchedulerService(fakePeople(7, 300) as any);
+    expect((await s7.runDailyJob(dec10, { suspend: true })).suspended.map((s: any) => s.vendorId)).toEqual(['v-grace']);
+    const s0 = new SubscriptionSchedulerService(fakePeople(0, 300) as any);
+    expect((await s0.runDailyJob(dec10, { suspend: true })).suspended.map((s: any) => s.vendorId)).toEqual(['v-grace']);
+  });
+
+  it('a 0-EGP vendor stays active past the grace, even with grace 0', async () => {
+    const dec10 = new Date('2026-12-10T12:00:00');
+    const s0 = new SubscriptionSchedulerService(fakePeople(0, 0) as any);
+    expect((await s0.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
+    const s7 = new SubscriptionSchedulerService(fakePeople(7, 0) as any);
+    expect((await s7.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
+  });
+});

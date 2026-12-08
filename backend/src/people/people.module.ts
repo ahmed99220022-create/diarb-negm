@@ -22,7 +22,7 @@ import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
-import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT } from './subscription-math';
+import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf } from './subscription-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues } from '../commission';
 
@@ -909,6 +909,18 @@ export class PeopleService {
     }
     this.tiersCache = { at: Date.now(), tiers };
     return tiers;
+  }
+  /** Owner-configurable subscription grace period (2026-12-08): days
+   *  after the 1st before a vendor owing only the current month is
+   *  suspended. Reads app_config `subscription_grace_days` ({days});
+   *  absent/invalid/unreadable → the 7-day default. Never throws —
+   *  the daily job must never die over a settings read. */
+  // مهلة دفع الاشتراك التي يحددها المالك (أيام بعد أول الشهر) — الافتراضي 7.
+  async subscriptionGraceDays(): Promise<number> {
+    try {
+      const row = await this.config.findOne({ where: { key: SUBSCRIPTION_GRACE_DAYS_KEY } }).catch(() => null);
+      return subscriptionGraceDaysOf(row?.value);
+    } catch { return DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
   }
   /** R35 (P1-6) — owner replaces the tier table (validated by the
    *  controller + setCategoryTiers below). Existing subscriptions

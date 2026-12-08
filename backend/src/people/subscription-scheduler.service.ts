@@ -32,7 +32,7 @@
 // from POST /subscriptions/admin/run-daily-job.
 import { Injectable, Inject, forwardRef } from '@nestjs/common';
 import { PeopleService } from './people.module';
-import { shouldSuspendVendorDaily, oldestUnpaidMonth } from './subscription-math';
+import { shouldSuspendVendorDaily, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
 import { dayStr } from '../common';
 
 export type DailyTask = () => Promise<unknown>;
@@ -181,6 +181,13 @@ export class SubscriptionSchedulerService {
     };
     const run = (async () => {
       try {
+        // Owner-configurable grace period (2026-12-08): read once per
+        // run so a mid-run panel edit cannot suspend half the vendors
+        // under one rule and the rest under another. A failed read
+        // degrades to the 7-day default — the job never dies over a
+        // settings read.
+        let graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
+        try { graceDays = await this.people.subscriptionGraceDays(); } catch { graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
         const snapshot = await this.people.schedulerSnapshot();
         const suspendedNow = new Set<string>();
         // R45 (follow-up 4) — vendors already payment-suspended when
@@ -230,7 +237,7 @@ export class SubscriptionSchedulerService {
             const oldest = oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
             const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
             if (vendor.status === 'approved' && !vendor.manuallySuspended
-              && shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay })) {
+              && shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })) {
               const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
               if (!suspendEnabled) {
                 // Boot run: record what would have happened, do not act.
