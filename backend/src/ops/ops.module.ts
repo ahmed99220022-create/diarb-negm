@@ -678,9 +678,21 @@ export class OpsService {
       const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
       if (days > 7) throw new BadRequestException('Closed tickets can only be reopened within 7 days of closing — open a new ticket instead');
     }
-    t.status = 'in_progress'; t.resolvedAt = undefined; t.closedAt = undefined;
+    t.status = 'in_progress';
     await this.tickets.save(t);
-    return t;
+    // F32-SUP — the old code assigned `undefined` here, which TypeORM
+    // `save` silently skips, so a reopened ticket KEPT its old
+    // resolvedAt/closedAt: the detail showed a close stamp on an open
+    // ticket and the KPIs counted it as resolved with the stale stamp.
+    // Null them explicitly (the `() => 'NULL'` form is the
+    // QueryDeepPartialEntity-accepted way to write SQL NULL).
+    await this.tickets
+      .createQueryBuilder()
+      .update(SupportTicket)
+      .set({ resolvedAt: () => 'NULL', closedAt: () => 'NULL' })
+      .where('id = :id', { id: t.id })
+      .execute();
+    return { ...t, resolvedAt: null, closedAt: null };
   }
   async ticketKpis() {
     const all = await this.tickets.find();
@@ -977,6 +989,37 @@ export class OpsService {
     const crossMethod = rows.some((r) => r.method !== method && r.adId !== adId);
     return { crossMethod };
   }
+  /** F32-ADS — campaign-side half of the duplicate-receipt rule (see
+   *  createAd): campaign receipts live on the ad row (no ad_receipts
+   *  row is written at creation), so a second campaign re-using the
+   *  same transfer reference under the same method must 409 here, or
+   *  one transfer would pay for two campaigns and double-count ad
+   *  revenue. Same S4 semantics as assertAdReceiptNumberFree: a live
+   *  (non-rejected) row under the same method clashes; a rejected
+   *  row frees the number for ITS owner only; another method never
+   *  clashes. */
+  private async assertAdCampaignReceiptFree(receiptNumber: string, method: PaymentMethod, userId: string): Promise<void> {
+    const norm = normalizeReceiptRef(receiptNumber);
+    if (!norm) return;
+    const rows = await this.ads.find({
+      select: { id: true, receiptNumber: true, paymentMethod: true, status: true, createdById: true },
+    });
+    const same = rows.filter(
+      (a) => a.paymentMethod === method && normalizeReceiptRef(a.receiptNumber ?? '') === norm,
+    );
+    if (same.some((a) => a.status !== 'rejected')) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    if (same.some((a) => a.status === 'rejected' && a.createdById !== userId)) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+  }
   private async assertOwner(user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can confirm listing-fee receipts');
@@ -1159,7 +1202,21 @@ export class OpsService {
         if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('paymentMethod must be one of the four real methods (cash / wallet / instapay / bank)');
       }
     }
-    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);    const ad = await this.ads.save(this.ads.create({
+    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);
+    // F32-ADS — duplicate receipt at creation: a paid campaign is
+    // receipt-backed, so the SAME transfer reference (same method,
+    // normalised) must not pay for two campaigns. The S4 rule that
+    // submitAdReceipt enforces via assertAdReceiptNumberFree only
+    // covers ad_receipts rows (estate listing fees); campaign ads
+    // carry their receipt on the ad row itself, so the ad table is
+    // checked too (assertAdCampaignReceiptFree). A deleted campaign
+    // is gone from the table, so its number is free again; a
+    // rejected campaign frees its number for ITS owner only.
+    if (paid > 0 && dto.receiptNumber?.trim() && dto.paymentMethod?.trim()) {
+      await this.assertAdReceiptNumberFree('', dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
+      await this.assertAdCampaignReceiptFree(dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
+    }
+    const ad = await this.ads.save(this.ads.create({
       vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
       imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
       targetZone: dto.targetZone, price: serverPrice,
