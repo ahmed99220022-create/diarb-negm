@@ -1,6 +1,9 @@
 -- ============================================================================
 -- R35 — R15 duplicate receipt pair: cleanup + partial unique index
--- ============================================================================
+-- SUPERSEDED BY S4 (2026-12-07): the S4 migration drops this file's
+-- global index and replaces it with per-method + photo-hash indexes.
+-- This file stays for pre-S4 databases only (see F32-MIG-3 guard below);
+-- on an S4 database it is a no-op. Do NOT run it after s4-receipt-antifraud.sql.
 -- Live background (R15 re-test, 2026-11-30): receipt R15BU-RCPT-7103 was
 -- accepted for TWO different doctor bookings (BK-MX2TT1DD-XIK0 and
 -- BK-MX2TW4BS-OJLC) because the R15 code checked only "one pending
@@ -48,7 +51,19 @@
 -- receipt afterwards. The app's reject path also notifies the customer;
 -- this SQL cannot do that — the runbook tells the operator to tell the
 -- affected (test) customer.
+--
+-- FINISH-32 (F32-MIG-3) — ORDER + EMPTY-DB GUARDS (psql \if, see README):
+--   * no payment_receipts table (fresh/empty DB) -> whole file is a
+--     no-op, exit 0; the R35 index is created by synchronize on boot.
+--   * S4 per-method index already present -> S4 SUPERSEDES this file:
+--     skip entirely. R35's cleanup groups by the RAW number, so on an
+--     S4 database it would wrongly reject a LEGAL cross-method pair,
+--     and step 3 would resurrect the global index S4 dropped.
+--   Run with psql; the \if below is a psql meta-command.
 -- ============================================================================
+SELECT (to_regclass('public.payment_receipts') IS NOT NULL
+        AND to_regclass('public."IDX_payment_receipts_live_method_ref"') IS NULL) AS r35_applies \gset
+\if :r35_applies
 
 -- --------------------------------------------------------------------------
 -- STEP 0 — pre-flight (read-only; printed, not gated). The runbook §1
@@ -228,3 +243,6 @@ SELECT 'post: R15BU-RCPT-7103 rows (expect 1 pending keeper + 1 rejected)' AS st
   id, kind, "bookingId", "orderId", status, "rejectReason", "createdAt"
 FROM payment_receipts WHERE "receiptNumber" = 'R15BU-RCPT-7103'
 ORDER BY "createdAt";
+\endif
+-- (F32-MIG-3: end of the \if :r35_applies guard — skipped entirely on
+-- an empty DB or on an S4 database.)

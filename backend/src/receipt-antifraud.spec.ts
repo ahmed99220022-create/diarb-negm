@@ -27,6 +27,14 @@ describe('normalizeReceiptRef', () => {
     expect(normalizeReceiptRef(null)).toBeNull();
     expect(normalizeReceiptRef(undefined)).toBeNull();
   });
+  it('returns null for a reference that strips to nothing (F32-MIG-1)', () => {
+    // A number made only of stripped characters must normalise to NULL,
+    // not '' — the S4 SQL backfill uses NULLIF(..., '') for exactly this,
+    // so the two must agree or two such rows collide on (method, '').
+    expect(normalizeReceiptRef(' - . ')).toBeNull();
+    expect(normalizeReceiptRef('_.--')).toBeNull();
+    expect(normalizeReceiptRef('–—')).toBeNull();
+  });
   it('the fraud variants collide: spaced, dashed, plain', () => {
     const a = normalizeReceiptRef('123 456 789');
     const b = normalizeReceiptRef('123-456-789');

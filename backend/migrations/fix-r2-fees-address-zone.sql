@@ -16,5 +16,11 @@
 -- text as before" (legacy keyword lookup, then z-city).
 --
 --   psql "$DATABASE_URL" -f backend/migrations/fix-r2-fees-address-zone.sql
+--
+-- EMPTY-DB SAFE (finish-32): guarded on the addresses table existing,
+-- so the file exits 0 on a database with no schema yet.
+SELECT to_regclass('public.addresses') IS NOT NULL AS has_addresses \gset
+\if :has_addresses
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS "zoneId" varchar;
 ALTER TABLE addresses ADD COLUMN IF NOT EXISTS "placeName" varchar;
+\endif

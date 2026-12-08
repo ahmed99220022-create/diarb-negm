@@ -13,4 +13,10 @@
 -- address's phone, then the account phone".
 --
 --   psql "$DATABASE_URL" -f backend/migrations/r61-order-delivery-phone.sql
+--
+-- EMPTY-DB SAFE (finish-32): guarded on the orders table existing, so
+-- the file exits 0 on a database with no schema yet.
+SELECT to_regclass('public.orders') IS NOT NULL AS has_orders \gset
+\if :has_orders
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS "deliveryPhone" varchar;
+\endif
