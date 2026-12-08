@@ -24060,7 +24060,12 @@ renderCourier = function(){
   /* R16 (R-17): «اليوم» هنا بتوقيت القاهرة — اليوم UTC كان يسرق ساعة
      الصباح الأولى (01:00 القاهرة = 23:00 UTC أمس) من مستحقات اليوم. */
   var today = cairoToday();
-  var earnedToday = done.filter(function(d){ return w3FmtCairoDate(d.deliveredAt)===today; }).reduce(function(a,d){ return a+Number(d.fee||0); },0);
+  /* F32 (courier-deep): the «مستحقات اليوم» subtitle counted ALL
+     delivered tasks ever (done.length) while the value sums TODAY's
+     only — after deliveries on earlier days it read e.g. «15 ج.م — من
+     4 توصيلة مكتملة». Count today's delivered tasks, like the sum. */
+  var doneToday = done.filter(function(d){ return w3FmtCairoDate(d.deliveredAt)===today; });
+  var earnedToday = doneToday.reduce(function(a,d){ return a+Number(d.fee||0); },0);
   var h = '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
     + '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>حسابك واحد لكل شيء:</b> من هنا تدير مهام التوصيل، وبالحساب نفسه تطلب دواءً من صيدلية، أو تحجز ملعبًا، أو تشتري من أي متجر آخر، دون أي تقييد. <button class="btn btn-green btn-sm" onclick="browseAsCourierCustomer()">تصفح واطلب من الأقسام الأخرى</button> <button class="btn btn-ghost btn-sm" onclick="browseAsCourierCustomer(\'mine\')">عرض حسابي</button></span></div>'
     + '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">حساب التوصيل الحالي</h3>'
@@ -24080,7 +24085,7 @@ renderCourier = function(){
       }catch(e){ return ''; } })()
     + '<div class="grid stat-grid" style="margin-bottom:18px">'
     + statCard('bike','مهام نشطة', active.length, 'بانتظار القبول أو قيد التنفيذ')
-    + statCard('wallet','مستحقات اليوم', egp(earnedToday), 'من '+done.length+' توصيلة مكتملة')
+    + statCard('wallet','مستحقات اليوم', egp(earnedToday), 'من '+doneToday.length+' توصيلة مكتملة')
     + statCard('check','توصيلات مكتملة', done.length, 'في سجلك')
     + statCard('box','مهام في المجمّع', pool.length, 'متاحة للقبول الآن')
     + '</div>';
@@ -38100,7 +38105,6 @@ function wfinCourierTasksHTML(){
   var list = mine.filter(function(d){
     if(f === 'active') return ['accepted', 'picked_up', 'on_way'].indexOf(d.status) > -1;
     if(f === 'done') return d.status === 'delivered';
-    if(f === 'rejected') return d.status === 'rejected';
     return true;
   });
   var h = '<div class="sec-head"><h2>مهامي — مهامك أنت فقط</h2><span class="line"></span><p>' + list.length + ' مهمة</p></div>'
@@ -38108,7 +38112,6 @@ function wfinCourierTasksHTML(){
     + '<button class="tab-btn' + (f === 'all' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'all\';render()">الكل (' + mine.length + ')</button>'
     + '<button class="tab-btn' + (f === 'active' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'active\';render()">نشطة (' + mine.filter(function(d){ return ['accepted', 'picked_up', 'on_way'].indexOf(d.status) > -1; }).length + ')</button>'
     + '<button class="tab-btn' + (f === 'done' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'done\';render()">مكتملة (' + mine.filter(function(d){ return d.status === 'delivered'; }).length + ')</button>'
-    + '<button class="tab-btn' + (f === 'rejected' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'rejected\';render()">مرفوضة (' + mine.filter(function(d){ return d.status === 'rejected'; }).length + ')</button>'
     + '</div>';
   if(!list.length) return h + '<div class="empty">لا توجد مهام في هذا الفلتر بعد.</div>';
   h += '<div class="grid" style="gap:10px">';
