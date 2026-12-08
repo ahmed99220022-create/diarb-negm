@@ -50,6 +50,8 @@ export interface RecurringRuleLike {
   amount: number;
   dayOfMonth: number;
   isActive: boolean;
+  /** منشئ القاعدة (users.id) — يصله تنبيه التذكير (متابعة الإشعارات). */
+  createdById?: string | null;
 }
 
 export type ReminderStatus = 'due-soon' | 'overdue';
@@ -65,6 +67,8 @@ export interface ReminderItem {
   status: ReminderStatus;
   /** أيام حتى الاستحقاق — سالب للمتأخر (مقداره أيام التأخير). */
   daysLeft: number;
+  /** منشئ القاعدة — يصله تنبيه التذكير (متابعة الإشعارات). */
+  createdById: string | null;
 }
 
 /** تصنيف قاعدة واحدة في يوم ما:
@@ -89,6 +93,7 @@ export function classifyReminder(
       label: rule.label, amount: round2(Number(rule.amount)),
       dueDate: dueThisMonth, status: 'overdue',
       daysLeft: dayDiff(today, dueThisMonth),
+      createdById: rule.createdById ?? null,
     };
   }
   const nextDue = dueThisMonth >= today
@@ -101,6 +106,7 @@ export function classifyReminder(
     categoryName: rule.categoryName ?? null,
     label: rule.label, amount: round2(Number(rule.amount)),
     dueDate: nextDue, status: 'due-soon', daysLeft: left,
+    createdById: rule.createdById ?? null,
   };
 }
 

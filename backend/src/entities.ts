@@ -2374,6 +2374,40 @@ export class RecurringExpenseGeneration {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** تنبيه تذكير مصروف متكرر مرسَل (متابعة إشعارات المتكررة — قاعدة
+ *  الإشعارات العامة Ahmed 2026-12-08 22:26: push + صف جرس لكل طرف
+ *  معني). صف واحد لكل قاعدة وكل حالة وكل شهر استحقاق — القيد الفريد
+ *  (ruleId + level + dueMonth) هو ما يمنع السبام: كل قاعدة تُنبَّه مرة
+ *  واحدة بس لكل حالة؛ وانتقالها من «قادم» إلى «متأخر» حالة جديدة
+ *  تُرسَل مرة واحدة أيضًا؛ واستحقاق الشهر التالي القريب شهر جديد
+ *  فيُنبَّه عنه مرة واحدة أيضًا. المبلغ والتاريخ والبيان لقطة وقت
+ *  الإرسال (لا تتحدث بعدها — القاعدة نفسها قد تُعدَّل أو تُمسح).
+ *  ملاحظة دمج: كيان BudgetAlert (تنبيهات الميزانية) وReceivableAlert
+ *  (تنبيهات المستحقات) مستقلان عن هذا الكيان تمامًا. */
+@Entity('recurring_reminder_alerts')
+@Index(['ruleId', 'level', 'dueMonth'], { unique: true })
+@Index(['dueMonth'])
+export class RecurringReminderAlert {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** القاعدة المتكررة (recurring_expense_rules.id). */
+  @Column({ type: 'uuid' }) ruleId!: string;
+  /** المستوى: 'due-soon' (قادم خلال 7 أيام) أو 'overdue' (متأخر). */
+  @Column({ type: 'varchar', length: 10 }) level!: string;
+  /** شهر الاستحقاق YYYY-MM (شهر dueDate) — يميز استحقاقات الشهور
+   *  المتتالية لنفس القاعدة عن بعضها. */
+  @Column({ type: 'varchar', length: 7 }) dueMonth!: string;
+  /** فئة القاعدة وقت الإرسال (للعرض — لا تُستخدم في المطابقة). */
+  @Column({ type: 'uuid', nullable: true }) categoryId?: string | null;
+  /** بيان القاعدة وقت الإرسال (لقطة لا تتغير). */
+  @Column({ nullable: true }) label?: string | null;
+  /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
+  /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
+  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
@@ -2391,4 +2425,4 @@ export const ALL_ENTITIES = [
   Review,
   PushSubscription,
   ServiceRequestQuote, NewsItem, PlatformCost, ExpenseCategory,
-  RecurringExpenseRule, RecurringExpenseGeneration,];
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert,];
