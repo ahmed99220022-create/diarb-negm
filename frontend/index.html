@@ -5071,6 +5071,9 @@ function vendorProducts(b){
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
   }
+  /* F32 (search-export): بحث داخل منتجات النشاط — كان تبويب المنتجات
+     بلا بحث أصلًا؛ البطاقات .row-card فيُصفَّى بها w45FilterCards. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-vendor-prod-q">بحث داخل المنتجات</label><input id="w45-vendor-prod-q" placeholder="ابحث باسم المنتج أو وصفه…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<section><div class="grid" style="gap:10px">';
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
   /* Fix round 2 (F9) — «طلبات سابقة» كانت عدادًا محليًا (p.orders)
@@ -5114,6 +5117,9 @@ function vendorOrders(myOrders){
   if(!teamCan('viewOrders')) return '<div class="empty">ليست لديك صلاحية عرض الطلبات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
   var h = '';
   if(!myOrders.length) return '<div class="empty">لا توجد طلبات بعد.</div>';
+  /* F32 (search-export): بحث داخل طلبات النشاط — برقم الطلب أو اسم
+     العميل؛ البطاقات .row-card فيُصفَّى بها w45FilterCards. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-vendor-ord-q">بحث داخل الطلبات</label><input id="w45-vendor-ord-q" placeholder="ابحث برقم الطلب أو اسم العميل…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<div class="grid" style="gap:10px">';
   myOrders.forEach(function(o){
     h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(w4TitledCustomerName(o)||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
@@ -9210,6 +9216,20 @@ function render(){
   }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>تعذّر عرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
   try{ window.scrollTo(0, _sy); }catch(e){}
   if(typeof renderRegBtn==='function') renderRegBtn();
+}
+/* F32 (search-export): render() rebuilds #app from scratch, so any
+   typed in-tab search text vanished on every status change, tab
+   switch or background sync. Wrap render() once: after every paint,
+   restore the saved queries (w45RestoreQueries). The wrapper is a
+   plain reassignment (same pattern as the renderCourier wrap) and
+   guards the restore so a missing helper can never break render. */
+var __w45orig_render = (typeof render === 'function') ? render : null;
+if(__w45orig_render){
+  render = function(){
+    var r = __w45orig_render.apply(null, arguments);
+    try{ if(typeof w45RestoreQueries === 'function') w45RestoreQueries(); }catch(e){}
+    return r;
+  };
 }
 
 /* ================= Init ================= */
@@ -23792,7 +23812,10 @@ renderCourier = function(){
   pool.forEach(function(d){ if(!d.courierId || d.courierId===me.id) show.push(d); });
   active.forEach(function(d){ if(show.indexOf(d)<0) show.push(d); });
   if(!show.length) h += '<div class="empty">'+((!me.vehicleType || !(me.coverageAreas||[]).length) ? 'أكمل بيانات التوصيل أولًا من صفحة «بيانات التوصيل» — بعدها تظهر لك مهام المجمّع هنا.' : 'لا توجد مهام نشطة الآن.')+'</div>';
-  h += '<div class="grid" style="gap:10px">';
+  /* F32 (search-export): بحث داخل المجمّع — برقم الطلب أو اسم العميل
+     أو النشاط؛ النطاق شبكة المجمّع وحدها (id) حتى لا يصفّي السجل. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-pool-q">بحث داخل مهام المجمّع</label><input id="w45-pool-q" placeholder="ابحث برقم الطلب أو اسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w3-pool-grid\')" /></div></section>';
+  h += '<div class="grid" id="w3-pool-grid" style="gap:10px">';
   show.forEach(function(d){
     var mineTask = d.courierId===me.id;
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('truck')+'</span>'
@@ -23808,7 +23831,9 @@ renderCourier = function(){
   h += '</div>';
   h += '<div class="sec-head"><h2>سجل التوصيلات</h2><span class="line"></span></div>';
   if(!done.length) h += '<div class="empty">السجل فارغ.</div>';
-  h += '<div class="grid" style="gap:10px">';
+  /* F32 (search-export): بحث داخل سجل التوصيلات — النطاق شبكة السجل وحدها. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-courier-hist-q">بحث داخل سجل التوصيلات</label><input id="w45-courier-hist-q" placeholder="ابحث برقم الطلب أو اسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w3-history-grid\')" /></div></section>';
+  h += '<div class="grid" id="w3-history-grid" style="gap:10px">';
   done.forEach(function(d){
     h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span></div></div>';
   });
@@ -25018,10 +25043,53 @@ function w4SyncAudit(){
      تدقيق، فتُعلَّم المزامنة منتهية بقائمة فارغة؛ وإلا بقي W4.audit فارغًا
      للأبد وركلة adminLog لا تنتهي فتجمّد الصفحة عند أي موظف. */
   if(!w4IsOwner()){ W4.audit = []; return Promise.resolve(); }
-  return apiGet('/admin/audit-log?limit=100').then(function(list){
+  /* F32 (search-export): الصفحة الأولى (100) + بحث الخادم q — كان
+     السجل يُجلب كاملًا بلا بحث ولا ترقيم ويُقطع صامتًا عند 200. */
+  var q = '';
+  try{
+    var parts = [];
+    if(W4._auditQ) parts.push('q=' + encodeURIComponent(W4._auditQ));
+    parts.push('limit=100');
+    q = '?' + parts.join('&');
+  }catch(e){ q = '?limit=100'; }
+  return apiGet('/admin/audit-log' + q).then(function(list){
     W4.audit = Array.isArray(list) ? list : [];
+    W4._auditHasMore = (W4.audit.length === 100);
     return W4.audit;
   }).catch(function(e){ W4.audit = []; w4LogErr('audit', e); return []; });
+}
+/* F32 (search-export): «عرض أقدم» — الصفحة التالية بمؤشر (createdAt,id)
+   من آخر صف معروض، تُلحق بلا تكرار (المعرّف). */
+function w4LoadMoreAudit(){
+  if(!W4._auditHasMore || W4._auditLoadingMore) return Promise.resolve();
+  var last = null;
+  try{ last = (W4.audit || [])[(W4.audit || []).length - 1] || null; }catch(e){}
+  if(!last || !last.createdAt) return Promise.resolve();
+  W4._auditLoadingMore = true;
+  var url = '/admin/audit-log?limit=100&before=' + encodeURIComponent(last.createdAt) + '&beforeId=' + encodeURIComponent(last.id || '');
+  if(W4._auditQ) url += '&q=' + encodeURIComponent(W4._auditQ);
+  return apiGet(url).then(function(list){
+    W4._auditLoadingMore = false;
+    var rows = Array.isArray(list) ? list : [];
+    var seen = {};
+    (W4.audit || []).forEach(function(a){ if(a && a.id) seen[a.id] = true; });
+    rows.forEach(function(r){ if(r && r.id && !seen[r.id]){ seen[r.id] = true; W4.audit.push(r); } });
+    W4._auditHasMore = (rows.length === 100);
+    try{ render(); }catch(e){}
+    return W4.audit;
+  }).catch(function(){ W4._auditLoadingMore = false; return W4.audit; });
+}
+/* F32: بحث الخادم في سجل التدقيق — يُسجَّل النص في سجل الاستعلامات
+   المشترك (__w45q) فيبقى بعد إعادة الرسم، ويُعاد جلب الصفحة الأولى. */
+var __w4AuditSearchTimer = null;
+function w4AuditSearch(inputEl){
+  var v = (inputEl && inputEl.value ? inputEl.value : '').trim();
+  try{ window.__w45q = window.__w45q || {}; if(inputEl && inputEl.id) window.__w45q[inputEl.id] = (inputEl.value || ''); }catch(e){}
+  W4._auditQ = v;
+  if(__w4AuditSearchTimer) clearTimeout(__w4AuditSearchTimer);
+  __w4AuditSearchTimer = setTimeout(function(){
+    w4SyncAudit().then(function(){ try{ render(); }catch(e){} });
+  }, 400);
 }
 /* R19 (P19-2): هل يحمل الفاعل صلاحية التقارير من الخادم (admin.reports)؟
    المالك دائمًا؛ وفي وضع «تصرّف كموظف» تُقرأ صلاحيات الدور المُنتحَل؛ وفي
@@ -26088,7 +26156,11 @@ adminLog = function(){
     return '<p class="muted" style="margin-top:0">سجل تدقيق المنصة: كل إجراء مهم (اعتماد نشاط، شروط، اعتماد مسؤول توصيل، إنشاء موظف، دفع كاش، تمديد سماح…) يُسجَّل هنا مع وقته.</p><div class="empty">جارٍ تحميل سجل التدقيق من المنصة…</div>';
   }
   var h = '<p class="muted" style="margin-top:0">سجل تدقيق المنصة (قراءة فقط): كل إجراء مهم يُسجَّل هنا مع وقته وفاعله — لا يمكن تعديله أو حذفه من الواجهة.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green btn-sm" onclick="w4SyncAudit().then(function(){render();})">تحديث السجل</button></div>'
+    /* F32 (search-export): بحث الخادم (الإجراء/الفاعل/المورد) + ترقيم —
+       كان السجل بلا بحث ويُقطع صامتًا عند 200 صف. */
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-audit-q">بحث داخل سجل التدقيق</label><input id="w45-audit-q" value="' + esc((typeof W4 !== 'undefined' && W4 && W4._auditQ) || '') + '" placeholder="ابحث بالإجراء أو اسم الفاعل أو المورد…" oninput="w4AuditSearch(this)" /></div></section>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green btn-sm" onclick="w4SyncAudit().then(function(){render();})">تحديث السجل</button>' + ((typeof W4 !== 'undefined' && W4 && W4._auditHasMore) ? ' <button class="btn btn-ghost btn-sm" onclick="w4LoadMoreAudit()">عرض سجلات أقدم</button>' : '') + '</div>'
+    + '<p class="small muted" style="margin:0 0 10px">المعروض: ' + fmt(W4.audit.length) + ' سجل' + (W4._auditQ ? ' — بحث: «' + esc(W4._auditQ) + '»' : '') + (W4._auditHasMore ? ' — توجد سجلات أقدم' : '') + '</p>'
     + '<section class="card" style="padding:8px 18px"><div class="log-list">';
   if(!W4.audit.length) h += '<div class="empty" style="border:0">لا توجد عمليات مسجلة بعد.</div>';
   W4.audit.forEach(function(a){
@@ -28923,6 +28995,8 @@ function w4DirSearch(showAll){
     /* R38: نفس فئة R37-U2 — احذف مسودة R15 للاستعلام وإلا أعاد أول
        رسم لاحق حقن النص القديم في الصندوق بينما النتائج «عرض الكل». */
     if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w4-dir-q']);
+    /* F32: تصفير حالة ترقيم البحث مع «عرض الكل». */
+    try{ if(typeof W4 !== 'undefined' && W4){ W4._dirTerm = ''; W4._dirOffset = 0; W4._dirHasMore = false; W4._dirResults = []; } }catch(e){}
     return;
   }
   var term = ((document.getElementById('w4-dir-q') || {}).value || '').trim();
@@ -28933,18 +29007,36 @@ function w4DirSearch(showAll){
      فيضيّق نتائج البحث بدل توسيعها؛ فارغ = بلا قيد تاريخي. */
   var w4From = ((document.getElementById('w4-dir-from') || {}).value || '').trim();
   var w4To = ((document.getElementById('w4-dir-to') || {}).value || '').trim();
-  var w4Url = '/admin/users/search?q=' + encodeURIComponent(term)
-    + (w4From ? '&from=' + encodeURIComponent(w4From) : '')
-    + (w4To ? '&to=' + encodeURIComponent(w4To) : '');
+  /* F32 (search-export): ترقيم البحث — كان أول 50 نتيجة فقط بلا إشارة
+     لوجود المزيد. */
+  try{ if(typeof W4 !== 'undefined' && W4){ W4._dirTerm = term; W4._dirFrom = w4From; W4._dirTo = w4To; W4._dirOffset = 0; W4._dirResults = []; } }catch(e){}
+  w4DirFetchPage();
+}
+/* F32: صفحة واحدة من بحث الدليل (50) تُلحق بالنتائج بلا تكرار؛
+   hasMore = الصفحة كاملة. */
+function w4DirFetchPage(){
+  var box = document.getElementById('w4-dir-results');
+  var term = (typeof W4 !== 'undefined' && W4 && W4._dirTerm) || '';
+  if(term.length < 2) return;
+  var w4Url = '/admin/users/search?q=' + encodeURIComponent(term) + '&limit=50&offset=' + ((typeof W4 !== 'undefined' && W4 && W4._dirOffset) || 0)
+    + ((typeof W4 !== 'undefined' && W4 && W4._dirFrom) ? '&from=' + encodeURIComponent(W4._dirFrom) : '')
+    + ((typeof W4 !== 'undefined' && W4 && W4._dirTo) ? '&to=' + encodeURIComponent(W4._dirTo) : '');
   apiGet(w4Url).then(function(list){
     var arr = Array.isArray(list) ? list : [];
     try{ if(typeof W4 !== 'undefined' && W4){ if(!W4.users) W4.users = {}; arr.forEach(function(u){ if(u && u.id) W4.users[u.id] = u; }); } }catch(e){}
     if(!box) return;
-    box.innerHTML = arr.length
-      ? '<p class="small muted" style="margin:0 0 8px">' + arr.length + ' نتيجة لـ «' + esc(term) + '».</p>' + arr.map(function(u){ return w4DirRowHTML(u); }).join('')
+    var seen = {};
+    (W4._dirResults || []).forEach(function(u){ if(u && u.id) seen[u.id] = true; });
+    arr.forEach(function(u){ if(u && u.id && !seen[u.id]){ seen[u.id] = true; W4._dirResults.push(u); } });
+    W4._dirOffset = (W4._dirOffset || 0) + arr.length;
+    W4._dirHasMore = (arr.length === 50);
+    var res = W4._dirResults || [];
+    box.innerHTML = res.length
+      ? '<p class="small muted" style="margin:0 0 8px">' + res.length + ' نتيجة لـ «' + esc(term) + '»' + (W4._dirHasMore ? ' — توجد نتائج أكثر' : '') + '.</p>' + res.map(function(u){ return w4DirRowHTML(u); }).join('') + (W4._dirHasMore ? '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w4DirMore()">عرض المزيد</button></div>' : '')
       : '<p class="small muted">لا توجد نتائج مطابقة لـ «' + esc(term) + '».</p>';
   }).catch(function(e){ w4Err(e); });
 }
+function w4DirMore(){ w4DirFetchPage(); }
 function w4DirBaseRoleAr(role){
   if(role === 'admin') return 'مالك المنصة';
   if(role === 'vendor') return 'صاحب نشاط';
@@ -31998,7 +32090,10 @@ function adminSubscribers(){
   return h;
 }
 /* ---------- R17 + R19: بحث داخل اللوحة — مجمّع حسب القسم ويحترم نطاق الدور ---------- */
-function w6Match(s, q){ return String(s == null ? '' : s).toLowerCase().indexOf(q) > -1; }
+/* F32 (search-export): the in-panel search matched raw lowercase text,
+   so «احمد» missed «أحمد» — same Arabic normalisation as w45FilterCards
+   (normAr: alef forms→ا، ة→ه، ى→ي، diacritics stripped). */
+function w6Match(s, q){ var norm = (typeof normAr === 'function') ? normAr : function(x){ return String(x == null ? '' : x).toLowerCase(); }; return norm(s).indexOf(norm(q)) > -1; }
 function w6SearchAll(q, from, to){
   var groups = [];
   /* R35 (S12-D-10): optional date filter — day granularity. Only
@@ -32440,10 +32535,18 @@ if(typeof w4OpenNotificationsModal === 'function'){
     if(w7IsGuest()){ try{ closeModal(); }catch(e){} return; }
     var list = notifForRole();
     var isOwner = w7EffectiveOwner();
+    /* F32 (search-export): بحث الخادم في الإشعارات — كان بحث الجرس يقصّر
+       على الصفوف المحمّلة في DOM فقط فلا يطال الإشعارات الأقدم. في وضع
+       البحث تُعرض نتائج الخادم (W4.notifsSearch) ويُخفى «عرض أقدم»؛
+       W4.notifs لا تُمسّ فلا يفسد عدّاد غير المقروء. */
+    var searchQ = (typeof W4 !== 'undefined' && W4) ? (W4._bellSearchQ || '') : '';
+    var searchMode = searchQ.length >= 2;
+    if(searchMode && Array.isArray(W4.notifsSearch)) list = W4.notifsSearch;
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مركز الإشعارات</h3>'
       + '<p class="muted small" style="margin-top:0">' + (isOwner ? 'كل ما يحدث في التطبيق يصلك هنا — ولو الحدث محتاج قرار منك هتلاقي جنبه زر الإجراء على طول، من غير ما تفتح اللوحة.' : 'إشعاراتك الخاصة بك وحدك: تأكيدات الحجوزات والطلبات، نجاح الدفع، وتحديثات الحالات التي تخصك.') + '</p>'
-      + '<div class="field" style="margin:0 0 10px"><label for="w45-bell-q">بحث داخل الإشعارات</label><input id="w45-bell-q" placeholder="ابحث في نص الإشعار…" oninput="w45FilterCards(this, \'.notif-item\')" /></div>';
-    if(!list.length) h += '<div class="empty">لا توجد إشعارات بعد — ستظهر هنا الأحداث أولًا بأول.</div>';
+      + '<div class="field" style="margin:0 0 10px"><label for="w45-bell-q">بحث داخل الإشعارات</label><input id="w45-bell-q" value="' + esc(searchQ) + '" placeholder="ابحث في نص الإشعار…" oninput="w45BellSearch(this)" /></div>'
+      + (searchMode ? '<p class="small muted" style="margin:0 0 10px">نتائج البحث عن «' + esc(searchQ) + '»: ' + fmt(list.length) + ' — <button class="btn btn-ghost btn-sm" onclick="w45BellClearSearch()">مسح البحث</button></p>' : '');
+    if(!list.length) h += '<div class="empty">' + (searchMode ? 'لا توجد نتائج مطابقة لبحثك.' : 'لا توجد إشعارات بعد — ستظهر هنا الأحداث أولًا بأول.') + '</div>';
     else{
       h += '<div class="grid" style="gap:7px">'
         + list.map(function(n){
@@ -32461,7 +32564,7 @@ if(typeof w4OpenNotificationsModal === 'function'){
               + '</span></div>';
           }).join('')
         + '</div>'
-        + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button><button class="btn btn-danger" onclick="w45ClearNotifs()">مسح كل الإشعارات</button>' + ((typeof W4 !== 'undefined' && W4 && W4._notifsHasMore) ? '<button class="btn btn-ghost" onclick="w4LoadMoreNotifs()">عرض إشعارات أقدم</button>' : '') + '</div>';
+        + '<div class="form-actions"><button class="btn btn-green" onclick="markAllNotifsRead()">تمييز الكل كمقروء</button><button class="btn btn-danger" onclick="w45ClearNotifs()">مسح كل الإشعارات</button>' + ((typeof W4 !== 'undefined' && W4 && W4._notifsHasMore && !searchMode) ? '<button class="btn btn-ghost" onclick="w4LoadMoreNotifs()">عرض إشعارات أقدم</button>' : '') + '</div>';
     }
     openModal(h);
   };
@@ -36151,7 +36254,7 @@ function w14ReportsFilterHTML(){
     + '<div class="field"><label for="w14-rep-vendor">صاحب النشاط</label><select id="w14-rep-vendor">' + vendOpts + '</select></div>'
     + '<div class="field"><label for="w14-rep-from">من تاريخ</label><input id="w14-rep-from" type="date" value="' + esc(f.from || '') + '" /></div>'
     + '<div class="field"><label for="w14-rep-to">إلى تاريخ</label><input id="w14-rep-to" type="date" value="' + esc(f.to || '') + '" /></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
+    + '</div><div class="form-actions"><button class="btn btn-green" data-enter-action onclick="w14ReportsApply()">بحث</button><button class="btn btn-ghost" onclick="w14ReportsReset()">إعادة تعيين</button><button class="btn btn-soft" onclick="w14ReportsExportCSV()">تصدير CSV</button><button class="btn btn-ghost" onclick="w14GoTab(\'cats\')">بحث في الأنشطة</button></div></section>';
 }
 function w14ReportsApply(){
   var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
@@ -36172,6 +36275,32 @@ function w14ReportsReset(){
   if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w14-rep-cat', 'w14-rep-vendor', 'w14-rep-from', 'w14-rep-to']);
   if(typeof w4SyncReports === 'function') w4SyncReports().then(function(){ try{ render(); }catch(e){} });
   render();
+}
+/* F32 (search-export): تصدير تقرير الحجوزات CSV — نفس فلاتر الشاشة
+   (القسم/النشاط/التاريخ) إلى نقطة GET /admin/reports/bookings-counts.csv
+   الموجودة على الخادم ولم يكن لها زر في الواجهة. الجلب بـ fetch
+   مباشرة (لا apiGet — الرد نص CSV لا JSON) مع توكن الجلسة. */
+function w14ReportsExportCSV(){
+  var f = (typeof W4 !== 'undefined' && W4 && W4.reportFilters) ? W4.reportFilters : {cat: '', vendorId: '', from: '', to: ''};
+  var parts = [];
+  if(f.cat){ var slug = f.cat; try{ if(typeof localToSlug === 'function') slug = localToSlug(f.cat); }catch(e){} parts.push('category=' + encodeURIComponent(slug)); }
+  if(f.vendorId) parts.push('vendorId=' + encodeURIComponent(f.vendorId));
+  if(f.from) parts.push('from=' + encodeURIComponent(f.from));
+  if(f.to) parts.push('to=' + encodeURIComponent(f.to));
+  var url = '/admin/reports/bookings-counts.csv' + (parts.length ? '?' + parts.join('&') : '');
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + url, {headers: tok ? {'Authorization': 'Bearer ' + tok} : {}}).then(function(res){
+    if(!res.ok) throw new Error('HTTP ' + res.status);
+    return res.text();
+  }).then(function(txt){
+    var blob = new Blob([txt], {type: 'text/csv;charset=utf-8'});
+    var u = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = u; link.download = 'diarb-negm-bookings-report.csv';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
+    toast('تم تصدير تقرير الحجوزات كملف CSV — يظهر في التنزيلات.');
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تصدير التقرير.', true); });
 }
 function w14ReportsDetailsHTML(r){
   var rows = (r && Array.isArray(r.rows)) ? r.rows : [];
@@ -36426,16 +36555,44 @@ function w4LoadOwnerDeliveries(force){
   return apiGet('/deliveries').then(function(l){ W4.ownerDeliveries = Array.isArray(l)?l:[]; W4.ownerDeliveriesAt = Date.now(); return W4.ownerDeliveries; })
     .catch(function(){ return W4.ownerDeliveries || []; });
 }
+/* F32 (search-export): بحث الخادم في الجرس — حرفان فأكثر يطلقان
+   GET /notifications?q=… (الخادم يطبّق التطبيع العربي)؛ النتائج في
+   W4.notifsSearch وحدها فلا تُمسّ W4.notifs ولا عدّاد غير المقروء.
+   أقل من حرفين يعيد القائمة العادية. */
+var __w45BellTimer = null;
+function w45BellSearch(inputEl){
+  var v = (inputEl && inputEl.value ? inputEl.value : '');
+  try{ window.__w45q = window.__w45q || {}; if(inputEl && inputEl.id) window.__w45q[inputEl.id] = v; }catch(e){}
+  if(typeof W4 !== 'undefined' && W4) W4._bellSearchQ = v.trim();
+  if(__w45BellTimer) clearTimeout(__w45BellTimer);
+  __w45BellTimer = setTimeout(function(){
+    var q = (typeof W4 !== 'undefined' && W4) ? (W4._bellSearchQ || '') : '';
+    if(q.length < 2){ if(typeof W4 !== 'undefined' && W4) W4.notifsSearch = null; try{ w4OpenNotificationsModal(); }catch(e){} return; }
+    apiGet('/notifications?q=' + encodeURIComponent(q) + '&limit=100').then(function(list){
+      var rows = Array.isArray(list) ? list : [];
+      var mapFn = (typeof w7MapNotif === 'function') ? w7MapNotif : function(r){ return r; };
+      if(typeof W4 !== 'undefined' && W4) W4.notifsSearch = rows.map(mapFn);
+      try{ w4OpenNotificationsModal(); }catch(e){}
+    }).catch(function(){ if(typeof W4 !== 'undefined' && W4) W4.notifsSearch = []; try{ w4OpenNotificationsModal(); }catch(e){} });
+  }, 400);
+}
+function w45BellClearSearch(){
+  if(typeof W4 !== 'undefined' && W4){ W4._bellSearchQ = ''; W4.notifsSearch = null; }
+  try{ if(window.__w45q) delete window.__w45q['w45-bell-q']; }catch(e){}
+  try{ w4OpenNotificationsModal(); }catch(e){}
+}
 /* R18 (bell cap): تحميل صفحات أقدم من الإشعارات — إلحاق بلا تكرار. */
 function w4LoadMoreNotifs(){
   if(!W4._notifsHasMore || W4._notifsLoadingMore) return Promise.resolve();
-  var oldest = null;
+  var oldest = null, oldestId = null;
   try{
-    (W4.notifs || []).forEach(function(n){ var t = (n.server && n.server.createdAt) || n.createdAt || ''; if(t && (!oldest || t < oldest)) oldest = t; });
+    (W4.notifs || []).forEach(function(n){ var t = (n.server && n.server.createdAt) || n.createdAt || ''; if(t && (!oldest || t < oldest)){ oldest = t; oldestId = n.id; } else if(t && oldest && t === oldest && n.id && (!oldestId || n.id < oldestId)){ oldestId = n.id; } });
   }catch(e){}
   if(!oldest) return Promise.resolve();
   W4._notifsLoadingMore = true;
-  return apiGet('/notifications?before=' + encodeURIComponent(oldest) + '&limit=50').then(function(list){
+  /* F32: beforeId مع before — مؤشر (createdAt,id) كامل؛ بدونه كانت الصفوف
+     المتشاركة في نفس createdAt تُتخطّى بين الصفحات. */
+  return apiGet('/notifications?before=' + encodeURIComponent(oldest) + '&beforeId=' + encodeURIComponent(oldestId || '') + '&limit=50').then(function(list){
     W4._notifsLoadingMore = false;
     var rows = Array.isArray(list) ? list : [];
     var seen = {};
@@ -36474,20 +36631,52 @@ function w3DeleteFee(feeId){
 window.__w45 = window.__w45 || {jobs: [], apps: [], seekers: [], svcReq: [], viewing: [], doctors: [], loaded: {}};
 
 /* --- shared DOM filter used by every in-tab search input --- */
+/* F32 (search-export): the registry keeps every in-tab query across
+   render() — a status-select change used to rebuild the whole section
+   and wipe the typed text (mine-q, w45-*-q). w45FilterCards records
+   the query by input id; w45RestoreQueries (called from the render()
+   wrapper) puts the text back and re-applies the filter. */
+window.__w45q = window.__w45q || {};
 function w45FilterCards(inputEl, selector, containerSelector){
-  var q = (inputEl && inputEl.value ? inputEl.value : '').trim().toLowerCase();
+  var raw = (inputEl && inputEl.value ? inputEl.value : '');
+  try{ if(inputEl && inputEl.id) window.__w45q[inputEl.id] = raw; }catch(e){}
+  /* F32: Arabic spelling tolerance — the old raw lowercase substring
+     missed «أحمد» for «احمد» (and ة/ه، ى/ي). normAr (the global-search
+     normalizer: alef forms→ا، ة→ه، ى→ي، diacritics stripped) runs on
+     both sides, so every in-tab search tolerates the same spelling
+     differences the smart search already tolerates. */
+  var norm = (typeof normAr === 'function') ? normAr : function(s){ return String(s == null ? '' : s).toLowerCase(); };
+  var q = norm(raw).trim();
   var sel = selector || '.row-card';
   var scope = document;
   if(containerSelector){ var c = document.querySelector(containerSelector); if(c) scope = c; }
   var cards = scope.querySelectorAll(sel);
   var shown = 0;
   for(var i = 0; i < cards.length; i++){
-    var txt = (cards[i].textContent || '').toLowerCase();
+    var txt = norm(cards[i].textContent || '');
     var ok = !q || txt.indexOf(q) !== -1;
     cards[i].style.display = ok ? '' : 'none';
     if(ok) shown++;
   }
   return shown;
+}
+/* F32: restore saved in-tab queries after a render() rebuilds the DOM
+   (status/tab changes, background syncs). Restores the text and
+   re-applies the filter; never moves focus. Inputs that no longer
+   exist on this page are left in the registry — they restore when
+   their tab re-opens. */
+function w45RestoreQueries(){
+  var q = window.__w45q || {};
+  Object.keys(q).forEach(function(id){
+    var el = document.getElementById(id);
+    if(!el) return;
+    if(el.value !== q[id]) el.value = q[id];
+    try{
+      var handler = el.getAttribute('oninput') || '';
+      var m = handler.match(/w45FilterCards\(this(?:,\s*'([^']*)')?(?:,\s*'([^']*)')?\)/);
+      if(m) w45FilterCards(el, m[1] || undefined, m[2] || undefined);
+    }catch(e){}
+  });
 }
 
 /* --- government directory: data, not literal HTML (R45 F6) --- */
@@ -37442,12 +37631,15 @@ function wfinLoad(view, force){
   var p = apiGet('/finance/report' + wfinQS(st)).then(function(d){
     if(mySeq !== st._seq) return st.data;
     st.data = d || null; st.loading = false;
+    __wfinApprPage = 0; /* F32: صفحة الاعتمادات تُصفَّر مع التقرير الجديد. */
     if(!st.data) st.err = 'empty';
     /* تكاليف المنصة + دفتر العمليات — للمالك/الموظف فقط؛ فشلهما لا
        يمنع التقرير (يُعرض التقرير بلا هذين القسمين). */
     if(view === 'owner' || view === 'employee'){
       apiGet('/finance/costs').then(function(c){ st.costs = Array.isArray(c) ? c : (c && c.items) || []; try{ render(); }catch(e){} }).catch(function(){ st.costsErr = true; });
-      apiGet('/finance/ledger' + wfinQS(st)).then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
+      /* F32 (search-export): الصفحة الأولى من الدفتر (100) — كان
+         يُجلب بلا ترقيم ويُقطع صامتًا عند 500. hasMore = صفحة كاملة. */
+      apiGet('/finance/ledger' + wfinQS(st) + (wfinQS(st) ? '&' : '?') + 'limit=100').then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; st.ledgerHasMore = (st.ledger.length === 100); try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
     }
     wfinRerender(view);
     return st.data;
@@ -37584,14 +37776,28 @@ function wfinByProductHTML(rows){
   h += '<tr><td><b>الإجمالي</b></td><td></td><td><b>' + fmt(ts) + '</b></td><td><b>' + egp(ta) + '</b></td></tr>';
   return h + '</tbody></table></div>';
 }
+/* F32 (search-export): ترقيم الاعتمادات على الشاشة — 50 صفًا للصفحة؛
+   الصفحة تُصفَّر مع كل تحميل تقرير جديد (wfinLoad). التصدير يبقى كاملًا. */
+var __wfinApprPage = 0;
+function wfinApprPage(n){
+  __wfinApprPage = Math.max(0, n || 0);
+  try{ render(); }catch(e){}
+}
 function wfinApprovalsHTML(approvals){
   var h = '<div class="sec-head"><h2>اعتمادات الموظفين — مَن وافق ومتى</h2><span class="line"></span></div>';
   if(!approvals || !approvals.length) return h + '<div class="empty">لا توجد اعتمادات مسجلة في هذه الفترة.</div>';
+  var pageSize = 50;
+  var pages = Math.max(1, Math.ceil(approvals.length / pageSize));
+  if(__wfinApprPage >= pages) __wfinApprPage = pages - 1;
+  var page = approvals.slice(__wfinApprPage * pageSize, (__wfinApprPage + 1) * pageSize);
+  h += '<p class="small muted" style="margin:0 0 8px">المعروض: ' + fmt(approvals.length) + ' اعتماد — صفحة ' + fmt(__wfinApprPage + 1) + ' من ' + fmt(pages) + '</p>';
   h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الوقت</th><th>الموظف</th><th>الدور</th><th>الإجراء</th><th>المورد</th></tr></thead><tbody>';
-  approvals.forEach(function(a){
+  page.forEach(function(a){
     h += '<tr><td>' + esc(a.time ? w3FmtCairo(a.time) : '—') + '</td><td><b>' + esc(a.actorName || '—') + '</b></td><td>' + esc(a.actorRole || '—') + '</td><td>' + esc(a.action || '—') + '</td><td>' + esc(a.resourceName || '') + '</td></tr>';
   });
-  return h + '</tbody></table></div>';
+  h += '</tbody></table></div>';
+  if(pages > 1) h += '<div class="form-actions" style="margin-top:10px">' + (__wfinApprPage > 0 ? '<button class="btn btn-ghost btn-sm" onclick="wfinApprPage(' + (__wfinApprPage - 1) + ')">السابق</button>' : '') + (__wfinApprPage < pages - 1 ? '<button class="btn btn-ghost btn-sm" onclick="wfinApprPage(' + (__wfinApprPage + 1) + ')">التالي</button>' : '') + '</div>';
+  return h;
 }
 function wfinCostsHTML(view){
   var st = wfinState(view);
@@ -37632,11 +37838,31 @@ function wfinLedgerHTML(view){
   if(st.ledgerErr) return h + '<div class="empty">تعذّر تحميل الدفتر من المنصة.</div>';
   if(!st.ledger) return h + '<div class="empty">جارٍ تحميل الدفتر…</div>';
   if(!st.ledger.length) return h + '<div class="empty">لا توجد حركات مالية في هذه الفترة.</div>';
+  h += '<p class="small muted" style="margin:0 0 8px">المعروض: ' + fmt(st.ledger.length) + ' حركة' + (st.ledgerHasMore ? ' — توجد حركات أقدم' : '') + '</p>';
   h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>الاتجاه</th><th>المرجع</th></tr></thead><tbody>';
   st.ledger.forEach(function(e){
     h += '<tr><td>' + esc((e.date || '') + (e.time ? ' ' + e.time : '')) + '</td><td>' + esc(e.kind || '—') + '</td><td>' + esc(e.label || '—') + '</td><td><b>' + egp(Number(e.amount || 0)) + '</b></td><td>' + (e.direction === 'out' ? 'خارج' : 'داخل') + '</td><td>' + esc(e.ref || '') + '</td></tr>';
   });
-  return h + '</tbody></table></div>';
+  h += '</tbody></table></div>';
+  if(st.ledgerHasMore) h += '<div class="form-actions" style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="wfinLoadLedgerMore(\'' + view + '\')">عرض حركات أقدم</button></div>';
+  return h;
+}
+/* F32 (search-export): الصفحة التالية من الدفتر (offset = المعروض)،
+   تُلحق بلا تكرار. */
+function wfinLoadLedgerMore(view){
+  var st = wfinState(view);
+  if(!st.ledger || st.ledgerLoadingMore) return;
+  st.ledgerLoadingMore = true;
+  var qs = wfinQS(st);
+  apiGet('/finance/ledger' + qs + (qs ? '&' : '?') + 'limit=100&offset=' + st.ledger.length).then(function(l){
+    st.ledgerLoadingMore = false;
+    var rows = Array.isArray(l) ? l : (l && l.items) || [];
+    var seen = {};
+    st.ledger.forEach(function(r){ if(r && r.id) seen[r.id] = true; });
+    rows.forEach(function(r){ if(r && r.id && !seen[r.id]){ seen[r.id] = true; st.ledger.push(r); } });
+    st.ledgerHasMore = (rows.length === 100);
+    try{ render(); }catch(e){}
+  }).catch(function(){ st.ledgerLoadingMore = false; });
 }
 /* التقرير الكامل لأي نطاق: المالك/الموظف (فلاتر + شخص + تكاليف + دفتر +
    اعتمادات) أو العميل/صاحب النشاط/المندوب (فلاتر التاريخ فقط — الخادم
@@ -37708,6 +37934,25 @@ function wfinExportCSV(view){
   var pad2 = ['الربح (مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف)'];
   while(pad2.length < header.indexOf('مدفوع')) pad2.push('');
   rows.push(pad2.concat([t.profit != null ? t.profit : '']));
+  /* F32 (search-export): التصدير يطابق الشاشة — كان CSV التقرير المالي
+     يصدّر سطور الإيرادات فقط ويُسقط الدفتر والاعتمادات الظاهرين تحته.
+     تُصدَّر كاملةً (لا صفحة الاعتمادات المعروضة وحدها). */
+  if(view === 'owner' && st.ledger && st.ledger.length){
+    rows.push([]);
+    rows.push(['دفتر العمليات المالية']);
+    rows.push(['التاريخ والوقت','النوع','البيان','المبلغ','الاتجاه','المرجع']);
+    st.ledger.forEach(function(e){
+      rows.push([(e.date || '') + (e.time ? ' ' + e.time : ''), e.kind || '', e.label || '', e.amount != null ? e.amount : '', e.direction === 'out' ? 'خارج' : 'داخل', e.ref || '']);
+    });
+  }
+  if(view === 'owner' && st.data && st.data.approvals && st.data.approvals.length){
+    rows.push([]);
+    rows.push(['اعتمادات الموظفين']);
+    rows.push(['الوقت','الموظف','الدور','الإجراء','المورد']);
+    st.data.approvals.forEach(function(a){
+      rows.push([a.time || '', a.actorName || '', a.actorRole || '', a.action || '', a.resourceName || '']);
+    });
+  }
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -37746,7 +37991,10 @@ function wfinCourierTasksHTML(){
     + '<button class="tab-btn' + (f === 'rejected' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'rejected\';render()">مرفوضة (' + mine.filter(function(d){ return d.status === 'rejected'; }).length + ')</button>'
     + '</div>';
   if(!list.length) return h + '<div class="empty">لا توجد مهام في هذا الفلتر بعد.</div>';
-  h += '<div class="grid" style="gap:10px">';
+  /* F32 (search-export): بحث داخل «مهامي» — برقم الطلب أو اسم العميل؛
+     النطاق شبكة المهام وحدها. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-mytasks-q">بحث داخل مهامي</label><input id="w45-mytasks-q" placeholder="ابحث برقم الطلب أو اسم العميل…" oninput="w45FilterCards(this, \'.row-card\', \'#wfin-mytasks-grid\')" /></div></section>';
+  h += '<div class="grid" id="wfin-mytasks-grid" style="gap:10px">';
   list.forEach(function(d){
     h += '<div class="card row-card"><div class="grow"><b class="t">توصيلة طلب — ' + esc(w4DeliveryCustomerName(d)) + '</b> ' + w3DeliveryPill(d.status) + '<br />'
       + '<span>استلام من: ' + esc(d.vendorName || d.pickupAddress || '') + '</span><br />'
