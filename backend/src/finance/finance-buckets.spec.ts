@@ -126,4 +126,29 @@ describe('computeTotals', () => {
     expect(t.profit).toBe(100 + 300 + 150 - 10 - 20 - 40);
     expect(t.profitFormula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
   });
+
+  it('commissionSettled is informational only — it never enters the profit formula', () => {
+    const t = computeTotals({
+      lines: [
+        { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115 },
+      ],
+      buckets: ['sold'],
+      subscription: 300, adRevenue: 0, costs: 0,
+      commissionSettled: 10,
+    });
+    // العمولة المسددة للمالك (10) لا تُطرح مرتين: الربح يطرح
+    // العمولة المتراكمة (10) فقط.
+    expect(t.commissionSettled).toBe(10);
+    expect(t.profit).toBe(100 + 300 - 10);
+  });
+
+  it('commissionSettled defaults to 0 when not supplied', () => {
+    const t = computeTotals({
+      lines: [],
+      buckets: [],
+      subscription: 0, adRevenue: 0, costs: 0,
+    });
+    expect(t.commissionSettled).toBe(0);
+    expect(t.profit).toBe(0);
+  });
 });
