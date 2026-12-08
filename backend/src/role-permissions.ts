@@ -380,8 +380,7 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
       'addresses.manage', 'hall-pricing.view', 'viewing.view',
       // قائمة الدخل (شريحة 1 من 8، 2026-12-08): قراءة فقط — بلا
       // مقارنة الفترات (شريحة 2 من 8، 2026-12-08): قراءة فقط — بلا
-      // budget.manage (تسجيل التكاليف للمالك أو لمن يُمنح الإدارة).
-      'budget.view',
+      // budget.manage (إدارة الميزانية للمالك أو لمن يُمنح الإدارة).
       // شريحة تصدير التقارير (ميزانية الشركة): قراءة الميزانية
       // والمصروفات فقط — بلا budget.manage/expenses.manage.
       'budget.view', 'expenses.view',

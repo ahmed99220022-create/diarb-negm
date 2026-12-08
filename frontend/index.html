@@ -5949,6 +5949,7 @@ function renderAdmin(){
     + atb('trust','الأنشطة الموثوقة')
     + atb('subs','إدارة الاشتراكات')
     + atb('finance','القسم المالي والتسويات')
+    + atb('cashflow','التدفق النقدي')
     + atb('refunds','الاستردادات ('+((typeof W4!=='undefined' && W4 && W4.refundsSrv) ? W4.refundsSrv.filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length : 0)+' قيد الانتظار)') /* R15: تعريف ميت (renderAdmin القديم) — العدّاد من الخادم */
     + atb('delivery','التوصيل ومسؤولو التوصيل والمناطق')
     + atb('offers','العروض والكوبونات والأسعار')
@@ -5977,6 +5978,7 @@ function renderAdmin(){
   else if(adminTab==='trust' && typeof adminTrust==='function') h += adminTrust();
   else if(adminTab==='subs') h += adminSubs();
   else if(adminTab==='finance') h += adminFinance();
+  else if(adminTab==='cashflow') h += adminBudgetCashflow();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
   else if(adminTab==='offers') h += adminOffers();
@@ -14717,7 +14719,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cashflow:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -19999,7 +20001,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق النقدي'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20040,6 +20042,7 @@ function renderAdmin(){
   else if(adminTab==='empcomm') h += adminEmpComm();
   else if(adminTab==='budget') h += adminBudgetPL();
   else if(adminTab==='budget-compare') h += adminBudgetCompare();
+  else if(adminTab==='cashflow') h += adminBudgetCashflow();
   else if(adminTab==='pendreceipts') h += adminPendingReceipts();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
@@ -40348,6 +40351,156 @@ function wfinSet(view, field, value){
     return;
   }
   wfinLoad(view, true);
+}
+/* ================= التدفق النقدي — شريحة 4 من 8 =================
+   المصدر: GET /finance/cashflow وحده (الخادم يجمع الدفتر يوميًا
+   ويحسب المتوقع من الاشتراكات). لا حساب مالي محلي هنا —
+   budgetCashflowCompute تجميع عرض فقط لمجاميع الجدول المعروض،
+   ليظهر تنبيه مطابقة إن اختلف عن إجماليات الخادم.
+   الصلاحية: المالك أو budget.view/budget.manage؛ التبويب مخفي
+   تمامًا عمّن لا يحملها (ADMIN_TAB_DOMAINS.cashflow = 'budget')،
+   والصفحة قراءة فقط بالكامل — لا زر تعديل فيها أصلًا (إدارة
+   budget.manage هي إدارة الميزانية كلها (منها تسجيل التكاليف في
+   صفحة التقارير المالية)، لا أزرار هنا). */
+var WCF_STATE = {data:null, loading:false, err:'', from:'', to:'', weekly:false};
+function budgetCanView(){
+  try{
+    if(typeof S !== 'undefined' && S && S.isOwner) return true;
+    return (typeof serverCan === 'function') && serverCan('budget', 'r');
+  }catch(e){ return false; }
+}
+function budgetCanManage(){
+  try{
+    if(typeof S !== 'undefined' && S && S.isOwner) return true;
+    return (typeof serverCan === 'function') && serverCan('budget', 'm');
+  }catch(e){ return false; }
+}
+/* مجاميع عرض فقط من الصفوف المعروضة — للمطابقة مع إجماليات الخادم. */
+function budgetCashflowCompute(daily){
+  var t = {inn:0, out:0, net:0};
+  (daily || []).forEach(function(d){
+    t.inn = Math.round((t.inn + Number(d.in || 0)) * 100) / 100;
+    t.out = Math.round((t.out + Number(d.out || 0)) * 100) / 100;
+  });
+  t.net = Math.round((t.inn - t.out) * 100) / 100;
+  return t;
+}
+function wcfQS(){
+  var q = [];
+  if(WCF_STATE.from) q.push('from=' + encodeURIComponent(WCF_STATE.from));
+  if(WCF_STATE.to) q.push('to=' + encodeURIComponent(WCF_STATE.to));
+  return q.length ? '?' + q.join('&') : '';
+}
+function wcfLoad(force){
+  if(!budgetCanView()) return Promise.resolve(null);
+  if(WCF_STATE.loading && !force) return Promise.resolve(WCF_STATE.data);
+  /* الفترة الافتراضية: الشهر الحالي من أوله إلى اليوم (بتوقيت
+     القاهرة) — تُثبَّت هنا لتظهر في حقلي التاريخ، والخادم يطبق
+     الافتراضي نفسه إن وصل بلا فترة. */
+  if(!WCF_STATE.from && !WCF_STATE.to){
+    var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
+    WCF_STATE.from = today.slice(0, 8) + '01';
+    WCF_STATE.to = today;
+  }
+  WCF_STATE.loading = true; WCF_STATE.err = '';
+  return apiGet('/finance/cashflow' + wcfQS()).then(function(d){
+    WCF_STATE.data = d || null; WCF_STATE.loading = false;
+    if(!WCF_STATE.data) WCF_STATE.err = 'empty';
+    try{ if(typeof render === 'function') render(); }catch(e){}
+    return WCF_STATE.data;
+  }).catch(function(e){
+    WCF_STATE.loading = false;
+    WCF_STATE.err = (e && e.status === 403) ? 'forbidden' : ((e && e.message) || 'تعذّر تحميل التدفق النقدي');
+    try{ if(typeof render === 'function') render(); }catch(e2){}
+    return null;
+  });
+}
+function wcfSetRange(preset){
+  var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
+  if(preset === '7d'){ WCF_STATE.from = (typeof cairoToday === 'function') ? cairoToday(-6) : dateISO(-6); WCF_STATE.to = today; }
+  else if(preset === '30d'){ WCF_STATE.from = (typeof cairoToday === 'function') ? cairoToday(-29) : dateISO(-29); WCF_STATE.to = today; }
+  else { WCF_STATE.from = today.slice(0, 8) + '01'; WCF_STATE.to = today; }
+  wcfLoad(true);
+}
+function wcfSet(field, value){
+  WCF_STATE[field] = value;
+  if((field === 'from' || field === 'to') && typeof w1DeferWhileFocused === 'function'){
+    w1DeferWhileFocused(['wcf-' + field], function(){ wcfLoad(true); });
+    return;
+  }
+  wcfLoad(true);
+}
+function wcfToggleWeekly(){
+  WCF_STATE.weekly = !WCF_STATE.weekly;
+  try{ if(typeof render === 'function') render(); }catch(e){}
+}
+/* صفحة «التدفق النقدي»: سلسلة يومية (وأسبوعية) داخل مقابل خارج +
+   إجماليات + جدول يومي + المتوقع. قراءة فقط — بلا أي زر تعديل. */
+function adminBudgetCashflow(){
+  if(!budgetCanView()) return '<div class="empty">هذا القسم يتطلب صلاحية «ميزانية الشركة — عرض» (budget.view) — اطلبها من مالك المنصة.</div>';
+  if(!WCF_STATE.data && !WCF_STATE.loading && !WCF_STATE.err) wcfLoad();
+  var st = WCF_STATE;
+  var h = '<p class="muted" style="margin-top:0">التدفق النقدي — مصدر واحد فقط: <b>GET /finance/cashflow</b> (الخادم يجمع الدفتر يوميًا؛ المتوقع من الاشتراكات). الداخل مال دخل فعلًا، والخارج مال خرج فعلًا — لا مبالغ معلّقة هنا.</p>';
+  if(st.loading && !st.data) return h + '<div class="empty">جارٍ تحميل التدفق النقدي…</div>';
+  if(st.err) return h + '<div class="empty">تعذّر تحميل التدفق النقدي (' + esc(String(st.err)) + '). <button class="btn btn-soft btn-sm" onclick="wcfLoad(true)">إعادة المحاولة</button></div>';
+  if(!st.data) return h + '<div class="empty">لا توجد بيانات بعد.</div>';
+  var d = st.data;
+  var t = d.totals || {in:0, out:0, net:0};
+  var shown = budgetCashflowCompute(d.series);
+  h += '<div class="form-actions" style="margin-bottom:12px"><span class="small muted">الفترة:</span> <button class="btn btn-soft btn-sm" onclick="wcfSetRange(\'month\')">الشهر الحالي</button> <button class="btn btn-soft btn-sm" onclick="wcfSetRange(\'7d\')">آخر 7 أيام</button> <button class="btn btn-soft btn-sm" onclick="wcfSetRange(\'30d\')">آخر 30 يومًا</button> <button class="btn btn-soft btn-sm" onclick="wcfLoad(true)">إعادة تحميل</button></div>'
+    + '<div class="form-grid"><label>من <input id="wcf-from" type="date" value="' + esc(st.from || '') + '" onchange="wcfSet(\'from\', this.value)" /></label><label>إلى <input id="wcf-to" type="date" value="' + esc(st.to || '') + '" onchange="wcfSet(\'to\', this.value)" /></label></div>'
+    + '<div class="fin-cards" style="margin:12px 0"><div class="fin-card"><div class="small muted">الداخل</div><div style="font-size:20px;font-weight:700;color:green">' + fmt(Number(t.in || 0)) + ' ج.م</div></div><div class="fin-card"><div class="small muted">الخارج</div><div style="font-size:20px;font-weight:700;color:#b3261e">' + fmt(Number(t.out || 0)) + ' ج.م</div></div><div class="fin-card"><div class="small muted">الصافي (داخل − خارج)</div><div style="font-size:20px;font-weight:700;color:' + (Number(t.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(t.net || 0)) + ' ج.م</div></div></div>';
+  if(shown.inn !== Number(t.in || 0) || shown.out !== Number(t.out || 0)){
+    h += '<p class="small" style="color:#b3261e">تنبيه مطابقة: مجاميع الجدول المعروض (' + fmt(shown.inn) + ' / ' + fmt(shown.out) + ') تختلف عن إجماليات الخادم (' + fmt(Number(t.in || 0)) + ' / ' + fmt(Number(t.out || 0)) + ') — أبلغ مالك المنصة.</p>';
+  }
+  /* أشرطة يومية: داخل أخضر وخارج أحمر، بنسبة أقصى قيمة في الفترة. */
+  var maxV = 0;
+  (d.series || []).forEach(function(r){ maxV = Math.max(maxV, Number(r.in || 0), Number(r.out || 0)); });
+  if((d.series || []).length){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin-top:0">داخل مقابل خارج — يوميًا</h3>';
+    (d.series || []).forEach(function(r){
+      var wi = maxV ? Math.round(Number(r.in || 0) / maxV * 100) : 0;
+      var wo = maxV ? Math.round(Number(r.out || 0) / maxV * 100) : 0;
+      h += '<div style="display:flex;align-items:center;gap:8px;margin:3px 0"><span class="small" style="width:86px">' + esc(r.date) + '</span><span style="flex:1;background:#e8f5e9;height:10px;display:block"><span style="display:block;height:10px;width:' + wi + '%;background:green"></span></span><span class="small" style="width:70px;text-align:left">' + fmt(Number(r.in || 0)) + '</span><span style="flex:1;background:#fdecea;height:10px;display:block"><span style="display:block;height:10px;width:' + wo + '%;background:#b3261e"></span></span><span class="small" style="width:70px;text-align:left">' + fmt(Number(r.out || 0)) + '</span></div>';
+    });
+    h += '<p class="small muted" style="margin:6px 0 0">الأخضر داخل، والأحمر خارج — النسبة من أقصى قيمة يومية في الفترة (' + fmt(maxV) + ' ج.م).</p></section>';
+  }
+  h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin-top:0">الجدول اليومي <button class="btn btn-soft btn-sm" onclick="wcfToggleWeekly()">' + (st.weekly ? 'عرض يومي' : 'عرض أسبوعي') + '</button></h3>';
+  if(st.weekly){
+    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الأسبوع (من الاثنين)</th><th>الداخل</th><th>الخارج</th><th>الصافي</th></tr></thead><tbody>';
+    (d.weekly || []).forEach(function(w){
+      h += '<tr><td>' + esc(w.weekStart) + '</td><td>' + fmt(Number(w.in || 0)) + '</td><td>' + fmt(Number(w.out || 0)) + '</td><td style="font-weight:700;color:' + (Number(w.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(w.net || 0)) + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+  } else {
+    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ</th><th>الداخل</th><th>الخارج</th><th>الصافي</th></tr></thead><tbody>';
+    (d.series || []).forEach(function(r){
+      h += '<tr><td>' + esc(r.date) + '</td><td>' + fmt(Number(r.in || 0)) + '</td><td>' + fmt(Number(r.out || 0)) + '</td><td style="font-weight:700;color:' + (Number(r.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(r.net || 0)) + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+  }
+  h += '</section>';
+  /* المتوقع: إيرادات قادمة (اشتراكات) مقابل مصروفات قادمة + الفجوات. */
+  var f = d.forecast || {in:[], inTotal:0, out:[], outTotal:0, net:0, gaps:[]};
+  h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin-top:0">المتوقع — 30 يومًا قادمة</h3>'
+    + '<p class="small muted" style="margin-top:0">الإيرادات القادمة اشتراكات مستحقة أو قرب استحقاقها (تاريخ الاستحقاق = نهاية الاشتراك الحالي، والمبلغ = سعر الباقة الشهري). المصروفات القادمة 0 — لا مصروفات مسجلة للمستقبل في النظام اليوم.</p>'
+    + '<div class="fin-cards" style="margin:12px 0"><div class="fin-card"><div class="small muted">إيرادات متوقعة</div><div style="font-size:20px;font-weight:700;color:green">' + fmt(Number(f.inTotal || 0)) + ' ج.م</div></div><div class="fin-card"><div class="small muted">مصروفات متوقعة</div><div style="font-size:20px;font-weight:700;color:#b3261e">' + fmt(Number(f.outTotal || 0)) + ' ج.م</div></div><div class="fin-card"><div class="small muted">صافي متوقع</div><div style="font-size:20px;font-weight:700;color:' + (Number(f.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(f.net || 0)) + ' ج.م</div></div></div>';
+  if((f.in || []).length){
+    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>تاريخ الاستحقاق</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>';
+    (f.in || []).forEach(function(r){
+      h += '<tr><td>' + esc(r.vendorName || '') + '</td><td>' + esc(r.dueDate || '') + '</td><td>' + fmt(Number(r.amount || 0)) + '</td><td>' + (r.status === 'overdue' ? 'مستحق الآن' : 'قرب استحقاقه') + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+  } else {
+    h += '<div class="empty">لا اشتراكات مستحقة خلال 30 يومًا.</div>';
+  }
+  if((f.gaps || []).length){
+    h += '<p class="small muted" style="margin:10px 0 0">فجوات موثقة في المتوقع (ليست تخمينًا):</p><ul class="small muted" style="margin:4px 0 0">';
+    (f.gaps || []).forEach(function(g){ h += '<li>' + esc(g) + '</li>'; });
+    h += '</ul>';
+  }
+  h += '</section>';
+  return h;
 }
 /* S1: فلتر المسار (مباعة/بانتظار/مستردة/ملغاة) — تصفية عرض فقط على
    السطور المحمّلة، بلا إعادة جلب؛ الإجماليات تبقى إجماليات الفترة. */

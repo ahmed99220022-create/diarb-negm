@@ -190,6 +190,7 @@ describe('role permissions — matrix save must not strip invisible powers', () 
     });
     expect(merged).toContain('admin.reports');
     expect(merged).toContain('refunds.view');
+    expect(merged).toContain('budget.view');
     expect(merged).toContain('orders.view');
     expect(merged).not.toContain('orders.create');
   });
@@ -275,6 +276,8 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       // عمولة الموظف — القائمة البيضاء كانت ترفضهما بـ 400).
       'expenses.view', 'expenses.manage',      // قائمة الدخل (2026-12-08): budget.view للعرض، budget.manage للإدارة.
       // مقارنة الفترات (2026-12-08): budget.view للعرض، budget.manage للإدارة.
+      // ميزانية الشركة (التدفق النقدي/قائمة الدخل): view للعرض،
+      // manage لإدارة التكاليف — وإلا لا يقدر المالك على منحهما.
       'budget.view', 'budget.manage',
     ];
     for (const c of codes) expect(isGrantablePermission(c)).toBe(true);
