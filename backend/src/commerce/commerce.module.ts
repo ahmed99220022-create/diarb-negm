@@ -27,16 +27,22 @@ import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
   Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
-  DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, PaymentConfirmation, AuditLog,
+  DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
-  ServiceRequest, ServiceRequestQuote, AdCampaign,
+  ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket,
 } from '../entities';
+import {
+  normalizeReceiptRef, extractReceiptPayee, namesMatch, sha256Hex,
+  fetchReceiptPhotoBytes, escalationDeadline, isReceiptEscalated,
+  RECEIPT_ESCALATION_HOURS, FAKE_RECEIPT_FLAG_STRIKES, FAKE_RECEIPT_LOCK_STRIKES,
+  VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
+} from '../receipt-antifraud';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, hoursUntil,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
-import type { PaymentMethod, VisitReason, ViewingStatus } from '../entities';
+import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails } from '../entities';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
@@ -875,7 +881,10 @@ export class CommerceService {
     // a quote books at the quoted price and confirms the request.
     @InjectRepository(ServiceRequest) private svcRequests: Repository<ServiceRequest>,
     @InjectRepository(ServiceRequestQuote) private svcQuotes: Repository<ServiceRequestQuote>,
-    @InjectRepository(Category) private categories: Repository<Category>,    @InjectDataSource() private ds: DataSource,
+    @InjectRepository(Category) private categories: Repository<Category>,
+    // S4b — receipt disputes open a support ticket for the owner.
+    @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
+    @InjectDataSource() private ds: DataSource,
     // Single availability truth lives in PeopleService (D5).
     private people: PeopleService,
     // R60 (D3) — web push mirrors every bell row (see notify()).
@@ -1578,7 +1587,71 @@ export class CommerceService {
    *  correct fallback; the account phone still wins when present
    *  (the R38/R42 fixture shape: account 01000000005, address
    *  01000000999 — unchanged). */
-  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null) {
+  /** S4b — the payment-details snapshot as it may reach ANY reader:
+   *  the account-holder NAMES are stripped (the customer sees the
+   *  NUMBER only — the vendor's registered name never leaves the
+   *  server for a customer; the vendor/owner read names in their own
+   *  vendor-settings views, never here). NULL when no snapshot was
+   *  taken (rows created before S4b). */
+  /** S4b — the payment-details snapshot as it may reach ANY reader:
+   *  the names are stripped (the customer sees numbers only), AND
+   *  only the CHOSEN method's number is shown. The full snapshot
+   *  stays in the DB for the payDetailsChanged comparison, but
+   *  presenting every method's number in an order read leaked the
+   *  vendor's other payment numbers to any order reader (the python
+   *  suite's «order shows ONLY vodafone detail» check caught it:
+   *  an order paid by Vodafone must not carry the Etisalat/InstaPay/
+   *  bank numbers anywhere in its JSON). */
+  private stripPaymentDetailNames(d: PaymentDetails | null | undefined, method?: string | null): PaymentDetails | null {
+    if (!d) return null;
+    if (!method) {
+      const out: PaymentDetails = {};
+      if (d.bankAccount) out.bankAccount = d.bankAccount;
+      if (d.wallets) out.wallets = { ...d.wallets };
+      if (d.instapay) out.instapay = d.instapay;
+      return out;
+    }
+    const out: PaymentDetails = {};
+    if (method === 'bank_transfer' && d.bankAccount) out.bankAccount = d.bankAccount;
+    if (method === 'instapay' && d.instapay) out.instapay = d.instapay;
+    if (method === 'vodafone_cash' && d.wallets?.vodafone) out.wallets = { vodafone: d.wallets.vodafone };
+    if (method === 'etisalat_cash' && d.wallets?.etisalat) out.wallets = { etisalat: d.wallets.etisalat };
+    if (method === 'orange_cash' && d.wallets?.orange) out.wallets = { orange: d.wallets.orange };
+    return out;
+  }
+
+  /** S4b — did the vendor change his payment NUMBERS since the
+   *  order/booking snapshot? Compares only the numbers (a name-only
+   *  correction is invisible to the customer and must not warn him).
+   *  False when there is no snapshot (legacy rows) or no vendor. */
+  private payDetailsChanged(
+    snapshot: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null | undefined,
+    vendor: Vendor | null | undefined,
+  ): boolean {
+    if (!snapshot || !vendor) return false;
+    const snap = snapshot.details ?? {};
+    const cur = vendor.paymentDetails ?? {};
+    const methods: PaymentMethod[] = ['vodafone_cash', 'etisalat_cash', 'orange_cash', 'instapay', 'bank_transfer'];
+    const num = (d: PaymentDetails, m: PaymentMethod): string | null => {
+      const detail = paymentDetailForMethod(m, d, snapshot.enabled ?? null);
+      return detail?.value ?? null;
+    };
+    return methods.some((m) => num(snap, m) !== num(cur, m));
+  }
+
+  /** S4b — receipt deadline fields for an order/booking read: the
+   *  1-hour vendor reply deadline (Ahmed: «ساعة مش ٢٤») and whether
+   *  it passed with the receipt still pending. NULL/false when no
+   *  receipt is pending. */
+  private receiptDeadlineFields(o: { receiptStatus?: string | null; receiptSubmittedAt?: Date | null; escalationNotifiedAt?: Date | null }) {
+    if (o.receiptStatus !== 'pending' || !o.receiptSubmittedAt) {
+      return { receiptDeadlineAt: null as Date | null, receiptEscalated: false };
+    }
+    const deadline = escalationDeadline(o.receiptSubmittedAt);
+    return { receiptDeadlineAt: deadline, receiptEscalated: isReceiptEscalated(o.receiptSubmittedAt) || !!o.escalationNotifiedAt };
+  }
+
+  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null, vendor?: Vendor | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
     // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
@@ -1652,6 +1725,14 @@ export class CommerceService {
       // R61 — the legacy placeholder counts as missing here too
       // (realPhone): the fallback must never surface a fake number.
       customerPhone: realPhone(customer?.phone) ?? realPhone(address?.phone) ?? null,
+      // S4b — the vendor's payment setup at ORDER time (names
+      // stripped — the customer sees the number only) + whether the
+      // vendor changed his payment NUMBERS since (warn the customer
+      // BEFORE he pays: «بيانات دفع التاجر اتغيرت بعد الطلب»).
+      // + the 1-hour vendor reply deadline for a pending receipt.
+      payDetailsSnapshot: this.stripPaymentDetailNames(o.payDetailsSnapshot?.details, o.paymentMethod),
+      payDetailsChanged: this.payDetailsChanged(o.payDetailsSnapshot, vendor),
+      ...this.receiptDeadlineFields(o),
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -1667,21 +1748,27 @@ export class CommerceService {
     const addrs = aIds.length ? await this.addresses.find({ where: aIds.map((id) => ({ id })) }) : [];
     const aById = new Map(addrs.map((a) => [a.id, a]));
     const _mt = await this.vendorTitlesById(list.map((o) => o.vendorId));
+    // S4b — bulk-load the vendors so the payDetailsChanged flag is
+    // computed without an N+1 (one query for the whole list).
+    const vIds = [...new Set(list.map((o) => o.vendorId))];
+    const vs = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
+    const vById = new Map(vs.map((v) => [v.id, v]));
     return list.map((o) => {
       const _cu = byId.get(o.userId) ?? null;
       return this.presentOrder(o, _cu, o.addressId ? aById.get(o.addressId) ?? null : null, {
         customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
         merchantTitle: _mt.get(o.vendorId) ?? null,
-      });
+      }, vById.get(o.vendorId) ?? null);
     });  }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
     const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
     const _mt = await this.vendorTitlesById([o.vendorId]);
+    const vendor = await this.vendors.findOne({ where: { id: o.vendorId } });
     return this.presentOrder(o, customer ?? null, address, {
       customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
       merchantTitle: _mt.get(o.vendorId) ?? null,
-    });  }
+    }, vendor ?? null);  }
 
   // ---------------- ORDERS ----------------
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
@@ -1704,6 +1791,13 @@ export class CommerceService {
     const account = await this.users.findOne({ where: { id: user.id } });
     if (!realPhone(account?.phone)) {
       throw new BadRequestException('لا يوجد رقم موبايل مرتبط بحسابك — أضف رقم موبايل من بيانات حسابك ثم أعد المحاولة');
+    }
+    // S4b — a customer whose online payment is locked (3 fake-receipt
+    // strikes) may only order cash-on-delivery / cash-on-site; a
+    // direct-method order is refused at creation, not just at the
+    // receipt step.
+    if (account?.onlinePayLocked && dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod)) {
+      throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — تقدر تطلب بالدفع كاش بس لحد ما الإدارة تراجع حسابك');
     }
     // R61 — explicit per-order recipient number: Egyptian mobile when
     // supplied (400 on a bad format), stored on the order — never on
@@ -1892,6 +1986,12 @@ export class CommerceService {
         status: isDirect || isRx ? 'awaiting_payment_confirmation' : 'new',
         paymentStatus: isDirect || isRx ? 'awaiting_payment_confirmation' : 'pending_cod',
         vendorPaymentDetail: detail,
+        // S4b — full snapshot of the vendor's payment setup at ORDER
+        // time (numbers + enabled list; the presenter strips the
+        // account-holder names before any customer read). If the
+        // vendor changes his details later, the pay modal warns the
+        // customer (payDetailsChanged).
+        payDetailsSnapshot: { details: vendor.paymentDetails ?? {}, enabled: vendor.enabledPaymentMethods ?? null },
         subtotal, deliveryFee: finalDeliveryFee,
         // Fix round 14 (note 31): the delivery fee is CASH on delivery
         // — it is NEVER inside `total`. `total` is merchant money ONLY
@@ -2879,7 +2979,7 @@ export class CommerceService {
   // least one of the two is required or 400. A photo URL must be
   // URL-shaped and length-capped (a Supabase public URL is short;
   // 2048 leaves ample room and keeps the column out of abuse).
-  private validateReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
+  private validateReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown; ocrText?: unknown; ocrPayeeName?: unknown; ocrPayeeNumber?: unknown }) {
     if (!b || typeof b.method !== 'string' || !SUPPORTED_PAYMENT_METHODS.includes(b.method as PaymentMethod)) {
       throw new BadRequestException('method must be a supported payment method');
     }
@@ -2888,6 +2988,16 @@ export class CommerceService {
     if (receiptNumber && receiptNumber.length > 64) {
       throw new BadRequestException('receiptNumber is required (max 64 characters)');
     }
+    // S4b — client-side OCR text (tesseract.js in the pay modal):
+    // the raw text the browser read off the receipt photo (capped at
+    // 4 KB — it is evidence for the payee check only, never trusted
+    // for the reference number: the customer still types/confirms the
+    // number, and uniqueness is enforced server-side from the number
+    // itself). The OCR payee name/number ride along separately so the
+    // server can run the recipient-name check without re-running OCR.
+    const ocrText = typeof b.ocrText === 'string' ? b.ocrText.slice(0, 4000) : null;
+    const ocrPayeeName = typeof b.ocrPayeeName === 'string' ? b.ocrPayeeName.trim().slice(0, 120) || null : null;
+    const ocrPayeeNumber = typeof b.ocrPayeeNumber === 'string' ? b.ocrPayeeNumber.trim().slice(0, 64) || null : null;
     let receiptPhotoUrl: string | null = null;
     if (b.receiptPhotoUrl !== undefined && b.receiptPhotoUrl !== null && b.receiptPhotoUrl !== '') {
       if (typeof b.receiptPhotoUrl !== 'string' || !/^https?:\/\//.test(b.receiptPhotoUrl.trim())
@@ -2908,7 +3018,7 @@ export class CommerceService {
     if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount < 0) {
       throw new BadRequestException('amount must be a number >= 0');
     }
-    return { method: b.method as PaymentMethod, receiptNumber, receiptPhotoUrl, amount: b.amount };
+    return { method: b.method as PaymentMethod, receiptNumber, receiptPhotoUrl, amount: b.amount, ocrText, ocrPayeeName, ocrPayeeNumber };
   }
 
   /** R60 — how a submitted receipt is described in notification
@@ -2925,46 +3035,254 @@ export class CommerceService {
     return { phrase: 'بصورة الإيصال', paren: '(صورة إيصال)' };
   }
 
-  // Fix round 16 (F3) — GLOBAL receipt-number uniqueness. One transfer
-  // receipt number evidences exactly ONE payment: the R15 re-test proved
-  // R15BU-RCPT-7103 was accepted for TWO different bookings
-  // (BK-MX2TT1DD-XIK0 and BK-MX2TW4BS-OJLC) because the only check was
-  // "one pending receipt per record". A live (pending/confirmed) receipt
-  // row for the same number on ANY other record — order or booking —
-  // is a 409 DUPLICATE_RECEIPT_NUMBER. Rows for THIS record are not a
-  // clash (the same-record re-submit is idempotent, see the callers);
-  // REJECTED rows do not block — the number was disproven as a payment,
-  // so its rightful record may still prove it with a fresh submission.
-  // Round 35 adds the DB backstop for this check: a partial unique
-  // index on payment_receipts(receiptNumber) WHERE status IN
-  // ('pending','confirmed') (PaymentReceipt entity; migration
-  // backend/migrations/r35-receipt-partial-unique-index.sql). This
-  // check-then-insert still races — two parallel submits can both pass
-  // the SELECT before either INSERTs (proven 9/12 burst rounds locally)
-  // — so the index is what makes the rule airtight; saveReceiptRow
-  // below maps the index's 23505 rejection to the same clean 409.
-  private async assertReceiptNumberFree(kind: 'order' | 'booking', recordId: string, receiptNumber: string) {
-    const rows = await this.receipts.find({ where: { receiptNumber } });
+  // S4 — per-method normalised receipt-number uniqueness (replaces
+  // the R16 global check). The key is (paymentMethod, normalised
+  // reference): «123 456» / «123-456» / «123456» are ONE number, and
+  // the same digits under a DIFFERENT method are a DIFFERENT payment
+  // (Ahmed: two identical numbers from Vodafone Cash and InstaPay
+  // must never false-reject). A live (pending/confirmed) row for the
+  // same key on ANY other record is a 409 DUPLICATE_RECEIPT_NUMBER
+  // with a clear Arabic message. Rows for THIS record are not a
+  // clash (same-record re-submit is idempotent, see the callers).
+  // REJECTED rows: the number is freed FOR THE SAME CUSTOMER ONLY —
+  // another customer may NEVER reuse a rejected number (the fraud
+  // the rule exists for: a second customer re-proving with the first
+  // customer's disproven number). Same key under a different method
+  // does NOT reject — it returns { crossMethod: true } and the caller
+  // stores the soft warning flag on the row («الرقم ده ظهر قبل كده
+  // مع وسيلة دفع تانية — راجع الإيصال»). The DB backstop is the
+  // partial unique index (method, receiptNumberNorm) WHERE status IN
+  // ('pending','confirmed'); saveReceiptRow maps its 23505 to the
+  // same clean 409 (it still races — two parallel submits can both
+  // pass the SELECT before either INSERTs — so the index is what
+  // makes the rule airtight).
+  private async assertReceiptNumberFree(
+    kind: 'order' | 'booking' | 'ad',
+    recordId: string,
+    receiptNumber: string,
+    method: PaymentMethod,
+    customerId: string,
+  ): Promise<{ crossMethod: boolean }> {
+    const norm = normalizeReceiptRef(receiptNumber);
+    if (!norm) return { crossMethod: false };
+    const rows = await this.receipts.find({ where: { receiptNumberNorm: norm } });
+    const sameMethodLive = rows.find((r) => r.method === method && r.status !== 'rejected'
+      && ((kind === 'order' && r.orderId !== recordId)
+        || (kind === 'booking' && r.bookingId !== recordId)
+        || (kind === 'ad' && r.adId !== recordId)));
+    if (sameMethodLive) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    // A rejected row under the same method frees the number ONLY for
+    // the customer who owned that rejected submission.
+    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected'
+      && ((kind === 'order' && r.orderId !== recordId)
+        || (kind === 'booking' && r.bookingId !== recordId)
+        || (kind === 'ad' && r.adId !== recordId)));
+    if (rejectedSameMethod && rejectedSameMethod.userId !== customerId) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    // Soft warning: the number already lives under a DIFFERENT
+    // method (live or rejected — the reviewer should still see it).
+    const crossMethod = rows.some((r) => r.method !== method
+      && ((kind === 'order' && r.orderId !== recordId)
+        || (kind === 'booking' && r.bookingId !== recordId)
+        || (kind === 'ad' && r.adId !== recordId)));
+    return { crossMethod };
+  }
+
+  // S4 — receipt-IMAGE dedup: the SHA-256 of the uploaded receipt
+  // file must not match any live (pending/confirmed) receipt's hash,
+  // across ALL methods — this catches the fraud even when the
+  // customer edits the reference number. A rejected row frees the
+  // image for the SAME customer only (same rule as the number).
+  // The fetch FAILS OPEN: when the photo cannot be fetched (fake /
+  // expired URL, storage down, non-public host) the hash is NULL and
+  // the check is skipped — never block a paying customer on a fetch.
+  // G3 (fix-s4-n1) — the fail-open is LOUD, not silent: the submit is
+  // console-logged AND written to the audit log (action
+  // 'receipt.photo_unfetchable', actor = the submitting customer) so
+  // the owner can see a customer bypassing the image dedup with a
+  // dead URL. Only the URL's HOST is logged — never the full URL
+  // (a signed storage URL carries a token).
+  private async checkReceiptPhotoHashFree(
+    kind: 'order' | 'booking',
+    recordId: string,
+    photoUrl: string | null,
+    customerId: string,
+  ): Promise<string | null> {
+    if (!photoUrl) return null;
+    const bytes = await fetchReceiptPhotoBytes(photoUrl);
+    if (!bytes) {
+      let host = 'unparseable-url';
+      try { host = new URL(photoUrl).host || 'unparseable-url'; } catch { /* keep the fallback */ }
+      console.warn('[receipt-photo] unfetchable receipt photo — image dedup skipped (fail-open)', JSON.stringify({ kind, recordId, customerId, host }));
+      await this.audit.save(this.audit.create({
+        actorId: customerId, action: 'receipt.photo_unfetchable', resourceType: 'payment_receipt',
+        resourceId: recordId, details: { kind, host },
+      })).catch(() => undefined);
+      return null;
+    }
+    const hash = sha256Hex(bytes);
+    const rows = await this.receipts.find({ where: { receiptPhotoHash: hash } });
     const clash = rows.find((r) => r.status !== 'rejected'
       && ((kind === 'order' && r.orderId !== recordId)
         || (kind === 'booking' && r.bookingId !== recordId)));
     if (clash) {
       throw new ConflictException({
-        error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: `Receipt number ${receiptNumber} was already submitted for another ${clash.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
+        error: 'DUPLICATE_RECEIPT_PHOTO',
+        message: 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص',
       });
+    }
+    const rejected = rows.find((r) => r.status === 'rejected'
+      && ((kind === 'order' && r.orderId !== recordId)
+        || (kind === 'booking' && r.bookingId !== recordId)));
+    if (rejected && rejected.userId !== customerId) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_PHOTO',
+        message: 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص',
+      });
+    }
+    return hash;
+  }
+
+  // S4b — payee check (warning only, NEVER a rejection): the OCR
+  // read the recipient name/number off the receipt photo; compare
+  // them with the vendor's REGISTERED payment details for this
+  // method. A name mismatch (or a number that is not the vendor's
+  // registered number for this method) sets a STRONG warning flag
+  // on the row + a notification to the vendor and the owner — the
+  // confirmation and the order proceed completely normally (Ahmed,
+  // explicit: «لو مختلف ميرفضش الطلب لكن يدي تنبيه للتاجر») and the
+  // vendor decides himself. When the vendor registered a number
+  // WITHOUT a name (legacy row) the name check is skipped quietly
+  // (no false warning); the vendor is nudged to complete the name.
+  // Returns { mismatch, detail, nameMissing } — detail is
+  // 'name_mismatch' | 'number_mismatch' | null.
+  private async checkReceiptPayee(
+    vendor: Vendor,
+    method: PaymentMethod,
+    ocr: { ocrText?: string | null; ocrPayeeName?: string | null; ocrPayeeNumber?: string | null },
+  ): Promise<{ mismatch: boolean; detail: 'name_mismatch' | 'number_mismatch' | null; nameMissing: boolean }> {
+    const registeredName = paymentDetailNameForMethod(method, vendor.paymentDetails, vendor.enabledPaymentMethods);
+    const registered = paymentDetailForMethod(method, vendor.paymentDetails, vendor.enabledPaymentMethods);
+    // G7 (fix-s4-n1) — the payee evidence comes from the SERVER-side
+    // extraction of ocrText FIRST: ocrPayeeName/ocrPayeeNumber arrive
+    // from the browser and a malicious client could send a matching
+    // name to suppress the warning. The client-supplied fields are
+    // only a fallback when there is no OCR text (or it yields
+    // nothing). The warning stays advisory-only either way — no
+    // security decision depends on it.
+    const serverPayee = ocr.ocrText ? extractReceiptPayee(ocr.ocrText) : null;
+    const payee = (serverPayee && (serverPayee.name || serverPayee.number))
+      ? serverPayee
+      : (ocr.ocrPayeeName || ocr.ocrPayeeNumber
+        ? { name: ocr.ocrPayeeName ?? null, number: ocr.ocrPayeeNumber ?? null }
+        : null);
+    if (!payee || (!payee.name && !payee.number)) {
+      return { mismatch: false, detail: null, nameMissing: !registeredName };
+    }
+    // The number, when OCR found one, must be the vendor's
+    // registered number for this method (digits compared loosely:
+    // strip non-digits; an InstaPay handle compares as text).
+    if (payee.number && registered) {
+      const digits = (s: string) => s.replace(/\D/g, '');
+      const sameNumber = method === 'instapay'
+        ? payee.number.trim().toLowerCase() === registered.value.trim().toLowerCase()
+        : digits(payee.number) === digits(registered.value)
+          || digits(payee.number).endsWith(digits(registered.value))
+          || digits(registered.value).endsWith(digits(payee.number));
+      if (!sameNumber) return { mismatch: true, detail: 'number_mismatch', nameMissing: !registeredName };
+    }
+    // The name, when OCR found one AND the vendor registered one:
+    // fuzzy match (partial / initials across alphabets / common-name
+    // transliteration — see receipt-antifraud.ts). No registered name
+    // → skip quietly (legacy row, no false warning).
+    if (payee.name && registeredName && !namesMatch(registeredName, payee.name)) {
+      return { mismatch: true, detail: 'name_mismatch', nameMissing: false };
+    }
+    return { mismatch: false, detail: null, nameMissing: !registeredName };
+  }
+
+  // S4b — fake-receipt strike: the vendor rejected this customer's
+  // confirmation AS FAKE (reasonCode 'fake'). 2 strikes → flagged
+  // for the owner; 3rd → online payment locked (cash only) until the
+  // owner reviews. Every strike is an audit row; the lock is an
+  // audit row + owner notification + customer notification.
+  private async recordFakeReceiptStrike(customerId: string, receipt: PaymentReceipt) {
+    const customer = await this.users.findOne({ where: { id: customerId } });
+    if (!customer) return;
+    const strikes = (customer.receiptFraudStrikes ?? 0) + 1;
+    await this.users.update({ id: customerId }, { receiptFraudStrikes: strikes });
+    // The actor is the VENDOR's owner user (the one who rejected the
+    // receipt as fake) — AuditLog actorId is a UUID; the vendor id
+    // itself is a UUID too but points at vendors, not users, so the
+    // audit list could not resolve it to a name.
+    const vendor = await this.vendors.findOne({ where: { id: receipt.vendorId } });
+    await this.audit.save(this.audit.create({
+      actorId: vendor?.ownerId ?? undefined, action: 'customer.receipt_strike', resourceType: 'user',
+      resourceId: customerId, details: { strikes, receiptId: receipt.id, orderId: receipt.orderId ?? null, bookingId: receipt.bookingId ?? null, receiptNumber: receipt.receiptNumber ?? null },
+    }));
+    if (strikes === FAKE_RECEIPT_FLAG_STRIKES) {
+      await this.notifyAdmins('payment', 'عميل عليه مخالفتان في الإيصالات',
+        `العميل «${customer.fullName}» (${customer.phone ?? ''}) اترفض له تأكيدا دفع كمزيّفين — راجع ملفه قبل ما يبعت تأكيد تالت`,
+        { customerId, strikes, actionKind: 'customer_flagged' });
+    }
+    if (strikes >= FAKE_RECEIPT_LOCK_STRIKES) {
+      await this.users.update({ id: customerId }, {
+        onlinePayLocked: true, onlinePayLockedAt: new Date(),
+        onlinePayLockReason: '3 تأكيدات دفع مرفوضة كمزيّفة',
+      });
+      await this.audit.save(this.audit.create({
+        actorId: vendor?.ownerId ?? undefined, action: 'customer.online_pay_locked', resourceType: 'user',
+        resourceId: customerId, details: { strikes, receiptId: receipt.id },
+      }));
+      await this.notifyAdmins('payment', 'تم قفل الدفع أونلاين لعميل',
+        `العميل «${customer.fullName}» (${customer.phone ?? ''}) اتقفل عليه الدفع أونلاين بعد 3 تأكيدات مرفوضة كمزيّفة — الدفع كاش بس لحد ما تراجع`,
+        { customerId, strikes, actionKind: 'customer_locked' });
+      await this.notify(customerId, 'payment', 'الدفع أونلاين مقفول مؤقتًا',
+        'اترفضت لك 3 تأكيدات دفع كمزيّفة، فالدفع أونلاين مقفول مؤقتًا — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك', { actionKind: 'online_pay_locked' });
+    }
+  }
+
+  // S4b — the owner's dispute verdict overturned a vendor rejection:
+  // the vendor rejected a CORRECT confirmation. Count it (mirror of
+  // the customer strikes); 2 → flagged for the owner. The actor is
+  // the OWNER who resolved the dispute (a real user id — AuditLog
+  // actorId is a UUID; the literal 'owner' 500'd GET /admin/audit-log
+  // because listAudit looks the actor up in users by id).
+  private async recordWrongfulRejectStrike(vendorId: string, receipt: PaymentReceipt, actorId: string) {
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) return;
+    const strikes = (vendor.wrongfulRejectStrikes ?? 0) + 1;
+    await this.vendors.update({ id: vendorId }, { wrongfulRejectStrikes: strikes });
+    await this.audit.save(this.audit.create({
+      actorId, action: 'vendor.wrongful_reject_strike', resourceType: 'vendor',
+      resourceId: vendorId, details: { strikes, receiptId: receipt.id, orderId: receipt.orderId ?? null, bookingId: receipt.bookingId ?? null },
+    }));
+    if (strikes >= VENDOR_WRONGFUL_REJECT_FLAG_STRIKES) {
+      await this.notifyAdmins('payment', 'تاجر بيرفض تأكيدات صحيحة',
+        `النشاط «${vendor.nameAr}» اترفضت منه ${strikes} تأكيدات دفع صحيحة والمالك لغى الرفض — راجع النشاط`,
+        { vendorId, strikes, actionKind: 'vendor_flagged' });
     }
   }
 
   // Fix round 35 (R15 duplicate pair) — the DB backstop's API contract.
-  // The partial unique index on payment_receipts(receiptNumber) WHERE
-  // status IN ('pending','confirmed') rejects the loser's INSERT when
-  // two submits race past assertReceiptNumberFree (proven 9/12 burst
-  // rounds locally on the pre-index code). Without this mapping that
-  // rejection surfaces as a bare 500; with it the client gets the same
-  // clean 409 DUPLICATE_RECEIPT_NUMBER the service check returns, and
-  // the loser's booking/order is untouched (the INSERT threw before any
-  // mirror write). 23505 is Postgres "unique_violation".
+  // The partial unique indexes on payment_receipts reject the loser's
+  // INSERT when two submits race past the service checks (proven 9/12
+  // burst rounds locally on the pre-index code). Without this mapping
+  // that rejection surfaces as a bare 500; with it the client gets the
+  // same clean 409 the service check returns, and the loser's
+  // booking/order is untouched (the INSERT threw before any mirror
+  // write). 23505 is Postgres "unique_violation". S4: two indexes now
+  // — (method, receiptNumberNorm) and receiptPhotoHash — so the
+  // constraint name decides which Arabic message the client gets.
   private async saveReceiptRow(row: PaymentReceipt): Promise<PaymentReceipt> {
     try {
       return await this.receipts.save(row);
@@ -2972,9 +3290,17 @@ export class CommerceService {
       const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
         ?? (e as { code?: string }).code;
       if (e instanceof QueryFailedError && code === '23505') {
+        const constraint = String((e as { constraint?: string }).constraint ?? '')
+          || String((e as { driverError?: { constraint?: string } }).driverError?.constraint ?? '');
+        if (constraint.includes('photo_hash')) {
+          throw new ConflictException({
+            error: 'DUPLICATE_RECEIPT_PHOTO',
+            message: 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص',
+          });
+        }
         throw new ConflictException({
           error: 'DUPLICATE_RECEIPT_NUMBER',
-          message: `Receipt number ${row.receiptNumber} was already submitted for another ${row.kind === 'order' ? 'order' : 'booking'} — each transfer receipt number can be used only once`,
+          message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
         });
       }
       throw e;
@@ -3006,6 +3332,25 @@ export class CommerceService {
     if (input.method !== o.paymentMethod) {
       throw new BadRequestException(`Receipt method must match the order payment method (${o.paymentMethod})`);
     }
+    // S4b — a customer whose online payment is locked (3 fake-receipt
+    // strikes) pays cash only; the server refuses any direct-method
+    // receipt, not just the UI.
+    const submitter = await this.users.findOne({ where: { id: user.id } });
+    if (submitter?.onlinePayLocked) {
+      throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك');
+    }
+    // S4b — the method must be one the vendor actually HAS (a
+    // registered number for it). The enabled list is NOT re-checked
+    // here: the receipt method is already forced to equal the order's
+    // own paymentMethod above, and R63 (g) requires an in-flight
+    // order to survive a disable — the vendor may have switched the
+    // method off after the order was placed, and the customer who
+    // already paid to the stored number must still be able to send
+    // his receipt. A method the vendor never registered still 400s.
+    const orderVendor = await this.vendors.findOne({ where: { id: o.vendorId } });
+    if (orderVendor && !paymentDetailForMethod(input.method, orderVendor.paymentDetails, null)) {
+      throw new BadRequestException('وسيلة الدفع دي مش مشغلة عند التاجر دلوقتي — اختار وسيلة تانية أو كلم التاجر');
+    }
     const expected = this.onlinePayableForOrder(o);
     if (Math.abs(input.amount - expected) > 0.005) {
       throw new BadRequestException(`Receipt amount must equal the online payable total (${expected} EGP) — the delivery fee (${Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)} EGP) is cash on delivery`);
@@ -3019,23 +3364,42 @@ export class CommerceService {
       // is still 409 (R14 rule, unchanged). R60: a photo-only pending
       // receipt has no number to key on, so its idempotency is keyed
       // by order id — any photo-only re-submit while one waits returns
-      // the existing pending receipt.
-      const sameNumber = !!input.receiptNumber && pending.receiptNumber === input.receiptNumber;
+      // the existing pending receipt. S4: the same-number test is
+      // NORMALISED («123 456» re-submitted as «123456» is the same
+      // receipt, not a second one).
+      const sameNumber = !!input.receiptNumber && !!pending.receiptNumber
+        && normalizeReceiptRef(input.receiptNumber) === normalizeReceiptRef(pending.receiptNumber);
       const samePhotoOnly = !input.receiptNumber && !pending.receiptNumber;
       if (sameNumber || samePhotoOnly) return this.presentOrderLoaded(o);
       throw new ConflictException('A receipt is already waiting for vendor confirmation for this order');
     }
-    // Fix round 16 (F3) — the number must not already evidence another
-    // order or booking (pending or confirmed). R60: skipped when no
-    // number was supplied — a photo has no number to clash on.
+    // S4 — the number must not already evidence another order or
+    // booking (pending or confirmed) under the SAME method; a
+    // rejected number is freed for the SAME customer only. R60:
+    // skipped when no number was supplied — a photo has no number to
+    // clash on. The return value is the soft cross-method warning.
+    let crossMethodDuplicate = false;
     if (input.receiptNumber) {
-      await this.assertReceiptNumberFree('order', o.id, input.receiptNumber);
+      ({ crossMethod: crossMethodDuplicate } = await this.assertReceiptNumberFree('order', o.id, input.receiptNumber, input.method, user.id));
     }
+    // S4 — the receipt IMAGE must not already prove another live
+    // payment (any method). Fail-open: a NULL hash (photo unfetchable)
+    // skips the check, never blocks the customer.
+    const receiptPhotoHash = await this.checkReceiptPhotoHashFree('order', o.id, input.receiptPhotoUrl, user.id);
+    // S4b — payee check (warning only): OCR recipient name/number
+    // vs the vendor's registered details for this method.
+    const payee = orderVendor
+      ? await this.checkReceiptPayee(orderVendor, input.method, input)
+      : { mismatch: false, detail: null, nameMissing: false };
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.saveReceiptRow(this.receipts.create({
       kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId,
       method: input.method, receiptNumber: input.receiptNumber ?? null,
-      receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, status: 'pending',
+      receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
+      receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash,
+      crossMethodDuplicate, payeeMismatch: payee.mismatch,
+      payeeMismatchDetail: payee.detail,
+      amount: input.amount, status: 'pending',
     }));
     // R60: mirror the photo URL onto the order snapshot alongside the
     // number. A resubmit after a rejection OVERWRITES both fields —
@@ -3051,18 +3415,30 @@ export class CommerceService {
     await this.orders.save(o);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.receipt_submitted', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount },
+      resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash, crossMethodDuplicate, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, amount: input.amount },
     }));
     const evidence = this.receiptEvidence(input);
     const v = await this.vendors.findOne({ where: { id: o.vendorId } });
     if (v) {
+      // S4b — payee mismatch is a WARNING only: the vendor gets a
+      // clear alert (badge in the pending row + this notification)
+      // and decides himself; the order proceeds normally. The owner
+      // gets the same alert. A missing registered name (legacy row)
+      // is a quiet nudge inside the normal notification, never a
+      // false warning.
+      const payeeAlert = payee.mismatch
+        ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عندك — راجع الإيصال قبل ما تأكد'
+        : '';
+      const nameNudge = !payee.mismatch && payee.nameMissing
+        ? ' — ملاحظة: كمّل اسم صاحب الحساب في بيانات الدفع عشان النظام يقدر يطابق اسم المستلم في الإيصالات'
+        : '';
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, actionKind: 'receipt_review' });
+        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام${payeeAlert}${nameNudge}`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
-        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
+        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -3132,6 +3508,21 @@ export class CommerceService {
     if (input.method !== bk.paymentMethod) {
       throw new BadRequestException(`Receipt method must match the booking payment method (${bk.paymentMethod})`);
     }
+    // S4b — online-pay lock (3 fake-receipt strikes): cash only.
+    const bkSubmitter = await this.users.findOne({ where: { id: user.id } });
+    if (bkSubmitter?.onlinePayLocked) {
+      throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك');
+    }
+    // S4b — the method must be one the vendor actually HAS (a
+    // registered number for it) — the enabled list is NOT re-checked
+    // here, for the same in-flight reason as orders above (R63 (g):
+    // a booking placed with a method that the vendor later disabled
+    // must still accept its receipt).
+    const bkVendorId = await this.vendorIdForBooking(bk);
+    const bkVendor = bkVendorId ? await this.vendors.findOne({ where: { id: bkVendorId } }) : null;
+    if (bkVendor && !paymentDetailForMethod(input.method, bkVendor.paymentDetails, null)) {
+      throw new BadRequestException('وسيلة الدفع دي مش مشغلة عند التاجر دلوقتي — اختار وسيلة تانية أو كلم التاجر');
+    }
     // R35-HALLS (D-02): a hall booking accepts the DEPOSIT receipt
     // first (amount == depositAmount), then the BALANCE receipt
     // (amount == totalPrice - paidAmount). At the deposit stage the
@@ -3155,22 +3546,34 @@ export class CommerceService {
     if (pending) {
       // Fix round 16 (F3) — idempotent re-submit, same rule as orders.
       // R60: photo-only idempotency is keyed by booking id (no number).
-      const sameNumber = !!input.receiptNumber && pending.receiptNumber === input.receiptNumber;
+      // S4: the same-number test is NORMALISED.
+      const sameNumber = !!input.receiptNumber && !!pending.receiptNumber
+        && normalizeReceiptRef(input.receiptNumber) === normalizeReceiptRef(pending.receiptNumber);
       const samePhotoOnly = !input.receiptNumber && !pending.receiptNumber;
       if (sameNumber || samePhotoOnly) return this.presentBookingLoaded(bk);
       throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
     }
-    // Fix round 16 (F3) — the number must not already evidence another
-    // booking or order (pending or confirmed). R60: skipped with no number.
+    // S4 — per-method normalised uniqueness (rejected frees the number
+    // for the SAME customer only) + soft cross-method warning + photo
+    // hash dedup (any method) + payee check (warning only).
+    let bkCrossMethodDuplicate = false;
     if (input.receiptNumber) {
-      await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber);
+      ({ crossMethod: bkCrossMethodDuplicate } = await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber, input.method, user.id));
     }
+    const bkReceiptPhotoHash = await this.checkReceiptPhotoHashFree('booking', bk.id, input.receiptPhotoUrl, user.id);
+    const bkPayee = bkVendor
+      ? await this.checkReceiptPayee(bkVendor, input.method, input)
+      : { mismatch: false, detail: null, nameMissing: false };
     const vendorId = await this.vendorIdForBooking(bk);
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.saveReceiptRow(this.receipts.create({
       kind: 'booking', bookingId: bk.id, userId: user.id, vendorId: vendorId ?? '',
       method: input.method, receiptNumber: input.receiptNumber ?? null,
-      receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, status: 'pending',
+      receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
+      receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash: bkReceiptPhotoHash,
+      crossMethodDuplicate: bkCrossMethodDuplicate, payeeMismatch: bkPayee.mismatch,
+      payeeMismatchDetail: bkPayee.detail,
+      amount: input.amount, status: 'pending',
     }));
     // R60: mirror the photo URL onto the booking snapshot; a resubmit
     // after a rejection overwrites it (`?? null` clears a rejected photo).
@@ -3184,19 +3587,26 @@ export class CommerceService {
     await this.bookings.save(bk);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.receipt_submitted', resourceType: 'booking',
-      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, method: input.method, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount },
+      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash: bkReceiptPhotoHash, crossMethodDuplicate: bkCrossMethodDuplicate, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, amount: input.amount },
     }));
     const bkEvidence = this.receiptEvidence(input);
     if (vendorId) {
       const v = await this.vendors.findOne({ where: { id: vendorId } });
       if (v) {
+        // S4b — payee mismatch: warning only (same rule as orders).
+        const bkPayeeAlert = bkPayee.mismatch
+          ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عندك — راجع الإيصال قبل ما تأكد'
+          : '';
+        const bkNameNudge = !bkPayee.mismatch && bkPayee.nameMissing
+          ? ' — ملاحظة: كمّل اسم صاحب الحساب في بيانات الدفع عشان النظام يقدر يطابق اسم المستلم في الإيصالات'
+          : '';
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, actionKind: 'receipt_review' });
+          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkNameNudge}`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
-          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, actionKind: 'receipt_review' }, [v.ownerId]);
+          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -3283,8 +3693,12 @@ export class CommerceService {
   /** Vendor rejects a submitted receipt (wrong number / wrong amount /
    *  money not received). The receipt is marked rejected, the order
    *  goes back to awaiting_payment_confirmation so the customer can
-   *  submit a corrected receipt, and the customer is notified. */
-  async rejectOrderReceipt(orderId: string, user: AuthedUser, reason?: string) {
+   *  submit a corrected receipt, and the customer is notified.
+   *  S4b — `reasonCode` is the structured reason: 'fake' (the receipt
+   *  is forged / someone else's — counts a strike toward the
+   *  customer's 2-flag / 3-lock rule), 'unclear' (unreadable photo),
+   *  'wrong_amount', 'wrong_number', 'other'. Only 'fake' strikes. */
+  async rejectOrderReceipt(orderId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -3314,8 +3728,15 @@ export class CommerceService {
     );
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.receipt_rejected', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null },
+      resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null },
     }));
+    // S4b — a 'fake' rejection strikes the customer (2 = flagged,
+    // 3 = online payment locked, cash only). Other reasons never
+    // strike — an unclear photo is not fraud.
+    if (reasonCode === 'fake') {
+      const rejectedReceipt = await this.receipts.findOne({ where: { kind: 'order', orderId: o.id, status: 'rejected' }, order: { updatedAt: 'DESC' } });
+      if (rejectedReceipt) await this.recordFakeReceiptStrike(o.userId, rejectedReceipt);
+    }
     await this.notify(o.userId, 'payment', 'الإيصال مرفوض', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» رفض إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
     return this.presentOrderLoaded(o);
   }
@@ -3391,8 +3812,10 @@ export class CommerceService {
   }
 
   /** Vendor rejects a submitted booking receipt — the booking goes
-   *  back to awaiting_payment_confirmation for a corrected receipt. */
-  async rejectBookingReceipt(bookingId: string, user: AuthedUser, reason?: string) {
+   *  back to awaiting_payment_confirmation for a corrected receipt.
+   *  S4b — `reasonCode` 'fake' counts a strike (see
+   *  rejectOrderReceipt). */
+  async rejectBookingReceipt(bookingId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
@@ -3431,8 +3854,14 @@ export class CommerceService {
     );
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.receipt_rejected', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, reason: reason ?? null },
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null },
     }));
+    // S4b — 'fake' rejection strikes the customer (2 = flagged,
+    // 3 = online locked). Other reasons never strike.
+    if (reasonCode === 'fake') {
+      const rejectedReceipt = await this.receipts.findOne({ where: { kind: 'booking', bookingId: b.id, status: 'rejected' }, order: { updatedAt: 'DESC' } });
+      if (rejectedReceipt) await this.recordFakeReceiptStrike(b.userId, rejectedReceipt);
+    }
     await this.notify(b.userId, 'booking', 'الإيصال مرفوض', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v?.nameAr ?? 'النشاط'}» رفض إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — راجع رقم الإيصال والمبلغ وأرسل إيصالًا صحيحًا`, { bookingId: b.id, merchantName: v?.nameAr ?? null, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
     return this.presentBookingLoaded(b);
   }
@@ -3509,8 +3938,192 @@ export class CommerceService {
         receiptPhotoUrl: r.receiptPhotoUrl ?? null,
         amount: Number(r.amount), status: r.status,
         submittedAt: r.createdAt,
+        // S4 — soft warning: this number already appeared under a
+        // DIFFERENT payment method (shown in the row itself).
+        crossMethodDuplicate: r.crossMethodDuplicate ?? false,
+        // S4b — STRONG warning: the OCR recipient name/number on the
+        // receipt does not match the vendor's registered details
+        // (warning only — the vendor decides; see checkReceiptPayee).
+        payeeMismatch: r.payeeMismatch ?? false,
+        payeeMismatchDetail: r.payeeMismatchDetail ?? null,
+        // S4b — 1-hour vendor reply deadline (Ahmed: «ساعة مش ٢٤»):
+        // the deadline is submittedAt + 1h; `receiptEscalated` is
+        // true once the hour passed with the receipt still pending
+        // OR the sweep/manual task already escalated it (the guard
+        // escalationNotifiedAt is set) — the daily task + manual
+        // sweep notify the owner once.
+        receiptDeadlineAt: escalationDeadline(r.createdAt),
+        receiptEscalated: isReceiptEscalated(r.createdAt) || !!r.escalationNotifiedAt,
+        escalationNotifiedAt: r.escalationNotifiedAt ?? null,
       };
     });
+  }
+
+  /** S4b — 1-hour vendor reply deadline (Ahmed: «ساعة مش ٢٤»).
+   *  Finds every still-pending receipt whose hour has passed and
+   *  which the owner has not been notified about yet, notifies the
+   *  owner (once per receipt — escalationNotifiedAt is the guard),
+   *  stamps the guard, and writes an audit row. The customer sees
+   *  the same deadline on his order/booking (presentOrder /
+   *  presentBooking carry receiptDeadlineAt + receiptEscalated).
+   *  Called by the daily task `escalate-stale-receipts` (main.ts)
+   *  and by the owner-only manual sweep POST
+   *  /payments/admin/escalate-stale-receipts (the e2e test uses the
+   *  sweep with a 0-hour threshold to prove the escalation without
+   *  waiting an hour). Returns how many receipts were escalated. */
+  async escalateStaleReceipts(olderThanHours = RECEIPT_ESCALATION_HOURS): Promise<{ escalated: number }> {
+    const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
+    const stale = await this.receipts.find({ where: { status: 'pending' } });
+    let escalated = 0;
+    for (const r of stale) {
+      if (r.createdAt > cutoff) continue;
+      if (r.escalationNotifiedAt) continue;
+      const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+      const customer = await this.users.findOne({ where: { id: r.userId } });
+      const ref = r.orderId ?? r.bookingId ?? r.adId ?? r.id;
+      await this.notifyAdmins('payment', 'تأكيد دفع متأخر — تصعيد',
+        `إيصال دفع بقيمة ${Number(r.amount)} جنيه (${r.method}، رقم ${r.receiptNumber ?? 'بدون رقم'}) من «${customer?.fullName ?? 'عميل'}» للنشاط «${vendor?.nameAr ?? ''}» بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجع التحويلات بانتظار تأكيدي`,
+        { receiptId: r.id, orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, vendorId: r.vendorId, customerId: r.userId, amount: Number(r.amount), actionKind: 'receipt_escalated' });
+      if (vendor) {
+        await this.notify(vendor.ownerId, 'payment', 'تأكيد الدفع اتصعّد للمالك',
+          `إيصال الدفع بقيمة ${Number(r.amount)} جنيه للطلب/الحجز ${ref} عدى عليه ${olderThanHours} ساعة من غير رد منك واتصعّد للمالك — رد عليه بسرعة`,
+          { receiptId: r.id, orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, actionKind: 'receipt_escalated' });
+      }
+      await this.receipts.update({ id: r.id }, { escalationNotifiedAt: new Date() });
+      // No actorId: this is a SYSTEM action (the daily sweep), not a
+      // user's — AuditLog actorId is a UUID and 'system' 500'd
+      // GET /admin/audit-log (listAudit looks the actor up in users).
+      await this.audit.save(this.audit.create({
+        action: 'receipt.escalated', resourceType: 'payment_receipt',
+        resourceId: r.id, details: { orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, vendorId: r.vendorId, customerId: r.userId, amount: Number(r.amount), olderThanHours },
+      }));
+      escalated++;
+    }
+    return { escalated };
+  }
+
+  /** S4b — the customer opens a «نزاع» (dispute) on a payment
+   *  confirmation: a support ticket for the owner carrying ALL the
+   *  evidence (receipt, number, amount, method, dates, vendor,
+   *  customer). The owner decides it with resolveReceiptDispute
+   *  (upheld → the payment is confirmed and the vendor takes a
+   *  wrongful-reject strike when he had rejected it; rejected →
+   *  the dispute is closed and the receipt stands as the vendor
+   *  left it). The dispute never changes the receipt by itself. */
+  async openReceiptDispute(kind: 'order' | 'booking', recordId: string, user: AuthedUser, reason?: string) {
+    if (!UUID_RE.test(recordId)) throw new NotFoundException(kind === 'order' ? 'Order not found' : 'Booking not found');
+    const receipt = await this.receipts.findOne({
+      where: kind === 'order' ? { kind, orderId: recordId } : { kind, bookingId: recordId },
+      order: { createdAt: 'DESC' },
+    });
+    if (!receipt) throw new NotFoundException('No payment confirmation for this record yet');
+    if (receipt.userId !== user.id) throw new ForbiddenException('Only the customer who paid can open a dispute');
+    const existing = await this.tickets.findOne({
+      where: kind === 'order'
+        ? { type: 'payment', orderId: recordId, status: 'new' }
+        : { type: 'payment', bookingId: recordId, status: 'new' },
+    });
+    if (existing) throw new ConflictException('A dispute is already open for this payment confirmation');
+    const num = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+    const vendor = await this.vendors.findOne({ where: { id: receipt.vendorId } });
+    // G6 (fix-s4-n1) — the ticket text names the customer (name +
+    // phone), not a bare UUID: the owner reading the ticket must see
+    // WHO is disputing without chasing createdById.
+    const customer = await this.users.findOne({ where: { id: user.id } });
+    const customerLabel = customer
+      ? `${customer.fullName ?? 'عميل'} (${customer.phone ?? 'بدون رقم'})`
+      : user.id;
+    const ticket = await this.tickets.save(this.tickets.create({
+      ticketNumber: num, createdById: user.id, type: 'payment', category: 'complaint',
+      orderId: kind === 'order' ? recordId : undefined,
+      bookingId: kind === 'booking' ? recordId : undefined,
+      subject: `نزاع على تأكيد دفع — ${kind === 'order' ? 'طلب' : 'حجز'} ${recordId}`,
+      description: [
+        reason ? `سبب النزاع: ${reason}` : null,
+        `المبلغ: ${Number(receipt.amount)} جنيه — وسيلة الدفع: ${receipt.method}`,
+        `رقم الإيصال/المرجع: ${receipt.receiptNumber ?? 'بدون رقم'} — صورة الإيصال: ${receipt.receiptPhotoUrl ?? 'بدون صورة'}`,
+        `حالة التأكيد: ${receipt.status} — بُعت في: ${receipt.createdAt.toISOString()}`,
+        `النشاط: ${vendor?.nameAr ?? receipt.vendorId} — العميل: ${customerLabel}`,
+      ].filter(Boolean).join('\n'),
+      priority: 'high', status: 'new',
+    }));
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'receipt.dispute_opened', resourceType: 'payment_receipt',
+      resourceId: receipt.id, details: { ticketId: ticket.id, ticketNumber: num, orderId: receipt.orderId ?? null, bookingId: receipt.bookingId ?? null, vendorId: receipt.vendorId, amount: Number(receipt.amount), reason: reason ?? null },
+    }));
+    await this.notifyAdmins('payment', 'نزاع جديد على تأكيد دفع',
+      `عميل فتح نزاع على تأكيد دفع بقيمة ${Number(receipt.amount)} جنيه (${receipt.method}) للنشاط «${vendor?.nameAr ?? ''}» — راجع التذكرة ${num}`,
+      { ticketId: ticket.id, ticketNumber: num, receiptId: receipt.id, actionKind: 'receipt_dispute' });
+    return { ticketId: ticket.id, ticketNumber: num, status: ticket.status };
+  }
+
+  /** S4b — the OWNER resolves a receipt dispute. `upheld: true`
+   *  means the customer was right: the payment is confirmed (the
+   *  order/booking confirm tail runs) and — when the vendor had
+   *  REJECTED this receipt — the vendor takes a wrongful-reject
+   *  strike (2 = flagged for the owner). `upheld: false` closes the
+   *  dispute with the receipt as the vendor left it. Either way the
+   *  ticket closes and an audit row records the verdict. */
+  async resolveReceiptDispute(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
+    // Owner-only: a vendor must never resolve a dispute about his
+    // own receipts.
+    const caller = await this.users.findOne({ where: { id: user.id } });
+    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can resolve a payment dispute');
+    const ticket = await this.tickets.findOne({ where: { id: ticketId } });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (ticket.type !== 'payment') throw new BadRequestException('This ticket is not a payment dispute');
+    if (ticket.status !== 'new' && ticket.status !== 'under_review' && ticket.status !== 'in_progress' && ticket.status !== 'waiting_customer') {
+      throw new BadRequestException('This dispute is already closed');
+    }
+    const receipt = await this.receipts.findOne({
+      where: ticket.orderId
+        ? { kind: 'order' as const, orderId: ticket.orderId }
+        : { kind: 'booking' as const, bookingId: ticket.bookingId },
+      order: { createdAt: 'DESC' },
+    });
+    if (upheld && receipt) {
+      // The customer was right: confirm the payment. When the vendor
+      // had rejected this receipt, the rejection was wrongful.
+      const wasRejected = receipt.status === 'rejected';
+      if (receipt.status === 'pending' || receipt.status === 'rejected') {
+        if (receipt.kind === 'order' && receipt.orderId) {
+          const o = await this.orders.findOne({ where: { id: receipt.orderId } });
+          if (o && o.status === 'awaiting_payment_confirmation') {
+            o.status = 'confirmed'; o.paymentStatus = 'paid';
+            o.receiptStatus = 'confirmed'; o.receiptConfirmedAt = new Date();
+            if (!o.paidAt) o.paidAt = new Date();
+            await this.orders.save(o);
+            await this.receipts.update({ id: receipt.id }, { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() });
+            const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+            if (v) await this.createDeliveryForOrder(o, v);
+            await this.notify(o.userId, 'payment', 'تم تأكيد الدفع بعد النزاع', `المالك راجع النزاع وأكّد دفع الطلب ${o.orderNumber}`, { orderId: o.id, actionKind: 'dispute_upheld' });
+          }
+        } else if (receipt.kind === 'booking' && receipt.bookingId) {
+          const b = await this.bookings.findOne({ where: { id: receipt.bookingId } });
+          if (b && (b.status === 'awaiting_payment_confirmation' || b.status === 'confirmed')) {
+            const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+            this.stageConfirmedReceipt(b, r);
+            await this.bookings.save(b);
+            await this.receipts.update({ id: receipt.id }, { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() });
+            await this.notify(b.userId, 'booking', 'تم تأكيد الحجز بعد النزاع', `المالك راجع النزاع وأكّد دفع الحجز ${b.bookingNumber}`, { bookingId: b.id, actionKind: 'dispute_upheld' });
+          }
+        }
+      }
+      if (wasRejected) await this.recordWrongfulRejectStrike(receipt.vendorId, receipt, user.id);
+    }
+    await this.tickets.update({ id: ticket.id }, { status: 'resolved', resolvedAt: new Date() } as never);
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: upheld ? 'receipt.dispute_upheld' : 'receipt.dispute_rejected', resourceType: 'payment_receipt',
+      resourceId: receipt?.id ?? ticket.id, details: { ticketId: ticket.id, ticketNumber: ticket.ticketNumber, upheld, note: note ?? null },
+    }));
+    if (receipt) {
+      await this.notify(receipt.userId, 'payment', upheld ? 'النزاع اتحسم لصالحك' : 'النزاع اتقفل',
+        upheld
+          ? `المالك راجع نزاعك على تأكيد الدفع وأكّد الدفع`
+          : `المالك راجع نزاعك على تأكيد الدفع وقرر إن التأكيد زي ما هو${note ? ` — ${note}` : ''}`,
+        { receiptId: receipt.id, actionKind: 'dispute_resolved' });
+    }
+    return { ticketId: ticket.id, ticketNumber: ticket.ticketNumber, status: 'resolved', upheld };
   }
 
   // ---------------- REFUNDS + WALLET (fix round 14, notes 4–7/15/18) ----------------
@@ -3645,6 +4258,16 @@ export class CommerceService {
     return {
       ...r,
       amount: Number(r.amount),
+      // S4b (G4, fix-s4-n1) — the refund DESTINATION, pinned to the
+      // original payment: the refund goes back on the SAME method +
+      // reference only. Exposed explicitly (not just via the raw
+      // originalMethod/originalReference columns) so the owner,
+      // vendor and customer UIs can show it: null = the original
+      // payment was cash / no confirmed receipt exists, so there is
+      // no online destination to pin to.
+      refundDestination: r.originalMethod
+        ? { method: r.originalMethod, reference: r.originalReference ?? null }
+        : null,
       // Fix round 26 (W2): the name comes from the per-request
       // snapshot first — a deleted business has no live row to join
       // against. Pre-round-26 rows (snapshot null) still use the
@@ -3691,6 +4314,16 @@ export class CommerceService {
       : input.bookingId
         ? (await this.bookings.findOne({ where: { id: input.bookingId } }))?.bookingNumber ?? null
         : null;
+    // S4b — the refund goes back on the SAME payment method and the
+    // SAME original reference only: snapshot them from the CONFIRMED
+    // receipt for this order/booking (null for cash orders — no
+    // reference exists — and for refunds created before S4b).
+    const confirmedReceipt = await this.receipts.findOne({
+      where: input.kind === 'order'
+        ? { kind: 'order', orderId: input.orderId, status: 'confirmed' }
+        : { kind: 'booking', bookingId: input.bookingId, status: 'confirmed' },
+      order: { confirmedAt: 'DESC' },
+    });
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -3724,6 +4357,11 @@ export class CommerceService {
         bookingNumber: input.kind === 'booking' ? parentNumber : null,
         amount: round2(input.comp.amount),
         deliveryFeeIncluded: input.comp.deliveryFeeIncluded,
+        // S4b — refund destination is pinned to the original payment
+        // (same method + same reference) — it can never be redirected
+        // to another account.
+        originalMethod: confirmedReceipt?.method ?? null,
+        originalReference: confirmedReceipt?.receiptNumber ?? null,
         rule: input.comp.rule, ruleLabelAr: input.comp.ruleLabelAr,
         reason: input.reason ?? null,
         status,
@@ -4206,6 +4844,8 @@ export class CommerceService {
     await qr.connect();
     await qr.startTransaction();
     let r: RefundRequest;
+    // G4 — set inside the transaction when the pin is healed (see below).
+    let destinationHealed = false;
     try {
       const claimed = await qr.manager.createQueryBuilder()
         .update(RefundRequest)
@@ -4225,6 +4865,30 @@ export class CommerceService {
         throw new BadRequestException('Refund request was rejected');
       }
       r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
+      // G4 (fix-s4-n1) — ENFORCE the pin before money moves: the pin
+      // is snapshotted at request creation, but a receipt can be
+      // confirmed AFTER the request was created (e.g. the order was
+      // cancelled while the receipt was still pending), leaving a
+      // stale/empty pin. If a confirmed receipt now exists and the
+      // pin disagrees with it, heal the pin from the receipt inside
+      // this same transaction — the approval never credits a refund
+      // whose destination is wrong or unknown. The heal is
+      // audit-logged below (refund.destination_healed).
+      const confirmedReceipt = await qr.manager.findOne(PaymentReceipt, {
+        where: r.kind === 'order'
+          ? { kind: 'order', orderId: r.orderId!, status: 'confirmed' }
+          : { kind: 'booking', bookingId: r.bookingId!, status: 'confirmed' },
+        order: { confirmedAt: 'DESC' },
+      });
+      if (confirmedReceipt && (r.originalMethod !== confirmedReceipt.method || r.originalReference !== confirmedReceipt.receiptNumber)) {
+        await qr.manager.update(RefundRequest, { id: r.id }, {
+          originalMethod: confirmedReceipt.method,
+          originalReference: confirmedReceipt.receiptNumber,
+        });
+        r.originalMethod = confirmedReceipt.method;
+        r.originalReference = confirmedReceipt.receiptNumber;
+        destinationHealed = true;
+      }
       await this.creditWalletForApproved(r, admin, qr.manager);
       await qr.commitTransaction();
     } catch (e) {
@@ -4232,6 +4896,15 @@ export class CommerceService {
       throw e;
     } finally {
       await qr.release();
+    }
+    if (destinationHealed) {
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'refund.destination_healed', resourceType: 'refund_request',
+        resourceId: r.id, details: {
+          requestNumber: r.requestNumber,
+          originalMethod: r.originalMethod ?? null, originalReference: r.originalReference ?? null,
+        },
+      }));
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.approved', resourceType: 'refund_request',
@@ -4446,7 +5119,14 @@ export class CommerceService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.cash_payout_approved', resourceType: 'refund_request',
-      resourceId: r.id, details: { requestNumber: r.requestNumber, amount: remaining },
+      resourceId: r.id, details: {
+        requestNumber: r.requestNumber, amount: remaining,
+        // G4 (fix-s4-n1) — the payout is recorded against the PINNED
+        // destination (same method + reference as the original
+        // payment), so the owner can verify the cash went back on the
+        // original payment, not somewhere else.
+        originalMethod: r.originalMethod ?? null, originalReference: r.originalReference ?? null,
+      },
     }));
     const _r15mn5 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'تم الاسترداد نقدًا',
@@ -5406,7 +6086,7 @@ export class CommerceService {
    *  `b.slotMinutes || b.durationMinutes`, got 0/undefined there, and
    *  its end-time arithmetic produced NaN. Verified by E2E on create,
    *  GET /bookings/:id and GET /bookings. */
-  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null, customerAddress?: string | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null) {
+  private presentBooking(b: Booking, r?: BookableResource | null, product?: Product | null, customerName?: string | null, customerPhone?: string | null, customerAddressPhone?: string | null, customerAddress?: string | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null, vendor?: Vendor | null) {
     const slotMinutes = r?.workingHours?.slotMinutes ?? 60;
     const durationMinutes = r?.type === 'doctor' ? slotMinutes : (b.hoursCount || 1) * 60;
     // Fix round 6, I3 — HEAL: rows written before endTime was always
@@ -5464,6 +6144,12 @@ export class CommerceService {
       // paidAmount (already on the row via ...b), balanceDue.
       depositAmount: r ? Number(r.depositAmount ?? 0) : null,
       balanceDue: Math.max(0, round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0))),
+      // S4b — same snapshot / changed-warning / 1-hour deadline as
+      // presentOrder (names stripped — the customer sees the number
+      // only).
+      payDetailsSnapshot: this.stripPaymentDetailNames(b.payDetailsSnapshot?.details, b.paymentMethod),
+      payDetailsChanged: this.payDetailsChanged(b.payDetailsSnapshot, vendor),
+      ...this.receiptDeadlineFields(b),
     };
   }
   private async presentBookings(list: Booking[]) {
@@ -5493,13 +6179,17 @@ export class CommerceService {
       if (!prev || a.isDefault) defaultAddrByUid.set(a.userId, a);
     }
     const _mt = await this.vendorTitlesById(list.map((b) => b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '').filter(Boolean));
+    // S4b — bulk-load the vendors for the payDetailsChanged flag.
+    const bvIds = [...new Set(list.map((b) => b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '').filter(Boolean))];
+    const bvs = bvIds.length ? await this.vendors.find({ where: bvIds.map((id) => ({ id })) }) : [];
+    const bvById = new Map(bvs.map((v) => [v.id, v]));
     return list.map((b) => {
       const _cu = byUid.get(b.userId);
       const _vid = b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '';
       return this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, _cu?.fullName ?? null, _cu?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null, formatAddressAr(defaultAddrByUid.get(b.userId) ?? null), {
         customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
         merchantTitle: _mt.get(_vid) ?? null,
-      });
+      }, bvById.get(_vid) ?? null);
     });
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
@@ -5520,10 +6210,11 @@ export class CommerceService {
     // R47 (f4): same default-address text as the list path, so the
     // single read carries customerAddress too.
     const _mt = await this.vendorTitlesById([b.vendorId ?? r?.vendorId ?? ''].filter(Boolean));
+    const bVendor = b.vendorId || r?.vendorId ? await this.vendors.findOne({ where: { id: b.vendorId ?? r?.vendorId ?? '' } }) : null;
     return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null), {
       customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
       merchantTitle: _mt.get(b.vendorId ?? r?.vendorId ?? '') ?? null,
-    });
+    }, bVendor ?? null);
   }
 
   /** Fix round 14 — follow-up state for one patient at one doctor.
@@ -5598,6 +6289,13 @@ export class CommerceService {
     // booked. Checkout is approved-vendors only.
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    // S4b — online-pay lock (3 fake-receipt strikes): bookings are
+    // prepaid-only, so a locked customer cannot book at all (there
+    // is no cash booking path).
+    const bkAccount = await this.users.findOne({ where: { id: user.id } });
+    if (bkAccount?.onlinePayLocked) {
+      throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — الحجوزات دفع مسبق أونلاين بس، فمش هتقدر تحجز لحد ما الإدارة تراجع حسابك');
+    }
     // R35 (D2) — a FREE follow-up owes nothing, so no vendor payment
     // detail can be required for it: the detail check is skipped when
     // the provisional follow-up price is 0. The method itself must
@@ -5866,6 +6564,9 @@ export class CommerceService {
           paymentMethod: dto.paymentMethod,
           paymentStatus: 'awaiting_payment_confirmation',
           vendorPaymentDetail: detail,
+          // S4b — payment-setup snapshot at BOOKING time (same purpose
+          // as the order snapshot; names stripped by the presenter).
+          payDetailsSnapshot: { details: vendor.paymentDetails ?? {}, enabled: vendor.enabledPaymentMethods ?? null },
           visitReason, patientName, followUpOrdinal,
         });
         await tx.save(b);
@@ -5939,6 +6640,13 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no service bookings
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    // S4b — online-pay lock (3 fake-receipt strikes): service bookings
+    // are prepaid-only, so a locked customer cannot book at all (same
+    // as createBooking — there is no cash booking path).
+    const svcAccount = await this.users.findOne({ where: { id: user.id } });
+    if (svcAccount?.onlinePayLocked) {
+      throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — الحجوزات دفع مسبق أونلاين بس، فمش هتقدر تحجز لحد ما الإدارة تراجع حسابك');
+    }
     if (!dto.productId) throw new BadRequestException('productId is required for a service booking');
     // R55: a non-UUID productId must 400 like an unknown product UUID here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Product not found for this vendor');
@@ -6013,6 +6721,10 @@ export class CommerceService {
       paymentMethod: dto.paymentMethod,
       paymentStatus: 'awaiting_payment_confirmation' as const,
       vendorPaymentDetail: detail,
+      // S4b — snapshot the vendor's payment details at booking creation
+      // (same as createOrder/createBooking): if the vendor changes his
+      // numbers afterwards, the customer sees a clear warning.
+      payDetailsSnapshot: { details: vendor.paymentDetails ?? {}, enabled: vendor.enabledPaymentMethods ?? null },
       notes: dto.notes,
     };
     let created = isLesson
@@ -6377,14 +7089,14 @@ export class CommerceService {
     if (bk.receiptStatus !== 'pending') {
       // No receipt waiting yet: record this declaration's number as
       // the pending evidence for the vendor to confirm (or reject).
-      // Fix round 16 (F3) — the number must not already evidence
-      // another booking or order. (A pending receipt already on THIS
-      // booking keeps its number: the call is idempotent and the
-      // vendor still has exactly one pending receipt to check.)
-      await this.assertReceiptNumberFree('booking', bk.id, receiptNumber);
+      // S4 — per-method normalised uniqueness (rejected frees the
+      // number for the SAME customer only); the soft cross-method
+      // warning rides on the row like the receipt endpoint's.
+      const { crossMethod } = await this.assertReceiptNumberFree('booking', bk.id, receiptNumber, bk.paymentMethod, bk.userId);
       await this.saveReceiptRow(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
-        method: bk.paymentMethod, receiptNumber, amount: declaredAmount, status: 'pending',
+        method: bk.paymentMethod, receiptNumber, receiptNumberNorm: normalizeReceiptRef(receiptNumber),
+        crossMethodDuplicate: crossMethod, amount: declaredAmount, status: 'pending',
       }));
       bk.receiptNumber = receiptNumber;
       bk.receiptMethod = bk.paymentMethod;
@@ -7430,7 +8142,7 @@ export class OrdersController {
    *  confirms (or rejects) it. This is the ONLY customer
    *  payment-confirmation path the frontend uses. */
   @RequirePermissions('orders.create')
-  @Post(':id/receipt') submitReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
+  @Post(':id/receipt') submitReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown; ocrText?: unknown; ocrPayeeName?: unknown; ocrPayeeNumber?: unknown }) {
     return this.svc.submitOrderReceipt(id, u, b ?? {});
   }
   @RequirePermissions('orders.confirm_payment')
@@ -7438,8 +8150,14 @@ export class OrdersController {
     return this.svc.confirmOrderReceipt(id, u);
   }
   @RequirePermissions('orders.confirm_payment')
-  @Post(':id/reject-receipt') rejectReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
-    return this.svc.rejectOrderReceipt(id, u, b?.reason);
+  @Post(':id/reject-receipt') rejectReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string; reasonCode?: string }) {
+    return this.svc.rejectOrderReceipt(id, u, b?.reason, b?.reasonCode);
+  }
+  /** S4b — the customer opens a «نزاع» (dispute) on a payment
+   *  confirmation: a ticket for the owner with all the evidence. */
+  @RequirePermissions('orders.create')
+  @Post(':id/receipt/dispute') disputeReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.openReceiptDispute('order', id, u, b?.reason);
   }
   @RequirePermissions('orders.cancel')
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
@@ -7682,7 +8400,7 @@ export class BookingsController {
    *  confirms (or rejects) it. This is the ONLY customer
    *  payment-confirmation path the frontend uses. */
   @RequirePermissions('bookings.create')
-  @Post(':id/receipt') submitReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
+  @Post(':id/receipt') submitReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown; ocrText?: unknown; ocrPayeeName?: unknown; ocrPayeeNumber?: unknown }) {
     return this.svc.submitBookingReceipt(id, u, b ?? {});
   }
   @RequirePermissions('bookings.confirm_payment')
@@ -7690,8 +8408,14 @@ export class BookingsController {
     return this.svc.confirmBookingReceipt(id, u);
   }
   @RequirePermissions('bookings.confirm_payment')
-  @Post(':id/reject-receipt') rejectReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
-    return this.svc.rejectBookingReceipt(id, u, b?.reason);
+  @Post(':id/reject-receipt') rejectReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string; reasonCode?: string }) {
+    return this.svc.rejectBookingReceipt(id, u, b?.reason, b?.reasonCode);
+  }
+  /** S4b — the customer opens a «نزاع» (dispute) on a booking
+   *  payment confirmation (same rule as orders). */
+  @RequirePermissions('bookings.create')
+  @Post(':id/receipt/dispute') disputeReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.openReceiptDispute('booking', id, u, b?.reason);
   }
   @RequirePermissions('bookings.cancel')
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
@@ -7755,6 +8479,25 @@ export class PaymentsController {
    *  permissions (the vendor role holds both; customers 403). */
   @RequirePermissions('orders.confirm_payment', 'bookings.confirm_payment')
   @Get('pending-receipts') pendingReceipts(@CurrentUser() u: AuthedUser) { return this.svc.listPendingReceipts(u); }
+  /** S4b — owner-only manual sweep of the 1-hour escalation: escalate
+   *  every still-pending receipt older than `olderThanHours` (default
+   *  1) that the owner has not been notified about yet. The daily
+   *  task runs the same sweep automatically; this endpoint exists so
+   *  the owner can force it (and so the e2e test can prove the
+   *  escalation with olderThanHours: 0 instead of waiting an hour). */
+  @RequirePermissions('orders.confirm_payment', 'bookings.confirm_payment')
+  @Post('admin/escalate-stale-receipts') escalateStale(@CurrentUser() u: AuthedUser, @Body() b: { olderThanHours?: number }) {
+    return this.svc.escalateStaleReceipts(b?.olderThanHours ?? undefined);
+  }
+  /** S4b — the OWNER resolves a receipt dispute (upheld = the
+   *  customer was right: payment confirmed, wrongful-reject strike
+   *  when the vendor had rejected it). Owner-only (the service
+   *  enforces the admin role — a vendor must never resolve a dispute
+   *  about his own receipts). */
+  @RequirePermissions('orders.confirm_payment', 'bookings.confirm_payment')
+  @Post('admin/disputes/:ticketId/resolve') resolveDispute(@Param('ticketId') ticketId: string, @CurrentUser() u: AuthedUser, @Body() b: { upheld?: boolean; note?: string }) {
+    return this.svc.resolveReceiptDispute(ticketId, u, b?.upheld === true, b?.note);
+  }
 }
 
 @Controller('deliveries')
@@ -7897,7 +8640,7 @@ export class WalletController {
     Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
-    ServiceRequest, ServiceRequestQuote,  ])],
+    ServiceRequest, ServiceRequestQuote, SupportTicket, ])],
   providers: [CommerceService],
   controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, ReceiptsController, WalletController],
   exports: [CommerceService],

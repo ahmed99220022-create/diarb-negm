@@ -1328,7 +1328,7 @@ export class ResetService {
         const needsPayment = section.kind === 'order' || section.kind === 'booking' || section.kind === 'service_booking';
         if (vendor && needsPayment) {
           await this.catalog.updatePaymentDetails(vendor.id, admin, {
-            paymentDetails: { wallets: { vodafone: DEMO_VODAFONE_NUMBER } },
+            paymentDetails: { wallets: { vodafone: DEMO_VODAFONE_NUMBER }, walletNames: { vodafone: 'تاجر تجريبي' } },
             enabledPaymentMethods: ['vodafone_cash', 'cash_on_delivery'],
           } as never);
         }

@@ -101,11 +101,22 @@ export type EmployeeAccountStatus = 'active' | 'suspended' | 'terminated';
 
 /** Vendor direct-payment details (Ahmed 2026-11-25 20:07).
  *  The vendor registers ONLY the methods he actually has. Money goes
- *  DIRECTLY to the vendor — the platform never holds customer money. */
+ *  DIRECTLY to the vendor — the platform never holds customer money.
+ *  S4b (Ahmed) — every method carries TWO fields: the NUMBER and the
+ *  NAME as it appears on the wallet/account (the account-holder name
+ *  the payer sees when paying). The name is required with the number:
+ *  the system checks the OCR-read recipient name against it. The name
+ *  NEVER leaves the server for a customer — customer-facing reads
+ *  return numbers only (see paymentDetailForMethod: {method,label,value}).
+ *  Legacy rows with a number but no name skip the name check quietly
+ *  (no false warning) and the vendor is nudged to complete the name. */
 export interface PaymentDetails {
   bankAccount?: string;
+  bankAccountName?: string;
   wallets?: { vodafone?: string; etisalat?: string; orange?: string };
+  walletNames?: { vodafone?: string; etisalat?: string; orange?: string };
   instapay?: string;
+  instapayName?: string;
 }
 
 /** The ONLY direct-payment methods (customer transfers from his own app). */
@@ -139,6 +150,27 @@ export function paymentDetailForMethod(
     case 'orange_cash': return d.wallets?.orange ? { method, label: 'Orange Cash', value: d.wallets.orange } : null;
     case 'instapay': return d.instapay ? { method, label: 'InstaPay', value: d.instapay } : null;
     case 'bank_transfer': return d.bankAccount ? { method, label: 'Bank account', value: d.bankAccount } : null;
+    default: return null;
+  }
+}
+
+/** S4b — the REGISTERED account-holder name for one method, or null
+ *  when the vendor never recorded it (legacy rows) or the method is
+ *  explicitly disabled. Used ONLY by the vendor himself, the owner,
+ *  and the server-side OCR payee check — never returned to a customer. */
+export function paymentDetailNameForMethod(
+  method: PaymentMethod,
+  d: PaymentDetails | null | undefined,
+  enabled?: PaymentMethod[] | null,
+): string | null {
+  if (!d) return null;
+  if (enabled && !enabled.includes(method)) return null;
+  switch (method) {
+    case 'vodafone_cash': return d.walletNames?.vodafone?.trim() || null;
+    case 'etisalat_cash': return d.walletNames?.etisalat?.trim() || null;
+    case 'orange_cash': return d.walletNames?.orange?.trim() || null;
+    case 'instapay': return d.instapayName?.trim() || null;
+    case 'bank_transfer': return d.bankAccountName?.trim() || null;
     default: return null;
   }
 }
@@ -234,6 +266,15 @@ export function validateVendorPaymentSave(
     if (detail && !paymentMethodValueValid(m, detail.value)) {
       return `Invalid number for payment method '${m}'`;
     }
+    // S4b (Ahmed) — the account-holder NAME is mandatory with the
+    // number: the OCR payee check compares the receipt's recipient
+    // name against it. A number without a name is refused on save
+    // (legacy rows already stored without a name keep working — the
+    // name check simply skips them — but any fresh save must complete
+    // the name, so legacy gaps close the next time the vendor edits).
+    if (detail && !paymentDetailNameForMethod(m, details, enabled ?? null)) {
+      return `Payment method '${m}' requires the account-holder name as it appears on the wallet/account`;
+    }
   }
   return null;
 }
@@ -314,6 +355,22 @@ export class User {
    *  owner account can never be switched off. POST /ads enforces it
    *  server-side on every create. */
   @Column({ default: true }) canAds!: boolean;
+  /** S4b — fake-receipt strikes: how many of this customer's payment
+   *  confirmations were rejected AS FAKE (reasonCode 'fake' — a forged
+   *  / someone-else's receipt, not a merely unclear one). 2 strikes →
+   *  flagged for the owner; 3rd → online payment locked (cash only)
+   *  until the owner reviews (POST /admin/users/:id/unlock-online-pay).
+   *  Every strike is also an audit-log row (customer.receipt_strike).
+   *  Added by synchronize (house style, no SQL migration). */
+  @Column({ default: 0 }) receiptFraudStrikes!: number;
+  /** S4b — online payment locked for this customer (cash only): set
+   *  automatically on the 3rd fake-receipt strike; cleared only by the
+   *  owner. Enforced server-side at order/booking creation with a
+   *  direct method AND at receipt submission; /auth/me exposes it so
+   *  the UI hides online methods for a locked customer. */
+  @Column({ default: false }) onlinePayLocked!: boolean;
+  @Column({ type: 'timestamptz', nullable: true }) onlinePayLockedAt?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) onlinePayLockReason?: string | null;
   /** Custom staff role (e.g. vendor receptionist with limited permissions).
    *  When set, the user's effective permissions come from this role instead
    *  of the base role — Ahmed manages these roles from the admin panel. */
@@ -429,6 +486,14 @@ export class Vendor {
    *  column makes TypeORM infer `Object` and refuse to boot).
    *  No SQL migration (house style: synchronize: true). */
   @Column({ type: 'jsonb', nullable: true }) enabledPaymentMethods!: PaymentMethod[] | null;
+  /** S4b — wrongful-rejection strikes: how many of this vendor's
+   *  receipt rejections the OWNER later overturned as wrong (dispute
+   *  upheld for the customer, or the receipt confirmed after a
+   *  vendor rejection). The mirror of the customer's fake-receipt
+   *  strikes — protection runs BOTH ways. 2 strikes → flagged for the
+   *  owner (audit row vendor.wrongful_reject_strike). Added by
+   *  synchronize (house style, no SQL migration). */
+  @Column({ default: 0 }) wrongfulRejectStrikes!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) ratingAvg!: number;
   @Column({ default: 0 }) ratingCount!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
@@ -532,6 +597,15 @@ export class Order {
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
   /** Snapshot of ONLY the chosen method's vendor payment detail (audit + re-display). */
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
+  /** S4b — full snapshot of the vendor's payment setup at ORDER time:
+   *  `{ details: PaymentDetails, enabled: PaymentMethod[] | null }`.
+   *  The pay modal compares the vendor's CURRENT details against
+   *  this snapshot: if the vendor changed his payment details after
+   *  the order, the customer sees a clear warning BEFORE paying
+   *  («بيانات دفع التاجر اتغيرت بعد الطلب — راجع الرقم قبل الدفع»).
+   *  Names are stripped before the snapshot reaches the customer.
+   *  Added by synchronize (house style, no SQL migration). */
+  @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) subtotal!: number;
   /** Fix round 2 (D7) — server-side coupons: the discount the server
    *  computed at creation from the coupon code (never a client claim),
@@ -807,6 +881,11 @@ export class Booking {
   @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string } | null;
+  /** S4b — full snapshot of the vendor's payment setup at BOOKING
+   *  time (same purpose as Order.payDetailsSnapshot: warn the
+   *  customer if the vendor changed his payment details after the
+   *  booking was created). Added by synchronize (house style). */
+  @Column({ type: 'jsonb', nullable: true }) payDetailsSnapshot?: { details: PaymentDetails; enabled: PaymentMethod[] | null } | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -1002,6 +1081,13 @@ export class PlanPriceHistory {
 @Index(['vendorId'])
 @Index(['subscriptionId'])
 @Index(['status'])
+// S4 — same normalised per-method uniqueness as PaymentReceipt
+// (vendor subscription/commission receipts share the fraud surface:
+// the same old reference could re-prove a second month's fee).
+@Index('IDX_sub_receipts_live_method_ref', ['method', 'receiptNumberNorm'], {
+  unique: true,
+  where: `"status" IN ('pending','confirmed') AND "receiptNumberNorm" IS NOT NULL`,
+})
 export class SubscriptionPaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -1023,6 +1109,10 @@ export class SubscriptionPaymentReceipt {
   // reflect-metadata report Object and TypeORM refuses to boot
   // (DataTypeNotSupportedError — caught by the timestamptz spec).
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** S4 — normalised reference, the dedup key (same rule as
+   *  PaymentReceipt.receiptNumberNorm). Backfilled by the S4
+   *  migration. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
   @Column() submittedBy!: string;
   @Column({ type: 'varchar', nullable: true }) rejectReason?: string | null;
@@ -1669,22 +1759,27 @@ export class SeekerProfile {
 @Index(['vendorId'])
 @Index(['userId'])
 @Index(['status'])
-// Fix round 35 (R15 duplicate pair) — DB-level race backstop for the
-// R16 service check (assertReceiptNumberFree, commerce.module.ts).
-// One live receipt number evidences exactly ONE payment: a partial
-// unique index on receiptNumber WHERE status IN ('pending','confirmed').
-// A REJECTED row leaves the index (the number was disproven as a
-// payment, so its rightful record may still prove it — same rule the
-// service check enforces). Same @Index({unique, where}) pattern as the
-// Booking double-booking guard and the ViewingRequest guard in this
-// file. WARNING — deploy order: this index can only be built AFTER the
-// live R15 duplicate pair (R15BU-RCPT-7103 pending twice) is cleaned;
-// synchronize would fail the boot while the pair exists (see the
-// pre-boot detector in main.ts, which fails fast with the numbers).
-// Cleanup + live runbook: backend/migrations/r35-receipt-partial-unique-index.sql.
-@Index('IDX_payment_receipts_live_receipt_number', ['receiptNumber'], {
+// S4 — the R35 index is REPLACED (same deploy discipline: drop the
+// old index in backend/migrations/s4-receipt-antifraud.sql BEFORE
+// synchronize runs, and the pre-boot detector in main.ts checks the
+// new (method, normalised) key). Two partial unique indexes now:
+// (1) (method, receiptNumberNorm) WHERE status IN ('pending',
+// 'confirmed') AND norm IS NOT NULL — the S4 rule: a reference
+// never repeats WITHIN a payment method (a live pair across two
+// DIFFERENT methods is legal and gets only a soft warning flag).
+// (2) receiptPhotoHash WHERE status IN ('pending','confirmed') AND
+// hash IS NOT NULL — the same receipt IMAGE can never prove two live
+// payments, across ALL methods. A REJECTED row leaves both indexes,
+// so a rejected number/photo is freed FOR THE SAME CUSTOMER ONLY —
+// the service check (assertReceiptNumberFree) additionally forbids
+// another customer from ever reusing a rejected number.
+@Index('IDX_payment_receipts_live_method_ref', ['method', 'receiptNumberNorm'], {
   unique: true,
-  where: `"status" IN ('pending','confirmed')`,
+  where: `"status" IN ('pending','confirmed') AND "receiptNumberNorm" IS NOT NULL`,
+})
+@Index('IDX_payment_receipts_live_photo_hash', ['receiptPhotoHash'], {
+  unique: true,
+  where: `"status" IN ('pending','confirmed') AND "receiptPhotoHash" IS NOT NULL`,
 })
 export class PaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -1703,9 +1798,40 @@ export class PaymentReceipt {
    *  index above is unaffected: Postgres treats NULLs as distinct, so
    *  NULL numbers never collide with each other or with a real number. */
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
+  /** S4 — normalised reference (trim, strip spaces/dashes/dots,
+   *  Arabic-Indic digits → Western, uppercase): the dedup key. The
+   *  variants «123 456» / «123-456» / «123456» all normalise to one
+   *  value, so editing the spacing cannot bypass the uniqueness
+   *  check. Backfilled from receiptNumber by the S4 migration. */
+  @Column({ type: 'varchar', nullable: true }) receiptNumberNorm?: string | null;
   /** R60 — receipt photo (Supabase public URL), same shape as the
    *  Order/Booking snapshot columns. */
   @Column({ type: 'text', nullable: true }) receiptPhotoUrl?: string | null;
+  /** S4 — SHA-256 hex of the uploaded receipt file bytes. NULL when
+   *  the photo could not be fetched for hashing (fail-open: the
+   *  uniqueness check skips a NULL hash, never blocks the customer).
+   *  The live-photo-hash index rejects any second live receipt with
+   *  the same image, even if the reference number was edited. */
+  @Column({ type: 'varchar', length: 64, nullable: true }) receiptPhotoHash?: string | null;
+  /** S4 follow-up 1 — soft warning: this reference already exists
+   *  under a DIFFERENT payment method (same number, other method).
+   *  Never rejects — the reviewer (vendor/owner) sees «الرقم ده ظهر
+   *  قبل كده مع وسيلة دفع تانية — راجع الإيصال» in the row itself. */
+  @Column({ default: false }) crossMethodDuplicate!: boolean;
+  /** S4b — STRONG warning: the OCR-read recipient name on the
+   *  receipt does NOT match the vendor's registered account-holder
+   *  name. WARNING ONLY (Ahmed, explicit): the confirmation and the
+   *  order proceed completely normally — no automatic rejection of
+   *  any kind; the vendor decides himself (confirm/reject manually)
+   *  and the owner sees the same flag. payeeMismatchDetail names the
+   *  mismatch reason (e.g. 'name_mismatch' / 'number_mismatch'). */
+  @Column({ default: false }) payeeMismatch!: boolean;
+  @Column({ type: 'varchar', nullable: true }) payeeMismatchDetail?: string | null;
+  /** S4b — when the owner was last notified about this receipt's
+   *  1-hour escalation (guard: the daily task notifies once per
+   *  receipt; a manual sweep re-notifies only when the guard is
+   *  cleared). NULL = never escalated/notified. */
+  @Column({ type: 'timestamptz', nullable: true }) escalationNotifiedAt?: Date | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'confirmed' | 'rejected';
   @Column({ nullable: true }) rejectReason?: string;
@@ -1835,6 +1961,14 @@ export class RefundRequest {
   /** True when the amount includes the delivery fee (vendor-refused
    *  paid orders and preparing-stage orders refund the fee too). */
   @Column({ default: false }) deliveryFeeIncluded!: boolean;
+  /** S4b — the refund goes back on the SAME payment method and the
+   *  SAME original reference ONLY (snapshotted from the confirmed
+   *  receipt at request time). The payout can never be redirected to
+   *  another account: the owner/vendor sees these two values on the
+   *  refund row, and the audit log records them. NULL for refunds
+   *  created before S4b or for cash orders (no reference exists). */
+  @Column({ type: 'varchar', nullable: true }) originalMethod?: string | null;
+  @Column({ type: 'varchar', nullable: true }) originalReference?: string | null;
   /** Rules-engine key (booking_full_24h, field_half_48_24h, …). */
   @Column({ type: 'varchar' }) rule!: string;
   @Column({ nullable: true }) ruleLabelAr?: string;

@@ -14,10 +14,11 @@ import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
-  Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+  Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee,
 } from '../entities';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS } from '../delivery-math';
+import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -252,6 +253,9 @@ export class PeopleService {
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
     @InjectRepository(SubscriptionPayment) private payments: Repository<SubscriptionPayment>,
     @InjectRepository(SubscriptionPaymentReceipt) private subReceipts: Repository<SubscriptionPaymentReceipt>,
+    // S4 — cross-table receipt-number check: a subscription/commission
+    // receipt number must not already evidence a customer payment.
+    @InjectRepository(PaymentReceipt) private paymentReceipts: Repository<PaymentReceipt>,
     @InjectRepository(AppConfig) private appConfig: Repository<AppConfig>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
@@ -3111,6 +3115,65 @@ export class PeopleService {
     }));
     return this.getOwnerPaymentDetails();
   }
+  /** S4 — subscription/commission receipt-number uniqueness (these
+   *  two submit paths had NO check at all). The key is (method,
+   *  normalised reference) within the subscription-receipts table,
+   *  PLUS a cross-table check against customer payment receipts
+   *  (payment_receipts): a number that already evidences a customer
+   *  payment cannot re-prove a subscription/commission payment.
+   *  Method codes differ between the tables ('wallet' here vs
+   *  'vodafone_cash'/'etisalat_cash'/'orange_cash' there), so the
+   *  cross-table match is by COMPATIBLE method. Same rules as the
+   *  customer flow: live row = 409 «رقم المرجع ده مستخدم قبل كده»;
+   *  rejected row frees the number for the SAME submitter only. */
+  private async assertSubReceiptNumberFree(
+    kind: 'subscription' | 'commission',
+    vendorId: string,
+    receiptNumber: string,
+    method: string,
+    submittedBy: string,
+  ) {
+    const norm = normalizeReceiptRef(receiptNumber);
+    if (!norm) return;
+    const rows = await this.subReceipts.find({ where: { receiptNumberNorm: norm } });
+    const clash = rows.find((r) => r.method === method && r.status !== 'rejected'
+      && !(r.kind === kind && r.vendorId === vendorId));
+    if (clash) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected'
+      && !(r.kind === kind && r.vendorId === vendorId));
+    if (rejectedSameMethod && rejectedSameMethod.submittedBy !== submittedBy) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    // Cross-table: the same number proving a customer payment.
+    const compatible = (m: string) =>
+      method === 'wallet' ? ['vodafone_cash', 'etisalat_cash', 'orange_cash'].includes(m)
+        : method === 'instapay' ? m === 'instapay'
+        : method === 'bank_transfer' ? m === 'bank_transfer' : false;
+    const customerRows = await this.paymentReceipts.find({ where: { receiptNumberNorm: norm } });
+    const customerClash = customerRows.find((r) => compatible(r.method) && r.status !== 'rejected');
+    if (customerClash) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+    const customerRejected = customerRows.find((r) => compatible(r.method) && r.status === 'rejected');
+    if (customerRejected && customerRejected.userId !== submittedBy) {
+      throw new ConflictException({
+        error: 'DUPLICATE_RECEIPT_NUMBER',
+        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
+      });
+    }
+  }
+
   /** R35 (D-1) — the merchant submits the evidence of a subscription
    *  payment he made outside the app. NOTHING is written to the money
    *  ledger here: the row stays 'pending' until the owner confirms it
@@ -3150,9 +3213,14 @@ export class PeopleService {
     if (paidMonths.has(this.monthOf(new Date()))) {
       throw new ConflictException('This month is already paid for this vendor');
     }
+    // S4 — the number must not already evidence another payment
+    // (same method, normalised; rejected frees it for the same
+    // submitter only; cross-table check against customer receipts).
+    if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
     const saved = await this.subReceipts.save(this.subReceipts.create({
       vendorId, subscriptionId: (s as any).id ?? null, kind: 'subscription', amount: amountMonthly, method,
-      receiptNumber: receiptNumber || null, status: 'pending', submittedBy: user.id,
+      receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
+      status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -3207,9 +3275,12 @@ export class PeopleService {
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
     if (pending) throw new ConflictException('A commission payment receipt is already pending confirmation for this vendor');
+    // S4 — same uniqueness rule as the subscription path.
+    if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
     const saved = await this.subReceipts.save(this.subReceipts.create({
       vendorId, subscriptionId: null, kind: 'commission', amount, method,
-      receiptNumber: receiptNumber || null, status: 'pending', submittedBy: user.id,
+      receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
+      status: 'pending', submittedBy: user.id,
     }));
     // Notify the owner (every active admin) — he must confirm it.
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -4426,7 +4497,7 @@ export class NotificationsController {
   imports: [TypeOrmModule.forFeature([
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
-    Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket,
+    Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
     DeliveryFee,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],

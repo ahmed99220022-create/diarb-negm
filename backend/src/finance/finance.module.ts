@@ -841,6 +841,10 @@ export class FinanceService {
       id: string; vendorId: string | null;
       date: string; time: string; kind: 'receipt' | 'subscription' | 'ad' | 'refund' | 'cost' | 'order';
       label: string; amount: number; direction: 'in' | 'out'; ref: string | null; actorName: string | null;
+      // S4 — the confirmed receipt's reference number + payment
+      // method as structured fields (the label already carried the
+      // number as text; the owner/vendor reports read these).
+      receiptNumber?: string | null; method?: string | null;
     };
     const rows: Row[] = [];
     const push = (r: Row) => rows.push(r);
@@ -879,6 +883,7 @@ export class FinanceService {
           label: `إيصال مؤكد ${r.receiptNumber ?? 'بدون رقم'} — ${ref ?? ''}`,
           amount: round2(Number(r.amount)), direction: 'in', ref,
           actorName: r.confirmedBy ? confirmerById.get(r.confirmedBy)?.fullName ?? null : null,
+          receiptNumber: r.receiptNumber ?? null, method: r.method,
         });
       }
     }

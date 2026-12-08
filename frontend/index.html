@@ -1421,6 +1421,10 @@ function applyMe(me){
   S.meRole = me.role || null;
   S.isOwner = (me.role === 'admin');
   S.currentCustomerId = me.id;
+  /* S4b — الدفع أونلاين مقفول على الحساب (3 مخالفات إيصالات مزيّفة):
+     نافذة الدفع تعرض تنبيهًا وتقبل الكاش بس. */
+  S.onlinePayLocked = !!me.onlinePayLocked;
+  S.receiptFraudStrikes = Number(me.receiptFraudStrikes || 0);
   S.account = {status: 'active', name: me.fullName || '', email: me.email || '', phone: me.phone || '', code: '', customerId: me.id, gender: me.gender || null, canReview: (me.canReview !== false), activationMethod: me.activationMethod || me.activatedVia || null, activationStatus: me.activationStatus || null};
   upsertSessionCustomer(me);
   /* حقول الجلسة الجديدة التي يعيدها الخادم في كل رد مصادقة: سجل الموظف المرتبط
@@ -4542,6 +4546,17 @@ function r63StoredValue(b, input){
   if(input === 'instapay') return d.instapay || '';
   return w[input] || '';
 }
+/* S4b — الاسم المسجّل لطريقة رقمية (اسم صاحب الحساب كما يظهر عند
+   الدفع): المحافظ من walletNames، إنستا باي من instapayName، البنك
+   من bankAccountName. فارغ = بيانات قديمة بلا اسم (المطابقة تتخطاها
+   بهدوء مع تنبيه للتاجر يكمل الاسم). */
+function r63StoredName(b, input){
+  var d = (b && b.paymentDetails) || {};
+  var w = d.walletNames || {};
+  if(input === 'bank') return d.bankAccountName || '';
+  if(input === 'instapay') return d.instapayName || '';
+  return w[input] || '';
+}
 /* حقول طرق الدفع الست (مربع تفعيل + رقم) — تُستخدم في تبويب بيانات
    الدفع (prefix 'vpd') ونافذة تعديل المالك (prefix 'w45') بالقيم
    نفسها. الطريقة المقفولة: حقلها معطّل (رمادي) لكن الرقم المحفوظ
@@ -4554,8 +4569,13 @@ function r63PayFieldsHTML(b, prefix){
     if(!m.input) return '<div class="field">' + cb + '<span class="small muted">يُحصَّل نقدًا عند التسليم — بلا رقم تحويل.</span></div>';
     var val = r63StoredValue(b, m.input);
     var hintShow = (!on && val) ? '' : 'none';
+    /* S4b — حقل الاسم إجباري مع الرقم: اسم صاحب الحساب كما يظهر على
+       المحفظة/الحساب عند الدفع (العميل يرى الرقم بس — الاسم لا يظهر
+       له أبدًا؛ النظام يقارن به اسم المستلم في الإيصال كتأكيد إضافي). */
+    var nm = r63StoredName(b, m.input);
     return '<div class="field">' + cb
       + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '"' + (on ? '' : ' disabled') + ' />'
+      + '<input id="' + prefix + '-name-' + m.input + '" value="' + esc(nm) + '" placeholder="اسم صاحب الحساب كما يظهر عند الدفع (مثال: محمد أحمد)"' + (on ? '' : ' disabled') + ' />'
       + '<span class="small muted" id="' + prefix + '-hint-' + m.code + '" style="display:' + hintShow + '">محفوظ — فعّله لعرضه</span></div>';
   }).join('');
 }
@@ -4566,9 +4586,11 @@ function r63SyncPayInput(prefix, code){
   if(!m || !m.input) return;
   var cb = document.getElementById(prefix + '-en-' + code);
   var inp = document.getElementById(prefix + '-' + m.input);
+  var nmInp = document.getElementById(prefix + '-name-' + m.input);
   var hint = document.getElementById(prefix + '-hint-' + code);
   var on = !!(cb && cb.checked);
   if(inp) inp.disabled = !on;
+  if(nmInp) nmInp.disabled = !on;
   if(hint) hint.style.display = (!on && inp && inp.value.trim()) ? '' : 'none';
 }
 /* تغيير مربع تفعيل: إلغاء تفعيل آخر طريقة مفعّلة مرفوض — لازم تفضل
@@ -4589,16 +4611,24 @@ function r63OnPayToggle(prefix, code, el){
 function r63ReadPayForm(prefix){
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var bank = v(prefix + '-bank'), vf = v(prefix + '-vodafone'), et = v(prefix + '-etisalat'), orr = v(prefix + '-orange'), ip = v(prefix + '-instapay');
+  /* S4b — أسماء أصحاب الحسابات (إجبارية مع الأرقام، انظر التحقق). */
+  var bankName = v(prefix + '-name-bank'), vfName = v(prefix + '-name-vodafone'), etName = v(prefix + '-name-etisalat'), orName = v(prefix + '-name-orange'), ipName = v(prefix + '-name-instapay');
   var pd = {};
   if(bank) pd.bankAccount = bank;
+  if(bankName) pd.bankAccountName = bankName;
   if(vf || et || orr) pd.wallets = {};
   if(vf) pd.wallets.vodafone = vf;
   if(et) pd.wallets.etisalat = et;
   if(orr) pd.wallets.orange = orr;
+  if(vfName || etName || orName) pd.walletNames = {};
+  if(vfName) pd.walletNames.vodafone = vfName;
+  if(etName) pd.walletNames.etisalat = etName;
+  if(orName) pd.walletNames.orange = orName;
   if(ip) pd.instapay = ip;
+  if(ipName) pd.instapayName = ipName;
   var enabled = [];
   R63_METHODS.forEach(function(m){ var cb = document.getElementById(prefix + '-en-' + m.code); if(cb && cb.checked) enabled.push(m.code); });
-  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}};
+  return {pd: pd, enabled: enabled, vals: {bank: bank, vodafone: vf, etisalat: et, orange: orr, instapay: ip}, names: {bank: bankName, vodafone: vfName, etisalat: etName, orange: orName, instapay: ipName}};
 }
 /* تحقق قبل أي طلب للخادم (نمط saveAddressForm): طريقة مفعّلة لازم
    يكون لها رقم صحيح الشكل؛ رسالة لكل حقل والتبويب/النافذة يفضلان مكانهما. */
@@ -4621,6 +4651,10 @@ function r63ValidatePayForm(f){
     if(f.enabled.indexOf(c.code) === -1) continue;
     if(!c.val){ toast('فعّلت «' + c.label + '» من غير ما تكتب رقمه — اكتب الرقم أو ألغِ التفعيل.', true); return false; }
     if(!c.ok(c.val)){ toast(c.msg, true); return false; }
+    /* S4b — الاسم إجباري مع الرقم: اسم صاحب الحساب كما يظهر عند
+       الدفع (النظام يقارن به اسم المستلم في الإيصال). */
+    var nmKey = (c.code === 'vodafone_cash') ? 'vodafone' : (c.code === 'etisalat_cash') ? 'etisalat' : (c.code === 'orange_cash') ? 'orange' : (c.code === 'instapay') ? 'instapay' : 'bank';
+    if(!(f.names && f.names[nmKey])){ toast('اكتب اسم صاحب الحساب لـ «' + c.label + '» زي ما بيظهر عند الدفع — من غيره النظام مش هيقدر يطابق اسم المستلم في الإيصالات.', true); return false; }
   }
   return true;
 }
@@ -4637,6 +4671,10 @@ function vendorPayDetailsTab(b){
   var dig = enabled.filter(function(m){ return m !== 'cash_on_delivery'; });
   var h = '<section class="card form-card"><h3 style="margin:0 0 4px">بيانات الدفع الخاصة بي <span class="demo-badge">تظهر للمستخدم فقط في سياق الدفع لطلبك</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">سجّل فقط ما تملكه، وفعّل بس الطرق اللي تناسبك — الطريقة المقفولة مش هتظهر للمستخدمين عند الدفع، ورقمها بيفضل محفوظ عندك تقدر تفعّلها تاني في أي وقت من غير ما تكتبه من جديد. ما تسجله هنا هو ما يظهر للمستخدم في شاشة «الدفع المباشر لصاحب النشاط» عند طلبه منك، ويحوّل إليه مباشرة من تطبيقه، ثم تؤكد أنت استلام الدفع من تبويب «مدفوعات نشاطي». المنصة لا تستلم الأموال ولا تحتفظ بها؛ إيراد المنصة الاشتراك الشهري فقط. بياناتك لا تظهر للعامة ولا لأي صاحب نشاط آخر.</p>'
+    /* S4b — تنبيه هادئ: طريقة مسجلة برقم من غير اسم (بيانات قديمة) —
+       المطابقة تتخطاها، فكمّل الاسم عشان النظام يقدر يطابق اسم
+       المستلم في الإيصالات. */
+    + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (الاسم بيظهر لك وللمالك بس، والعميل بيشوف الرقم بس).</span></div>' : ''; })()
     + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يستطيع المستخدمين الدفع المسبق عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — لن يستطيع المستخدمين إتمام أي دفع مسبق إليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
     + '<div class="form-grid">'
     + r63PayFieldsHTML(b, 'vpd')
@@ -7235,6 +7273,11 @@ function w8RefundRowHTML(r, who){
     + (r.deliveryFeeIncluded ? '<span class="small muted"> (شامل رسوم التوصيل المدفوعة أونلاين)</span>' : '')
     + ((r.status==='approved' || r.status==='cash_pending_admin') && r.remainingBalance!=null ? '<span class="small muted"> — المتبقي منه: <b>'+egp(r.remainingBalance)+'</b></span>' : '')
     + '<br /><span class="small">القاعدة: '+esc(r.ruleLabelAr||'')+'</span>'
+    /* S4b (G4, fix-s4-n1) — the refund destination is PINNED to the
+       original payment: show the method + reference on every refund
+       row (owner, vendor, customer). No pin (null) = the original
+       payment was cash / no confirmed receipt exists. */
+    + (r.refundDestination ? '<br /><span class="small">يُرد على نفس وسيلة الدفع الأصلية: <b>'+esc(methodLabel(r.refundDestination.method))+'</b>'+(r.refundDestination.reference ? ' — المرجع <b dir="ltr">'+esc(r.refundDestination.reference)+'</b>' : '')+'</span>' : '')
     + (r.reason ? '<br /><span class="small muted">سبب المستخدم: '+esc(r.reason)+'</span>' : '')
     + (r.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(r.rejectReason||'—')+'</b></span>' : '')
     + (r.proofImageUrl ? '<br /><span class="small">إثبات الدفع النقدي: <a href="'+esc(r.proofImageUrl)+'" target="_blank" rel="noopener">عرض الصورة</a>'+(r.proofNote ? ' — '+esc(r.proofNote) : '')+'</span>' : '')
@@ -7558,7 +7601,7 @@ function adminPendingReceipts(){
     list.forEach(function(r){
       var label = (r.kind==='order' ? 'طلب ' : 'حجز ') + (r.orderNumber||r.bookingNumber||'');
       var srvId = (r.kind==='order' ? r.orderId : r.bookingId) || '';
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+'<br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
         + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
         + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
         /* R64: حذف الإيصال — التبويب payments لا __owner__، فالزر خلف
@@ -8208,7 +8251,7 @@ function vendorPaymentsTab(b){
        يُحلّ UUID الخادم إلى المرآة المحلية؛ بلا مرآة يُخفى الزران ويُعرض تنبيه تحميل. */
     var mir = w8MirrorForReceipt(r);
     var label = (r.kind==='order' ? 'طلب ' : 'حجز ') + (r.orderNumber||r.bookingNumber||'');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+'<br />'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
       + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
       + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — أُرسل: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
       + (mir ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">لم يصلني الدفع</button></div>'
@@ -21661,7 +21704,13 @@ function w3MirrorOrder(o){
     vendorPaymentDetail:o.vendorPaymentDetail||null, serverStatus:o.status,
     amountDueOnline:(o.amountDueOnline!=null ? Number(o.amountDueOnline) : (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : null)),
     walletCreditApplied:(o.walletCreditApplied!=null ? Number(o.walletCreditApplied) : 0),
-    receiptMethod:(o.receiptMethod||o.paymentMethod||null), sizeText:w3ExtractSizeText(o)
+    receiptMethod:(o.receiptMethod||o.paymentMethod||null), sizeText:w3ExtractSizeText(o),
+    /* S4b — لقطة بيانات دفع التاجر وقت الطلب (الأسماء محذوفة من
+       الخادم — العميل يرى الرقم فقط) + هل غيّر التاجر أرقامه بعد
+       الطلب + مهلة الساعة لرد التاجر على الإيصال المعلق. */
+    payDetailsSnapshot:(o.payDetailsSnapshot||null), payDetailsChanged:!!o.payDetailsChanged,
+    receiptDeadlineAt:(o.receiptDeadlineAt||null), receiptEscalated:!!o.receiptEscalated,
+    receiptSubmittedAt:(o.receiptSubmittedAt||null)
   };
   var ex = null;
   S.orders.forEach(function(x){ if(x.serverId===o.id) ex=x; });
@@ -21779,7 +21828,7 @@ function w3MirrorOrphanBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
     customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
   var ex=null; (S.orphanBookings||[]).forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in ob) ex[k]=ob[k]; ex.id=id; return ex; }
   if(!S.orphanBookings) S.orphanBookings=[];
@@ -21812,7 +21861,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
     S.bookings.unshift(bk); return bk;
@@ -21830,7 +21879,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
     S.tableBookings.unshift(tb); return tb;
@@ -21846,7 +21895,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
     S.medAppts.unshift(a); return a;
@@ -21870,7 +21919,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
@@ -21896,7 +21945,7 @@ function w3MirrorBooking(b){
       ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
     var exL=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) exL=x; });
     if(exL){ var idL=exL.id; for(var kL in les) exL[kL]=les[kL]; exL.id=idL; return exL; }
     S.svcBookings.unshift(les); return les;
@@ -21923,7 +21972,7 @@ function w3MirrorServiceBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -22182,6 +22231,157 @@ function w3ValidReceiptNo(v){
   var s = String(v||'').trim();
   return s.length>=4 && s.length<=64 && /^[0-9A-Za-z\-]+$/.test(s) ? s : null;
 }
+/* ================= S4 — OCR لصورة الإيصال (tesseract.js، مجاني، بلا مفتاح) =================
+   عند رفع صورة الإيصال تُقرأ في المتصفح نفسه (tesseract.js v5 من CDN،
+   يُحمَّل كسولًا عند أول صورة — لا CDN في الصفحة أصلًا قبل هذا) ويُملأ
+   حقل رقم الإيصال تلقائيًا بأفضل تطابق — والحقل يبقى قابلًا للتعديل،
+   ولو لم يجد OCR رقمًا يُترك فارغًا للإدخال اليدوي. الـ OCR راحة فقط:
+   قاعدتا الأمان (تفرّد الرقم + بصمة الصورة) تُفرضان في الخادم ولا
+   تعتمدان على الـ OCR أبدًا. النص المقروء + اسم/رقم المستلم يُرسَلان
+   مع الإيصال ليقارن الخادم اسم المستلم بالاسم المسجّل عند التاجر. */
+var W3_OCR = {text: null, ref: null, payeeName: null, payeeNumber: null};
+var __w3TessLoading = null;
+function w3LoadTesseract(){
+  if(window.Tesseract) return Promise.resolve(window.Tesseract);
+  if(__w3TessLoading) return __w3TessLoading;
+  __w3TessLoading = new Promise(function(resolve, reject){
+    var s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = function(){ resolve(window.Tesseract || null); };
+    s.onerror = function(){ __w3TessLoading = null; reject(new Error('تعذّر تحميل مكتبة قراءة الإيصالات')); };
+    document.head.appendChild(s);
+  });
+  return __w3TessLoading;
+}
+/* S4 — نفس تطبيع الخادم (normalizeReceiptRef): مسافات/شرطات/نقط تُحذف،
+   أرقام عربية ← غربية، وأحرف كبيرة — «123 456» و«123-456» رقم واحد. */
+function w3NormalizeReceiptRef(v){
+  if(v == null) return null;
+  var s = String(v).trim().replace(/[\s\-.]/g, '').replace(/[٠-٩]/g, function(d){ return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); }).toUpperCase();
+  return s || null;
+}
+/* S4 — استخراج رقم الإيصال من نص OCR: أنماط وسائل الدفع أولًا
+   (رقم العملية/التحويل/المرجع/الإيصال + Transaction/Reference)، ثم
+   أطول سلسلة أرقام (6–20) مع تخطّي موبايلات 01 والتواريخ. */
+function w3ExtractReceiptRef(text){
+  if(!text) return null;
+  var t = String(text);
+  var m = t.match(/(?:رقم\s*(?:العملية|التحويل|المرجع|الإيصال)|Transaction\s*(?:ID|No\.?)?|Reference\s*(?:No\.?|Number)?|\bRef\b|Receipt\s*(?:No\.?|Number)?)\s*[:#-]?\s*([A-Za-z0-9][A-Za-z0-9\- ]{5,19})/i);
+  if(m){
+    var n = w3NormalizeReceiptRef(m[1]);
+    if(n && n.length >= 6) return n;
+  }
+  var runs = t.match(/\d{6,20}/g) || [];
+  var best = null;
+  runs.forEach(function(r){
+    if(/^01\d{9}$/.test(r)) return; /* موبايل مصري — ليس رقم إيصال */
+    if(!best || r.length > best.length) best = r;
+  });
+  return best;
+}
+/* S4b — استخراج اسم/رقم المستلم من نص OCR (للمطابقة مع الاسم المسجّل
+   عند التاجر — تحذير فقط، لا رفض). */
+function w3ExtractReceiptPayee(text){
+  if(!text) return null;
+  var t = String(text);
+  var m = t.match(/(?:إلى|المستلم|المستفيد|To|Recipient|Beneficiary)\s*[:#-]?\s*([^\n\r]{2,60})/i);
+  var name = null, number = null;
+  if(m){
+    var seg = m[1].trim().replace(/\s{2,}.*$/, '');
+    var nm = seg.match(/01\d{9}/);
+    if(nm){ number = nm[0]; seg = seg.replace(nm[0], '').trim(); }
+    if(seg) name = seg;
+  }
+  if(!number){
+    var mob = t.match(/01\d{9}/);
+    if(mob) number = mob[0];
+  }
+  if(!name){
+    var ip = t.match(/([A-Za-z0-9._-]+@instapay)/i);
+    if(ip) number = ip[1];
+  }
+  return (name || number) ? {name: name, number: number} : null;
+}
+/* S4 — تشغيل OCR على صورة الإيصال المختارة: يُملأ حقل الرقم تلقائيًا
+   فقط إن كان فارغًا (لا يُكتب فوق رقم كتبه المستخدم أبدًا)، ويُحفظ
+   النص + المستلم في W3_OCR ليُرسَلا مع الإيصال. فشل التحميل/القراءة
+   صامت — المستخدم يكتب الرقم يدويًا كالعادة. */
+function w3OcrReceiptPhoto(file){
+  if(!file) return;
+  var note = document.getElementById('w3-ocr-note');
+  if(note) note.textContent = 'جارٍ قراءة رقم الإيصال من الصورة…';
+  w3LoadTesseract().then(function(T){
+    if(!T) throw new Error('no tesseract');
+    return T.recognize(file, 'ara+eng');
+  }).then(function(res){
+    var text = (res && res.data && res.data.text) || '';
+    var ref = w3ExtractReceiptRef(text);
+    var payee = w3ExtractReceiptPayee(text);
+    W3_OCR = {text: text.slice(0, 4000), ref: ref, payeeName: payee ? payee.name : null, payeeNumber: payee ? payee.number : null};
+    var inp = document.getElementById('w3-receipt-no');
+    if(ref && inp && !inp.value.trim()){
+      inp.value = ref;
+      try{ w3RefreshReceiptSubmit(); }catch(e){}
+      if(note) note.textContent = 'تمت قراءة رقم الإيصال تلقائيًا من الصورة — راجعه قبل الإرسال.';
+    } else if(note) {
+      note.textContent = ref ? '' : 'لم نستطع قراءة رقم من الصورة — اكتب رقم الإيصال يدويًا.';
+    }
+  }).catch(function(){
+    if(note) note.textContent = '';
+    W3_OCR = {text: null, ref: null, payeeName: null, payeeNumber: null};
+  });
+}
+/* S4b — شارات تحذير صف تأكيد الدفع (مالك + تاجر): رقم ظهر قبل كده مع
+   وسيلة دفع تانية (تحذير ليّن) + اسم/رقم مستلم مختلف عن المسجّل عند
+   التاجر (تحذير قوي — تنبيه فقط، القرار بيد التاجر) + تصعيد مهلة الساعة. */
+function w3ReceiptRowBadges(r){
+  var h = '';
+  if(r && r.crossMethodDuplicate) h += ' <span class="pill pill-conf" title="الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال">⚠️ رقم ظهر مع وسيلة تانية</span>';
+  if(r && r.payeeMismatch) h += ' <span class="pill pill-late" title="اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عند التاجر — راجع الإيصال قبل ما تأكد">⚠️ اسم المستلم مختلف</span>';
+  if(r && r.receiptEscalated) h += ' <span class="pill pill-late">⏰ متأخر — عدى ساعة من غير رد</span>';
+  else if(r && r.receiptDeadlineAt) h += ' <span class="pill pill-conf">مهلة الرد حتى ' + esc(w3FmtCairo(r.receiptDeadlineAt)) + '</span>';
+  return h;
+}
+/* S4b — زر «فتح نزاع» للعميل على تأكيد دفع: شكوى عند المالك بكل الأدلة. */
+function w3OpenReceiptDispute(serverId, kind){
+  if(!serverId) return;
+  var reason = '';
+  try{ reason = (window.prompt && prompt('اكتب سبب النزاع باختصار (اختياري):', '')) || ''; }catch(e){ reason = ''; }
+  var path = (kind === 'order' || kind === 'rx') ? '/orders/' + serverId + '/receipt/dispute' : '/bookings/' + serverId + '/receipt/dispute';
+  apiPost(path, {reason: reason || undefined}).then(function(res){
+    toast('اتفتح نزاع على تأكيد الدفع — التذكرة ' + (res && res.ticketNumber ? res.ticketNumber : '') + ' عند المالك وهيراجع الأدلة.');
+    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+    else try{ render(); }catch(e){}
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر فتح النزاع — حاول مجددًا.', true); });
+}
+/* S4b — سبب رفض الإيصال (التاجر): «مزيّف» بيحسب مخالفة على العميل
+   (مخالفتان = تنبيه للمالك، التالتة = قفل الدفع أونلاين)؛ باقي الأسباب
+   بلا مخالفة — صورة مش واضحة مش تزوير. */
+function w3AskRejectReason(refType, refId){
+  var ent = null;
+  try{ ent = w3FindMirror(refType, refId); }catch(e){}
+  if(!ent){ [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l||[]).forEach(function(x){ if(x.id===refId) ent = x; }); }); }
+  if(!ent || !ent.serverId){ markPaymentNotReceived(refType, refId); return; }
+  var isOrderKind = (refType==='order' || refType==='rx');
+  var path = isOrderKind ? '/orders/'+ent.serverId+'/reject-receipt' : '/bookings/'+ent.serverId+'/reject-receipt';
+  var doReject = function(code, reason){
+    apiPost(path, {reason: reason, reasonCode: code}).then(function(res){
+      if(isOrderKind){ if(refType==='rx') w3MirrorRxOrder(res); else w3MirrorOrder(res); } else w3MirrorBooking(res);
+      toast('رُفض الإيصال — عاد الطلب/الحجز إلى «بانتظار الدفع» ليرسل صاحبه رقمًا صحيحًا.');
+      if(typeof w8LoadPendingReceipts === 'function') w8LoadPendingReceipts(true).then(function(){ try{ render(); }catch(e){} });
+      else try{ render(); }catch(e){}
+    }).catch(function(e){ toast((e&&e.message)||'تعذّر رفض الإيصال — حاول مجددًا.', true); });
+  };
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رفض الإيصال — ليه؟</h3>'
+    + '<p style="margin-top:0">اختار سبب الرفض — السبب «مزيّف» بس هو اللي بيحسب مخالفة على العميل (مخالفتان = تنبيه للمالك، التالتة = قفل الدفع أونلاين).</p>'
+    + '<div class="form-actions" style="flex-direction:column;align-items:stretch;gap:8px">'
+    + '<button class="btn btn-danger" onclick="closeModal();window.__w3DoReject && window.__w3DoReject(\'fake\',\'إيصال مزيف أو لعملية دفع تانية\')">إيصال مزيّف / مش بتاع الطلب ده</button>'
+    + '<button class="btn btn-ghost" onclick="closeModal();window.__w3DoReject && window.__w3DoReject(\'wrong_number\',\'رقم الإيصال غلط\')">رقم الإيصال غلط</button>'
+    + '<button class="btn btn-ghost" onclick="closeModal();window.__w3DoReject && window.__w3DoReject(\'wrong_amount\',\'المبلغ غلط\')">المبلغ غلط</button>'
+    + '<button class="btn btn-ghost" onclick="closeModal();window.__w3DoReject && window.__w3DoReject(\'unclear\',\'صورة الإيصال مش واضحة\')">صورة الإيصال مش واضحة</button>'
+    + '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+  window.__w3DoReject = doReject;
+}
 /* R60: رقم الإيصال أو صورة الإيصال — أيٌّ منهما دليل دفع كافٍ. */
 function w3HasReceipt(ent){ return !!(ent && (ent.receiptNumber || ent.receiptPhotoUrl)); }
 function w3ReceiptPhotoThumb(url){
@@ -22205,9 +22405,9 @@ function w3RefreshReceiptSubmit(){
 }
 /* R60: اختيار صورة الإيصال أو إزالتها يعيد تقييم زر الإرسال فورًا. */
 var __r60orig_onImgPicked = onImgPicked;
-onImgPicked = function(key, input){ __r60orig_onImgPicked(key, input); try{ w3RefreshReceiptSubmit(); }catch(e){} };
+onImgPicked = function(key, input){ __r60orig_onImgPicked(key, input); try{ w3RefreshReceiptSubmit(); }catch(e){} /* S4 — صورة إيصال: شغّل الـ OCR يملأ رقم الإيصال تلقائيًا. */ try{ if(key==='w3-receipt-photo' && input && input.files && input.files[0]) w3OcrReceiptPhoto(input.files[0]); }catch(e){} };
 var __r60orig_clearImg = clearImg;
-clearImg = function(key){ __r60orig_clearImg(key); try{ w3RefreshReceiptSubmit(); }catch(e){} };
+clearImg = function(key){ __r60orig_clearImg(key); try{ w3RefreshReceiptSubmit(); }catch(e){} /* S4 — مسح الصورة يمسح الـ OCR معاها. */ try{ if(key==='w3-receipt-photo'){ W3_OCR = {text: null, ref: null, payeeName: null, payeeNumber: null}; var n = document.getElementById('w3-ocr-note'); if(n) n.textContent = ''; } }catch(e){} };
 function w3KindOf(ent){
   if(!ent) return 'order';
   if(ent.doctorId || ent.patient) return 'med';
@@ -22312,6 +22512,10 @@ function w3PayDetailHTML(ent, title){
     h += '<div class="notice notice-gold">'+icon('info')+'<span>هذا الطلب بالدفع عند الاستلام — يُحصَّل المبلغ نقدًا عند التسليم، ولا توجد بيانات تحويل.</span></div>';
   } else {
     h += '<div class="notice notice-gold">'+icon('info')+'<span><b>الدفع مباشر لصاحب النشاط:</b> حوّل المبلغ من تطبيقك الخاص (محفظتك / بنكك / إنستا باي) إلى البيانات أدناه — وهذه بيانات الطريقة التي اخترتها فقط.</span></div>'
+      /* S4b — التاجر غيّر بيانات دفعه بعد الطلب: تنبيه واضح قبل الدفع. */
+      + (ent.payDetailsChanged ? '<div class="notice notice-red">'+icon('x')+'<span><b>بيانات دفع التاجر اتغيرت بعد الطلب</b> — الرقم اللي هتحوّل عليه دلوقتي مختلف عن الرقم اللي كان وقت الطلب. راجع الرقم كويس قبل ما تحوّل، ولو شاكك كلّم التاجر.</span></div>' : '')
+      /* S4b — الدفع أونلاين مقفول على الحساب (3 مخالفات إيصالات مزيّفة): كاش بس. */
+      + ((typeof S !== 'undefined' && S.onlinePayLocked) ? '<div class="notice notice-red">'+icon('x')+'<span><b>الدفع أونلاين مقفول مؤقتًا على حسابك</b> — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك.</span></div>' : '')
       + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(W3_METHOD_AR[d.method]||d.method)+'</b></div>'
       + '<div class="kv"><span>'+esc(d.label||'بيانات التحويل')+'</span><b dir="ltr" style="font-size:1.15rem">'+esc(d.value||'')+'</b></div>'
       + '<div class="kv"><span>رقم الطلب / الحجز</span><b>'+esc(ent.no||'')+'</b></div>'
@@ -22319,6 +22523,8 @@ function w3PayDetailHTML(ent, title){
       + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price" style="font-size:1.15rem">'+egp(online)+'</b></div>'
       + w3CodFeeLine(ent)
       + '<div class="kv"><span>حالة الدفع</span><b>'+w3PayStatusLabel(ent)+'</b></div>'
+      /* S4b — مهلة الساعة لرد التاجر على الإيصال المعلق (التصعيد للمالك بعدها). */
+      + (ent.receiptStatus==='pending' && ent.receiptDeadlineAt ? '<div class="kv"><span>مهلة رد التاجر</span><b>'+(ent.receiptEscalated ? '⏰ عدى ساعة من غير رد — اتصعّد للمالك' : 'حتى '+esc(w3FmtCairo(ent.receiptDeadlineAt)))+'</b></div>' : '')
       + '<p class="small muted">'+esc(w3PayKindText(kind))+'</p>'
       + w3ReceiptFormHTML(ent);
   }
@@ -22347,7 +22553,9 @@ function w3ReceiptFormHTML(ent){
     var _sent = ent.receiptNumber ? 'أُرسل إيصالك رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b>' : 'أرسلت صورة الإيصال';
     if(ent.receiptNumber && ent.receiptPhotoUrl) _sent += ' وصورة الإيصال';
     return '<div class="notice notice-green">'+icon('check')+'<span>'+_sent+' — بانتظار تأكيد صاحب النشاط لاستلام الدفع.</span></div>'
-      + (ent.receiptPhotoUrl ? w3ReceiptPhotoThumb(ent.receiptPhotoUrl) : '');
+      + (ent.receiptPhotoUrl ? w3ReceiptPhotoThumb(ent.receiptPhotoUrl) : '')
+      /* S4b — زر النزاع: شكوى عند المالك بكل الأدلة (الإيصال، الرقم، المبلغ، التواريخ). */
+      + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="w3OpenReceiptDispute(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">فتح نزاع على تأكيد الدفع</button></div>';
   }
   if(!(ent.paymentStatus==='awaiting_payment_confirmation' || ent.paymentStatus==='pending_payment')) return '';
   return w3ReceiptFormInnerHTML(ent, 'أرسل رقم الإيصال أو صورة الإيصال');
@@ -22358,6 +22566,8 @@ function w3ReceiptFormInnerHTML(ent, title){
   return '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">'+esc(title)+'</h3>'
     + '<p class="small muted" style="margin-top:0">بعد التحويل من تطبيقك، انسخ <b>رقم الإيصال / رقم العملية</b> الذي ظهر لك في تطبيق الدفع والصقه هنا، <b>أو ارفع صورة الإيصال</b> — يكفي أحدهما، أو أرسلهما معًا؛ بهما يطابق صاحب النشاط تحويلك ويؤكد استلامه.</p>'
     + '<div class="field"><label for="w3-receipt-no">رقم الإيصال (اختياري — أو صورة الإيصال)</label><input id="w3-receipt-no" dir="ltr" placeholder="مثال: 1234567890" oninput="w3RefreshReceiptSubmit()" /></div>'
+    /* S4 — ملاحظة قراءة الـ OCR (تُملأ تلقائيًا عند رفع الصورة). */
+    + '<p class="small muted" id="w3-ocr-note" style="margin:0"></p>'
     + '<div class="field"><label>صورة الإيصال (اختياري — أو رقم الإيصال)</label>' + imgUploadHTML('w3-receipt-photo', '') + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل الإيصال — '+egp(w3OnlineAmount(ent))+'</button></div>'
     + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الإيصال وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
@@ -22401,6 +22611,11 @@ function w3SubmitReceipt(serverId, kind){
     var body = {method: method, amount: amount};
     if(receiptNumber) body.receiptNumber = receiptNumber;
     if(photoUrl) body.receiptPhotoUrl = photoUrl;
+    /* S4/S4b — نص الـ OCR + اسم/رقم المستلم المقروءين من الصورة
+       (للمطابقة مع الاسم المسجّل عند التاجر — تحذير فقط). */
+    if(W3_OCR.text) body.ocrText = W3_OCR.text;
+    if(W3_OCR.payeeName) body.ocrPayeeName = W3_OCR.payeeName;
+    if(W3_OCR.payeeNumber) body.ocrPayeeNumber = W3_OCR.payeeNumber;
     return dnCreatePost(path, body).then(function(res){
       /* R60: فحص الرد — برقم يُطابَق الرقم المُرسَل؛ بصورة وحدها يُقبل
          ردٌّ يحمل رابط الصورة أو حالة receipt_submitted. */
@@ -22447,6 +22662,8 @@ function w3SubmitReceipt(serverId, kind){
     if(e && e.status===409){
       if(e.data && e.data.error==='DUPLICATE_RECEIPT_NUMBER'){
         msg = 'رقم الإيصال هذا أُرسل من قبل لطلب/حجز آخر — كل رقم إيصال يُستخدم مرة واحدة فقط. تأكد أنك تنسخ رقم تحويلك أنت لهذا الطلب.';
+      } else if(e.data && e.data.error==='DUPLICATE_RECEIPT_PHOTO'){
+        msg = 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص. ارفع صورة إيصال تحويلك أنت لهذا الطلب.';
       } else {
         msg = 'يوجد إيصال بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل — لا ترسل إيصالًا آخر حتى يبتّ فيه.';
       }
@@ -23087,21 +23304,10 @@ markPaymentNotReceived = function(refType, refId){
     [S.bookings, S.tableBookings, S.medAppts, S.svcBookings].forEach(function(l){ (l||[]).forEach(function(x){ if(x.id===refId) ent = x; }); });
   }
   if(ent && ent.serverId){
-    /* طلبات الصيدلية طلبات (إلى /orders)؛ وكل أنواع الحجوزات (ملعب /
-       طاولة / طبي / خدمة / قاعة) سجلات حجوزات في الخادم (إلى /bookings) —
-       ولكلا المسارين نقطة reject-receipt بنفس صلاحية تأكيد الإيصال.
-       بلا أي تعديل محلي قبل رد الخادم: النجاح وحده يحدّث المرآة من رده،
-       والفشل يعرض رسالته كما هي. */
-    var isOrderKind = (refType==='order' || refType==='rx');
-    var path = isOrderKind
-      ? '/orders/'+ent.serverId+'/reject-receipt'
-      : '/bookings/'+ent.serverId+'/reject-receipt';
-    apiPost(path, {}).then(function(res){
-      if(isOrderKind){ if(refType==='rx') w3MirrorRxOrder(res); else w3MirrorOrder(res); } else w3MirrorBooking(res);
-      toast('رُفض الإيصال — عاد الطلب/الحجز إلى «بانتظار الدفع» ليرسل صاحبه رقمًا صحيحًا.');
-      if(typeof w8LoadPendingReceipts === 'function') w8LoadPendingReceipts(true).then(function(){ try{ render(); }catch(e){} });
-      else try{ render(); }catch(e){}
-    }).catch(function(e){ toast((e&&e.message)||'تعذّر رفض الإيصال — حاول مجددًا.', true); });
+    /* S4b — الرفض بسؤال عن السبب: «مزيّف» بيحسب مخالفة على العميل
+       (مخالفتان = تنبيه للمالك، التالتة = قفل الدفع أونلاين)؛ باقي
+       الأسباب بلا مخالفة. */
+    w3AskRejectReason(refType, refId);
     return;
   }
   return __w3orig_markPaymentNotReceived(refType, refId);

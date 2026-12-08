@@ -101,7 +101,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
 
   async function registerInstapay(ownerToken: string, vendorId: string) {
     const { status } = await req('PATCH', `/vendors/${vendorId}/payment-details`, ownerToken, {
-      paymentDetails: { instapay: 'rf1w2@instapay', wallets: { vodafone: '01001234567' } },
+      paymentDetails: { instapay: 'rf1w2@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
     });
     expect(status).toBe(200);
   }

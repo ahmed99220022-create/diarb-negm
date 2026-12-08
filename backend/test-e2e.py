@@ -44,7 +44,7 @@ REF = f"ref-{int(time.time())}"
 BASE = os.environ.get("E2E_BASE", "http://localhost:3000")
 results = []
 
-def call(method, path, token=None, body=None):
+def call(method, path, token=None, body=None, timeout=10):
     # Round 8: Arabic query values (e.g. ?specialization=محاسبة) must be
     # percent-encoded — urllib sends the raw path as ASCII otherwise.
     path = urllib.parse.quote(path, safe="/:?&=%")
@@ -54,7 +54,7 @@ def call(method, path, token=None, body=None):
         req.add_header("Authorization", "Bearer " + token)
     data = json.dumps(body).encode() if body is not None else None
     try:
-        with urllib.request.urlopen(req, data=data, timeout=10) as r:
+        with urllib.request.urlopen(req, data=data, timeout=timeout) as r:
             return r.status, json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -698,7 +698,9 @@ s, w5g3 = call("GET", f"/vendors/{w5_vid}", w5_tok)
 check("R22 W5: PATCH {status:'approved'} does NOT approve (still pending)", w5g3.get("status") == "pending", {"patch_status": s, "vendor_status": w5g3.get("status")})
 check("R22 W5: ownerId not transferable via profile PATCH", w5g3.get("ownerId") != w5_other_id, w5g3.get("ownerId"))
 # Pending owner PATCHes payment-details -> 200 and persisted
-s, w5pd = call("PATCH", f"/vendors/{w5_vid}/payment-details", w5_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+# (S4b: the account-holder name is mandatory with the number — the
+# name is what the system matches the receipt's recipient against.)
+s, w5pd = call("PATCH", f"/vendors/{w5_vid}/payment-details", w5_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 check("R22 W5: pending owner PATCH payment-details -> 200", s in (200, 201), w5pd)
 s, w5pdg = call("GET", f"/vendors/{w5_vid}/payment-details", w5_tok)
 check("R22 W5: payment-details persisted", s == 200 and (w5pdg.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01012345678", w5pdg)
@@ -1803,7 +1805,7 @@ def w2_mk_vendor(token, name):
     # details offers NO direct method, so the order below would 400.
     # Register the owner's Vodafone wallet first (as the owner).
     s, pd = call("PATCH", f"/vendors/{v['id']}/payment-details", token,
-                 {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+                 {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"w2 vendor payment-details -> {s} {pd}"
     s, p = call("POST", f"/vendors/{v['id']}/products", token,
                 {"nameAr": "منتج اختبار W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
@@ -2958,7 +2960,7 @@ check("R8 /payments/mine is scoped to the caller (vendor has no paid rows here)"
 # wallet first, as the vendor's real owner (01000000011) — same as the
 # jest spec's registerServiceVendorWallet.
 _r36_hsv_owner = login("01000000011", SEED_PW)
-s, _r36_pd = call("PATCH", f"/vendors/{_hsv1['id']}/payment-details", _r36_hsv_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+s, _r36_pd = call("PATCH", f"/vendors/{_hsv1['id']}/payment-details", _r36_hsv_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 assert s == 200, f"R36 hsv wallet -> {s} {_r36_pd}"
 
 # --- R8 service bookings: POST /bookings/service (priced product, no resource) ---
@@ -3982,7 +3984,7 @@ if _hall and _hall_vendor:
     # with vodafone_cash 400s. Register the owner's Vodafone wallet
     # first, as the hall owner (hsv_owner owns the events businesses).
     s, _hpd = call("PATCH", f"/vendors/{_hall_vendor['id']}/payment-details", hsv_owner,
-                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"R14 hall vendor payment-details -> {s} {_hpd}"
     # --- hall pricing: readable before the owner sets a matrix ---
     # (State-independent: on a fresh DB the matrix is unset and the
@@ -4345,7 +4347,7 @@ if _hall and _hall_vendor and _evt2_vendor:
     if _r35_svcs:
         # R36 (D-48): the studio vendor has no registered payment details;
         # register an explicit wallet as its real owner before booking.
-        s, _r36_svcpd = call("PATCH", f"/vendors/{_evt2_vendor['id']}/payment-details", hsv_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+        s, _r36_svcpd = call("PATCH", f"/vendors/{_evt2_vendor['id']}/payment-details", hsv_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
         assert s == 200, f"R36 studio wallet -> {s} {_r36_svcpd}"
         _r35_svc = _r35_svcs[0]
         s, _r35_sbk = call("POST", "/bookings/service", customer,
@@ -4752,7 +4754,7 @@ def _r14_mk_vendor(name, lat, lng, area):
     s, v = call("POST", "/vendors/owner", admin, {"nameAr": name, "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": area, "phone": "01012345678", "ownerId": uid, "lat": lat, "lng": lng})
     assert s in (200, 201), f"r14 vendor {name} -> {s} {v}"
     vid = v["id"]
-    s, pd = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+    s, pd = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"r14 payment-details {name} -> {s} {pd}"
     s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج {name}", "categoryId": _REST_CAT["id"], "price": 100, "stock": 50})
     assert s in (200, 201), f"r14 product {name} -> {s} {p}"
@@ -5136,7 +5138,7 @@ if s in (200, 201) and _r15_res.get("id"):
     # R35 (D-48) — same as R14: the hall vendor needs a registered
     # wallet before any hall booking with a direct method.
     s, _r15_hpd = call("PATCH", f"/vendors/{_hall_vendor['id']}/payment-details", hsv_owner,
-                       {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+                       {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"R15 hall vendor payment-details -> {s} {_r15_hpd}"
     s, _r15_hp = call("GET", f"/resources/{_r15_hid}/hall-pricing")
     check("R15 no-matrix hall pricing readable: uncustomized, premium 20",
@@ -6771,9 +6773,22 @@ check("R16 mark-paid with another record's receipt number -> 409 DUPLICATE_RECEI
       s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16mp), _r16mp)
 s, _r16o = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم", "useWalletCredit": False})
 _r16oid = _r16o.get("id") if s in (200, 201) else None
+# S4 (Ahmed's cross-method answer): strict rejection is inside the SAME
+# payment method only — the same number under a DIFFERENT method is
+# allowed, with a soft warning flag for the reviewer (the old R16
+# global rule would have 409'd here).
 s, _r16os = call("POST", f"/orders/{_r16oid}/receipt", customer, {"method": "instapay", "receiptNumber": _r16dup, "amount": float(_r16o.get("onlinePayableTotal") or 0)}) if _r16oid else (0, {})
-check("R16 same receipt number for an ORDER (cross-kind) -> 409 DUPLICATE_RECEIPT_NUMBER",
-      s == 409 and "DUPLICATE_RECEIPT_NUMBER" in json.dumps(_r16os), _r16os)
+check("S4 cross-method: same receipt number under a DIFFERENT method -> allowed (no rejection)",
+      s in (200, 201) and _r16os.get("receiptStatus") == "pending", _r16os)
+s, _r16pend0 = call("GET", "/payments/pending-receipts", admin)
+_r16xrow = next((r for r in (_r16pend0 if isinstance(_r16pend0, list) else []) if r.get("orderId") == _r16oid), None)
+check("S4 cross-method: pending row carries the soft warning flag",
+      _r16xrow is not None and _r16xrow.get("crossMethodDuplicate") is True, _r16xrow)
+# Reject the cross-method receipt so the order is free for its own
+# number below (and the idempotent check sees exactly one _r16dup row).
+s, _r16xrej = call("POST", f"/orders/{_r16oid}/reject-receipt", vendor, {"reason": "رقم ظهر مع وسيلة تانية — أرسل رقم إيصال إنستا باي الخاص بك", "reasonCode": "unclear"}) if _r16oid else (0, {})
+check("S4 cross-method: vendor rejects the flagged receipt -> order back to awaiting",
+      s in (200, 201) and _r16xrej.get("receiptStatus") == "rejected", _r16xrej)
 s, _r16re = call("POST", f"/bookings/{_r16bk1id}/receipt", customer, {"method": "vodafone_cash", "receiptNumber": _r16dup, "amount": float(_r16bk1.get("totalPrice") or 0)}) if _r16bk1id else (0, {})
 check("R16 same record + same number while pending -> idempotent success (still pending, same number)",
       s in (200, 201) and _r16re.get("receiptStatus") == "pending" and _r16re.get("receiptNumber") == _r16dup, _r16re)
@@ -7203,7 +7218,7 @@ check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("ve
 # R35 (D-48) — the fresh vendor has no registered payment details, so
 # the 50 EGP order below would 400. Register the owner's wallet first.
 s, _r18v_pd = call("PATCH", f"/vendors/{_r18v_id}/payment-details", _r18v_tok,
-                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 assert s == 200, f"R18 vendor payment-details -> {s} {_r18v_pd}"
 def _r18_prod(name, price):
     s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
@@ -7407,7 +7422,7 @@ s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMo
 # R35 (D-48) — the fresh vendor offers no direct method until its
 # wallets are configured (same pattern as the R25/R26 helpers).
 s, _r18d_pd = call("PATCH", f"/vendors/{_r18d_v['id']}/payment-details", _r18d_tok,
-                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 assert s == 200, f"r18 B-08 payment-details -> {s} {_r18d_pd}"
 s, _r18d_p = call("POST", f"/vendors/{_r18d_v['id']}/products", _r18d_tok, {"nameAr": "منتج B08", "categoryId": _REST_CAT["id"], "price": 25, "stock": 50})
 s, _r18d_addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
@@ -7465,7 +7480,7 @@ def _r19_mk_merchant(tag):
     # R35 (D-48) — the fresh vendor offers no direct method until its
     # wallets are configured (same pattern as the R25/R26 helpers).
     s, _pd = call("PATCH", f"/vendors/{vid}/payment-details", tok,
-                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"r19 payment-details {tag} -> {s} {_pd}"
     s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج R19 {tag}", "categoryId": _REST_CAT["id"], "price": 50, "stock": 50})
     assert s in (200, 201), f"r19 product {tag} -> {s} {p}"
@@ -7514,7 +7529,7 @@ s, _r19_bad = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"nameAr": "   "})
 check("R19 B-01 PATCH empty nameAr -> 400", s == 400, s)
 s, _r19_badph = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"phone": "12345"})
 check("R19 B-01 PATCH bad phone -> 400", s == 400, s)
-s, _r19_pd = call("PATCH", f"/vendors/{_r19_vid}/payment-details", _r19_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345679"}}})
+s, _r19_pd = call("PATCH", f"/vendors/{_r19_vid}/payment-details", _r19_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345679"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 check("R19 B-01 regression: PATCH payment-details still works", s in (200, 201), _r19_pd)
 s, _r19_v2 = call("POST", "/vendors", _r19_other_tok, {"nameAr": "نشاط R19 فرعي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "description": "وصف أولي", "hours": "10 صباحًا - 9 مساءً"})
 check("R19 B-01 regression: POST /vendors still accepts desc/hours/area/phone",
@@ -8051,7 +8066,7 @@ def _r25_merchant_with_credit(tag):
     # are configured (createOrder 400s otherwise) — give it a Vodafone
     # wallet so vodafone_cash orders can be placed on it.
     s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
-                  {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+                  {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"R25 {tag} payment-details -> {s} {_pd}"
     s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"nameAr": f"منتج اختبار R25 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
     assert s in (200, 201) and _p.get("id"), f"R25 {tag} product create -> {s} {_p}"
@@ -8153,7 +8168,7 @@ def _r26_merchant(tag):
     s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
     assert s == 200 and _ap.get("status") == "approved", f"R26 {tag} vendor approve -> {s} {_ap}"
     s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
-                  {"paymentDetails": {"wallets": {"vodafone": "01012345678"}}})
+                  {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"R26 {tag} payment-details -> {s} {_pd}"
     s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"nameAr": f"منتج اختبار R26 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
     assert s in (200, 201) and _p.get("id"), f"R26 {tag} product create -> {s} {_p}"
@@ -9354,7 +9369,7 @@ _mob2 = _v8("عالم الموبايلات")
 # R36 (D-48): register an explicit wallet as the mobile vendor's real
 # owner (01000000001) before the vodafone_cash bookings below.
 if _mob2:
-    s, _r36_mobpd = call("PATCH", f"/vendors/{_mob2['id']}/payment-details", vendor, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+    s, _r36_mobpd = call("PATCH", f"/vendors/{_mob2['id']}/payment-details", vendor, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"R36 mobile wallet -> {s} {_r36_mobpd}"
 _mob2_prods = _prods(_mob2) if _mob2 else []
 check("R35 D27 b-mob2 has kind='service' repair products (seeded)",
@@ -9832,7 +9847,7 @@ if _fash:
     if _r35_sized:
         # R36 (D-48): register an explicit wallet as the fashion vendor's
         # real owner (01000000001) before the vodafone_cash order below.
-        s, _r36_fashpd = call("PATCH", f"/vendors/{_fash['id']}/payment-details", vendor, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+        s, _r36_fashpd = call("PATCH", f"/vendors/{_fash['id']}/payment-details", vendor, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
         assert s == 200, f"R36 fashion wallet -> {s} {_r36_fashpd}"
         _r35_sz_prod = _r35_sized[0]
         _r35_sz0, _r35_sz1 = _r35_sz_prod["sizes"][0], _r35_sz_prod["sizes"][1]
@@ -9887,7 +9902,7 @@ if _edu:
         # R36 (D-48): register an explicit wallet as the education vendor's
         # real owner (01000000010) before the vodafone_cash lesson booking.
         _r36_edu_owner = login("01000000010", SEED_PW)
-        s, _r36_edupd = call("PATCH", f"/vendors/{_edu['id']}/payment-details", _r36_edu_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}}})
+        s, _r36_edupd = call("PATCH", f"/vendors/{_edu['id']}/payment-details", _r36_edu_owner, {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
         assert s == 200, f"R36 edu wallet -> {s} {_r36_edupd}"
         s, _r35_l1 = call("POST", "/bookings/service", customer, {
             "vendorId": _edu["id"], "productId": _r35_eprod["id"], "date": _r35_lesson_date,
@@ -10075,7 +10090,7 @@ check("R63 (a) legacy vendor offers cash + vodafone",
       s == 200 and "cash_on_delivery" in _r63_m0 and "vodafone_cash" in _r63_m0, _r63_m0)
 # Disable vodafone (number kept in the payload): list drops it, order 400s.
 s, _r63_dis = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
-                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                     "enabledPaymentMethods": ["cash_on_delivery"]})
 check("R63 (a) vendor disables vodafone -> 200", s == 200, _r63_dis)
 s, _r63_m1 = _r63_methods()
@@ -10088,7 +10103,7 @@ check("R63 (a) cash order still succeeds while vodafone is disabled",
       s in (200, 201) and _r63_cod.get("id"), _r63_cod)
 # Re-enable without re-typing the number: offered again, order succeeds.
 s, _r63_re = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
-                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                    "enabledPaymentMethods": ["cash_on_delivery", "vodafone_cash"]})
 check("R63 (a/h) vendor re-enables vodafone -> 200", s == 200, _r63_re)
 s, _r63_m2 = _r63_methods()
@@ -10099,7 +10114,7 @@ check("R63 (a) order with re-enabled vodafone_cash -> 201",
       s in (200, 201) and _r63_ok.get("id"), _r63_ok)
 # (c) owner edits another vendor's methods: 200 + audit row, values absent.
 s, _r63_own = call("PATCH", f"/vendors/{_r63_vid}/payment-details", admin,
-                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                     "enabledPaymentMethods": ["cash_on_delivery", "vodafone_cash"]})
 check("R63 (c) owner edits another vendor's methods -> 200", s == 200, _r63_own)
 s, _r63_log = call("GET", "/admin/audit-log", admin)
@@ -10113,18 +10128,18 @@ check("R63 (c) audit row exists, names only — no wallet number in it",
 _r63_str_tok, _r63_str_uid, _r63_str_mail = w2_mk_email_user("r63str", "تاجر غريب R63")
 _r63_str_vid, _r63_str_pid = w2_mk_vendor(_r63_str_tok, "نشاط غريب R63")
 s, _r63_forbid = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_str_tok,
-                      {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                      {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                        "enabledPaymentMethods": ["cash_on_delivery"]})
 check("R63 (c) stranger vendor editing another vendor's methods -> 403", s == 403, _r63_forbid)
 # (e) cash disabled -> COD 400; cash enabled -> COD 201.
 s, _r63_nocash = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
-                      {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                      {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                        "enabledPaymentMethods": ["vodafone_cash"]})
 check("R63 (e) vendor disables cash -> 200", s == 200, _r63_nocash)
 s, _r63_cod400 = _r63_order("cash_on_delivery")
 check("R63 (e) COD order with cash disabled -> 400", s == 400, _r63_cod400)
 s, _r63_cashback = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
-                        {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                        {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                          "enabledPaymentMethods": ["vodafone_cash", "cash_on_delivery"]})
 check("R63 (e) vendor re-enables cash -> 200", s == 200, _r63_cashback)
 s, _r63_cod201 = _r63_order("cash_on_delivery")
@@ -10132,11 +10147,11 @@ check("R63 (e) COD order with cash enabled -> 201",
       s in (200, 201) and _r63_cod201.get("id"), _r63_cod201)
 # (b) save-validation: unknown code + empty list both 400.
 s, _r63_unk = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
-                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                     "enabledPaymentMethods": ["fawry"]})
 check("R63 (b) enabling fawry -> 400", s == 400, _r63_unk)
 s, _r63_empty = call("PATCH", f"/vendors/{_r63_vid}/payment-details", _r63_tok,
-                     {"paymentDetails": {"wallets": {"vodafone": "01001234567"}},
+                     {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}},
                       "enabledPaymentMethods": []})
 check("R63 (b) empty enabled list -> 400", s == 400, _r63_empty)
 
@@ -10443,7 +10458,9 @@ def _r64_preview(mode):
     assert s == 200, (s, b)
     return b
 def _r64_reset(body):
-    return call("POST", "/admin/reset", admin, body)
+    # S4: the demo/factory reset wipes + reseeds the whole DB; on the
+    # slow throwaway disk that takes well over the 10 s default.
+    return call("POST", "/admin/reset", admin, body, timeout=120)
 _r64_req_n = [0]
 def _r64_reqid(tag):
     _r64_req_n[0] += 1
@@ -10565,7 +10582,7 @@ def _r65_product(tok, vid, price):
     assert s in (200, 201) and p.get("id"), (s, p)
     return p
 def _r65_paydetails(tok, vid):
-    s, b = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"instapay": "r65@instapay", "wallets": {"vodafone": "01001234567"}}})
+    s, b = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"instapay": "r65@instapay", "instapayName": "اسم اختبار", "wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, (s, b)
 def _r65_order(vid, pid):
     s, o = call("POST", "/orders", _r65_customer, {"vendorId": vid, "items": [{"productId": pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "instapay", "place": "ديرب نجم"})
@@ -10920,6 +10937,279 @@ check("F26-followup frontend: renderer reads only the four safe fields, never a 
       and not re.search(r"GMAIL_[A-Z_]+|REFRESH_TOKEN", _md_span), "")
 check("F26-followup frontend: section is owner-only (Settings tab __owner__, loader guards on owner)",
       "settings:'__owner__'" in _md_fe and "w4IsOwner" in _md_fn_span("w4LoadMailDiag"), "")
+# ===== S4 + S4b — receipt anti-fraud + two-sided payment protection =====
+# (Same rules as backend/test/receipt-antifraud.e2e-spec.ts, mirrored here
+# so the python FULL suite proves them too. Runs last, before the tally.)
+_s4_seq = [0]
+def _s4_receipt():
+    _s4_seq[0] += 1
+    return f"S4PY-{int(time.time())}-{_s4_seq[0]}"
+
+def _s4_fresh_customer():
+    ph = _r61_phone()
+    s, b = call("POST", "/auth/register", body={"phone": ph, "password": "TestPass2026!", "fullName": "عميل اختبار بايثون عام"})
+    assert s == 201, f"S4 register -> {s} {b}"
+    s, v = call("POST", "/auth/verify-phone", body={"phone": ph, "code": b["code"]})
+    assert s in (200, 201), f"S4 verify -> {s} {v}"
+    return v["token"], ph
+
+def _s4_mk_order(tok, method="vodafone_cash"):
+    s, o = call("POST", "/orders", tok, {
+        "vendorId": _s4_rest["id"], "items": [{"productId": _s4_p1["id"], "quantity": 1}],
+        "deliveryType": "delivery", "paymentMethod": method, "place": "ديرب نجم",
+        "useWalletCredit": False,
+    })
+    assert s in (200, 201), f"S4 mk_order {method} -> {s} {o}"
+    return o
+
+def _s4_submit(tok, order, payload):
+    return call("POST", f"/orders/{order['id']}/receipt", tok, payload)
+
+def _s4_pending_row(tok, order_id):
+    s, rows = call("GET", "/payments/pending-receipts", tok)
+    assert s == 200, f"S4 pending-receipts -> {s} {rows}"
+    return next((r for r in rows if r.get("orderId") == order_id), None)
+
+def _s4_amount(order):
+    return float(order.get("amountDueOnline") if order.get("amountDueOnline") is not None else order.get("total"))
+
+# S4 fixtures are self-contained: the R64 demo/factory resets just
+# before this section wipe the seed `customer`/`vendor`/`rest`/`p1`,
+# so the section builds its own vendor + product + customer here.
+_s4_cust, _s4_cust_phone = _s4_fresh_customer()
+_s4_vtok, _s4_vphone = _s4_fresh_customer()
+s, _s4_cats = call("GET", "/categories")
+assert s == 200 and _s4_cats, f"S4 categories -> {s} {_s4_cats}"
+_s4_cat = next((c for c in _s4_cats if c.get("slug") == "restaurants"), _s4_cats[0])
+s, _s4_rest = call("POST", "/vendors", _s4_vtok, {"nameAr": "مطعم اختبار إس أربعة", "categoryId": _s4_cat["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+assert s in (200, 201) and _s4_rest.get("id"), f"S4 vendor -> {s} {_s4_rest}"
+s, _s4_ap = call("POST", f"/vendors/{_s4_rest['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+assert s in (200, 201), f"S4 vendor approve -> {s} {_s4_ap}"
+s, _s4_pd = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok, {
+    "paymentDetails": {
+        "wallets": {"vodafone": "01001234567", "etisalat": "01111234567"},
+        "walletNames": {"vodafone": "محمد أحمد علي حسن", "etisalat": "محمد أحمد علي حسن"},
+        "instapay": "chef@instapay", "instapayName": "محمد أحمد علي حسن",
+        "bankAccount": "EG001234567890123456789", "bankAccountName": "محمد أحمد علي حسن",
+    },
+    "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
+})
+assert s in (200, 201), f"S4 payment details -> {s} {_s4_pd}"
+s, _s4_p1 = call("POST", f"/vendors/{_s4_rest['id']}/products", _s4_vtok, {"nameAr": "سكر اختبار إس أربعة", "categoryId": _s4_cat["id"], "price": 35, "stock": 100})
+assert s in (200, 201) and _s4_p1.get("id"), f"S4 product -> {s} {_s4_p1}"
+
+_s4_cust2, _s4_cust2_phone = _s4_fresh_customer()
+# S4.1: duplicate reference, same customer -> 409
+_o = _s4_mk_order(_s4_cust)
+_rn = _s4_receipt()
+s, _b = _s4_submit(_s4_cust, _o, {"method": "vodafone_cash", "receiptNumber": _rn, "amount": _s4_amount(_o)})
+check("S4.1 first receipt submits", s in (200, 201), _b)
+_o2 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o2, {"method": "vodafone_cash", "receiptNumber": _rn, "amount": _s4_amount(_o2)})
+check("S4.1 duplicate reference, same customer -> 409", s == 409 and _b.get("error") == "DUPLICATE_RECEIPT_NUMBER", _b)
+s, _b = call("POST", f"/orders/{_o['id']}/confirm-receipt", _s4_vtok)
+check("S4.1 cleanup: first order confirmed", s in (200, 201), _b)
+# S4.1: duplicate reference, different customer -> 409
+_o3 = _s4_mk_order(_s4_cust2)
+s, _b = _s4_submit(_s4_cust2, _o3, {"method": "vodafone_cash", "receiptNumber": _rn, "amount": _s4_amount(_o3)})
+check("S4.1 duplicate reference, different customer -> 409", s == 409 and _b.get("error") == "DUPLICATE_RECEIPT_NUMBER", _b)
+# S4.1 normalised variants collide ("987 654 321" vs "987-654-321")
+_base = f"987{str(int(time.time()))[-6:]}"
+_o4 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o4, {"method": "vodafone_cash", "receiptNumber": f"{_base[:3]} {_base[3:6]} {_base[6:]}", "amount": _s4_amount(_o4)})
+check("S4.1 spaced reference submits", s in (200, 201), _b)
+_o5 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o5, {"method": "vodafone_cash", "receiptNumber": f"{_base[:3]}-{_base[3:6]}-{_base[6:]}", "amount": _s4_amount(_o5)})
+check("S4.1 dashed variant of same reference -> 409", s == 409 and _b.get("error") == "DUPLICATE_RECEIPT_NUMBER", _b)
+s, _b = call("POST", f"/orders/{_o4['id']}/confirm-receipt", _s4_vtok)
+check("S4.1 cleanup: spaced order confirmed", s in (200, 201), _b)
+# S4.1b: same number under a different method -> allowed + soft warning flag
+_rn2 = _s4_receipt()
+_o6 = _s4_mk_order(_s4_cust, "instapay")
+s, _b = _s4_submit(_s4_cust, _o6, {"method": "instapay", "receiptNumber": _rn2, "amount": _s4_amount(_o6)})
+check("S4.1b instapay receipt submits", s in (200, 201), _b)
+_o7 = _s4_mk_order(_s4_cust2, "vodafone_cash")
+s, _b = _s4_submit(_s4_cust2, _o7, {"method": "vodafone_cash", "receiptNumber": _rn2, "amount": _s4_amount(_o7)})
+check("S4.1b same number, different method -> allowed (no rejection)", s in (200, 201), _b)
+_row = _s4_pending_row(_s4_vtok, _o7["id"])
+check("S4.1b cross-method warning flag on vendor pending row", bool(_row) and _row.get("crossMethodDuplicate") is True, _row)
+_row_o = _s4_pending_row(admin, _o7["id"])
+check("S4.1b cross-method warning flag on owner pending row", bool(_row_o) and _row_o.get("crossMethodDuplicate") is True, _row_o)
+s, _b = call("POST", f"/orders/{_o6['id']}/confirm-receipt", _s4_vtok)
+s, _b = call("POST", f"/orders/{_o7['id']}/confirm-receipt", _s4_vtok)
+check("S4.1b cleanup: both confirmed", s in (200, 201), _b)
+# S4.2: rejected-then-resubmit by the same customer allowed; another customer never
+_rn3 = _s4_receipt()
+_o8 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o8, {"method": "vodafone_cash", "receiptNumber": _rn3, "amount": _s4_amount(_o8)})
+assert s in (200, 201), f"S4.2 submit -> {s} {_b}"
+s, _b = call("POST", f"/orders/{_o8['id']}/reject-receipt", _s4_vtok, {"reason": "صورة مش واضحة", "reasonCode": "unclear"})
+check("S4.2 vendor rejects with reasonCode", s in (200, 201) and _b.get("receiptStatus") == "rejected", _b)
+s, _b = _s4_submit(_s4_cust, _o8, {"method": "vodafone_cash", "receiptNumber": _rn3, "amount": _s4_amount(_o8)})
+check("S4.2 same customer resubmits after rejection -> allowed", s in (200, 201), _b)
+_o9 = _s4_mk_order(_s4_cust2)
+s, _b = _s4_submit(_s4_cust2, _o9, {"method": "vodafone_cash", "receiptNumber": _rn3, "amount": _s4_amount(_o9)})
+check("S4.2 different customer may never reuse the freed number -> 409", s == 409, _b)
+s, _b = call("POST", f"/orders/{_o8['id']}/confirm-receipt", _s4_vtok)
+check("S4.2 cleanup: resubmitted order confirmed", s in (200, 201), _b)
+# S4.3: same receipt photo hash re-upload -> 409; different photo allowed.
+# (Local image server in a thread; the test server must run with
+# ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 or the hash check fails open.)
+import http.server as _s4_http
+_s4_salt = f"{int(time.time())}-{random.randint(0, 10**9)}"
+class _S4Img(_s4_http.BaseHTTPRequestHandler):
+    def do_GET(self):
+        tag = self.path.strip("/").replace(".png", "")
+        body = b"\x89PNG\r\n\x1a\n" + f"s4-py-{_s4_salt}-{tag}".encode()
+        self.send_response(200); self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, *a): pass
+_s4_srv = _s4_http.HTTPServer(("127.0.0.1", 0), _S4Img)
+_s4_img_base = f"http://127.0.0.1:{_s4_srv.server_address[1]}"
+import threading as _s4_th
+_s4_th.Thread(target=_s4_srv.serve_forever, daemon=True).start()
+_o10 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o10, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o10), "receiptPhotoUrl": f"{_s4_img_base}/a.png"})
+check("S4.3 receipt with photo submits", s in (200, 201), _b)
+_o11 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o11, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o11), "receiptPhotoUrl": f"{_s4_img_base}/a.png"})
+check("S4.3 same photo hash re-upload -> 409 DUPLICATE_RECEIPT_PHOTO", s == 409 and _b.get("error") == "DUPLICATE_RECEIPT_PHOTO", _b)
+s, _b = _s4_submit(_s4_cust, _o11, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o11), "receiptPhotoUrl": f"{_s4_img_base}/b.png"})
+check("S4.3 different photo -> allowed", s in (200, 201), _b)
+s, _b = call("POST", f"/orders/{_o10['id']}/confirm-receipt", _s4_vtok)
+s, _b = call("POST", f"/orders/{_o11['id']}/confirm-receipt", _s4_vtok)
+check("S4.3 cleanup: both confirmed", s in (200, 201), _b)
+_s4_srv.shutdown()
+# S4b.1 + S4b.3 + S4b.4: wrong amount 400, disabled method 400, second confirmation after paid 400
+_o12 = _s4_mk_order(_s4_cust, "instapay")
+_tot = _s4_amount(_o12)
+s, _b = _s4_submit(_s4_cust, _o12, {"method": "instapay", "receiptNumber": _s4_receipt(), "amount": _tot - 5})
+check("S4b.1 wrong amount (less) -> 400 naming the correct amount", s == 400 and str(int(_tot)) in str(_b.get("message", "")), _b)
+s, _b = _s4_submit(_s4_cust, _o12, {"method": "orange_cash", "receiptNumber": _s4_receipt(), "amount": _tot})
+check("S4b.4 method the vendor has not enabled -> 400", s == 400, _b)
+s, _b = _s4_submit(_s4_cust, _o12, {"method": "instapay", "receiptNumber": _s4_receipt(), "amount": _tot})
+check("S4b correct receipt submits", s in (200, 201), _b)
+s, _b = call("POST", f"/orders/{_o12['id']}/confirm-receipt", _s4_vtok)
+check("S4b order confirmed/paid", s in (200, 201) and _b.get("paymentStatus") == "paid", _b)
+s, _b = _s4_submit(_s4_cust, _o12, {"method": "instapay", "receiptNumber": _s4_receipt(), "amount": _tot})
+check("S4b.3 second confirmation after paid -> 400", s == 400, _b)
+# S4b.5: 1-hour deadline — manual sweep escalates a stale pending receipt
+_o13 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o13, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o13)})
+assert s in (200, 201), f"S4b.5 submit -> {s} {_b}"
+_row = _s4_pending_row(_s4_vtok, _o13["id"])
+check("S4b.5 pending row carries 1h deadline, not yet escalated", bool(_row) and bool(_row.get("receiptDeadlineAt")) and _row.get("receiptEscalated") is False, _row)
+s, _b = call("POST", "/payments/admin/escalate-stale-receipts", admin, {"olderThanHours": 0})
+check("S4b.5 manual sweep escalates", s in (200, 201) and int(_b.get("escalated", 0)) >= 1, _b)
+_row = _s4_pending_row(admin, _o13["id"])
+check("S4b.5 row escalated after sweep", bool(_row) and _row.get("receiptEscalated") is True and bool(_row.get("escalationNotifiedAt")), _row)
+s, _b = call("POST", f"/orders/{_o13['id']}/confirm-receipt", _s4_vtok)
+check("S4b.5 cleanup: escalated order confirmed", s in (200, 201), _b)
+# S4b.6: dispute — customer opens one, owner upholds it, payment confirmed
+_o14 = _s4_mk_order(_s4_cust)
+_rn4 = _s4_receipt()
+s, _b = _s4_submit(_s4_cust, _o14, {"method": "vodafone_cash", "receiptNumber": _rn4, "amount": _s4_amount(_o14)})
+assert s in (200, 201), f"S4b.6 submit -> {s} {_b}"
+s, _b = call("POST", f"/orders/{_o14['id']}/reject-receipt", _s4_vtok, {"reason": "مش مقتنع", "reasonCode": "unclear"})
+assert s in (200, 201), f"S4b.6 reject -> {s} {_b}"
+s, _b = call("POST", f"/orders/{_o14['id']}/receipt/dispute", _s4_cust, {"reason": "دفعت فعلًا والإيصال صحيح"})
+check("S4b.6 dispute opens a ticket", s in (200, 201) and bool(_b.get("ticketNumber")), _b)
+_tid = _b.get("ticketId")
+s, _tk = call("GET", "/tickets", admin)
+_tk1 = next((t for t in _tk if t.get("id") == _tid), None) if isinstance(_tk, list) else None
+check("S4b.6 ticket carries the receipt evidence", bool(_tk1) and _rn4 in str(_tk1.get("description", "")), _tk1)
+s, _b = call("POST", f"/payments/admin/disputes/{_tid}/resolve", admin, {"upheld": True, "note": "الإيصال صحيح"})
+check("S4b.6 owner upholds the dispute", s in (200, 201), _b)
+s, _b = call("GET", f"/orders/{_o14['id']}", admin)
+check("S4b.6 payment confirmed after upheld dispute", s == 200 and _b.get("paymentStatus") == "paid", _b)
+# S4b.8: payee matching — registered name vs OCR name (warning only, never rejection)
+s, _b = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok, {
+    "paymentDetails": {
+        "wallets": {"vodafone": "01001234567", "etisalat": "01111234567"},
+        "walletNames": {"vodafone": "محمد أحمد علي حسن", "etisalat": "محمد أحمد علي حسن"},
+        "instapay": "chef@instapay", "instapayName": "محمد أحمد علي حسن",
+        "bankAccount": "EG001234567890123456789", "bankAccountName": "محمد أحمد علي حسن",
+    },
+    "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
+})
+check("S4b.8 register account-holder names on vendor payment details", s in (200, 201), _b)
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}/payment-methods", _s4_cust)
+check("S4b.8 customer sees numbers only — registered name never leaks", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False), _b)
+_o15 = _s4_mk_order(_s4_cust)
+# N1/N3 (fix-s4-n1): the same privacy checks WITH a live order — the
+# customer now holds a live order with this vendor, so canSeeVendorFull
+# is true; the name must still not leak on any of the three reads,
+# numbers stay visible, and the subscription money stays hidden too.
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}/payment-methods", _s4_cust)
+check("N1 live order: payment-methods still hides the name", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}", _s4_cust)
+check("N1 live order: single vendor read still hides the name", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
+check("N5 live order: single vendor read hides subscription money", s == 200 and "commissionPercent" not in _b and "subscriptionAmount" not in _b and "subscriptionOwedAmount" not in _b, _b)
+s, _b = call("GET", "/vendors", _s4_cust)
+_row = next((v for v in _b if v.get("id") == _s4_rest["id"]), None)
+check("N1 live order: vendor list still hides the name", s == 200 and bool(_row) and "محمد أحمد علي حسن" not in json.dumps(_row, ensure_ascii=False) and "commissionPercent" not in _row and "subscriptionAmount" not in _row, _row)
+# The vendor himself and the owner still see the names + money.
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}", admin)
+check("N1 owner still sees the name + money", s == 200 and "محمد أحمد علي حسن" in json.dumps(_b, ensure_ascii=False) and "commissionPercent" in _b, _b)
+s, _b = call("GET", f"/vendors/{_s4_rest['id']}", _s4_vtok)
+check("N1 vendor himself still sees the name + money", s == 200 and "محمد أحمد علي حسن" in json.dumps(_b, ensure_ascii=False) and "commissionPercent" in _b, _b)
+_rn15 = _s4_receipt()
+s, _b = _s4_submit(_s4_cust, _o15, {"method": "vodafone_cash", "receiptNumber": _rn15, "amount": _s4_amount(_o15), "ocrText": "To: M A A H", "ocrPayeeName": "M A A H", "ocrPayeeNumber": "01001234567"})
+check("S4b.8 initials match (M A A H = محمد أحمد علي حسن) submits", s in (200, 201), _b)
+_row = _s4_pending_row(_s4_vtok, _o15["id"])
+check("S4b.8 initials match -> no payee warning", bool(_row) and _row.get("payeeMismatch") is False, _row)
+_o16 = _s4_mk_order(_s4_cust)
+s, _b = _s4_submit(_s4_cust, _o16, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_o16), "ocrText": "To: خالد سعيد", "ocrPayeeName": "خالد سعيد", "ocrPayeeNumber": "01001234567"})
+check("S4b.8 different recipient name still submits (warning only, never rejection)", s in (200, 201), _b)
+_row = _s4_pending_row(_s4_vtok, _o16["id"])
+check("S4b.8 different name -> strong payee warning on the row", bool(_row) and _row.get("payeeMismatch") is True, _row)
+s, _b = call("POST", f"/orders/{_o15['id']}/confirm-receipt", _s4_vtok)
+s, _b = call("POST", f"/orders/{_o16['id']}/confirm-receipt", _s4_vtok)
+check("S4b.8 cleanup: both confirmed", s in (200, 201), _b)
+# G4 (fix-s4-n1): the refund is pinned to the original method/reference.
+s, _b = call("POST", "/refunds", _s4_cust, {"orderId": _o15["id"], "reason": "أريد استرداد المبلغ"})
+check("G4 refund request carries the pinned destination", s in (200, 201) and _b.get("refundDestination") == {"method": "vodafone_cash", "reference": _rn15}, _b)
+_rf15 = _b.get("id")
+s, _b = call("GET", f"/refunds/{_rf15}", _s4_vtok)
+check("G4 vendor sees the pinned destination", s == 200 and _b.get("refundDestination") == {"method": "vodafone_cash", "reference": _rn15}, _b)
+s, _b = call("POST", f"/refunds/{_rf15}/approve", admin)
+check("G4 approval keeps the pin", s in (200, 201) and _b.get("refundDestination") == {"method": "vodafone_cash", "reference": _rn15}, _b)
+# S4b.9: 3 fake-reject strikes lock online payment (cash only); owner unlock restores it
+_s4_cust3, _s4_cust3_phone = _s4_fresh_customer()
+_s4_cust3_id = None
+s, _me = call("GET", "/auth/me", _s4_cust3)
+if s == 200: _s4_cust3_id = _me.get("id")
+for _i in range(3):
+    _ox = _s4_mk_order(_s4_cust3)
+    s, _b = _s4_submit(_s4_cust3, _ox, {"method": "vodafone_cash", "receiptNumber": _s4_receipt(), "amount": _s4_amount(_ox)})
+    assert s in (200, 201), f"S4b.9 submit {_i} -> {s} {_b}"
+    s, _b = call("POST", f"/orders/{_ox['id']}/reject-receipt", _s4_vtok, {"reason": "إيصال مزيف", "reasonCode": "fake"})
+    assert s in (200, 201), f"S4b.9 reject {_i} -> {s} {_b}"
+s, _me = call("GET", "/auth/me", _s4_cust3)
+check("S4b.9 3 fake strikes -> online payment locked", s == 200 and _me.get("onlinePayLocked") is True and int(_me.get("receiptFraudStrikes", 0)) >= 3, _me)
+s, _b = call("POST", "/orders", _s4_cust3, {"vendorId": _s4_rest["id"], "items": [{"productId": _s4_p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
+check("S4b.9 locked customer cannot order online (403, cash-only message)", s == 403 and "كاش" in str(_b.get("message", "")), _b)
+s, _b = call("POST", "/orders", _s4_cust3, {"vendorId": _s4_rest["id"], "items": [{"productId": _s4_p1["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم", "useWalletCredit": False})
+check("S4b.9 locked customer can still order cash on delivery", s in (200, 201), _b)
+s, _b = call("POST", f"/admin/users/{_s4_cust3_id}/unlock-online-pay", admin)
+check("S4b.9 owner unlocks the account", s in (200, 201) and _b.get("onlinePayLocked") is False, _b)
+s, _me = call("GET", "/auth/me", _s4_cust3)
+check("S4b.9 online payment restored after unlock", s == 200 and _me.get("onlinePayLocked") is False, _me)
+# S4: pending rows carry amount, reference, method, customer name + phone, photo, order number, time
+_o17 = _s4_mk_order(_s4_cust)
+_rn5 = _s4_receipt()
+s, _b = _s4_submit(_s4_cust, _o17, {"method": "vodafone_cash", "receiptNumber": _rn5, "amount": _s4_amount(_o17), "receiptPhotoUrl": f"{_s4_img_base}/rows.png"})
+check("S4 rows test receipt submits", s in (200, 201), _b)
+for _tok, _who in ((_s4_vtok, "vendor"), (admin, "owner")):
+    _row = _s4_pending_row(_tok, _o17["id"])
+    check(f"S4 pending row ({_who}) carries amount, reference, method, customer name+phone, photo, order number, time",
+          bool(_row) and float(_row.get("amount", 0)) == _s4_amount(_o17) and _row.get("receiptNumber") == _rn5
+          and _row.get("method") == "vodafone_cash" and bool(_row.get("customerName"))
+          and _row.get("customerPhone") == _s4_cust_phone and _row.get("receiptPhotoUrl") == f"{_s4_img_base}/rows.png"
+          and _row.get("orderNumber") == _o17.get("orderNumber") and bool(_row.get("submittedAt")) and bool(_row.get("vendorName")), _row)
+s, _b = call("POST", f"/orders/{_o17['id']}/confirm-receipt", _s4_vtok)
+check("S4 cleanup: rows test order confirmed", s in (200, 201), _b)
 
 failed = [r for r in results if not r[1]]
 print(f"\n{len(results) - len(failed)}/{len(results)} checks passed")
