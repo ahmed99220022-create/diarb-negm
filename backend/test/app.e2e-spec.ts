@@ -2973,8 +2973,8 @@ describe('F26 follow-up — mail diagnostics UI in the owner panel', () => {
     expect(fe).toContain("apiGet('/admin/mail-status'");
     expect(fe).toContain('إعادة الفحص');
     expect(fe).toContain('إعادة المحاولة');
-    expect(fe).toContain('جارٍ فحص نقل البريد…');
-    expect(fe).toContain('تعذّر فحص نقل البريد');
+    expect(fe).toContain('جاري فحص نقل البريد…');
+    expect(fe).toContain('ماقدرناش نفحص نقل البريد');
   });
 
   it('the renderer reads only the four safe fields, never a secret', () => {

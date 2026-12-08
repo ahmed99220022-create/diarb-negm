@@ -7645,7 +7645,7 @@ function createSettlement(){
        with no lock — a timeout retry re-posted it (the server 409s on
        the vendor+period dup, but the user saw a failure toast for a
        settlement that WAS created). dnCreatePost (retries: 0) + lock. */
-    if(dnSubmitLock('settlement')){ toast('جارٍ إنشاء التسوية — انتظر لحظة.', true); return; }
+    if(dnSubmitLock('settlement')){ toast('جاري إنشاء التسوية — انتظر لحظة.', true); return; }
     dnCreatePost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
       return w35RefreshSettlements().then(function(){ return s; });
     }).then(function(s){
@@ -8513,7 +8513,7 @@ function createCoupon(){
   if(window.__API_BOOT){
     /* Finish-32 edge-cases (duplicate submits): a double-click used to
        post the same coupon twice (the second got a confusing 409). */
-    if(dnSubmitLock('coupon')){ toast('جارٍ إنشاء الكوبون — انتظر لحظة.', true); return; }
+    if(dnSubmitLock('coupon')){ toast('جاري إنشاء الكوبون — انتظر لحظة.', true); return; }
     var vendorId = (el('cp-vendor') ? el('cp-vendor').value : '') || undefined;
     var exp = (el('cp-exp') ? el('cp-exp').value : '') || undefined;
     var body = {code: code, type: type, value: value, description: desc};
@@ -8721,7 +8721,7 @@ function addBanner(){
     /* Finish-32 edge-cases: same class as addCat — apiPost with
        default retries and no lock posted duplicate banners on a
        timeout retry or a double-click. dnCreatePost (retries: 0) + lock. */
-    if(dnSubmitLock('banner')){ toast('جارٍ إضافة البنر — انتظر لحظة.', true); return; }
+    if(dnSubmitLock('banner')){ toast('جاري إضافة البنر — انتظر لحظة.', true); return; }
     dnCreatePost('/banners', {title: title, text: text, color: color}).then(function(){
       return w35RefreshBanners(true);
     }).then(function(){
@@ -10392,7 +10392,7 @@ function submitRx(){
   var place = w3AddressPlace(addr);
   /* Finish-32 edge-cases (duplicate submits): a double-tap used to
      send the same prescription twice. */
-  if(dnSubmitLock('rx')){ toast('جارٍ إرسال الروشتة — انتظر لحظة.', true); return; }
+  if(dnSubmitLock('rx')){ toast('جاري إرسال الروشتة — انتظر لحظة.', true); return; }
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
@@ -11218,7 +11218,7 @@ function submitReview(bizId){
   /* Finish-32 edge-cases: lock the submit too — the server upsert
      makes a retry harmless, but a double-tap still flashed a second
      «شكرًا» and re-rendered mid-flight. */
-  if(dnSubmitLock('review')){ toast('جارٍ نشر تقييمك — انتظر لحظة.', true); return; }
+  if(dnSubmitLock('review')){ toast('جاري نشر تقييمك — انتظر لحظة.', true); return; }
   apiPost('/reviews', {vendorId: bizId, stars: stars, comment: comment}).then(function(res){
     dnSubmitUnlock('review');
     var avg = (res && res.ratingAvg != null) ? Number(res.ratingAvg) : null;
@@ -14406,7 +14406,7 @@ function confirmMedOrder(mid){
   var place = w3AddressPlace(addr);
   /* Finish-32 edge-cases (duplicate submits): a double-tap on «تأكيد»
      used to post the medicine order twice. */
-  if(dnSubmitLock('medorder')){ toast('جارٍ إنشاء طلب الدواء — انتظر لحظة.', true); return; }
+  if(dnSubmitLock('medorder')){ toast('جاري إنشاء طلب الدواء — انتظر لحظة.', true); return; }
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the medicine order anyway with no address. */
@@ -14920,7 +14920,7 @@ function addCat(){
        with no submit lock — a network timeout retried the POST and a
        double-click posted twice, each with a fresh slug, so the server
        made TWO same-named categories. dnCreatePost (retries: 0) + lock. */
-    if(dnSubmitLock('cat')){ toast('جارٍ إضافة القسم — انتظر لحظة.', true); return; }
+    if(dnSubmitLock('cat')){ toast('جاري إضافة القسم — انتظر لحظة.', true); return; }
     dnCreatePost('/categories', {nameAr: name, slug: slug, icon: icon, sortOrder: (S.cats.length+1)*10}).then(function(){
       return w35RefreshCats();
     }).then(function(){
@@ -22866,9 +22866,9 @@ function w3SubmitCheckout(){
      Ignore the second tap while the first chain is in flight (and
      disable the button so it reads as busy, not dead). The lock clears
      in the final settle callback below, success or failure. */
-  if(dnSubmitLock('checkout')){ toast('جارٍ إنشاء طلباتك — انتظر لحظة.', true); return; }
+  if(dnSubmitLock('checkout')){ toast('جاري إنشاء طلباتك — انتظر لحظة.', true); return; }
   var __cb = document.getElementById('w3-confirm-btn');
-  if(__cb){ __cb.disabled = true; __cb.textContent = 'جارٍ إنشاء الطلبات…'; }
+  if(__cb){ __cb.disabled = true; __cb.textContent = 'جاري إنشاء الطلبات…'; }
   /* R35 (D-56/D4): مكان التوصيل مشتق من العنوان المختار نفسه، لا من
      قائمة الأماكن (المقفلة الآن) — والخادم يفرض الشيء نفسه. */
   var place = w3AddressPlace(ctx.addr);
@@ -36423,7 +36423,7 @@ function w14ReportsExportCSV(){
     document.body.appendChild(link); link.click(); link.remove();
     setTimeout(function(){ URL.revokeObjectURL(u); }, 1000);
     toast('تم تصدير تقرير الحجوزات كملف CSV — يظهر في التنزيلات.');
-  }).catch(function(e){ toast((e && e.message) || 'تعذّر تصدير التقرير.', true); });
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نصدّر التقرير.', true); });
 }
 function w14ReportsDetailsHTML(r){
   var rows = (r && Array.isArray(r.rows)) ? r.rows : [];
@@ -37957,7 +37957,7 @@ function wfinAddCost(){
   /* Finish-32 edge-cases: this create used apiPost (default retries)
      with no lock — a timeout retry posted the same cost twice.
      dnCreatePost (retries: 0) + lock; the list re-loads after save. */
-  if(dnSubmitLock('cost')){ toast('جارٍ تسجيل التكلفة — انتظر لحظة.', true); return; }
+  if(dnSubmitLock('cost')){ toast('جاري تسجيل التكلفة — انتظر لحظة.', true); return; }
   dnCreatePost('/finance/costs', {date: date, label: label, amount: amount}).then(function(){
     dnSubmitUnlock('cost');
     toast('اتسجّلت التكلفة — هتظهر في الربح على طول.');

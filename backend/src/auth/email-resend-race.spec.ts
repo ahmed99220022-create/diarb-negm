@@ -85,7 +85,7 @@ describe('F32 email-flows — parallel resend-code must not double-send', () => 
     expect(fulfilled).toHaveLength(1);
     expect(rejected).toHaveLength(1);
     expect((rejected[0].reason as Error).message).toMatch(
-      /Please wait a minute/,
+      /انتظر دقيقة قبل طلب كود جديد/,
     );
   });
 
@@ -99,7 +99,7 @@ describe('F32 email-flows — parallel resend-code must not double-send', () => 
     expect(first.sent).toBe(true);
     // Second resend immediately after: 429 (cooldown), not a hang.
     await expect(auth.resendEmailCode(EMAIL)).rejects.toThrow(
-      'Please wait a minute',
+      'انتظر دقيقة قبل طلب كود جديد',
     );
     expect(sendActivationCode).toHaveBeenCalledTimes(1);
   });
