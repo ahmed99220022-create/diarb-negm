@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, Between, In } from 'typeorm';
+import { Repository, DataSource, Between, In, QueryFailedError } from 'typeorm';
 import { IsString, IsNumber, Min, IsNotEmpty, Matches } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
@@ -20,10 +20,12 @@ import {
   SubscriptionPlan, PlanPriceHistory, Settlement, Employee,
   AdPayment, AdCampaign, Vendor,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
+  ReceivableAlert, Notification,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions } from '../rbac';
+import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
+import { PushService, PushModule } from '../push/push.module';
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
@@ -38,6 +40,11 @@ import {
   receivablesTotals,
 } from './budget-receivables';
 import type { ReceivableItem } from './budget-receivables';
+import {
+  receivableNotifyLevel, receivableNotifyParties,
+  receivableAlertTitleAr, receivableAlertBodyAr,
+} from './budget-receivables-notifications';
+import type { ReceivableNotifyLevel, ReceivablePartyRef } from './budget-receivables-notifications';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -144,6 +151,13 @@ export class FinanceService {
     @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
     @InjectRepository(Settlement) private settlements: Repository<Settlement>,
     @InjectRepository(Employee) private employees: Repository<Employee>,
+    @InjectRepository(ReceivableAlert) private receivableAlerts: Repository<ReceivableAlert>,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
+    // إشعارات المستحقات (متابعة الشريحة + قاعدة الإشعارات العامة
+    // Ahmed 2026-12-08 22:26): كل تنبيه يوصل push + صف جرس —
+    // PushService هنا لنفس الغرض (نمط commerce.notify() ونفس نمط
+    // شريحة تنبيهات الميزانية fix-budget-alerts).
+    private push: PushService,
   ) {}
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
@@ -1551,6 +1565,205 @@ export class FinanceService {
     };
   }
 
+  // ---- POST /finance/receivables/check — إشعارات المستحقات ----
+  // متابعة شريحة المستحقات (قاعدة الإشعارات العامة Ahmed 2026-12-08
+  // 22:26: كل واحد يتنبّه بكل حاجة تخصه في كل خطوة، push + صف جرس).
+  // الفحص يدوي فقط — التطبيق مفيهوش مجدول داخلي، فلا فحص تلقائي
+  // عند إنشاء مستحق جديد؛ المالك/حامل budget.manage يشغّله من نقطة
+  // النهاية (أو من زر «فحص إشعارات المستحقات» في تبويب المستحقات).
+  // كل فحص يعيد حساب كل المستحقات بالنطاق الكامل (المتصل مالك
+  // النطاق — النقطة نفسها ترفض غير حامل budget.manage، والخدمة
+  // ترفض أي نطاق غير كامل دفاعًا في العمق)، ويرسل الجديد فقط:
+  // - متأخر → المدين + الدائن (وإن كان الدائن المنصة فالمالك).
+  // - قادم خلال 7 أيام → المالك + الطرف المعني.
+  // - كل مستحق يُنبَّه مرة واحدة بس لكل حالة (صف ReceivableAlert
+  //   بقيد فريد receivableId+level؛ وسباق متزامن على نفس البند
+  //   ينتهي بانتهاك القيد فيُحسب تخطيًا لا تنبيهًا مكررًا — نفس نمط
+  //   توليد المصروفات المتكررة وتنبيهات الميزانية).
+  // - اللي ملوش علاقة بالمستحق لا يصله شيء أصلًا — لا جرس ولا push
+  //   (المستلمون يُحسبون من طرفي البند فقط + المالك للقادم).
+  // - الـ push بأفضل جهد: فشله (ومنها VAPID غير مهيأ: 503
+  //   push-not-configured) لا يُفشل التنبيه ولا الفحص — والجرس هو
+  //   السجل الدائم (نمط commerce.notify()).
+  // ملاحظة: مفاتيح بيانات الإشعار (data) لا تحمل orderId /
+  // bookingId / vendorId / ticketId عمدًا — كسح أيتام الجرس عند
+  // المالك يحذف صفوفًا تحمل تلك المفاتيح لسجلات محذوفة، وإشعار
+  // المستحق يبقى صحيحًا حتى لو سُدّد البند أو حُذف أصله.
+  private receivableAlertView(a: ReceivableAlert) {
+    return {
+      id: a.id, receivableId: a.receivableId, level: a.level as ReceivableNotifyLevel,
+      kind: a.kind, amount: round2(Number(a.amount)), dueDate: a.dueDate ?? null,
+      sentAt: a.createdAt,
+    };
+  }
+
+  // سجل تدقيق محلي لقسم المستحقات (هذا الفرع مبني من main مباشرة،
+  // فلا يوجد مساعد logExpense المشترك من فروع الميزانية — نفس الشكل
+  // والحقول، باسم مستقل حتى لا يتعارض عند الدمج).
+  private async logReceivablesAudit(
+    user: AuthedUser, action: string, resourceType: string, resourceId: string,
+    details: Record<string, unknown> = {},
+  ) {
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action, resourceType, resourceId, details,
+      resourceName: (details.label as string) ?? null,
+    }));
+  }
+
+  // ترجمة طرف (نطاقه من نوع البند) إلى userId يصله الإشعار —
+  // المنصة (id = null) تُترجم إلى null هنا (المتصل يضيف المالك
+  // بنفسه حسب المستوى). خرائط التاجر/المندوب/الموظف تُحمَّل مرة
+  // واحدة لكل فحص وتُمرَّر — لا استعلام لكل بند.
+  private async receivablePartyUserId(
+    ref: ReceivablePartyRef,
+    maps: {
+      vendorOwner: Map<string, string>;
+      courierUser: Map<string, string>;
+      employeeUser: Map<string, string>;
+    },
+  ): Promise<string | null> {
+    if (ref.domain === 'platform' || !ref.id) return null;
+    if (ref.domain === 'customer') return ref.id; // User.id مباشرة.
+    if (ref.domain === 'vendor') {
+      const ownerId = maps.vendorOwner.get(ref.id);
+      return ownerId ?? null;
+    }
+    if (ref.domain === 'courier') {
+      let uid: string | null | undefined = maps.courierUser.get(ref.id);
+      if (uid === undefined) {
+        const c = await this.couriers.findOne({ where: { id: ref.id } });
+        uid = c?.userId ?? null;
+        if (uid) maps.courierUser.set(ref.id, uid);
+      }
+      return uid ?? null;
+    }
+    // employee
+    let uid: string | null | undefined = maps.employeeUser.get(ref.id);
+    if (uid === undefined) {
+      const e = await this.employees.findOne({ where: { id: ref.id } });
+      uid = e?.userId ?? null;
+      if (uid) maps.employeeUser.set(ref.id, uid);
+    }
+    return uid ?? null;
+  }
+
+  // مستلمو تنبيه بند واحد في مستوى ما:
+  // - متأخر: المدين + الدائن (والمالك بدل الدائن إن كان الدائن المنصة).
+  // - قادم: المالك + المدين + الدائن.
+  private async receivableAlertRecipients(
+    level: ReceivableNotifyLevel, item: ReceivableItem,
+    ctx: {
+      ownerIds: string[];
+      vendorOwner: Map<string, string>;
+      courierUser: Map<string, string>;
+      employeeUser: Map<string, string>;
+    },
+  ): Promise<string[]> {
+    const { debtor, creditor } = receivableNotifyParties(item);
+    const ids = new Set<string>();
+    const debtorUser = await this.receivablePartyUserId(debtor, ctx);
+    const creditorUser = await this.receivablePartyUserId(creditor, ctx);
+    if (level === 'overdue') {
+      if (debtorUser) ids.add(debtorUser);
+      else if (debtor.domain === 'platform') for (const o of ctx.ownerIds) ids.add(o);
+      if (creditorUser) ids.add(creditorUser);
+      else if (creditor.domain === 'platform') for (const o of ctx.ownerIds) ids.add(o);
+    } else {
+      for (const o of ctx.ownerIds) ids.add(o);
+      if (debtorUser) ids.add(debtorUser);
+      if (creditorUser) ids.add(creditorUser);
+    }
+    return [...ids];
+  }
+
+  // الفحص اليدوي: يعيد حساب كل المستحقات ويرسل الجديد فقط.
+  // يرجع التنبيهات المنشأة حديثًا مع ملخص push لكل واحد؛ فحص ثانٍ
+  // فورًا يرجع createdCount: 0 (الحالة المرسلة محفوظة).
+  async checkReceivables(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    if (scope.kind !== 'all') {
+      throw new ForbiddenException('Receivables check requires owner scope');
+    }
+    const today = cairoToday();
+    const res = await this.receivables(user);
+    const items: ReceivableItem[] = [...res.dueToUs.items, ...res.dueFromUs.items];
+    const sent = await this.receivableAlerts.find();
+    const sentKeys = new Set(sent.map((s) => `${s.receivableId}:${s.level}`));
+    const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
+    const ownerIds = admins.map((u) => u.id);
+    const vendorRows = await this.vendors.find();
+    const ctx = {
+      ownerIds,
+      vendorOwner: new Map(vendorRows.map((v) => [v.id, v.ownerId] as [string, string])),
+      courierUser: new Map<string, string>(),
+      employeeUser: new Map<string, string>(),
+    };
+    const created: Array<ReturnType<FinanceService['receivableAlertView']> & {
+      push: { attempted: boolean; reason: string | null; subscriptions: number; sent: number; failed: number };
+    }> = [];
+    for (const item of items) {
+      const level = receivableNotifyLevel(item, today);
+      if (!level) continue;
+      if (sentKeys.has(`${item.id}:${level}`)) continue;
+      let alert: ReceivableAlert;
+      try {
+        alert = await this.receivableAlerts.save(this.receivableAlerts.create({
+          receivableId: item.id, level, kind: item.kind,
+          amount: item.amount, dueDate: item.dueDate ?? null,
+        }));
+      } catch (e) {
+        // سباق: البند نفسه أُرسل في هذه الأثناء — تخطٍ لا تكرار.
+        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') continue;
+        throw e;
+      }
+      const titleAr = receivableAlertTitleAr(level, item);
+      const bodyAr = receivableAlertBodyAr(level, item);
+      const recipients = await this.receivableAlertRecipients(level, item, ctx);
+      const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
+      for (const userId of recipients) {
+        await this.notifications.save(this.notifications.create({
+          userId, type: 'receivable_alert', titleAr, bodyAr,
+          data: {
+            alertId: alert.id, receivableId: item.id, kind: item.kind,
+            level, amount: round2(item.amount), dueDate: item.dueDate ?? null,
+            ref: item.ref ?? null,
+          },
+        }));
+        try {
+          const r = await this.push.sendToUser(userId, {
+            title: titleAr, body: bodyAr, url: '/',
+            tag: `receivable-alert-${alert.id}`,
+          });
+          pushSummary.attempted = true;
+          pushSummary.subscriptions += r.subscriptions;
+          pushSummary.sent += r.sent;
+          pushSummary.failed += r.failed;
+        } catch (e) {
+          // VAPID غير مهيأ (503) أو فشل إرسال — الجرس وصل أصلًا.
+          if (!pushSummary.attempted && pushSummary.reason === null) {
+            pushSummary.reason = this.push.configured() ? 'push-send-failed' : 'push-not-configured';
+          }
+          void e;
+        }
+      }
+      await this.logReceivablesAudit(user, 'receivables.alert_sent', 'receivable_alert', alert.id, {
+        receivableId: item.id, kind: item.kind, level,
+        amount: round2(item.amount), dueDate: item.dueDate ?? null,
+        label: item.label, recipients: recipients.length,
+        pushAttempted: pushSummary.attempted,
+        pushSubscriptions: pushSummary.subscriptions,
+        pushSent: pushSummary.sent, pushFailed: pushSummary.failed,
+      });
+      created.push({ ...this.receivableAlertView(alert), push: pushSummary });
+    }
+    await this.logReceivablesAudit(user, 'receivables.alerts_checked', 'receivable_alert', today, {
+      asOf: today, checked: items.length, created: created.length,
+    });
+    return { asOf: today, checked: items.length, createdCount: created.length, created };
+  }
+
   // من وافق على ماذا ومتى: سجل الاعتمادات (اسم الموظف ودوره ووقته بتوقيت القاهرة) للفترة.
   async approvals(user: AuthedUser, q: { from?: string; to?: string; actorId?: string }) {
     return this.listApprovalsInternal(user, q);
@@ -1599,15 +1812,27 @@ export class FinanceController {
   receivables(@CurrentUser() u: AuthedUser) {
     return this.svc.receivables(u);
   }
+
+  // إشعارات المستحقات — فحص يدوي (مالك/manage فقط): يعيد حساب كل
+  // المستحقات ويرسل الجديد (متأخر/قادم خلال 7 أيام) push + صف جرس
+  // للأطراف المعنية فقط. التطبيق مفيهوش مجدول داخلي — لا فحص
+  // تلقائي؛ هذه النقطة هي الفحص (موثّق في التقرير).
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
+  @Post('receivables/check')
+  checkReceivables(@CurrentUser() u: AuthedUser) {
+    return this.svc.checkReceivables(u);
+  }
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([
+  imports: [PushModule, TypeOrmModule.forFeature([
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, Subscription, SubscriptionPlan,
     PlanPriceHistory, Settlement, Employee,
     AdPayment, AdCampaign, Vendor,
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
+    ReceivableAlert, Notification,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],
