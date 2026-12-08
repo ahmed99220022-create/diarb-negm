@@ -1090,7 +1090,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '73a9696';
+var DN_BUILD = 'a0a5b21';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -25024,6 +25024,12 @@ function w4SyncConfig(){
          /admin/config، فيقرأه zoneFee() كاحتياطي حيّ بدل 15 المُصلّبة. */
       var __ddf = W4.config.default_delivery_fee;
       if(__ddf && typeof __ddf.fee === 'number' && isFinite(__ddf.fee) && __ddf.fee >= 0) S.defaultDeliveryFee = __ddf.fee;
+      /* Owner-configurable subscription grace period (2026-12-08):
+         days after the 1st before a vendor owing only the current
+         month is suspended — same /admin/config mechanism as the
+         default delivery fee. Absent/invalid → the 7-day default. */
+      var __sgd = W4.config['subscription_grace_days'];
+      if(__sgd && Number.isInteger(__sgd.days) && __sgd.days >= 0 && __sgd.days <= 60) S.subscriptionGraceDays = __sgd.days;
       /* R35 (S12/T-D3): the booking-notice policy texts (server-backed). */
       var __pt = W4.config.policy_texts;
       if(__pt && typeof __pt === 'object'){
@@ -26570,7 +26576,7 @@ adminSubs = function(){
   if(!W4.subsLoaded && !W4._subsSyncing){
     w4SyncSubs().then(function(){ try{ render(); }catch(e){} });
   }
-  var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> نموذج الإيراد يُحدَّد منك لكل نشاط: «اشتراك فقط» أو «عمولة فقط» أو «الاتنين» — الاشتراك يُستحق أول كل شهر مع تنبيهات لمدة أسبوع قبل التعطيل المؤقت، والعمولة تتراكم على الشراء الأونلاين فقط. الدفع نقدًا (كاش) تؤكده أنت يدويًا هنا، ويمكنك تمديد فترة السماح لأي صاحب نشاط.</span></div>';
+  var h = '<div class="notice notice-gold" style="margin-bottom:16px">' + icon('info') + '<span><b>نظام الإيراد:</b> نموذج الإيراد يُحدَّد منك لكل نشاط: «اشتراك فقط» أو «عمولة فقط» أو «الاتنين» — الاشتراك يُستحق أول كل شهر مع تنبيهات خلال فترة السماح التي تحددها أنت (الافتراضي 7 أيام) قبل التعطيل المؤقت، والعمولة تتراكم على الشراء الأونلاين فقط. الدفع نقدًا (كاش) تؤكده أنت يدويًا هنا، ويمكنك تمديد فترة السماح لأي صاحب نشاط.</span></div>';
   /* شرائح الاشتراك (خطط الخادم) */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-subs-q">بحث داخل الاشتراكات</label><input id="w45-subs-q" placeholder="ابحث باسم النشاط أو صاحبه…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
@@ -26598,6 +26604,22 @@ adminSubs = function(){
      التي تعمل تلقائيًا كل يوم عند تشغيل الخادم. */
   h += '<div class="form-actions" style="margin:0 0 10px"><button class="btn btn-green btn-sm" onclick="w4RunDailyJob()">تشغيل مهمة الاشتراكات اليومية الآن</button>'
     + '<span class="small muted">تُنفَّذ تلقائيًا كل يوم: إيقاف المتأخرين + انتهاء فترات السماح + تذكيرات الدفع.</span></div>';
+  /* Owner-configurable subscription grace period (2026-12-08): the
+     owner changes it anytime, like delivery fees — never hardcoded.
+     A vendor owing ONLY the current month is suspended once the
+     Cairo day passes this many days; changing it affects FUTURE
+     suspensions only — an already-suspended vendor stays suspended
+     until he pays. Owner-only: the subs tab is also visible to
+     employees with subs.view, so the card never renders for them. */
+  try{
+    if(typeof w4IsOwner === 'function' && w4IsOwner()){
+      var _sgd = (typeof S !== 'undefined' && Number.isInteger(S.subscriptionGraceDays)) ? S.subscriptionGraceDays : 7;
+      h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">فترة السماح قبل إيقاف المتأخرين</h3>'
+        + '<p class="small muted" style="margin:0 0 12px">التاجر اللي عليه اشتراك الشهر الحالي بس بيتوقف بعد كام يوم من أول الشهر — غيّر المدة في أي وقت وتسري على الإيقافات الجاية بس؛ اللي اتوقف قبل كده بيفضل موقوف لحد ما يدفع. (0 يعني الإيقاف من أول يوم، و60 يعني عمليًا مفيش إيقاف على الشهر الحالي لوحده.)</p>'
+        + '<div class="form-grid"><div class="field"><label for="w4-grace-days">فترة السماح (يوم)</label><input id="w4-grace-days" type="number" min="0" max="60" step="1" value="'+_sgd+'" /></div></div>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="w4SaveGraceDays()">حفظ فترة السماح</button></div></section>';
+    }
+  }catch(e){}
   if(!(W4.dueList || []).length) h += '<div class="empty">لا توجد اشتراكات تنتهي خلال الأيام السبعة القادمة.</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
@@ -26875,6 +26897,21 @@ function w4RunDailyJob(){
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncDue(), w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]);
   }).then(function(){ render(); }).catch(function(e){ if(typeof w4Err === 'function') w4Err(e); });
+}
+/* Owner-configurable subscription grace period (2026-12-08): save
+   the owner-set days via /admin/config (same mechanism as the
+   default delivery fee). Applies to future suspensions only; an
+   already-suspended vendor stays suspended until he pays. */
+function w4SaveGraceDays(){
+  if(guardOwnerOnly('تغيير فترة السماح')) return;
+  var elx = document.getElementById('w4-grace-days');
+  var days = elx ? parseInt(elx.value, 10) : NaN;
+  if(isNaN(days) || days < 0 || days > 60){ toast('أدخل عدد أيام صحيحًا (0–60).', true); return; }
+  apiPost('/admin/config', {key: 'subscription_grace_days', value: {days: days}}).then(function(){
+    toast('تم حفظ فترة السماح (' + days + ' يوم) — تسري على الإيقافات الجاية.');
+    try{ if(typeof S !== 'undefined' && S) S.subscriptionGraceDays = days; }catch(e){}
+    try{ if(typeof w4SyncConfig === 'function') w4SyncConfig().then(function(){ render(); }); else render(); }catch(e){}
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر حفظ فترة السماح.', true); });
 }
 function w4SubCreate(vendorId){
   if(guardOwnerOnly('إنشاء اشتراك')) return;
@@ -31064,6 +31101,16 @@ function w6ResolveDelRecord(kind, id){
   /* audit-followup-4 W2 (RP-101): بلاغ مستخدم — يُحلّ من مرآة
      S.reports التي تعرضها اللوحة؛ الاسم هو رقم البلاغ (RP-…). */
   if(kind === 'user-report'){ var rp = null; (S.reports || []).forEach(function(x){ if(x.id === id) rp = x; }); return rp ? {name: String(rp.no || rp.id || '')} : null; }
+  /* Fix company-task delete (live re-check 2026-12-08, build 73a9696):
+     the gaps slice added the «حذف نهائيًا» button with kind
+     'company-task' but no resolver branch here — w6ConfirmRun's
+     confirm-time guard got null for EVERY company task and cancelled
+     the delete with «لم يعد هذا السجل موجودًا» before run() ever
+     fired. Resolve from S.internalTasks (the mirror the panel
+     renders); the name is title || no — the same expression the
+     delete handler passes as entry.name, so the confirm-time name
+     check passes. */
+  if(kind === 'company-task'){ var ct = null; (S.internalTasks || []).forEach(function(x){ if(x.id === id) ct = x; }); return ct ? {name: String(ct.title || ct.no || '')} : null; }
   if(kind === 'courier-company'){
     /* الشركة اسم نصي لا معرّف — تُحلّ بوجود أي مسؤول توصيل يحمل
        هذا الانتماء في المرآة (w8CourierCompany: companyName ثم company). */
