@@ -61,7 +61,8 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 3 for the fix-round-2 Coupon.createdAt/updatedAt/expiresAt
     // (D7) = 125, + 2 for S4: User.onlinePayLockedAt +
     // PaymentReceipt.escalationNotifiedAt = 127.
-    expect(timestamptz).toBe(127);
+    // ExpenseCategory.createdAt = 128 (مصروفات الشركة 2026-12-08).
+    expect(timestamptz).toBe(128);
     await ds.destroy().catch(() => undefined);
   });
 });

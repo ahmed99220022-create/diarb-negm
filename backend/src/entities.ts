@@ -2293,7 +2293,11 @@ export class Settlement {
 /** تكاليف المنصة (جولة إصلاح تدقيق الأدوار 2026-12-07، S1) —
  *  دفتر تكاليف يدخله المالك فقط (إيجار، إنترنت، ...)، لتظهر
  *  التكلفة والربح في التقرير المالي. يُنشئه synchronize (بلا
- *  هجرة SQL — نفس نمط باقي الكيانات). */
+ *  هجرة SQL — نفس نمط باقي الكيانات).
+ *  مصروفات الشركة (Ahmed 2026-12-08 20:34): التكلفة صارت
+ *  «مصروفًا» بفئة (رواتب/عمولات/إيجارات/لوازم/استضافات أو فئة
+ *  يضيفها المالك) وإيصال اختياري — الفئة اختيارية حتى تبقى
+ *  التكاليف القديمة بلا فئة صالحة (تظهر «غير مصنّف»). */
 @Entity('platform_costs')
 @Index(['date'])
 export class PlatformCost {
@@ -2302,6 +2306,24 @@ export class PlatformCost {
   @Column({ type: 'date' }) date!: string;
   @Column() label!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** فئة المصروف (ExpenseCategory) — null = تكلفة قديمة بلا فئة. */
+  @Column({ type: 'uuid', nullable: true }) categoryId?: string | null;
+  /** صورة الإيصال (اختياري — رابط عام من POST /uploads/photo). */
+  @Column({ type: 'varchar', nullable: true }) receiptUrl?: string | null;
+  @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** فئة مصروف شركة (Ahmed 2026-12-08 20:34): رواتب موظفين،
+ *  عمولات، إيجارات، لوازم للشركة، استضافات — والمالك يضيف
+ *  فئات ويعدّل/يمسح الفئة غير المستخدمة. الخمس الجاهزة تُزرع
+ *  عند أول استخدام (ensureDefaultCategories في FinanceService). */
+@Entity('expense_categories')
+export class ExpenseCategory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'varchar', unique: true }) name!: string;
+  /** true = من الخمس الجاهزة (تُزرع تلقائيًا — لا ميزة خاصة غير ذلك). */
+  @Column({ type: 'boolean', default: false }) isDefault!: boolean;
   @Column({ type: 'varchar', nullable: true }) createdById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
@@ -2322,4 +2344,4 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
-  ServiceRequestQuote, NewsItem, PlatformCost,];
+  ServiceRequestQuote, NewsItem, PlatformCost, ExpenseCategory,];

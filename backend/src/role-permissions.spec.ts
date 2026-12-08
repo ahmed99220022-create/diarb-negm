@@ -222,6 +222,10 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       'orders.delete', 'bookings.delete', 'tickets.delete',
       'categories.manage', 'employees.manage', 'departments.manage',
       'service_requests.manage', 'vendor_team.manage', 'resources.create',
+      // مصروفات الشركة (Ahmed 2026-12-08 20:34): النطاق لازم يتسجل
+      // هنا وإلا المالك مش هيقدر يمنح الصلاحيتين لأي دور (فجوة
+      // عمولة الموظف — القائمة البيضاء كانت ترفضهما بـ 400).
+      'expenses.view', 'expenses.manage',
     ];
     for (const c of codes) expect(isGrantablePermission(c)).toBe(true);
     expect(normalizeRolePermissions(codes)).toEqual([...new Set(codes)].sort());
