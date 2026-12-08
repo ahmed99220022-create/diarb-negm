@@ -3162,6 +3162,24 @@ export class CommerceService {
     return { phrase: 'بصورة الإيصال', paren: '(صورة إيصال)' };
   }
 
+  /** F32-VENDOR — Arabic payment-method label for notification
+   *  bodies: the vendor/owner copies used to render the raw code
+   *  («من خلال vodafone_cash») in an otherwise Arabic sentence.
+   *  Unknown codes fall back to the raw value, never blank. */
+  // اسم طريقة الدفع بالعربي في نصوص الإشعارات (بدل الكود الإنجليزي).
+  private paymentMethodAr(method: string | null | undefined): string {
+    const labels: Record<string, string> = {
+      cash_on_delivery: 'الدفع عند الاستلام',
+      cash_on_site: 'نقدي في الموقع',
+      vodafone_cash: 'فودافون كاش',
+      etisalat_cash: 'اتصالات كاش',
+      orange_cash: 'أورنج كاش',
+      instapay: 'إنستاباي',
+      bank_transfer: 'تحويل بنكي',
+    };
+    return labels[method ?? ''] ?? (method ?? '');
+  }
+
   // S4 — per-method normalised receipt-number uniqueness (replaces
   // the R16 global check). The key is (paymentMethod, normalised
   // reference): «123 456» / «123-456» / «123456» are ONE number, and
@@ -3560,7 +3578,7 @@ export class CommerceService {
         ? ' — ملاحظة: كمّل اسم صاحب الحساب في بيانات الدفع عشان النظام يقدر يطابق اسم المستلم في الإيصالات'
         : '';
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام${payeeAlert}${nameNudge}`,
+        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${payeeAlert}${nameNudge}`,
         { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
@@ -3728,7 +3746,7 @@ export class CommerceService {
           ? ' — ملاحظة: كمّل اسم صاحب الحساب في بيانات الدفع عشان النظام يقدر يطابق اسم المستلم في الإيصالات'
           : '';
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${input.method} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkNameNudge}`,
+          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkNameNudge}`,
           { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
@@ -4109,7 +4127,7 @@ export class CommerceService {
       const customer = await this.users.findOne({ where: { id: r.userId } });
       const ref = r.orderId ?? r.bookingId ?? r.adId ?? r.id;
       await this.notifyAdmins('payment', 'تأكيد دفع متأخر — تصعيد',
-        `إيصال دفع بقيمة ${Number(r.amount)} جنيه (${r.method}، رقم ${r.receiptNumber ?? 'بدون رقم'}) من «${customer?.fullName ?? 'عميل'}» للنشاط «${vendor?.nameAr ?? ''}» بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجع التحويلات بانتظار تأكيدي`,
+        `إيصال دفع بقيمة ${Number(r.amount)} جنيه (${this.paymentMethodAr(r.method)}، رقم ${r.receiptNumber ?? 'بدون رقم'}) من «${customer?.fullName ?? 'عميل'}» للنشاط «${vendor?.nameAr ?? ''}» بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجع التحويلات بانتظار تأكيدي`,
         { receiptId: r.id, orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, vendorId: r.vendorId, customerId: r.userId, amount: Number(r.amount), actionKind: 'receipt_escalated' });
       if (vendor) {
         await this.notify(vendor.ownerId, 'payment', 'تأكيد الدفع اتصعّد للمالك',

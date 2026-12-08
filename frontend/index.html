@@ -19174,6 +19174,12 @@ function adminSubs(){
 /* تبويب اشتراك صاحب النشاط: بالمبلغ والعمولة المعتمدين له من المالك */
 function vendorSub(b, sub){
   var amt = bizSubAmount(b); var rate = bizCommRate(b);
+  /* F32-VENDOR — فترة السماح من الخادم (GET /subscriptions/vendor/:id
+     عبر w8LoadVendorSubComm): تُجلب مرة واحدة عند فتح التبويب وتُعاد
+     العرض عند وصولها؛ بلا هذا الجلب تبقى أيام السماح «0» دائمًا
+     للتاجر. العلامة 'loading' تمنع إعادة الجلب مع كل render. */
+  var _subRec = (typeof S !== 'undefined' && S.subs) ? S.subs[VENDOR_BIZ] : null;
+  if(_subRec && !_subRec.graceLoaded && typeof w8LoadVendorSubComm === 'function'){ _subRec.graceLoaded = 'loading'; w8LoadVendorSubComm(VENDOR_BIZ).then(function(){ try{ if(vendorTab==='sub') render(); }catch(e){} }); }
   /* حالة الدفتر من الخادم فقط: subscriptionStanding على صف النشاط — وأثناء
      غيابها تظهر «…» لا أي حالة محلية */
   var vb = bizOf(VENDOR_BIZ) || b;
@@ -19183,7 +19189,8 @@ function vendorSub(b, sub){
     + '<p class="muted" style="margin-top:0">اتفاقك مع مالك المنصة زي ما اعتمده لك بنفسه: '+revTermsText(b)+' — الحجوزات مفيش عليها عمولة. أي تعديل في المبلغ أو النسبة بييجي من مالك المنصة بس.</p>'
     + '<div class="kv"><span>حالة السداد الحالية</span><span class="sub-status-big">'+(standing ? esc(w4SubStatusAr(standing)) : '…')+'</span></div>'
     + (revHasSub(b) ? '<div class="kv"><span>موعد الاستحقاق</span><b>أول كل شهر — القادم: '+nextDueStr()+'</b></div>'
-    + '<div class="kv"><span>أيام سماح إضافية ممنوحة من الإدارة</span><b>'+(sub.graceExtra||0)+' يوم</b></div>'
+    + '<div class="kv"><span>فترة السماح الشهرية</span><b>'+(Number.isInteger(sub.graceDays) ? sub.graceDays+' أيام من أول الشهر — الإيقاف بعدها إن لم يُدفع' : '…')+'</b></div>'
+    + '<div class="kv"><span>أيام سماح إضافية ممنوحة من الإدارة</span><b>'+(sub.graceExtra||0)+' يوم'+(dispStatus==='grace' && sub.graceUntil ? ' — سماح حتى '+w4ShortDate(sub.graceUntil) : '')+'</b></div>'
     + '<div class="kv"><span>تنبيهات الدفع المستلمة</span><b>'+(sub.reminders||0)+'</b></div>' : '');
   if(amt===null){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>جارٍ تحميل مبلغ اشتراكك المعتمد من المنصة…</span></div>';
@@ -36770,6 +36777,16 @@ function w8LoadVendorSubComm(bizId){
       S.subs[bizId].commissionAccrued = Number(sub.commissionAccrued) || 0;
       S.subs[bizId].commissionPaid = Number(sub.commissionPaid) || 0;
     }
+    /* F32-VENDOR — فترة السماح في تبويب «الاشتراك الشهري» للتاجر:
+       أيام السماح الأساسية التي يحددها المالك (subscriptionGraceDays،
+       الافتراضي 7) + تاريخ نهاية السماح الممنوح (graceUntil). من قبلُ
+       كان graceExtra صفرًا دائمًا للتاجر (w4SyncSubs يعود فورًا لغير
+       المالك، وخط الحساب من graceUntil موجود في مسار الاعتماد للمالك
+       فقط) فيرى «0 يوم» حتى ولو مُنح سماحًا فعلًا — الآن يُحسب من
+       graceUntil كما في مسار المالك. */
+    if(sub.subscriptionGraceDays !== undefined && sub.subscriptionGraceDays !== null) S.subs[bizId].graceDays = Number(sub.subscriptionGraceDays);
+    if(sub.graceUntil){ S.subs[bizId].graceUntil = sub.graceUntil; try{ S.subs[bizId].graceExtra = Math.max(0, Math.round((new Date(sub.graceUntil) - new Date()) / 86400000)); }catch(e){} }
+    S.subs[bizId].graceLoaded = true;
     return sub;
   }).catch(function(){ return null; });
 }
