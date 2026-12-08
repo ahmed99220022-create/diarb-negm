@@ -25,7 +25,7 @@ import { Repository, DataSource, QueryFailedError, In, EntityManager } from 'typ
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
-  Order, OrderItem, OrderStatusHistory, BookableResource, Booking,
+  Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
   Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
@@ -69,6 +69,9 @@ import type { MerchantPoint } from '../delivery-math';
 
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 export { formatAddressAr } from '../booking-contact';
+/** شات الطلب — القواعد النقية (طول الرسالة، منع الأرقام، سكوب
+ *  الطرفين، نشط/منتهي) — انظر src/order-chat.ts. */
+import { isOrderChatActive, resolveChatAccess, validateChatBody } from '../order-chat';
 
 /** The four real payment methods (cash, wallet, InstaPay, bank account).
  *  Anything else (card, gateway, or any other string) is rejected. */
@@ -861,6 +864,8 @@ export class CommerceService {
   constructor(
     @InjectRepository(Order) private orders: Repository<Order>,
     @InjectRepository(OrderItem) private orderItems: Repository<OrderItem>,
+    /** شات الطلب — رسائل المحادثة المربوطة بالطلب. */
+    @InjectRepository(OrderMessage) private orderMessages: Repository<OrderMessage>,
     @InjectRepository(BookableResource) private resources: Repository<BookableResource>,
     @InjectRepository(Booking) private bookings: Repository<Booking>,
     @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
@@ -8313,6 +8318,99 @@ export class CommerceService {
     const mine = all.filter((d) => myIds.has(d.orderId) || (d.groupOrderIds ?? []).some((id) => myIds.has(id)));
     return this.enrichDeliveries(mine);
   }
+
+  // ================= شات الطلب (فكرة 2 — القسم (ب)) =================
+  // محادثة قصيرة مربوطة بالطلب النشط بين العميل والمندوب المكلَّف،
+  // تحل «مش لاقي العنوان» من غير تبادل أرقام برّه التطبيق. القواعد:
+  // - الطرفان فقط: عميل الطلب نفسه + المندوب المكلَّف بالطلب نفسه.
+  //   المالك يقرأ للمتابعة/الدعم ولا يرسل. التاجر (حتى صاحب نشاط
+  //   الطلب) ممنوع — ليس طرفًا في المحادثة.
+  // - الطلب النشط فقط يقبل رسائل؛ بعد التسليم/الإلغاء قراءة فقط.
+  // - بلا مندوب مكلَّف بعد: لا إرسال (لا طرف تانٍ يقرأ) — 409.
+  // - كل رسالة جديدة تُشعِر الطرف التاني (جرس + push عبر notify)
+  //   بنص ثابت بلا نص الرسالة وبلا أي رقم تليفون.
+  /** مهمة التوصيل الخاصة بالطلب — المباشرة (orderId) أو عبر مجموعة
+   *  الطلبات متعددة التجار (groupOrderIds: الطلب غير المثبّت). */
+  private async deliveryForOrder(orderId: string): Promise<Delivery | null> {
+    const direct = await this.deliveries.findOne({ where: { orderId } });
+    if (direct) return direct;
+    const grouped = await this.deliveries.createQueryBuilder('d')
+      .where('d."groupOrderIds" @> :gid::jsonb', { gid: JSON.stringify([orderId]) })
+      .getOne();
+    return grouped ?? null;
+  }
+  /** userId المندوب المكلَّف بالطلب، أو null إن لم يُسند بعد. */
+  private async assignedCourierUserIdFor(orderId: string): Promise<string | null> {
+    const d = await this.deliveryForOrder(orderId);
+    if (!d || !d.courierId) return null;
+    const c = await this.couriers.findOne({ where: { id: d.courierId } });
+    return c?.userId ?? null;
+  }
+  /** تحقق الطلب + سكوب الطرفين؛ 404 لمعرّف غير UUID أو طلب غائب،
+   *  و403 لأي طرف خارج المحادثة. */
+  private async resolveOrderChat(orderId: string, user: AuthedUser) {
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const order = await this.orders.findOne({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    const courierUserId = await this.assignedCourierUserIdFor(orderId);
+    const access = resolveChatAccess({
+      orderUserId: order.userId, assignedCourierUserId: courierUserId,
+      userId: user.id, userRole: user.role,
+    });
+    if (!access.allowed) throw new ForbiddenException('هذه المحادثة بين عميل الطلب والمندوب المكلَّف به فقط');
+    return { order, courierUserId, role: access.role };
+  }
+  /** قراءة محادثة الطلب: الرسائل بالترتيب + هل هي للقراءة فقط +
+   *  هل يقدر القارئ يرسل. الأسماء المعروضة أسماء فقط — لا أرقام. */
+  async listOrderChat(orderId: string, user: AuthedUser) {
+    const { order, courierUserId, role } = await this.resolveOrderChat(orderId, user);
+    const rows = await this.orderMessages.find({ where: { orderId }, order: { createdAt: 'ASC' } });
+    const names = new Map<string, string>();
+    const customer = await this.users.findOne({ where: { id: order.userId } });
+    if (customer) names.set(customer.id, customer.fullName);
+    if (courierUserId) {
+      const courierUser = await this.users.findOne({ where: { id: courierUserId } });
+      if (courierUser) names.set(courierUser.id, courierUser.fullName);
+    }
+    const active = isOrderChatActive(order.status);
+    return {
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      status: order.status,
+      readOnly: !active,
+      hasCourier: courierUserId != null,
+      canSend: role !== 'owner' && active && courierUserId != null,
+      messages: rows.map((m) => ({
+        id: m.id,
+        senderRole: m.senderRole,
+        senderName: names.get(m.senderId) ?? (m.senderRole === 'customer' ? 'العميل' : 'مسؤول التوصيل'),
+        mine: m.senderId === user.id,
+        body: m.body,
+        createdAt: m.createdAt,
+      })),
+    };
+  }
+  /** إرسال رسالة في محادثة الطلب النشط، ثم إشعار الطرف التاني. */
+  async sendOrderChat(orderId: string, user: AuthedUser, body: unknown) {
+    const { order, courierUserId, role } = await this.resolveOrderChat(orderId, user);
+    // المالك يقرأ للمتابعة/الدعم فقط — لا يرسل رسائل في الشات.
+    if (role === 'owner') throw new ForbiddenException('المالك يقرأ المحادثة للمتابعة فقط — الإرسال للعميل والمندوب');
+    if (!isOrderChatActive(order.status)) throw new ConflictException('انتهى الطلب — المحادثة للقراءة فقط');
+    if (!courierUserId) throw new ConflictException('لم يُسند مسؤول توصيل للطلب بعد — يظهر الشات فور الإسناد');
+    const checked = validateChatBody(body);
+    if (!checked.ok) throw new BadRequestException(checked.error);
+    const row = this.orderMessages.create({
+      orderId: order.id, senderId: user.id, senderRole: role, body: checked.text,
+    });
+    await this.orderMessages.save(row);
+    const otherId = role === 'customer' ? courierUserId : order.userId;
+    const senderName = (await this.users.findOne({ where: { id: user.id } }))?.fullName ?? '';
+    const titleAr = role === 'customer' ? 'رسالة جديدة من العميل' : 'رسالة جديدة من مسؤول التوصيل';
+    await this.notify(otherId, 'order_chat', titleAr,
+      `وصلتك رسالة جديدة بخصوص الطلب ${order.orderNumber} — افتح تتبع الطلب لقراءتها.`,
+      { orderId: order.id, orderNumber: order.orderNumber, senderName, senderRole: role });
+    return { id: row.id, orderId: order.id, senderRole: role, body: row.body, createdAt: row.createdAt };
+  }
 }
 
 @Controller('delivery-fees')
@@ -8448,6 +8546,24 @@ export class OrdersController {
   @RequirePermissions('orders.delete')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteOrder(id, u);
+  }
+}
+
+/** شات الطلب (فكرة 2 — القسم (ب)): قراءة المحادثة + إرسال رسالة
+ *  جوه الطلب النشط. الحارس يطلب orders.view (عند العميل والتاجر
+ *  والمندوب والمالك)؛ الخدمة تفرض سكوب الطرفين (عميل الطلب +
+ *  المندوب المكلَّف) والقراءة-فقط بعد انتهاء الطلب. */
+@Controller('orders/:id/chat')
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+export class OrderChatController {
+  constructor(private svc: CommerceService) {}
+  @RequirePermissions('orders.view')
+  @Get() list(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listOrderChat(id, u);
+  }
+  @RequirePermissions('orders.view')
+  @Post() send(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { body?: unknown }) {
+    return this.svc.sendOrderChat(id, u, b?.body);
   }
 }
 
@@ -8875,12 +8991,12 @@ export class WalletController {
 
 @Module({
   imports: [PeopleModule, PushModule, UploadsModule, CouponsModule, TypeOrmModule.forFeature([
-    Order, OrderItem, OrderStatusHistory, BookableResource, Booking, Delivery,
+    Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
     ServiceRequest, ServiceRequestQuote, SupportTicket, ])],
   providers: [CommerceService],
-  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, ReceiptsController, WalletController],
+  controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, OrderChatController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, ReceiptsController, WalletController],
   exports: [CommerceService],
 })
 export class CommerceModule {}

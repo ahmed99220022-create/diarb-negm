@@ -727,6 +727,27 @@ export class OrderStatusHistory {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** شات الطلب (فكرة 2 من القسم (ب) — better-features-PROPOSAL.md):
+ *  محادثة قصيرة مربوطة بالطلب النشط بين العميل والمندوب المكلَّف،
+ *  تحل «مش لاقي العنوان» من غير تبادل أرقام برّه التطبيق. رسالة
+ *  واحدة = طلب + مرسل (userId) + دوره وقت الإرسال + نص حتى 500
+ *  حرف + وقت الإرسال. لا يُخزَّن أي رقم تليفون هنا أبدًا (التحقق
+ *  في order-chat.ts يرفض الرسائل الحاملة رقمًا)، ولا يُحذف سجل
+ *  المحادثة بانتهاء الطلب — يبقى للقراءة فقط. */
+@Entity('order_messages')
+@Index(['orderId', 'createdAt'])
+export class OrderMessage {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() orderId!: string;
+  /** users.id للمرسل. */
+  @Column() senderId!: string;
+  /** دور المرسل وقت الإرسال: 'customer' (عميل الطلب) أو 'courier'
+   *  (المندوب المكلَّف). المالك لا يرسل أبدًا — يقرأ فقط. */
+  @Column({ type: 'varchar' }) senderRole!: 'customer' | 'courier';
+  @Column({ type: 'text' }) body!: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 /** Doctor follow-up settings (fix round 14, 2026-11-29 — Ahmed notes
  *  19/20/37): every doctor sets his own consultation price (the
  *  resource's pricePerUnit), working days + hours, days off, how many
@@ -2308,7 +2329,7 @@ export class PlatformCost {
 
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
-  OrderStatusHistory, BookableResource, Booking, Courier, Delivery,
+  OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
   SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
