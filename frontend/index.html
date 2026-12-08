@@ -10345,6 +10345,9 @@ function render(){
   else if(effRole==='courier') app.innerHTML = renderCourier();
   else app.innerHTML = renderAdmin();
   }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>ماقدرناش نعرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
+  try{ window.scrollTo(0, _sy); }catch(e){}
+  if(typeof renderRegBtn==='function') renderRegBtn();
+}
 /* F32 (search-export): render() rebuilds #app from scratch, so any
    typed in-tab search text vanished on every status change, tab
    switch or background sync. Wrap render() once: after every paint,
@@ -10358,9 +10361,6 @@ if(__w45orig_render){
     try{ if(typeof w45RestoreQueries === 'function') w45RestoreQueries(); }catch(e){}
     return r;
   };
-}
-  try{ window.scrollTo(0, _sy); }catch(e){}
-  if(typeof renderRegBtn==='function') renderRegBtn();
 }
 
 /* ================= Init ================= */
@@ -20279,6 +20279,8 @@ function adminHosting(){
     h += '<div class="notice notice-gold" style="margin-top:12px">' + icon('info') + '<span><b>طلب تغيير مزود معلّق.</b><br />المزود: <b>' + esc(pend.provider || '') + '</b> — الرابط: <b dir="ltr">' + esc(pend.newBaseUrl || '') + '</b><br />فُحص /health بتاريخ ' + esc((pend.healthCheckedAt || '').slice(0, 10)) + ' — النتيجة: سليم. طُلب بتاريخ ' + esc((pend.requestedAt || '').slice(0, 10)) + '.<br />' + esc(pend.noteAr || '') + '</span></div>';
   }
   h += '</section>';
+  return h;
+}
 /* ---------- عمولات الموظفين على التجار اللي جابهم (Ahmed 2026-12-08 19:01) ---------- */
 /* حالة التقرير: آخر بيانات من الخادم + الفلاتر. الموظف يرى تقريره هو بس
    (الخادم يفرض النطاق)؛ المالك يرى الكل مع فلتر الموظف/التاجر/الفترة. */
@@ -20354,6 +20356,8 @@ function adminEmpComm(){
     });
     h += '</tbody></table></section>';
   });
+  return h;
+}
 /* ---------- مصروفات الشركة (Ahmed 2026-12-08 20:34) ----------
    القسم مخفي تمامًا عن اللي معندوش expenses.view/manage (ADMIN_TAB_DOMAINS
    + مجموعة «المال والتسويات»)؛ وجوّه القسم: أزرار الإضافة/التعديل/المسح
@@ -25704,6 +25708,7 @@ function w3EditSave(){
     else if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
     toast('تم تعديل الطلب '+esc(no||'')+' — الإجمالي الجديد '+egp(res && res.total!=null ? res.total : 0)+' — وأُعلم صاحب النشاط.');
   }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نتعديل الطلب.') : ((e && e.message) || 'ماقدرناش نتعديل الطلب.')), true); });
+}
 /* ================= «اطلب أي حاجة» — طلب مفتوح من أي محل مش مسجل =================
    العميل يكتب اللي عاوزه ومنين، والمندوب المتاح يقبل، يشتري بفلوسه،
    والعميل يدفع كاش عند التسليم (ثمن الحاجة + أجرة التوصيل الثابتة
@@ -26623,6 +26628,7 @@ function w3CourierTaskActions(d, mineTask){
     /* الطلب المفتوح: «استلمت الطلب» ميتظهرش قبل تسجيل مبلغ الشراء
        (الخادم يرفضه 400) — زر تسجيل الشراء هو الظاهر لحد ما يتسجل. */
     if(d.isOpenRequest && d.purchaseAmount==null) return '<button class="btn btn-green btn-sm" onclick="w3RecordPurchase(\''+d.id+'\')">سجّلت الشراء — أدخل المبلغ</button>';
+  }
   /* بطاقة مهمة المندوب (§4أ+§5): الاعتذار بعد القبول يرجع المهمة
      للمجمّع؛ «استلمت» معطّل قبل الجاهزية (الخادم يرفض أيضًا)؛
      «تم التسليم» يطلب كود العميل. */
@@ -39862,20 +39868,42 @@ function w3DeleteFee(feeId){
 window.__w45 = window.__w45 || {jobs: [], apps: [], seekers: [], svcReq: [], viewing: [], doctors: [], loaded: {}};
 
 /* --- shared DOM filter used by every in-tab search input --- */
+window.__w45q = window.__w45q || {};
 function w45FilterCards(inputEl, selector, containerSelector){
-  var q = (inputEl && inputEl.value ? inputEl.value : '').trim().toLowerCase();
+  var raw = (inputEl && inputEl.value ? inputEl.value : '');
+  try{ if(inputEl && inputEl.id) window.__w45q[inputEl.id] = raw; }catch(e){}
+  /* F32: Arabic spelling tolerance — the old raw lowercase substring
+     missed «أحمد» for «احمد» (and ة/ه، ى/ي). normAr (the global-search
+     normalizer: alef forms→ا، ة→ه، ى→ي، diacritics stripped) runs on
+     both sides, so every in-tab search tolerates the same spelling
+     differences the smart search already tolerates. */
+  var norm = (typeof normAr === 'function') ? normAr : function(s){ return String(s == null ? '' : s).toLowerCase(); };
+  var q = norm(raw).trim();
   var sel = selector || '.row-card';
   var scope = document;
   if(containerSelector){ var c = document.querySelector(containerSelector); if(c) scope = c; }
   var cards = scope.querySelectorAll(sel);
   var shown = 0;
   for(var i = 0; i < cards.length; i++){
-    var txt = (cards[i].textContent || '').toLowerCase();
+    var txt = norm(cards[i].textContent || '');
     var ok = !q || txt.indexOf(q) !== -1;
     cards[i].style.display = ok ? '' : 'none';
     if(ok) shown++;
   }
   return shown;
+}
+function w45RestoreQueries(){
+  var q = window.__w45q || {};
+  Object.keys(q).forEach(function(id){
+    var el = document.getElementById(id);
+    if(!el) return;
+    if(el.value !== q[id]) el.value = q[id];
+    try{
+      var handler = el.getAttribute('oninput') || '';
+      var m = handler.match(/w45FilterCards\(this(?:,\s*'([^']*)')?(?:,\s*'([^']*)')?\)/);
+      if(m) w45FilterCards(el, m[1] || undefined, m[2] || undefined);
+    }catch(e){}
+  });
 }
 
 /* --- government directory: data, not literal HTML (R45 F6) --- */
