@@ -3934,13 +3934,14 @@ function renderMineOrders(){
     h += '<div class="grid" style="gap:10px">';
     myOrders.forEach(function(o){
       var b = bizOf(o.biz);
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(o.isOpenRequest ? ('اطلب أي حاجة — '+(o.shopName||'')) : (b?b.name:''))+'</b> '+orderPill(o.status)+' <span class="demo-badge">'+(o.no?esc(o.no):'')+'</span><br />'
         + '<span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br />'
-        + '<span>'+esc(o.items)+'</span><br />'
+        + (o.isOpenRequest ? '<span>الطلب: <b>'+esc(o.openRequestText||'')+'</b> — من: '+esc(o.shopName||'')+'</span><br />' + w3OpenRequestMoneyLine(o) : '<span>'+esc(o.items)+'</span><br />')
         + '<span class="muted small">التاريخ: '+esc(o.time||'—')+' — العنوان: '+esc(o.address||'—')+' — وسيلة الدفع: '+(o.payMethod? esc(methodLabel(o.payMethod)) : 'لم تُختَر بعد')+'</span><br />'
         + '<span class="muted small">الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')+(o.fee? '<span class="muted small"> — منها توصيل كاش عند التسليم '+egp(o.fee)+'</span>':'')
         + payLineOrder(o)
         + trackSteps(o.status)
+        + (o.isOpenRequest && o.status==='delivered' ? '<br /><button class="btn btn-gold btn-sm" onclick="openCourierReview(\''+o.id+'\')">قيّم المندوب</button>' : '')
         + '</div></div>';
     });
     h += '</div>';
@@ -17876,6 +17877,7 @@ function renderHome(){
   h += '<div class="quick-grid">'
     + '<button class="quick-tile" onclick="goMine()">'+icon('box')+'طلباتي وحجوزاتي</button>'
     + '<button class="quick-tile" onclick="mineTab=\'tracking\';goMine()">'+icon('truck')+'تتبع طلبي</button>'
+    + '<button class="quick-tile" onclick="openOpenRequest()">'+icon('store')+'اطلب أي حاجة</button>'
     + '<button class="quick-tile" onclick="mineTab=\'addresses\';goMine()">'+icon('pin')+'عناويني</button>'
     + '<button class="quick-tile" onclick="goMap()">'+icon('pin')+'الخريطة</button>'
     + '<button class="quick-tile" onclick="mineTab=\'help\';goMine()">'+icon('bell')+'مركز المساعدة</button>'
@@ -21788,7 +21790,12 @@ function w3MirrorOrder(o){
        الطلب + مهلة الساعة لرد التاجر على الإيصال المعلق. */
     payDetailsSnapshot:(o.payDetailsSnapshot||null), payDetailsChanged:!!o.payDetailsChanged,
     receiptDeadlineAt:(o.receiptDeadlineAt||null), receiptEscalated:!!o.receiptEscalated,
-    receiptSubmittedAt:(o.receiptSubmittedAt||null)
+    receiptSubmittedAt:(o.receiptSubmittedAt||null),
+    /* «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل: بلا تاجر، كاش بس. */
+    isOpenRequest:!!o.isOpenRequest, openRequestText:(o.openRequestText||null), shopName:(o.shopName||null),
+    purchaseAmount:(o.purchaseAmount!=null ? Number(o.purchaseAmount) : null),
+    purchaseReceiptPhotoUrl:(o.purchaseReceiptPhotoUrl||null),
+    cashTotalDue:(o.cashTotalDue!=null ? Number(o.cashTotalDue) : null)
   };
   var ex = null;
   S.orders.forEach(function(x){ if(x.serverId===o.id) ex=x; });
@@ -23254,7 +23261,9 @@ payLineOrder = function(o){
   if(o.serverId && o.vendorPaymentDetail && o.status==='awaiting_payment_confirmation'){
     h += '<br /><button class="btn btn-soft btn-sm" onclick="w3ShowPayDetail(\'order\',\''+o.id+'\')">عرض بيانات الدفع</button>';
   }
-  if(o.serverId && (o.status==='new'||o.status==='awaiting_payment_confirmation'||o.status==='received'||o.status==='confirmed'||o.status==='preparing'||o.status==='with_courier')){
+  if(o.serverId && (o.status==='new'||o.status==='awaiting_payment_confirmation'||o.status==='received'||o.status==='confirmed'||o.status==='preparing'||o.status==='with_courier') && !(o.isOpenRequest && o.purchaseAmount!=null)){
+    /* الطلب المفتوح بعد شراء المندوب ميتتلغاش — الخادم يرفضه 400،
+       فالزر نفسه يختفي بدل ما يبقى زر ميت. */
     h += ' <button class="btn btn-danger btn-sm" onclick="w3AskCancelOrder(\''+o.id+'\')">إلغاء الطلب</button>';
   }
   return h;
@@ -23278,8 +23287,10 @@ payLineTable = function(tb){
 function w3AskCancelOrder(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
   if(!o) return;
+  var __who = o.isOpenRequest ? 'طلبك المفتوح من «'+esc(o.shopName||'')+'»' : '«'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+'»';
+  var __amt = o.isOpenRequest ? (o.cashTotalDue!=null ? o.cashTotalDue : o.payableTotal) : o.total;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(o.no||'')+'</h3>'
-    + '<p>سيُلغى الطلب «'+esc(o.no||'')+'» لدى «'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(o.total)+'</b></p>'
+    + '<p>سيُلغى الطلب «'+esc(o.no||'')+'» لدى '+__who+' — الإجمالي: <b class="price">'+egp(__amt)+'</b></p>'
     + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
     + '<div class="form-actions"><button class="btn btn-danger" onclick="w3CancelOrder(\''+localId+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
@@ -23353,6 +23364,108 @@ function w3CancelOrder(localId){
     else toast('تم إلغاء الطلب '+esc(o.no||''));
     w8ReloadWalletRefunds();
   }).catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الطلب.', true); });
+}
+/* ================= «اطلب أي حاجة» — طلب مفتوح من أي محل مش مسجل =================
+   العميل يكتب اللي عاوزه ومنين، والمندوب المتاح يقبل، يشتري بفلوسه،
+   والعميل يدفع كاش عند التسليم (ثمن الحاجة + أجرة التوصيل الثابتة
+   حسب المنطقة) — بلا مزاد وبلا تفاوض، وبلا أي دفع إلكتروني أو خصم
+   من المحفظة. الطلب يتسجل ويتتبع زي أي طلب، والتقييم بعد التسليم. */
+function openOpenRequest(){
+  if(!S.account){ toast('سجّل دخولك أولًا عشان تطلب.', true); return; }
+  var defAddr = (typeof defaultAddress==='function') ? defaultAddress() : null;
+  var fee = defAddr ? w3FeeForAddress(defAddr) : null;
+  openModal(
+    '<h3>اطلب أي حاجة</h3>'
+    + '<p class="muted">اكتب اللي عاوزه ومن أي محل — حتى لو المحل مش على التطبيق. المندوب المتاح يقبل، يشتري بفلوسه، وتدفع له كاش عند التسليم (ثمن الحاجة + أجرة التوصيل الثابتة).</p>'
+    + '<div class="field"><label for="oa-text">إنت عاوز إيه؟</label><textarea id="oa-text" rows="3" placeholder="مثال: كيلو جبنة قريش وعيش بلدي"></textarea></div>'
+    + '<div class="field"><label for="oa-shop">منين؟ (اسم المحل أو المكان)</label><input id="oa-shop" type="text" placeholder="مثال: محل أبو أحمد — شارع الجمهورية" /></div>'
+    + '<div class="field"><label for="oa-addr">عنوان التوصيل</label><select id="oa-addr">'+addressOptionsHTML()+'</select></div>'
+    + '<div class="field"><label for="oa-phone">تليفون التوصيل (اختياري)</label><input id="oa-phone" type="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + (fee!=null ? '<p class="small muted">أجرة التوصيل لعنوانك: <b>'+egp(fee)+'</b> — ثابتة حسب المنطقة.</p>' : '')
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitOpenRequest()">ابعت الطلب</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
+  );
+}
+function submitOpenRequest(){
+  var text = ((el('oa-text')||{}).value || '').trim();
+  var shop = ((el('oa-shop')||{}).value || '').trim();
+  var addr = el('oa-addr'); var addressId = addr ? addr.value : '';
+  var phone = ((el('oa-phone')||{}).value || '').trim();
+  if(text.length < 3){ toast('اكتب اللي عاوزه (٣ حروف على الأقل).', true); return; }
+  if(shop.length < 2){ toast('اكتب اسم المحل أو المكان.', true); return; }
+  if(!addressId){ toast('اختار عنوان التوصيل.', true); return; }
+  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined}).then(function(res){
+    closeModal();
+    toast('اتسجّل طلبك المفتوح — المندوب المتاح هيقبله ويشتري بفلوسه، وتدفع كاش عند التسليم.');
+    var m = w3MirrorOrder(res);
+    if(m && !S.orders.some(function(x){ return x.serverId===m.serverId; })) S.orders.unshift(m);
+    goMine();
+    if(typeof w4ReloadMyOrdersForView === 'function') w4ReloadMyOrdersForView();
+    else if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر إرسال الطلب.', true); });
+}
+/* سطر المبلغ في بطاقة «طلباتي» للطلب المفتوح: ثمن الشراء يظهر للعميل
+   قبل التسليم عشان مفيش مفاجأة — قبل الشراء تُقال الحقيقة صراحة. */
+function w3OpenRequestMoneyLine(o){
+  var h = '<span class="muted small">كاش عند التسليم — بلا أي دفع إلكتروني ولا خصم من المحفظة.</span><br />';
+  if(o.purchaseAmount!=null){
+    h += '<span class="small">المندوب اشترى بـ: <b class="price">'+egp(o.purchaseAmount)+'</b></span>'
+      + (o.purchaseReceiptPhotoUrl ? ' <a href="'+esc(o.purchaseReceiptPhotoUrl)+'" target="_blank" rel="noopener">صورة إيصال المحل</a>' : '')
+      + '<br /><span class="small">الكاش المستحق عند التسليم: <b class="price">'+egp(o.cashTotalDue!=null ? o.cashTotalDue : o.payableTotal)+'</b></span><br />';
+  } else {
+    h += '<span class="small muted">لسه المندوب مشتراش — مبلغ الشراء هيظهر هنا قبل التسليم.</span><br />';
+  }
+  return h;
+}
+/* تقييم المندوب بعد تسليم طلب مفتوح — نفس نجوم تقييم النشاط، لكن
+   يرسل orderId بدل vendorId (الخادم يتحقق من تسليم الطلب لصاحب
+   الحساب، والتقييم الثاني يحدّث الأول). */
+var OA_REVSTARS = 5;
+function paintOaRevStars(){
+  var z = document.getElementById('oa-rev-stars'); if(!z) return;
+  var btns = z.querySelectorAll('button');
+  btns.forEach(function(btn, i){ btn.className = (i < OA_REVSTARS) ? 'on' : ''; });
+}
+function openCourierReview(localId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId){ toast('الطلب مش موجود.', true); return; }
+  OA_REVSTARS = 5;
+  openModal('<h3>قيّم المندوب</h3>'
+    + '<p class="muted">قيّم تجربة التوصيل لطلبك المفتوح من «'+esc(o.shopName||'')+'».</p>'
+    + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="oa-rev-stars">'
+    + [1,2,3,4,5].map(function(n){ return '<button type="button" class="on" onclick="OA_REVSTARS='+n+';paintOaRevStars()" aria-label="'+n+' نجوم">★</button>'; }).join('')
+    + '</span></div>'
+    + '<div class="field"><label for="oa-rev-comment">تعليقك</label><textarea id="oa-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="submitCourierReview(\''+o.id+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+}
+function submitCourierReview(localId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId) return;
+  var commentEl = document.getElementById('oa-rev-comment');
+  var comment = commentEl ? commentEl.value.trim() : '';
+  var stars = Math.min(5, Math.max(1, OA_REVSTARS||5));
+  apiPost('/reviews', {orderId: o.serverId, stars: stars, comment: comment}).then(function(){
+    closeModal(); toast('شكرًا — اتنشر تقييمك للمندوب.');
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر نشر التقييم.', true); });
+}
+/* تسجيل مبلغ الشراء من المندوب — بعد القبول وقبل «استلمت الطلب».
+   الخادم يرفض «استلمت الطلب» قبل تسجيل المبلغ، والواجهة تعكس ده:
+   زر الشراء هو الوحيد الظاهر لحد ما يتسجل المبلغ. */
+function w3RecordPurchase(id){
+  openModal('<h3>سجّل مبلغ الشراء</h3>'
+    + '<p class="muted">اكتب المبلغ اللي دفعته فعلًا في المحل — هيظهر للعميل قبل التسليم، ويدفع لك كاش (المبلغ + أجرة التوصيل).</p>'
+    + '<div class="field"><label for="oa-amount">المبلغ (جنيه)</label><input id="oa-amount" type="number" min="1" step="0.01" placeholder="مثال: 120" /></div>'
+    + '<div class="field"><label for="oa-receipt">رابط صورة إيصال المحل (اختياري)</label><input id="oa-receipt" type="url" dir="ltr" placeholder="https://…" /></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitRecordPurchase(\''+id+'\')">تأكيد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function submitRecordPurchase(id){
+  var amount = Number((el('oa-amount')||{}).value);
+  if(!amount || amount <= 0){ toast('اكتب مبلغ صحيح أكبر من صفر.', true); return; }
+  var receipt = ((el('oa-receipt')||{}).value || '').trim();
+  apiPost('/deliveries/'+id+'/record-purchase', {amount:amount, receiptPhotoUrl: receipt||undefined}).then(function(){
+    closeModal(); toast('اتسجّل مبلغ الشراء — العميل شافه، وتقدر تستلم الطلب دلوقتي.');
+    w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'تعذّر تسجيل مبلغ الشراء.', true); });
 }
 /* ---- تأكيد استلام الدفع من لوحة صاحب النشاط (طلب/حجز) ---- */
 var __w3orig_confirmPaymentReceived = confirmPaymentReceived;
@@ -24095,6 +24208,8 @@ renderCourier = function(){
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon('truck')+'</span>'
       + '<div class="grow"><b class="t">توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+' '+(mineTask ? '<span class="pill pill-new">مسندة إليك</span>' : '<span class="pill pill-conf">متاحة — غير مسندة بعد</span>')+'<br />'
       + '<span>استلام من: '+esc(d.vendorName||d.pickupAddress||'')+'</span><br />'
+      + (d.isOpenRequest ? '<span>طلب مفتوح: <b>'+esc(d.openRequestText||'')+'</b> — من: '+esc(d.shopName||'')+'</span><br />' : '')
+      + (d.isOpenRequest && d.purchaseAmount!=null ? '<span>اشتريت بـ: <b class="price">'+egp(d.purchaseAmount)+'</b></span><br />' : '')
       + '<span>'+icon('pin')+' التسليم إلى: '+esc(d.deliveryAddress||'—')+'</span><br />'
       /* R35 (D-56/D3): delivery contact phone — the courier can reach
          the customer at delivery (address phone, else account phone). */
@@ -24118,7 +24233,12 @@ function w3CourierTaskActions(d, mineTask){
     return '<button class="btn btn-green btn-sm" onclick="w3CourierAccept(\''+d.id+'\')">قبول المهمة</button>';
   }
   if(!mineTask) return '';
-  if(d.status==='accepted') return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'picked_up\')">استلمت الطلب</button>';
+  if(d.status==='accepted'){
+    /* الطلب المفتوح: «استلمت الطلب» ميتظهرش قبل تسجيل مبلغ الشراء
+       (الخادم يرفضه 400) — زر تسجيل الشراء هو الظاهر لحد ما يتسجل. */
+    if(d.isOpenRequest && d.purchaseAmount==null) return '<button class="btn btn-green btn-sm" onclick="w3RecordPurchase(\''+d.id+'\')">سجّلت الشراء — أدخل المبلغ</button>';
+    return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'picked_up\')">استلمت الطلب</button>';
+  }
   if(d.status==='picked_up') return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'on_way\')">في الطريق للتسليم</button>';
   if(d.status==='on_way') return '<button class="btn btn-gold btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'delivered\')">تم التسليم</button>';
   return '';
