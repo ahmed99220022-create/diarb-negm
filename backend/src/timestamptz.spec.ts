@@ -67,8 +67,11 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // courier-affiliation billing (2026-12-08): DeliveryCompany
     // createdAt/updatedAt (2) + DeliveryCompanyRateHistory
     // validFrom/validTo/createdAt (3) + DeliveryCompanyPayment
-    // paidAt/createdAt (2) = 138.
-    expect(timestamptz).toBe(138);
+    // paidAt/createdAt (2) = 138, + 6 for the courier job-card
+    // (أحمد 2026-12-08): Delivery.readyAt +
+    // deliveryCodeIssuedAt/deliveryCodeExpiresAt/deliveryCodeUsedAt/
+    // deliveryCodeLockedAt + handoverRequestedAt = 144.
+    expect(timestamptz).toBe(144);
     await ds.destroy().catch(() => undefined);
   });
 });

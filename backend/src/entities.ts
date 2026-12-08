@@ -477,6 +477,15 @@ export class Vendor {
    *  toggles it back on. A real approval (status 'approved') clears it.
    *  Added by synchronize (default false for all pre-existing rows). */
   @Column({ default: false }) manuallySuspended!: boolean;
+  /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): وقت تجهيز
+   *  الطلب الافتراضي بالدقائق — الطلب يكون جاهزًا بعد هذه المدة من
+   *  تأكيد التاجر. يحدده التاجر بنفسه من لوحته (PATCH /vendors/:id/prep)
+   *  ويمكن تعديله لكل طلب عند التأكيد. افتراضي 30 دقيقة. */
+  @Column({ type: 'int', default: 30 }) prepMinutes!: number;
+  /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): نافذة
+   *  الاستلام بالدقائق بعد الجاهزية — خلالها يأتي المندوب ليستلم،
+   *  حتى لا يروح ينتظر. افتراضي 30 دقيقة. */
+  @Column({ type: 'int', default: 30 }) pickupWindowMinutes!: number;
   /** Owner-set commission % on online-buy sections (Ahmed 2026-11-26:
    *  fixed at 10%, adjustable any time, owner-only). 0 = no commission. */
   @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
@@ -1117,6 +1126,38 @@ export class Delivery {
    *  data URL (typically 60–200 KB); varchar(255) rejected it and the
    *  proof could never be saved. No new file-storage infra in R35. */
   @Column({ type: 'text', nullable: true }) proofImageUrl?: string;  @Column({ type: 'timestamptz', nullable: true }) deliveredAt?: Date;
+  /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): لحظة جاهزية
+   *  الطلب للاستلام — تُحسب عند إنشاء المهمة (تأكيد الطلب) = وقت
+   *  التأكيد + وقت تجهيز التاجر. تُعرض على بطاقة المهمة («جاهز الساعة
+   *  HH:MM»)، والقبول قبلها مسموح، أما تأكيد «تم الاستلام» قبلها
+   *  فيمنعه السيستم (مفيش حاجة يستلمها أصلًا). null في صفوف قديمة =
+   *  بلا قيد (تُعامل كجاهزة). */
+  @Column({ type: 'timestamptz', nullable: true }) readyAt?: Date | null;
+  /** لقطة وقت التجهيز (دقائق) الساري على هذه المهمة — من إعدادات
+   *  التاجر وقت إنشاء المهمة، أو من تعديله لكل طلب عند التأكيد. */
+  @Column({ type: 'int', nullable: true }) prepMinutes?: number | null;
+  /** لقطة نافذة الاستلام (دقائق بعد الجاهزية) السارية على المهمة. */
+  @Column({ type: 'int', nullable: true }) pickupWindowMinutes?: number | null;
+  /** كود تأكيد التسليم (F32-delivery، منقول هنا — انظر delivery-code.ts):
+   *  PIN من 6 أرقام لمهمة التوصيل الواحدة، يُولد عند قبول المندوب،
+   *  يظهر للعميل صاحب الطلب فقط (عرض طلبه + إشعار)، ويدخله العميل
+   *  في تطبيقه بعد ضغطة المندوب «تم التسليم» ليُؤكَّد التسليم.
+   *  استخدام واحد، يُبطل بعد التسليم/الإلغاء، 5 محاولات كحد أقصى،
+   *  وصلاحية 7 أيام كحد أقصى. لا يظهر أبدًا للمندوب أو التاجر أو في
+   *  المجمّع — يظهر فقط `deliveryCodeSet` (هل يوجد كود فعّال). */
+  @Column({ type: 'varchar', nullable: true }) deliveryCode?: string | null;
+  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeIssuedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeExpiresAt?: Date | null;
+  @Column({ type: 'int', default: 0 }) deliveryCodeAttempts!: number;
+  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeUsedAt?: Date | null;
+  /** قفل الكود (أحمد 2026-12-08 §5 — يختلف عن تصميم F32-delivery
+   *  الذي كان يعيد إصدار كود جديد تلقائيًا عند استنفاد المحاولات):
+   *  بعد 5 محاولات خاطئة يُقفل الكود ويُصعَّد للإدارة (إشعار + تدقيق)
+   *  ولا يُقبل أي كود حتى يفك المالك القفل (POST /deliveries/:id/unlock-code). */
+  @Column({ type: 'timestamptz', nullable: true }) deliveryCodeLockedAt?: Date | null;
+  /** لحظة ضغطة المندوب «تم التسليم» — من هنا ينتظر السيستم كود العميل
+   *  (handoverPending). تُمسح عند تأكيد الكود (تسليم) أو الإلغاء. */
+  @Column({ type: 'timestamptz', nullable: true }) handoverRequestedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

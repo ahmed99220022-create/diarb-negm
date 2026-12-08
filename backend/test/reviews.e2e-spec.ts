@@ -115,6 +115,10 @@ describe('reviews (R35 D-23)', () => {
    *  delivered. (Same flow as test-e2e.py; the delivery leg itself is
    *  covered there — here it only builds the completed transaction.) */
   async function deliverOrder(customerTok: string) {
+    // بطاقة مهمة المندوب (§3+§5): تجهيز فوري للنشاط قبل إنشاء
+    // الطلب (الاستلام ممنوع قبل الجاهزية)؛ يُعاد للافتراضي 30 بعدها.
+    const prep0 = await req('PATCH', `/vendors/${restId}/prep`, vendorTok, { prepMinutes: 0 });
+    expect([200, 201]).toContain(prep0.status);
     const { status: as, body: addr } = await req('POST', '/addresses', customerTok, {
       label: 'البيت', city: 'ديرب نجم', area: 'ديرب نجم',
       street: 'شارع الجمهورية 12', phone: '01000000003', isDefault: true,
@@ -145,9 +149,19 @@ describe('reviews (R35 D-23)', () => {
       const { status } = await req('PATCH', `/deliveries/${delivery.id}/status`, courierTok, { status: st });
       expect(status).toBe(200);
     }
+    // بطاقة مهمة المندوب (§5): ضغطة «تم التسليم» تطلب كود العميل
+    // فقط — التسليم يتأكد بكود العميل من /deliveries/my-orders.
+    const { status: ms, body: mine } = await req('GET', '/deliveries/my-orders', customerTok);
+    expect(ms).toBe(200);
+    const myD = (mine as any[]).find((d) => d.id === delivery.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const { status: ccs } = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customerTok, { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(ccs);
     const { status: gs, body: done } = await req('GET', `/orders/${order.id}`, customerTok);
     expect(gs).toBe(200);
     expect(done.status).toBe('delivered');
+    const back = await req('PATCH', `/vendors/${restId}/prep`, vendorTok, { prepMinutes: 30, pickupWindowMinutes: 30 });
+    expect([200, 201]).toContain(back.status);
     return order.id as string;
   }
 
