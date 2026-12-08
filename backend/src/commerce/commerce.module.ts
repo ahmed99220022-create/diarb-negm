@@ -5160,7 +5160,7 @@ export class CommerceService {
       resourceId: r.id, details: { requestNumber: r.requestNumber, amount: Number(r.amount) },
     }));
     const _r15mn6 = await this.merchantNameOf(r.vendorId);
-    await this.notify(r.userId, 'refund', 'سيتم دفع الاسترداد نقدًا',
+    await this.notify(r.userId, 'refund', 'هندفع الاسترداد نقدًا',
       `النشاط «${_r15mn6 ?? ''}» حجز الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه للدفع النقدي — لن يُخصم من فاتورتك التالية`, { refundRequestId: r.id, merchantName: _r15mn6, vendorId: r.vendorId });
     return this.presentRefund(r);
   }
