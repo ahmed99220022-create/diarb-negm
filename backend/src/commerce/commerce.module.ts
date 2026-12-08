@@ -21,7 +21,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, EntityManager } from 'typeorm';
+import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, IsBoolean, IsNotEmpty } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -58,6 +58,12 @@ import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/up
 // Fix round 2 (D7) — server-side coupons: discount validated +
 // computed here at order creation, never trusted from the client.
 import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons/coupons.module';
+// «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
+// بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
+import {
+  isValidOpenRequestText, isValidOpenRequestShop, isValidPurchaseAmount,
+  cashTotalDue, canCancelOpenRequest, canRecordPurchase,
+} from '../open-request';
 import type { Coupon } from '../entities';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
@@ -671,6 +677,27 @@ export class CreateOrderDto {
    *  delivery and is never covered by wallet credit. */
   @IsOptional() @IsBoolean() useWalletCredit?: boolean;
 }
+/** «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل (مقترح المميزات (ب)
+ *  فكرة 1): العميل يكتب اللي عاوزه + اسم المحل/المكان؛ بلا vendorId
+ *  وبلا أصناف — التاجر هنا محل برّه التطبيق. الدفع كاش عند التسليم
+ *  بس (ثمن الحاجة + الأجرة الثابتة حسب المنطقة)، والعنوان إلزامي
+ *  (عنوان محفوظ أو place) عشان المندوب يعرف يوصّل. */
+export class CreateOpenRequestDto {
+  @IsString() @IsNotEmpty() requestText!: string;
+  @IsString() @IsNotEmpty() shopName!: string;
+  @IsOptional() @IsString() addressId?: string;
+  @IsOptional() @IsString() place?: string;
+  /** R61 — موبايل المستلم لهذا الطلب (اختياري؛ لازم موبايل مصري
+   *  صالح لو اتبعت، زي createOrder). */
+  @IsOptional() @IsString() deliveryPhone?: string;
+}
+/** «اطلب أي حاجة» — المندوب يسجّل المبلغ اللي دفعه فعلًا من جيبه
+ *  عند الشراء (+ صورة إيصال المحل اختياريًا). المبلغ يظهر للعميل
+ *  فورًا — مفيش مفاجأة عند التسليم. */
+export class RecordPurchaseDto {
+  @IsNumber() amount!: number;
+  @IsOptional() @IsString() receiptPhotoUrl?: string;
+}
 export class CreateBookingDto {
   @IsString() resourceId!: string;
   @IsString() date!: string; // YYYY-MM-DD
@@ -1000,10 +1027,10 @@ export class CommerceService {
       ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
       : (o ? [o] : []);
     const groupVendors = groupOrders.length
-      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x))].map((id) => ({ id })) })
       : [];
     const vById = new Map(groupVendors.map((v) => [v.id, v]));
-    const v = o ? vById.get(o.vendorId) ?? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
+    const v = o ? vById.get(o.vendorId ?? '') ?? await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } }) : null;
     const c = d.courierId ? await this.couriers.findOne({ where: { id: d.courierId } }) : null;
     const cu = c ? await this.users.findOne({ where: { id: c.userId } }) : null;
     // Fix round 16 (R-33): the pool payload carried no customer field at
@@ -1066,6 +1093,19 @@ export class CommerceService {
       deliveryPhone: realPhone(o?.deliveryPhone) ?? realPhone(d.deliveryPhone) ?? realPhone(addr?.phone) ?? realPhone(orderUser?.phone) ?? null,      orderNumber: o?.orderNumber ?? null,
       vendorName: v?.nameAr ?? null,
       vendorId: o?.vendorId ?? null,
+      // «اطلب أي حاجة» — الطلب المفتوح بلا تاجر: نص الطلب واسم المحل
+      // والمبلغ اللي دفعه المندوب يركبوا على صف المهمة (المجمّع +
+      // تتبع العميل + لوحة المالك)، عشان المندوب يعرف هيشتري إيه
+      // ومنين، والعميل يشوف المبلغ قبل التسليم. payableTotal هو
+      // نفسه الكاش المستحق (ثمن الحاجة + الأجرة الثابتة).
+      isOpenRequest: !!o?.isOpenRequest,
+      openRequestText: o?.openRequestText ?? null,
+      shopName: o?.shopName ?? null,
+      purchaseAmount: o?.purchaseAmount != null ? Number(o.purchaseAmount) : null,
+      purchaseReceiptPhotoUrl: o?.purchaseReceiptPhotoUrl ?? null,
+      cashTotalDue: o?.isOpenRequest
+        ? cashTotalDue(o.purchaseAmount != null ? Number(o.purchaseAmount) : null, displayFee)
+        : null,
       total: o ? Number(o.total) : null,
       paymentMethod: o?.paymentMethod ?? null,
       customerName: orderUser?.fullName ?? null,
@@ -1091,7 +1131,7 @@ export class CommerceService {
       courierLastLocationAt: c?.lastLocationAt ?? null,
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
-      groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId)?.nameAr).filter(Boolean))],
+      groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId ?? '')?.nameAr).filter(Boolean))],
       isMultiMerchant: groupOrders.length > 1,
     };
   }
@@ -1171,7 +1211,11 @@ export class CommerceService {
    *  (unless an admin marked it, or the vendor owner is also admin). */
   private async notifyOrderDelivered(o: Order, actor?: AuthedUser) {
     const merchantName = await this.merchantNameOf(o.vendorId);
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    // «اطلب أي حاجة»: الطلب المفتوح بلا تاجر (vendorId null) — البحث
+    // بـ IsNull() يطابق لا شيء ويرجع null، بلا وصول لـ Postgres بقيمة
+    // null (TypeORM لا يقبل null في where). نفس النمط في كل بحث عن
+    // تاجر بمعرّف قد يكون null في هذا الملف.
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const data = { orderId: o.id, customerId: o.userId, merchantName, vendorId: o.vendorId };
     await this.notify(o.userId, 'order', 'تم توصيل طلبك', `وصل طلبك ${o.orderNumber} من «${merchantName ?? 'النشاط'}» — شكرًا لثقتك`, data);
     if (v && actor?.id !== v.ownerId) {
@@ -1299,14 +1343,14 @@ export class CommerceService {
     const active = siblings.filter((s) => s.status !== 'cancelled');
     if (active.length < 2) return;
     const vendors = await this.vendors.find({
-      where: [...new Set(active.map((s) => s.vendorId))].map((id) => ({ id })),
+      where: [...new Set(active.map((s) => s.vendorId).filter((x): x is string => !!x))].map((id) => ({ id })),
     });
     const vById = new Map(vendors.map((v) => [v.id, v]));
-    const points = active.map((s) => this.vendorPoint(vById.get(s.vendorId)!));
+    const points = active.map((s) => this.vendorPoint(vById.get(s.vendorId ?? '')!));
     // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
     if (allMerchantsNear(points, await this.zoneKeywords())) return;
     for (const s of active) {
-      const v = vById.get(s.vendorId)!;
+      const v = vById.get(s.vendorId ?? '')!;
       const leg = await this.deliveryFeeForPlace(v.area ?? v.city ?? s.place ?? o.place);
       if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
         s.cashOnDeliveryFee = leg.fee;
@@ -1354,7 +1398,7 @@ export class CommerceService {
           const groupIds = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
           if (groupIds.includes(o.id)) return d; // already riding this job
           const groupOrders = await this.orders.find({ where: groupIds.map((id) => ({ id })) });
-          const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => ({ id: g.vendorId })) });
+          const groupVendors = await this.vendors.find({ where: groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x).map((id) => ({ id })) });
           const points = [...groupVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
           // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
           if (allMerchantsNear(points, await this.zoneKeywords())) {
@@ -1794,6 +1838,19 @@ export class CommerceService {
       cashOnDeliveryMessageAr: fee > 0
         ? `ادفع للمندوب ${fee} جنيه عند الاستلام`
         : null,
+      // «اطلب أي حاجة» — كاش بس، بلا أي مبلغ أونلاين: onlinePayableTotal
+      // وamountDueOnline صفر دايمًا (total هنا هو ثمن الحاجة اللي
+      // دفعها المندوب — كاش، مش أونلاين)، والكاش المستحق عند التسليم
+      // = ثمن الحاجة + الأجرة الثابتة (صفر ثمن قبل الشراء: الأجرة بس).
+      ...(o.isOpenRequest ? {
+        onlinePayableTotal: 0,
+        amountDueOnline: 0,
+        purchaseAmount: o.purchaseAmount != null ? Number(o.purchaseAmount) : null,
+        cashTotalDue: cashTotalDue(o.purchaseAmount != null ? Number(o.purchaseAmount) : null, fee),
+        cashOnDeliveryMessageAr: o.purchaseAmount != null
+          ? `ادفع للمندوب ${cashTotalDue(Number(o.purchaseAmount), fee)} جنيه عند الاستلام (ثمن الحاجة + أجرة التوصيل)`
+          : `ادفع للمندوب أجرة التوصيل ${fee} جنيه + ثمن الحاجة عند الاستلام — المبلغ يظهر لك قبل التسليم`,
+      } : {}),
       customerName: customer?.fullName ?? null,
       // Vendor titles / customer honorifics: the vendor sees the
       // customer as «السيد/السيدة <name>» (bare name when gender is
@@ -1829,27 +1886,27 @@ export class CommerceService {
     const aIds = [...new Set(list.map((o) => o.addressId).filter((x): x is string => !!x))];
     const addrs = aIds.length ? await this.addresses.find({ where: aIds.map((id) => ({ id })) }) : [];
     const aById = new Map(addrs.map((a) => [a.id, a]));
-    const _mt = await this.vendorTitlesById(list.map((o) => o.vendorId));
+    const _mt = await this.vendorTitlesById(list.map((o) => o.vendorId).filter((x): x is string => !!x));
     // S4b — bulk-load the vendors so the payDetailsChanged flag is
     // computed without an N+1 (one query for the whole list).
-    const vIds = [...new Set(list.map((o) => o.vendorId))];
+    const vIds = [...new Set(list.map((o) => o.vendorId).filter((x): x is string => !!x))];
     const vs = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
     const vById = new Map(vs.map((v) => [v.id, v]));
     return list.map((o) => {
       const _cu = byId.get(o.userId) ?? null;
       return this.presentOrder(o, _cu, o.addressId ? aById.get(o.addressId) ?? null : null, {
         customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
-        merchantTitle: _mt.get(o.vendorId) ?? null,
-      }, vById.get(o.vendorId) ?? null);
+        merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
+      }, vById.get(o.vendorId ?? '') ?? null);
     });  }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
     const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
-    const _mt = await this.vendorTitlesById([o.vendorId]);
-    const vendor = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const _mt = await this.vendorTitlesById(o.vendorId ? [o.vendorId] : []);
+    const vendor = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     return this.presentOrder(o, customer ?? null, address, {
       customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
-      merchantTitle: _mt.get(o.vendorId) ?? null,
+      merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
     }, vendor ?? null);  }
 
   // ---------------- ORDERS ----------------
@@ -2011,7 +2068,7 @@ export class CommerceService {
       const activeSibs = sibs.filter((s) => s.status !== 'cancelled');
       if (activeSibs.length) {
         const sibVendors = await this.vendors.find({
-          where: [...new Set(activeSibs.map((s) => s.vendorId))].map((id) => ({ id })),
+          where: [...new Set(activeSibs.map((s) => s.vendorId).filter((x): x is string => !!x))].map((id) => ({ id })),
         });
         const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
         // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
@@ -2154,6 +2211,156 @@ export class CommerceService {
     return this.getOrder(order.id, user);
   }
 
+  /** «اطلب أي حاجة» — إنشاء طلب مفتوح من محل مش مسجل (مقترح
+   *  المميزات (ب) فكرة 1). بلا تاجر وبلا أصناف: الطلب هو نص العميل +
+   *  اسم المحل. كاش عند التسليم بس — paymentMethod ثابت
+   *  cash_on_delivery وpaymentStatus pending_cod، وwalletCreditApplied
+   *  صفر دايمًا (مفيش خصم محفظة ولا دفع إلكتروني في الطلب ده أبدًا).
+   *  الأجرة هي الرسوم الثابتة حسب المنطقة من deliveryFeeForPlace
+   *  (نفس قواعد رسوم التوصيل — بلا مزاد وبلا تفاوض) وتتخزن في
+   *  deliveryFee + cashOnDeliveryFee. مهمة التوصيل تُنشأ فورًا في
+   *  المجمّع (pending، بلا مندوب) — أي مندوب معتمد متاح يقدر يقبلها،
+   *  والقبول نفسه يحجزها (accept يقفلها بقفل كتابة). الطلب يتتبع زي
+   *  أي طلب (نفس presentOrder ونفس سجل الحالات). */
+  async createOpenRequest(user: AuthedUser, dto: CreateOpenRequestDto) {
+    const requestText = typeof dto.requestText === 'string' ? dto.requestText.trim() : '';
+    const shopName = typeof dto.shopName === 'string' ? dto.shopName.trim() : '';
+    if (!isValidOpenRequestText(requestText)) {
+      throw new BadRequestException('اكتب اللي عاوزه (3–500 حرف)');
+    }
+    if (!isValidOpenRequestShop(shopName)) {
+      throw new BadRequestException('اكتب اسم المحل أو المكان (2–120 حرف)');
+    }
+    // R61 — موبايل المستلم لهذا الطلب (اختياري؛ لو اتبعت لازم يكون
+    // موبايل مصري صالح، زي createOrder).
+    const deliveryPhone = typeof dto.deliveryPhone === 'string' && dto.deliveryPhone.trim()
+      ? dto.deliveryPhone.trim()
+      : undefined;
+    if (deliveryPhone && !isEgyptianMobile(deliveryPhone)) {
+      throw new BadRequestException('deliveryPhone must be a valid Egyptian mobile');
+    }
+    let address: Address | null = null;
+    if (dto.addressId) {
+      if (!UUID_RE.test(dto.addressId)) throw new NotFoundException('Address not found');
+      address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
+      if (!address) throw new NotFoundException('Address not found');
+    }
+    // التوصيل محتاج عنوان: عنوان محفوظ أو place مكتوب — بلا عنوان
+    // المندوب ميعرفش يوصّل فين (نفس قاعدة createOrder).
+    const addrPlace = address?.placeName?.trim() || address?.area || undefined;
+    const effectivePlace = dto.place?.trim() || addrPlace;
+    if (!address && !effectivePlace) {
+      throw new BadRequestException('A delivery address is required — choose an address from your address book');
+    }
+    if (addrPlace && dto.place?.trim()) {
+      const zAddr = areaZoneId(addrPlace);
+      const zPlace = areaZoneId(dto.place);
+      if (zAddr && zPlace && zAddr !== zPlace) {
+        throw new BadRequestException('The delivery place does not match the chosen address');
+      }
+    }
+    // الأجرة الثابتة حسب المنطقة — نفس مصدر رسوم التوصيل لكل الطلبات.
+    const fee = await this.deliveryFeeFor(effectivePlace);
+    const order = await this.ds.transaction(async (tx) => {
+      const o = tx.create(Order, {
+        orderNumber: orderNumber('DN'),
+        userId: user.id, vendorId: null,
+        addressId: address?.id,
+        deliveryPhone: deliveryPhone ?? null,
+        deliveryType: 'delivery',
+        paymentMethod: 'cash_on_delivery',
+        status: 'new',
+        paymentStatus: 'pending_cod',
+        subtotal: 0, total: 0, discount: 0,
+        deliveryFee: fee, cashOnDeliveryFee: fee,
+        walletCreditApplied: 0,
+        place: effectivePlace,
+        isOpenRequest: true,
+        openRequestText: requestText,
+        shopName,
+        purchaseAmount: null,
+        purchaseReceiptPhotoUrl: null,
+        purchasedAt: null,
+      });
+      await tx.save(o);
+      await tx.save(tx.create(OrderStatusHistory, {
+        orderId: o.id, status: 'new', changedBy: user.id,
+        note: `طلب مفتوح «اطلب أي حاجة» من «${shopName}» — بانتظار مندوب يقبل`,
+      }));
+      // مهمة التوصيل في المجمّع فورًا: الاستلام من اسم المحل (مش
+      // تاجر مسجل)، والتسليم على عنوان العميل، والأجرة الثابتة.
+      const addr = address;
+      const deliveryAddress = this.formatDeliveryAddress(addr);
+      const deliveryPhoneStored = realPhone(deliveryPhone)
+        ?? realPhone(addr?.phone)
+        ?? realPhone((await this.users.findOne({ where: { id: user.id } }))?.phone) ?? undefined;
+      await tx.save(tx.create(Delivery, {
+        orderId: o.id, status: 'pending',
+        fee, groupOrderIds: [o.id],
+        pickupAddress: shopName, deliveryAddress, deliveryPhone: deliveryPhoneStored,
+      }));
+      return o;
+    });
+    const cust = await this.customerPersonOf(order.userId);
+    await this.notifyAdmins('order', 'طلب مفتوح جديد «اطلب أي حاجة»',
+      `طلب مفتوح جديد من «${titledCustomerNameStandalone(cust.gender, cust.name)}» ${order.orderNumber} — «${requestText}» من «${shopName}» — أجرة التوصيل ${fee} جنيه كاش`,
+      { orderId: order.id, customerId: order.userId, customerName: cust.name, merchantName: shopName, vendorId: null, actionKind: 'order_review' });
+    await this.notify(order.userId, 'order', 'تم استلام طلبك المفتوح',
+      `استلمنا طلبك المفتوح ${order.orderNumber} — «${requestText}» من «${shopName}» — أول مندوب متاح يقبله، وتدفع كاش عند التسليم (ثمن الحاجة + ${fee} جنيه أجرة التوصيل)`,
+      { orderId: order.id, customerId: order.userId, merchantName: shopName, vendorId: null });
+    return this.getOrder(order.id, user);
+  }
+
+  /** «اطلب أي حاجة» — المندوب يسجّل المبلغ اللي دفعه فعلًا من جيبه
+   *  عند الشراء (+ صورة إيصال المحل اختياريًا). لازم يكون هو المندوب
+   *  المسند إليه المهمة، والمهمة في 'accepted' أو 'picked_up' (قبل
+   *  ما يطلع «في الطريق»)، والطلب لسه متسلمش ولا اتلغى — التسجيل بعد
+   *  الطلوع مينفعش عشان المبلغ ميتغيرش والعميل في الطريق. المبلغ
+   *  يتخزن على الطلب (purchaseAmount + purchasedAt) ويتحدّث total/
+   *  subtotal عليه (ثمن الحاجة — الكاش المستحق = المبلغ + الأجرة)،
+   *  والعميل يتنبّه فورًا بالمبلغ عشان مفيش مفاجأة عند التسليم.
+   *  إعادة التسجيل قبل الطلوع مسموحة (تصحيح مبلغ اتكتب غلط) — آخر
+   *  قيمة هي المعتمدة. */
+  async recordPurchase(deliveryId: string, user: AuthedUser, dto: RecordPurchaseDto) {
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    const amount = typeof dto?.amount === 'number' ? dto.amount : Number(dto?.amount);
+    if (!isValidPurchaseAmount(amount)) {
+      throw new BadRequestException('amount must be a number greater than 0 and at most 1000000');
+    }
+    const receiptPhotoUrl = typeof dto?.receiptPhotoUrl === 'string' && dto.receiptPhotoUrl.trim()
+      ? dto.receiptPhotoUrl.trim().slice(0, 200000)
+      : null;
+    const c = await this.couriers.findOne({ where: { userId: user.id } });
+    const d = await this.deliveries.findOne({ where: { id: deliveryId } });
+    if (!d) throw new NotFoundException('Delivery not found');
+    if (!c || d.courierId !== c.id) throw new ForbiddenException('Not your delivery');
+    const o = await this.orders.findOne({ where: { id: d.orderId } });
+    if (!o || !o.isOpenRequest) throw new BadRequestException('Only an open «اطلب أي حاجة» request records a purchase amount');
+    if (!canRecordPurchase(d.status, o.status)) {
+      throw new BadRequestException(`Cannot record a purchase while the delivery is ${d.status} / the order is ${o.status}`);
+    }
+    const wasRecorded = o.purchaseAmount != null;
+    o.purchaseAmount = amount;
+    o.purchaseReceiptPhotoUrl = receiptPhotoUrl;
+    o.purchasedAt = new Date();
+    // ثمن الحاجة هو total الطلب (كاش عند التسليم — الأجرة برّه total
+    // زي كل الطلبات: payableTotal = total + الأجرة).
+    o.subtotal = amount;
+    o.total = amount;
+    await this.orders.save(o);
+    await this.orders.manager.save(OrderStatusHistory, {
+      orderId: o.id, status: o.status, changedBy: user.id,
+      note: wasRecorded
+        ? `المندوب صحّح مبلغ الشراء إلى ${amount} جنيه`
+        : `المندوب اشترى بـ ${amount} جنيه من «${o.shopName ?? ''}» — الكاش المستحق عند التسليم ${cashTotalDue(amount, Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0))} جنيه`,
+    });
+    const courierName = await this.customerNameOf(c.userId);
+    await this.notify(o.userId, 'order', 'المندوب اشترى طلبك',
+      `المندوب «${courierName ?? 'مسؤول التوصيل'}» اشترى طلبك المفتوح ${o.orderNumber} بـ ${amount} جنيه من «${o.shopName ?? ''}» — الكاش المستحق عند التسليم ${cashTotalDue(amount, Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0))} جنيه (ثمن الحاجة + أجرة التوصيل)`,
+      { orderId: o.id, deliveryId: d.id, merchantName: o.shopName ?? null, vendorId: null });
+    return this.getOrder(o.id, user);
+  }
+
   /** Fix round 15 (R-06) — system-side confirmation of a zero-amount
    *  order: the customer's refund credit with this business already
    *  paid the whole online total, so no transfer and no receipt exist
@@ -2229,7 +2436,7 @@ export class CommerceService {
     if (!user) return this.presentOrderLoaded(o); // internal call — trusted
     if (user.role === 'admin') return this.presentOrderLoaded(o);
     if (o.userId === user.id) return this.presentOrderLoaded(o);
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (v && v.ownerId === user.id) return this.presentOrderLoaded(o);
     if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
       return this.presentOrderLoaded(o);
@@ -2301,7 +2508,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can price this order');
     }
@@ -2375,7 +2582,7 @@ export class CommerceService {
     if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
       throw new BadRequestException('Prescription orders are prepaid only — choose a direct payment method');
     }
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v) throw new NotFoundException('Vendor not found');
     const detail = paymentDetailForMethod(paymentMethod as PaymentMethod, v.paymentDetails, v.enabledPaymentMethods);
     if (!detail) {
@@ -2400,7 +2607,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
@@ -2463,7 +2670,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can update this order');
     }
@@ -2558,10 +2765,13 @@ export class CommerceService {
     // يُعاد كما هو)، فإلغاء PATCH بعد إلغاء عادي لا يصنع صفًا ثانيًا.
     // طلب مُسلَّم يُلغى عبر PATCH لا يُنشئ استردادًا (البضاعة استُلمت)
     // — نفس حارس استرجاع المخزون أعلاه.
+    // «اطلب أي حاجة»: الطلب المفتوح بلا تاجر وبلا مبلغ أونلاين — مفيش
+    // طلب استرداد أصلًا (الكاش لسه مدفعش).
     let patchCancelRefund: RefundRequest | null = null;
-    if (patchCancel && patchCancelComp) {
+    if (patchCancel && patchCancelComp && !o.isOpenRequest) {
       patchCancelRefund = (await this.createRefundRequest({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        // الحارس فوق يستبعد الطلب المفتوح (بلا تاجر)؛ وهنا له تاجر لزامًا.
+        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
         comp: patchCancelComp, actorId: user.id,
       })).request;
       // طلب غير مدفوع كان عليه رصيد محفظة مخصوم: أعد الرصيد كما يفعل
@@ -2673,7 +2883,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
     if (!allowed) throw new ForbiddenException('Cannot exchange items on this order');
     if (['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)) {
@@ -2720,7 +2930,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
     if (!allowed) throw new ForbiddenException('Cannot cancel this order');
     return this.doCancelOrder(o, user, reason);
@@ -2736,7 +2946,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the business can refuse its order');
     }
@@ -2770,6 +2980,12 @@ export class CommerceService {
    *  where his money went. */
   private async doCancelOrder(o: Order, user: AuthedUser, reason?: string, opts: { vendorRefused?: boolean } = {}) {
     if (['delivered', 'cancelled'].includes(o.status)) throw new BadRequestException(`Order already ${o.status}`);
+    // «اطلب أي حاجة»: الإلغاء قبل الشراء بس — بعد ما المندوب يدفع
+    // من جيبه (purchaseAmount متسجل) الإلغاء ممنوع، وإلا العميل
+    // يلغي والمندوب يفضل بالحاجة على حسابه.
+    if (o.isOpenRequest && o.purchaseAmount != null) {
+      throw new BadRequestException('لا يمكن إلغاء الطلب بعد ما المندوب اشترى — المبلغ مدفوع بالفعل من جيبه');
+    }
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
     const comp = computeOrderRefund({
@@ -2834,15 +3050,14 @@ export class CommerceService {
     // who POSTed /refunds first (rejected row) and then cancels
     // gets no second row. Cancel semantics unchanged: the order
     // still ends up 'cancelled'.
+    // «اطلب أي حاجة»: الطلب المفتوح بلا تاجر وبلا مبلغ أونلاين — مفيش
+    // طلب استرداد أصلًا (الكاش لسه مدفعش، ومفيش تاجر يُنسب إليه
+    // الطلب). refundRequest يفضل null والرد يحمل rule 'not_paid'
+    // بقيمة صفر كما below.
     let refundRequest: RefundRequest | null = null;
-    if (o.paymentStatus === 'paid') {
+    if (!o.isOpenRequest) {
       refundRequest = (await this.createRefundRequest({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
-        comp, reason, actorId: user.id,
-      })).request;
-    } else {
-      refundRequest = (await this.createRefundRequest({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
         comp, reason, actorId: user.id,
       })).request;
     }
@@ -2864,7 +3079,7 @@ export class CommerceService {
     // notices: the vendor (unless he refused it himself or cancelled
     // it) and every active admin (unless an admin cancelled it).
     const _cxMerchant = await this.merchantNameOf(o.vendorId);
-    const _cxVendor = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const _cxVendor = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const _cxCustomer = await this.customerNameOf(o.userId);
     const _cxData = { orderId: o.id, customerId: o.userId, customerName: _cxCustomer, merchantName: _cxMerchant, vendorId: o.vendorId };
     if (_cxVendor && !opts.vendorRefused && user.id !== _cxVendor.ownerId) {
@@ -3058,7 +3273,9 @@ export class CommerceService {
       await this.creditWalletForApproved(pending, user);
     } else {
       const { request } = await this.createRefundRequest({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        // «اطلب أي حاجة» مرفوض فوق (طلب كاش بلا مبلغ أونلاين)؛
+        // وهنا الطلب مدفوع أونلاين لزامًا (حارس paid فوق) فله تاجر.
+        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
         comp: { amount: refundAmount, rule: 'admin_direct', ruleLabelAr: 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: this.feePaidOnline(o) > 0, hoursUntilAppointment: null },
         reason, actorId: user.id, forceStatus: 'approved',
       });
@@ -3069,7 +3286,7 @@ export class CommerceService {
     // FINISH-LINE (notifications-audit): the direct admin refund told
     // the vendor nothing, although it is his money (and it cancels a
     // non-delivered order) — the vendor learned of it nowhere.
-    const _drV = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const _drV = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (_drV) {
       const _drCn = await this.customerNameOf(o.userId);
       await this.notify(_drV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد مباشر ${refundAmount} جنيه للطلب ${o.orderNumber} لـ«${_drCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة`, { orderId: o.id, customerId: o.userId, customerName: _drCn, merchantName: _r15mn, vendorId: o.vendorId });
@@ -3474,7 +3691,7 @@ export class CommerceService {
     // method off after the order was placed, and the customer who
     // already paid to the stored number must still be able to send
     // his receipt. A method the vendor never registered still 400s.
-    const orderVendor = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const orderVendor = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (orderVendor && !paymentDetailForMethod(input.method, orderVendor.paymentDetails, null)) {
       throw new BadRequestException('وسيلة الدفع دي مش مشغلة عند التاجر دلوقتي — اختار وسيلة تانية أو كلم التاجر');
     }
@@ -3520,7 +3737,9 @@ export class CommerceService {
       : { mismatch: false, detail: null, nameMissing: false };
     const customer = await this.users.findOne({ where: { id: user.id } });
     await this.saveReceiptRow(this.receipts.create({
-      kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId,
+      // الطلب المفتوح «اطلب أي حاجة» كاش بس ومرفوض فوق (حارس
+      // DIRECT_PAYMENT_METHODS)؛ وهنا الطلب له تاجر لزامًا.
+      kind: 'order', orderId: o.id, userId: user.id, vendorId: o.vendorId!,
       method: input.method, receiptNumber: input.receiptNumber ?? null,
       receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
       receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash,
@@ -3545,7 +3764,7 @@ export class CommerceService {
       resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash, crossMethodDuplicate, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, amount: input.amount },
     }));
     const evidence = this.receiptEvidence(input);
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (v) {
       // S4b — payee mismatch is a WARNING only: the vendor gets a
       // clear alert (badge in the pending row + this notification)
@@ -3765,7 +3984,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
@@ -3830,7 +4049,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
     }
@@ -4221,7 +4440,7 @@ export class CommerceService {
             if (!o.paidAt) o.paidAt = new Date();
             await this.orders.save(o);
             await this.receipts.update({ id: receipt.id }, { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() });
-            const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+            const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
             if (v) await this.createDeliveryForOrder(o, v);
             await this.notify(o.userId, 'payment', 'تم تأكيد الدفع بعد النزاع', `المالك راجع النزاع وأكّد دفع الطلب ${o.orderNumber}`, { orderId: o.id, actionKind: 'dispute_upheld' });
           }
@@ -4658,7 +4877,7 @@ export class CommerceService {
       where: { orderId: o.id, kind: 'wallet_spend' }, order: { createdAt: 'ASC' },
     });
     if (!spends.length) return;
-    const entries = await this.ledger.find({ where: { userId: o.userId, vendorId: o.vendorId } });
+    const entries = await this.ledger.find({ where: { userId: o.userId, vendorId: o.vendorId! } });
     let running = round2(entries.reduce((s, e) => s + Number(e.amount), 0));
     // Fix round 21 (Z4): snapshot the vendor name on every reversal row.
     const vendorName = await this.merchantNameOf(o.vendorId);
@@ -4671,7 +4890,9 @@ export class CommerceService {
         ? await this.refunds.findOne({ where: { id: s.refundRequestId } })
         : null;
       await this.ledger.save(this.ledger.create({
-        userId: o.userId, vendorId: o.vendorId,
+        // reverseWalletSpend لا يُستدعى إلا لطلب استهلك رصيد محفظة —
+        // والرصيد لا يُستهلك إلا في طلب له تاجر.
+        userId: o.userId, vendorId: o.vendorId!,
         vendorName,
         refundRequestId: s.refundRequestId ?? undefined, orderId: o.id,
         requestNumber: r?.requestNumber ?? undefined,
@@ -4841,6 +5062,11 @@ export class CommerceService {
       if (!UUID_RE.test(dto.orderId)) throw new NotFoundException('Order not found');
       const o = await this.orders.findOne({ where: { id: dto.orderId } });
       if (!o) throw new NotFoundException('Order not found');
+      // «اطلب أي حاجة»: الطلب المفتوح كاش بس — مفيش مبلغ أونلاين
+      // اتدفع أصلًا فمفيش حاجة تتسترد (ولا تاجر يُنسب إليه الطلب).
+      if (o.isOpenRequest) {
+        throw new BadRequestException('الطلب المفتوح كاش عند التسليم — مفيش مبلغ أونلاين يتسترد');
+      }
       if (user.role !== 'admin' && o.userId !== user.id) {
         throw new ForbiddenException('Not your order');
       }
@@ -4867,7 +5093,8 @@ export class CommerceService {
           defective: dto.defective,
         });
         const { request } = await this.createRefundRequest({
-          userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+          // الطلب المفتوح مرفوض فوق؛ وهنا الطلب له تاجر لزامًا.
+          userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
           comp, reason: dto.reason, actorId: user.id,
         });
         return this.presentRefund(request);
@@ -4890,7 +5117,8 @@ export class CommerceService {
           defective: dto.defective,
         });
         const { request } = await this.createRefundRequest({
-          userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+          // الطلب المفتوح مرفوض فوق؛ وهنا الطلب له تاجر لزامًا.
+          userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
           comp, reason: dto.reason, actorId: user.id,
         });
         return this.presentRefund(request);
@@ -7047,7 +7275,7 @@ export class CommerceService {
     const prodRows = pIds.length ? await this.products.find({ where: pIds.map((id) => ({ id })) }) : [];
     const prodById = new Map(prodRows.map((p) => [p.id, p]));
     const vIds = [...new Set([
-      ...orders.map((o) => o.vendorId),
+      ...orders.map((o) => o.vendorId).filter((x): x is string => !!x),
       ...resources.map((r) => r.vendorId),
       ...bookings.map((b) => b.vendorId).filter((x): x is string => !!x),
     ])];
@@ -7082,7 +7310,7 @@ export class CommerceService {
       });
     }
     for (const o of orders) {
-      const v = vById.get(o.vendorId);
+      const v = vById.get(o.vendorId ?? '');
       const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       rows.push({
         kind: 'order', id: o.id, code: o.orderNumber,
@@ -7963,7 +8191,7 @@ export class CommerceService {
         const dv = mine.find((v) => v.id === anchor.vendorId) ?? null;
         if (dv) vendor = dv;
         else if (user.role === 'admin') {
-          vendor = await this.vendors.findOne({ where: { id: anchor.vendorId } });
+          vendor = await this.vendors.findOne({ where: { id: anchor.vendorId ?? IsNull() } });
         } else {
           throw new ForbiddenException('Not your vendor');
         }
@@ -8040,7 +8268,7 @@ export class CommerceService {
       ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
       : (o ? [o] : []);
     const groupVendors = groupOrders.length
-      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x))].map((id) => ({ id })) })
       : [];
     const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
@@ -8110,7 +8338,7 @@ export class CommerceService {
       ? await this.orders.find({ where: groupIds.map((id) => ({ id })) })
       : (o ? [o] : []);
     const groupVendors = groupOrders.length
-      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId))].map((id) => ({ id })) })
+      ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x))].map((id) => ({ id })) })
       : [];
     const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
     return { order: o, groupOrders, groupVendors, vendor: v };
@@ -8212,6 +8440,19 @@ export class CommerceService {
     // R35 (D-58): acceptance notifies the vendor(s) + owner — mirror
     // of the reject notification. AFTER the transaction commits.
     await this.notifyDeliveryAcceptReject(accepted.d, 'accepted');
+    // «اطلب أي حاجة»: قبول المندوب ينقل الطلب المفتوح من 'new'
+    // (مفتوح بلا مندوب) إلى 'with_courier' — الطلب كده محجوز له
+    // ومينفعش مندوب تاني ياخده (القبول نفسه قفل المهمة بقفل كتابة
+    // في الترانزاكشن فوق: التاني يلاقيها 'accepted' وياخد 409).
+    const _oaOrder = await this.orders.findOne({ where: { id: accepted.d.orderId } });
+    if (_oaOrder?.isOpenRequest && _oaOrder.status === 'new') {
+      _oaOrder.status = 'with_courier';
+      await this.orders.save(_oaOrder);
+      await this.orders.manager.save(OrderStatusHistory, {
+        orderId: _oaOrder.id, status: 'with_courier', changedBy: user.id,
+        note: 'المندوب قبل الطلب المفتوح — هيشتري من المحل ويوصّل',
+      });
+    }
     return accepted.d;
   }
 
@@ -8260,6 +8501,14 @@ export class CommerceService {
     if (!['picked_up', 'on_way', 'delivered'].includes(status)) {
       throw new BadRequestException('Invalid delivery status');
     }
+    // «اطلب أي حاجة»: تأكيد الاستلام (picked_up) معناه إن المندوب
+    // اشترى بالفعل — بلا مبلغ شراء مسجل مينفعش يأكد الاستلام (وإلا
+    // العميل ميشوفش ثمن الحاجة قبل التسليم). المبلغ يتسجل أولًا من
+    // POST /deliveries/:id/record-purchase.
+    const _oaOrder = await this.orders.findOne({ where: { id: d.orderId } });
+    if (_oaOrder?.isOpenRequest && status === 'picked_up' && _oaOrder.purchaseAmount == null) {
+      throw new BadRequestException('سجّل مبلغ الشراء أولًا — الاستلام يعني إنك اشتريت بالفعل');
+    }
     d.status = status as Delivery['status'];
     if (proofImageUrl) d.proofImageUrl = proofImageUrl;
     if (status === 'delivered') {
@@ -8285,6 +8534,14 @@ export class CommerceService {
       // flipped to delivered in this call (customer + vendor + owner).
       for (const o of justDelivered) await this.notifyOrderDelivered(o, user);
       return d;
+    }
+    // «اطلب أي حاجة»: بلا تاجر يقلب حالة الطلب — «في الطريق» على
+    // المهمة تقلب الطلب نفسه 'on_way' عشان تتبع العميل يتحرك زي أي
+    // طلب (picked_up يسيب الطلب 'with_courier' — المندوب لسه عند
+    // المحل بيستلم).
+    if (_oaOrder?.isOpenRequest && status === 'on_way' && _oaOrder.status !== 'delivered') {
+      _oaOrder.status = 'on_way';
+      await this.orders.save(_oaOrder);
     }
     await this.deliveries.save(d);
     return d;
@@ -8357,6 +8614,14 @@ export class OrdersController {
   @RequirePermissions('orders.create')
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateOrderDto) {
     return this.svc.createOrder(u, dto);
+  }
+  /** «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل (مقترح المميزات
+   *  (ب) فكرة 1): نص الطلب + اسم المحل/المكان؛ كاش عند التسليم بس
+   *  (ثمن الحاجة + الأجرة الثابتة حسب المنطقة — بلا مزاد وبلا
+   *  تفاوض). نفس إذن إنشاء الطلبات (orders.create). */
+  @RequirePermissions('orders.create')
+  @Post('open-request') createOpenRequest(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateOpenRequestDto) {
+    return this.svc.createOpenRequest(u, dto);
   }
   @RequirePermissions('orders.view')
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listOrders(u); }
@@ -8769,6 +9034,14 @@ export class DeliveriesController {
   @RequirePermissions('deliveries.accept')
   @Post(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.reject(id, u);
+  }
+  /** «اطلب أي حاجة» — المندوب المسند إليه المهمة يسجّل المبلغ اللي
+   *  دفعه فعلًا من جيبه عند الشراء (+ صورة إيصال المحل اختياريًا).
+   *  نفس إذن تحديث حالة التوصيل (deliveries.update_status) — فعل
+   *  مندوب على مهمته، والخدمة تتحقق من الملكية والحالة. */
+  @RequirePermissions('deliveries.update_status')
+  @Post(':id/record-purchase') recordPurchase(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: RecordPurchaseDto) {
+    return this.svc.recordPurchase(id, u, dto);
   }
   @RequirePermissions('deliveries.assign')
   @Post(':id/assign') assign(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('courierId') courierId: string) {

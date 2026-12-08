@@ -500,7 +500,7 @@ export class OpsService {
       // Fix round 6, I4 — a VENDOR may open a ticket about an order at
       // HIS business (the old check only allowed the customer who placed
       // it, so a vendor ticket about a customer's order 403'd silently).
-      if (o.userId !== user.id && user.role !== 'admin' && !(await this.ownsVendor(user.id, o.vendorId))) {
+      if (o.userId !== user.id && user.role !== 'admin' && !(o.vendorId && (await this.ownsVendor(user.id, o.vendorId)))) {
         throw new ForbiddenException('Not your order');
       }
     }
@@ -871,13 +871,13 @@ export class OpsService {
       ? await this.users.find({ where: allUserIds.map((id) => ({ id })) })
       : [];
     const ocVendors = allVendorIds.length
-      ? await this.vendors.find({ where: allVendorIds.map((id) => ({ id })) })
+      ? await this.vendors.find({ where: allVendorIds.filter((x): x is string => !!x).map((id) => ({ id })) })
       : [];
     const ocUserName = new Map(ocUsers.map((u) => [u.id, u.fullName]));
     const ocVendorName = new Map(ocVendors.map((v) => [v.id, v.nameAr]));
     return {
       generatedAt: new Date().toISOString(),
-      lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt, customerId: o.userId, customerName: ocUserName.get(o.userId) ?? null, merchantName: ocVendorName.get(o.vendorId) ?? null, vendorId: o.vendorId })) },
+      lateOrders: { count: late.length, orders: late.map((o) => ({ id: o.id, orderNumber: o.orderNumber, status: o.status, createdAt: o.createdAt, customerId: o.userId, customerName: ocUserName.get(o.userId) ?? null, merchantName: ocVendorName.get(o.vendorId ?? '') ?? null, vendorId: o.vendorId })) },
       openIssues: { count: openTickets.length, tickets: openTickets.slice(0, 10).map((t) => ({ id: t.id, ticketNumber: t.ticketNumber, priority: t.priority, status: t.status, subject: t.subject, customerId: t.createdById, customerName: ocUserName.get(t.createdById) ?? null })) },
       courierStatus: {
         ...courierStatus,
@@ -1813,7 +1813,7 @@ export class OpsService {
       ...viewings.map((v) => v.vendorId),
     ])];
     if (allVendorIds.length) {
-      const vs = await this.vendors.find({ where: allVendorIds.map((id) => ({ id })) });
+      const vs = await this.vendors.find({ where: allVendorIds.filter((x): x is string => !!x).map((id) => ({ id })) });
       vs.forEach((v) => vendorNames.set(v.id, v.nameAr));
     }
     const resById = new Map(resources.map((r) => [r.id, r]));
@@ -1839,7 +1839,7 @@ export class OpsService {
       const cashFee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
       items.push({
         kind: 'order', id: o.id, number: o.orderNumber, status: o.status,
-        vendorId: o.vendorId, vendorName: vendorNames.get(o.vendorId) ?? null,
+        vendorId: o.vendorId, vendorName: vendorNames.get(o.vendorId ?? '') ?? null,
         // Fix round 14 (note 31): `amount` is the merchant money paid
         // online — the delivery fee is NEVER inside it. The fee is cash
         // on delivery (cashOnDeliveryFee + message), 0 for pickup or for

@@ -35,6 +35,8 @@ function makeSvc(opts: {
     },
     orders: {},
     bookings: {},
+    // «اطلب أي حاجة»: مستودع التوصيلات لتقييم المندوب (submitCourierReview).
+    deliveries: { findOne: jest.fn().mockResolvedValue(null) },
     audit: {
       create: jest.fn().mockImplementation((x: any) => ({ ...x })),
       save: auditSave,
@@ -47,6 +49,7 @@ function makeSvc(opts: {
     repos.orders as any,
     repos.bookings as any,
     repos.audit as any,
+    repos.deliveries as any,
   );
   return { svc, repos, qb, vendorUpdate, auditSave };
 }

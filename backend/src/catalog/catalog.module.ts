@@ -565,7 +565,7 @@ export class CatalogService {
   private async liveVendorIdsFor(userId: string): Promise<Set<string>> {
     const out = new Set<string>();
     const orders = await this.ds.getRepository(Order).find({ where: { userId } });
-    for (const o of orders) if (o.status !== 'cancelled') out.add(o.vendorId);
+    for (const o of orders) if (o.status !== 'cancelled' && o.vendorId) out.add(o.vendorId);
     const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
     const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
     const resById = new Map<string, string>();

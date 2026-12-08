@@ -377,8 +377,8 @@ export class FinanceService {
       const userById = new Map(orderUsers.map((u) => [u.id, u]));
       for (const o of orderList) {
         const its = itemsByOrder.get(o.id) ?? [];
-        const terms = vendorById.has(o.vendorId)
-          ? vendorTerms.get(o.vendorId)!
+        const terms = o.vendorId && vendorById.has(o.vendorId)
+          ? vendorTerms.get(o.vendorId ?? '')!
           : {
               rate: effectiveCommissionPercentForModel('subscription', 0, false, globalPct),
               model: 'subscription', accrues: false, reason: 'اشتراك فقط — لا عمولة',
@@ -398,7 +398,7 @@ export class FinanceService {
           kind: 'order', no: o.orderNumber,
           date: dayStr(o.createdAt) ?? '', time: timeStr(o.createdAt),
           item: its.length ? its.map((i) => i.nameSnapshot).join('، ') : 'طلب',
-          vendorId: o.vendorId, vendorName: vendorById.get(o.vendorId)?.nameAr ?? null,
+          vendorId: o.vendorId, vendorName: vendorById.get(o.vendorId ?? '')?.nameAr ?? null,
           customerId: o.userId, customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
           quantity: its.reduce((s, i) => s + Number(i.quantity ?? 0), 0),
@@ -588,7 +588,7 @@ export class FinanceService {
       const dUserById = new Map(dUsers.map((u) => [u.id, u]));
       // أسماء الأنشطة لمهام المندوب: vendorRows فارغة في نطاق المندوب
       // (لا أنشطة يملكها)، فتُحمل أنشطة طلباته هنا.
-      const dVendorIds = [...new Set(dOrders.map((o) => o.vendorId))];
+      const dVendorIds = [...new Set(dOrders.map((o) => o.vendorId).filter((x): x is string => !!x))];
       const dVendors = dVendorIds.length
         ? await this.vendors.find({ where: dVendorIds.map((id) => ({ id })) })
         : [];
@@ -609,9 +609,9 @@ export class FinanceService {
           refunded: 0, commission: 0, gross: fee,
           kind: 'delivery', no: o?.orderNumber ?? d.id.slice(0, 8),
           date: dayStr(d.createdAt) ?? '', time: timeStr(d.createdAt),
-          item: `توصيل — ${o ? dVendorById.get(o.vendorId)?.nameAr ?? 'طلب' : 'طلب'}`,
+          item: `توصيل — ${o ? dVendorById.get(o.vendorId ?? '')?.nameAr ?? 'طلب' : 'طلب'}`,
           vendorId: o?.vendorId ?? null,
-          vendorName: o ? dVendorById.get(o.vendorId)?.nameAr ?? null : null,
+          vendorName: o ? dVendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
           customerId: o?.userId ?? null, customerName: cu?.fullName ?? null,
           customerPhone: cu?.phone ?? null,
           quantity: 1, amount: fee, itemsAmount: 0, deliveryFee: fee,
@@ -769,7 +769,7 @@ export class FinanceService {
           const o = orderById.get(it.orderId);
           const row = byProductMap.get(it.productId) ?? {
             id: it.productId, name: it.nameSnapshot,
-            vendorName: o ? vendorById.get(o.vendorId)?.nameAr ?? null : null,
+            vendorName: o ? vendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
             sold: 0, amount: 0,
           };
           row.sold += Number(it.quantity ?? 0);

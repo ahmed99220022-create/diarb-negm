@@ -470,7 +470,7 @@ export class ResetService {
       && !((r.vendorId && sparedVendorIds.has(r.vendorId)) && (!r.userId || sparedUserIds.has(r.userId))),
     ).map((r) => r.id);
     const reviews = await R(Review).find() as Review[];
-    const deletedReviewIds = reviews.filter((r) => !(sparedVendorIds.has(r.vendorId) && sparedUserIds.has(r.userId))).map((r) => r.id);
+    const deletedReviewIds = reviews.filter((r) => !((r.vendorId ? sparedVendorIds.has(r.vendorId) : false) && sparedUserIds.has(r.userId))).map((r) => r.id);
     const tasks = await R(CompanyTask).find() as CompanyTask[];
     const push = await R(PushSubscription).find() as PushSubscription[];
     const subReceipts = await R(SubscriptionPaymentReceipt).find() as SubscriptionPaymentReceipt[];
