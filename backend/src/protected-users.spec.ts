@@ -42,7 +42,7 @@ describe('isProtectedUser (R64 D0)', () => {
   });
 
   it('exposes the Arabic protected message', () => {
-    expect(PROTECTED_ACCOUNT_MESSAGE).toBe('هذا الحساب محمي ولا يمكن حذفه');
+    expect(PROTECTED_ACCOUNT_MESSAGE).toBe('الحساب ده محمي وماينفعش يتمسح');
   });
 });
 

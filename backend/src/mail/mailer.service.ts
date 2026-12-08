@@ -368,15 +368,15 @@ export class MailerService {
     const text =
       `أهلًا ${fullName || 'بك'}،\n\n` +
       `كود تفعيل حسابك في «المنصة الخدمية - ديرب نجم» هو:\n\n${code}\n\n` +
-      `الكود صالح لمدة 10 دقائق. أدخله في التطبيق لتفعيل حسابك.\n` +
-      `إذا لم تطلب إنشاء هذا الحساب، تجاهل هذه الرسالة.`;
+      `الكود صالح لمدة 10 دقائق. دخّله في التطبيق عشان تفعّل حسابك.\n` +
+      `ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.`;
     const html =
       `<div dir="rtl" style="font-family:Tahoma,Arial,sans-serif;line-height:1.8">` +
       `<p>أهلًا ${escapeHtml(fullName || 'بك')}،</p>` +
       `<p>كود تفعيل حسابك في «المنصة الخدمية - ديرب نجم» هو:</p>` +
       `<p dir="ltr" style="font-size:28px;font-weight:bold;letter-spacing:6px;text-align:center">${escapeHtml(code)}</p>` +
-      `<p>الكود صالح لمدة 10 دقائق. أدخله في التطبيق لتفعيل حسابك.</p>` +
-      `<p style="color:#666;font-size:13px">إذا لم تطلب إنشاء هذا الحساب، تجاهل هذه الرسالة.</p>` +
+      `<p>الكود صالح لمدة 10 دقائق. دخّله في التطبيق عشان تفعّل حسابك.</p>` +
+      `<p style="color:#666;font-size:13px">ولو ماطلبتش تعمل الحساب ده، تجاهل الرسالة دي.</p>` +
       `</div>`;
 
     // R50 — Gmail API first: on Render (free) SMTP ports are blocked,
@@ -400,7 +400,7 @@ export class MailerService {
       } catch (e) {
         this.log.warn(`activation email via Gmail API failed for ${email}: ${(e as Error)?.message ?? 'unknown error'}`);
         throw new ServiceUnavailableException(
-          'تعذّر إرسال كود التفعيل — خدمة البريد غير متاحة حاليًا؛ حسابك أُنشئ ويمكنك طلب كود جديد من «إعادة إرسال الكود»',
+          'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
         );
       }
       // Log the recipient only — never the code.
@@ -422,7 +422,7 @@ export class MailerService {
       } catch (e) {
         this.log.warn(`activation email via SMTP failed for ${email}: ${(e as Error)?.message ?? 'unknown error'}`);
         throw new ServiceUnavailableException(
-          'تعذّر إرسال كود التفعيل — خدمة البريد غير متاحة حاليًا؛ حسابك أُنشئ ويمكنك طلب كود جديد من «إعادة إرسال الكود»',
+          'تعذّر إرسال كود التفعيل — خدمة البريد مش متاحة دلوقتي؛ حسابك اتعمل وتقدر تطلب كود جديد من «إعادة إرسال الكود»',
         );
       }
       // Log the recipient only — never the code.

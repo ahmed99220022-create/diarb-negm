@@ -146,7 +146,7 @@ export class CouponsService {
 
   private validateValue(type: string, value: number) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-      throw new BadRequestException('قيمة الكوبون يجب أن تكون رقمًا أكبر من صفر');
+      throw new BadRequestException('قيمة الكوبون لازم تبقى رقم أكبر من صفر');
     }
     if (type === 'pct' && value > 100) {
       throw new BadRequestException('النسبة المئوية لا تتجاوز 100%');

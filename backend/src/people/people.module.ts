@@ -3779,7 +3779,7 @@ export class PeopleService {
     }));
     await this.notifications.save(this.notifications.create({
       userId: v.ownerId, type: 'subscription_suspended', titleAr: 'تم تعليق نشاطك مؤقتًا',
-      bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
+      bodyAr: `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) عشان يرجع النشاط يشتغل على طول.`,
       data: { vendorId, reason },
     }));
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -4025,7 +4025,7 @@ export class PeopleService {
         }));
         await this.notifications.save(this.notifications.create({
           userId: v.ownerId, type: 'subscription', titleAr: 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
-          bodyAr: `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
+          bodyAr: `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع عشان يتفعّل حسابك على طول.`,
           data: { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid },
         }));
         suspended++; suspendedVendors.push(v.id);

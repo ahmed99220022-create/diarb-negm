@@ -683,8 +683,8 @@ export class OpsService {
     // had already been given (or a closure he never saw).
     if ((status === 'resolved' || status === 'closed') && user.id !== t.createdById) {
       await this.notify(t.createdById, 'ticket', status === 'resolved' ? 'تم حل تذكرتك' : 'تم إغلاق تذكرتك', status === 'resolved'
-        ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — إن لم تُحل مشكلتك فعليًا يمكنك إعادة فتحها`
-        : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — يمكنك إعادة فتحها خلال 7 أيام إن لزم`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+        ? `تم حل تذكرتك ${t.ticketNumber} «${t.subject}» — ولو مشكلتك ماتحلّتش فعلًا تقدر تفتحها تاني`
+        : `تم إغلاق تذكرتك ${t.ticketNumber} «${t.subject}» — تقدر تفتحها تاني خلال 7 أيام لو لزم`, { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
     }
     return t;
   }

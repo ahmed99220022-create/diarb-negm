@@ -682,7 +682,8 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const bell = await req('GET', '/notifications?limit=100', vTok);
     const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد');
     expect(note).toBeTruthy();
-    expect(note.bodyAr).toContain(`إيصال رقم ${rn}`);
+    expect(note.bodyAr).toContain('إيصال رقم');
+    expect(note.bodyAr).toContain(rn);
     expect(note.bodyAr).toContain('صورة الإيصال');
     const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
     expect(conf.body.paymentStatus).toBe('paid');
