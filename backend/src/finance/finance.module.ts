@@ -6,24 +6,24 @@
 // المالك كل شيء، والموظف يحتاج admin.reports، والتاجر أنشطته فقط،
 // والعميل طلباته/حجوزاته فقط، والمندوب مهام توصيله فقط.
 import {
-  Module, Injectable, Controller, Get, Post, Body, Query,
+  Module, Injectable, Controller, Get, Post, Patch, Delete, Body, Param, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, Between, In } from 'typeorm';
-import { IsString, IsNumber, Min, IsNotEmpty, Matches } from 'class-validator';
+import { IsString, IsNumber, Min, IsNotEmpty, Matches, IsOptional, IsUUID, MaxLength } from 'class-validator';
 import {
   Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
   PaymentReceipt, SubscriptionPayment, SubscriptionPaymentReceipt, Subscription,
   AdPayment, AdCampaign, Vendor, Category,
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
-  DeliveryCompany, DeliveryCompanyPayment,
+  DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory,
 } from '../entities';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
-import { effectivePermissions } from '../rbac';
+import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
@@ -31,6 +31,10 @@ import {
 import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
 } from './finance-buckets';
+import {
+  DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
+  expenseReportRange, groupExpensesByCategory,
+} from './expenses';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,6 +55,35 @@ export class CreateCostDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
   @IsString() @IsNotEmpty() label!: string;
   @IsNumber() @Min(0.01) amount!: number;
+  // مصروفات الشركة: الفئة والإيصال اختياريان (تكاليف قديمة بلا فئة).
+  @IsOptional() @IsUUID() categoryId?: string;
+  @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
+}
+
+// ---- مصروفات الشركة (Ahmed 2026-12-08 20:34) ----
+export class CreateExpenseDto {
+  @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
+  @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
+  @IsNumber() @Min(0.01) amount!: number;
+  @IsOptional() @IsUUID() categoryId?: string;
+  @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
+}
+
+export class UpdateExpenseDto {
+  @IsOptional() @IsString() @Matches(DATE_RE) date?: string;
+  @IsOptional() @IsString() @MaxLength(300) label?: string;
+  @IsOptional() @IsNumber() @Min(0.01) amount?: number;
+  // null صراحةً = إزالة الفئة (يرجع «غير مصنّف»).
+  @IsOptional() @IsUUID() categoryId?: string | null;
+  @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string | null;
+}
+
+export class CreateExpenseCategoryDto {
+  @IsString() @IsNotEmpty() @MaxLength(60) name!: string;
+}
+
+export class UpdateExpenseCategoryDto {
+  @IsString() @IsNotEmpty() @MaxLength(60) name!: string;
 }
 
 /** تسميات الحالات وطرق الدفع بالعربية — نفس ألفاظ الواجهة. */
@@ -141,6 +174,7 @@ export class FinanceService {
     @InjectRepository(PlatformCost) private costs: Repository<PlatformCost>,
     @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
     @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
+    @InjectRepository(ExpenseCategory) private expenseCats: Repository<ExpenseCategory>,
   ) {}
 
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
@@ -687,6 +721,10 @@ export class FinanceService {
     // ---- التكاليف (المالك/الموظف فقط — لا تُعرض لغيرهما) ----
     // PERF — نطاق التاريخ يُدفع إلى قاعدة البيانات بدل تحميل كل الصفوف.
     let costsTotal = 0;
+    // تفصيلة التكاليف حسب فئة المصروف (مصروفات الشركة 2026-12-08):
+    // الافتراضي أنها تدخل بند «التكاليف» نفسه — التفصيلة عرض فقط،
+    // ومعادلة الربح كما هي (أحمد يقدر يغيّر الافتراضي ده لاحقًا).
+    let costsByCategory: { categoryId: string | null; categoryName: string; count: number; total: number }[] = [];
     if (scope.isOwnerLike) {
       const costQb = this.costs.createQueryBuilder('c');
       if (range.from) costQb.andWhere('c.date >= :from', { from: range.from });
@@ -695,6 +733,12 @@ export class FinanceService {
       for (const c of costRows) {
         costsTotal = round2(costsTotal + Number(c.amount));
       }
+      const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
+      costsByCategory = groupExpensesByCategory(costRows.map((c) => ({
+        categoryId: c.categoryId ?? null,
+        categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
+        amount: Number(c.amount),
+      }))).byCategory;
     }
 
     // ترتيب السطور: الأحدث أولًا (بالتاريخ ثم الوقت).
@@ -945,6 +989,7 @@ export class FinanceService {
       person,
       lines, totals, byVendor, byCustomer, bySection, byProduct, daily, approvals,
       reconciliation,
+      costsByCategory,
     };
   }
 
@@ -976,6 +1021,8 @@ export class FinanceService {
       // method as structured fields (the label already carried the
       // number as text; the owner/vendor reports read these).
       receiptNumber?: string | null; method?: string | null;
+      // مصروفات الشركة — فئة التكلفة (لصفوف kind 'cost' فقط).
+      category?: string | null;
     };
     const rows: Row[] = [];
     const push = (r: Row) => rows.push(r);
@@ -1127,6 +1174,7 @@ export class FinanceService {
     // التكاليف (المالك فقط).
     if (scope.isOwnerLike) {
       const costRows = await this.costs.find({ order: { date: 'DESC' } });
+      const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
       const creatorIds = [...new Set(costRows.map((c) => c.createdById).filter((x): x is string => !!x))];
       const creators = creatorIds.length
         ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
@@ -1140,6 +1188,7 @@ export class FinanceService {
           date: c.date, time: '', kind: 'cost', label: c.label,
           amount: round2(Number(c.amount)), direction: 'out', ref: null,
           actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
+          category: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
         });
       }
     }
@@ -1174,9 +1223,13 @@ export class FinanceService {
   async listCosts(user: AuthedUser) {
     await this.assertOwner(user);
     const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
+    const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
     return rows.map((c) => ({
       id: c.id, date: c.date, label: c.label,
       amount: round2(Number(c.amount)), createdAt: c.createdAt,
+      categoryId: c.categoryId ?? null,
+      categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
+      receiptUrl: c.receiptUrl ?? null,
     }));
   }
 
@@ -1185,14 +1238,199 @@ export class FinanceService {
     await this.assertOwner(user);
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('label is required');
+    if (dto.categoryId) {
+      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+    }
     const row = await this.costs.save(this.costs.create({
       date: dto.date, label, amount: round2(Number(dto.amount)),
+      categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
       createdById: user.id,
     }));
     return {
       id: row.id, date: row.date, label: row.label,
       amount: round2(Number(row.amount)), createdAt: row.createdAt,
+      categoryId: row.categoryId ?? null, receiptUrl: row.receiptUrl ?? null,
     };
+  }
+
+  // ---- مصروفات الشركة (Ahmed 2026-12-08 20:34) ----
+  // الصلاحية يفرضها الحارس على نقاط النهاية (expenses.view/manage)؛
+  // الخدمة نفسها لا تعيد فحصها — القسم كله لموظفي الشركة فقط (بلا
+  // نطاق تاجر/عميل: مصروف الشركة يُرى كاملًا لمن يحمل الصلاحية).
+  private async logExpense(user: AuthedUser, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: actor?.fullName ?? null,
+      action, resourceType, resourceId, details,
+      resourceName: (details.name as string) ?? (details.label as string) ?? null,
+    }));
+  }
+
+  // الفئات الخمس الجاهزة تُزرع عند أول استخدام (مرة واحدة — إن كان
+  // الجدول فارغًا). لا زرع في التقرير المالي نفسه حتى لا يكتب التقرير.
+  private async ensureDefaultCategories(): Promise<void> {
+    const n = await this.expenseCats.count();
+    if (n > 0) return;
+    await this.expenseCats.save(
+      DEFAULT_EXPENSE_CATEGORIES.map((name) =>
+        this.expenseCats.create({ name, isDefault: true }),
+      ),
+    );
+  }
+
+  private async categoryMap(): Promise<Map<string, ExpenseCategory>> {
+    const cats = await this.expenseCats.find();
+    return new Map(cats.map((c) => [c.id, c]));
+  }
+
+  private expenseView(c: PlatformCost, cats: Map<string, ExpenseCategory>, names: Map<string, string | null>) {
+    const cat = c.categoryId ? cats.get(c.categoryId) : undefined;
+    return {
+      id: c.id, date: c.date, label: c.label,
+      amount: round2(Number(c.amount)),
+      categoryId: c.categoryId ?? null,
+      categoryName: cat?.name ?? UNCATEGORIZED_EXPENSE_NAME,
+      receiptUrl: c.receiptUrl ?? null,
+      createdById: c.createdById ?? null,
+      createdByName: names.get(c.createdById ?? '') ?? null,
+      createdAt: c.createdAt,
+    };
+  }
+
+  // فئات المصروفات (مع عدّ المصروفات في كل فئة — لحجب مسح المستخدمة).
+  async listExpenseCategories() {
+    await this.ensureDefaultCategories();
+    const cats = await this.expenseCats.find({ order: { createdAt: 'ASC' } });
+    const counts = new Map<string, number>();
+    for (const c of await this.costs.find({ select: { categoryId: true } })) {
+      if (c.categoryId) counts.set(c.categoryId, (counts.get(c.categoryId) ?? 0) + 1);
+    }
+    return cats.map((c) => ({
+      id: c.id, name: c.name, isDefault: c.isDefault,
+      expenseCount: counts.get(c.id) ?? 0, createdAt: c.createdAt,
+    }));
+  }
+
+  async createExpenseCategory(user: AuthedUser, dto: CreateExpenseCategoryDto) {
+    await this.ensureDefaultCategories();
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('name is required');
+    const dup = await this.expenseCats.findOne({ where: { name } });
+    if (dup) throw new BadRequestException('category already exists');
+    const row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
+    await this.logExpense(user, 'expense.category_created', 'expense_category', row.id, { name });
+    return { id: row.id, name: row.name, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
+  }
+
+  async updateExpenseCategory(user: AuthedUser, id: string, dto: UpdateExpenseCategoryDto) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
+    const row = await this.expenseCats.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Category not found');
+    const name = dto.name.trim();
+    if (!name) throw new BadRequestException('name is required');
+    const dup = await this.expenseCats.findOne({ where: { name } });
+    if (dup && dup.id !== id) throw new BadRequestException('category already exists');
+    row.name = name;
+    await this.expenseCats.save(row);
+    await this.logExpense(user, 'expense.category_updated', 'expense_category', row.id, { name });
+    return { id: row.id, name: row.name, isDefault: row.isDefault, createdAt: row.createdAt };
+  }
+
+  async deleteExpenseCategory(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
+    const row = await this.expenseCats.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Category not found');
+    const used = await this.costs.count({ where: { categoryId: id } });
+    if (used > 0) throw new BadRequestException('category is in use by expenses');
+    await this.expenseCats.remove(row);
+    await this.logExpense(user, 'expense.category_deleted', 'expense_category', id, { name: row.name });
+    return { deleted: true };
+  }
+
+  // تقرير المصروفات: شهري افتراضيًا (الشهر الحالي) أو فترة من–إلى
+  // + فلتر فئة؛ إجمالي كل فئة + الإجمالي العام + تفصيلة كل مصروف.
+  async listExpenses(user: AuthedUser, q: { from?: string; to?: string; categoryId?: string }) {
+    if ((q.from && !DATE_RE.test(q.from)) || (q.to && !DATE_RE.test(q.to))) {
+      throw new BadRequestException('from/to must be YYYY-MM-DD');
+    }
+    if (q.from && q.to && q.from > q.to) throw new BadRequestException('from must be <= to');
+    if (q.categoryId && !UUID_RE.test(q.categoryId)) throw new BadRequestException('categoryId must be a UUID');
+    const range = expenseReportRange(q.from, q.to);
+    await this.ensureDefaultCategories();
+    const cats = await this.categoryMap();
+    const qb = this.costs.createQueryBuilder('c')
+      .where('c.date >= :from', { from: range.from })
+      .andWhere('c.date <= :to', { to: range.to });
+    if (q.categoryId) qb.andWhere('c.categoryId = :cat', { cat: q.categoryId });
+    const rows = await qb.orderBy('c.date', 'DESC').addOrderBy('c.createdAt', 'DESC').getMany();
+    const creatorIds = [...new Set(rows.map((r) => r.createdById).filter((x): x is string => !!x))];
+    const creators = creatorIds.length
+      ? await this.users.find({ where: creatorIds.map((id) => ({ id })) })
+      : [];
+    const names = new Map(creators.map((u) => [u.id, u.fullName]));
+    const items = rows.map((r) => this.expenseView(r, cats, names));
+    const totals = groupExpensesByCategory(rows.map((r) => ({
+      categoryId: r.categoryId ?? null,
+      categoryName: r.categoryId ? cats.get(r.categoryId)?.name ?? null : null,
+      amount: Number(r.amount),
+    })));
+    return {
+      from: range.from, to: range.to, items, totals,
+      categories: [...cats.values()].map((c) => ({ id: c.id, name: c.name, isDefault: c.isDefault })),
+    };
+  }
+
+  async createExpense(user: AuthedUser, dto: CreateExpenseDto) {
+    await this.ensureDefaultCategories();
+    const label = dto.label.trim();
+    if (!label) throw new BadRequestException('label is required');
+    if (dto.categoryId) {
+      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+    }
+    const actor = await this.users.findOne({ where: { id: user.id } });
+    const row = await this.costs.save(this.costs.create({
+      date: dto.date, label, amount: round2(Number(dto.amount)),
+      categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
+      createdById: user.id,
+    }));
+    await this.logExpense(user, 'expense.created', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
+    const cats = await this.categoryMap();
+    return this.expenseView(row, cats, new Map([[user.id, actor?.fullName ?? null]]));
+  }
+
+  async updateExpense(user: AuthedUser, id: string, dto: UpdateExpenseDto) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Expense not found');
+    const row = await this.costs.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Expense not found');
+    if (dto.categoryId !== undefined && dto.categoryId !== null) {
+      const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
+      if (!cat) throw new NotFoundException('Category not found');
+    }
+    if (dto.date !== undefined) row.date = dto.date;
+    if (dto.label !== undefined) {
+      const label = dto.label.trim();
+      if (!label) throw new BadRequestException('label is required');
+      row.label = label;
+    }
+    if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
+    if (dto.categoryId !== undefined) row.categoryId = dto.categoryId;
+    if (dto.receiptUrl !== undefined) row.receiptUrl = dto.receiptUrl?.trim() || null;
+    await this.costs.save(row);
+    await this.logExpense(user, 'expense.updated', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
+    const cats = await this.categoryMap();
+    const actor = row.createdById ? await this.users.findOne({ where: { id: row.createdById } }) : null;
+    return this.expenseView(row, cats, new Map([[row.createdById ?? '', actor?.fullName ?? null]]));
+  }
+
+  async deleteExpense(user: AuthedUser, id: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Expense not found');
+    const row = await this.costs.findOne({ where: { id } });
+    if (!row) throw new NotFoundException('Expense not found');
+    await this.costs.remove(row);
+    await this.logExpense(user, 'expense.deleted', 'expense', id, { label: row.label, amount: row.amount, date: row.date });
+    return { deleted: true };
   }
 
   // ---- GET /finance/approvals ----
@@ -1404,6 +1642,65 @@ export class FinanceController {
     @Query('actorId') actorId?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
     return this.svc.approvals(u, { from, to, actorId, limit, offset });
   }
+
+  // ---- مصروفات الشركة (Ahmed 2026-12-08 20:34) ----
+  // الحارس يفرض expenses.view/manage على الخادم؛ المالك '*' يمر دائمًا.
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.view')
+  @Get('expenses')
+  expenses(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string,
+    @Query('categoryId') categoryId?: string) {
+    return this.svc.listExpenses(u, { from, to, categoryId });
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.manage')
+  @Post('expenses')
+  createExpense(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateExpenseDto) {
+    return this.svc.createExpense(u, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.manage')
+  @Patch('expenses/:id')
+  updateExpense(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateExpenseDto) {
+    return this.svc.updateExpense(u, id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.manage')
+  @Delete('expenses/:id')
+  deleteExpense(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    return this.svc.deleteExpense(u, id);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.view')
+  @Get('expense-categories')
+  expenseCategories(@CurrentUser() u: AuthedUser) {
+    return this.svc.listExpenseCategories();
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.manage')
+  @Post('expense-categories')
+  createExpenseCategory(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateExpenseCategoryDto) {
+    return this.svc.createExpenseCategory(u, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.manage')
+  @Patch('expense-categories/:id')
+  updateExpenseCategory(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateExpenseCategoryDto) {
+    return this.svc.updateExpenseCategory(u, id, dto);
+  }
+
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('expenses.manage')
+  @Delete('expense-categories/:id')
+  deleteExpenseCategory(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    return this.svc.deleteExpenseCategory(u, id);
+  }
 }
 
 @Module({
@@ -1411,7 +1708,7 @@ export class FinanceController {
     Order, OrderItem, Booking, BookableResource, Product, RefundRequest,
     PaymentReceipt, SubscriptionPayment, AdPayment, AdCampaign, Vendor, Category,
     User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
-    DeliveryCompany, DeliveryCompanyPayment,
+    DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

@@ -130,6 +130,8 @@ export const ADMIN_PERMISSIONS = [
   'employee_commissions.view', 'employee_commissions.manage',
   // Fix round 14 — refund review (approve/reject/cash) + wallet read.
   'refunds.view', 'refunds.create',
+  // مصروفات الشركة (Ahmed 2026-12-08 20:34): قراءة فقط وإدارة.
+  'expenses.view', 'expenses.manage',
   // Fix round 3 (F6): owner-only hard deletes — admin role only.
   'orders.delete', 'bookings.delete',
   // Fix round 4 (G2): owner-only support-ticket delete.
