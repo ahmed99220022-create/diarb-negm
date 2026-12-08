@@ -6,7 +6,8 @@ import {
   NEAR_MERCHANT_KM, haversineKm, merchantsAreNear, allMerchantsNear,
   maxPairwiseKm, normalizeArea, areaZoneId, namesakeZoneId, courierDistanceKm,
   sortCouriersForVendor, numCoord, FRESH_LOCATION_MINUTES,
-  DEFAULT_DELIVERY_FEE, defaultDeliveryFeeOf,} from './delivery-math';
+  DEFAULT_DELIVERY_FEE, defaultDeliveryFeeOf,
+  vendorDistanceKm, zoneRank, sortVendorsNearest,} from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
 const CITY = { lat: 30.751545, lng: 31.457491, area: 'ديرب نجم' };
@@ -273,5 +274,75 @@ describe('defaultDeliveryFeeOf (S3 — owner-set default delivery fee)', () => {
     expect(defaultDeliveryFeeOf({ fee: '22' })).toBe(15);
     expect(defaultDeliveryFeeOf({ fee: NaN })).toBe(15);
     expect(defaultDeliveryFeeOf({ fee: -5 })).toBe(15);
+  });
+});
+
+// F32 DISCOVERY — nearest-first sorting: GPS distance (real coords
+// only, never invented) + the no-GPS zone fallback.
+describe('delivery-math (F32 discovery — nearest-first)', () => {
+  const CUSTOMER = { lat: 30.751545, lng: 31.457491 }; // city centre
+  const near = { id: 'near', lat: 30.752, lng: 31.458, area: 'وسط البلد', createdAt: '2026-12-01T10:00:00Z' };
+  const mid = { id: 'mid', lat: 30.76, lng: 31.47, area: 'وسط البلد', createdAt: '2026-12-02T10:00:00Z' };
+  const far = { id: 'far', lat: 30.85, lng: 31.55, area: 'بهنيا', createdAt: '2026-12-03T10:00:00Z' };
+  const noCoords = { id: 'noCoords', area: 'وسط البلد', createdAt: '2026-12-04T10:00:00Z' };
+
+  it('vendorDistanceKm: real distance from real coords, null without them', () => {
+    expect(vendorDistanceKm(CUSTOMER.lat, CUSTOMER.lng, near)).toBeLessThan(0.2);
+    expect(vendorDistanceKm(CUSTOMER.lat, CUSTOMER.lng, far)).toBeGreaterThan(10);
+    expect(vendorDistanceKm(CUSTOMER.lat, CUSTOMER.lng, noCoords)).toBeNull();
+    expect(vendorDistanceKm(CUSTOMER.lat, CUSTOMER.lng, {})).toBeNull();
+  });
+
+  it('vendorDistanceKm: TypeORM decimal strings ("30.752") still count as coordinates', () => {
+    const strCoords = { lat: '30.752' as unknown as number, lng: '31.458' as unknown as number };
+    expect(vendorDistanceKm(CUSTOMER.lat, CUSTOMER.lng, strCoords)).toBeLessThan(0.2);
+    expect(vendorDistanceKm(CUSTOMER.lat, CUSTOMER.lng, { lat: 'abc' as unknown as number, lng: 31.45 })).toBeNull();
+  });
+
+  it('zoneRank: same zone 0, same base area 1, everything else 2', () => {
+    expect(zoneRank('وسط البلد', 'شارع النصر')).toBe(0); // both z-city by keyword
+    expect(zoneRank('بهنيا', 'بهنيا، ديرب نجم')).toBe(0); // both z-far
+    expect(zoneRank('مول ديرب — الدور الثاني', 'مول ديرب — الدور الثالث')).toBe(1); // same base, no zone
+    expect(zoneRank('وسط البلد', 'بهنيا')).toBe(2);
+    expect(zoneRank('وسط البلد', null)).toBe(2);
+    expect(zoneRank(null, 'بهنيا')).toBe(2);
+  });
+
+  it('sortVendorsNearest (GPS): nearest first, no-coords last, distanceKm annotated', () => {
+    const out = sortVendorsNearest([far, noCoords, mid, near], { lat: CUSTOMER.lat, lng: CUSTOMER.lng });
+    expect(out.map((v) => v.id)).toEqual(['near', 'mid', 'far', 'noCoords']);
+    expect(out[0].distanceKm).toBeLessThan(0.2);
+    expect(out[2].distanceKm).toBeGreaterThan(10);
+    expect(out[3].distanceKm).toBeNull();
+    expect(out.every((v) => v.inMyZone === null)).toBe(true);
+  });
+
+  it('sortVendorsNearest (GPS): ties break by createdAt DESC, order is stable', () => {
+    const a = { id: 'a', lat: 30.752, lng: 31.458, area: 'وسط البلد', createdAt: '2026-12-01T10:00:00Z' };
+    const b = { id: 'b', lat: 30.752, lng: 31.458, area: 'وسط البلد', createdAt: '2026-12-02T10:00:00Z' };
+    const out = sortVendorsNearest([a, b], { lat: CUSTOMER.lat, lng: CUSTOMER.lng });
+    expect(out.map((v) => v.id)).toEqual(['b', 'a']);
+  });
+
+  it('sortVendorsNearest (zone fallback): same zone first, then same base, then rest', () => {
+    const rows = [
+      { id: 'v-far', area: 'بهنيا', createdAt: '2026-12-03T10:00:00Z' },
+      { id: 'v-base', area: 'مول ديرب — الدور الثاني', createdAt: '2026-12-02T10:00:00Z' },
+      { id: 'v-zone', area: 'شارع النصر', createdAt: '2026-12-01T10:00:00Z' },
+      { id: 'v-none', area: null, createdAt: '2026-12-04T10:00:00Z' },
+    ];
+    const out = sortVendorsNearest(rows, { area: 'وسط البلد' });
+    // Rank 0 (same z-city zone) first; the rank-2 rest sorts newest-first.
+    expect(out.map((v) => v.id)).toEqual(['v-zone', 'v-none', 'v-far', 'v-base']);
+    expect(out[0].inMyZone).toBe(true);
+    expect(out.slice(1).every((v) => v.inMyZone === false)).toBe(true);
+    expect(out.every((v) => v.distanceKm === null)).toBe(true);
+  });
+
+  it('sortVendorsNearest (no GPS, no area): order unchanged, annotations null', () => {
+    const rows = [far, mid, near];
+    const out = sortVendorsNearest(rows, {});
+    expect(out.map((v) => v.id)).toEqual(['far', 'mid', 'near']);
+    expect(out.every((v) => v.distanceKm === null && v.inMyZone === null)).toBe(true);
   });
 });

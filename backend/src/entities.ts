@@ -517,6 +517,15 @@ export class Product {
   @Column({ default: 'piece' }) unit!: string;
   @Column({ default: 0 }) stock!: number;
   @Column({ default: true }) isAvailable!: boolean;
+  /** F32 DISCOVERY — back-in-stock notify-me: the moment this product
+   *  last went out of stock (stock hit 0, or isAvailable flipped
+   *  false). A restock is a transition OUT of that state; each
+   *  watcher is notified once per stockout event (StockWatcher.
+   *  lastNotifiedStockoutAt records which event it already got), so a
+   *  second restock without a new out-of-stock period notifies nobody.
+   *  Set on every transition into out-of-stock (product update, order
+   *  sell-out) and at watch-subscribe time when missing. */
+  @Column({ type: 'timestamptz', nullable: true }) lastStockoutAt?: Date | null;
   /** Fix round 15 follow-up (R-26) — clothing sizes from real data,
    *  not a hardcoded list: e.g. ['S','M','L','XL'] or abaya sizes
    *  ['52','54','56','58','60']. Settable on product create/update
@@ -1209,6 +1218,43 @@ export class PushSubscription {
   @Column({ nullable: true }) userAgent?: string;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** F32 DISCOVERY — customer favorite (pin/star). One row per
+ *  (customer, target): targetType 'vendor' | 'product', targetId the
+ *  vendor/product UUID. The SAME mechanism as the frontend's category
+ *  favorites (S.favCats star + «أقسامك المفضلة» home section), extended
+ *  to vendors + products and persisted server-side so the pin survives
+ *  reinstall / another device. Pinned vendors sort first on the home
+ *  view and inside their category; pinned products sort first in their
+ *  lists; GET /favorites is the customer's «مفضلتي» list. */
+@Entity('favorites')
+@Index(['userId', 'targetType', 'targetId'], { unique: true })
+@Index(['userId'])
+export class Favorite {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column({ type: 'varchar' }) targetType!: 'vendor' | 'product';
+  @Column() targetId!: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
+/** F32 DISCOVERY — back-in-stock watcher («نبّهني عند التوفر»). One
+ *  row per (customer, product); subscribing is allowed only while the
+ *  product is out of stock. lastNotifiedStockoutAt records WHICH
+ *  stockout event this watcher was already notified for (the
+ *  product's lastStockoutAt at notify time): a restock notifies only
+ *  watchers whose recorded event differs, so repeated restocks
+ *  without a new out-of-stock period never spam. */
+@Entity('stock_watchers')
+@Index(['userId', 'productId'], { unique: true })
+@Index(['productId'])
+export class StockWatcher {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() userId!: string;
+  @Column() productId!: string;
+  @Column({ type: 'timestamptz', nullable: true }) lastNotifiedStockoutAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
 @Entity('roles')
@@ -2322,4 +2368,5 @@ export const ALL_ENTITIES = [
   Banner, Settlement,
   Review,
   PushSubscription,
+  Favorite, StockWatcher,
   ServiceRequestQuote, NewsItem, PlatformCost,];
