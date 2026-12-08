@@ -37763,9 +37763,11 @@ if(__w45orig_w6SearchAll){
    المالك الكل، والتاجر مستحقات تجاره فقط، والعميل مسترداته هو فقط، والمندوب النقدية
    التي بحوزته هو فقط). الصلاحية: المالك أو budget.view/budget.manage؛ التبويب مخفي
    تمامًا عمّن لا يحملها (ADMIN_TAB_DOMAINS.receivables = 'budget')، ودفاع في العمق
-   داخل adminReceivables نفسه. القسم قراءة فقط بالكامل — لا زر تعديل فيه أصلًا في أي
-   حالة (حتى لحامل budget.manage)؛ إدارة budget.manage هي تسجيل التكاليف في صفحة
-   التقارير المالية، لا أزرار هنا. معادلة الربح لا تُحسب هنا أصلًا. */
+   داخل adminReceivables نفسه. البيانات قراءة فقط بالكامل — لا زر تعديل لأي بند في أي
+   حالة (حتى لحامل budget.manage)؛ الاستثناء الوحيد زر «فحص إشعارات المستحقات»
+   (إدارة فقط، يُبنى داخل فرع manage أصلًا فلا يظهر للقراءة فقط — نفس قاعدة
+   الإخفاء حرفيًا): يرسل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة
+   أو القريبة ولا يعدّل أي سجل مالي. معادلة الربح لا تُحسب هنا أصلًا. */
 function budgetCanView(){
   try{
     if(typeof S !== 'undefined' && S && S.isOwner) return true;
@@ -37798,6 +37800,23 @@ function wrcStatusBadge(st){
   if(st === 'due_soon') return '<span class="badge badge-amber">قرب موعده</span>';
   return '<span class="badge badge-green">مستحق</span>';
 }
+/* فحص إشعارات المستحقات (متابعة الشريحة — قاعدة الإشعارات العامة
+   Ahmed 2026-12-08 22:26): زر إدارة فقط (الدالة نفسها ترفض بلا
+   manage، والزر يُبنى داخل فرع manage أصلًا فلا يظهر للقراءة فقط)،
+   بنافذة تأكيد w6ConfirmDo؛ يرسل الجديد فقط (كل مستحق مرة واحدة
+   بس لكل حالة)، والنتيجة سطر نصي هنا لا جدول — الإشعار نفسه في
+   صف الجرس (وpush على جهاز المشترك). التطبيق مفيهوش مجدول داخلي —
+   هذا الزر (أو نقطة POST /finance/receivables/check) هو الفحص. */
+var WRC_CHECK = {msg:''};
+function wrcCheckNotifs(){
+  if(!budgetCanManage()) return;
+  w6ConfirmDo('فحص إشعارات المستحقات', 'سيُعاد حساب كل المستحقات، وتُرسَل إشعارات (جرس + push) للأطراف المعنية بالمستحقات المتأخرة أو القريبة (خلال 7 أيام) التي لم تُرسَل بعد — كل مستحق يُنبَّه مرة واحدة بس لكل حالة، واللي ملوش علاقة لا يصله شيء.', 'فحص وإرسال', function(){
+    return apiPost('/finance/receivables/check', {}).then(function(d){
+      WRC_CHECK.msg = 'تم الفحص: ' + (d && d.createdCount != null ? d.createdCount : 0) + ' تنبيه جديد من ' + (d && d.checked != null ? d.checked : 0) + ' بند مستحق.';
+      try{ if(typeof render === 'function') render(); }catch(e){}
+    }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر فحص إشعارات المستحقات.'), true); });
+  });
+}
 var WRC_KIND_AR = {subscription:'اشتراك متأخر', installment:'باقي قسط', delivery_company:'نقدية توصيل', employee_commission:'عمولة موظف', refund:'مسترد معلّق', salary_rent:'راتب/إيجار', settlement:'تسوية تاجر'};
 function wrcItemsTable(title, items, emptyText){
   var h = '<h4 style="margin:18px 0 6px">' + esc(title) + '</h4>';
@@ -37815,13 +37834,15 @@ function adminReceivables(){
   if(WRC.err) return '<div class="empty">تعذّر تحميل المستحقات: ' + esc(WRC.err) + ' <button class="btn btn-ghost btn-sm" onclick="wrcLoad(true)">إعادة المحاولة</button></div>';
   if(!d) return '<div class="empty">لا توجد بيانات مستحقات بعد.</div>';
   var h = '<section class="card"><h3 style="margin:0 0 4px">المستحقات (ليه وعليه)</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">المصدر: GET /finance/receivables (الخادم يفرض النطاق حسب دورك) — بتاريخ ' + esc(d.asOf || '') + '. «ليه» ما تستحقه المنصة/التجار، و«عليه» ما تستحقه المنصة للغير. القسم قراءة فقط — بلا أي زر تعديل.</p>'
+    + '<p class="small muted" style="margin:0 0 12px">المصدر: GET /finance/receivables (الخادم يفرض النطاق حسب دورك) — بتاريخ ' + esc(d.asOf || '') + '. «ليه» ما تستحقه المنصة/التجار، و«عليه» ما تستحقه المنصة للغير. البيانات قراءة فقط — بلا أي زر تعديل للبنود.</p>'
     + '<div class="stat-grid" style="display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:8px">'
     + '<div class="stat-card"><div class="stat-label">ليه (مستحق للمنصة)</div><div class="stat-value" style="color:green">' + esc(egp(d.totals.dueToUs)) + '</div><div class="small muted">' + esc(String(d.totals.countToUs)) + ' بند</div></div>'
     + '<div class="stat-card"><div class="stat-label">وعليه (مستحق على المنصة)</div><div class="stat-value" style="color:#b3261e">' + esc(egp(d.totals.dueFromUs)) + '</div><div class="small muted">' + esc(String(d.totals.countFromUs)) + ' بند</div></div>'
     + '<div class="stat-card"><div class="stat-label">الصافي (ليه − عليه)</div><div class="stat-value">' + esc(egp(d.totals.net)) + '</div><div class="small muted">إجمالي المستحقات</div></div>'
     + '</div>'
     + '<button class="btn btn-ghost btn-sm" onclick="wrcLoad(true)">تحديث</button>'
+    + (budgetCanManage() ? '<button class="btn btn-ghost btn-sm" onclick="wrcCheckNotifs()">فحص إشعارات المستحقات</button>' : '')
+    + (WRC_CHECK.msg ? '<p class="small" style="margin:8px 0 0">' + esc(WRC_CHECK.msg) + '</p>' : '')
     + wrcItemsTable('ليه — مستحق للمنصة', d.dueToUs.items, 'لا توجد مستحقات للمنصة حاليًا.')
     + wrcItemsTable('وعليه — مستحق على المنصة', d.dueFromUs.items, 'لا توجد مستحقات على المنصة حاليًا.');
   if(d.gaps && d.gaps.length){
