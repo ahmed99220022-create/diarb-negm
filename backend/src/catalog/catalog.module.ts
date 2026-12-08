@@ -33,7 +33,7 @@ import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
   paymentDetailForMethod, validateVendorPaymentSave,
-  BookableResource, Order, Booking, RefundRequest,
+  BookableResource, Order, Booking, RefundRequest, Employee,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import type { PaymentDetails, PaymentMethod } from '../entities';
@@ -99,6 +99,11 @@ export class OwnerVendorDto extends VendorDto {
   @IsOptional() @IsNumber() commissionPercent?: number;
   /** R65 — the per-vendor revenue model (see VendorTermsDto). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
+  /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+   *  الموظف اللي جاب التاجر (Employee.id)، يُختار من dropdown عند
+   *  الاعتماد؛ غيابه = «مباشر / مفيش موظف» (NULL). يُتحقق منه في
+   *  approveVendorJoin (موظف نشط موجود). */
+  @IsOptional() @IsString() recruitedByEmployeeId?: string;
 }
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
@@ -153,6 +158,9 @@ export class VendorApproveDto {
    *  creates/approves a sibling vendor row (same owner + name) for
    *  each further section, so each activity has its own terms. */
   @IsOptional() @IsArray() categoryIds?: string[];
+  /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+   *  الموظف اللي جاب التاجر (Employee.id)؛ غيابه = «مباشر». */
+  @IsOptional() @IsString() recruitedByEmployeeId?: string;
 }
 /** Fix round 5, H6 — the business activation toggle, persisted.
  *  The frontend toggle used to flip a LOCAL `active` flag only, so a
@@ -509,6 +517,18 @@ export class CatalogService {
     private uploads: UploadsService,
   ) {}
 
+  /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+   *  يتحقق من الموظف الجالب: موجود وسجله نشط، وإلا 400/404. غياب
+   *  القيمة = «مباشر / مفيش موظف» (null). */
+  private async resolveRecruiterOrThrow(recruitedByEmployeeId?: string): Promise<Employee | null> {
+    if (!recruitedByEmployeeId) return null;
+    if (!UUID_RE.test(recruitedByEmployeeId)) throw new BadRequestException('recruitedByEmployeeId must be a valid employee id');
+    const emp = await this.ds.getRepository(Employee).findOne({ where: { id: recruitedByEmployeeId } });
+    if (!emp) throw new NotFoundException('Employee not found');
+    if (emp.accountStatus !== 'active') throw new BadRequestException('Only an active employee can be the recruiter of a vendor');
+    return emp;
+  }
+
   /** R35 (D-65) — owner-only guard for vendor approve/suspend/terms:
    *  the DB role must be admin (same hardening as deleteUser, R17) —
    *  a route guard's permission check alone is not the check. */
@@ -803,6 +823,9 @@ export class CatalogService {
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
     const dbAdmin = await this.users.findOne({ where: { id: admin.id } });
     if (!dbAdmin || dbAdmin.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    // عمولة الموظف على التجار اللي جابهم — الجالب الممرر مع الإنشاء
+    // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».
+    await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
     // R55: non-UUID owner/category ids must 404, never reach Postgres as uuid casts and 500.
     if (!UUID_RE.test(dto.ownerId)) throw new NotFoundException('Owner user not found');
     if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
@@ -1351,6 +1374,19 @@ export class CatalogService {
     if (v.status !== 'pending') {
       throw new ConflictException(`Vendor join request is already ${v.status}`);
     }
+    // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
+    // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
+    // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
+    const recruiter = await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
+    if (recruiter || dto.recruitedByEmployeeId === null) {
+      const prevRecruiterId = v.recruitedByEmployeeId ?? null;
+      v.recruitedByEmployeeId = recruiter ? recruiter.id : null;
+      await this.vendors.save(v);
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'vendor.recruiter_set', resourceType: 'vendor',
+        resourceId: id, details: { nameAr: v.nameAr, fromEmployeeId: prevRecruiterId, toEmployeeId: v.recruitedByEmployeeId },
+      }));
+    }
     // Fix round 15 (R-31a) — the owner's publishing-section choice is
     // applied BEFORE the status flip: setVendorStatus builds the G1
     // auto-terms from the vendor's category, so applying the section
@@ -1472,6 +1508,9 @@ export class CatalogService {
         const created = await this.createVendorByOwner(admin, {
           ownerId: vendor.ownerId, nameAr: v.nameAr, categoryId: catId,
           phone: v.phone ?? undefined, city: v.city ?? 'ديرب نجم',
+          // عمولة الموظف على التجار اللي جابهم — الجالب المختار عند
+          // الاعتماد يسري على كل الأقسام الإضافية لنفس التاجر.
+          recruitedByEmployeeId: v.recruitedByEmployeeId ?? undefined,
         } as any);
         if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.revenueModel !== undefined) {
           await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId, revenueModel: dto.revenueModel }, admin, { skipEnrich: true });

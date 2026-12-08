@@ -122,6 +122,12 @@ export const ADMIN_PERMISSIONS = [
   'badges.manage', 'tickets.manage', 'tickets.assign',
   'tasks.manage', 'ops.view', 'ads.manage', 'coupons.manage',
   'employees.manage', 'departments.manage', 'refunds.execute',
+  // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01):
+  // view = قراءة تقرير العمولات (المالك الكل، والموظف بتاعه بس —
+  // النطاق يُفرض في الخدمة)؛ manage = تحديد النسبة وتعليم السداد
+  // وتغيير الجالب — الخدمة تعيد التحقق من دور المالك (assertOwner)
+  // فالكود وحده لا يمنح موظفًا هذه الأفعال (نفس نمط عائلة F6).
+  'employee_commissions.view', 'employee_commissions.manage',
   // Fix round 14 — refund review (approve/reject/cash) + wallet read.
   'refunds.view', 'refunds.create',
   // Fix round 3 (F6): owner-only hard deletes — admin role only.
