@@ -36,6 +36,9 @@ import {
   expenseReportRange, groupExpensesByCategory,
 } from './expenses';
 import type { FinanceBucket, LineMoney } from './finance-buckets';
+import {
+  currentMonthRange, previousRange, computeBudgetCompare, computeBudgetCompareSections,
+} from './budget-compare';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -189,6 +192,9 @@ export class FinanceService {
     // قائمة الدخل (شريحة 1 من 8، 2026-12-08): حامل budget.view أو
     // budget.manage يرى النطاق الكامل نفسه — قائمة الدخل تُبنى من
     // هذا التقرير، فبلا النطاق الكامل لا يرى إلا طلباته هو.
+    // مقارنة الفترات (شريحة 2 من 8، 2026-12-08): حامل budget.view أو
+    // budget.manage يرى النطاق الكامل نفسه — المقارنة تُبنى من هذا
+    // التقرير، فبلا النطاق الكامل لا يرى إلا طلباته هو.
     const eff = await effectivePermissions(this.ds, user);
     if (eff.permissions.includes('*')
       || eff.permissions.includes('admin.reports')
@@ -1051,6 +1057,61 @@ export class FinanceService {
     const bySection: BySectionRow[] = [...bySectionMap.values()];
     if (unattributedSection.count > 0) bySection.push(unattributedSection);
 
+    // ---- bySection: الإيرادات حسب القسم (الفئة) — مقارنة الفترات
+    // (شريحة 2 من 8، 2026-12-08؛ من ملحق العقد). كل سطر يُنسب إلى قسم
+    // نشاطه (vendor.categoryId)؛ سطور الاشتراكات/الإعلانات تُنسب
+    // لقسم نشاطها؛ وسطر بلا نشاط قابل للحل يذهب إلى صف «غير مصنّف»
+    // الظاهر، فلا سطر يختفي. الأقسام التي لها أنشطة في النطاق تظهر
+    // حتى بصفر سطور (نفس قاعدة byVendor). مجموع counts يساوي
+    // totals.count ومجموع gross يساوي totals.gross — وتُثبت المطابقة
+    // في reconciliation.bySection / bySectionGross.
+    type BySectionRow = {
+      id: string | null; name: string; count: number; paid: number; supplied: number;
+      hold: number; refunded: number; commission: number; gross: number;
+      subscription: number; adRevenue: number; commissionPaid: number;
+    };
+    const newBySectionRow = (id: string | null, name: string): BySectionRow => ({
+      id, name, count: 0, paid: 0, supplied: 0, hold: 0,
+      refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0, commissionPaid: 0,
+    });
+    const catRows = await this.categories.find();
+    const catNameById = new Map(catRows.map((c) => [c.id, c.nameAr]));
+    const bySectionMap = new Map<string, BySectionRow>();
+    for (const v of vendorRows) {
+      const catId = v.categoryId;
+      if (!catId || bySectionMap.has(catId)) continue;
+      bySectionMap.set(catId, newBySectionRow(catId, catNameById.get(catId) ?? 'قسم'));
+    }
+    const unattributedSection = newBySectionRow(null, 'غير مصنّف');
+    const addToBySectionRow = (row: BySectionRow, l: ReportLine) => {
+      row.count += 1;
+      row.paid = round2(row.paid + l.paid);
+      row.supplied = round2(row.supplied + l.supplied);
+      row.hold = round2(row.hold + l.hold);
+      row.refunded = round2(row.refunded + l.refunded);
+      row.commission = round2(row.commission + l.commission);
+      row.gross = round2(row.gross + l.gross);
+      if (l.kind === 'subscription') {
+        if (l.subKind === 'commission') row.commissionPaid = round2(row.commissionPaid + l.gross);
+        else row.subscription = round2(row.subscription + l.gross);
+      }
+      if (l.kind === 'ad') row.adRevenue = round2(row.adRevenue + l.gross);
+    };
+    for (const l of lines) {
+      const catId = l.vendorId ? vendorById.get(l.vendorId)?.categoryId ?? null : null;
+      if (!catId) { addToBySectionRow(unattributedSection, l); continue; }
+      let row = bySectionMap.get(catId);
+      if (!row) {
+        // نطاق العميل/المندوب: قسم ظهر في سطوره فقط (ليس في
+        // vendorRows) — يُنشأ صفه من اسم الفئة المحمّلة أعلاه.
+        row = newBySectionRow(catId, catNameById.get(catId) ?? 'قسم');
+        bySectionMap.set(catId, row);
+      }
+      addToBySectionRow(row, l);
+    }
+    const bySection: BySectionRow[] = [...bySectionMap.values()];
+    if (unattributedSection.count > 0) bySection.push(unattributedSection);
+
     // ---- byProduct: المباع من كل منتج (F9 — مصدر خادمي لأرقام
     // «متابعة المبيعات» بدل العدّاد المحلي p.orders في الواجهة) ----
     const byProductMap = new Map<string, {
@@ -1141,6 +1202,51 @@ export class FinanceService {
       lines, totals, byVendor, byCustomer, bySection, byProduct, daily, approvals,
       reconciliation,
       costsByCategory,
+    };
+  }
+
+  // ---- GET /finance/compare (مقارنة الفترات — شريحة 2 من 8) ----
+  // الفترة الحالية (الشهر الحالي افتراضيًا + من–إلى) مقابل الفترة
+  // السابقة المساوية في الطول تلقائيًا — من تقريرين قانونيين
+  // (GET /finance/report مرتين: الحالية + السابقة)، لا حساب جديد:
+  // الفرق والنسبة لكل بند من totals، والمقارنة حسب القسم من
+  // bySection في الردين. البوابة: المالك أو حامل budget.view /
+  // budget.manage فقط — التاجر/العميل/المندوب والموظف بلا الصلاحية
+  // يُرفضون بـ 403 (حتى لو يستطيعون قراءة تقرير نطاقهم هم).
+  // من–إلى: الاثنان معًا أو لا شيء (الافتراضي الشهر الحالي)؛ واحد
+  // فقط ← 400، لأن السابقة لا تُشتق من نطاق مفتوح الطرف.
+  async compare(user: AuthedUser, q: { from?: string; to?: string }) {
+    const dbUser = await this.users.findOne({ where: { id: user.id } });
+    if (!dbUser) throw new ForbiddenException('Unknown user');
+    let allowed = dbUser.role === 'admin';
+    if (!allowed) {
+      const eff = await effectivePermissions(this.ds, user);
+      allowed = eff.permissions.includes('*')
+        || eff.permissions.includes('budget.view')
+        || eff.permissions.includes('budget.manage');
+    }
+    if (!allowed) {
+      throw new ForbiddenException('Only the owner or a budget viewer can compare periods');
+    }
+    const range = this.parseRange(q); // 400 على تاريخ فاسد أو من > إلى
+    if ((range.from && !range.to) || (!range.from && range.to)) {
+      throw new BadRequestException('compare requires both from and to, or neither (defaults to the current month)');
+    }
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date());
+    const current = range.from && range.to
+      ? { from: range.from, to: range.to }
+      : currentMonthRange(today);
+    const prev = previousRange(current.from, current.to);
+    const curRep = await this.report(user, { from: current.from, to: current.to });
+    const prevRep = await this.report(user, { from: prev.from, to: prev.to });
+    return {
+      current: { from: current.from, to: current.to, totals: curRep.totals, bySection: curRep.bySection },
+      previous: { from: prev.from, to: prev.to, totals: prevRep.totals, bySection: prevRep.bySection },
+      compare: computeBudgetCompare(curRep.totals, prevRep.totals),
+      sections: computeBudgetCompareSections(curRep.bySection ?? [], prevRep.bySection ?? []),
+      scope: curRep.scope,
     };
   }
 
@@ -1787,6 +1893,12 @@ export class FinanceController {
   @Get('vendor-account')
   vendorAccount(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId?: string) {
     return this.svc.vendorAccount(u, { vendorId });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('compare')
+  compare(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.compare(u, { from, to });
   }
 
   @UseGuards(JwtAuthGuard)

@@ -178,6 +178,11 @@
       .btn[disabled]{opacity:.45;cursor:not-allowed;filter:none}
       .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow-sm)}
       .muted{color:var(--ink-3)} .small{font-size:.86rem}
+      /* مقارنة الفترات (شريحة 2 من 8): أخضر للاتجاه الطيب (زيادة إيراد
+         أو صافي)، أحمر للاتجاه السيئ (زيادة مصروف أو نقصان إيراد) —
+         مع نسخة داكنة للوضع الليلي. */
+      .good{color:#15803d} .bad{color:#b91c1c}
+      @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .good{color:#86efac} html:not([data-theme="light"]) .bad{color:#fca5a5}}
       .price{font-weight:900;color:var(--green-800)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .price{color:#8fd3a8}}
       .old-price{color:var(--ink-3);text-decoration:line-through;font-size:.85rem;font-weight:500}
@@ -14707,7 +14712,7 @@ function loyaltyVisibleForCustomer(){
    - newsadmin: منصة نشر — تُفتح بكتابة الأقسام لا قراءتها (استثناء
      في adminTabVisible أدناه، نفس حارس saveNews).
    - ordersbookings: قراءة طلبات أو حجوزات (استثناء OR أدناه). */
-var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
+var ADMIN_TAB_DOMAINS = {dash:null, stats:'payments', budget:'budget', 'budget-compare':'budget', cats:'cats', merchants:'merchants', trust:'merchants', subs:'subs', subscribers:'__owner__', resprices:'__owner__', finance:'payments', pendreceipts:'payments', refunds:'payments', delivery:'deliveries', ops:'__owner__', offers:'marketing', banners:'marketing', roles:'__owner__', adsreview:'ads', reports:'ads', adscamp:'ads', newsadmin:'cats', complaints:'tickets', support:'tickets', tasks:'tasks', settings:'__owner__', comm:'__owner__', expenses:'expenses', log:'__owner__', loyalty:'__owner__', joinreq:'__owner__', grants:'__owner__', prodreview:'merchants', ordersbookings:'orders', hosting:'hosting'};
 /* R18 (إصلاح 7): صلاحية التقارير من الخادم (admin.reports) — يحملها دور
    المحاسب بنصّ وصف دوره («قراءة الاشتراكات والاستردادات والتقارير
    المالية») دون أي صلاحية مدفوعات، فتُحتَرم لفتح تبويب «التقارير
@@ -19987,7 +19992,7 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
@@ -20027,6 +20032,7 @@ function renderAdmin(){
   else if(adminTab==='finance') h += adminFinance();
   else if(adminTab==='empcomm') h += adminEmpComm();
   else if(adminTab==='budget') h += adminBudgetPL();
+  else if(adminTab==='budget-compare') h += adminBudgetCompare();
   else if(adminTab==='pendreceipts') h += adminPendingReceipts();
   else if(adminTab==='refunds') h += adminRefunds();
   else if(adminTab==='delivery') h += adminDelivery();
@@ -36369,6 +36375,199 @@ if(__w9orig_renderBizPage){
     }catch(e){}
     return h;
   };
+}
+/* ================= مقارنة الفترات — شريحة 2 من 8 (منسق ميزانية الشركة، 2026-12-08) =================
+   الفترة الحالية (الشهر الحالي افتراضي + من–إلى) مقابل الفترة السابقة
+   المساوية في الطول تلقائيًا، لكل بند: الإيرادات (مدفوع/اشتراك/
+   إعلانات)، المصروفات (عمولة/مسترد/تكاليف)، والصافي — مع الفرق
+   والقيمة والنسبة المئوية للتغير (زيادة/نقصان)، ومقارنة حسب القسم.
+   المصدر واحد فقط: GET /finance/compare — والخادم نفسه يبنيها من
+   تقريرين قانونيين (GET /finance/report مرتين)، فلا رقم يُحسب هنا
+   محليًا إلا العرض: كل الأرقام والفروق والنسب تأتي جاهزة من الرد.
+   معادلة الربح الثابتة — بلا أي حساب جديد: الصافي = مدفوع + اشتراك
+   + إعلانات − عمولة − مسترد − تكاليف. العمولة المستحقة سطر مصروفات
+   (تُطرح في المعادلة) لا إيراد مضاف؛ والعمولة المسددة فعلًا إخبارية
+   فقط ولا تدخل المعادلة أبدًا.
+   الصلاحيات: budget.view للعرض (قراءة فقط)، budget.manage للإدارة.
+   التبويب مخفي تمامًا عمّن لا يحمل أيًّا منهما (ADMIN_TAB_DOMAINS)
+   — والتاجر/العميل/المندوب لا يرونه أبدًا؛ والخادم أيضًا يرفضهم
+   بـ 403 على /finance/compare. الصفحة قراءة فقط بطبيعتها: لا زر
+   تعديل فيها أصلًا، فحامل budget.view لا يرى أي زر تعديل؛ وتسجيل
+   تكلفة جديدة مكانه قسم التكاليف في «القسم المالي والتسويات»
+   (للمالك أو حامل budget.manage).
+   نقطة ربط مصروفات الشركة: فرع fix-company-expenses لم يكتمل بعد؛
+   حين يكتمل ستُغذّى التكاليف منه عبر totals.costs نفسه (مصروفات
+   الشركة تدخل بند «التكاليف» في تقرير المالك المالي)، فتلتقطها
+   المقارنة تلقائيًا بلا تغيير هنا — أما تفصيل فئات المصروفات
+   (تقسيم بند «تكاليف المنصة» إلى فئات) فيُعمَّق حينها فقط، وهو
+   خارج هذه الشريحة عمدًا: لا نعتمد على ذلك الفرع ولا ننتظره. */
+/* هل يحق للجلسة الحالية رؤية المقارنة؟ المالك دائمًا، والموظف بحامل
+   budget.view أو budget.manage — عبر canNow نفسها التي تحترم وضع
+   «تصرّف كموظف» وجلسة الخادم. */
+function budgetCanView(){
+  try{ return canNow('budget', 'r') || canNow('budget', 'm'); }catch(e){ return false; }
+}
+/* هل يحق لها إدارتها (تسجيل تكلفة)؟ المالك أو حامل budget.manage —
+   تُستخدم فقط في نص التلميح أدناه؛ الصفحة نفسها بلا أي زر تعديل. */
+function budgetCanManage(){
+  try{ return canNow('budget', 'm'); }catch(e){ return false; }
+}
+var WCMP = {from:'', to:'', data:null, loading:false, err:'', _seq:0};
+/* الفترة الافتراضية: الشهر الحالي (من أول الشهر إلى اليوم بتوقيت
+   القاهرة) لا كل الفترات. */
+function budgetCompareInitRange(){
+  if(WCMP.from && WCMP.to) return;
+  var t = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
+  WCMP.from = t.slice(0, 8) + '01'; WCMP.to = t;
+}
+/* الفترة السابقة للعرض فقط — مرآة previousRange في
+   backend/src/finance/budget-compare.ts حرفيًا؛ الخادم هو المرجع،
+   وهذا لمجرد إظهار النطاق قبل وصول الرد. */
+function budgetComparePrevRange(from, to){
+  function pd(s){ var p = s.split('-'); return Date.UTC(+p[0], +p[1] - 1, +p[2]); }
+  function fd(ms){ var d = new Date(ms); function z(n){ return String(n).padStart(2, '0'); } return d.getUTCFullYear() + '-' + z(d.getUTCMonth() + 1) + '-' + z(d.getUTCDate()); }
+  var len = Math.round((pd(to) - pd(from)) / 86400000) + 1;
+  var prevTo = pd(from) - 86400000;
+  return {from: fd(prevTo - (len - 1) * 86400000), to: fd(prevTo)};
+}
+function budgetCompareLoad(force){
+  budgetCompareInitRange();
+  if(WCMP.loading && !force) return Promise.resolve(WCMP.data);
+  WCMP._seq = (WCMP._seq || 0) + 1;
+  var mySeq = WCMP._seq;
+  WCMP.loading = true; WCMP.err = '';
+  var qs = '?from=' + encodeURIComponent(WCMP.from) + '&to=' + encodeURIComponent(WCMP.to);
+  return apiGet('/finance/compare' + qs).then(function(d){
+    if(mySeq !== WCMP._seq) return WCMP.data;
+    WCMP.data = d || null; WCMP.loading = false;
+    if(!WCMP.data) WCMP.err = 'empty';
+    try{ if(typeof adminTab !== 'undefined' && adminTab === 'budget-compare') render(); }catch(e){}
+    return WCMP.data;
+  }).catch(function(e){
+    if(mySeq !== WCMP._seq) return null;
+    WCMP.loading = false;
+    WCMP.err = (e && e.status === 403) ? 'forbidden' : ((e && e.message) || 'تعذّر تحميل المقارنة');
+    try{ if(typeof adminTab !== 'undefined' && adminTab === 'budget-compare') render(); }catch(e2){}
+    return null;
+  });
+}
+function budgetCompareSetRange(preset){
+  budgetCompareInitRange();
+  var today = (typeof cairoToday === 'function') ? cairoToday(0) : dateISO(0);
+  if(preset === 'month'){ WCMP.from = today.slice(0, 8) + '01'; WCMP.to = today; }
+  else if(preset === '7d'){ WCMP.from = (typeof cairoToday === 'function') ? cairoToday(-6) : dateISO(-6); WCMP.to = today; }
+  else if(preset === '30d'){ WCMP.from = (typeof cairoToday === 'function') ? cairoToday(-29) : dateISO(-29); WCMP.to = today; }
+  budgetCompareLoad(true);
+}
+function budgetCompareSet(field, value){
+  WCMP[field] = value;
+  if(field === 'from' || field === 'to'){
+    if(typeof w1DeferWhileFocused === 'function'){
+      w1DeferWhileFocused(['wcmp-' + field], function(){ budgetCompareLoad(true); });
+      return;
+    }
+  }
+  budgetCompareLoad(true);
+}
+/* خلية النسبة: «—» حين السابق صفر (لا نسبة ذات معنى)، وإلا % مع
+   اتجاهها. good=true يعني الزيادة خير (إيراد/صافي)، وfalse يعني
+   الزيادة شر (مصروف) — فيُلوَّن الاتجاه لا الرقم نفسه. */
+function budgetComparePctHTML(v, good){
+  if(!v) return '<span class="muted">—</span>';
+  if(v.pct == null) return '<span class="muted">—</span>';
+  var sign = v.pct > 0 ? '+' : '';
+  var word = v.direction === 'up' ? 'زيادة' : v.direction === 'down' ? 'نقصان' : 'ثابت';
+  var cls = v.direction === 'flat' ? 'muted' : ((v.direction === 'up') === !!good ? 'good' : 'bad');
+  return '<span class="' + cls + '">' + sign + v.pct + '٪ (' + word + ')</span>';
+}
+function budgetCompareDiffHTML(v, good){
+  if(!v) return '<span class="muted">—</span>';
+  var sign = v.diff > 0 ? '+' : '';
+  var cls = v.direction === 'flat' ? 'muted' : ((v.direction === 'up') === !!good ? 'good' : 'bad');
+  return '<span class="' + cls + '"><b>' + sign + egp(v.diff) + '</b></span>';
+}
+function budgetCompareRowHTML(label, v, good, note, strong){
+  var b1 = strong ? '<b>' : '', b2 = strong ? '</b>' : '';
+  return '<tr><td>' + b1 + esc(label) + b2 + (note ? '<br /><span class="small muted">' + esc(note) + '</span>' : '') + '</td>'
+    + '<td style="text-align:end">' + b1 + egp(v ? v.current : 0) + b2 + '</td>'
+    + '<td style="text-align:end">' + egp(v ? v.previous : 0) + '</td>'
+    + '<td style="text-align:end">' + budgetCompareDiffHTML(v, good) + '</td>'
+    + '<td style="text-align:end">' + budgetComparePctHTML(v, good) + '</td></tr>';
+}
+function budgetCompareSectionsHTML(sections){
+  var h = '<div class="sec-head"><h2>المقارنة حسب القسم</h2><span class="line"></span></div>';
+  if(!sections) return h + '<div class="empty">جارٍ تحميل الأقسام…</div>';
+  if(!sections.length) return h + '<div class="empty">لا توجد أقسام في الفترتين — لا سطور مالية فيهما أصلًا.</div>';
+  h += '<p class="small muted" style="margin:0 0 8px">لكل قسم: الإجمالي والصافي (مدفوع + اشتراك + إعلانات − عمولة − مسترد؛ التكاليف تكاليف منصة عامة لا تُنسَب لقسم بعينه) وعدد السطور — قسم ظهر في فترة واحدة فقط يُقارَن بصفر في الأخرى، لا يختفي.</p>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>القسم</th><th style="text-align:end">الإجمالي الحالي</th><th style="text-align:end">الإجمالي السابق</th><th style="text-align:end">الفرق</th><th style="text-align:end">النسبة</th><th style="text-align:end">الصافي الحالي</th><th style="text-align:end">الصافي السابق</th><th style="text-align:end">فرق الصافي</th><th style="text-align:end">العدد</th></tr></thead><tbody>';
+  sections.forEach(function(s){
+    h += '<tr><td><b>' + esc(s.name || 'غير مصنّف') + '</b></td>'
+      + '<td style="text-align:end">' + egp(s.gross.current) + '</td>'
+      + '<td style="text-align:end">' + egp(s.gross.previous) + '</td>'
+      + '<td style="text-align:end">' + budgetCompareDiffHTML(s.gross, true) + '</td>'
+      + '<td style="text-align:end">' + budgetComparePctHTML(s.gross, true) + '</td>'
+      + '<td style="text-align:end"><b>' + egp(s.net.current) + '</b></td>'
+      + '<td style="text-align:end">' + egp(s.net.previous) + '</td>'
+      + '<td style="text-align:end">' + budgetCompareDiffHTML(s.net, true) + '</td>'
+      + '<td style="text-align:end">' + s.count.current + ' / ' + s.count.previous + '</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+function adminBudgetCompare(){
+  /* دفاع في العمق: التبويب مخفي أصلًا عمّن بلا الصلاحية
+     (adminTabVisible)، لكن الاستدعاء المباشر لا يعرض شيئًا أيضًا. */
+  if(!budgetCanView()) return '<div class="empty">لا تملك صلاحية عرض مقارنة الفترات (يلزم budget.view) — اطلبها من مالك المنصة.</div>';
+  budgetCompareInitRange();
+  if(!WCMP.data && !WCMP.loading && !WCMP.err) budgetCompareLoad();
+  var prev = budgetComparePrevRange(WCMP.from, WCMP.to);
+  var h = '<p class="muted" style="margin-top:0">مقارنة الفترات — الفترة الحالية مقابل الفترة السابقة المساوية لها في الطول تلقائيًا. المصدر واحد فقط: <b>GET /finance/compare</b> (تقريران قانونيان من GET /finance/report) — الخادم يفرض النطاق حسب دورك، والمعادلة ثابتة لا تتغير.</p>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-soft" onclick="window.print()">طباعة المقارنة</button> <button class="btn btn-soft" onclick="budgetCompareLoad(true)">إعادة تحميل المقارنة</button></div>';
+  if(WCMP.loading && !WCMP.data) return h + '<div class="empty">جارٍ تحميل مقارنة الفترات من المنصة…</div>';
+  if(WCMP.err === 'forbidden') return h + '<div class="empty">لا تملك صلاحية عرض مقارنة الفترات (يلزم budget.view) — اطلبها من مالك المنصة.</div>';
+  if(WCMP.err) return h + '<div class="empty">تعذّر تحميل مقارنة الفترات من المنصة (' + esc(String(WCMP.err)) + '). <button class="btn btn-soft btn-sm" onclick="budgetCompareLoad(true)">إعادة المحاولة</button></div>';
+  if(!WCMP.data) return h + '<div class="empty">لا توجد بيانات مقارنة بعد.</div>';
+  var d = WCMP.data, c = d.compare || {};
+  /* فلاتر الفترة — الافتراضي الشهر الحالي (من أول الشهر إلى اليوم).
+     «الكل» بلا معنى هنا: السابقة لا تُشتق من نطاق مفتوح الطرف. */
+  h += '<section class="card form-card" style="margin-bottom:14px"><div class="form-actions" style="margin-bottom:10px"><span class="small muted">الفترة الحالية:</span> <button class="btn btn-soft btn-sm" onclick="budgetCompareSetRange(\'month\')">الشهر الحالي</button> <button class="btn btn-soft btn-sm" onclick="budgetCompareSetRange(\'7d\')">آخر 7 أيام</button> <button class="btn btn-soft btn-sm" onclick="budgetCompareSetRange(\'30d\')">آخر 30 يومًا</button></div><div class="form-grid">'
+    + '<div class="field"><label for="wcmp-from">من تاريخ</label><input id="wcmp-from" type="date" value="' + esc(WCMP.from || '') + '" onchange="budgetCompareSet(\'from\',this.value)" /></div>'
+    + '<div class="field"><label for="wcmp-to">إلى تاريخ</label><input id="wcmp-to" type="date" value="' + esc(WCMP.to || '') + '" onchange="budgetCompareSet(\'to\',this.value)" /></div>'
+    + '</div><p class="small muted" style="margin:8px 0 0">الحالية: ' + esc(d.current.from) + ' → ' + esc(d.current.to) + ' — السابقة (تلقائيًا، نفس الطول): ' + esc(d.previous.from) + ' → ' + esc(d.previous.to) + ' — النطاق: ' + esc(d.scope || 'all') + '</p></section>';
+  if(c.matchesServerProfit === false) h += '<div class="empty" style="border-color:#c00">تنبيه: الصافي المحسوب من السطور لا يطابق ربح الخادم في إحدى الفترتين — الأرقام المعروضة هي ربح الخادم نفسه، وراجع سجل العمليات المالية.</div>';
+  var head = '<thead><tr><th>البند</th><th style="text-align:end">الحالية</th><th style="text-align:end">السابقة</th><th style="text-align:end">الفرق</th><th style="text-align:end">النسبة</th></tr></thead>';
+  /* الإيرادات — الزيادة خير. */
+  h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
+    + budgetCompareRowHTML('مدفوعات مؤكدة', c.paid, true, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة فقط')
+    + budgetCompareRowHTML('اشتراكات', c.subscription, true, 'مدفوعات اشتراكات مؤكدة في الفترة')
+    + budgetCompareRowHTML('إعلانات', c.adRevenue, true, 'إيراد الإعلانات المدفوعة المؤكدة في الفترة')
+    + budgetCompareRowHTML('إجمالي الإيرادات', c.revenueTotal, true, null, true)
+    + '</tbody></table></div>';
+  /* المصروفات — الزيادة شر. العمولة تُطرح في المعادلة الثابتة فهي
+     هنا لا في الإيرادات؛ والعمولة المسددة فعلًا إخبارية لا تدخل
+     المعادلة. تفصيل فئات المصروفات يأتي مع فرع مصروفات الشركة
+     (fix-company-expenses) حين يكتمل — بند «تكاليف المنصة» أدناه
+     حتى ذلك الحين هو تكاليف المنصة المسجلة فقط. */
+  h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
+    + budgetCompareRowHTML('عمولة مستحقة', c.commission, false, 'عمولة المنصة على الطلبات الأونلاين المباعة — تُطرح في معادلة الربح الثابتة، وليست إيرادًا مضافًا')
+    + budgetCompareRowHTML('مسترد', c.refunded, false, 'استردادات معتمدة في الفترة')
+    + budgetCompareRowHTML('تكاليف المنصة', c.costs, false, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيل فئاتها يأتي مع فرع مصروفات الشركة حين يكتمل')
+    + budgetCompareRowHTML('إجمالي المصروفات', c.expensesTotal, false, null, true)
+    + '</tbody></table></div>';
+  /* الصافي — أخضر للربح، أحمر للخسارة، من ربح الخادم نفسه. */
+  var netVal = c.net ? c.net.current : 0;
+  var netCls = netVal >= 0 ? 'good' : 'bad';
+  h += '<div class="sec-head"><h2>الصافي (ربح / خسارة)</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
+    + budgetCompareRowHTML('صافي الربح / الخسارة', c.net, true, 'الصافي = الإيرادات − المصروفات = totals.profit من الخادم في كل فترة')
+    + '</tbody></table></div>'
+    + '<p style="font-size:18px;margin:10px 0 0">صافي الفترة الحالية: <b class="' + netCls + '">' + egp(netVal) + '</b> '
+    + (netVal >= 0 ? '(ربح)' : '(خسارة)') + ' — مقابل ' + egp(c.net ? c.net.previous : 0) + ' في الفترة السابقة (' + budgetComparePctHTML(c.net, true) + ').</p>';
+  h += budgetCompareSectionsHTML(d.sections);
+  h += '<p class="small muted" style="margin-top:12px">هذه الصفحة قراءة فقط — لا أزرار تعديل فيها. '
+    + (budgetCanManage()
+      ? 'لتسجيل تكلفة جديدة: قسم التكاليف في «القسم المالي والتسويات».'
+      : 'تسجيل التكاليف للمالك أو لمن يحمل صلاحية budget.manage — من قسم التكاليف في «القسم المالي والتسويات».')
+    + '</p>';
+  return h;
 }
 </script>
 <script>
