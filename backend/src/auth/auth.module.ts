@@ -291,7 +291,7 @@ export class AuthService {
       return;
     }
     if (rec.count >= AuthService.LOGIN_MAX_ATTEMPTS) {
-      throw new HttpException('Too many login attempts — try again in 15 minutes', 429);
+      throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
     }
   }
   private recordLoginFailure(key: string) {
@@ -311,14 +311,14 @@ export class AuthService {
    *  verifyEmail). */
   private assertOtpAttempts(otp: OtpCode) {
     if (otp.attempts >= 5) {
-      throw new BadRequestException('Too many wrong attempts — request a new code');
+      throw new BadRequestException('محاولات خاطئة كثيرة — اطلب كودًا جديدًا');
     }
   }
 
   async register(dto: RegisterDto) {
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
-      throw new BadRequestException('Full name must have four parts');
+      throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
     }
     // W1 audit (2026-12-06, D2): the phone path never validated the
     // number — «12345» registered live (201) and got an activation
@@ -329,7 +329,7 @@ export class AuthService {
       throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
     }
     const existing = await this.users.findOne({ where: { phone } });
-    if (existing) throw new BadRequestException('Phone already registered');
+    if (existing) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
     const u = this.users.create({
       phone,
       passwordHash: await bcrypt.hash(dto.password, 10),
@@ -352,7 +352,7 @@ export class AuthService {
       await this.users.save(u);
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-        throw new BadRequestException('Phone already registered');
+        throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
       throw e;
     }
@@ -386,16 +386,16 @@ export class AuthService {
     const u = await this.users.findOne({ where: { phone } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
       this.recordLoginFailure(key);
-      throw new UnauthorizedException('Invalid phone or password');
+      throw new UnauthorizedException('رقم الموبايل أو كلمة المرور غير صحيحة');
     }
     // R35 (S11-D-01): mirror loginEmail — a phone login is rejected
     // until the account is activated (phone code, or an email
     // verification on the same account). Unified login: an ACTIVE
     // employee record vouches for the account (see hasActiveEmployee).
     if (!u.phoneVerified && !u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
-      throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your phone');
+      throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
     }
-    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    if (u.status !== 'active') throw new UnauthorizedException('حالة الحساب: ' + u.status);
     this.clearLoginFailures(key);
     return this.authPayload(u, 'phone');
   }
@@ -414,7 +414,7 @@ export class AuthService {
     this.checkLoginAttempts(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
       this.recordLoginFailure(key);
-      throw new UnauthorizedException('Invalid password');
+      throw new UnauthorizedException('كلمة المرور غير صحيحة');
     }
     this.clearLoginFailures(key);
     return u;
@@ -454,7 +454,7 @@ export class AuthService {
         AuthService.RESEND_COOLDOWN_MS
     ) {
       throw new HttpException(
-        'Please wait a minute before requesting a new code',
+        'انتظر دقيقة قبل طلب كود جديد',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
@@ -494,7 +494,7 @@ export class AuthService {
   async registerEmail(dto: RegisterEmailDto) {
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
-      throw new BadRequestException('Full name must have four parts');
+      throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
     }
     // R61 — name script: every part Arabic-script or Latin letters
     // only (no digits/symbols); the 4-part rule above still applies.
@@ -515,9 +515,9 @@ export class AuthService {
       // account, even on the re-issue branch.
       const phoneOwner = await this.users.findOne({ where: { phone } });
       if (phoneOwner && phoneOwner.id !== existing.id) {
-        throw new BadRequestException('Phone already registered');
+        throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
-      if (existing.emailVerified) throw new BadRequestException('Email already registered');
+      if (existing.emailVerified) throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل');
       // Unverified account (e.g. the first activation email never
       // arrived / sending failed): re-issue a fresh code instead of
       // blocking the user with 'already registered'.
@@ -539,7 +539,7 @@ export class AuthService {
       return { ...code, id: existing.id, email: existing.email, fullName: existing.fullName, reissued: true };
     }
     const phoneTaken = await this.users.findOne({ where: { phone } });
-    if (phoneTaken) throw new BadRequestException('Phone already registered');
+    if (phoneTaken) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
     const u = this.users.create({
       phone,
       email,
@@ -553,7 +553,7 @@ export class AuthService {
     // the pre-check above is NOT enough — two parallel registers for
     // one fresh email both pass it. The UNIQUE index on users.email
     // (entities.ts) rejects the second insert with 23505; that maps
-    // here to 400 'Email already registered', never a 500, and no
+    // here to 400 'البريد الإلكتروني مسجّل بالفعل', never a 500, and no
     // second account row is ever created.
     // R61 — the same race exists for the phone (UNIQUE index on
     // users.phone): a 23505 is disambiguated by re-reading which
@@ -564,8 +564,8 @@ export class AuthService {
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         const phoneRace = await this.users.findOne({ where: { phone } });
-        if (phoneRace) throw new BadRequestException('Phone already registered');
-        throw new BadRequestException('Email already registered');
+        if (phoneRace) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
+        throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل');
       }
       throw e;
     }
@@ -575,8 +575,8 @@ export class AuthService {
 
   async resendEmailCode(email: string) {
     const u = await this.users.findOne({ where: { email: email.trim().toLowerCase() } });
-    if (!u) throw new BadRequestException('Email not registered');
-    if (u.emailVerified) throw new BadRequestException('Email already verified');
+    if (!u) throw new BadRequestException('البريد الإلكتروني غير مسجّل');
+    if (u.emailVerified) throw new BadRequestException('البريد الإلكتروني مفعّل بالفعل');
     return this.issueEmailCode(u.email!, 'activation', u.fullName);  }
 
   async verifyEmail(email: string, code: string) {
@@ -585,22 +585,22 @@ export class AuthService {
       where: { email: em, purpose: 'activation' }, order: { createdAt: 'DESC' },
     });
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
-      throw new BadRequestException('Activation code invalid or expired');
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     // R35 (D-67): 5 wrong guesses kill the code — request a new one.
     this.assertOtpAttempts(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       otp.attempts += 1; await this.otps.save(otp);
-      throw new BadRequestException('Wrong activation code');
+      throw new BadRequestException('كود التفعيل غير صحيح');
     }
     // R35 (D8): claim the code ATOMICALLY — two parallel verifies for
     // the same code: only the first UPDATE (usedAt IS NULL) wins.
     const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
     if ((claimed.affected ?? 0) !== 1) {
-      throw new BadRequestException('Activation code invalid or expired');
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     const u = await this.users.findOne({ where: { email: em } });
-    if (!u) throw new BadRequestException('Email not registered');
+    if (!u) throw new BadRequestException('البريد الإلكتروني غير مسجّل');
     u.emailVerified = true;
     // Role-audit fix round (F27): the code flow is what activated this
     // account — first activation wins, never overwrite a method already
@@ -626,16 +626,16 @@ export class AuthService {
     const u = await this.users.findOne({ where: { email } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
       this.recordLoginFailure(key);
-      throw new UnauthorizedException('Invalid email or password');
+      throw new UnauthorizedException('البريد الإلكتروني أو كلمة المرور غير صحيحة');
     }
     // Unified login: an ACTIVE employee record vouches for the account
     // (see hasActiveEmployee) — an employee created with an email
     // never went through email activation either. Everyone else keeps
     // the gate exactly as before.
     if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
-      throw new UnauthorizedException('Account not activated — enter the 6-digit code sent to your email');
+      throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
     }
-    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    if (u.status !== 'active') throw new UnauthorizedException('حالة الحساب: ' + u.status);
     this.clearLoginFailures(key);
     return this.authPayload(u, 'email');
   }
@@ -657,10 +657,10 @@ export class AuthService {
     const key = `changepw:${userId}`;
     this.checkLoginAttempts(key);
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new UnauthorizedException('User not found');
+    if (!u) throw new UnauthorizedException('المستخدم غير موجود');
     if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
       this.recordLoginFailure(key);
-      throw new UnauthorizedException('Current password is incorrect');
+      throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
     }
     u.passwordHash = await bcrypt.hash(dto.newPassword, 10);
     u.mustChangePassword = false;
@@ -684,7 +684,7 @@ export class AuthService {
 
   async me(userId: string) {
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new UnauthorizedException('User not found');
+    if (!u) throw new UnauthorizedException('المستخدم غير موجود');
     const b = await this.sessionBinding(userId);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
@@ -719,11 +719,11 @@ export class AuthService {
    *  format or a number that belongs to another account. */
   async updateMe(userId: string, dto: UpdateMeDto) {
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new UnauthorizedException('User not found');
+    if (!u) throw new UnauthorizedException('المستخدم غير موجود');
     if (dto.fullName !== undefined) u.fullName = dto.fullName.trim();
     if (dto.gender !== undefined) {
       if (!isValidGender(dto.gender)) {
-        throw new BadRequestException("gender must be 'male' or 'female'");
+        throw new BadRequestException("النوع يجب أن يكون «ذكر» أو «أنثى»");
       }
       u.gender = normalizeGender(dto.gender);
     }
@@ -731,6 +731,15 @@ export class AuthService {
       const phone = normalizeEgyptianPhone(dto.phone);
       if (!isEgyptianMobile(phone)) {
         throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
+      }
+      // F32 api-contract (F2) — Ahmed's S2 rule (2026-12-07 18:14):
+      // an EXISTING phone is never changed from here — changing the
+      // email or the phone needs management approval (WhatsApp
+      // 01091463109). R61 is preserved: a phone-less legacy account
+      // may still ADD its phone, and re-saving the SAME number is a
+      // no-op that stays allowed.
+      if (u.phone && phone !== normalizeEgyptianPhone(u.phone)) {
+        throw new ForbiddenException('تغيير رقم الموبايل يحتاج موافقة الإدارة — تواصل معنا على واتساب 01091463109');
       }
       const owner = await this.users.findOne({ where: { phone } });
       if (owner && owner.id !== u.id) {
@@ -758,7 +767,7 @@ export class AuthService {
     if (!UUID_RE.test(employeeId)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id: employeeId } });
     if (!e) throw new NotFoundException('Employee not found');
-    if (e.accountStatus !== 'active') throw new BadRequestException('Employee account is ' + e.accountStatus);
+    if (e.accountStatus !== 'active') throw new BadRequestException('حالة حساب الموظف: ' + e.accountStatus);
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('Employee user not found');
     // R37 (EmpRow) — the platform owner can never be impersonated as an
@@ -771,7 +780,7 @@ export class AuthService {
     // (B6 pin). Refuse here, with the same 403 shape as the
     // terminate/delete guards.
     if (u.role === 'admin') throw new ForbiddenException('The platform owner cannot be impersonated as an employee');
-    if (u.status !== 'active') throw new BadRequestException('Account is ' + u.status);
+    if (u.status !== 'active') throw new BadRequestException('حالة الحساب: ' + u.status);
     const payload = await this.authPayload(u, 'impersonate', {
       impersonatedBy: admin.id, impersonatedByName: admin.fullName,
     });
@@ -825,17 +834,17 @@ export class AuthService {
       where: { phone, purpose: 'activation' }, order: { createdAt: 'DESC' },
     });
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
-      throw new BadRequestException('Activation code invalid or expired');
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     this.assertOtpAttempts(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       otp.attempts += 1; await this.otps.save(otp);
-      throw new BadRequestException('Wrong activation code');
+      throw new BadRequestException('كود التفعيل غير صحيح');
     }
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
     const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
     if ((claimed.affected ?? 0) !== 1) {
-      throw new BadRequestException('Activation code invalid or expired');
+      throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     const u = await this.users.findOne({ where: { phone } });
     if (!u) throw new BadRequestException('Phone not registered');

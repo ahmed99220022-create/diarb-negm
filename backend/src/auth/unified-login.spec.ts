@@ -103,7 +103,7 @@ describe('unified login — employee signs in like everyone else', () => {
       new Map([['u-emp', empRow({ id: 'e-mona', userId: 'u-emp', jobTitle: 'موظفة استقبال' })]]),
     );
     await expect(svc.login({ phone: '01000000200', password: 'wrong' }))
-      .rejects.toThrow('Invalid phone or password');
+      .rejects.toThrow('رقم الموبايل أو كلمة المرور غير صحيحة');
     expect(audit.save).not.toHaveBeenCalled();
   });
 
@@ -113,7 +113,7 @@ describe('unified login — employee signs in like everyone else', () => {
       new Map([[`phone:${u.phone as string}`, u]]),
       new Map([['u-term', empRow({ userId: 'u-term', accountStatus: 'terminated' })]]),
     );
-    await expect(svc.login({ phone: '01099990002', password: PW })).rejects.toThrow('Account not activated');
+    await expect(svc.login({ phone: '01099990002', password: PW })).rejects.toThrow('الحساب غير مفعّل');
   });
 
   it('phone login: SUSPENDED employee does NOT vouch either', async () => {
@@ -122,7 +122,7 @@ describe('unified login — employee signs in like everyone else', () => {
       new Map([[`phone:${u.phone as string}`, u]]),
       new Map([['u-susp', empRow({ userId: 'u-susp', accountStatus: 'suspended' })]]),
     );
-    await expect(svc.login({ phone: '01099990003', password: PW })).rejects.toThrow('Account not activated');
+    await expect(svc.login({ phone: '01099990003', password: PW })).rejects.toThrow('الحساب غير مفعّل');
   });
 
   it('phone login: plain unverified customer is still rejected (gate unchanged)', async () => {
@@ -131,7 +131,7 @@ describe('unified login — employee signs in like everyone else', () => {
       new Map([[`phone:${u.phone as string}`, u]]),
       new Map([['u-cust', null]]),
     );
-    await expect(svc.login({ phone: '01099990004', password: PW })).rejects.toThrow('Account not activated');
+    await expect(svc.login({ phone: '01099990004', password: PW })).rejects.toThrow('الحساب غير مفعّل');
   });
 
   it('phone login: terminated employee who is ALSO a vendor still signs in — as the vendor, employee:null', async () => {
@@ -168,7 +168,7 @@ describe('unified login — employee signs in like everyone else', () => {
       new Map([[`email:${u.email as string}`, u]]),
       new Map([['u-mail', null]]),
     );
-    await expect(svc.loginEmail({ email: 'plain@example.com', password: PW })).rejects.toThrow('Account not activated');
+    await expect(svc.loginEmail({ email: 'plain@example.com', password: PW })).rejects.toThrow('الحساب غير مفعّل');
   });
 
   it('email login: owner `admin` alias is unchanged (role admin, no employee binding)', async () => {
@@ -220,8 +220,8 @@ describe('unified login — employee signs in like everyone else', () => {
       new Map([['u-emp', empRow({ id: 'e-mona', userId: 'u-emp', jobTitle: 'موظفة' })]]),
     );
     for (let i = 1; i <= 5; i++) {
-      await expect(svc.login({ phone: '01000000200', password: 'wrong' })).rejects.toThrow('Invalid phone or password');
+      await expect(svc.login({ phone: '01000000200', password: 'wrong' })).rejects.toThrow('رقم الموبايل أو كلمة المرور غير صحيحة');
     }
-    await expect(svc.login({ phone: '01000000200', password: PW })).rejects.toThrow('Too many login attempts');
+    await expect(svc.login({ phone: '01000000200', password: PW })).rejects.toThrow('محاولات دخول كثيرة جدًا');
   });
 });

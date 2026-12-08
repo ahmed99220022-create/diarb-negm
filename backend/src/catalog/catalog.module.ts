@@ -851,6 +851,22 @@ export class CatalogService {
    *  creation date. A merchant holding two activities is found by
    *  either activity's name; combine with `ownerId` to list all of one
    *  merchant's activities. */
+  /** F32 api-contract (F5): who may see a not-yet-approved business —
+   *  the platform owner, or staff holding the vendor-approval /
+   *  vendor-management permissions (the approval queue lives in their
+   *  panel). Everyone else — guests, customers, other vendors,
+   *  couriers — sees approved businesses only. */
+  private async maySeeNonApproved(requester?: AuthedUser): Promise<boolean> {
+    if (!requester) return false;
+    const me = await this.users.findOne({ where: { id: requester.id } });
+    if (!me) return false;
+    if (me.role === 'admin') return true;
+    const { permissions } = await effectivePermissions(this.ds, requester);
+    return permissions.includes('*')
+      || permissions.includes('vendors.approve')
+      || permissions.includes('vendors.manage');
+  }
+
   async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser) {
     // Fix round 15, R-18 — lazy ads merge: a legacy two-activity
     // classifieds pair created through the API is merged into the single
@@ -860,6 +876,16 @@ export class CatalogService {
     // R55: a non-UUID ownerId can match no vendor (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (ownerId && !UUID_RE.test(ownerId)) return [];
+    // F32 api-contract (F5): a business is public only while approved.
+    // A pending/rejected/suspended row is visible to the owner, to
+    // vendor-managing staff, and to its own owner (ownerId = self) —
+    // never to guests or other users. An explicit non-approved status
+    // filter from a public reader returns [] instead of leaking.
+    const privileged = await this.maySeeNonApproved(requester);
+    const ownScope = !!requester && !!ownerId && ownerId === requester.id;
+    const publicOnly = !privileged && !ownScope;
+    if (publicOnly && status && status !== 'approved') return [];
+    const effectiveStatus = publicOnly ? 'approved' : status;
     let out: Vendor[];
     if (q?.trim()) {
       // PERF — the search used to load EVERY vendor AND every user and
@@ -872,7 +898,7 @@ export class CatalogService {
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const qb = this.vendors.createQueryBuilder('v');
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
-      if (status) qb.andWhere('v.status = :st', { st: status });
+      if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
       if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
       qb.andWhere(
         `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
@@ -885,7 +911,7 @@ export class CatalogService {
       out = await this.vendors.find({
         where: {
           ...(categoryId ? { categoryId } : {}),
-          ...(status ? { status: status as Vendor['status'] } : {}),
+          ...(effectiveStatus ? { status: effectiveStatus as Vendor['status'] } : {}),
           ...(ownerId ? { ownerId } : {}),
         },
         order: { createdAt: 'DESC' },
@@ -912,6 +938,13 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // F32 api-contract (F5): a not-yet-approved business is not public —
+    // guests and other users get the same 404 as for a missing vendor.
+    // The owner, vendor-managing staff, and the vendor's own owner
+    // still read it (maySeeNonApproved covers the first two).
+    if (v.status !== 'approved' && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId) {
+      throw new NotFoundException('Vendor not found');
+    }
     // R35 — full values only to the vendor's owner, the platform owner,
     // or a customer with a live order/booking with this vendor. Every
     // other reader (including guests) gets method names only and no
@@ -1992,12 +2025,17 @@ export class CatalogService {
   }
 
   // products
-  async createProduct(vendorId: string, ownerId: string, dto: ProductDto) {
+  async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    if (v.ownerId !== ownerId) throw new ForbiddenException('Not your vendor');
+    // F32 api-contract (F7): the platform owner may stock any vendor's
+    // shelf — CreateProductGuard already passes admins (permissions
+    // '*'), so the service refusing them with 'Not your vendor' was a
+    // guard/service contradiction. The vendor himself still may only
+    // stock his own business.
+    if (v.ownerId !== ownerId && !isAdmin) throw new ForbiddenException('Not your vendor');
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -2690,7 +2728,7 @@ export class VendorsController {
   @Post(':id/products') addProduct(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: ProductDto) {
-    return this.svc.createProduct(id, u.id, dto);
+    return this.svc.createProduct(id, u.id, dto, u.role === 'admin');
   }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin read of
   // a pending vendor's own products stays unfiltered while the
