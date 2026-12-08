@@ -223,5 +223,5 @@ describe('unified login — employee signs in like everyone else', () => {
       await expect(svc.login({ phone: '01000000200', password: 'wrong' })).rejects.toThrow('رقم الموبايل أو كلمة المرور غير صحيحة');
     }
     await expect(svc.login({ phone: '01000000200', password: PW })).rejects.toThrow('محاولات دخول كثيرة جدًا');
-  });
+  }, 30000); // 6 bcrypt.compare rounds; ~1s each on a loaded VM — exceeds the 5s default (audit-exec, 2026-12-08)
 });
