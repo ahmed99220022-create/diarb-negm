@@ -3133,7 +3133,7 @@ export class CommerceService {
       // doCancelOrder؛ لا مراجعة مالك على إلغاء التاجر نفسه.
       // الحارس يستبعد الطلب المفتوح (بلا تاجر)؛ وهنا له تاجر لزامًا.
       patchCancelRefund = await this.createCancelRefund({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
         comp: patchCancelComp, actorId: user.id, autoApprove: true,
         reason: opts.reason,
       });
@@ -3348,7 +3348,7 @@ export class CommerceService {
     if (!dto.items?.length) {
       throw new BadRequestException('items must list at least one product — to remove everything, cancel the order instead');
     }
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (!v) throw new NotFoundException('Vendor not found');
     // مفتاح البند = المنتج + المقاس: نفس المنتج بمقاسين مختلفين بندان
     // مختلفان (المخزون لكل منتج، والمقاس صفة على البند).
@@ -3532,6 +3532,7 @@ export class CommerceService {
     // يلغي والمندوب يفضل بالحاجة على حسابه.
     if (o.isOpenRequest && o.purchaseAmount != null) {
       throw new BadRequestException('لا يمكن إلغاء الطلب بعد ما المندوب اشترى — المبلغ مدفوع بالفعل من جيبه');
+    }
     // Refund loop §1 — إلغاء التاجر/المالك/الموظف بعد بدء التجهيز
     // ممنوع (الطلب اتجهز فعلًا)؛ إلغاء العميل يبقى كما كان (مسلَّم/
     // ملغًى فقط هما الممنوعان عليه).
@@ -3612,7 +3613,7 @@ export class CommerceService {
       // وينزّل المبلغ محفظة العميل لحظة الإلغاء؛ إلغاء العميل يبقى
       // بمراجعة المالك كما كان (createCancelRefund يفرّق بـ autoApprove).
       refundRequest = await this.createCancelRefund({
-        userId: o.userId, vendorId: o.vendorId, kind: 'order', orderId: o.id,
+        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
         comp, reason, actorId: user.id, autoApprove: !!opts.autoApprove,
       });
     }
@@ -6757,7 +6758,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the business can propose a partial offer');
     }
@@ -6785,7 +6786,7 @@ export class CommerceService {
     }
     const proposedRefund = round2(unavailable.reduce((s, x) => s + x.lineTotal, 0));
     const offer = await this.partialOffers.save(this.partialOffers.create({
-      orderId: o.id, vendorId: o.vendorId, userId: o.userId,
+      orderId: o.id, vendorId: o.vendorId!, userId: o.userId,
       items: unavailable, proposedRefund, status: 'pending',
       note: (dto.note ?? '').trim() || null,
     }));
@@ -6829,7 +6830,7 @@ export class CommerceService {
     if (!['new', 'confirmed'].includes(o.status)) {
       throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
     }
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (accept) {
       // المرتجع السالب (2026-12-08): كتابات القبول كلها — حفظ العرض
       // + خصم الأصناف + تقليل الإجمالي + إنشاء الاسترداد + الخصم من
@@ -6889,7 +6890,7 @@ export class CommerceService {
             deliveryFeeIncluded: false, hoursUntilAppointment: null,
           };
           const created = await this.createCancelRefundTx(tx, {
-            userId: oTx.userId, vendorId: oTx.vendorId, kind: 'order', orderId: oTx.id,
+            userId: oTx.userId, vendorId: oTx.vendorId!, kind: 'order', orderId: oTx.id,
             comp, reason: 'أصناف غير متوفرة — قبول جزئي', actorId: v?.ownerId ?? user.id,
             autoApprove: true, partialOfferId: offerTx.id, markRefunded: false,
             originalTotalOverride: totalBefore,
@@ -6909,7 +6910,7 @@ export class CommerceService {
       // إشعار إنشاء الاسترداد (تاجر + مالك) بعد التثبيت.
       if (accepted.refundCreated && refundRequest) {
         await this.notifyRefundCreated(refundRequest, {
-          userId: o.userId, vendorId: o.vendorId,
+          userId: o.userId, vendorId: o.vendorId!,
           comp: { amount: Number(refundRequest.amount), rule: 'partial_items_unavailable', ruleLabelAr: REFUND_RULE_LABELS.partial_items_unavailable, deliveryFeeIncluded: false, hoursUntilAppointment: null },
           forceStatus: 'approved',
         });
@@ -6947,7 +6948,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+    const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     const isVendor = !!(v && v.ownerId === user.id);
     const isEmployee = await this.employeeMayReadVendor(user, o.vendorId, 'orders.view');
     if (user.role !== 'admin' && user.id !== o.userId && !isVendor && !isEmployee) {
@@ -11141,6 +11142,7 @@ export class DeliveriesController {
   @RequirePermissions('deliveries.delete')
   @Post(':id/unlock-code') unlockCode(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.unlockDeliveryCode(id, u);
+  }
   /** «اطلب أي حاجة» — المندوب المسند إليه المهمة يسجّل المبلغ اللي
    *  دفعه فعلًا من جيبه عند الشراء (+ صورة إيصال المحل اختياريًا).
    *  نفس إذن تحديث حالة التوصيل (deliveries.update_status) — فعل

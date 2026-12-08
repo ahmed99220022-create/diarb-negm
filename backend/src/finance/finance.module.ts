@@ -38,6 +38,7 @@ import {
   DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
   expenseReportRange, groupExpensesByCategory,
 } from './expenses';
+import {
   reportExportCsv, ledgerExportCsv, costsExportCsv,
 } from './budget-export';
 import {
@@ -45,7 +46,7 @@ import {
   budgetComparison, budgetComparisonRow, mergeBudgetRows,
 } from './budget-planning';
 import {
-  isValidMonth, monthOf, dueDateForMonth, planGeneration,
+  monthOf, dueDateForMonth, planGeneration,
   buildReminders, generatedCostLabel, REMINDER_WINDOW_DAYS,
 } from './recurring-expenses';
 import {
@@ -53,6 +54,7 @@ import {
   recurringReminderBodyAr, recurringReminderDueMonth,
 } from './recurring-reminder-notifications';
 import type { RecurringReminderLevel } from './recurring-reminder-notifications';
+import {
   newlyCrossedLevels, budgetCategoryStatus, monthOfExpenseDate,
   budgetAlertTitleAr, budgetAlertBodyAr,
 } from './budget-alerts';
@@ -66,9 +68,10 @@ import {
 import {
   CASHFLOW_GAPS, FORECAST_HORIZON_DAYS,
   cashflowDailySeries, cashflowTotals, cashflowWeeklySeries,
-  currentMonthRange, dueSubscriptions,
+  dueSubscriptions,
 } from './budget-cashflow';
 import type { DueSubscriptionInput } from './budget-cashflow';
+import {
   cairoToday, dayKey, subscriptionArrears, bookingInstallmentBalance,
   codCashHeld, pendingRefundItem, employeeCommissionDue, salaryRentDue,
   receivablesTotals,
@@ -144,6 +147,8 @@ export class UpdateBudgetDto {
 export class CopyBudgetsDto {
   @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) fromMonth!: string;
   @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) toMonth!: string;
+}
+
 // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
 export class CreateRecurringRuleDto {
   @IsUUID() categoryId!: string;
@@ -327,7 +332,7 @@ export class FinanceService {
     // الدفتر بالنطاق الكامل (resolveScope يمنح حامل budget النطاق
     // الكامل) — صفوفه هي مصدر السلسلة الوحيد.
     const ledgerRows = await this.ledger(user, { from, to });
-    const daily = cashflowDailySeries(ledgerRows, from, to);
+    const daily = cashflowDailySeries(ledgerRows.items, from, to);
     const totals = cashflowTotals(daily);
     const weekly = cashflowWeeklySeries(daily);
     // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
@@ -588,7 +593,7 @@ export class FinanceService {
           paymentStatus: o.paymentStatus, total: Number(o.total),
           subtotal: Number(o.subtotal),
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-          approvedRefundAmount: refunds.get(`o:${o.id}`) ?? 0,
+          approvedRefundAmount: refunds.get(`o:${o.id}`)?.amount ?? 0,
           commissionRate: 0, commissionAccrues: false,
         });
         sales = round2(sales + m.paid);
@@ -598,7 +603,7 @@ export class FinanceService {
         const m = bookingMoney({
           status: b.status, paymentStatus: b.paymentStatus,
           totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
-          approvedRefundAmount: refunds.get(`b:${b.id}`) ?? 0,
+          approvedRefundAmount: refunds.get(`b:${b.id}`)?.amount ?? 0,
         });
         sales = round2(sales + m.paid);
         returns = round2(returns + m.refunded);
@@ -926,7 +931,7 @@ export class FinanceService {
           }
           lines.push({
             paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0,
-            gross: round2(Number(cp.amount)),
+            gross: round2(Number(cp.amount)), netSales: 0,
             kind: 'subscription', no: `DCP-${cp.id.slice(0, 8)}`,
             date: dayStr(cp.paidAt) ?? '', time: timeStr(cp.paidAt),
             item: cp.kind === 'commission'
@@ -1218,10 +1223,12 @@ export class FinanceService {
       id: string | null; name: string; count: number; paid: number; supplied: number;
       hold: number; refunded: number; commission: number; gross: number;
       subscription: number; adRevenue: number; commissionPaid: number;
+      paidOnline: number; paidCash: number; holdOnline: number; holdCash: number;
     };
     const newBySectionRow = (id: string | null, name: string): BySectionRow => ({
       id, name, count: 0, paid: 0, supplied: 0, hold: 0,
       refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0, commissionPaid: 0,
+      paidOnline: 0, paidCash: 0, holdOnline: 0, holdCash: 0,
     });
     const catRows = await this.categories.find();
     const catNameById = new Map(catRows.map((c) => [c.id, c.nameAr]));
@@ -1240,6 +1247,10 @@ export class FinanceService {
       row.refunded = round2(row.refunded + l.refunded);
       row.commission = round2(row.commission + l.commission);
       row.gross = round2(row.gross + l.gross);
+      row.paidOnline = round2(row.paidOnline + (l.paidOnline ?? 0));
+      row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
+      row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
+      row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
       if (l.kind === 'subscription') {
         if (l.subKind === 'commission') row.commissionPaid = round2(row.commissionPaid + l.gross);
         else row.subscription = round2(row.subscription + l.gross);
@@ -1261,60 +1272,6 @@ export class FinanceService {
     const bySection: BySectionRow[] = [...bySectionMap.values()];
     if (unattributedSection.count > 0) bySection.push(unattributedSection);
 
-    // ---- bySection: الإيرادات حسب القسم (الفئة) — مقارنة الفترات
-    // (شريحة 2 من 8، 2026-12-08؛ من ملحق العقد). كل سطر يُنسب إلى قسم
-    // نشاطه (vendor.categoryId)؛ سطور الاشتراكات/الإعلانات تُنسب
-    // لقسم نشاطها؛ وسطر بلا نشاط قابل للحل يذهب إلى صف «غير مصنّف»
-    // الظاهر، فلا سطر يختفي. الأقسام التي لها أنشطة في النطاق تظهر
-    // حتى بصفر سطور (نفس قاعدة byVendor). مجموع counts يساوي
-    // totals.count ومجموع gross يساوي totals.gross — وتُثبت المطابقة
-    // في reconciliation.bySection / bySectionGross.
-    type BySectionRow = {
-      id: string | null; name: string; count: number; paid: number; supplied: number;
-      hold: number; refunded: number; commission: number; gross: number;
-      subscription: number; adRevenue: number; commissionPaid: number;
-    };
-    const newBySectionRow = (id: string | null, name: string): BySectionRow => ({
-      id, name, count: 0, paid: 0, supplied: 0, hold: 0,
-      refunded: 0, commission: 0, gross: 0, subscription: 0, adRevenue: 0, commissionPaid: 0,
-    });
-    const catRows = await this.categories.find();
-    const catNameById = new Map(catRows.map((c) => [c.id, c.nameAr]));
-    const bySectionMap = new Map<string, BySectionRow>();
-    for (const v of vendorRows) {
-      const catId = v.categoryId;
-      if (!catId || bySectionMap.has(catId)) continue;
-      bySectionMap.set(catId, newBySectionRow(catId, catNameById.get(catId) ?? 'قسم'));
-    }
-    const unattributedSection = newBySectionRow(null, 'غير مصنّف');
-    const addToBySectionRow = (row: BySectionRow, l: ReportLine) => {
-      row.count += 1;
-      row.paid = round2(row.paid + l.paid);
-      row.supplied = round2(row.supplied + l.supplied);
-      row.hold = round2(row.hold + l.hold);
-      row.refunded = round2(row.refunded + l.refunded);
-      row.commission = round2(row.commission + l.commission);
-      row.gross = round2(row.gross + l.gross);
-      if (l.kind === 'subscription') {
-        if (l.subKind === 'commission') row.commissionPaid = round2(row.commissionPaid + l.gross);
-        else row.subscription = round2(row.subscription + l.gross);
-      }
-      if (l.kind === 'ad') row.adRevenue = round2(row.adRevenue + l.gross);
-    };
-    for (const l of lines) {
-      const catId = l.vendorId ? vendorById.get(l.vendorId)?.categoryId ?? null : null;
-      if (!catId) { addToBySectionRow(unattributedSection, l); continue; }
-      let row = bySectionMap.get(catId);
-      if (!row) {
-        // نطاق العميل/المندوب: قسم ظهر في سطوره فقط (ليس في
-        // vendorRows) — يُنشأ صفه من اسم الفئة المحمّلة أعلاه.
-        row = newBySectionRow(catId, catNameById.get(catId) ?? 'قسم');
-        bySectionMap.set(catId, row);
-      }
-      addToBySectionRow(row, l);
-    }
-    const bySection: BySectionRow[] = [...bySectionMap.values()];
-    if (unattributedSection.count > 0) bySection.push(unattributedSection);
 
     // ---- byProduct: المباع من كل منتج (F9 — مصدر خادمي لأرقام
     // «متابعة المبيعات» بدل العدّاد المحلي p.orders في الواجهة) ----
@@ -2034,6 +1991,10 @@ export class FinanceService {
     const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
     await this.logExpense(user, 'budget.deleted', 'budget', id, {
       categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
+    });
+    return { deleted: true };
+  }
+
   // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
   // الصلاحية يفرضها الحارس على نقاط النهاية (budget.view/manage)؛
   // الخدمة نفسها لا تعيد فحصها — القسم كله لموظفي الشركة فقط (بلا
@@ -2173,6 +2134,8 @@ export class FinanceService {
       fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped,
     });
     return { fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped };
+  }
+
   // توليد مصروفات الشهر: مصروف فعلي (PlatformCost) لكل قاعدة نشطة
   // حلّ يومها في الشهر ولم تُولَّد بعد — بطريقة لا تكرر (قيد فريد
   // قاعدة/شهر + فحص داخل معاملة لكل قاعدة؛ سباق متزامن ينتهي
@@ -2938,6 +2901,7 @@ export class FinanceService {
         const d = delByOrder.get(o.id);
         if (!d || !d.courierId) continue;
         if (scope.kind === 'courier' && scope.courierId !== d.courierId) continue;
+        if (!o.vendorId) continue; // طلب مفتوح بلا تاجر: لا كاش تاجر معلّق هنا.
         if (myVendorIds && !myVendorIds.includes(o.vendorId)) continue;
         const c = courierById.get(d.courierId);
         const v = vendorById.get(o.vendorId)
@@ -3342,7 +3306,7 @@ export class FinanceService {
 
   async exportLedger(user: AuthedUser, q: { from?: string; to?: string }) {
     const rows = await this.ledger(user, q);
-    return ledgerExportCsv(rows);
+    return ledgerExportCsv(rows.items);
   }
 
   // ملخص المصروفات بالفئة: تكاليف الفترة نفسها التي يراها
@@ -3534,6 +3498,8 @@ export class FinanceController {
   @Post('receivables/check')
   checkReceivables(@CurrentUser() u: AuthedUser) {
     return this.svc.checkReceivables(u);
+  }
+
   // ---- الميزانية التخطيطية (منسق ميزانية الشركة — شريحة 6، 2026-12-08) ----
   // الحارس يفرض budget.view/manage على الخادم؛ المالك '*' يمر دائمًا.
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -3541,6 +3507,8 @@ export class FinanceController {
   @Get('budget-comparison')
   budgetComparison(@CurrentUser() u: AuthedUser, @Query('month') month?: string) {
     return this.svc.budgetComparison(u, month);
+  }
+
   // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
   // الحارس يفرض budget.view/manage على الخادم؛ المالك '*' يمر دائمًا.
   // التوليد يدوي من الزر/نقطة النهاية — التطبيق مفيهوش مجدول داخلي.
@@ -3556,6 +3524,8 @@ export class FinanceController {
   @Post('budgets')
   createBudget(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateBudgetDto) {
     return this.svc.setBudget(u, dto);
+  }
+
   @Post('recurring-rules')
   createRecurringRule(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateRecurringRuleDto) {
     return this.svc.createRecurringRule(u, dto);
@@ -3566,6 +3536,8 @@ export class FinanceController {
   @Patch('budgets/:id')
   updateBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateBudgetDto) {
     return this.svc.updateBudget(u, id, dto);
+  }
+
   @Patch('recurring-rules/:id')
   updateRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateRecurringRuleDto) {
     return this.svc.updateRecurringRule(u, id, dto);
@@ -3576,6 +3548,8 @@ export class FinanceController {
   @Delete('budgets/:id')
   deleteBudget(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.deleteBudget(u, id);
+  }
+
   @Delete('recurring-rules/:id')
   deleteRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.deleteRecurringRule(u, id);
@@ -3586,6 +3560,8 @@ export class FinanceController {
   @Post('budgets/copy')
   copyBudgets(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CopyBudgetsDto) {
     return this.svc.copyBudgets(u, dto);
+  }
+
   @Post('recurring-expenses/generate')
   generateRecurringExpenses(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: GenerateRecurringExpensesDto) {
     return this.svc.generateRecurringExpenses(u, dto);

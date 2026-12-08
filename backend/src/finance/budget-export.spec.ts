@@ -18,28 +18,28 @@ function fixtureReport(): ExportReportInput {
       item: 'فراخ مشوية', vendorName: 'مطعم الشيف', customerName: 'عميل اختبار',
       customerPhone: '01000000997', quantity: 2, itemsAmount: 240, deliveryFee: 15,
       amount: 255, paymentMethod: 'فودافون كاش', status: 'مؤكد', bucket: 'sold',
-      paid: 240, supplied: 240, hold: 0, refunded: 0, commission: 24, gross: 255,
+      paid: 240, supplied: 240, hold: 0, refunded: 0, commission: 24, gross: 255, netSales: 240,
     },
     {
       kind: 'booking', no: 'BK-77', date: '2026-12-08', time: '12:00',
       item: 'ملعب', vendorName: 'ملعب النجم', customerName: 'عميل اختبار',
       customerPhone: '01000000997', quantity: 1, itemsAmount: 100, deliveryFee: 0,
       amount: 100, paymentMethod: 'فودافون كاش', status: 'بانتظار تأكيد الدفع',
-      bucket: 'pending', paid: 0, supplied: 0, hold: 100, refunded: 0, commission: 0, gross: 100,
+      bucket: 'pending', paid: 0, supplied: 0, hold: 100, refunded: 0, commission: 0, gross: 100, netSales: 0,
     },
     {
       kind: 'subscription', no: 'SUB-abc', date: '2026-12-01', time: '09:00',
       item: 'اشتراك شهري — مطعم الشيف', vendorName: 'مطعم الشيف',
       customerName: null, customerPhone: null, quantity: 1, itemsAmount: 50,
       deliveryFee: 0, amount: 50, paymentMethod: '', status: 'مدفوع', bucket: 'sold',
-      paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, gross: 50,
+      paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, gross: 50, netSales: 0,
     },
     {
       kind: 'ad', no: 'AD-def', date: '2026-12-02', time: '09:00',
       item: 'إعلان ممول', vendorName: 'مطعم الشيف', customerName: null,
       customerPhone: null, quantity: 1, itemsAmount: 30, deliveryFee: 0,
       amount: 30, paymentMethod: '', status: 'مدفوع', bucket: 'sold',
-      paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, gross: 30,
+      paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, gross: 30, netSales: 0,
     },
   ];
   const totals = computeTotals({

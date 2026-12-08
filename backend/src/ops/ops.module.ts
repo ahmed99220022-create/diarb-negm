@@ -2661,6 +2661,7 @@ export class OpsService {
     }
     const ordersByVendor = new Map<string, typeof orders>();
     for (const o of orders) {
+      if (!o.vendorId) continue; // طلب مفتوح بلا تاجر: لا عمولة موظف عليه.
       const list = ordersByVendor.get(o.vendorId) ?? [];
       list.push(o);
       ordersByVendor.set(o.vendorId, list);

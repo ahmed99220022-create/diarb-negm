@@ -117,7 +117,9 @@ describe('booking money', () => {
   it('a receipt-submitted booking with a deposit paid holds the unpaid remainder', () => {
     const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 10000, paidAmount: 3000, approvedRefundAmount: 0 });
     expect(m.paid).toBe(0);
-    expect(m.hold).toBe(7000);  it('a refunded booking: paid stays the money received, net is zero after a full refund', () => {
+    expect(m.hold).toBe(7000);
+  });
+  it('a refunded booking: paid stays the money received, net is zero after a full refund', () => {
     const m = bookingMoney({ status: 'cancelled', paymentStatus: 'refunded', totalPrice: 500, paidAmount: 500, approvedRefundAmount: 500 });
     expect(m.paid).toBe(500);
     expect(m.refunded).toBe(500);
@@ -176,12 +178,12 @@ describe('computeTotals', () => {
     // 10 مرة و0 مرة — الربح واحد في الحالتين، لأن العمولة شريحة
     // من المدفوع لا تُطرح ولا تُضاف مرة ثانية.
     const withComm = computeTotals({
-      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115 }],
+      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 }],
       buckets: ['sold'],
       subscription: 0, adRevenue: 0, costs: 0,
     });
     const noComm = computeTotals({
-      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 0, gross: 115 }],
+      lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 0, gross: 115, netSales: 100 }],
       buckets: ['sold'],
       subscription: 0, adRevenue: 0, costs: 0,
     });
@@ -193,7 +195,7 @@ describe('computeTotals', () => {
   it('commissionSettled is informational only — it never enters the profit formula', () => {
     const t = computeTotals({
       lines: [
-        { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115 },
+        { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 },
       ],
       buckets: ['sold'],
       subscription: 300, adRevenue: 0, costs: 0,

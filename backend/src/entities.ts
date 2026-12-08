@@ -2862,6 +2862,10 @@ export class RecurringOrder {
   /** موعد التجهيز الجاي (يُحسب عند الإنشاء ويتقدم أسبوعًا بعد كل توليد). */
   @Column({ type: 'timestamptz' }) nextRunAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) lastDraftAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** قاعدة مصروف متكرر (شريحة الميزانية 7/8 — مصروفات متكررة
  *  وتذكيرات، Ahmed 2026-12-08): المالك (أو حامل budget.manage)
  *  يعرّفها مرة واحدة — الفئة + المبلغ + يوم الشهر للاستحقاق +
@@ -2918,6 +2922,10 @@ export class RecurringOrderDraft {
   @Column({ type: 'timestamptz' }) expiresAt!: Date;
   /** الطلب العادي المنشأ عند التأكيد (null حتى التأكيد). */
   @Column({ type: 'uuid', nullable: true }) confirmedOrderId?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** تنبيه مستحق مرسَل (متابعة شريحة المستحقات — قاعدة الإشعارات
  *  العامة Ahmed 2026-12-08 22:26: push + صف جرس لكل طرف معني).
  *  صف واحد لكل بند وكل حالة (قادم/متأخر) — القيد الفريد
@@ -2938,6 +2946,14 @@ export class ReceivableAlert {
   @Column({ type: 'varchar', length: 10 }) level!: string;
   /** نوع البند وقت الإرسال (للعرض — لا يُستخدم في المطابقة). */
   @Column({ type: 'varchar', length: 30 }) kind!: string;
+  /** المبلغ وقت الإرسال (جنيه) — لقطة لا تتغير. */
+  @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
+  /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
+  @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** علامة توليد شهر لقاعدة متكررة — قيد فريد (قاعدة/شهر) يجعل
  *  التوليد لا يتكرر (idempotent) حتى مع ضغط الزر مرتين أو
  *  استدعاء نقطة النهاية مرتين: التوليد الثاني يرى العلامة
@@ -2986,6 +3002,10 @@ export class RecurringReminderAlert {
   @Column({ type: 'decimal', precision: 12, scale: 2 }) amount!: number;
   /** تاريخ الاستحقاق وقت الإرسال (YYYY-MM-DD — يوم وليس لحظة). */
   @Column({ type: 'varchar', length: 10, nullable: true }) dueDate?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
 /** ميزانية شهرية لفئة مصروف (منسق ميزانية الشركة — شريحة 6،
  *  الميزانية التخطيطية، Ahmed 2026-12-08): مبلغ مخطط لفئة في شهر
  *  تقويمي (YYYY-MM) يحدده المالك أو حامل budget.manage. الفئة

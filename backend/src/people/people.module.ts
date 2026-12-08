@@ -320,7 +320,6 @@ export type SubscriptionContext = {
 @Injectable()
 export class PeopleService {
   constructor(
-    private push: PushService,
     @InjectRepository(Address) private addresses: Repository<Address>,
     @InjectRepository(DeliveryFee) private deliveryFees: Repository<DeliveryFee>,
     @InjectRepository(Courier) private couriers: Repository<Courier>,
@@ -713,7 +712,6 @@ export class PeopleService {
       const aff = await this.resolveCompanyAffiliation(dto);
       c.company = aff.company;
       c.companyId = aff.companyId;
-    }
     }
     const vehicleType = normalizeVehicleType(dto.vehicleType);
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
@@ -4629,7 +4627,7 @@ export class PeopleService {
     const bid = data.bookingId != null ? String(data.bookingId) : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -5198,8 +5196,6 @@ export class NotificationsController {
     return this.svc.deleteNotification(u.id, id);
   }
 }
-
-import { PushModule } from '../push/push.module';
 
 @Module({
   imports: [PushModule, TypeOrmModule.forFeature([

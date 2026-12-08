@@ -64,6 +64,7 @@ export interface ExportReportInput {
     quantity: number; itemsAmount: number; deliveryFee: number; amount: number;
     paymentMethod: string; status: string; bucket: string;
     paid: number; supplied: number; hold: number; refunded: number; commission: number; gross: number;
+    netSales: number;
   }[];
   totals: {
     count: number; soldCount: number; pendingCount: number; refundedCount: number;
