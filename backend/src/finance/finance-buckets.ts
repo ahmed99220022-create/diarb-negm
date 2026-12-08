@@ -169,6 +169,11 @@ export interface FinanceTotalsInput {
   subscription: number;
   adRevenue: number;
   costs: number;
+  /** عمولات مسددة للمالك في الفترة — رقم إخباري فقط، لا يدخل في
+   *  معادلة الربح (المعادلة تطرح العمولة المتراكمة لا المسددة).
+   *  (مقارنة الفترات، شريحة 2 من 8، 2026-12-08 — من ملحق العقد:
+   *  فصل العمولة المسددة عن الاشتراك.) */
+  commissionSettled?: number;
 }
 
 export interface FinanceTotals {
@@ -182,6 +187,8 @@ export interface FinanceTotals {
   refunded: number;
   gross: number;
   commission: number;
+  /** عمولات مسددة للمالك في الفترة (إخباري — خارج معادلة الربح). */
+  commissionSettled: number;
   subscription: number;
   adRevenue: number;
   costs: number;
@@ -202,6 +209,7 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
   const subscription = round2(input.subscription);
   const adRevenue = round2(input.adRevenue);
   const commission = sum((l) => l.commission);
+  const commissionSettled = round2(input.commissionSettled ?? 0);
   const refunded = sum((l) => l.refunded);
   const costs = round2(input.costs);
   return {
@@ -213,6 +221,7 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
     refunded,
     gross: sum((l) => l.gross),
     commission,
+    commissionSettled,
     subscription,
     adRevenue,
     costs,
