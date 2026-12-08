@@ -6490,8 +6490,22 @@ export class CommerceService {
       return this.presentRefunds(virtualFilter(list));
     }
     // R35 — role-column free + scoped: a vendor reads his businesses'
-    // refunds; a scoped employee reads his scope vendor's (an employee
-    // with refunds.view but no vendor and no scope still 403s).
+    // refunds; a scoped employee reads his scope vendor's.
+    // F32: موظف منصة بلا نطاق يحمل refunds.view يقرأ استردادات المنصة
+    // كلها (نفس قاعدة F16 في listOrders/listBookings) — وإلا بقيت
+    // قراءة الاستردادات التي يعد بها دور المحاسب مستحيلة: القائمة
+    // 403 بينما قراءة الاسترداد الواحد (getRefund عبر
+    // employeeMayReadVendor) مسموحة له أصلًا.
+    if (await this.unscopedStaffMayReadAll(user, 'refunds.view')) {
+      const list = await this.refunds.find({
+        where: {
+          ...(opts.status ? { status: opts.status as RefundRequest['status'] } : {}),
+          ...(opts.vendorId ? { vendorId: opts.vendorId } : {}),
+        },
+        order: { createdAt: 'DESC' },
+      });
+      return this.presentRefunds(list);
+    }
     const ids = await this.readableVendorIds(user, 'refunds.view');
     if (!ids.length) throw new ForbiddenException('Not a vendor');
     const list = await this.refunds.find({
@@ -7546,7 +7560,8 @@ export class CommerceService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    if (user.role !== 'admin' && v.ownerId !== user.id) {
+    if (user.role !== 'admin' && v.ownerId !== user.id
+      && !(await this.employeeMayReadVendor(user, vendorId, 'refunds.view'))) {
       throw new ForbiddenException('Not your business');
     }
     const requests = await this.refunds.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
