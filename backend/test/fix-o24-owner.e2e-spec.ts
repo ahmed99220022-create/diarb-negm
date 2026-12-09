@@ -145,7 +145,10 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
     token = await ownerToken();
     const cats = await req('GET', '/categories', token);
     expect(cats.status).toBe(200);
-    catId = ((cats.body as any[])[0] || {}).id;
+    // Round 4 (أقسام بلا دفع، أحمد 2026-12-09): cats[0] هو «الملاعب والرياضة»
+    // وهو قسم حجوزات بلا دفع داخل التطبيق — طلب الدفع أونلاين هنا يحتاج
+    // قسمًا بيعيًا (مطاعم)، فالفئة مطعم صراحةً مش أول قسم في القائمة.
+    catId = (((cats.body as any[]).find((c: any) => c.slug === 'restaurants') || (cats.body as any[])[0]) || {}).id;
     expect(catId).toBeTruthy();
     vendorA = await register(phoneFor(1), 'تاجر اختبار مالك أ ' + stamp);
     vendorB = await register(phoneFor(2), 'تاجر اختبار مالك ب ' + stamp);
