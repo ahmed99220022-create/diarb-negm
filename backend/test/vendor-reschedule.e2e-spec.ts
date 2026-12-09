@@ -82,10 +82,21 @@ async function ownerToken(): Promise<string> {
 }
 
 function datePlus(days: number): string {
-  return new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  // Audit R1-D: «اليوم» لازم يكون تاريخ القاهرة (Africa/Cairo) اللي
+  // السيرفر مثبّت عليه، مش UTC — toISOString()‎ بيرجع تاريخ UTC،
+  // فبين 22:00 و24:00 UTC بيبقى «النهاردة» عند السيرفر (القاهرة)
+  // اليوم اللي بعده، وإغلاق «النهاردة» بتاريخ UTC مبيقفلش الطلب
+  // (vendorClosedStatus بيقارن بتاريخ القاهرة) فالاختبار كان بيفشل
+  // 400≠201 في النافذة دي بس. D0/D1 المستقبلية نفس المشكلة نظريًا
+  // فكل التواريخ هنا قاهرة.
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(new Date(Date.now() + days * 86400000));
+  const get = (t: string) => parts.find((p) => p.type === t)!.value;
+  return `${get('year')}-${get('month')}-${get('day')}`;
 }
 function yesterday(): string {
-  return new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  return datePlus(-1);
 }
 
 describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
