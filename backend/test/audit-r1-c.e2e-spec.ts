@@ -849,25 +849,35 @@ describe('Audit R1 team C — sections 11-15', () => {
   });
 
   it('I2 — bank holder name NEVER leaks to customers; owner sees full details', async () => {
-    const v = freshVendor['shops'];
-    const tok = await login(freshOwner['shops'].phone);
-    // Self-contained: save the full triple here (does not depend on I1).
-    const saved = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
-      paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER },
-      enabledPaymentMethods: BANK_ENABLED,
+    // R35: a stranger gets method NAMES only — the customer needs a LIVE
+    // order with the vendor to see the numbers (bank + account, never holder).
+    const { vendor, product } = await makeOrderingVendor('shops', { amountMonthly: 0, price: 200 });
+    const tok = vendor.ownerToken;
+    const saved = await req('PATCH', `/vendors/${vendor.id}/payment-details`, tok, {
+      paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER, instapay: 'vdue@instapay', instapayName: HOLDER },
+      enabledPaymentMethods: ['bank_transfer', 'instapay', 'cash_on_delivery'],
     });
     expect([200, 201]).toContain(saved.status);
-    const cust = await req('GET', `/vendors/${v.id}/payment-methods`, customer.token);
-    expect(cust.status).toBe(200);
-    const raw = JSON.stringify(cust.body);
+    // Stranger (no live order): names only, no numbers at all.
+    const stranger = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
+    expect(stranger.status).toBe(200);
+    expect(JSON.stringify(stranger.body)).not.toMatch(new RegExp(BANK_NO));
+    const order = await makeOrder(vendor.id, product.id, 'bank_transfer');
+    const live = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
+    expect(live.status).toBe(200);
+    const raw = JSON.stringify(live.body);
     expect(raw).not.toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    // Customer DOES see bank name + account number (needed to pay).
-    expect(raw).toMatch(new RegExp(BANK_NO));
-    expect(raw).toMatch(/البنك الأهلي/);
-    const owner = await req('GET', `/vendors/${v.id}/payment-methods`, await login(freshOwner['shops'].phone));
+    // Live-order customer DOES see bank name + account number (needed to pay).
+    const detail = (live.body.details as any[]).find((d: any) => d.method === 'bank_transfer');
+    expect(detail).toBeTruthy();
+    expect(detail.value).toBe(BANK_NO);
+    expect(detail.bankName).toBe(BANK_NAME);
+    const owner = await req('GET', `/vendors/${vendor.id}/payment-methods`, tok);
     expect(owner.status).toBe(200);
     expect(JSON.stringify(owner.body)).toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     expect(JSON.stringify(owner.body)).toMatch(new RegExp(BANK_NO));
+    // Cleanup: cancel the live order so it does not pollute later reports.
+    await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
   });
 
   it('I3 — vendor-chosen methods are enforced server-side: cash-only vendor rejects instapay order 400', async () => {
