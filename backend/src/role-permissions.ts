@@ -72,6 +72,8 @@ const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
 const GRANTABLE_ACTIONS: ReadonlySet<string> = new Set([
   'view', 'create', 'update', 'approve', 'delete', 'manage',
   'cancel', 'accept', 'assign', 'update_status', 'apply',
+  // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09).
+  'reschedule',
 ]);
 const GRANTABLE_FULL_CODES: ReadonlySet<string> = new Set([
   'admin.reports',

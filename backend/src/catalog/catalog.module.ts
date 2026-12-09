@@ -1363,6 +1363,52 @@ export class CatalogService {
     return this.getVendor(id, u);
   }
 
+  /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+   *  إجراء الإغلاق الطارئ المستقل: التاجر (أو المالك) يحدد فترة
+   *  إغلاق (من/إلى + سبب) من لوحته — نفس حقول PATCH لكن كإجراء
+   *  مستقل بتدقيق خاص ('vendor.emergency_closure_set' عند التحديد،
+   *  'vendor.emergency_closure_cleared' عند المسح)، عشان قايمة
+   *  المواعيد المتأثرة (GET /bookings/affected) تتفتح بعدها من
+   *  الواجهة. الإغلاق نفسه بيمنع الحجز/الطلب الجديد على الخادم
+   *  (createBooking / createServiceBooking / createOrder) من لحظة
+   *  حفظه. المسح: التلاتة null مع بعض. */
+  async setEmergencyClosure(id: string, u: AuthedUser, b: { closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown }) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== u.id) {
+      const me = await this.users.findOne({ where: { id: u.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    }
+    let clean;
+    try {
+      clean = validateVendorClosedInput({
+        closedFrom: b.closedFrom, closedUntil: b.closedUntil, closedReason: b.closedReason,
+      });
+      assertWholeVacationRange(
+        clean.closedFrom !== undefined ? clean.closedFrom : (v.closedFrom ?? null),
+        clean.closedUntil !== undefined ? clean.closedUntil : (v.closedUntil ?? null),
+      );
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+    if (clean.closedFrom === undefined && clean.closedUntil === undefined && clean.closedReason === undefined) {
+      throw new BadRequestException('Nothing to update — send closedFrom, closedUntil and closedReason (or null to clear)');
+    }
+    const hadClosure = !!(v.closedFrom && v.closedUntil);
+    if (clean.closedFrom !== undefined) v.closedFrom = clean.closedFrom;
+    if (clean.closedUntil !== undefined) v.closedUntil = clean.closedUntil;
+    if (clean.closedReason !== undefined) v.closedReason = clean.closedReason;
+    const saved = await this.vendors.save(v);
+    const cleared = !(saved.closedFrom && saved.closedUntil);
+    await this.audit.save(this.audit.create({
+      actorId: u.id, action: cleared ? 'vendor.emergency_closure_cleared' : 'vendor.emergency_closure_set',
+      resourceType: 'vendor', resourceId: id,
+      details: { closedFrom: saved.closedFrom, closedUntil: saved.closedUntil, closedReason: saved.closedReason, hadClosure },
+    }));
+    return this.getVendor(id, u);
+  }
+
   /** بطاقة مهمة المندوب (أحمد 2026-12-08 §3): التاجر يحدد وقت
    *  التجهيز الافتراضي لطلباته (prepMinutes 0–480) ونافذة الاستلام
    *  بعد الجاهزية (pickupWindowMinutes 5–240) — يظهرا على بطاقة
@@ -2973,6 +3019,16 @@ export class VendorsController {
     closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
+  }
+  /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+   *  إجراء الإغلاق الطارئ المستقل (بلا @RequirePermissions — نفس
+   *  نمط PATCH /vendors/:id: فحص المالك/المالك في الخدمة). */
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Post(':id/emergency-closure')
+  setEmergencyClosure(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: {
+    closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
+  }) {
+    return this.svc.setEmergencyClosure(id, u, b ?? {});
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @Patch(':id/prep')
