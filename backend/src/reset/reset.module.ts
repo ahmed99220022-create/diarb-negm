@@ -1361,9 +1361,14 @@ export class ResetService {
           counts.customers++;
           const createdProducts: { id: string }[] = [];
           for (const p of section.products ?? []) {
+            // «ادفع الاشتراك الأول» (أحمد 2026-12-09): بذرة العرض
+            // تُنشئ المنتجات نيابةً عن المالك — والمالك مستثنى من
+            // البوابة أصلًا (P7: المالك ينشر لصالح التاجر) — فيُمرَّر
+            // isAdmin=true صراحةً (النداء كان يمرّر admin.id كمتصل
+            // بلا العلم فكانت البوابة تقفل منتجات العرض كلها).
             const prod = await this.catalog.createProduct(vendor.id, admin.id, {
               nameAr: p.nameAr, categoryId, price: p.price, stock: 20, unit: 'قطعة',
-            } as never) as { id: string };
+            } as never, true) as { id: string };
             createdProducts.push({ id: prod.id });
             counts.products++;
           }
@@ -1434,10 +1439,12 @@ export class ResetService {
         } else if (section.kind === 'service_booking' && vendor) {
           const customer = await this.createDemoCustomer();
           counts.customers++;
+          // بذرة العرض نيابةً عن المالك (isAdmin=true — نفس استثناء P7
+          // أعلاه: البوابة لا تسري على ما ينشئه المالك لصالح التاجر).
           const prod = await this.catalog.createProduct(vendor.id, admin.id, {
             nameAr: section.products![0].nameAr, categoryId, price: section.products![0].price,
             stock: 20, unit: 'خدمة', kind: 'service',
-          } as never) as { id: string };
+          } as never, true) as { id: string };
           counts.products++;
           const date = this.cairoDatePlus(1);
           const bookingNumbers: string[] = [];

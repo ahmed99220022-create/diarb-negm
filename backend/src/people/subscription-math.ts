@@ -1,7 +1,7 @@
 // R35 — pure subscription math (D-06/D-16/D-17/D-19). No DB, no Nest:
 // every rule the service and the daily scheduler apply is a pure
 // function here so it is unit-testable in isolation.
-import { monthBoundsOf, shiftMonthKey } from '../calendar';
+import { monthBoundsOf, shiftMonthKey, addCalendarMonth } from '../calendar';
 
 /** Unpaid calendar months in [firstMonth .. throughMonth] (inclusive),
  *  in order. `paidMonths` is the set of 'YYYY-MM' keys with a ledger
@@ -311,4 +311,62 @@ export function pickSettlementMonths(args: {
     cur = shiftMonthKey(cur, 1);
   }
   return out;
+}
+
+// ── النموذج المتدحرج (أحمد 2026-12-09) ──────────────────────────
+// «لما أضغط تم الاستلام فالسيستم يفعّل له شهر من وقت الضغطة دي»:
+// كل دفعة اشتراك مؤكدة = شهر كامل يبدأ لحظة التأكيد (أو لحظة انتهاء
+// الشهر المدفوع الحالي إن كان لسه شغالًا — حتى لا تضيع أيام مدفوعة
+// بدفع مبكر)، وينتهي بعد شهر تقويمي. الاستحقاق إذن عند انتهاء الشهر
+// المفعّل، لا أول الشهر التقويمي؛ والتذكيرات قبله، والإيقاف بعد
+// فترة السماح. عند التعارض، هذا النموذج هو الصح (قرار أحمد) —
+// والقواعد التقويمية القديمة أعلاه تبقى للقيود التالية فقط:
+//   - التاجر الذي لم يدفع أي اشتراك بعد (بلا paidUntil): يُطبَّق
+//     عليه shouldSuspendVendorDaily التقويمي كما كان (استحقاق أول
+//     شهر + سماح)، لأن لا شهر مفعّلًا بعدُ ليُقاس عليه.
+//   - owedMonths/owedAmount في كشف المالك يبقيان حساب المتأخرات
+//     التقويمية لدفاتر المالك (انظر buildSubscriptionSummary)؛
+//     أما الإنفاذ (إيقاف/تذكير) فيستخدم paidUntil هنا.
+// نهاية التغطية paidUntil هي تاريخ 'YYYY-MM-DD' — التاجر مغطى ما دام
+// يوم اليوم < paidUntil (أي حتى نهاية اليوم السابق له).
+
+/** بداية نافذة التفعيل لدفعة جديدة: لحظة الدفع، أو نهاية التغطية
+ *  الحالية إن كانت أبعد (الدفع المبكر يمدّد، لا يلغي أيامًا مدفوعة). */
+// بداية نافذة شهر جديد: الآن أو نهاية التغطية الحالية (أيهما أبعد).
+export function rollingWindowStart(existingPaidUntil: string | null, now: Date): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  const today = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}`;
+  if (!existingPaidUntil) return today;
+  return existingPaidUntil > today ? existingPaidUntil : today;
+}
+
+/** نهاية نافذة تبدأ في `startDay`: نفس اليوم بعد شهر تقويمي. */
+// نهاية شهر مفعّل يبدأ في هذا اليوم.
+export function rollingWindowEnd(startDay: string): string {
+  return addCalendarMonth(startDay, 1);
+}
+
+/** R35-rolling — قاعدة الإيقاف للنموذج المتدحرج: يُوقف التاجر فقط
+ *  حين انتهى شهره المفعّل (paidUntil) وانقضت فترة السماح بعده
+ *  (اليوم > paidUntil + graceDays)، بلا دفع خلال آخر 7 أيام، وبمبلغ
+ *  مستحق > 0. بلا paidUntil (لم يدفع أبدًا) ترجع false — وعلى المتصل
+ *  أن يستخدم القاعدة التقويمية shouldSuspendVendorDaily. */
+// هل يُوقف التاجر في النموذج المتدحرج؟ (انتهى شهره + انقضى السماح + بلا دفع حديث)
+export function shouldSuspendVendorRolling(args: {
+  paidUntil: string | null;
+  today: string;
+  graceActive: boolean;
+  lastPaidDay: string | null;
+  graceDays?: number;
+  owedAmount?: number;
+}): boolean {
+  if (!args.paidUntil) return false;
+  if (args.graceActive) return false;
+  if (args.owedAmount !== undefined && args.owedAmount <= 0) return false;
+  if (paidWithinDays(args.lastPaidDay, args.today, 7)) return false;
+  const end = new Date(args.paidUntil + 'T00:00:00');
+  end.setDate(end.getDate() + (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS));
+  const p = (n: number) => String(n).padStart(2, '0');
+  const graceEnd = `${end.getFullYear()}-${p(end.getMonth() + 1)}-${p(end.getDate())}`;
+  return args.today > graceEnd;
 }

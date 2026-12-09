@@ -7151,6 +7151,10 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // الجديد لا ينشئ موردًا قابلًا للحجز قبل تأكيد دفع أول اشتراك —
+    // المالك مستثنى.
+    if (user.role !== 'admin') await this.people.assertFirstSubscriptionPaid(vendorId);
     // أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع + تقسيم
     // السيارات): تاجر في قسم بلا دفع مبيعملش مورد قابل للحجز
     // (الحجز مدفوع). **استثناء واحد: تأجير السيارات** — التاجر

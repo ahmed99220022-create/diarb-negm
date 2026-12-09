@@ -1399,7 +1399,7 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))    };
     /* حقول اشتراك الدفتر من الخادم (نفس W11_SUB_FIELDS) — subscriptionStanding
        هو مصدر تسمية الاشتراك الوحيد لأي نشاط خادم */
-    ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount'].forEach(function(k){ if(v[k] !== undefined) biz[k] = v[k]; });
+    ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount', 'firstSubscriptionPaid', 'firstListingBlocked', 'firstListingAllowed', 'subscriptionPaidUntil'].forEach(function(k){ if(v[k] !== undefined) biz[k] = v[k]; });
     return biz;
   });
   st.businesses.forEach(function(b){
@@ -4611,6 +4611,13 @@ function renderVendor(){
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending') || sub.status === 'suspended'){
     h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>حساب نشاطك موقوف مؤقت</b> '+(revHasSub(b) ? 'بسبب تأخر سداد الاشتراك. ادفع الاشتراك من تبويب «الاشتراك» لإعادة التفعيل على طول.' : 'تواصل مع إدارة المنصة لمعرفة السبب وإعادة التفعيل.')+'</span></div>';
   }
+  /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تنبيه واضح
+     للتاجر الجديد اللي لسه مدفعش أول اشتراك — النشر مقفول (منتجات/
+     إعلانات/موارد) لحد ما يتأكد الدفع أو يمنح المالك سماحًا. */
+  if(typeof firstPayBlocked === 'function' && firstPayBlocked()){
+    var _pfAmt = (b.subscriptionAmount != null) ? b.subscriptionAmount : ((S.subs && S.subs[b.id] && S.subs[b.id].amount) || '');
+    h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>ادفع الاشتراك الأول عشان تنشر</b> — نشاطك معتمَد بس لسه مدفعتش أول اشتراك'+(_pfAmt !== '' && _pfAmt != null ? ' ('+_pfAmt+' جنيه)' : '')+'، فالنشر مقفول (منتجات/إعلانات/موارد). حوّل للمالك وأرسل الإيصال من تبويب «الاشتراك الشهري» — بعد تأكيده يتفتح النشر على طول. <button class="btn btn-gold btn-sm" onclick="vendorTab=\'sub\';render()">ادفع الاشتراك الأول</button></span></div>';
+  }
   h += '<div class="tabs">'
     + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
@@ -5583,6 +5590,9 @@ function vendorRentalCreateForm(b, compact){
 }
 function createRentalResource(bizId){
   var b = bizOf(bizId); if(!b) return;
+  /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): مورد جديد
+     للتاجر اللي لسه مدفعش أول اشتراك. */
+  if(typeof firstPayGuard === 'function' && firstPayGuard(bizId)) return;
   var name = ((document.getElementById('rc-name')||{}).value||'').trim();
   var day = parseFloat(((document.getElementById('rc-day')||{}).value||''));
   var from = parseInt(((document.getElementById('rc-from')||{}).value||''), 10);
@@ -5615,6 +5625,9 @@ function saveRentalSettings(resId){
 }
 function createOutingsResource(bizId){
   var b = bizOf(bizId); if(!b) return;
+  /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): مورد جديد
+     للتاجر اللي لسه مدفعش أول اشتراك. */
+  if(typeof firstPayGuard === 'function' && firstPayGuard(bizId)) return;
   var name = ((document.getElementById('oc-name')||{}).value||'').trim();
   var subtype = ((document.getElementById('oc-subtype')||{}).value||'kids_play');
   var other = ((document.getElementById('oc-other')||{}).value||'').trim();
@@ -12986,6 +12999,9 @@ function renderNewDoctorPrices(){
    وبعدين يُرَسم ملفه محلي من رد المنصة (نفس شكل خريطة الإقلاع). */
 function addDoctor(bizId){
   var b = bizOf(bizId); if(!b) return;
+  /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): مورد جديد
+     (طبيب) للتاجر اللي لسه مدفعش أول اشتراك. */
+  if(typeof firstPayGuard === 'function' && firstPayGuard(bizId)) return;
   var name = ((document.getElementById('nd-name')||{}).value||'').trim();
   var spec = ((document.getElementById('nd-spec')||{}).value||'').trim();
   var fee = parseFloat(((document.getElementById('nd-fee')||{}).value||''));
@@ -18935,8 +18951,31 @@ function w2VendorCommHTML(b){
   } else {
     h += '<div class="notice notice-green" style="margin-top:10px">' + icon('check') + '<span>لا توجد عمولة مستحقة عليك الآن.</span></div>';
   }
+  /* كشف العمولة الشهري (أحمد 2026-12-09): قائمة الكشوف الشهرية
+     (الشهر/المبلغ/المتبقي/الحالة) — تُجلب مرة واحدة عند فتح التبويب.
+     الكشف يظهر آخر كل شهر بإشعار؛ والصفر لا كشف له ولا إشعار. */
+  var stmts = W2_VENDOR_COMM_STATEMENTS[b.id];
+  if(stmts === undefined){
+    try{ w2LoadVendorCommStatements(b.id).then(function(){ try{ if(typeof vendorTab !== 'undefined' && vendorTab === 'sub') render(); }catch(e){} }); }catch(e){}
+    h += '<p class="small muted" style="margin:8px 0 0">جاري تحميل كشوف العمولة الشهرية…</p>';
+  } else if(stmts && stmts.length){
+    h += '<h4 style="margin:14px 0 8px">كشوف العمولة الشهرية</h4><div class="grid" style="gap:8px">'
+      + stmts.map(function(s){
+          var rem = Math.max(0, (Number(s.amount) || 0) - (Number(s.paidAmount) || 0));
+          var stAr = s.status === 'paid' ? 'مدفوع' : s.status === 'partial' ? 'مدفوع جزئيًا' : 'بانتظار الدفع';
+          return '<div class="card row-card"><div class="grow"><b class="t">عمولة شهر ' + esc(s.period || '') + ' — ' + egp(Number(s.amount) || 0) + '</b> — <span class="small muted">' + esc(stAr) + (rem > 0 ? ' — المتبقي: ' + egp(rem) : '') + '</span></div></div>';
+        }).join('') + '</div>';
+  }
   h += '<p class="small muted" style="margin:8px 0 0">ادفع ببيانات مالك المنصة المسجلة — وأرسل رقم العملية؛ لا يُسجَّل أي مبلغ قبل تأكيد المالك.</p></section>';
   return h;
+}
+/* كشوف عمولة تاجر — تُجلب مرة واحدة لكل نشاط (null = فشل الجلب). */
+var W2_VENDOR_COMM_STATEMENTS = {};
+function w2LoadVendorCommStatements(bizId){
+  if(W2_VENDOR_COMM_STATEMENTS[bizId]) return Promise.resolve(W2_VENDOR_COMM_STATEMENTS[bizId]);
+  var b = null; try{ b = bizOf(bizId); }catch(e){}
+  var uuid = (b && b.uuid) || bizId;
+  return apiGet('/subscriptions/vendor/' + uuid + '/commission-statements').then(function(l){ W2_VENDOR_COMM_STATEMENTS[bizId] = Array.isArray(l) ? l : []; return W2_VENDOR_COMM_STATEMENTS[bizId]; }).catch(function(){ W2_VENDOR_COMM_STATEMENTS[bizId] = null; return null; });
 }
 /* نافذة دفع العمولة — نفس نمط إيصال الاشتراك (openSubPayment): بيانات
    دفع المالك + الطريقة + المبلغ + رقم العملية (الكاش بلا رقم). */
@@ -20164,7 +20203,7 @@ function approveJoinRequest(id){
       cu.onboardedBiz = nbId;
       addLog('اتعمل سجل النشاط التجاري «'+nbName+'» في قسم «'+grantCatName+'» من بيانات طلب «'+cu.name+'» المعتمد (مالكه هو صاحب الطلب) — النشاط ظاهر الآن في قائمة قسمه وله صفحته الخاصة، ومنتجات صاحبه ستُربط به هو لا بأي نشاط آخر.');
     }
-    if(typeof notify==='function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: '+revTermsText({revenueModel: jrModelLocal, subscriptionAmount: subAmt, commissionPercent: commRate, cat: catId})+'، وفُتحت لك صلاحية النشر في قسم «'+grantCatName+'»'+(createdBiz ? ' — واتعمل نشاطك «'+createdBiz.name+'» وظهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي» وهتظهر في صفحة نشاطك وقسمه والبحث فور اعتماد الإدارة لها.' : ' — أكمل الإعداد من صفحة «حسابي — الانضمام للمنصة».'));
+    if(typeof notify==='function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: '+revTermsText({revenueModel: jrModelLocal, subscriptionAmount: subAmt, commissionPercent: commRate, cat: catId})+'، وفُتحت لك صلاحية النشر في قسم «'+grantCatName+'»'+(subAmt>0 ? ' — بس النشر مقفول لحد ما تدفع الاشتراك الأول ('+subAmt+' جنيه) من تبويب «الاشتراك الشهري» وترسل الإيصال، وبعد تأكيد المالك تقدر تنشر.' : '')+(createdBiz ? ' — واتعمل نشاطك «'+createdBiz.name+'» وظهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي» وهتظهر في صفحة نشاطك وقسمه والبحث فور اعتماد الإدارة لها.' : ' — أكمل الإعداد من صفحة «حسابي — الانضمام للمنصة».'));
   } else if(cu){ cu.courierGrant = true; addLog('منح المالك «'+r.name+'» إمكانية توصيل الطلبات بعد اعتماد طلب انضمامه — المنح يدوي من المالك واتسجّل هنا.'); if(typeof notify==='function') notify('customer', 'وافق مالك المنصة على طلبك (توصيل طلبات) — أكمل الإعداد من صفحة «حسابي — الانضمام للمنصة».'); }
   r.status = 'approved'; r.decidedAt = nowStr();
   saveState(); render();
@@ -21600,6 +21639,10 @@ function vendorSub(b, sub){
     + '<p class="muted" style="margin-top:0">اتفاقك مع مالك المنصة زي ما اعتمده لك بنفسه: '+revTermsText(b)+' — الحجوزات مفيش عليها عمولة. أي تعديل في المبلغ أو النسبة بييجي من مالك المنصة بس.</p>'
     + '<div class="kv"><span>حالة السداد الحالية</span><span class="sub-status-big">'+(standing ? esc(w4SubStatusAr(standing)) : '…')+'</span></div>'
     + (revHasSub(b) ? '<div class="kv"><span>موعد الاستحقاق</span><b>أول كل شهر — القادم: '+nextDueStr()+'</b></div>'
+    /* النموذج المتدحرج (أحمد 2026-12-09): الشهر يتفعّل من ضغطة
+       «تم الاستلام» — فتظهر هنا نهايته الفعلية («شغال لحد») بدل
+       أول الشهر؛ بعدها يجدّد شهرًا جديدًا بنفس المبلغ. */
+    + (sub.subscriptionPaidUntil ? '<div class="kv"><span>اشتراكك شغال لحد</span><b>'+w4ShortDate(sub.subscriptionPaidUntil)+' — بعدها تجدّد شهرًا جديدًا بنفس المبلغ</b></div>' : '')
     + '<div class="kv"><span>فترة السماح الشهرية</span><b>'+(Number.isInteger(sub.graceDays) ? sub.graceDays+' أيام من أول الشهر — الإيقاف بعدها إن لم يُدفع' : '…')+'</b></div>'
     + '<div class="kv"><span>أيام سماح إضافية ممنوحة من الإدارة</span><b>'+(sub.graceExtra||0)+' يوم'+(dispStatus==='grace' && sub.graceUntil ? ' — سماح حتى '+w4ShortDate(sub.graceUntil) : '')+'</b></div>'
     + '<div class="kv"><span>تنبيهات الدفع المستلمة</span><b>'+(sub.reminders||0)+'</b></div>' : '');
@@ -21608,7 +21651,7 @@ function vendorSub(b, sub){
   } else if(amt<=0){
     h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>مالك المنصة اعتمد لك بداية <b>بدون اشتراك</b> (المبلغ صفر بقراره) — حسابك نشط بالكامل ومفيش مبلغ مستحق عليك دلوقتي.</span></div>';
   } else if(dispStatus==='paid'){
-    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك نشط بالكامل. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
+    h += '<div class="notice notice-green" style="margin-top:14px">'+icon('check')+'<span>اشتراكك مدفوع — حسابك نشط بالكامل'+(sub.subscriptionPaidUntil ? '، وشغال لحد '+w4ShortDate(sub.subscriptionPaidUntil) : '')+'. زر الدفع يظهر عند استحقاق الشهر الجديد.</span></div>'
        + '<div class="form-actions"><button class="btn btn-gold" disabled title="الاشتراك مدفوع دلوقتي">ادفع الاشتراك — غير متاح الآن لأن الاشتراك مدفوع</button></div>';
   }else if(revHasSub(b)){
     h += '<div class="notice notice-gold" style="margin-top:14px">'+icon('info')+'<span>عند الضغط على زر الدفع هنسجّل دفعة اشتراكك — والدفع يكون بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي، ويُنسَّق مع الإدارة.</span></div>'
@@ -22529,6 +22572,10 @@ function submitListing(kind){
        (بلا مسح ولا رفع) فتُحفظ base64 ضخمة في قاعدة البيانات. تُرفع الأول
        إلى POST /uploads/photo (kind 'ad') ويُرسَل رابطها العام كـ imageUrl؛
        فشل الرفع يوقف الإرسال برسالة صادقة مع فك قفل الإرسال المزدوج. */
+    /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
+       التاجر الجديد لا يُرسَل قبل تأكيد دفع أول اشتراك — نوقف قبل
+       رفع الصورة أصلًا (الخادم يرفضه 400 برضه). */
+    if(myBiz && typeof firstPayGuard === 'function' && firstPayGuard(myBiz.id)){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); return; }
     resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
     if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
@@ -22725,6 +22772,10 @@ function submitCarListing(){
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
   var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
   if(myBiz) carBody.vendorId = myBiz.id;
+  /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
+     سيارة التاجر الجديد لا يُرسَل قبل تأكيد دفع أول اشتراك — نوقف
+     قبل رفع الصورة أصلًا (الخادم يرفضه 400 برضه). */
+  if(myBiz && typeof firstPayGuard === 'function' && firstPayGuard(myBiz.id)){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); return; }
   /* R56 (Defect 1): نفس إصلاح إعلان العقارات/المبوبة — صورة السيارة data: URL
      كانت تُرسَل كما هي؛ تُرفع الأول إلى POST /uploads/photo (kind 'ad')
      ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الإرسال مع فك القفل. */
@@ -23319,7 +23370,7 @@ approveJoinRequest = function(id){
     addLog('الموظف اللي جاب التاجر «' + r.bizName + '»: ' + (recruiterId ? '«' + empCommEmpName(recruiterId) + '» — عمولته على طلبات هذا التاجر تُحسب من نسبة عمولته.' : 'مباشر — مفيش موظف جابه.'));
     try{ if(S.subs[id]) S.subs[id].revenueModel = jrModel; var _ab2 = bizOf(id); if(_ab2) _ab2.revenueModel = jrModel; }catch(e){}
     addLog('اعتمد المالك طلب «' + r.bizName + '» وحدّد له بنفسه: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + ' وفتح له النشر في قسم «' + w15RespCatName + '» — لا اعتماد تلقائي لأي مبلغ أو نسبة ولو صفر.');
-    if(typeof notify === 'function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + '، وفُتحت لك صلاحية النشر في قسم «' + w15RespCatName + '» — نشاطك ظاهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي».', null, r.userId || null);
+    if(typeof notify === 'function') notify('customer', 'وافق مالك المنصة على طلبك واعتمد لك: ' + revTermsText({revenueModel: jrModel, subscriptionAmount: subAmt, commissionPercent: commRate, cat: chosenCat}) + '، وفُتحت لك صلاحية النشر في قسم «' + w15RespCatName + '»' + (subAmt>0 ? ' — بس النشر مقفول لحد ما تدفع الاشتراك الأول ('+subAmt+' جنيه) من تبويب «الاشتراك الشهري» وترسل الإيصال، وبعد تأكيد المالك تقدر تنشر.' : '') + ' — نشاطك ظاهر في قسمه من دلوقتي؛ أضف منتجاتك من «إدارة نشاطي».', null, r.userId || null);
     /* تحديث جلسة الخادم: الخادم رقّى صاحب الطلب إلى صاحب نشاط والتوكن نفسه يعمل
        بالصلاحيات الجديدة — الصلاحيات الأول وبعدين بيانات الحساب (دور قاعدة البيانات هو الأحدث) */
     return fetchServerPerms().then(function(){
@@ -23486,6 +23537,10 @@ saveProduct = function(ev){
      بس (400)؛ أما «قيد الانتظار» (active=false وstatus=pending) فيقبل الخادم
      منتجاته، فلا يُحظر هنا إلا الموقوف فعلًا. */
   if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){ toast('نشاطك موقوف دلوقتي — لا تضيف منتجات أو تعديلها حتى يعيد مالك المنصة تفعيله.', true); return; }
+  /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): منتج جديد
+     للتاجر اللي لسه مدفعش أول اشتراك — التعديل على منتج موجود مش
+     نشر جديد فمبيتقفلش. */
+  if(!editingProd && typeof firstPayGuard === 'function' && firstPayGuard()) return;
   if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); return; }
   /* R56 (Defect 1): الصورة المختارة data: URL كانت تُمسح إلى imageUrl ''
      فيُحفظ المنتج بلا صورة. تُرفع الصورة الأول إلى POST /uploads/photo
@@ -29556,6 +29611,11 @@ function w4SubRow(b){
     + '<button class="btn btn-gold btn-sm" onclick="w2SetVendorModel(\'' + b.id + '\')">تغيير نموذج الإيراد</button>';
   if(hasTerms){
     if(revHasSub(w2Model)) h += '<button class="btn btn-gold btn-sm" onclick="w4SubCashPaid(\'' + sub.id + '\')">تأكيد دفع كاش</button>';
+    /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): سماح صريح
+       بالنشر الأول قبل دفع أول اشتراك — يظهر بس للتاجر اللي لسه
+       مدفعش أول اشتراك؛ ولو مسموح له أصلًا يظهر «إلغاء السماح». */
+    if(revHasSub(w2Model) && sub.firstListingBlocked) h += '<button class="btn btn-green btn-sm" onclick="w4AllowFirstListing(\'' + b.id + '\', true)">سماح بالنشر الأول</button>';
+    if(sub.firstListingAllowed) h += '<button class="btn btn-ghost btn-sm" onclick="w4AllowFirstListing(\'' + b.id + '\', false)">إلغاء سماح النشر الأول</button>';
     if(revHasSub(w2Model)) h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
     if(sub.status !== 'suspended') h += '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + b.id + '\')">تعطيل مؤقت</button>';
     /* R45 (owner-options G3-1): terminate — distinct from suspend. */
@@ -29727,6 +29787,19 @@ function w4SubCashPaid(subId, months){
     /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
     var w31dp = null; try{ if(typeof w11RefreshDues === 'function') w31dp = w11RefreshDues(); }catch(e){}
     return Promise.all([Promise.resolve(w31dp).catch(function(){}), w4SyncSubs().then(function(){ w4SyncDue(); return w8Invalidate('subscribers'); })]);
+  }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
+}
+/* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): المالك يمنح
+   سماحًا صريحًا بنشر أول منتج/إعلان/مورد قبل دفع أول اشتراك — أو
+   يسحبه. السماح لا يدفع شيئًا ولا يغيّر الدفتر؛ أول دفعة اشتراك
+   فعلية تفتح النشر نهائيًا من نفسها. */
+function w4AllowFirstListing(vendorId, allowed){
+  if(guardOwnerOnly('سماح بالنشر الأول')) return;
+  apiPatch('/subscriptions/vendor/' + vendorId + '/allow-first-listing', {allowed: !!allowed}).then(function(){
+    toast(allowed ? 'تم السماح بالنشر الأول — يقدر التاجر ينشر دلوقتي، وادفع اشتراكه الأول يفضل مطلوب.' : 'تم إلغاء سماح النشر الأول — النشر مقفول لحد دفع أول اشتراك.');
+    return refreshServerVendors();
+  }).then(function(){
+    return Promise.all([w4SyncSubs().then(function(){ return w8Invalidate('subscribers'); })]);
   }).then(function(){ render(); }).catch(function(e){ w4Err(e); });
 }
 /* ================= R35 (D-1) — owner: pending subscription receipts
@@ -38684,7 +38757,7 @@ if(__w11orig_subPattern){
    all three already arrive in GET /vendors?withSubs=1 (enrichVendor) but were
    never copied onto the biz object, so the subs row could not render the
    period end, the terms state, or the bound plan name from vendor fields. */
-var W11_SUB_FIELDS = ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount', 'subscriptionEndsAt', 'subscriptionRowStatus', 'subscriptionPlanName'];
+var W11_SUB_FIELDS = ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount', 'subscriptionEndsAt', 'subscriptionRowStatus', 'subscriptionPlanName', 'firstSubscriptionPaid', 'firstListingBlocked', 'firstListingAllowed', 'subscriptionPaidUntil'];
 var __w11orig_srvVendorToBiz = (typeof srvVendorToBiz === 'function') ? srvVendorToBiz : null;
 if(__w11orig_srvVendorToBiz){
   srvVendorToBiz = function(v){
@@ -40265,6 +40338,29 @@ function w8LoadVendorPayments(vendorId, force){
 }
 /* R35 (sections 23) — the vendor's own subscription view, for the real
    accrued-commission figure on his payments tab. Cached in S.subs. */
+/* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): هل نشر هذا
+   النشاط مقفول لحد دفع أول اشتراك؟ — يقرأ العلم من صف النشاط
+   (enrichVendor / W11_SUB_FIELDS) أو من تبويب الاشتراك
+   (w8LoadVendorSubComm). لو العلم لسه متحملش يرجع false — الخادم
+   هو البوابة الحقيقية (400). */
+function firstPayBlocked(bizId){
+  var b = bizOf(bizId || VENDOR_BIZ);
+  if(!b) return false;
+  if(b.firstListingBlocked) return true;
+  var sub = S.subs && S.subs[b.id];
+  if(sub && sub.firstListingBlocked) return true;
+  return false;
+}
+/* يقفل زر النشر في الواجهة: توست واضح + فتح تبويب الاشتراك. يعيد
+   true لو قفل، false لو النشر مسموح. */
+function firstPayGuard(bizId){
+  if(!firstPayBlocked(bizId)) return false;
+  var b = bizOf(bizId || VENDOR_BIZ);
+  var amt = (b && b.subscriptionAmount != null) ? b.subscriptionAmount : ((S.subs && S.subs[b.id] && S.subs[b.id].amount) || '');
+  toast('ادفع الاشتراك الأول' + (amt !== '' && amt != null ? ' (' + amt + ' جنيه)' : '') + ' قبل النشر — من تبويب «الاشتراك الشهري» أرسل الإيصال، وبعد تأكيد المالك تقدر تنشر.', true);
+  vendorTab = 'sub'; render();
+  return true;
+}
 function w8LoadVendorSubComm(bizId){
   var id = (bizOf(bizId) || {}).uuid || bizId;
   return apiGet('/subscriptions/vendor/' + id).then(function(sub){
@@ -40285,6 +40381,17 @@ function w8LoadVendorSubComm(bizId){
        graceUntil كما في مسار المالك. */
     if(sub.subscriptionGraceDays !== undefined && sub.subscriptionGraceDays !== null) S.subs[bizId].graceDays = Number(sub.subscriptionGraceDays);
     if(sub.graceUntil){ S.subs[bizId].graceUntil = sub.graceUntil; try{ S.subs[bizId].graceExtra = Math.max(0, Math.round((new Date(sub.graceUntil) - new Date()) / 86400000)); }catch(e){} }
+    /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): أعلام
+       البوابة من الدفتر — تُدمج هنا وتُنسخ على صف النشاط عشان
+       التنبيه وقفل أزرار النشر يشتغلوا من غير فتح التبويب. */
+    if(sub.firstSubscriptionPaid !== undefined) S.subs[bizId].firstSubscriptionPaid = !!sub.firstSubscriptionPaid;
+    if(sub.firstListingBlocked !== undefined){ S.subs[bizId].firstListingBlocked = !!sub.firstListingBlocked; var _bb3 = bizOf(bizId); if(_bb3) _bb3.firstListingBlocked = !!sub.firstListingBlocked; }
+    if(sub.firstListingAllowed !== undefined){ S.subs[bizId].firstListingAllowed = !!sub.firstListingAllowed; var _bb4 = bizOf(bizId); if(_bb4) _bb4.firstListingAllowed = !!sub.firstListingAllowed; }
+    /* النموذج المتدحرج (أحمد 2026-12-09): نهاية الشهر المفعّل
+       الحالي — يعرضها تبويب «الاشتراك الشهري» («شغال لحد»)، وتُنسخ
+       على صف النشاط كذلك. */
+    if(sub.subscriptionPaidUntil !== undefined){ S.subs[bizId].subscriptionPaidUntil = sub.subscriptionPaidUntil || null; var _bb5 = bizOf(bizId); if(_bb5) _bb5.subscriptionPaidUntil = sub.subscriptionPaidUntil || null; }
+    if(sub.endsAt !== undefined){ S.subs[bizId].endsAt = sub.endsAt || null; }
     S.subs[bizId].graceLoaded = true;
     return sub;
   }).catch(function(){ return null; });

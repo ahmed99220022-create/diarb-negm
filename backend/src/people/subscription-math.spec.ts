@@ -4,6 +4,9 @@ import {
   priceAtMonth,
   shouldSuspendVendor,
   shouldSuspendVendorDaily,
+  rollingWindowStart,
+  rollingWindowEnd,
+  shouldSuspendVendorRolling,
   oldestUnpaidMonth,
   oldestUnpaidMonthEndedOverWeekAgo,
   paidWithinDays,
@@ -246,5 +249,51 @@ describe('R44 seed-vendor arrears reset: the seed discriminator', () => {
     expect(seedTermsStartsAt(new Date('2026-11-27T10:00:00'), '01012345678')).toBe('2026-11-27');
     expect(seedTermsStartsAt(new Date('2026-10-15T10:00:00'), '01012345678')).toBe('2026-10-15');
     expect(seedTermsStartsAt(new Date('2026-12-04T10:00:00'), '01000000001')).toBe('2026-12-04');
+  });
+});
+
+describe('rolling model (Ahmed 2026-12-09: a month activates from the confirm click)', () => {
+  describe('rollingWindowStart / rollingWindowEnd', () => {
+    it('a first payment starts today and ends the same day next month', () => {
+      expect(rollingWindowStart(null, new Date('2026-12-09T10:00:00'))).toBe('2026-12-09');
+      expect(rollingWindowEnd('2026-12-09')).toBe('2027-01-09');
+    });
+    it('an early renewal stacks after the current coverage instead of wasting paid days', () => {
+      expect(rollingWindowStart('2027-01-09', new Date('2026-12-20T10:00:00'))).toBe('2027-01-09');
+      expect(rollingWindowEnd('2027-01-09')).toBe('2027-02-09');
+    });
+    it('a renewal after the coverage lapsed starts today', () => {
+      expect(rollingWindowStart('2027-01-09', new Date('2027-01-15T10:00:00'))).toBe('2027-01-15');
+    });
+    it('clamps to the month end when the day does not exist (Jan 31 -> Feb 28)', () => {
+      expect(rollingWindowEnd('2026-01-31')).toBe('2026-02-28');
+      expect(rollingWindowEnd('2026-12-31')).toBe('2027-01-31');
+    });
+  });
+  describe('shouldSuspendVendorRolling', () => {
+    const base = { paidUntil: '2027-01-09', today: '2027-01-20', graceActive: false, lastPaidDay: '2026-12-09', graceDays: 7, owedAmount: 500 };
+    it('never suspends while the paid month is still running', () => {
+      expect(shouldSuspendVendorRolling({ ...base, today: '2027-01-09' })).toBe(false);
+      expect(shouldSuspendVendorRolling({ ...base, today: '2027-01-08' })).toBe(false);
+    });
+    it('never suspends inside the grace days after the paid month ends', () => {
+      expect(shouldSuspendVendorRolling({ ...base, today: '2027-01-16' })).toBe(false);
+    });
+    it('suspends only once the grace days after the paid month have elapsed', () => {
+      expect(shouldSuspendVendorRolling({ ...base, today: '2027-01-17' })).toBe(true);
+      expect(shouldSuspendVendorRolling({ ...base, today: '2027-01-20' })).toBe(true);
+    });
+    it('a payment in the last 7 days buys a fresh week even past grace', () => {
+      expect(shouldSuspendVendorRolling({ ...base, lastPaidDay: '2027-01-15' })).toBe(false);
+    });
+    it('an active owner grace never suspends', () => {
+      expect(shouldSuspendVendorRolling({ ...base, graceActive: true })).toBe(false);
+    });
+    it('zero owed never suspends', () => {
+      expect(shouldSuspendVendorRolling({ ...base, owedAmount: 0 })).toBe(false);
+    });
+    it('no paidUntil at all returns false — the caller falls back to the calendar rule', () => {
+      expect(shouldSuspendVendorRolling({ ...base, paidUntil: null })).toBe(false);
+    });
   });
 });

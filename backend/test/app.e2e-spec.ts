@@ -1533,6 +1533,11 @@ describe('Round 63 — per-vendor payment methods', () => {
       amountMonthly: 500, commissionPercent: 10,
     });
     expect([200, 201]).toContain(ap.status);
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
+    // الاختبار معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
+    // الأول عشان اختبارات طرق الدفع تختبر الدفع مش البوابة.
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
       paymentDetails: R63_DETAILS,
     });
@@ -1778,6 +1783,11 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
       amountMonthly: 500, commissionPercent: 10,
     });
     expect([200, 201]).toContain(ap.status);
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
+    // الاختبار معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
+    // الأول عشان اختبارات R64-W2 تختبر القايمة مش البوابة.
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
       nameAr: 'منتج اختبار R64f-W2', categoryId: rest.id, price: 50, stock: 100000,
     });

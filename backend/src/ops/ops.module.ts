@@ -26,6 +26,7 @@ import {
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
   RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { PeopleModule, PeopleService } from '../people/people.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
@@ -316,7 +317,10 @@ export class OpsService {
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
     @InjectRepository(EmployeeCommissionRate) private empCommRates: Repository<EmployeeCommissionRate>,
     @InjectRepository(EmployeeCommissionPayment) private empCommPayments: Repository<EmployeeCommissionPayment>,
-    @InjectDataSource() private ds: DataSource,  ) {}
+    @InjectDataSource() private ds: DataSource,
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): حارس النشر
+    // في createAd — الحكم من دفتر PeopleService، لا من حقل يدوي.
+    private people: PeopleService,  ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     // FINISH-LINE (notifications-audit — fill-test sender labels):
@@ -1255,6 +1259,16 @@ export class OpsService {
       // the owner), and the package price is enforced server-side.
       if (!vendorId) throw new BadRequestException('vendorId is required for a sponsored campaign');
       await this.vendorOrAdmin(vendorId, user);
+    }
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
+    // التاجر الجديد لا يُنشأ قبل تأكيد دفع أول اشتراك — المالك
+    // مستثنى، وإعلانات السكان تحت النشاط المدمج «الإعلانات المبوبة»
+    // (بلا تاجر خاص) مستثناة.
+    if (user.role !== 'admin' && vendorId) {
+      const _gv = await this.vendors.findOne({ where: { id: vendorId } });
+      if (_gv && _gv.nameAr !== 'الإعلانات المبوبة') {
+        await this.people.assertFirstSubscriptionPaid(vendorId);
+      }
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): حملة التاجر الممولة تظهر
     // في قسمه بس — لا تستهدف قسمًا آخر. إعلانات القوائم (listings)
@@ -3066,7 +3080,7 @@ export class OpsAdminController {
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([
+  imports: [PushModule, PeopleModule, TypeOrmModule.forFeature([
     Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,

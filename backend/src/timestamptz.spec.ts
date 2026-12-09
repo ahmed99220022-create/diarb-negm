@@ -91,8 +91,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // («اطلب أي حاجة», Round 3) = 172, − 2 for the removed
     // estate-listing-fee receipt columns (Ad.receiptSubmittedAt/
     // Ad.receiptConfirmedAt — fee removed 2026-12-09 per Ahmed
-    // «شيلها من الكود») = 170.
-    expect(timestamptz).toBe(170);
+    // «شيلها من الكود») = 170, + 3 for the monthly commission
+    // statement (CommissionStatement.createdAt/updatedAt/escalatedAt
+    // — كشف العمولة الشهري، أحمد 2026-12-09) = 173.
+    expect(timestamptz).toBe(173);
 
 
 

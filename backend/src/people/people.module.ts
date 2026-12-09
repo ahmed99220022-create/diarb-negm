@@ -16,14 +16,15 @@ import {
   SubscriptionPaymentReceipt, AppConfig,
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
+  CommissionStatement,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
-import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf } from './subscription-math';
+import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel } from '../commission';
@@ -327,6 +328,9 @@ export class PeopleService {
     @InjectRepository(SubscriptionPlan) private plans: Repository<SubscriptionPlan>,
     @InjectRepository(SubscriptionPayment) private payments: Repository<SubscriptionPayment>,
     @InjectRepository(SubscriptionPaymentReceipt) private subReceipts: Repository<SubscriptionPaymentReceipt>,
+    // كشف العمولة الشهري (أحمد 2026-12-09): كشف واحد لكل تاجر عن كل
+    // شهر محاسبي — يُنشأ آخر الشهر ويُسدَّد من دفعات العمولة المؤكدة.
+    @InjectRepository(CommissionStatement) private commissionStatements: Repository<CommissionStatement>,
     // S4 — cross-table receipt-number check: a subscription/commission
     // receipt number must not already evidence a customer payment.
     @InjectRepository(PaymentReceipt) private paymentReceipts: Repository<PaymentReceipt>,
@@ -2084,6 +2088,14 @@ export class PeopleService {
         revenueModel: s0.revenueModel ?? 'subscription',
         commissionPercent: s0.commissionPercent,
         commissionAccrued: s0.commissionAccrued, commissionPaid: s0.commissionPaid, commissionOwed: s0.commissionOwed,
+        // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): بلا صف
+        // اشتراك لا اشتراك مستحق أصلًا → البوابة مفتوحة دائمًا هنا.
+        firstSubscriptionPaid: !!(s0 as any).firstSubscriptionPaid,
+        firstListingAllowed: !!(s0 as any).firstListingAllowed,
+        firstListingBlocked: !!(s0 as any).firstListingBlocked,
+        // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
+        // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
+        subscriptionPaidUntil: (s0 as any).subscriptionPaidUntil ?? null,
       };
     }
     const s = await this.subscriptionSummary(v, null, null);
@@ -2110,7 +2122,15 @@ export class PeopleService {
       commissionPercent: s.commissionPercent,
       commissionAccrued: s.commissionAccrued,
       commissionPaid: s.commissionPaid,
+      // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): البوابة
+      // مشتقة من الدفتر — تُقرأ من نفس الملخص، لا من حقل يدوي.
       commissionOwed: s.commissionOwed,
+      firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
+      firstListingAllowed: !!(s as any).firstListingAllowed,
+      firstListingBlocked: !!(s as any).firstListingBlocked,
+      // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
+      // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
+      subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
       // F32-VENDOR — base grace window (see above).
       subscriptionGraceDays: graceDays,
     };
@@ -2176,6 +2196,12 @@ export class PeopleService {
           revenueModel: s.revenueModel ?? 'subscription',
           commissionPercent: s.commissionPercent,
           commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
+          // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): بلا صف
+          // اشتراك لا اشتراك مستحق أصلًا → البوابة مفتوحة دائمًا هنا.
+          firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
+          firstListingAllowed: !!(s as any).firstListingAllowed,
+          firstListingBlocked: !!(s as any).firstListingBlocked,
+          subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
         };
       }
       const plan = planById.get(raw.planId);
@@ -2196,6 +2222,12 @@ export class PeopleService {
         revenueModel: s.revenueModel ?? 'subscription',
         commissionPercent: s.commissionPercent,
         commissionAccrued: s.commissionAccrued, commissionPaid: s.commissionPaid, commissionOwed: s.commissionOwed,
+        // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): البوابة
+        // مشتقة من الدفتر — تُقرأ من نفس الملخص، لا من حقل يدوي.
+        firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
+        firstListingAllowed: !!(s as any).firstListingAllowed,
+        firstListingBlocked: !!(s as any).firstListingBlocked,
+        subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
       };
     });
   }
@@ -2520,6 +2552,21 @@ export class PeopleService {
     if (!startsAt && subPayments.length) startsAt = toDayStr(subPayments[0].paidAt);
     if (!startsAt && subs.length) startsAt = toDayStr(subs[0].createdAt);
     const endsAt: string | null = sub ? toDayStr(sub.endsAt) : null;
+    // النموذج المتدحرج (أحمد 2026-12-09): نهاية التغطية المدفوعة —
+    // أبعد periodEnd في دفتر الاشتراك (كل دفعة مؤكدة = شهر من لحظة
+    // تأكيدها، والدفع المبكر يمدّد بعدها)؛ وإن وُجدت دفعات بلا
+    // periodEnd (صفوف قديمة) فـ endsAt الصف هو الاحتياطي. null لمن
+    // لم يدفع أي اشتراك بعد — فتبقى له القاعدة التقويمية القديمة.
+    // التاجر مغطى ما دام يوم اليوم < paidUntil (أي حتى نهاية اليوم
+    // السابق له) — فالدفع 20 ديسمبر يغطي حتى 19 يناير، ويوم 20
+    // يناير نفسه أول يوم غير مغطى.
+    let paidUntil: string | null = null;
+    for (const p of subPayments) {
+      const pe: any = (p as any).periodEnd;
+      const d = pe ? dayStr(pe) : null;
+      if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
+    }
+    if (!paidUntil && subPayments.length && endsAt) paidUntil = endsAt;
     // F2 — status is the LEDGER-derived payment standing
     // (paid/owed/grace/suspended/none), not the subscription row's status:
     // the live tab showed «مدفوع» from the row status while the ledger
@@ -2537,6 +2584,13 @@ export class PeopleService {
     if (v.status === 'suspended' || sub?.status === 'suspended') status = 'suspended';
     else if (!sub) status = 'none';
     else if (graceActive) status = 'grace';
+    // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي شهره المدفوع
+    // لسه مخلصش «مدفوع» — حتى لو حسب التقويم عليه الشهر الحالي
+    // (دفع 20 ديسمبر يغطيه حتى 19 يناير، ففي يناير التقويم يقول
+    // «عليه يناير» بينما شهره المفعّل لم ينتهِ بعد). هذا الفحص قبل
+    // فحص owedMonths عمدًا. بلا paidUntil (لم يدفع أبدًا) تبقى
+    // القاعدة التقويمية كما كانت.
+    else if (paidUntil && paidMonths.length > 0 && dayStr(now)! < paidUntil) status = 'paid';
     else if (owedMonths > 0) status = 'owed';
     else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
     else status = 'paid';
@@ -2586,6 +2640,11 @@ export class PeopleService {
       // therefore never reported as paid by any endpoint.
       subscriptionStatus: status, subscriptionRowStatus: sub?.status ?? null,
       startsAt, endsAt,
+      // النموذج المتدحرج (أحمد 2026-12-09): نهاية الشهر المفعّل
+      // الحالي ('YYYY-MM-DD'، أو null لمن لم يدفع بعد) — الاستحقاق
+      // عندها، والتذكيرات قبلها، والإيقاف بعد السماح. يقرأها المجدول
+      // والسويب والواجهة (تبويب الاشتراك يعرض «شغال لحد» منها).
+      subscriptionPaidUntil: paidUntil,
       // R45 (follow-up 5) — the grace end date rides on EVERY summary
       // row (subscribers list, dues alert, batch views, vendor
       // objects): the owner UI rendered «في مهلة» with the period but
@@ -2623,6 +2682,15 @@ export class PeopleService {
       // subscription months/amount (see the status gate above).
       owedMonths: subAccrues ? owedMonths : 0,
       owedAmount: subAccrues ? owedAmount : 0,
+      // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): هل دفع
+      // التاجر أي اشتراك من قبل؟ — الحكم من الدفتر (paidMonths)، لا
+      // من حقل يدوي. البوابة تقفل النشر فقط حين: النموذج فيه اشتراك
+      // بمبلغ > 0، ولم يدفع أي اشتراك بعد، ولم يمنحه المالك سماحًا
+      // صريحًا (firstListingAllowed). عمولة-بس أو اشتراك 0 = بلا بوابة.
+      firstSubscriptionPaid: paidMonths.length > 0,
+      firstListingAllowed: !!(v as Vendor).firstListingAllowed,
+      firstListingBlocked: subAccrues && (amountMonthly ?? 0) > 0
+        && !(v as Vendor).firstListingAllowed && paidMonths.length === 0,
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -3324,6 +3392,70 @@ export class PeopleService {
       { subscriptionId: saved.id, vendorId, merchantName: vendor?.nameAr ?? null });
     return saved;
   }
+  /** «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+   *  الجديد المعتمَد لا ينشر أي منتج (بما فيه الخدمة)/إعلان/مورد
+   *  قابل للحجز قبل أن يُؤكَّد دفع أول اشتراك — بشرط أن نموذج
+   *  إيراده فيه اشتراك بمبلغ > 0. الحكم من الدفتر
+   *  (buildSubscriptionSummary): هل دفع أي اشتراك من قبل
+   *  (paidMonths)؟ عمولة-بس أو اشتراك 0 = بلا بوابة.
+   *  يعيد الحالة كاملة ليستخدمها الحارس والواجهة معًا. */
+  async firstSubscriptionGate(vendorId: string) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const s: any = await this.subscriptionSummary(v, null, null);
+    const blocked = !!s.firstListingBlocked;
+    return {
+      vendorId: v.id,
+      blocked,
+      reason: blocked ? 'never_paid_first_subscription' : null,
+      amountMonthly: s.amountMonthly ?? null,
+      revenueModel: s.revenueModel ?? 'subscription',
+      firstSubscriptionPaid: !!s.firstSubscriptionPaid,
+      firstListingAllowed: !!s.firstListingAllowed,
+    };
+  }
+
+  /** حارس النشر: يرفض 400 برسالة مصرية واضحة ما دام أول اشتراك
+   *  غير مدفوع ولم يمنح المالك سماحًا صريحًا. يُستدعى من
+   *  createProduct / createAd / createResource (لا من مسارات
+   *  العميل: الحجز نفسه للعميل، والمورد هو ما يُنشئه التاجر). */
+  async assertFirstSubscriptionPaid(vendorId: string): Promise<void> {
+    const g = await this.firstSubscriptionGate(vendorId);
+    if (!g.blocked) return;
+    throw new BadRequestException(
+      `ادفع الاشتراك الأول (${g.amountMonthly} جنيه) قبل النشر — حوّل للمالك وأرسل الإيصال من تبويب «الاشتراك الشهري»، وبعد تأكيده تقدر تنشر. أو اطلب من المالك سماحًا بالنشر الأول.`,
+    );
+  }
+
+  /** «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): المالك
+   *  وحده يمنح سماحًا صريحًا بنشر أول منتج/إعلان/مورد قبل دفع أول
+   *  اشتراك — أو يسحبه. السماح لا يدفع شيئًا ولا يغيّر الدفتر؛
+   *  أول دفعة اشتراك فعلية تفتح النشر نهائيًا من نفسها. يُسجَّل
+   *  في التدقيق ويُشعَر التاجر. */
+  async allowFirstListing(admin: AuthedUser, vendorId: string, dto: { allowed?: boolean; reason?: string }) {
+    await this.assertOwner(admin);
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const allowed = dto?.allowed !== false;
+    v.firstListingAllowed = allowed;
+    await this.vendors.save(v);
+    await this.audit.save(this.audit.create({
+      actorId: admin.id,
+      action: allowed ? 'subscription.first_listing_allowed' : 'subscription.first_listing_revoked',
+      resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, reason: dto?.reason?.trim() || null },
+    }));
+    await this.notify(v.ownerId, 'subscription',
+      allowed ? 'المالك سمح لك بالنشر الأول' : 'المالك ألغى سماح النشر الأول',
+      allowed
+        ? `سمح لك مالك المنصة بنشر أول منتج/إعلان/مورد لنشاط «${v.nameAr}» قبل دفع أول اشتراك — ادفع اشتراكك الأول في أقرب وقت عشان النشر يفضل مفتوح.`
+        : `ألغى مالك المنصة سماح النشر الأول لنشاط «${v.nameAr}» — ادفع الاشتراك الأول عشان تقدر تنشر.`,
+      { vendorId: v.id, senderName: 'مالك المنصة' });
+    return { vendorId: v.id, firstListingAllowed: v.firstListingAllowed };
+  }
+
   /** Admin marks a subscription paid in CASH — one of the four real
    *  payment methods (cash, wallet, InstaPay, bank account). Cash is a
    *  first-class method, not a temporary path: marking cash-paid FULLY
@@ -3379,27 +3511,48 @@ export class PeopleService {
     const priceFor = (mm: string) => plan
       ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan)
       : 0;
-    let toSettle: string[];
+    // النموذج المتدحرج (أحمد 2026-12-09): المسار الافتراضي (months=N
+    // بلا periods صريحة) يشتري N نوافذ متدحرجة متتالية من الآن (أو من
+    // نهاية التغطية الحالية إن كانت أبعد — الدفع المبكر يمدّد) — كل
+    // نافذة شهر تقويمي بسعر الخطة الحالي (النوافذ ليست شهورًا تقويمية،
+    // فأسعارها التاريخية لا تنطبق). أما periods الصريحة (YYYY-MM)
+    // فتبقى أداة المالك اليدوية لتسوية شهور تقويمية بعينها (متأخرات
+    // قديمة) بأسعارها التاريخية — مع 409 للشهر المدفوع أصلًا.
+    // `settled` يبقي شكله {month, amount} للتوافق، ويضيف periodStart/
+    // periodEnd (تواريخ النافذة الفعلية).
+    let settled: { month: string; amount: number; periodStart: string; periodEnd: string }[];
+    let explicit = false;
     if (opts.periods && opts.periods.length) {
-      toSettle = [...new Set(opts.periods.map((p) => String(p).trim()))];
-      for (const mm of toSettle) {
+      explicit = true;
+      const months = [...new Set(opts.periods.map((p) => String(p).trim()))];
+      for (const mm of months) {
         if (!/^\d{4}-\d{2}$/.test(mm)) throw new BadRequestException(`Bad period: ${mm} (expected YYYY-MM)`);
         if (firstMonth && mm < firstMonth) throw new BadRequestException(`Period ${mm} predates the subscription (starts ${firstMonth})`);
         if (mm > shiftMonthKey(curMonth, 11)) throw new BadRequestException(`Period ${mm} is too far in the future`);
       }
-      const alreadyPaid = toSettle.filter((mm) => paidSet.has(mm));
+      const alreadyPaid = months.filter((mm) => paidSet.has(mm));
       if (alreadyPaid.length) {
         throw new ConflictException(`Month(s) already paid: ${alreadyPaid.join(', ')} — nothing was recorded`);
       }
-      toSettle.sort();
+      months.sort();
+      settled = months.map((mm) => {
+        const b = monthBoundsOf(mm);
+        return { month: mm, amount: priceFor(mm), periodStart: b.first, periodEnd: b.last };
+      });
     } else {
       const count = opts.months ?? 1;
       if (!Number.isInteger(count) || count < 1 || count > 24) {
         throw new BadRequestException('months must be an integer between 1 and 24');
       }
-      toSettle = pickSettlementMonths({ firstMonth, paidMonths, count, currentMonth: curMonth });
+      const existingEnd = await this.currentPaidUntil(s.vendorId, s);
+      const base = rollingWindowStart(existingEnd, now);
+      settled = [];
+      for (let i = 0; i < count; i++) {
+        const first = addCalendarMonth(base, i);
+        const last = addCalendarMonth(base, i + 1);
+        settled.push({ month: first.slice(0, 7), amount: planPrice, periodStart: first, periodEnd: last });
+      }
     }
-    const settled = toSettle.map((mm) => ({ month: mm, amount: priceFor(mm) }));
     const totalAmount = settled.reduce((a, r) => a + r.amount, 0);
     if (opts.amount !== undefined && Math.abs(Number(opts.amount) - totalAmount) > 0.009) {
       throw new BadRequestException(
@@ -3407,32 +3560,35 @@ export class PeopleService {
         `(${settled.map((r) => `${r.month}: ${r.amount}`).join(', ')}). Pass months instead of a custom amount, or the exact total.`,
       );
     }
-    // Race guard: a ledger row for the month may have landed after the
-    // summary was read — never record the same vendor+month twice.
+    // Race guard: a ledger row for the same window may have landed
+    // after the summary was read — never record the same window twice.
+    // المسار الصريح يُقاس بشهره التقويمي (كما كان)؛ والمتدحرج بتاريخ
+    // بداية نافذته بالذات (نافذتان في الشهر التقويمي نفسه مختلفتان).
     const existingRows = await this.payments.find({ where: { vendorId: s.vendorId, kind: 'subscription' } });
-    const paidPeriods = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart)?.slice(0, 7) : null)).filter(Boolean));
-    const fresh: { month: string; amount: number }[] = [];
-    for (const r of settled) {
-      if (paidPeriods.has(r.month)) continue;
-      fresh.push(r);
-    }
+    const paidStarts = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart) : null)).filter(Boolean));
+    const paidPeriodMonths = new Set(existingRows.map((p) => (p.periodStart ? dayStr(p.periodStart)?.slice(0, 7) : null)).filter(Boolean));
+    const fresh = settled.filter((r) => explicit ? !paidPeriodMonths.has(r.month) : !paidStarts.has(r.periodStart));
     const paidAt = new Date();
     for (const r of fresh) {
-      const b = monthBoundsOf(r.month);
       await this.recordPayment({
         vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-        amount: r.amount, method, paidAt, period: b,
+        amount: r.amount, method, paidAt, period: { first: r.periodStart, last: r.periodEnd },
       });
     }
     const freshTotal = fresh.reduce((a, r) => a + r.amount, 0);
     s.status = 'active'; s.paymentMethod = method; s.paidAt = paidAt;
     s.graceUntil = null;
-    // R35 (D-06/D-16): endsAt advances to the end of the last settled
-    // month, never earlier than the end of the current calendar month.
-    const lastSettled = fresh.length ? fresh[fresh.length - 1].month : null;
-    const endsCandidates = [s.endsAt, endOfCalendarMonth(now)];
-    if (lastSettled) endsCandidates.push(monthBoundsOf(lastSettled).last);
-    s.endsAt = endsCandidates.sort().reverse()[0];
+    // endsAt: في المسار المتدحرج = نهاية آخر نافذة (بلا حد أدنى
+    // «آخر الشهر الحالي» — ذلك كان منطقًا تقويميًا)؛ وفي المسار
+    // الصريح = نهاية آخر شهر مسدَّد كما كان (R35 D-06/D-16).
+    if (explicit) {
+      const lastSettled = fresh.length ? fresh[fresh.length - 1].month : null;
+      const endsCandidates = [s.endsAt, endOfCalendarMonth(now)];
+      if (lastSettled) endsCandidates.push(monthBoundsOf(lastSettled).last);
+      s.endsAt = endsCandidates.sort().reverse()[0];
+    } else if (fresh.length) {
+      s.endsAt = fresh[fresh.length - 1].periodEnd;
+    }
     await this.subs.save(s);    // Clear the vendor-side suspension too — ordering is gated on
     // vendors.status, so leaving it 'suspended' kept the store blocked.
     // Fix round 6, I2 — EXCEPT when the owner switched the business off
@@ -3449,19 +3605,39 @@ export class PeopleService {
     }));
     // R35 (S11-D-06) — subscription payments were audit-only; the owner
     // is now notified too (standing order: owner notified of everything).
-    await this.notifyAdmins('subscription', 'تم دفع اشتراك نقدًا',
-      `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
-      { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: Number(plan?.priceMonthly ?? 0) });
-    // R35 (N-D3): the VENDOR OWNER is told his cash payment was
-    // recorded — mirroring the commission notice in
-    // markCommissionCashPaid below.
-    if (v) {
-      // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
-      await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
-        `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
-        { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
+    // قاعدة «الصفر = سكوت» (أحمد 2026-12-09): دفعة بمبلغ 0 لا تُشعَر
+    // بها أحدًا — إشعار «دُفع 0 جنيه» لا يُرسَل أبدًا.
+    if (freshTotal > 0) {
+      await this.notifyAdmins('subscription', 'تم دفع اشتراك نقدًا',
+        `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+        { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: Number(plan?.priceMonthly ?? 0) });
+      // R35 (N-D3): the VENDOR OWNER is told his cash payment was
+      // recorded — mirroring the commission notice in
+      // markCommissionCashPaid below.
+      if (v) {
+        // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+        await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
+          `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+          { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
+      }
     }
     return { ...s, settled: fresh, totalAmount: freshTotal };
+  }
+
+  /** النموذج المتدحرج (أحمد 2026-12-09): نهاية التغطية المدفوعة
+   *  الحالية لتاجر — أبعد periodEnd في دفتر الاشتراك، أو endsAt
+   *  الصف احتياطيًا (صفوف قديمة بلا periodEnd). null لمن لم يدفع
+   *  أي اشتراك بعد. */
+  private async currentPaidUntil(vendorId: string, sub: Subscription | null): Promise<string | null> {
+    const rows = await this.payments.find({ where: { vendorId, kind: 'subscription' } });
+    let paidUntil: string | null = null;
+    for (const p of rows) {
+      const pe: any = (p as any).periodEnd;
+      const d = pe ? dayStr(pe) : null;
+      if (d && (!paidUntil || d > paidUntil)) paidUntil = d;
+    }
+    if (!paidUntil && rows.length && sub?.endsAt) paidUntil = dayStr(sub.endsAt);
+    return paidUntil;
   }
 
   /** R35 (D-1) — ONE place that turns a subscription payment into
@@ -3482,14 +3658,25 @@ export class PeopleService {
     // التاجر مرجع الإيصال نفسه.
     receiptId?: string;
   }) {
-    s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = new Date();
+    const now = new Date();
+    // النموذج المتدحرج (أحمد 2026-12-09): «تم الاستلام» تفعّل شهرًا
+    // كاملًا من لحظة الضغطة هذه — لا من أول الشهر. الدفع المبكر
+    // (قبل انتهاء الشهر الحالي) يمدّد بعد نهايته، فلا تضيع أيام
+    // مدفوعة. النافذة تُكتب في الدفتر (periodStart/periodEnd) وفي
+    // endsAt الصف — فهي مصدر paidUntil الوحيد بعدها.
+    const existingEnd = await this.currentPaidUntil(s.vendorId, s);
+    const startDay = rollingWindowStart(existingEnd, now);
+    const endDay = rollingWindowEnd(startDay);
+    s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = now;
     s.graceUntil = null;
+    s.endsAt = endDay;
     await this.subs.save(s);
     // R18: write the payment to the ledger (amount = the plan price).
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     await this.recordPayment({
       vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-      amount: Number(plan?.priceMonthly ?? 0), method: opts.method, paidAt: new Date(s.paidAt),
+      amount: Number(plan?.priceMonthly ?? 0), method: opts.method, paidAt: now,
+      period: { first: startDay, last: endDay },
     });
     // Clear the vendor-side suspension too — ordering is gated on
     // vendors.status, so leaving it 'suspended' kept the store blocked.
@@ -3506,13 +3693,13 @@ export class PeopleService {
       actorId: opts.admin.id, actorName: await this.auditActorName(opts.admin.id),
       action: opts.auditAction, resourceType: 'subscription',
       resourceId: s.id, resourceName: v?.nameAr ?? null,
-      details: { vendorId: s.vendorId, method: opts.method, ...(opts.auditDetails ?? {}) },
+      details: { vendorId: s.vendorId, method: opts.method, periodStart: startDay, paidUntil: endDay, ...(opts.auditDetails ?? {}) },
     }));
     if (v) {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
       await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
-        `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط.`,
-        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null });
+        `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط، واشتراكك شغال لحد ${endDay}.`,
+        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null, paidUntil: endDay });
     }
     return s;
   }
@@ -3582,6 +3769,9 @@ export class PeopleService {
     await this.recordPayment({
       vendorId, kind: 'commission', amount, method, paidAt,
     });
+    // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المسجلة تُخصم
+    // من أقدم الكشوف المعلّقة أولًا (كما في تأكيد الإيصال أعلاه).
+    await this.applyCommissionPaymentToStatements(vendorId, amount);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'commission.cash_paid', resourceType: 'vendor',
       resourceId: vendorId, details: {
@@ -3600,6 +3790,203 @@ export class PeopleService {
       { vendorId, merchantName: v.nameAr, amount, method });
     return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription' };
   }
+
+  // ── كشف العمولة الشهري + التصعيد (أحمد 2026-12-09: توضيح ثانٍ
+  // ومصفوفة الدفع الكاملة أ/ب/ج) ──────────────────────────────
+  // «العمولة بتكون آخر كل شهر»: في آخر كل شهر (تشغيل المهمة
+  // اليومية في أول يوم من الشهر التالي، أو زر المالك اليدوي) يُنشأ
+  // لكل تاجر عليه عمولة مستحقة كشفٌ بالشهر المنتهي والمبلغ المستحق
+  // لحظتها (الرصيد المستحق كاملًا: المتراكم ناقص المدفوع)، ويُشعَر
+  // به التاجر. قاعدة «الصفر = سكوت»: عمولة 0 = لا كشف ولا إشعار.
+  // الكشف معلّق حتى يدفع التاجر (إيصال + «تم الاستلام» من المالك،
+  // كالاشتراك)؛ كل دفعة عمولة مؤكدة تُخصم من أقدم الكشوف أولًا.
+  // تأخير العمولة (الحالة ج): تذكيرات للتاجر لمدة أسبوع بعد الكشف،
+  // ثم تصعيد بإشعار للمالك أو المفوَّض (قرار بشري — بلا إيقاف
+  // تلقائي أبدًا: العمولة لا توقف ولا تبوّب النشر).
+  /** مفتاح إعداد المفوَّض لقرارات مدفوعات التجار (AppConfig). */
+  static readonly COMMISSION_DELEGATE_KEY = 'commission_escalation_delegate';
+
+  /** خصم دفعة عمولة مؤكدة من كشوف التاجر المعلّقة — الأقدم أولًا.
+   *  يُستدعى من كل مسار يكتب دفعة عمولة في الدفتر (تأكيد إيصال
+   *  عمولة، تسجيل كاش). يرجع ما طُبّق على كل كشف. */
+  async applyCommissionPaymentToStatements(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
+    if (!amount || amount <= 0) return [];
+    const open = await this.commissionStatements.find({
+      where: { vendorId, status: In(['pending', 'partial']) },
+      order: { createdAt: 'ASC' },
+    });
+    let remaining = Math.round(amount * 100) / 100;
+    const applied: { statementId: string; applied: number; status: string }[] = [];
+    for (const st of open) {
+      if (remaining <= 0.009) break;
+      const due = Math.round((Number(st.amount) - Number(st.paidAmount)) * 100) / 100;
+      if (due <= 0.009) continue;
+      const take = Math.min(due, remaining);
+      st.paidAmount = Math.round((Number(st.paidAmount) + take) * 100) / 100;
+      st.status = st.paidAmount + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
+      await this.commissionStatements.save(st);
+      applied.push({ statementId: st.id, applied: Math.round(take * 100) / 100, status: st.status });
+      remaining = Math.round((remaining - take) * 100) / 100;
+    }
+    return applied;
+  }
+
+  /** تسوية عمولة شهر واحد ('YYYY-MM' — افتراضيًا الشهر المنتهي):
+   *  كشف + إشعار لكل تاجر عليه عمولة مستحقة > 0. كشف موجود لنفس
+   *  التاجر والشهر يُتخطى (إعادة التشغيل آمنة). عمولة 0 = سكوت
+   *  (لا كشف ولا إشعار). تُستدعى من المهمة اليومية في أول الشهر
+   *  ومن زر المالك اليدوي. */
+  async runMonthlyCommissionSettlement(periodYm?: string, actorId?: string | null) {
+    const period = periodYm && /^\d{4}-\d{2}$/.test(periodYm)
+      ? periodYm
+      : shiftMonthKey(monthKey(new Date()), -1);
+    const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    let created = 0; let notified = 0; let skippedZero = 0; let skippedExisting = 0;
+    const statements: Record<string, unknown>[] = [];
+    for (let i = 0; i < vendors.length; i++) {
+      const v = vendors[i];
+      const row = rows[i] as any;
+      if (!row || !commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) continue;
+      if (v.status === 'pending' || v.status === 'rejected') continue;
+      const owed = Math.round(Number(row.commissionOwed ?? 0) * 100) / 100;
+      // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
+      if (owed <= 0) { skippedZero++; continue; }
+      const existing = await this.commissionStatements.findOne({ where: { vendorId: v.id, period } });
+      if (existing) { skippedExisting++; continue; }
+      const st = await this.commissionStatements.save(this.commissionStatements.create({
+        vendorId: v.id, period, amount: owed, paidAmount: 0, status: 'pending',
+      }));
+      created++;
+      statements.push({ id: st.id, vendorId: v.id, period, amount: owed, status: 'pending' });
+      await this.audit.save(this.audit.create({
+        actorId: actorId ?? undefined, action: 'commission.statement_created', resourceType: 'commission_statement',
+        resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period, amount: owed },
+      }));
+      // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
+      await this.notify(v.ownerId, 'commission_monthly_due', `كشف عمولة شهر ${period}`,
+        `عمولتك عن شهر ${period} مستحقة: ${owed} جنيه لنشاط «${v.nameAr}» — ادفعها بأي من الطرق الأربع وأرسل الإيصال (رقم أو صورة) من تبويب «العمولة»، وسيؤكد المالك الاستلام.`,
+        { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
+      notified++;
+    }
+    return { period, created, notified, skippedZero, skippedExisting, statements };
+  }
+
+  /** قائمة كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */
+  async listCommissionStatements(user: AuthedUser, vendorId: string) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role !== 'admin' && v.ownerId !== user.id) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    return this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+  }
+
+  /** المفوَّض لقرارات مدفوعات التجار (تصعيد تأخير العمولة): يحدده
+   *  المالك من لوحته (إعداد صغير في AppConfig). بلا مفوَّض — أو إن
+   *  كان المفوَّض محذوفًا/موقوفًا — يعود التصعيد للمالك نفسه. */
+  async getCommissionEscalationDelegate() {
+    const row = await this.config.findOne({ where: { key: PeopleService.COMMISSION_DELEGATE_KEY } });
+    const userId = (row?.value as { userId?: unknown } | null)?.userId;
+    if (typeof userId !== 'string' || !userId) return { userId: null, user: null };
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) return { userId, user: null };
+    return { userId, user: { id: u.id, fullName: u.fullName, phone: u.phone, role: u.role } };
+  }
+  async setCommissionEscalationDelegate(admin: AuthedUser, dto: { userId?: string | null }) {
+    await this.assertOwner(admin);
+    const userId = typeof dto?.userId === 'string' ? dto.userId.trim() : '';
+    if (userId) {
+      if (!UUID_RE.test(userId)) throw new BadRequestException('userId must be a user id');
+      const u = await this.users.findOne({ where: { id: userId } });
+      if (!u) throw new BadRequestException('User not found');
+    }
+    const row = await this.config.findOne({ where: { key: PeopleService.COMMISSION_DELEGATE_KEY } });
+    const value = userId ? { userId } : {};
+    if (row) { row.value = value; await this.config.save(row); }
+    else await this.config.save(this.config.create({ key: PeopleService.COMMISSION_DELEGATE_KEY, value }));
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'commission.escalation_delegate_set', resourceType: 'app_config',
+      resourceId: PeopleService.COMMISSION_DELEGATE_KEY, details: { userId: userId || null },
+    }));
+    return this.getCommissionEscalationDelegate();
+  }
+  /** هدف إشعار التصعيد: المفوَّض إن وُجد وكان نشطًا، وإلا null
+   *  فيُشعَر المالكون (notifyAdmins) — «لأحمد أو للمفوَّض له». */
+  private async commissionEscalationTarget(): Promise<string | null> {
+    const d = await this.getCommissionEscalationDelegate();
+    if (!d.userId || !d.user) return null;
+    const u = await this.users.findOne({ where: { id: d.userId } });
+    if (!u || (u as any).status !== 'active') return null;
+    return d.userId;
+  }
+
+  /** سويب تذكيرات/تصعيد تأخير العمولة (الحالة ج): يُستدعى من المهمة
+   *  اليومية كل يوم، ومن زر المالك اليدوي (يقبل تاريخًا صريحًا
+   *  للاختبار والتشغيل اليدوي — افتراضيًا اليوم). لكل كشف معلّق:
+   *  - عمره ≤ 7 أيام: تذكير يومي واحد للتاجر (بلا تكرار في اليوم).
+   *  - عمره > 7 أيام ولم يُصعَّد بعد: إشعار واحد للمالك/المفوَّض
+   *    (قرار بشري — بلا إيقاف ولا بوابة)، ويُعلَّم escalatedAt.
+   *  الكشف «المعلّق» هنا = المتبقي منه > 0 (pending أو partial). */
+  async runCommissionReminderSweep(todayStr?: string) {
+    const today = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : dayStr(new Date())!;
+    const open = await this.commissionStatements.find({
+      where: { status: In(['pending', 'partial']) },
+      order: { createdAt: 'ASC' },
+    });
+    let reminded = 0; let escalated = 0; let skipped = 0;
+    const remindedStatements: string[] = [];
+    const escalatedStatements: string[] = [];
+    const startOfDay = new Date(today + 'T00:00:00');
+    for (const st of open) {
+      const remaining = Math.round((Number(st.amount) - Number(st.paidAmount)) * 100) / 100;
+      if (remaining <= 0.009) { skipped++; continue; }
+      const v = await this.vendors.findOne({ where: { id: st.vendorId } });
+      if (!v) { skipped++; continue; }
+      const createdDay = dayStr(st.createdAt)!;
+      const ageDays = Math.floor((startOfDay.getTime() - new Date(createdDay + 'T00:00:00').getTime()) / 86400000);
+      if (ageDays <= 7) {
+        // تذكير يومي واحد لكل كشف (بلا تكرار في اليوم نفسه).
+        const recent = await this.notifications.createQueryBuilder('n')
+          .where('n."userId" = :userId', { userId: v.ownerId })
+          .andWhere('n.type = :type', { type: 'commission_due_reminder' })
+          .andWhere('n."createdAt" >= :since', { since: startOfDay })
+          .getMany();
+        if (recent.some((n) => (n.data as any)?.statementId === st.id)) { skipped++; continue; }
+        await this.notify(v.ownerId, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
+          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء أسبوع التذكير.`,
+          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
+        reminded++;
+        remindedStatements.push(st.id);
+      } else if (!st.escalatedAt) {
+        // التصعيد: إشعار واحد للمالك أو المفوَّض — قرار بشري.
+        const target = await this.commissionEscalationTarget();
+        const daysLate = ageDays - 7;
+        if (target) {
+          await this.notify(target, 'commission_late_escalation', `تأخير عمولة — قرار مطلوب منك`,
+            `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
+            { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
+        } else {
+          await this.notifyAdmins('commission_late_escalation', `تأخير عمولة — قرار مطلوب`,
+            `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
+            { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
+        }
+        st.escalatedAt = new Date();
+        await this.commissionStatements.save(st);
+        await this.audit.save(this.audit.create({
+          actorId: target ?? undefined, action: 'commission.late_escalated', resourceType: 'commission_statement',
+          resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, escalatedTo: target ?? 'owner' },
+        }));
+        escalated++;
+        escalatedStatements.push(st.id);
+      } else {
+        skipped++;
+      }
+    }
+    return { date: today, reminded, escalated, skipped, remindedStatements, escalatedStatements };
+  }
+
   // ---- R35 (D-1) — subscription payment: merchant -> Ahmed, real path ----
   /** Ahmed's registered payment details (AppConfig key
    *  `owner_payment_details`): the bank account / wallets / InstaPay a
@@ -3795,11 +4182,13 @@ export class PeopleService {
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
     if (pending) throw new ConflictException('A subscription payment receipt is already pending confirmation for this vendor');
-    const paidMonths = new Set((await this.payments.find({ where: { vendorId } }))
-      .filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
-    if (paidMonths.has(this.monthOf(new Date()))) {
-      throw new ConflictException('This month is already paid for this vendor');
-    }
+    // النموذج المتدحرج (أحمد 2026-12-09): لا حارس «الشهر الحالي
+    // مدفوع أصلًا» هنا بعد اليوم — كل إيصال مؤكد يشتري شهرًا جديدًا
+    // يبدأ من لحظة التأكيد (أو بعد نهاية التغطية الحالية)، فالدفع
+    // المبكر للشهر القادم في الشهر نفسه مشروع، لا ازدواج. الازدواج
+    // الحقيقي يمنعه: إيصال معلّق واحد لكل نوع + فرادة رقم الإيصال
+    // (S4) + فرادة بصمة الصورة — أعلاه. أما record-payment اليدوي
+    // فيبقي حارسه التقويمي (revenue-followup-2).
     // S4 — the number must not already evidence another payment
     // (same method, normalised; rejected frees it for the same
     // submitter only; cross-table check against customer receipts).
@@ -4038,6 +4427,11 @@ export class PeopleService {
         vendorId: r.vendorId, subscriptionId: null, kind: 'commission',
         amount: Number(r.amount), method: r.method, paidAt: new Date(),
       });
+      // كشف العمولة الشهري (أحمد 2026-12-09): الدفعة المؤكدة تُخصم
+      // من أقدم الكشوف المعلّقة أولًا — فالكشف يتحول «مدفوع» حين
+      // يغطيه ما سُدد. تأكيد العمولة لا يمس تفعيل الشهر إطلاقًا
+      // (التفعيل بالاشتراك بس — الحالة أ/ج من المصفوفة).
+      await this.applyCommissionPaymentToStatements(r.vendorId, Number(r.amount));
       await this.audit.save(this.audit.create({
         actorId: admin.id, actorName: await this.auditActorName(admin.id),
         action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
@@ -4050,32 +4444,23 @@ export class PeopleService {
         { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
       return { ...r };
     }
-    // Revenue-followup-2 W1 — the paid-months set is computed the
-    // summary's way (periodStart month first, paidAt only as the
-    // legacy fallback): a manual settlement of an old month made in a
-    // later calendar month credits THAT month (see
-    // subscriptionSummary). The old paidAt-only set missed exactly
-    // that case — and, conversely, blocked confirming a current-month
-    // receipt when the owner had merely settled an old month today.
+    // النموذج المتدحرج (أحمد 2026-12-09) — «تسوية مسبقة» تُقاس
+    // بالمال لا بالشهر التقويمي: شهر الإيصال قد يكون سُدّد فعلًا بعد
+    // تقديمه عبر مسار يدوي (markCashPaid / recordSubscriptionPayment)
+    // — فتأكيد الإيصال عندها لا يكتب صف دفتر ثانيًا (ازدواج) بل
+    // يغلقه كـ already-settled. الحارس القديم (paidMonths.has
+    // receiptMonth) كان يقيس الشهر نفسه؛ والحارس الجديد يقيس وصول
+    // المال: مجموع دفعات الاشتراك المسجلة بعد تقديم الإيصال يغطي
+    // مبلغه. ملاحظة: لا حارس «الشهر الحالي مدفوع» بعد اليوم —
+    // التأكيد المتأخر لإيصال شهر قديم يشتري شهرًا جديدًا من لحظة
+    // التأكيد (متدحرج)، لا 409.
     const subPayments = (await this.payments.find({ where: { vendorId: r.vendorId } }))
       .filter((p) => p.kind === 'subscription');
-    const paidMonths = new Set(subPayments.map((p) => {
-      const ps: any = (p as any).periodStart;
-      const key = ps ? dayStr(ps)?.slice(0, 7) : null;
-      return key ?? this.monthOf(new Date(p.paidAt));
-    }));
-    // Revenue-followup-2 W1 — ALREADY-SETTLED confirm (subscription
-    // analogue of the commission case above): the month this receipt
-    // evidences may already have been settled after submission via a
-    // manual path (markCashPaid / recordSubscriptionPayment). Submit
-    // 409s while the month is already paid, so a payment covering the
-    // receipt's month necessarily landed after the receipt was filed.
-    // Confirm it WITHOUT finalizeSubscriptionPayment (it would write
-    // a SECOND ledger row for the same month and re-mark the
-    // subscription); audit it under its own distinct action
-    // ('subscription.receipt_already_settled').
+    const paidSinceSubmit = subPayments
+      .filter((p) => new Date(p.paidAt) >= new Date(r.createdAt))
+      .reduce((a, p) => a + Number(p.amount), 0);
     const receiptMonth = this.monthOf(new Date(r.createdAt));
-    if (paidMonths.has(receiptMonth)) {
+    if (Number(r.amount) <= paidSinceSubmit + 0.009) {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
       await this.subReceipts.save(r);
@@ -4098,9 +4483,6 @@ export class PeopleService {
           { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true, senderName: 'مالك المنصة' });
       }
       return { ...r, alreadySettled: true };
-    }
-    if (paidMonths.has(this.monthOf(new Date()))) {
-      throw new ConflictException('This month is already paid for this vendor');
     }
     const s = r.subscriptionId
       ? await this.subs.findOne({ where: { id: r.subscriptionId } })
@@ -4355,10 +4737,21 @@ export class PeopleService {
     const summary = await this.subscriptionSummary(v, null, null);
     const today = dayStr(new Date())!;
     const endsAt = (summary as any).endsAt as string | null;
+    const paidUntil = (summary as any).subscriptionPaidUntil as string | null;
+    const amountMonthly = Number((summary as any).amountMonthly ?? 0);
+    // قاعدة «الصفر = سكوت» (أحمد 2026-12-09): اشتراك بمبلغ 0 لا
+    // يُذكَّر به أبدًا — إشعار «عليك صفر» لا يُرسَل، لا هنا ولا في
+    // السويب ولا في المهمة اليومية (كلها تمر من هنا).
+    if (amountMonthly <= 0) {
+      return { sent: false, reason: 'zero_amount', vendorId, owedMonths: 0, owedAmount: 0 };
+    }
     const dueWithin7 = !!endsAt && endsAt <= dayStr(new Date(Date.now() + 7 * 86400000))!;
     const owedMonths = Number((summary as any).owedMonths ?? 0);
     const owedAmount = Number((summary as any).owedAmount ?? 0);
-    if (!opts.force && owedMonths <= 0 && !dueWithin7) {
+    // النموذج المتدحرج: انتهاء التغطية المدفوعة نفسه يستدعي تذكيرًا
+    // (حتى لو قال التقويم «لا شيء مستحق» — وهو لا يقوله عمليًا).
+    const rollingExpired = !!paidUntil && today >= paidUntil;
+    if (!opts.force && owedMonths <= 0 && !dueWithin7 && !rollingExpired) {
       return { sent: false, reason: 'not_due', vendorId, owedMonths, owedAmount };
     }
     if (!opts.force) {
@@ -4373,13 +4766,23 @@ export class PeopleService {
       }
     }
     const graceUntil = (sub as any).graceUntil as string | null;
-    const body = owedMonths > 0
-      ? `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه عن ${owedMonths} شهر${graceUntil ? ` — فترة السماح تنتهي ${graceUntil}` : ''} — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي) قبل التعليق المؤقت.`
-      : `اشتراك نشاط «${v.nameAr}» ينتهي ${endsAt} — ${Number((summary as any).amountMonthly ?? 0)} جنيه شهريًا — جدّد قبل انتهاء الفترة.`;
+    // النموذج المتدحرج: نص التذكير يُقاس بنهاية الشهر المفعّل، لا
+    // بالمتأخرات التقويمية — فالتاجر الذي انتهى شهره يُطالَب بشهر
+    // تجديد واحد (المبلغ الشهري)، لا بعدة شهور تقويمية قد تشمل شهرًا
+    // لم يبدأ بعد؛ والتاجر الذي شهره لسه شغال يُذكَّر بالتجديد قبل
+    // انتهائه فقط. بلا paidUntil (لم يدفع أبدًا) يبقى النص التقويمي.
+    const covered = !!paidUntil && today < paidUntil;
+    const body = covered
+      ? `اشتراك نشاط «${v.nameAr}» ينتهي ${paidUntil} — ${amountMonthly} جنيه شهريًا — جدّد قبل انتهاء الفترة.`
+      : paidUntil
+        ? `اشتراك نشاط «${v.nameAr}» انتهى ${paidUntil} — جدّد شهرًا جديدًا (${amountMonthly} جنيه) قبل التعليق المؤقت — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي).`
+        : owedMonths > 0
+          ? `اشتراك نشاط «${v.nameAr}» مستحق: ${owedAmount} جنيه عن ${owedMonths} شهر${graceUntil ? ` — فترة السماح تنتهي ${graceUntil}` : ''} — سدّد (نقدي أو محفظة أو إنستاباي أو حساب بنكي) قبل التعليق المؤقت.`
+          : `اشتراك نشاط «${v.nameAr}» ينتهي ${endsAt} — ${amountMonthly} جنيه شهريًا — جدّد قبل انتهاء الفترة.`;
     // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
     await this.notify(v.ownerId, 'subscription_due_reminder', 'تذكير بدفع الاشتراك الشهري',
       body,
-      { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, senderName: 'مالك المنصة' });
+      { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, paidUntil, senderName: 'مالك المنصة' });
     // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
     // the last time ANY due reminder went out for this vendor (daily
     // job or sweep — both go through here now). It is a record, not
@@ -4389,9 +4792,9 @@ export class PeopleService {
     await this.subs.save(sub);
     await this.audit.save(this.audit.create({
       actorId: opts.actorId ?? undefined, action: 'subscription.reminder_sent', resourceType: 'subscription',
-      resourceId: sub.id, details: { vendorId, owedMonths, owedAmount, via: opts.actorId ? 'manual' : 'daily_job' },
+      resourceId: sub.id, details: { vendorId, owedMonths, owedAmount, paidUntil, via: opts.actorId ? 'manual' : 'daily_job' },
     }));
-    return { sent: true, vendorId, owedMonths, owedAmount, endsAt };
+    return { sent: true, vendorId, owedMonths, owedAmount, endsAt, paidUntil };
   }
   /** R35 (S-D7) — expire one grace row whose graceUntil has passed:
    *  back to 'active' with no grace date, audit-logged. Returns true
@@ -4466,6 +4869,10 @@ export class PeopleService {
     }
     this.lastDueSweepAt = nowMs;
     const today = dayStr(new Date())!;
+    // النموذج المتدحرج: فترة السماح (يحددها المالك، افتراضي 7 أيام)
+    // تُقرأ مرة واحدة للسويب كله — كما في المهمة اليومية.
+    let graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS;
+    try { graceDays = await this.subscriptionGraceDays(); } catch { graceDays = DEFAULT_SUBSCRIPTION_GRACE_DAYS; }
     const vendors = single
       ? await this.vendors.find({ where: { id: opts.vendorId } })
       : await this.vendors.find();
@@ -4553,7 +4960,16 @@ export class PeopleService {
       // oldest unpaid month — is a separate, larger change).
       const lastPaidDay = s.lastPaidAt ? dayStr(new Date(s.lastPaidAt)) : null;
       const paidRecently = !!lastPaidDay && (new Date(today + 'T00:00:00').getTime() - new Date(lastPaidDay + 'T00:00:00').getTime()) <= 7 * 86400000;
-      if (pastGraceWeek && !graceRunning && !paidRecently && v.status !== 'suspended' && sub.status !== 'suspended') {
+      // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
+      // مفعّل يُقاس إيقافه بنهاية ذلك الشهر + فترة السماح — لا
+      // بانتهاء أقدم شهر تقويمي. بلا paidUntil (لم يدفع أبدًا) تبقى
+      // القاعدة التقويمية كما كانت. القرار واحد هنا وفي المهمة
+      // اليومية (shouldSuspendVendorRolling).
+      const paidUntil = (s as any).subscriptionPaidUntil as string | null;
+      const suspendNow = paidUntil
+        ? shouldSuspendVendorRolling({ paidUntil, today, graceActive: graceRunning, lastPaidDay, graceDays, owedAmount })
+        : (pastGraceWeek && !graceRunning && !paidRecently);
+      if (suspendNow && v.status !== 'suspended' && sub.status !== 'suspended') {
         v.status = 'suspended'; v.manuallySuspended = false;
         await this.vendors.save(v);
         sub.status = 'suspended';
@@ -4941,6 +5357,49 @@ export class SubscriptionsController {
   @Post('vendor/:vendorId/send-reminder') sendReminder(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.sendDueReminder(id, { force: true, actorId: u.id });
   }
+  /** «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): المالك
+   *  يمنح سماحًا صريحًا بنشر أول منتج/إعلان/مورد قبل دفع أول اشتراك
+   *  — أو يسحبه. {allowed: true} للمنح (الافتراضي)، {allowed: false}
+   *  للسحب. يُسجَّل في التدقيق ويُشعَر التاجر. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch('vendor/:vendorId/allow-first-listing') allowFirstListing(
+    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
+    @Body() dto: { allowed?: boolean; reason?: string }) {
+    return this.svc.allowFirstListing(u, id, dto ?? {});
+  }
+  /** كشف العمولة الشهري (أحمد 2026-12-09): تسوية عمولة شهر — كشف
+   *  + إشعار لكل تاجر عليه عمولة > 0. {period: 'YYYY-MM'} اختياري
+   *  (افتراضيًا الشهر المنتهي). إعادة التشغيل آمنة (كشف موجود
+   *  يُتخطى). المهمة اليومية تشغّلها في أول كل شهر تلقائيًا. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('admin/run-commission-settlement') runCommissionSettlement(
+    @CurrentUser() u: AuthedUser, @Body() b: { period?: string }) {
+    return this.svc.runMonthlyCommissionSettlement(b?.period, u.id);
+  }
+  /** سويب تذكيرات/تصعيد تأخير العمولة (الحالة ج): {date} اختياري
+   *  (افتراضيًا اليوم) — للتذكير اليومي والتصعيد بعد أسبوع. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('admin/run-commission-reminders') runCommissionReminders(
+    @CurrentUser() u: AuthedUser, @Body() b: { date?: string }) {
+    return this.svc.runCommissionReminderSweep(b?.date);
+  }
+  /** كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId/commission-statements') commissionStatements(
+    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listCommissionStatements(u, id);
+  }
+  /** المفوَّض لقرارات مدفوعات التجار (تصعيد تأخير العمولة): قراءة
+   *  وضبط من المالك. {userId: null} يلغي التفويض (يعود للمالك). */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Get('admin/commission-escalation-delegate') commissionDelegate() {
+    return this.svc.getCommissionEscalationDelegate();
+  }
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Patch('admin/commission-escalation-delegate') setCommissionDelegate(
+    @CurrentUser() u: AuthedUser, @Body() b: { userId?: string | null }) {
+    return this.svc.setCommissionEscalationDelegate(u, b ?? {});
+  }
   /** Fix round 10 (board D-01) — ONE call for the whole owner panel
    *  instead of 42 parallel per-vendor calls (see
    *  vendorSubscriptionViews): GET /subscriptions/batch?vendorIds=id1,id2,...
@@ -5202,7 +5661,7 @@ export class NotificationsController {
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
-    DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
+    DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment, CommissionStatement,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],
   controllers: [AddressesController, CouriersController, DeliveryCompaniesController, DeliveryCompanyAdminController, SubscriptionsController, JoinRequestsController, NotificationsController],

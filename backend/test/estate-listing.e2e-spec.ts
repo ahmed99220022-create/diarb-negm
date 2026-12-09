@@ -104,6 +104,11 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
     expect(estateVendor).toBeTruthy();
     const vendorId = estateVendor.id as string;
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
+    // عشان الاختبار يختبر رسم النشر مش البوابة.
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     const title = `شقة اختبار بلا رسم R35 ${Date.now()}`;
 
     // The estate listing: NO package payment, NO receipt — the DTO

@@ -204,6 +204,11 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
 
   it('C4 — a rental vendor car ad is NOT free: unpaid creation -> 400; paid creation -> 201 at 150, then approval passes', async () => {
     const rentalId = vendorsByName['مكتب النور لتأجير السيارات'].id;
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
+    // عشان الـ400 في المحاولة بلا دفع يبقى سببه D-05 فعلًا، مش البوابة.
+    const allow = await req('PATCH', `/subscriptions/vendor/${rentalId}/allow-first-listing`, owner, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     // بلا دفع عند الإنشاء -> 400 (D-05 وقت الإنشاء: السعر لازم يبقى
     // سعر الباقة + paidAmount مساوٍ + إيصال + طريقة).
     const unpaid = await req('POST', '/ads', carsOwner, {

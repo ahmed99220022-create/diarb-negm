@@ -99,6 +99,14 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
     return body as any;
   }
 
+  // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
+  // الاختبار ده معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
+  // الأول عشان اختبارات القسم الواحد تختبر القسم مش البوابة.
+  async function allowFirstListing(vendorId: string) {
+    const res = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, owner, { allowed: true });
+    expect([200, 201]).toContain(res.status);
+  }
+
   it('T1 — approve with categoryIds (2 sections) -> 400; vendor stays pending, no sibling', async () => {
     const v = await createPendingVendor('مطعم القسم الواحد — اختبار 1', 'restaurants');
     const res = await req('POST', `/vendors/${v.id}/approve`, owner, {
@@ -128,6 +136,7 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
     expect((res.body as any).vendor.revenueModel).toBe('subscription');
     expect((res.body as any).subscription).toBeTruthy();
     restVendor = (res.body as any).vendor;
+    await allowFirstListing(restVendor.id);
   });
 
   it('T3 — approve commission-only + amountMonthly -> 400', async () => {

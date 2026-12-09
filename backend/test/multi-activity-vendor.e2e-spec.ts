@@ -140,6 +140,11 @@ describe('multi-activity vendor — one account, separate terms + reports (Ahmed
     });
     expect(vendorB.status).toBe('approved');
     expect(vendorB.revenueModel).toBe('subscription');
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): نشاط
+    // العقارات لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
+    // عشان M6 يختبر نسبة الإعلان للنشاط مش البوابة.
+    const allowB = await req('PATCH', `/subscriptions/vendor/${vendorB.id}/allow-first-listing`, owner, { allowed: true });
+    expect([200, 201]).toContain(allowB.status);
 
     expect(vendorA.id).not.toBe(vendorB.id);
     const me = await req('GET', '/auth/me', vendorUser.token);

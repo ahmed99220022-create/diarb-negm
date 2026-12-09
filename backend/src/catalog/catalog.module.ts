@@ -496,6 +496,12 @@ async function enrichVendor(
       subscriptionStanding: summary.status ?? null,
       subscriptionStartsAt: summary.startsAt ?? null,
       subscriptionPattern: summary.pattern ?? null,
+      // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): كلمات
+      // حالة عامة (مثل subscriptionStanding) — تقود تنبيه لوحة
+      // التاجر وقفل أزرار النشر. أول-اشتراك مدفوع؟ البوابة مقفولة؟
+      firstSubscriptionPaid: !!(summary as any).firstSubscriptionPaid,
+      firstListingBlocked: !!(summary as any).firstListingBlocked,
+      firstListingAllowed: !!(summary as any).firstListingAllowed,
       // S4b (N5) — the money half of the summary is private too (see
       // above); the standing words stay public.
       ...(full && moneyVisible ? {
@@ -1845,9 +1851,32 @@ export class CatalogService {
     // made the approval LOOK ignored even when the terms were right.
     // Re-read the vendor after the terms so the response IS the truth.
     const freshRow = await this.vendors.findOne({ where: { id } });
+    const summaryRow = await this.summaryFor(id);
     const freshVendor = freshRow
-      ? await this.enrichVendorRow(freshRow, true, await this.summaryFor(id))
+      ? await this.enrichVendorRow(freshRow, true, summaryRow)
       : vendor;
+    // «ادفع الاشتراك الأول قبل النشر» — الدورة الكاملة (أحمد
+    // 2026-12-09): لحظة الموافقة يصل التاجر إشعار فوري بدفع الاشتراك
+    // الأول (push + جرس عبر notify) — بالمبلغ وبيانات دفع المالك
+    // وطريقة إرسال الإيصال. اشتراك 0 أو عمولة-بس = سكوت (amountMonthly
+    // null حين لا يستحق الاشتراك، فلا «عليك صفر» أبدًا). إشعار
+    // القبول العام («تم قبول طلب انضمام نشاطك») يأتي من setVendorStatus
+    // أعلاه؛ وهذا إشعار دفع مستقل عنه.
+    {
+      const amt = Number((summaryRow as any)?.amountMonthly ?? 0);
+      if (amt > 0) {
+        const pay = await this.people.getOwnerPaymentDetails().catch(() => null);
+        const bits: string[] = [];
+        if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
+        if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
+        const walletEntries = pay?.wallets ? Object.entries(pay.wallets) : [];
+        for (const [k, n] of walletEntries) bits.push(`محفظة ${k} ${n}`);
+        const details = bits.length ? bits.join('، ') : 'تواصل مع المالك لبيانات الدفع';
+        await this.notify(v.ownerId, 'subscription_first_payment_due', 'ادفع اشتراكك الأول عشان تنشر',
+          `وافق المالك على نشاط «${v.nameAr}» — اشتراكك الشهري ${amt} جنيه. ادفع الأول عشان النشر يتفتح: حوّل ${details} من تبويب «الاشتراك الشهري» وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» يتفعّل لك شهر من وقتها.`,
+          { vendorId: id, amount: amt, subscriptionId: (summaryRow as any)?.subscriptionId ?? null, senderName: 'مالك المنصة' });
+      }
+    }
     return {
       vendor: freshVendor,
       owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
@@ -2355,6 +2384,10 @@ export class CatalogService {
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // الجديد لا ينشر منتجًا قبل تأكيد دفع أول اشتراك — المالك (admin)
+    // مستثنى: هو من يمنح السماح أصلًا.
+    if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
     if (dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');

@@ -610,6 +610,11 @@ export class Vendor {
    *  toggles it back on. A real approval (status 'approved') clears it.
    *  Added by synchronize (default false for all pre-existing rows). */
   @Column({ default: false }) manuallySuspended!: boolean;
+  // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): سماح صريح من
+  // المالك بنشر أول منتج/إعلان/مورد قبل دفع أول اشتراك — بلا سماح،
+  // التاجر الجديد المعتمَد بنموذج فيه اشتراك بمبلغ > 0 لا ينشر شيئًا
+  // حتى يُؤكَّد دفع أول اشتراك (الدفتر هو الحكم، لا هذا الحقل).
+  @Column({ default: false }) firstListingAllowed!: boolean;
   /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): وقت تجهيز
    *  الطلب الافتراضي بالدقائق — الطلب يكون جاهزًا بعد هذه المدة من
    *  تأكيد التاجر. يحدده التاجر بنفسه من لوحته (PATCH /vendors/:id/prep)
@@ -2829,6 +2834,34 @@ export class Banner {
 // period were paid out: one open-or-paid row per vendor + period.
 // ---------------------------------------------------------------------------
 export type SettlementStatus = 'review' | 'paid';
+/** كشف العمولة الشهري (أحمد 2026-12-09 — توضيح ثانٍ + مصفوفة الدفع):
+ *  «العمولة بتكون آخر كل شهر» — في آخر كل شهر يُنشأ لكل تاجر عليه
+ *  عمولة مستحقة كشفٌ بهذا الشهر والمبلغ المستحق لحظتها (الرصيد
+ *  المستحق كاملًا: المتراكم ناقص المدفوع، كما يحسبه ملخص الاشتراك)،
+ *  ويُشعَر التاجر به (إن كان المبلغ > 0 — قاعدة «الصفر = سكوت»).
+ *  الكشف «معلّق» حتى يدفع التاجر؛ كل دفعة عمولة مؤكدة تُخصم من
+ *  أقدم الكشوف المعلّقة أولًا (paidAmount/الحالة). وإن تأخر عن
+ *  الدفع أسبوعًا بعد الكشف، يُصعَّد الأمر للمالك أو المفوَّض (قرار
+ *  بشري — بلا إيقاف تلقائي أبدًا). يُنشئه synchronize؛ وهجرة SQL
+ *  هنا للتشغيل الحي (مع RLS). */
+@Entity('commission_statements')
+@Index(['vendorId'])
+@Index(['vendorId', 'period'], { unique: true })
+export class CommissionStatement {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  /** الشهر المحاسبي 'YYYY-MM' الذي أُنشئ عنه الكشف (الشهر المنتهي). */
+  @Column() period!: string;
+  /** العمولة المستحقة لحظة إنشاء الكشف (جنيه) — الرصيد المستحق كاملًا. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** ما سُدد من هذا الكشف حتى الآن (جنيه) — يُخصم من أقدم كشف أولًا. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'partial' | 'paid';
+  /** لحظة تصعيد التأخير للمالك/المفوَّض (null = لم يُصعَّد بعد). */
+  @Column({ type: 'timestamptz', nullable: true }) escalatedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
 @Entity('settlements')
 export class Settlement {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -3132,7 +3165,7 @@ export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, Notification, RoleEntity,  AuditLog, AppConfig,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, CommissionStatement, DeliveryFee, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,

@@ -210,10 +210,14 @@ export function dayEnd(s: string): Date {
  *  so a period ALWAYS ends on the last day of its calendar month —
  *  never on an anniversary date (the old `setMonth(+1)` rolled an
  *  31-Jan start to 3-Mar and made endsAt disagree with the dues math).
+ *  النموذج المتدحرج (أحمد 2026-12-09): دفعات الاشتراك المؤكدة صارت
+ *  تُفعّل شهرًا من لحظة التأكيد (addCalendarMonth) — فالـ endsAt بعد
+ *  الدفع هو نهاية النافذة المتدحرجة، لا آخر الشهر التقويمي؛ أما
+ *  حساب المتأخرات (owedMonths) فيبقى تقويميًا لدفاتر المالك.
  *  The implementations live in ./calendar (dependency-free, so the
  *  pure subscription math can import them under jest); re-exported
  *  here so existing callers keep importing from '../common'. */
-export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz } from './calendar';
+export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz, addCalendarMonth } from './calendar';
 
 /** R64 (D0) — الحسابات المحمية من الحذف نهائيًا (تعليم صريح من أحمد،
  *  2026-12-06): حسابات أحمد نفسه، لا يجوز للمالك نفسه حذفها — لا
