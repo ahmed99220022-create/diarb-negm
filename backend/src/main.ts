@@ -5,7 +5,7 @@ import { arabicValidationMessage } from './validation-ar';
 import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
-import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes } from './seed';
+import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes, healCategories } from './seed';
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
@@ -325,6 +325,19 @@ async function bootstrap() {
     console.log('[ads-merge-heal]', JSON.stringify(r15ads));
   } catch (e) {
     console.error('[ads-merge-heal] failed:', (e as Error).message);
+  }
+
+  // قسم الخروجات والألعاب (2026-12-09) — categories heal: قاعدة اتبذرت
+  // قبل القسم الجديد تاخد فئة 'outings' + باقتها + شريحتها عند أول
+  // بوت بعد التحديث (idempotent؛ الفئات الموجودة مبتتلمسش). لازم ييجي
+  // قبل subscription-terms heal عشان باقة الخروجات تكون موجودة لما
+  // الـ terms تتبنى لتجار القسم. الفشل هنا مبيفشلش البوت أبدًا.
+  try {
+    const ds = app.get(DataSource);
+    const rCats = await healCategories(ds);
+    console.log('[categories-heal]', JSON.stringify(rCats));
+  } catch (e) {
+    console.error('[categories-heal] failed:', (e as Error).message);
   }
 
   // R65 — one-time revenue-model backfill: vendors that were de facto

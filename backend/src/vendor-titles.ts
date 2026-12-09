@@ -50,6 +50,7 @@ export const VENDOR_TITLES: Readonly<Record<string, Readonly<{ male: string; fem
   education: { male: 'أستاذ', female: 'أستاذة' },
   'home-services': null,
   events: { male: 'صاحب القاعة', female: 'صاحبة القاعة' },
+  outings: { male: 'صاحب مكان الألعاب', female: 'صاحبة مكان الألعاب' },
   transport: { male: 'صاحب شركة النقل', female: 'صاحبة شركة النقل' },
   shops: { male: 'التاجر', female: 'التاجرة' },
   government: null,

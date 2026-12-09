@@ -32,6 +32,7 @@ import {
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer,
   vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES,
+  normalizeOutingsSubtype, OUTINGS_SUBTYPE_MAX_LEN,
 } from '../entities';
 import {
   normalizeReceiptRef, extractReceiptPayee, namesMatch, sha256Hex,
@@ -625,6 +626,29 @@ function validateDoctorSettings(
   }
   return out;
 }
+/** قسم «الخروجات والألعاب» (2026-12-09): نوع مكان الألعاب على المورد.
+ *  مورد `outings` بس اللي يقبل `subtype` — مفتاح معروف (ملاهي أطفال /
+ *  بلايستيشن / بولينج) أو نص حر لنوع جديد (حتى 40 حرفًا). مورد مش
+ *  مكان ألعاب يتبعتله subtype = 400 (مش تجاهل صامت). غايب = بلا نوع.
+ *  يرجع القيمة المُطَبَّعة للحفظ (null عند الغياب/الفراغ). */
+function validateOutingsSubtype(
+  input: { subtype?: unknown },
+  isOutings: boolean,
+): string | null {
+  const raw = (input ?? {}).subtype;
+  if (raw === undefined) return null;
+  if (!isOutings) {
+    throw new BadRequestException('subtype is only for outings (games venue) resources');
+  }
+  if (raw !== null && typeof raw !== 'string') {
+    throw new BadRequestException('subtype must be a string');
+  }
+  const norm = normalizeOutingsSubtype(raw);
+  if (norm !== null && norm.length > OUTINGS_SUBTYPE_MAX_LEN) {
+    throw new BadRequestException(`subtype is at most ${OUTINGS_SUBTYPE_MAX_LEN} characters`);
+  }
+  return norm;
+}
 // Fix round 14 (B4 — note 22): hall pricing matrix. Seasons (northern
 // hemisphere, Egypt): winter Dec–Feb, spring Mar–May, summer Jun–Aug,
 // autumn Sep–Nov. Thursday costs MORE than any other day, every week
@@ -887,7 +911,10 @@ export class RejectReceiptDto {
 }
 export class CreateResourceDto {
   @IsString() categoryId!: string;
-  @IsString() type!: string; // field | table | doctor | hall | lesson
+  @IsString() type!: string; // field | table | doctor | hall | lesson | outings
+  /** نوع مكان الألعاب (type='outings' بس): مفتاح معروف أو نص حر
+   *  لنوع جديد (حتى 40 حرفًا)؛ غيرها 400. */
+  @IsOptional() @IsString() subtype?: string | null;
   @IsString() nameAr!: string;
   @IsNumber() pricePerUnit!: number;
   /** Alias for pricePerUnit (the daytime rate) — the booking UI sends
@@ -4398,7 +4425,7 @@ export class CommerceService {
   }
 
   /** عربون التاجر للتقسيم (لقطة الحجز، وإلا الوضع الحالي للتاجر) —
-   *  للأنواع اللي ملهاش عربون من نوعها بس (ملعب/كشف/خدمة/درس).
+   *  للأنواع اللي ملهاش عربون من نوعها بس (ملعب/مكان ألعاب/كشف/خدمة/درس).
    *  القاعة عربونها من المورد، والطاولة إجماليها هو العربون نفسه —
    *  فالـ helper ده بيرجع 0 ليهم. */
   private vendorDepositFor(bk: Booking, r: BookableResource | null, vendor?: Vendor | null): number {
@@ -4430,7 +4457,7 @@ export class CommerceService {
    *    نحتفظ بيه).
    *  - split_cash / split_online: القاعة عربونها من المورد (منطق
    *    موجود)، والطاولة إجماليها هو العربون نفسه، وأي نوع تاني
-   *    (ملعب/كشف/خدمة/درس) عربونه من لقطة الحجز
+   *    (ملعب/مكان ألعاب/كشف/خدمة/درس) عربونه من لقطة الحجز
    *    (vendorDepositAmount — من التاجر وقت الإنشاء). */
   private stagedReceiptExpectation(bk: Booking, r: BookableResource | null, vendor?: Vendor | null): { expected: number; stage: 'deposit' | 'balance' | 'full'; alsoAccepts?: number } | null {
     const total = Number(bk.totalPrice);
@@ -7129,8 +7156,15 @@ export class CommerceService {
     // Fix round 15 (R-07) — validateDoctorSettings merges the
     // lowercase aliases too, and the response is presented (both
     // casings) so the caller can confirm the save landed.
+    // قسم الخروجات والألعاب (2026-12-09): نوع المكان (subtype) على
+    // مورد outings بس — مفتاح معروف أو نص حر؛ غيرها 400.
     const doctor = validateDoctorSettings(dto, dto.type === 'doctor', null, null, null);
-    const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, ...doctor }));
+    const outingsSubtype = dto.type === 'outings' && dto.subtype !== undefined
+      ? validateOutingsSubtype(dto, true)
+      : dto.subtype !== undefined
+        ? validateOutingsSubtype(dto, false)
+        : undefined;
+    const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, subtype: outingsSubtype ?? null, ...doctor }));
     return presentResource(saved);
   }
   /** Owner (or the vendor himself) updates a resource — price, day/night
@@ -7204,6 +7238,14 @@ export class CommerceService {
     // Fix round 15 (R-07) — the response is presented (both casings)
     // so the doctor/owner panel can confirm the save landed instead of
     // silently re-reading 0 / [].
+    // قسم الخروجات والألعاب (2026-12-09): نوع المكان (subtype) على
+    // مورد outings بس — مفتاح معروف أو نص حر؛ غيرها 400. القيمة
+    // المُطَبَّعة هي اللي تتخزن (rest بيحمل الخام).
+    if ((rest as Partial<CreateResourceDto>).subtype !== undefined) {
+      (rest as Partial<CreateResourceDto>).subtype = validateOutingsSubtype(
+        rest as Partial<CreateResourceDto>, r.type === 'outings',
+      );
+    }
     const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount, r.followUpPrices, r.workingHours);
     Object.assign(r, rest, doctor);
     return presentResource(await this.resources.save(r));
@@ -8061,7 +8103,7 @@ export class CommerceService {
       // paidAmount (already on the row via ...b), balanceDue.
       // سياسة دفع التاجر (Ahmed 2026-12-08 20:29): العربون الفعلي —
       // القاعة من المورد، والتقسيم من لقطة التاجر
-      // (vendorDepositAmount)، وغيره من المورد (0 للملعب/الكشف).
+      // (vendorDepositAmount)، وغيره من المورد (0 للملعب/مكان الألعاب/الكشف).
       // اللقطة وباقي حقول السياسة (paymentMode / balanceMethod /
       // balancePaidMethod / paidOnlineAmount / paidCashAmount) بتيجي
       // من ...b فوق.
@@ -8222,11 +8264,14 @@ export class CommerceService {
     // booked. Checkout is approved-vendors only.
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
-    // S4b — online-pay lock (3 fake-receipt strikes): bookings are
-    // prepaid-only, so a locked customer cannot book at all (there
-    // is no cash booking path).
+    // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
+    // cannot pay ONLINE, so he cannot book a vendor whose policy needs
+    // online payment (online_full / split_*). A vendor whose policy is
+    // cash_full takes NO online money at all — the lock is irrelevant
+    // there, and the cash booking path stays open (the old comment
+    // claimed there was no cash booking path; cash_full IS that path).
     const bkAccount = await this.users.findOne({ where: { id: user.id } });
-    if (bkAccount?.onlinePayLocked) {
+    if (bkAccount?.onlinePayLocked && bkMode !== 'cash_full') {
       throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — الحجوزات دفع مسبق أونلاين بس، فمش هتقدر تحجز لحد ما الإدارة تراجع حسابك');
     }
     // R35 (D2) — a FREE follow-up owes nothing, so no vendor payment
@@ -8277,7 +8322,7 @@ export class CommerceService {
     // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
     // offers 1–3 hours, and an unbounded count could book a whole day.
     if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
-    if (r.type === 'field' && hours > 3) {
+    if ((r.type === 'field' || r.type === 'outings') && hours > 3) {
       throw new BadRequestException('Field bookings are at most 3 hours');
     }
     const wh = workingHoursWindow(r);
@@ -8385,7 +8430,8 @@ export class CommerceService {
     // per-hour sum for the requested hours — so a day product books
     // day hours, a night product books night hours, and a straddling
     // booking (17:00 2h = 350) cannot ride on any single product.
-    if (product && r.type === 'field') {
+    // أماكن الألعاب (2026-12-09): نفس فحص مطابقة المنتج — حجز بالساعة.
+    if (product && (r.type === 'field' || r.type === 'outings')) {
       let perHourSum = 0;
       for (let k = 0; k < hours; k++) perHourSum += this.unitPriceFor(r, addMinutes(dto.startTime, k * 60));
       if (round2(Number(product.price) * hours) !== round2(perHourSum)) {
@@ -8600,11 +8646,12 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no service bookings
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
-    // S4b — online-pay lock (3 fake-receipt strikes): service bookings
-    // are prepaid-only, so a locked customer cannot book at all (same
-    // as createBooking — there is no cash booking path).
+    // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
+    // cannot pay ONLINE, so he cannot book a vendor whose policy needs
+    // online payment. A cash_full vendor takes NO online money — the
+    // lock is irrelevant there (same exception as createBooking).
     const svcAccount = await this.users.findOne({ where: { id: user.id } });
-    if (svcAccount?.onlinePayLocked) {
+    if (svcAccount?.onlinePayLocked && vendorPaymentMode(vendor) !== 'cash_full') {
       throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — الحجوزات دفع مسبق أونلاين بس، فمش هتقدر تحجز لحد ما الإدارة تراجع حسابك');
     }
     if (!dto.productId) throw new BadRequestException('productId is required for a service booking');
