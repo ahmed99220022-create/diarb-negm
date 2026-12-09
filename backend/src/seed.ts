@@ -179,15 +179,36 @@ export async function healVendorPaymentModes(ds: DataSource) {
   if (!hallVendorIds.length) return { healed: false, reason: 'no hall vendor with a deposit', flipped: 0 };
   const vendors = ds.getRepository(Vendor);
   let flipped = 0;
+  let filled = 0;
   for (const id of hallVendorIds) {
     const v = await vendors.findOne({ where: { id } });
-    if (v && v.paymentMode == null) {
+    if (!v) continue;
+    // The hall's own deposit IS the vendor's split deposit: a hall
+    // vendor flipped to split_online with a NULL vendor deposit can
+    // never save payment details again — updatePaymentDetails merges
+    // the stored mode + deposit and 400s «الدفع الجزئي يحتاج مبلغ
+    // عربون» (and split bookings read vendor.depositAmount ?? 0).
+    const dep = Math.max(
+      ...halls.filter((r) => r.vendorId === id).map((r) => Number(r.depositAmount ?? 0)),
+    );
+    let touched = false;
+    if (v.paymentMode == null) {
       v.paymentMode = 'split_online';
-      await vendors.save(v);
       flipped += 1;
+      touched = true;
     }
+    if (
+      (v.paymentMode === 'split_online' || v.paymentMode === 'split_cash') &&
+      (v.depositAmount == null || Number(v.depositAmount) <= 0) &&
+      dep > 0
+    ) {
+      v.depositAmount = dep;
+      filled += 1;
+      touched = true;
+    }
+    if (touched) await vendors.save(v);
   }
-  return { healed: flipped > 0, flipped };
+  return { healed: flipped > 0 || filled > 0, flipped };
 }
 
 export async function healMergedAdsActivity(ds: DataSource) {
