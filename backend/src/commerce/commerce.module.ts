@@ -26,8 +26,7 @@ import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, M
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
-  Delivery, Courier, Vendor, Product, Address, DeliveryFee, Notification,
-  DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
+  Delivery, Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,  DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer,
@@ -78,7 +77,9 @@ import type { Coupon } from '../entities';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
   AREA_ZONE_KEYWORDS, areaZoneId, normalizeArea, namesakeZoneId, zoneIdFromPlaceType,
-  defaultDeliveryFeeOf,
+  defaultDeliveryFeeOf, placeZoneId, resolveRouteFee,
+  SAME_ZONE_DELIVERY_FEE_KEY, sameZoneDeliveryFeeOf, DELIVERY_ZONE_IDS, DELIVERY_ZONE_AR,
+  vendorLocationComplete, vendorDirectionsUrl,
   FRESH_LOCATION_MINUTES, sortCouriersForVendor,
 } from '../delivery-math';
 import type { MerchantPoint } from '../delivery-math';
@@ -1043,6 +1044,7 @@ export class CommerceService {
     @InjectRepository(Product) private products: Repository<Product>,
     @InjectRepository(Address) private addresses: Repository<Address>,
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
+    @InjectRepository(DeliveryFeeMatrix) private matrix: Repository<DeliveryFeeMatrix>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PaymentConfirmation) private idem: Repository<PaymentConfirmation>,
@@ -1568,8 +1570,7 @@ export class CommerceService {
     if (allMerchantsNear(points, await this.zoneKeywords())) return;
     for (const s of active) {
       const v = vById.get(s.vendorId ?? '')!;
-      const leg = await this.deliveryFeeForPlace(v.area ?? v.city ?? s.place ?? o.place);
-      if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
+      const leg = await this.deliveryFeeForRoute(v.area ?? v.city ?? null, s.place ?? o.place);      if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
         s.cashOnDeliveryFee = leg.fee;
         s.deliveryFee = leg.fee;
         await this.orders.save(s);
@@ -1834,16 +1835,95 @@ export class CommerceService {
     return (await this.deliveryFeeForPlace(place)).fee;
   }
 
+  /** Zone-to-zone fee (2026-12-08 — Ahmed: «مفيش من منطقة لمنطقة»):
+   *  the price of ONE trip from the VENDOR's registered area (origin,
+   *  automatic — never typed by the customer) to the CUSTOMER's
+   *  address zone (destination). Resolution is the pure rule in
+   *  delivery-math.ts (`resolveRouteFee`):
+   *    1. an explicit matrix cell (origin → destination);
+   *    2. same zone, no cell → the owner-set same-zone fee (10 by
+   *       default — the cheapest rate, e.g. a village vendor serving
+   *       his own village);
+   *    3. an explicit cell for the reverse pair (the same road the
+   *       other way — a village → city leg costs what city → village
+   *       costs until the owner prices it separately);
+   *    4. otherwise the legacy city → destination fee (the published
+   *       zone price — the old behaviour, never a silent 0).
+   *  A place that maps to no zone (an unknown village, a per-village
+   *  row with no keyword) falls through to the legacy per-place table
+   *  via `deliveryFeeForPlace`, so exact village rows keep working. */
+  // رسم التوصيل من مكان التاجر (تلقائي) إلى منطقة العميل: خلية المصفوفة، ثم رسم المنطقة نفسها، ثم العكسي، ثم رسم المدينة→الوجهة.
+  private async deliveryFeeForRoute(originPlace?: string | null, destPlace?: string | null): Promise<{
+    fee: number; source: 'matrix' | 'same-zone' | 'reverse' | 'fallback';
+    originZone: string | null; destZone: string | null;
+  }> {
+    const keywords = await this.zoneKeywords();
+    const originZone = placeZoneId(originPlace ?? undefined, keywords);
+    const destZone = placeZoneId(destPlace ?? undefined, keywords);
+    let matrixFee: number | null = null;
+    let reverseFee: number | null = null;
+    if (originZone && destZone) {
+      const cells = await this.matrix.find({ where: { isActive: true } });
+      const cell = cells.find((c) => c.originZoneId === originZone && c.destinationZoneId === destZone);
+      if (cell) matrixFee = Number(cell.fee);
+      const rev = cells.find((c) => c.originZoneId === destZone && c.destinationZoneId === originZone);
+      if (rev) reverseFee = Number(rev.fee);
+    }
+    // An explicit cell or the same-zone rate answers without touching
+    // the legacy table; only the reverse/fallback paths need it.
+    if (matrixFee !== null && Number.isFinite(matrixFee) && matrixFee >= 0) {
+      return { fee: matrixFee, source: 'matrix', originZone, destZone };
+    }
+    if (originZone && destZone && originZone === destZone) {
+      return { fee: await this.sameZoneDeliveryFee(), source: 'same-zone', originZone, destZone };
+    }
+    const fallbackFee = (await this.deliveryFeeForPlace(destPlace ?? undefined)).fee;
+    const r = resolveRouteFee({ originZone, destZone, matrixFee, reverseFee, sameZoneFee: await this.sameZoneDeliveryFee(), fallbackFee });
+    return { ...r, originZone, destZone };
+  }
+
+  /** The owner-set same-zone fee (app_config `same_zone_delivery_fee`
+   *  {fee}); a missing/corrupt row falls back to 10 — the same
+   *  never-throws shape as `subscriptionGraceDays()` in PeopleService. */
+  // رسم المنطقة نفسها الذي حدده المالك (10 إن لم يُضبط).
+  private async sameZoneDeliveryFee(): Promise<number> {
+    const cfg = await this.config.findOne({ where: { key: SAME_ZONE_DELIVERY_FEE_KEY } });
+    return sameZoneDeliveryFeeOf(cfg?.value);
+  }
+
+  /** The active zone-to-zone matrix as the owner panel and the
+   *  checkout read it: one entry per set pair, plus the same-zone fee
+   *  and the four zone labels. Unset pairs are absent on purpose —
+   *  the resolver's fallback chain prices them, and the editor shows
+   *  the effective (fallback) fee next to every empty cell. */
+  // المصفوفة النشطة + رسم المنطقة نفسها + أسماء المناطق (للوحة المالك).
+  async listFeeMatrix(): Promise<{
+    cells: Array<{ id: string; originZoneId: string; destinationZoneId: string; fee: number }>;
+    sameZoneFee: number;
+    zones: Array<{ id: string; nameAr: string }>;
+  }> {
+    const cells = await this.matrix.find({ where: { isActive: true }, order: { originZoneId: 'ASC', destinationZoneId: 'ASC' } });
+    return {
+      cells: cells.map((c) => ({ id: c.id, originZoneId: c.originZoneId, destinationZoneId: c.destinationZoneId, fee: Number(c.fee) })),
+      sameZoneFee: await this.sameZoneDeliveryFee(),
+      zones: DELIVERY_ZONE_IDS.map((id) => ({ id, nameAr: DELIVERY_ZONE_AR[id] })),
+    };
+  }
+
   /** Fix round 14 (note 27) — multi-merchant delivery-fee quote. The
    *  frontend calls this at checkout, BEFORE the customer pays, and
    *  shows the breakdown (fee per merchant + total). Rules:
    *  - Merchants NEAR each other (< 1 km apart when both have
    *    coordinates, else the same delivery zone / normalised base area
    *    — `merchantsAreNear`, aligned with the UI zone rule in round 16,
-   *    R-12) = ONE trip: one courier, ONE fee — the customer's area
-   *    fee. `courierCount: 1`.
-   *  - Merchants FAR apart = one leg per merchant: each leg's fee comes
-   *    from that merchant's own area (per-village table / fixed tiers);
+   *    R-12) = ONE trip: one courier, ONE fee — the zone-to-zone fee
+   *    from the merchants' shared origin to the customer's zone
+   *    (`legs[0]` — every leg in one trip starts in the same zone, so
+   *    they price the same). `courierCount: 1`.
+   *  - Merchants FAR apart = one leg per merchant: each leg's fee is
+   *    the ZONE-TO-ZONE fee from THAT merchant's own registered area
+   *    to the customer's zone (matrix cell, else the same-zone rate,
+   *    else the reverse pair, else the legacy city → destination fee);
    *    the total is the sum of the legs. Any of the couriers may take
    *    the legs (`courierCount` = number of legs).
    *  - The fee is ALWAYS cash on delivery (note 31): it is never added
@@ -1888,22 +1968,28 @@ export class CommerceService {
     const legs: Array<{
       vendorId: string; vendorName: string; area: string | null;
       lat: number | null; lng: number | null; fee: number; feeSource: string;
+      originZone: string | null; destZone: string | null;
     }> = [];
     for (const id of dto.vendorIds) {
       const v = byId.get(id)!;
-      const legFee = await this.deliveryFeeForPlace(v.area ?? v.city ?? place);
+      // Zone-to-zone (2026-12-08): each leg is priced from THAT
+      // vendor's registered area to the customer's zone — never from
+      // the city alone. A village vendor serving his own village
+      // quotes the same-zone rate, not the city → village price.
+      const legFee = await this.deliveryFeeForRoute(v.area ?? v.city ?? null, place);
       legs.push({
         vendorId: v.id, vendorName: v.nameAr,
         area: v.area ?? v.city ?? null,
         lat: v.lat != null ? Number(v.lat) : null,
         lng: v.lng != null ? Number(v.lng) : null,
         fee: legFee.fee, feeSource: legFee.source,
+        originZone: legFee.originZone, destZone: legFee.destZone,
       });
     }
     const points = vendors.map((v) => this.vendorPoint(v));
     // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
     const singleTrip = allMerchantsNear(points, await this.zoneKeywords());
-    const totalFee = singleTrip ? customerFee.fee : legs.reduce((s, l) => s + l.fee, 0);
+    const totalFee = singleTrip ? legs[0].fee : legs.reduce((s, l) => s + l.fee, 0);
     return {
       place: place ?? null,
       customerFee: customerFee.fee,
@@ -1931,10 +2017,17 @@ export class CommerceService {
   async calculateDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
     const q = await this.quoteDeliveryFees(user, dto);
     const fees = await this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+    const matrix = await this.listFeeMatrix();
     return {
       ...q,
       legs: q.legs.map((l) => ({ ...l, reason: q.singleTrip ? 'single-trip' : 'separate-leg' })),
       fees: fees.map((f) => ({ placeName: f.placeName, placeType: f.placeType, fee: Number(f.fee), zoneId: f.zoneId ?? null, etaMin: f.etaMin ?? null })),
+      // Zone-to-zone (2026-12-08): the active matrix + the same-zone
+      // rate ride along so the checkout/owner UI never needs a local
+      // copy of the price list.
+      feeMatrix: matrix.cells,
+      sameZoneFee: matrix.sameZoneFee,
+      feeZones: matrix.zones,
     };
   }
 
@@ -2134,7 +2227,25 @@ export class CommerceService {
           ? `ادفع للمندوب ${cashTotalDue(Number(o.purchaseAmount), fee)} جنيه عند الاستلام (ثمن الحاجة + أجرة التوصيل)`
           : `ادفع للمندوب أجرة التوصيل ${fee} جنيه + ثمن الحاجة عند الاستلام — المبلغ يظهر لك قبل التسليم`,
       } : {}),
-      customerName: customer?.fullName ?? null,
+      /** Pickup (2026-12-08 — Ahmed: the customer chooses per vendor,
+       *  delivery OR pickup from the shop). A pickup order carries NO
+       *  delivery fee and NO courier task; the customer instead gets
+       *  the vendor's place (area + pin + free Google Maps directions
+       *  link) and the pickup instructions. Null for delivery orders.
+       *  `locationComplete: false` means the vendor has not pinned his
+       *  place yet (legacy row) — the area still shows, and the panel
+       *  prompt asks him to add the pin. */
+      // بيانات الاستلام من المحل (لطلبات الاستلام فقط): عنوان التاجر ورابط الاتجاهات والتعليمات.
+      pickupInfo: o.deliveryType === 'pickup' && vendor ? {
+        vendorName: vendor.nameAr,
+        vendorArea: vendor.area ?? vendor.city ?? null,
+        vendorCity: vendor.city ?? null,
+        vendorLat: vendor.lat != null ? Number(vendor.lat) : null,
+        vendorLng: vendor.lng != null ? Number(vendor.lng) : null,
+        directionsUrl: vendorDirectionsUrl(vendor),
+        locationComplete: vendorLocationComplete(vendor),
+        instructionsAr: 'استلام من المحل — تعالَ إلى عنوان النشاط أعلاه في مواعيد العمل، وأظهر رقم الطلب عند الاستلام. لا توجد رسوم توصيل ولا مندوب توصيل لهذا الطلب.',
+      } : null,      customerName: customer?.fullName ?? null,
       // Vendor titles / customer honorifics: the vendor sees the
       // customer as «السيد/السيدة <name>» (bare name when gender is
       // unknown — never guessed), and the merchant's own profession
@@ -2363,7 +2474,7 @@ export class CommerceService {
       effectivePlace = addrPlace;
     }
     const deliveryFee = dto.deliveryType === 'pickup' ? 0
-      : await this.deliveryFeeFor(effectivePlace);
+      : (await this.deliveryFeeForRoute(vendor.area ?? vendor.city ?? null, effectivePlace)).fee;
     // Fix round 14 (note 27): a LATER order joining a group that is
     // already FAR pays its own merchant-area leg fee from creation (the
     // quote the customer saw).
@@ -2389,8 +2500,8 @@ export class CommerceService {
         const points = [...sibVendors.map((v) => this.vendorPoint(v)), this.vendorPoint(vendor)];
         // R35 (S12/F-D8): nearness uses the server-owned zone keywords.
         if (!allMerchantsNear(points, await this.zoneKeywords())) {
-          groupLegFee = (await this.deliveryFeeForPlace(
-            vendor.area ?? vendor.city ?? effectivePlace,
+          groupLegFee = (await this.deliveryFeeForRoute(
+            vendor.area ?? vendor.city ?? null, effectivePlace,
           )).fee;
         } else {
           groupLegFee = 0;
@@ -10751,7 +10862,10 @@ export class CommerceService {
 
 @Controller('delivery-fees')
 export class PublicFeesController {
-  constructor(@InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>) {}
+  constructor(
+    @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
+    private svc: CommerceService,
+  ) {}
   /** Public read of the fixed per-place fees (Phase 3): the checkout shows
    *  them and sends the chosen place name — the server charges the same
    *  row, so admin-set values flow through without hardcoding. No auth:
@@ -10760,6 +10874,14 @@ export class PublicFeesController {
    *  name match wins over the grouped tier rows). */
   @Get() list() {
     return this.fees.find({ where: { isActive: true }, order: { fee: 'ASC' } });
+  }
+  /** Zone-to-zone (2026-12-08): the active fee matrix + the same-zone
+   *  rate + the four zone labels. Public for the same reason as the
+   *  fee list above — prices, not secrets. The owner panel's matrix
+   *  editor reads this; the checkout's /calculate already carries it. */
+  // المصفوفة النشطة ورسم المنطقة نفسها (قراءة عامة — أسعار لا أسرار).
+  @Get('matrix') matrix() {
+    return this.svc.listFeeMatrix();
   }
 }
 
@@ -11438,8 +11560,7 @@ export class WalletController {
 @Module({
   imports: [PeopleModule, PushModule, WhatsappModule, UploadsModule, CouponsModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking, Delivery,
-    Courier, Vendor, Product, Address, DeliveryFee, Notification, AppConfig,
-    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
+    Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification, AppConfig,    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
     ServiceRequest, ServiceRequestQuote, SupportTicket, PartialOffer, ])],
   providers: [CommerceService],
   controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, OrderChatController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, PartialOffersController, ReceiptsController, WalletController],

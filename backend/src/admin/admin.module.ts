@@ -12,10 +12,10 @@ import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not, QueryFailedError, Brackets } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min } from 'class-validator';
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
 import {
-  RoleEntity, User, DeliveryFee, AppConfig, AuditLog, Booking,
+  RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
   SubscriptionPlan, SupportTicket, AdCampaign, Courier, Department,
   Address, OrderItem, OrderStatusHistory, Delivery, PaymentConfirmation,
@@ -30,7 +30,7 @@ import {
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
-import { zoneIdFromPlaceType } from '../delivery-math';
+import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
@@ -91,6 +91,16 @@ export class DeliveryFeeDto {
   @IsOptional() @IsString() zoneId?: string | null;
   /** R35 (F-D7): expected delivery time in minutes for this place. */
   @IsOptional() @IsNumber() etaMin?: number | null;
+}
+/** Zone-to-zone delivery fee matrix (2026-12-08 — Ahmed: «مفيش من
+ *  منطقة لمنطقة»): one cell = the price of one trip from an origin
+ *  zone to a destination zone. Both ids must be one of the four known
+ *  tiers; fee 0 is a real price (free delivery for that pair). */
+// خلية مصفوفة رسوم التوصيل (من منطقة لمنطقة).
+export class DeliveryFeeMatrixDto {
+  @IsIn(DELIVERY_ZONE_IDS) originZoneId!: string;
+  @IsIn(DELIVERY_ZONE_IDS) destinationZoneId!: string;
+  @IsNumber() @Min(0) fee!: number;
 }
 export class ConfigDto {
   @IsString() key!: string;
@@ -535,10 +545,15 @@ export class AdminService {
         // not a hardcoded string — a renamed/cloned city flows through.
         const cityRow = await this.config.findOne({ where: { key: 'city.nameAr' } });
         const cityName = (cityRow?.value as { nameAr?: unknown } | null)?.nameAr;
+        // Zone-to-zone (2026-12-08): an auto-created vendor has no
+        // registered place yet — no area, no pin (the `as never` is
+        // the same partial-DTO cast the demo-vendor path uses). He
+        // starts location-incomplete and the vendor panel prompts him
+        // to pin his exact place; his listings are never blocked.
         const created = await this.catalog.createVendorByOwner(admin, {
           ownerId: u.id, nameAr: u.fullName, categoryId,
           phone: u.phone ?? undefined, city: typeof cityName === 'string' && cityName.trim() ? cityName : 'ديرب نجم',
-        });
+        } as never);
         vendorIds.push(created.id);
       }
     }
@@ -1541,12 +1556,18 @@ export class AdminService {
       if (dto.isActive !== undefined) existing.isActive = dto.isActive;
       if (dto.zoneId !== undefined) existing.zoneId = dto.zoneId;
       if (dto.etaMin !== undefined) existing.etaMin = dto.etaMin;
-      return this.fees.save(existing);
+      const saved = await this.fees.save(existing);
+      // Zone-to-zone (2026-12-08): a tier-row edit is a city → zone
+      // price edit — the (z-city → zone) matrix cell follows it.
+      await this.syncTierToCityCell(saved);
+      return saved;
     }
     const row = this.fees.create(dto);
     // R35 (S12/F-D6): explicit zone link from the admin-chosen type.
     row.zoneId = zoneIdFromPlaceType(dto.placeType);
-    return this.fees.save(row);
+    const savedRow = await this.fees.save(row);
+    await this.syncTierToCityCell(savedRow);
+    return savedRow;
   }
   async updateFee(id: string, dto: Partial<DeliveryFeeDto>, admin: AuthedUser) {
     // R35 (D-65) — see createFee.
@@ -1558,7 +1579,11 @@ export class AdminService {
     Object.assign(f, dto);
     // R35 (S12/F-D6): a type change re-derives the explicit zone link.
     if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
-    return this.fees.save(f);
+    const savedFee = await this.fees.save(f);
+    // Zone-to-zone (2026-12-08): see createFee — a tier-row edit moves
+    // the (z-city → zone) matrix cell with it.
+    await this.syncTierToCityCell(savedFee);
+    return savedFee;
   }
   async deleteFee(id: string, admin: AuthedUser) {
     // R35 (D-65) — see createFee.
@@ -1568,6 +1593,80 @@ export class AdminService {
     const f = await this.fees.findOne({ where: { id } });
     if (!f) throw new NotFoundException('Delivery fee not found');
     await this.fees.remove(f); return { deleted: true };
+  }
+
+  // ---- zone-to-zone delivery fee matrix (2026-12-08) ----
+  private matrixRepo() { return this.ds.getRepository(DeliveryFeeMatrix); }
+  listMatrix() {
+    return this.matrixRepo().find({ order: { originZoneId: 'ASC', destinationZoneId: 'ASC' } });
+  }
+  /** The four place types that ARE tier rows (a tier row's meaning is
+   *  «the fee from the city to this zone» — a per-village row is a
+   *  place of its own, never a tier). */
+  private static readonly TIER_PLACE_TYPES = ['center', 'near', 'far', 'hamlet'];
+  /** Keep the (z-city → zone) matrix cell and the tier row for that
+   *  zone ONE number (S3 single-source-of-truth): writing either one
+   *  writes both. Called after a tier-row save (zones UI) and after a
+   *  city-row cell save (matrix editor). A missing tier row (deleted
+   *  by the owner) is simply skipped — the cell stays the price. */
+  // مزامنة رسم الشريحة مع خلية (المدينة → المنطقة) — رقم واحد في المكانين.
+  private async syncCityCellToTier(destZoneId: string, fee: number): Promise<void> {
+    const rows = await this.fees.find({ where: { zoneId: destZoneId, isActive: true } });
+    for (const r of rows) {
+      if (!AdminService.TIER_PLACE_TYPES.includes(r.placeType)) continue;
+      if (Number(r.fee) === Number(fee)) continue;
+      r.fee = fee;
+      await this.fees.save(r);
+    }
+  }
+  private async syncTierToCityCell(row: DeliveryFee): Promise<void> {
+    if (!AdminService.TIER_PLACE_TYPES.includes(row.placeType)) return;
+    const destZoneId = row.zoneId ?? zoneIdFromPlaceType(row.placeType);
+    if (!destZoneId) return;
+    const repo = this.matrixRepo();
+    const existing = await repo.findOne({ where: { originZoneId: 'z-city', destinationZoneId: destZoneId } });
+    if (existing) {
+      if (Number(existing.fee) !== Number(row.fee)) {
+        existing.fee = Number(row.fee);
+        await repo.save(existing);
+      }
+    } else {
+      await repo.save(repo.create({ originZoneId: 'z-city', destinationZoneId: destZoneId, fee: Number(row.fee) }));
+    }
+  }
+  /** Upsert one matrix cell (owner-only). An explicit cell always wins
+   *  over the fallback chain; deleting a cell (DELETE below) returns
+   *  the pair to the fallback. Writing a city-row cell also writes the
+   *  tier row for that zone (see syncCityCellToTier) — one number. */
+  // حفظ خلية مصفوفة (إنشاء أو تحديث) — للمالك فقط.
+  async setMatrixCell(dto: DeliveryFeeMatrixDto, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    if (!DELIVERY_ZONE_IDS.includes(dto.originZoneId as never) || !DELIVERY_ZONE_IDS.includes(dto.destinationZoneId as never)) {
+      throw new BadRequestException('originZoneId and destinationZoneId must be one of: z-city, z-near, z-far, z-hamlet');
+    }
+    if (typeof dto.fee !== 'number' || !Number.isFinite(dto.fee) || dto.fee < 0) {
+      throw new BadRequestException('fee must be a number >= 0');
+    }
+    const repo = this.matrixRepo();
+    const existing = await repo.findOne({ where: { originZoneId: dto.originZoneId, destinationZoneId: dto.destinationZoneId } });
+    const saved = existing
+      ? await repo.save(Object.assign(existing, { fee: dto.fee, isActive: true }))
+      : await repo.save(repo.create({ ...dto, isActive: true }));
+    if (dto.originZoneId === 'z-city') await this.syncCityCellToTier(dto.destinationZoneId, dto.fee);
+    return saved;
+  }
+  /** Delete one matrix cell (owner-only): the pair returns to the
+   *  fallback chain (same-zone rate / reverse pair / city → destination
+   *  fee) — never to a silent 0. */
+  // حذف خلية مصفوفة — يعود الزوج للقاعدة الاحتياطية.
+  async deleteMatrixCell(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin);
+    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
+    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery fee matrix cell not found');
+    const repo = this.matrixRepo();
+    const cell = await repo.findOne({ where: { id } });
+    if (!cell) throw new NotFoundException('Delivery fee matrix cell not found');
+    await repo.remove(cell); return { deleted: true };
   }
 
   // ---- app config (owner-changeable settings) ----
@@ -1618,6 +1717,14 @@ export class AdminService {
       // (string, negative, missing fee) is rejected 400 instead of
       // stored and pricing quotes NaN. 0 is a real price (free
       // delivery for unmatched places); the ceiling is a sanity cap.
+      const o = asObj(value, 'expected {fee: number >= 0}');
+      if (!numIn(o.fee, 0, 1e6)) bad('expected {fee: number >= 0}');
+    } else if (key === 'same_zone_delivery_fee') {
+      // Zone-to-zone (2026-12-08) — the owner-set same-zone fee
+      // ({fee}): what a vendor charges delivering inside his own zone
+      // when no matrix cell prices that pair. Same shape rules as
+      // default_delivery_fee; 0 is a real price (free same-zone
+      // delivery); the ceiling is a sanity cap.
       const o = asObj(value, 'expected {fee: number >= 0}');
       if (!numIn(o.fee, 0, 1e6)) bad('expected {fee: number >= 0}');
     } else if (key === 'subscription_grace_days') {
@@ -2799,6 +2906,15 @@ export class AdminController {
   updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>, @CurrentUser() u: AuthedUser) { return this.svc.updateFee(id, dto, u); }
   @RequirePermissions('admin.delivery_fees') @Delete('delivery-fees/:id')
   deleteFee(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteFee(id, u); }
+
+  // zone-to-zone delivery fee matrix (2026-12-08): the owner sets any
+  // origin → destination pair; unset pairs fall back (same-zone rate,
+  // reverse pair, city → destination fee) — never a silent 0.
+  @RequirePermissions('admin.delivery_fees') @Get('delivery-fee-matrix') matrix() { return this.svc.listMatrix(); }
+  @RequirePermissions('admin.delivery_fees') @Post('delivery-fee-matrix')
+  setMatrixCell(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeMatrixDto, @CurrentUser() u: AuthedUser) { return this.svc.setMatrixCell(dto, u); }
+  @RequirePermissions('admin.delivery_fees') @Delete('delivery-fee-matrix/:id')
+  deleteMatrixCell(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteMatrixCell(id, u); }
 
   // config
   @RequirePermissions('admin.config') @Get('config') config() { return this.svc.listConfig(); }

@@ -28,7 +28,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max } from 'class-validator';
 import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
@@ -48,7 +48,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 // «فاتح دلوقتي» (better-features فكرة 5) — حالة الفتح/الإغلاق
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
-// R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
+import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';// R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
@@ -78,7 +78,21 @@ export class VendorDto {
   @IsOptional() @IsString() description?: string;
   @IsOptional() @IsString() hours?: string;
   @IsOptional() @IsString() city?: string;
-  @IsOptional() @IsString() area?: string;
+  /** Vendor location (2026-12-08 — Ahmed: every vendor registers his
+   *  EXACT place — GPS pin / map pick + area). Required on BOTH
+   *  registration paths (POST /vendors and POST /vendors/owner —
+   *  OwnerVendorDto extends this DTO): the pin + area are the
+   *  delivery-fee origin and the customer's directions target, so a
+   *  registration without them is 400 with a clear Arabic message.
+   *  Legacy rows created before this rule keep working (no retroactive
+   *  block) and are prompted to add the pin in the panels instead —
+   *  see `locationComplete` on the vendor read. The approval path
+   *  (approveVendorJoin) does NOT re-check: a pending request filed
+   *  before the rule is approved as-is and prompted afterwards. */
+  // موقع النشاط إجباري عند التسجيل (دبوس GPS + منطقة) — بلا موقع يرفض الطلب برسالة واضحة.
+  @IsString({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
+  @IsNotEmpty({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
+  area!: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
   @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'phone must be an Egyptian mobile (01 + 9 digits)' }) phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
@@ -87,8 +101,14 @@ export class VendorDto {
    *  never exposed it, so ValidationPipe (whitelist) stripped it and
    *  every picked vendor photo was silently lost. */
   @IsOptional() @IsString() imageUrl?: string;
-  @IsOptional() @IsNumber() lat?: number;
-  @IsOptional() @IsNumber() lng?: number;
+  @IsNumber({}, { message: 'حدّد موقع النشاط على الخريطة — خط العرض (lat) مطلوب' })
+  @Min(-90, { message: 'خط العرض (lat) يجب أن يكون بين -90 و 90' })
+  @Max(90, { message: 'خط العرض (lat) يجب أن يكون بين -90 و 90' })
+  lat!: number;
+  @IsNumber({}, { message: 'حدّد موقع النشاط على الخريطة — خط الطول (lng) مطلوب' })
+  @Min(-180, { message: 'خط الطول (lng) يجب أن يكون بين -180 و 180' })
+  @Max(180, { message: 'خط الطول (lng) يجب أن يكون بين -180 و 180' })
+  lng!: number;
   @IsOptional() @IsObject() paymentDetails?: PaymentDetails;
   /** «فاتح دلوقتي» — مواعيد العمل والإجازة: workingDays [0=الأحد …
    *  6=السبت] (null = كل يوم)، workingHours {from,to} "HH:MM" بتوقيت
@@ -428,6 +448,15 @@ async function enrichVendor(
     // «فاتح/مغلق» منها، وفلتر ?openNow=1 بيصفّي بيها.
     closedStatus: vendorClosedStatus(v, new Date()),
     active: v.status === 'approved',
+    // Zone-to-zone (2026-12-08) — location completeness + directions:
+    // the vendor's registered place (GPS pin + area) is the delivery-
+    // fee origin and the customer's directions target. `false` for
+    // legacy rows that predate the registration requirement — they
+    // keep working (the fee falls back to the area) and the owner /
+    // vendor panel prompts them to add the pin. `directionsUrl` is a
+    // free Google Maps link (no API key), null when there is no pin.
+    locationComplete: vendorLocationComplete(v),
+    directionsUrl: vendorDirectionsUrl(v),
     // Fix round 6, I2 — the owner's explicit toggle intent, so the
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
@@ -1743,7 +1772,15 @@ export class CatalogService {
           // عمولة الموظف على التجار اللي جابهم — الجالب المختار عند
           // الاعتماد يسري على كل الأقسام الإضافية لنفس التاجر.
           recruitedByEmployeeId: v.recruitedByEmployeeId ?? undefined,
-        } as any);
+          // Zone-to-zone (2026-12-08): a second-section twin is the
+          // SAME business in another section, so it inherits the
+          // source vendor's registered place (area + pin) when one is
+          // set. A legacy source without a pin leaves the twin
+          // location-incomplete too — the panel prompt applies to it
+          // as well, never a block.
+          area: v.area ?? undefined,
+          lat: v.lat != null ? Number(v.lat) : undefined,
+          lng: v.lng != null ? Number(v.lng) : undefined,        } as any);
         if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.revenueModel !== undefined) {
           await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId, revenueModel: dto.revenueModel }, admin, { skipEnrich: true });
         }

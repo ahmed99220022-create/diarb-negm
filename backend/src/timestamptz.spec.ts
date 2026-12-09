@@ -60,40 +60,13 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // weakening the rule above.
     // + 3 for the fix-round-2 Coupon.createdAt/updatedAt/expiresAt
     // (D7) = 125, + 2 for S4: User.onlinePayLockedAt +
-    // PaymentReceipt.escalationNotifiedAt = 127, + 4 for the
-    // employee-referral-commission feature (Ahmed 2026-12-08 19:01):
-    // EmployeeCommissionRate.effectiveFrom/createdAt +
-    // EmployeeCommissionPayment.paidAt/createdAt = 131, + 7 for
-    // courier-affiliation billing (2026-12-08): DeliveryCompany
-    // createdAt/updatedAt (2) + DeliveryCompanyRateHistory
-    // validFrom/validTo/createdAt (3) + DeliveryCompanyPayment
-    // paidAt/createdAt (2) = 138, + 6 for the courier job-card
-    // (أحمد 2026-12-08): Delivery.readyAt +
-    // deliveryCodeIssuedAt/deliveryCodeExpiresAt/deliveryCodeUsedAt/
-    // deliveryCodeLockedAt + handoverRequestedAt = 144, + 1 for
-    // the courier-nearby once-only flag
-    // Delivery.courierNearbyNotifiedAt (فكرة 8) = 145, + 1 for the
-    // order-chat OrderMessage.createdAt = 146, + 1 for
-    // ExpenseCategory.createdAt (مصروفات الشركة 2026-12-08) = 147, + 1
-    // for Booking.balancePaidAt (سياسة دفع التاجر 2026-12-08) = 148, + 4
-    // for the refund loop (2026-12-08): RefundRequest.proofSubmittedAt +
-    // PartialOffer.createdAt/updatedAt/decidedAt = 152, + 2 for
-    // ReceivableAlert.createdAt/updatedAt (شريحة المستحقات) = 154, + 2 for
-    // Budget.createdAt/updatedAt (الميزانية التخطيطية) = 156, + 5 for
-    // recurring expenses: RecurringExpenseRule.createdAt/updatedAt (2) +
-    // RecurringExpenseGeneration.createdAt (1) +
-    // RecurringReminderAlert.createdAt/updatedAt (2) = 161, + 2 for
-    // BudgetAlert.createdAt/updatedAt (تنبيهات الميزانية) = 163, + 8
     // for the recurring ORDER subscription (feat-bf-recurring-order,
     // Round 3): RecurringOrder.nextRunAt/lastDraftAt/createdAt/
     // updatedAt (4) + RecurringOrderDraft.scheduledFor/expiresAt/
     // createdAt/updatedAt (4) = 171, + 1 for Order.purchasedAt
-    // («اطلب أي حاجة», Round 3) = 172.
-    expect(timestamptz).toBe(172);
-
-
-
-
+    // («اطلب أي حاجة», Round 3) = 172, + 2 for the zone-to-zone
+    // DeliveryFeeMatrix.createdAt/updatedAt (Round 4) = 174.
+    expect(timestamptz).toBe(174);
     await ds.destroy().catch(() => undefined);
   });
 });

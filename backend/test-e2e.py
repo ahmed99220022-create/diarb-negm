@@ -344,7 +344,7 @@ admin_id = me(admin); staff_id = me(staff); customer_id = me(customer); vendor_i
 # Fresh vendor per run: the seed restaurant accumulates delivered orders across
 # runs, so reusing it would eventually satisfy the "trusted" criteria (>=10
 # completed orders) and break the "trusted blocked" check below.
-s, _bv = call("POST", "/vendors", vendor, {"nameAr": "مطعم اختبار الشارة", "categoryId": cats[1]["id"], "city": "ديرب نجم"})
+s, _bv = call("POST", "/vendors", vendor, {"nameAr": "مطعم اختبار الشارة", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201), f"badge vendor -> {s} {_bv}"
 badge_vid = _bv["id"]
 s, badge = call("GET", f"/badges/vendors/{badge_vid}", admin)
@@ -649,7 +649,7 @@ s, b = call("POST", "/admin/users/00000000-0000-0000-0000-000000000000/activate"
 check("R48 activate of unknown user is 404", s == 404, b)
 
 # vendor join request -> admin bell -> approve -> owner sets terms (commission + sub)
-s, jv = call("POST", "/vendors", customer, {"nameAr": "مطعم اختبار الواجهة", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}})
+s, jv = call("POST", "/vendors", customer, {"nameAr": "مطعم اختبار الواجهة", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}, "lat": 30.751545, "lng": 31.457491})
 check("vendor join request created pending", s in (200, 201) and jv.get("status") == "pending", jv)
 jv_id = jv["id"]
 s, pend = call("GET", "/vendors?status=pending", admin)
@@ -703,7 +703,7 @@ check("R22 W5: non-owner test user verified", s in (200, 201) and w5over.get("to
 w5_other_tok = w5over["token"]
 s, w5me = call("GET", "/auth/me", w5_other_tok)
 w5_other_id = w5me.get("id")
-s, w5jv = call("POST", "/vendors", w5_tok, {"nameAr": "نشاط معلّق W5", "categoryId": cats[1]["id"], "city": "ديرب نجم"})
+s, w5jv = call("POST", "/vendors", w5_tok, {"nameAr": "نشاط معلّق W5", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R22 W5: pending vendor request created", s in (200, 201) and w5jv.get("status") == "pending", w5jv)
 w5_vid = w5jv["id"]
 # Pending owner PATCHes his own area -> 200 and persisted
@@ -748,15 +748,15 @@ check("promotion probe: fresh user registered", s in (200, 201) and preg.get("se
 s, pver = call("POST", "/auth/verify-email", body={"email": PROMO_MAIL, "code": get_code(PROMO_MAIL)})
 check("promotion probe: fresh user verified", s in (200, 201) and pver.get("token"), pver)
 promo_token = pver["token"]
-s, pv = call("POST", "/vendors", promo_token, {"nameAr": "نشاط ترقية — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, pv = call("POST", "/vendors", promo_token, {"nameAr": "نشاط ترقية — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("promotion probe: vendor request created", s in (200, 201) and pv.get("id"), pv)
 s, b = call("PATCH", f"/vendors/{pv['id']}/status", admin, {"status": "approved"})
 check("promotion probe: vendor approved", s == 200 and b.get("status") == "approved", b)
 s, audit2 = call("GET", "/admin/audit-log", admin)
 check("audit has user promotion row", s == 200 and any(a.get("action") == "user.promoted_to_vendor" and (a.get("details") or {}).get("vendorId") == pv["id"] for a in audit2), len(audit2))
-s, b = call("POST", "/vendors", customer, {"nameAr": "نشاط برقم خاطئ", "categoryId": cats[1]["id"], "phone": "12345"})
+s, b = call("POST", "/vendors", customer, {"nameAr": "نشاط برقم خاطئ", "categoryId": cats[1]["id"], "phone": "12345", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("vendor join with bad phone rejected", s == 400, b)
-s, jv2 = call("POST", "/vendors", customer, {"nameAr": "مخبز اختبار الهاتف", "categoryId": cats[1]["id"], "city": "ديرب نجم", "phone": "01012345678"})
+s, jv2 = call("POST", "/vendors", customer, {"nameAr": "مخبز اختبار الهاتف", "categoryId": cats[1]["id"], "city": "ديرب نجم", "phone": "01012345678", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("vendor join with valid phone stores it", s in (200, 201) and jv2.get("phone") == "01012345678", jv2)
 s, mine = call("GET", f"/vendors?ownerId={me2['id']}", customer)
 check("ownerId filter lists my requests", s == 200 and any(v["id"] == jv_id for v in mine) and any(v["id"] == jv2["id"] for v in mine), len(mine))
@@ -879,7 +879,7 @@ assert _s2_plan300, "seed 500-plan for restaurants missing"
 # S2-A: restaurants, atomic approve amount 0 + planId of the seed 500-plan
 # (the exact body the frontend sends — w4PlanForCategory returns that plan).
 _s2_tok_a, _s2_uid_a = _s2_user("a")
-s, _s2_va = call("POST", "/vendors", _s2_tok_a, {"nameAr": "مطعم اختبار S2-A", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+s, _s2_va = call("POST", "/vendors", _s2_tok_a, {"nameAr": "مطعم اختبار S2-A", "categoryId": _s2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("S2-A pending vendor created", s in (200, 201) and _s2_va.get("status") == "pending", _s2_va)
 s, _s2_ra = call("POST", f"/vendors/{_s2_va['id']}/approve", admin, {"ownerId": _s2_uid_a, "amountMonthly": 0, "commissionPercent": 0, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
 check("S2-A atomic approve 0 + 500-planId returns subscriptionAmount 0", s in (200, 201) and float((_s2_ra.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_ra.get("vendor"))
@@ -887,7 +887,7 @@ _s2_a = _s2_reads(_s2_va["id"], _s2_uid_a, _s2_tok_a)
 check("S2-A all banner reads serve 0 (vendor/sub/joinreq/ownerId)", all(x is not None and float(x) == 0 for x in _s2_a), _s2_a)
 # S2-B: shops (tier 300), atomic approve amount 0, no planId.
 _s2_tok_b, _s2_uid_b = _s2_user("b")
-s, _s2_vb = call("POST", "/vendors", _s2_tok_b, {"nameAr": "محل اختبار S2-B", "categoryId": _s2_shops["id"], "city": "ديرب نجم"})
+s, _s2_vb = call("POST", "/vendors", _s2_tok_b, {"nameAr": "محل اختبار S2-B", "categoryId": _s2_shops["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("S2-B pending vendor created", s in (200, 201) and _s2_vb.get("status") == "pending", _s2_vb)
 s, _s2_rb = call("POST", f"/vendors/{_s2_vb['id']}/approve", admin, {"ownerId": _s2_uid_b, "amountMonthly": 0, "commissionPercent": 0, "categoryId": _s2_shops["id"]})
 check("S2-B atomic approve 0 (no planId) returns subscriptionAmount 0", s in (200, 201) and float((_s2_rb.get("vendor") or {}).get("subscriptionAmount")) == 0, _s2_rb.get("vendor"))
@@ -896,7 +896,7 @@ check("S2-B all banner reads serve 0 for tier-300 category", all(x is not None a
 # S2-C (control): restaurants, atomic approve amount 400 + planId of the
 # 500-plan — the explicit amount must win, not the plan's price.
 _s2_tok_c, _s2_uid_c = _s2_user("c")
-s, _s2_vc = call("POST", "/vendors", _s2_tok_c, {"nameAr": "مطعم اختبار S2-C", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+s, _s2_vc = call("POST", "/vendors", _s2_tok_c, {"nameAr": "مطعم اختبار S2-C", "categoryId": _s2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("S2-C pending vendor created", s in (200, 201) and _s2_vc.get("status") == "pending", _s2_vc)
 s, _s2_rc = call("POST", f"/vendors/{_s2_vc['id']}/approve", admin, {"ownerId": _s2_uid_c, "amountMonthly": 400, "commissionPercent": 10, "categoryId": _s2_rest["id"], "planId": _s2_plan300["id"]})
 check("S2-C atomic approve 400 + 500-planId returns subscriptionAmount 400", s in (200, 201) and float((_s2_rc.get("vendor") or {}).get("subscriptionAmount")) == 400, _s2_rc.get("vendor"))
@@ -906,7 +906,7 @@ check("S2-C all banner reads serve 400 (amount wins over planId)", all(x is not 
 # (documented G1 behaviour — NOT an approved amount); PATCH terms 0 then
 # overwrites it in place and every read serves 0.
 _s2_tok_d, _s2_uid_d = _s2_user("d")
-s, _s2_vd = call("POST", "/vendors", _s2_tok_d, {"nameAr": "محل اختبار S2-D", "categoryId": _s2_shops["id"], "city": "ديرب نجم"})
+s, _s2_vd = call("POST", "/vendors", _s2_tok_d, {"nameAr": "محل اختبار S2-D", "categoryId": _s2_shops["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("S2-D pending vendor created", s in (200, 201) and _s2_vd.get("status") == "pending", _s2_vd)
 s, _s2_sd = call("PATCH", f"/vendors/{_s2_vd['id']}/status", admin, {"status": "approved"})
 check("S2-D status-only approve serves tier 300 (G1 default, no terms set)", s == 200 and float(_s2_sd.get("subscriptionAmount")) == 300, _s2_sd.get("subscriptionAmount"))
@@ -924,7 +924,7 @@ s, _u1_dues0 = call("GET", "/admin/reports/dues", admin)
 check("R31 U1 dues endpoint reads", s == 200 and _u1_dues0.get("totalOwed") is not None and _u1_dues0.get("overdueCount") is not None, _u1_dues0)
 _u1_owed0 = float(_u1_dues0.get("totalOwed") or 0)
 _u1_over0 = int(_u1_dues0.get("overdueCount") or 0)
-s, _u1_v = call("POST", "/vendors", _s2_tok_u1, {"nameAr": "مطعم اختبار U1", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+s, _u1_v = call("POST", "/vendors", _s2_tok_u1, {"nameAr": "مطعم اختبار U1", "categoryId": _s2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R31 U1 pending vendor created", s in (200, 201) and _u1_v.get("status") == "pending", _u1_v)
 s, _u1_ap = call("POST", f"/vendors/{_u1_v['id']}/approve", admin, {"ownerId": _s2_uid_u1, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _s2_rest["id"]})
 check("R31 U1 vendor approved @500", s in (200, 201), _u1_ap)
@@ -953,7 +953,7 @@ _s2_tok_u1b, _s2_uid_u1b = _s2_user("u1b")
 _t32 = time.time(); s, _u1b_dues0 = call("GET", "/admin/reports/dues", admin); _u1b_t0 = time.time() - _t32
 check("R32 U1 steady-state dues read is fast (<2s)", s == 200 and _u1b_t0 < 2, f"{_u1b_t0:.2f}s")
 _u1b_owed0 = float(_u1b_dues0.get("totalOwed") or 0)
-s, _u1b_v = call("POST", "/vendors", _s2_tok_u1b, {"nameAr": "مطعم اختبار U1b", "categoryId": _s2_rest["id"], "city": "ديرب نجم"})
+s, _u1b_v = call("POST", "/vendors", _s2_tok_u1b, {"nameAr": "مطعم اختبار U1b", "categoryId": _s2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R32 U1 second-cycle vendor created", s in (200, 201) and _u1b_v.get("status") == "pending", _u1b_v)
 s, _u1b_ap = call("POST", f"/vendors/{_u1b_v['id']}/approve", admin, {"ownerId": _s2_uid_u1b, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _s2_rest["id"]})
 check("R32 U1 second-cycle vendor approved @500", s in (200, 201), _u1b_ap)
@@ -987,7 +987,7 @@ _s2_tok_u1c, _s2_uid_u1c = _s2_user("u1c")
 _t33 = time.time(); s, _u1c_dues0 = call("GET", "/admin/reports/dues", admin); _u1c_t0 = time.time() - _t33
 _u1c_owed0 = float(_u1c_dues0.get("totalOwed") or 0)
 _u1c_over0 = int(_u1c_dues0.get("overdueCount") or 0)
-_t33 = time.time(); s, _u1c_v = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار U1c", "categoryId": _s2_sports["id"], "phone": "01090000033", "area": "وسط البلد", "city": "ديرب نجم", "description": "قياس ر33", "hours": "", "paymentDetails": {}, "ownerId": _s2_uid_u1c}); _u1c_tc = time.time() - _t33
+_t33 = time.time(); s, _u1c_v = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار U1c", "categoryId": _s2_sports["id"], "phone": "01090000033", "area": "وسط البلد", "city": "ديرب نجم", "description": "قياس ر33", "hours": "", "paymentDetails": {}, "ownerId": _s2_uid_u1c, "lat": 30.751545, "lng": 31.457491}); _u1c_tc = time.time() - _t33
 _u1c_vid = (_u1c_v.get("vendor") or _u1c_v).get("id")
 check("R33 U1 direct owner create (sports, tier 600) approved+owed", s in (200, 201) and _u1c_vid and (_u1c_v.get("vendor") or _u1c_v).get("status") == "approved", _u1c_v)
 _t33 = time.time(); s, _u1c_dues1 = call("GET", "/admin/reports/dues", admin); _u1c_t1 = time.time() - _t33
@@ -1018,7 +1018,7 @@ check("R33 U1 fixture user deleted", s == 200 and _u1c_cu.get("deleted") is True
 _s2_tok_u1d, _s2_uid_u1d = _s2_user("u1d")
 s, _r34_list0 = call("GET", "/vendors?withSubs=1", admin)
 _r34_n0 = len(_r34_list0) if isinstance(_r34_list0, list) else -1
-_t34 = time.time(); s, _r34_v = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار R34", "categoryId": _s2_sports["id"], "phone": "01090000034", "area": "وسط البلد", "city": "ديرب نجم", "description": "قياس ر34", "hours": "", "paymentDetails": {}, "ownerId": _s2_uid_u1d}); _r34_tc = time.time() - _t34
+_t34 = time.time(); s, _r34_v = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار R34", "categoryId": _s2_sports["id"], "phone": "01090000034", "area": "وسط البلد", "city": "ديرب نجم", "description": "قياس ر34", "hours": "", "paymentDetails": {}, "ownerId": _s2_uid_u1d, "lat": 30.751545, "lng": 31.457491}); _r34_tc = time.time() - _t34
 _r34_vid = (_r34_v.get("vendor") or _r34_v).get("id")
 check("R34 A owner add-vendor path creates the vendor", s in (200, 201) and _r34_vid, _r34_v)
 s, _r34_list1 = call("GET", "/vendors?withSubs=1", admin)
@@ -1335,7 +1335,7 @@ if _r7_uid and _r7_role_id:
 expect403("R7 plain customer cannot open another user's order", "GET", f"/orders/{o6['id']}", mail_token)
 
 # R11 — owner hard-deletes a vendor (cascades to its order + product)
-s, dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R11 scratch vendor created", s in (200, 201) and dv.get("id"), dv)
 dv_id = dv["id"]
 s, b = call("PATCH", f"/vendors/{dv_id}/status", admin, {"status": "approved"})
@@ -1373,7 +1373,7 @@ check("R11 deleted courier is gone from team list", s == 200 and not any(c["id"]
 # R18 — subscribers ledger + endpoint (precise assertions use a FRESH
 # scratch vendor: the reused `rest` vendor carries ledger/backfill
 # payments from earlier runs, so only >= holds for it)
-s, sv = call("POST", "/vendors", admin, {"nameAr": "نشاط مشتركين — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, sv = call("POST", "/vendors", admin, {"nameAr": "نشاط مشتركين — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R18 scratch vendor created", s in (200, 201) and sv.get("id"), sv)
 sv_id = sv["id"]
 s, b = call("PATCH", f"/vendors/{sv_id}/status", admin, {"status": "approved"})
@@ -1479,7 +1479,7 @@ check("F2 vendor object agrees after terms change (600)", s == 200 and float(vj2
 s, terms3 = call("PATCH", f"/vendors/{sv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("F2 terms restored to 500", s in (200, 201), terms3)
 # vendor with terms but no payment yet: pattern none, status owed
-s, nv = call("POST", "/vendors", admin, {"nameAr": "نشاط بلا دفع — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, nv = call("POST", "/vendors", admin, {"nameAr": "نشاط بلا دفع — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("F2 unpaid scratch vendor created", s in (200, 201) and nv.get("id"), nv)
 nv_id = nv["id"]
 s, b = call("PATCH", f"/vendors/{nv_id}/status", admin, {"status": "approved"})
@@ -1564,7 +1564,7 @@ s, dreg2 = call("POST", "/auth/register-email", body={"fullName": "صاحب نش
 s, dver2 = call("POST", "/auth/verify-email", body={"email": DEL_MAIL2, "code": get_code(DEL_MAIL2)})
 biz_token = dver2["token"]
 biz_uid = dver2["id"]
-s, dbv = call("POST", "/vendors", biz_token, {"nameAr": "نشاط حذف مع صاحبه — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, dbv = call("POST", "/vendors", biz_token, {"nameAr": "نشاط حذف مع صاحبه — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("F6 business owned by delete-test user created", s in (200, 201) and dbv.get("id"), dbv)
 s, b = call("DELETE", f"/admin/users/{biz_uid}", admin)
 check("F6 owner deletes the business owner user", s == 200 and b.get("deleted") is True, b)
@@ -1825,7 +1825,7 @@ def w2_mk_vendor(token, name):
     placed on it."""
     s, v = call("POST", "/vendors", token,
                 {"nameAr": name, "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد",
-                 "phone": "01012345678"})
+                 "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
     assert s in (200, 201) and v.get("id"), f"w2 vendor create -> {s} {v}"
     s, ap = call("POST", f"/vendors/{v['id']}/approve", admin,
                  {"amountMonthly": 500, "commissionPercent": 10})
@@ -1983,7 +1983,7 @@ _REST_CAT = next(c for c in cats if c["slug"] == "restaurants")
 _SPORT_CAT = next(c for c in cats if c["slug"] == "sports")
 
 def _g4_mk_vendor(name, cat_id, amount):
-    s, v = call("POST", "/vendors", admin, {"nameAr": name, "categoryId": cat_id, "city": "ديرب نجم", "area": "وسط البلد"})
+    s, v = call("POST", "/vendors", admin, {"nameAr": name, "categoryId": cat_id, "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
     assert s in (200, 201), f"vendor {name} -> {s} {v}"
     vid = v["id"]
     s, b = call("PATCH", f"/vendors/{vid}/status", admin, {"status": "approved"})
@@ -2008,7 +2008,7 @@ check("G1 continuous vendor marked cash-paid", s in (200, 201), _mcp)
 _g4_vid_d, _g4_sub_d = _g4_mk_vendor("نشاط G1 لم يدفع — اختبار", _REST_CAT["id"], 500)
 psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M1.isoformat()}' WHERE id='{_g4_sub_d}';")
 # Approval alone materialises tier terms (sports tier 600) — no terms call.
-s, _v_e = call("POST", "/vendors", admin, {"nameAr": "نشاط G1 اعتماد فقط — اختبار", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _v_e = call("POST", "/vendors", admin, {"nameAr": "نشاط G1 اعتماد فقط — اختبار", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201), _v_e
 _g4_vid_e = _v_e["id"]
 s, _b = call("PATCH", f"/vendors/{_g4_vid_e}/status", admin, {"status": "approved"})
@@ -2249,7 +2249,7 @@ def _mk_email_user(prefix, full_name):
 
 # --- H6 (BLOCKING): join approval links the business to the REQUESTER ---
 _h6_tok, _h6_uid, _h6_mail = _mk_email_user("h6vendor", "صاحب نشاط اختبار H6")
-s, _h6v = call("POST", "/vendors", _h6_tok, {"nameAr": "نشاط اختبار H6 — انضمام", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+s, _h6v = call("POST", "/vendors", _h6_tok, {"nameAr": "نشاط اختبار H6 — انضمام", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "lat": 30.751545, "lng": 31.457491})
 check("H6 join request created pending, owned by the requester",
       s in (200, 201) and _h6v.get("status") == "pending" and _h6v.get("ownerId") == _h6_uid, _h6v)
 _h6_vid = _h6v["id"]
@@ -2288,7 +2288,7 @@ check("H6 approving an already-approved vendor is 409", s == 409, _b)
 # Ownership repair: row created under user A, approved onto the true requester B.
 _h6a_tok, _h6a_uid, _ = _mk_email_user("h6owna", "طالب انضمام H6أ")
 _h6b_tok, _h6b_uid, _ = _mk_email_user("h6ownb", "صاحب النشاط الحقيقي H6ب")
-s, _h6rv = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار H6 — إصلاح الملكية", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _h6rv = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار H6 — إصلاح الملكية", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _h6r_vid = _h6rv["id"]
 s, _rb = call("PATCH", f"/vendors/{_h6r_vid}/status", admin, {"status": "approved", "ownerId": _h6b_uid})
 check("H6 legacy approve re-points the business to the true requester",
@@ -2299,7 +2299,7 @@ check("H6 repaired owner is promoted to vendor",
 s, _me6a = call("GET", "/auth/me", _h6a_tok)
 check("H6 previous (wrong) owner stays a plain customer",
       s == 200 and _me6a.get("role") == "customer", _me6a)
-s, _h6x = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار H6 — مالك مجهول", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _h6x = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار H6 — مالك مجهول", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 s, _b = call("PATCH", f"/vendors/{_h6x['id']}/status", admin, {"status": "approved", "ownerId": "00000000-0000-0000-0000-000000000000"})
 check("H6 approve with an unknown ownerId is 404 (no silent re-point)", s == 404, _b)
 
@@ -2443,7 +2443,7 @@ check("G7/F17 fixture courier cleaned up", s == 200 and _b.get("deleted") is Tru
 # ================= FIX ROUND 6 (I1/I2/I3/I4/I8) =================
 # --- I1(a): owner creates a business FOR a merchant — approved, real terms, never fake paid ---
 _r6_tok, _r6_uid, _r6_mail = _mk_email_user("r6owner", "صاحب نشاط اختبار R6")
-s, _r6v = call("POST", "/vendors/owner", admin, {"nameAr": "مطعم اختبار ر6 — إضافة المالك", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "ownerId": _r6_uid, "amountMonthly": 500, "commissionPercent": 10})
+s, _r6v = call("POST", "/vendors/owner", admin, {"nameAr": "مطعم اختبار ر6 — إضافة المالك", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "ownerId": _r6_uid, "amountMonthly": 500, "commissionPercent": 10, "lat": 30.751545, "lng": 31.457491})
 check("I1(a) owner-create: approved + active + owned by the merchant + terms 500/10% + standing owed (never paid)",
       s in (200, 201) and _r6v.get("status") == "approved" and _r6v.get("active") is True
       and _r6v.get("ownerId") == _r6_uid and float(_r6v.get("subscriptionAmount") or 0) == 500
@@ -2456,11 +2456,11 @@ s, _r6vsub = call("GET", f"/subscriptions/vendor/{_r6_vid}", admin)
 check("I1(a) owner-created vendor has a REAL subscription row (standing owed, lifetime paid 0)",
       s == 200 and _r6vsub.get("id") is not None and _r6vsub.get("standing") == "owed"
       and float(_r6vsub.get("amountMonthly") or 0) == 500 and float(_r6vsub.get("totalPaidLifetime") or 0) == 0, _r6vsub)
-s, _b = call("POST", "/vendors/owner", admin, {"nameAr": "x", "categoryId": _REST_CAT["id"], "ownerId": "00000000-0000-0000-0000-000000000000"})
+s, _b = call("POST", "/vendors/owner", admin, {"nameAr": "x", "categoryId": _REST_CAT["id"], "ownerId": "00000000-0000-0000-0000-000000000000", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("I1(a) owner-create with unknown ownerId is 404", s == 404, _b)
-s, _b = call("POST", "/vendors/owner", _r6_tok, {"nameAr": "x", "categoryId": _REST_CAT["id"], "ownerId": _r6_uid})
+s, _b = call("POST", "/vendors/owner", _r6_tok, {"nameAr": "x", "categoryId": _REST_CAT["id"], "ownerId": _r6_uid, "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("I1(a) owner-create by a non-owner is 403", s == 403, _b)
-s, _r6v2 = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار ر6 — إضافة المالك", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r6_uid})
+s, _r6v2 = call("POST", "/vendors/owner", admin, {"nameAr": "ملعب اختبار ر6 — إضافة المالك", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r6_uid, "lat": 30.751545, "lng": 31.457491})
 check("I1(a) owner-create without terms materialises the category tier (sports 600, standing owed)",
       s in (200, 201) and float(_r6v2.get("subscriptionAmount") or 0) == 600 and _r6v2.get("subscriptionStanding") == "owed", _r6v2)
 _r6_vid2 = _r6v2["id"]
@@ -2565,7 +2565,7 @@ check("I3 doctor availability: no night rate configured (hasNightRate false, day
 
 # --- I4: vendor ticket creation — aliases, codes, vendor-owner references; never a 500 ---
 _r6tk_tok, _r6tk_uid, _ = _mk_email_user("r6vendortk", "صاحب نشاط اختبار R6 تذاكر")
-s, _r6tv = call("POST", "/vendors", _r6tk_tok, {"nameAr": "نشاط اختبار R6 — تذاكر", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345671"})
+s, _r6tv = call("POST", "/vendors", _r6tk_tok, {"nameAr": "نشاط اختبار R6 — تذاكر", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345671", "lat": 30.751545, "lng": 31.457491})
 _r6t_vid = _r6tv["id"]
 s, _ap = call("POST", f"/vendors/{_r6t_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 assert s in (200, 201), _ap
@@ -2614,7 +2614,7 @@ _R7_DATE = (_cairo_today() + datetime.timedelta(days=_OFF + 7)).isoformat()
 # category-tier planId from w4PlanForCategory). The old setVendorTerms
 # preferred planId, so typing 500 for a sports vendor applied 600.
 _r7_tok, _r7_uid, _r7_mail = _mk_email_user("r7vendor", "صاحب نشاط اختبار R7")
-s, _r7v = call("POST", "/vendors", _r7_tok, {"nameAr": "ملعب اختبار ر7 — انضمام", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345672"})
+s, _r7v = call("POST", "/vendors", _r7_tok, {"nameAr": "ملعب اختبار ر7 — انضمام", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345672", "lat": 30.751545, "lng": 31.457491})
 check("N5 sports join request created pending", s in (200, 201) and _r7v.get("status") == "pending", _r7v)
 _r7_vid = _r7v["id"]
 s, _plans = call("GET", "/subscriptions/plans", admin)
@@ -3187,7 +3187,7 @@ def _timed(method, path, token, body=None):
     except Exception as e:
         return 0, {"error": str(e)[:120]}, time.time() - _t0
     return _s, _b, time.time() - _t0
-s, _r9dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف R9 — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r9dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف R9 — اختبار", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _r9dv_id = _r9dv.get("id") if s in (200, 201) else None
 if _r9dv_id:
     s, _b = call("PATCH", f"/vendors/{_r9dv_id}/status", admin, {"status": "approved"})
@@ -3707,7 +3707,7 @@ for _r45_label, _r45_vid in _r45_keep:
 # Sacrificial vendor: created + approved + terms, deliberately UNPAID,
 # so the job below genuinely exercises the single-month rule.
 _r45sac_tok, _r45sac_uid, _ = _mk_email_user("r45sac", "صاحب نشاط تضحية R45")
-s, _r45sac_v = call("POST", "/vendors", _r45sac_tok, {"nameAr": f"نشاط تضحية R45 {int(time.time())}", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r45sac_v = call("POST", "/vendors", _r45sac_tok, {"nameAr": f"نشاط تضحية R45 {int(time.time())}", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _r45sac_vid = _r45sac_v.get("id") if s in (200, 201) else None
 check("R45 setup: sacrificial vendor join request created", s in (200, 201) and _r45sac_vid, _r45sac_v)
 s, _r45sac_ap = call("PATCH", f"/vendors/{_r45sac_vid}/status", admin, {"status": "approved"})
@@ -3766,7 +3766,7 @@ for _r45_label, _r45_vid in _r45_keep:
 # (7-day grace), and the grace end date must ride on the subscribers
 # row and the dues overdue row — the two surfaces the owner UI reads.
 _r45own_tok, _r45own_uid, _ = _mk_email_user("r45grace", "صاحب نشاط مهلة R45")
-s, _r45v = call("POST", "/vendors", _r45own_tok, {"nameAr": "نشاط مهلة R45", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r45v = call("POST", "/vendors", _r45own_tok, {"nameAr": "نشاط مهلة R45", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _r45vid = _r45v.get("id") if s in (200, 201) else None
 check("R45 grace vendor: join request created", s in (200, 201) and _r45vid, _r45v)
 s, _r45ap = call("PATCH", f"/vendors/{_r45vid}/status", admin, {"status": "approved"})
@@ -4559,7 +4559,7 @@ if _hall and _hall_vendor and _evt2_vendor:
     # D11: a pending (not yet approved) vendor takes no viewing requests.
     _r35_pend_tok, _r35_pend_uid, _r35_pend_mail = _mk_email_user("r35pend", "صاحب نشاط اختبار R35")
     s, _r35_pend_v = call("POST", "/vendors", _r35_pend_tok,
-                          {"nameAr": "نشاط اختبار R35 — قيد الاعتماد", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+                          {"nameAr": "نشاط اختبار R35 — قيد الاعتماد", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
     if s in (200, 201) and _r35_pend_v.get("id"):
         s, _r35_vr_pend = call("POST", "/viewing-requests", customer,
                                {"vendorId": _r35_pend_v["id"], "date": _R35_FRI.isoformat(), "startTime": "12:00"})
@@ -4611,7 +4611,7 @@ check("B6 ticket notification carries sender name + subject",
 _b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
 s, _b6ap = call("POST", f"/vendors/{_b6_bad_uuid}/approve", admin, {})
 check("B6 approving a non-existent vendor is 404 (not a bare error)", s == 404 and "not found" in str(_b6ap.get("message", "")).lower(), _b6ap)
-s, _b6jv = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط اختبار B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _b6jv = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط اختبار B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("B6 join-request vendor created", s in (200, 201) and _b6jv.get("id"), _b6jv)
 _b6_vid = _b6jv.get("id")
 s, _b6jr = call("GET", "/join-requests", admin)
@@ -4672,9 +4672,9 @@ check("B6 reports future date range returns empty rows + zero totals", s == 200 
 s, _b6rep_all = call("GET", "/admin/reports/bookings-counts?from=2000-01-01&to=2100-12-31", admin)
 check("B6 reports wide date range includes everything", s == 200 and _b6rep_all["totals"].get("bookings") == _b6rep_all.get("total"), _b6rep_all.get("totals"))
 _b6_2a_tok, _b6_2a_uid, _b6_2a_mail = _mk_email_user("b6twoact", "تاجر نشاطين B6")
-s, _b6v1 = call("POST", "/vendors/owner", admin, {"nameAr": "نشاط B6 الأول", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _b6_2a_uid, "amountMonthly": 300})
+s, _b6v1 = call("POST", "/vendors/owner", admin, {"nameAr": "نشاط B6 الأول", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _b6_2a_uid, "amountMonthly": 300, "lat": 30.751545, "lng": 31.457491})
 check("B6 first activity of two-activity merchant created", s in (200, 201) and _b6v1.get("id"), _b6v1)
-s, _b6v2 = call("POST", "/vendors/owner", admin, {"nameAr": "نشاط B6 الثاني", "categoryId": cats[2]["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _b6_2a_uid, "amountMonthly": 400})
+s, _b6v2 = call("POST", "/vendors/owner", admin, {"nameAr": "نشاط B6 الثاني", "categoryId": cats[2]["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _b6_2a_uid, "amountMonthly": 400, "lat": 30.751545, "lng": 31.457491})
 check("B6 second activity of two-activity merchant created", s in (200, 201) and _b6v2.get("id"), _b6v2)
 s, _b6rep_2a = call("GET", f"/admin/reports/bookings-counts?ownerId={_b6_2a_uid}", admin)
 _b6_rows_2a = _b6rep_2a.get("rows") or []
@@ -4728,7 +4728,7 @@ check("B6 vendor search with no match returns empty", s == 200 and _b6vq3 == [],
 
 # B6-7 orphan notifications (note 39): a deleted vendor's / ticket's bell
 # entries must not survive as links to nothing
-s, _b6ov = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط يتيم B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _b6ov = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط يتيم B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _b6_ovid = _b6ov.get("id") if s in (200, 201) else None
 check("B6 orphan-test vendor created", _b6_ovid is not None, _b6ov)
 s, _b6on = call("GET", "/notifications", admin)
@@ -5169,6 +5169,91 @@ check("R14 my-orders row carries the cash fee + message (merchant amount exclude
       and float(_r14_mrow.get("cashOnDeliveryFee")) == 15
       and _r14_mrow.get("cashOnDeliveryMessageAr") == "ادفع للمندوب 15 جنيه عند الاستلام", _r14_mrow)
 
+# --- R14-Z2Z (zone-to-zone, Ahmed 2026-12-08 11:11): the fee is priced
+# from the VENDOR's registered area to the customer's zone — never from
+# the city alone. Reuses the R14 vendors: nearA «ديرب نجم» (city pin),
+# nearB «وسط البلد» (city pin), farC «بهنيا» (far pin). ---
+s, _z2z_matrix = call("GET", "/delivery-fees/matrix", customer)
+_z2z_cells = {(_c.get("originZoneId"), _c.get("destinationZoneId")): float(_c.get("fee")) for _c in (_z2z_matrix or {}).get("cells", [])}
+check("Z2Z matrix is public and the city row is the seeded 15/25/35/45",
+      s == 200 and _z2z_cells.get(("z-city", "z-city")) == 15 and _z2z_cells.get(("z-city", "z-near")) == 25
+      and _z2z_cells.get(("z-city", "z-far")) == 35 and _z2z_cells.get(("z-city", "z-hamlet")) == 45
+      and float((_z2z_matrix or {}).get("sameZoneFee", -1)) == 10, _z2z_matrix)
+_z2z_cell_id = None
+try:
+    s, _z2z_set = call("POST", "/admin/delivery-fee-matrix", admin, {"originZoneId": "z-near", "destinationZoneId": "z-far", "fee": 40})
+    check("Z2Z owner sets (near -> far) = 40", s in (200, 201) and _z2z_set.get("id"), _z2z_set)
+    _z2z_cell_id = _z2z_set.get("id")
+    # far -> near: no cell of its own, so the REVERSE cell (near -> far = 40) prices the same road.
+    s, _z2z_q_rev = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "صفط زريق"})
+    check("Z2Z quote far -> near uses the reverse cell (40)",
+          s == 200 and float(_z2z_q_rev.get("totalFee")) == 40 and _z2z_q_rev.get("legs", [{}])[0].get("feeSource") == "reverse", _z2z_q_rev)
+    # Same village, vendor and customer: the same-zone rate (10), the cheapest.
+    s, _z2z_q_same = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "بهنيا"})
+    check("Z2Z quote same village -> same village is the same-zone rate (10)",
+          s == 200 and float(_z2z_q_same.get("totalFee")) == 10 and _z2z_q_same.get("legs", [{}])[0].get("feeSource") == "same-zone", _z2z_q_same)
+    # Multi-vendor: city -> far (35, matrix) + far -> far (10, same-zone) = 45.
+    s, _z2z_q_multi = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_nearA_vid, _r14_farC_vid], "place": "بهنيا"})
+    check("Z2Z multi-vendor quote: legs [35, 10], total 45",
+          s == 200 and [float(l.get("fee")) for l in _z2z_q_multi.get("legs", [])] == [35, 10]
+          and float(_z2z_q_multi.get("totalFee")) == 45 and _z2z_q_multi.get("singleTrip") is False, _z2z_q_multi)
+    # Same-village delivery order pays 10; village -> city pays the reverse fee 35.
+    s, _z2z_o_same = call("POST", "/orders", customer, {"vendorId": _r14_farC_vid, "items": [{"productId": _r14_farC_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "بهنيا"})
+    check("Z2Z same-village delivery order pays 10",
+          s in (200, 201) and float(_z2z_o_same.get("cashOnDeliveryFee")) == 10, _z2z_o_same)
+    s, _z2z_o_cross = call("POST", "/orders", customer, {"vendorId": _r14_farC_vid, "items": [{"productId": _r14_farC_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "ديرب نجم"})
+    check("Z2Z village -> city order pays the reverse fee (35)",
+          s in (200, 201) and float(_z2z_o_cross.get("cashOnDeliveryFee")) == 35, _z2z_o_cross)
+    # City -> zone backward compat: the city vendor to صفط زريق still pays 25 (matrix).
+    s, _z2z_o_city = call("POST", "/orders", customer, {"vendorId": _r14_nearA_vid, "items": [{"productId": _r14_nearA_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "صفط زريق"})
+    check("Z2Z city -> near order still pays 25 (matrix, backward compat)",
+          s in (200, 201) and float(_z2z_o_city.get("cashOnDeliveryFee")) == 25, _z2z_o_city)
+    # Pickup: 0 fee, pickupInfo with the vendor's pin + directions, and
+    # NO courier task even after the vendor confirms it.
+    s, _z2z_pick = call("POST", "/orders", customer, {"vendorId": _r14_farC_vid, "items": [{"productId": _r14_farC_pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "place": "بهنيا"})
+    check("Z2Z pickup order: 0 fee + pickupInfo with directions link",
+          s in (200, 201) and float(_z2z_pick.get("deliveryFee")) == 0 and float(_z2z_pick.get("cashOnDeliveryFee")) == 0
+          and (_z2z_pick.get("pickupInfo") or {}).get("vendorArea") == "بهنيا"
+          and "google.com/maps" in str((_z2z_pick.get("pickupInfo") or {}).get("directionsUrl"))
+          and (_z2z_pick.get("pickupInfo") or {}).get("instructionsAr"), _z2z_pick)
+    s, _z2z_pacc = call("PATCH", f"/orders/{_z2z_pick['id']}/status", _r14_farC_tok, {"status": "confirmed"})
+    s, _z2z_pool = call("GET", "/deliveries/pool", admin)
+    check("Z2Z confirmed pickup order has NO delivery task in the pool",
+          s == 200 and not any(d.get("orderId") == _z2z_pick["id"] for d in _z2z_pool), _z2z_pool)
+    # A confirmed delivery order DOES reach the pool with the route fee.
+    s, _z2z_dacc = call("PATCH", f"/orders/{_z2z_o_cross['id']}/status", _r14_farC_tok, {"status": "confirmed"})
+    s, _z2z_pool2 = call("GET", "/deliveries/pool", admin)
+    _z2z_task = next((d for d in _z2z_pool2 if d.get("orderId") == _z2z_o_cross["id"]), None)
+    check("Z2Z confirmed village -> city order is in the pool with the route fee (35)",
+          s == 200 and _z2z_task is not None and float(_z2z_task.get("fee")) == 35, _z2z_task)
+    # Registration without a place is rejected; with a place it saves
+    # and the pin becomes the fee origin.
+    _z2z_tok, _z2z_uid, _z2z_mail = _mk_email_user("z2z", "مستخدم اختبار رسوم مناطق")
+    s, _z2z_noloc = call("POST", "/vendors", _z2z_tok, {"nameAr": "نشاط بلا موقع Z2Z", "categoryId": _REST_CAT["id"], "city": "ديرب نجم"})
+    check("Z2Z vendor registration without area+pin is 400", s == 400, _z2z_noloc)
+    s, _z2z_nopin = call("POST", "/vendors", _z2z_tok, {"nameAr": "نشاط بلا دبوس Z2Z", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "بهنيا"})
+    check("Z2Z vendor registration with area but no pin is 400", s == 400, _z2z_nopin)
+    s, _z2z_loc = call("POST", "/vendors", _z2z_tok, {"nameAr": "نشاط بدبوس Z2Z", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "بهنيا", "lat": 30.85, "lng": 31.55})
+    check("Z2Z vendor registration with area+pin saves (location-complete)",
+          s in (200, 201) and _z2z_loc.get("locationComplete") is True and _z2z_loc.get("directionsUrl"), _z2z_loc)
+    s, _z2z_q_pin = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_z2z_loc["id"]], "place": "بهنيا"})
+    check("Z2Z the saved pin is the fee origin (same village -> 10)",
+          s == 200 and float(_z2z_q_pin.get("totalFee")) == 10, _z2z_q_pin)
+    # The same-zone rate is owner-settable: 12 prices the same pair 12, then back to 10.
+    s, _z2z_sz = call("POST", "/admin/config", admin, {"key": "same_zone_delivery_fee", "value": {"fee": 12}})
+    check("Z2Z owner sets the same-zone fee to 12", s in (200, 201), _z2z_sz)
+    s, _z2z_q12 = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "بهنيا"})
+    check("Z2Z same-village quote follows the owner-set same-zone fee (12)",
+          s == 200 and float(_z2z_q12.get("totalFee")) == 12, _z2z_q12)
+finally:
+    # Restore the harness defaults whatever the section did.
+    if _z2z_cell_id:
+        call("DELETE", f"/admin/delivery-fee-matrix/{_z2z_cell_id}", admin)
+    call("POST", "/admin/config", admin, {"key": "same_zone_delivery_fee", "value": {"fee": 10}})
+s, _z2z_q_fb = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "صفط زريق"})
+check("Z2Z after the cell is deleted the pair falls back to the city -> near fee (25)",
+      s == 200 and float(_z2z_q_fb.get("totalFee")) == 25 and _z2z_q_fb.get("legs", [{}])[0].get("feeSource") == "fallback", _z2z_q_fb)
+
 # --- R15 (fix round 15): R-17 timestamptz instants + Cairo day bucket; R-18 one merged ads activity ---
 # R-17: an order created at a known instant must read back the SAME instant
 # (pre-fix it read back ~2h early: naive `timestamp` written by Postgres
@@ -5224,9 +5309,9 @@ check("R18 GET /ads/unified names the single merged section «الإعلانات
 # R-18 legacy case: two old-named rows present -> the next list read heals
 # them into the single merged activity (boot does the same heal).
 _r15_tok, _r15_uid, _r15_mail = _mk_email_user("r15ads", "صاحب إعلانات R15")
-s, _r15_leg1 = call("POST", "/vendors/owner", admin, {"nameAr": "سوق ديرب المستعمل", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100})
+s, _r15_leg1 = call("POST", "/vendors/owner", admin, {"nameAr": "سوق ديرب المستعمل", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100, "lat": 30.751545, "lng": 31.457491})
 check("R18 legacy row 1 (old name) created for the heal check", s in (200, 201) and _r15_leg1.get("id"), _r15_leg1)
-s, _r15_leg2 = call("POST", "/vendors/owner", admin, {"nameAr": "إعلانات أهالي ديرب", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100})
+s, _r15_leg2 = call("POST", "/vendors/owner", admin, {"nameAr": "إعلانات أهالي ديرب", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100, "lat": 30.751545, "lng": 31.457491})
 check("R18 legacy row 2 (old name) created for the heal check", s in (200, 201) and _r15_leg2.get("id"), _r15_leg2)
 s, _r15_healed = call("GET", f"/vendors?categoryId={_r15_cls['id']}", admin)
 check("R18 legacy two-activity rows heal to exactly ONE merged activity on list read",
@@ -6047,7 +6132,7 @@ if _r24_pay is not None and _r24_pay.get("paymentStatus") == "paid":
 # covers /drugs. Suspended (terminated-equivalent: no 'terminated' vendor
 # status exists) is checked before the delete.
 _r24_tag = str(int(time.time()))[-6:]
-s, _r24_v = call("POST", "/vendors", customer, {"nameAr": f"متجر اختبار جولة 24 {_r24_tag}", "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r24_v = call("POST", "/vendors", customer, {"nameAr": f"متجر اختبار جولة 24 {_r24_tag}", "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _r24_vid = _r24_v.get("id") if s in (200, 201) else None
 check("R24 Y5 test vendor created (pending)", _r24_vid is not None, _r24_v)
 _r24_pid = None
@@ -6094,7 +6179,7 @@ if _r24_pid:
     s, _r24_vp2 = call("GET", f"/vendors/{_r24_vid}/products")
     check("R24 Y5 deleted vendor's products list is empty", s == 200 and _r24_vp2 == [], _r24_vp2)
 # Pharmacy vendor variant: /drugs search + browse.
-s, _r24_vd = call("POST", "/vendors", customer, {"nameAr": f"صيدلية اختبار جولة 24 {_r24_tag}", "categoryId": pharm["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r24_vd = call("POST", "/vendors", customer, {"nameAr": f"صيدلية اختبار جولة 24 {_r24_tag}", "categoryId": pharm["categoryId"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 _r24_vdid = _r24_vd.get("id") if s in (200, 201) else None
 check("R24 Y5 test pharmacy created (pending)", _r24_vdid is not None, _r24_vd)
 _r24_dpid = None
@@ -6141,7 +6226,7 @@ check("R15 R-10 after revoke the fresh login is back to plain customer permissio
 
 # --- R-31a: one-call approval honours the chosen publishing section ---
 _r15_j1_tok, _r15_j1_uid, _ = _mk_email_user("r15j1", "صاحب مطعم اختبار R15")
-s, _r15_j1v = call("POST", "/vendors", _r15_j1_tok, {"nameAr": "مطعم اختبار R15 — قسم", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680"})
+s, _r15_j1v = call("POST", "/vendors", _r15_j1_tok, {"nameAr": "مطعم اختبار R15 — قسم", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680", "lat": 30.751545, "lng": 31.457491})
 _r15_j1_vid = _r15_j1v["id"]
 s, _r15_appr = call("POST", f"/vendors/{_r15_j1_vid}/approve", admin,
                     {"categoryId": _REST_CAT["id"], "amountMonthly": 500, "commissionPercent": 10})
@@ -6156,7 +6241,7 @@ check("R15 R-31a approve with an unknown categoryId is 404 (409 already-approved
       s in (404, 409), _r15_badcat)
 # --- R-31a: two-step path — terms call carries the section choice ---
 _r15_j2_tok, _r15_j2_uid, _ = _mk_email_user("r15j2", "صاحب صيدلية اختبار R15")
-s, _r15_j2v = call("POST", "/vendors", _r15_j2_tok, {"nameAr": "صيدلية اختبار R15 — قسم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345681"})
+s, _r15_j2v = call("POST", "/vendors", _r15_j2_tok, {"nameAr": "صيدلية اختبار R15 — قسم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345681", "lat": 30.751545, "lng": 31.457491})
 _r15_j2_vid = _r15_j2v["id"]
 s, _r15_st = call("PATCH", f"/vendors/{_r15_j2_vid}/status", admin, {"status": "approved"})
 check("R15 R-31a two-step: status approve succeeds",
@@ -6185,7 +6270,7 @@ check("R15 R-31b pharmacy vendor approved at 350 is bound to a PHARMACIES-catego
       and (_r15_j2_plan.get("features") or {}).get("category") == "pharmacies"
       and float(_r15_j2sub.get("amountMonthly") or 0) == 350, (_r15_j2sub, _r15_j2_plan))
 _r15_j3_tok, _r15_j3_uid, _ = _mk_email_user("r15j3", "صاحب موبايلات اختبار R15")
-s, _r15_j3v = call("POST", "/vendors", _r15_j3_tok, {"nameAr": "محل موبايلات اختبار R15", "categoryId": _R15_MOB_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682"})
+s, _r15_j3v = call("POST", "/vendors", _r15_j3_tok, {"nameAr": "محل موبايلات اختبار R15", "categoryId": _R15_MOB_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682", "lat": 30.751545, "lng": 31.457491})
 _r15_j3_vid = _r15_j3v["id"]
 s, _r15_appr3 = call("POST", f"/vendors/{_r15_j3_vid}/approve", admin,
                      {"amountMonthly": 350, "commissionPercent": 10})
@@ -6648,7 +6733,7 @@ _r35_hsv_tok, _r35_hsv_uid, _ = _mk_email_user("r35trn", "بائع خدمات R3
 _r35_hsv_cat = next(c for c in cats if c["slug"] == "home-services")
 s, _r35_hsv = call("POST", "/vendors", _r35_hsv_tok,
                   {"nameAr": "نشاط خدمات اختبار R35", "categoryId": _r35_hsv_cat["id"],
-                   "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+                   "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _r35_hsv.get("id"), f"R35 homesvc vendor create -> {s} {_r35_hsv}"
 s, _r35_hsv_ap = call("POST", f"/vendors/{_r35_hsv['id']}/approve", admin,
                      {"amountMonthly": 500, "commissionPercent": 0})  # R36 D-8: home-services is booking-only, commission must be 0
@@ -7334,7 +7419,7 @@ check("R17 wallet ledger row is gone with its user",
 
 # --- R17 user delete: merchant with a LIVE order from another customer -> 409 ---
 _r17m_tok, _r17m_uid, _r17m_mail = _mk_email_user("r17merch", "تاجر طلب حي R17")
-s, _r17m_v = call("POST", "/vendors", _r17m_tok, {"nameAr": "نشاط حذف R17 — طلب حي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r17m_v = call("POST", "/vendors", _r17m_tok, {"nameAr": "نشاط حذف R17 — طلب حي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R17 scratch merchant vendor created", s in (200, 201) and _r17m_v.get("id"), _r17m_v)
 _r17m_vid = _r17m_v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17m_vid}/status", admin, {"status": "approved"})
@@ -7359,7 +7444,7 @@ check("R17 deleted merchant's business is gone with him", s == 404, f"got {s}")
 
 # --- R17 user delete: merchant with an UNSETTLED refund from another customer -> 409 ---
 _r17r_tok, _r17r_uid, _r17r_mail = _mk_email_user("r17ref", "تاجر استرداد R17")
-s, _r17r_v = call("POST", "/vendors", _r17r_tok, {"nameAr": "نشاط حذف R17 — استرداد", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}})
+s, _r17r_v = call("POST", "/vendors", _r17r_tok, {"nameAr": "نشاط حذف R17 — استرداد", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "paymentDetails": {"wallets": {"vodafone": "01009998877"}}, "lat": 30.751545, "lng": 31.457491})
 check("R17 refund-test vendor created", s in (200, 201) and _r17r_v.get("id"), _r17r_v)
 _r17r_vid = _r17r_v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17r_vid}/status", admin, {"status": "approved"})
@@ -7412,7 +7497,7 @@ s, _r17p2 = call("POST", "/subscriptions/plans", admin, {"nameAr": "باقة ح�
 check("R17 second scratch plan created", s in (200, 201) and _r17p2.get("id"), _r17p2)
 _r17p2_id = _r17p2["id"]
 _r17v_tok, _r17v_uid, _r17v_mail = _mk_email_user("r17plan", "صاحب باقة R17")
-s, _r17v = call("POST", "/vendors", _r17v_tok, {"nameAr": "نشاط باقة R17", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _r17v = call("POST", "/vendors", _r17v_tok, {"nameAr": "نشاط باقة R17", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R17 plan-test vendor created", s in (200, 201) and _r17v.get("id"), _r17v)
 _r17v_vid = _r17v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17v_vid}/status", admin, {"status": "approved"})
@@ -7438,7 +7523,7 @@ check("R17 plan-test user cleaned up", s == 200 and _b.get("deleted") is True, _
 # B-01: vendor_approval notification enrichment (applicant name + ids).
 _r18b_tok, _r18b_uid, _r18b_mail = _mk_email_user("r18b", "اسم اختبار B01")
 psql(f"UPDATE users SET \"fullName\" = '  اسم اختبار B01  ' WHERE id = '{_r18b_uid}';")
-s, _r18b_v = call("POST", "/vendors", _r18b_tok, {"nameAr": "نشاط اختبار B01", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+s, _r18b_v = call("POST", "/vendors", _r18b_tok, {"nameAr": "نشاط اختبار B01", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "lat": 30.751545, "lng": 31.457491})
 check("R18 B-01 join request created", s in (200, 201) and _r18b_v.get("status") == "pending", _r18b_v)
 s, _r18b_notes = call("GET", "/notifications?limit=100", admin)
 _r18b_row = next((n for n in _r18b_notes if (n.get("data") or {}).get("vendorId") == _r18b_v["id"] and (n.get("data") or {}).get("actionKind") == "vendor_approval"), None)
@@ -7461,7 +7546,7 @@ check("R18 B-01 regression: courier-join notification still carries customerName
 
 # B-02: vendor payments endpoint. Dedicated vendor with exact-price products.
 _r18v_tok, _r18v_uid, _r18v_mail = _mk_email_user("r18vend", "صاحب نشاط R18")
-s, _r18v = call("POST", "/vendors", _r18v_tok, {"nameAr": "نشاط اختبار R18", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+s, _r18v = call("POST", "/vendors", _r18v_tok, {"nameAr": "نشاط اختبار R18", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "lat": 30.751545, "lng": 31.457491})
 _r18v_id = _r18v["id"]
 s, _r18v_appr = call("POST", f"/vendors/{_r18v_id}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("vendor") or {}).get("status") == "approved", _r18v_appr)
@@ -7504,7 +7589,7 @@ check("R18 B-02 unknown vendorId -> 404", s == 404, _r18vp_404)
 s, _r18vp_400 = call("GET", "/payments/vendor", admin)
 check("R18 B-02 missing vendorId -> 400", s == 400, _r18vp_400)
 _r18e_tok, _r18e_uid, _r18e_mail = _mk_email_user("r18empty", "صاحب نشاط فارغ R18")
-s, _r18e_v = call("POST", "/vendors", _r18e_tok, {"nameAr": "نشاط اختبار R18 فارغ", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345681"})
+s, _r18e_v = call("POST", "/vendors", _r18e_tok, {"nameAr": "نشاط اختبار R18 فارغ", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345681", "lat": 30.751545, "lng": 31.457491})
 s, _r18e_a = call("POST", f"/vendors/{_r18e_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 s, _r18e_p = call("GET", f"/payments/vendor?vendorId={_r18e_v['id']}", _r18e_tok)
 check("R18 B-02 vendor with no paid rows -> 200 []", s == 200 and _r18e_p == [], _r18e_p)
@@ -7588,7 +7673,7 @@ check("R18 B-04 regression: a user with < 50 notifications sees one page, DESC",
 
 # B-05: product create/update on a suspended vendor -> 400; delete stays allowed.
 _r18s_tok, _r18s_uid, _r18s_mail = _mk_email_user("r18susp", "صاحب نشاط موقوف R18")
-s, _r18s_v = call("POST", "/vendors", _r18s_tok, {"nameAr": "نشاط اختبار B05", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680"})
+s, _r18s_v = call("POST", "/vendors", _r18s_tok, {"nameAr": "نشاط اختبار B05", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680", "lat": 30.751545, "lng": 31.457491})
 s, _r18s_a = call("POST", f"/vendors/{_r18s_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 s, _r18s_p = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05", "categoryId": _REST_CAT["id"], "price": 10, "stock": 5})
 _r18s_pid = _r18s_p["id"]
@@ -7667,7 +7752,7 @@ check("R18 B-07 regression: courier back to available for B-08", s == 200 and _r
 
 # B-08: owner deliveries list (+ B-03 accept-path verification: a suspended courier cannot accept).
 _r18d_tok, _r18d_uid, _r18d_mail = _mk_email_user("r18del", "صاحب نشاط توصيل R18")
-s, _r18d_v = call("POST", "/vendors", _r18d_tok, {"nameAr": "نشاط اختبار B08", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682"})
+s, _r18d_v = call("POST", "/vendors", _r18d_tok, {"nameAr": "نشاط اختبار B08", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682", "lat": 30.751545, "lng": 31.457491})
 s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 # R35 (D-48) — the fresh vendor offers no direct method until its
 # wallets are configured (same pattern as the R25/R26 helpers).
@@ -7722,7 +7807,7 @@ def _r19_wallet_bal(vendor_id, cust_tok):
 
 def _r19_mk_merchant(tag):
     tok, uid, _ = _mk_email_user(f"r19m{tag}", f"صاحب نشاط R19 {tag}")
-    s, v = call("POST", "/vendors", tok, {"nameAr": f"نشاط اختبار R19 {tag}", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+    s, v = call("POST", "/vendors", tok, {"nameAr": f"نشاط اختبار R19 {tag}", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "lat": 30.751545, "lng": 31.457491})
     assert s in (200, 201), f"r19 vendor {tag} -> {s} {v}"
     vid = v["id"]
     s, appr = call("POST", f"/vendors/{vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
@@ -7752,7 +7837,7 @@ def _r19_cancel_refund(order_id, cust_tok):
 
 # B-01: approved-vendor flow — the wizard's step-1 fields land on the server now.
 _r19_tok, _r19_uid, _r19_mail = _mk_email_user("r19vend", "صاحب نشاط R19")
-s, _r19_v = call("POST", "/vendors", _r19_tok, {"nameAr": "نشاط اختبار R19", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+s, _r19_v = call("POST", "/vendors", _r19_tok, {"nameAr": "نشاط اختبار R19", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "lat": 30.751545, "lng": 31.457491})
 _r19_vid = _r19_v.get("id") if s in (200, 201) else None
 check("R19 B-01 join request created (pending, no desc/hours yet)",
       s in (200, 201) and _r19_v.get("status") == "pending" and _r19_v.get("description") is None and _r19_v.get("hours") is None, _r19_v)
@@ -7781,7 +7866,7 @@ s, _r19_badph = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"phone": "12345
 check("R19 B-01 PATCH bad phone -> 400", s == 400, s)
 s, _r19_pd = call("PATCH", f"/vendors/{_r19_vid}/payment-details", _r19_tok, {"paymentDetails": {"wallets": {"vodafone": "01012345679"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 check("R19 B-01 regression: PATCH payment-details still works", s in (200, 201), _r19_pd)
-s, _r19_v2 = call("POST", "/vendors", _r19_other_tok, {"nameAr": "نشاط R19 فرعي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "description": "وصف أولي", "hours": "10 صباحًا - 9 مساءً"})
+s, _r19_v2 = call("POST", "/vendors", _r19_other_tok, {"nameAr": "نشاط R19 فرعي", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "description": "وصف أولي", "hours": "10 صباحًا - 9 مساءً", "lat": 30.751545, "lng": 31.457491})
 check("R19 B-01 regression: POST /vendors still accepts desc/hours/area/phone",
       s in (200, 201) and _r19_v2.get("description") == "وصف أولي" and _r19_v2.get("hours") == "10 صباحًا - 9 مساءً", _r19_v2)
 s, _r19_clr = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"description": ""})
@@ -8035,7 +8120,7 @@ _r21d_other, _r21d_other_uid, _ = _mk_email_user("r21d1o", "عميل آخر R21 
 s, _r21d_me = call("GET", "/auth/me", _r21d_tok)
 check("R21 D1 requester is still role customer before approval",
       s == 200 and _r21d_me.get("role") == "customer", _r21d_me.get("role"))
-s, _r21d_v = call("POST", "/vendors", _r21d_tok, {"nameAr": "نشاط اختبار R21 D1 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679"})
+s, _r21d_v = call("POST", "/vendors", _r21d_tok, {"nameAr": "نشاط اختبار R21 D1 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345679", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _r21d_v.get("status") == "pending", f"r21d vendor -> {s} {_r21d_v}"
 _r21d_vid = _r21d_v["id"]
 # (a) pending-vendor owner creates a product -> 201, and it persists.
@@ -8078,14 +8163,14 @@ Covers W1 backend fix (B1 + B2):
 _r22w1_tok, _r22w1_uid, _ = _mk_email_user("r22w1", "صاحب نشاط R22 W1")
 _r22w1_other, _r22w1_other_uid, _ = _mk_email_user("r22w1o", "عميل آخر R22 W1")
 # (B1) first create in restaurants -> 201 pending, join-request vendor.
-s, _r22w1_v1 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+s, _r22w1_v1 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _r22w1_v1.get("status") == "pending", f"r22w1 vendor1 -> {s} {_r22w1_v1}"
 _r22w1_vid1 = _r22w1_v1["id"]
 # (B1) second create, SAME owner + SAME category + SAME name (the old
 # finishOnboarding else branch did exactly this on every sheet finish —
 # the wizard prefills the business name from the join-request vendor) ->
 # 200, SAME id, no new row.
-s, _r22w1_dup = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+s, _r22w1_dup = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
 check("R22 W1 B1 duplicate POST /vendors same owner+category+name -> 200 same id",
       s == 200 and _r22w1_dup.get("id") == _r22w1_vid1, (_r22w1_dup, s))
 check("R22 W1 B1 dedup marker does not leak into the response body",
@@ -8096,11 +8181,11 @@ check("R22 W1 B1 exactly one vendor row per merchant+category+name after duplica
       s == 200 and len(_r22w1_mine_rest) == 1, _r22w1_mine_rest)
 # (B1) DIFFERENT name in the SAME category -> a genuinely different
 # business, so a real second row (the G1 fixtures rely on this).
-s, _r22w1_v1b = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم آخر", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+s, _r22w1_v1b = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — مطعم آخر", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
 check("R22 W1 B1 different name same category still creates a second vendor -> 201 new id",
       s in (200, 201) and _r22w1_v1b.get("id") and _r22w1_v1b.get("id") != _r22w1_vid1, (_r22w1_v1b, s))
 # (B1) DIFFERENT category -> a real second row (two activities are legitimate).
-s, _r22w1_v2 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — رياضة", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
+s, _r22w1_v2 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اختبار R22 W1 — رياضة", "categoryId": _SPORT_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
 check("R22 W1 B1 different category still creates a second vendor -> 201 new id",
       s in (200, 201) and _r22w1_v2.get("id") and _r22w1_v2.get("id") != _r22w1_vid1, (_r22w1_v2, s))
 # (B2) owner creates a product on the PENDING vendor (R21 D1 guard allows it).
@@ -8159,7 +8244,7 @@ check("R21 D1 pending-created product appears in the public listing AFTER approv
 _r23x3_tok, _r23x3_uid, _ = _mk_email_user("r23x3", "صاحب نشاط R23 X3")
 _r23x3_cust, _r23x3_cuid, _ = _mk_email_user("r23x3c", "عميل R23 X3")
 _r23x3_other, _r23x3_other_uid, _ = _mk_email_user("r23x3o", "عميل آخر R23 X3")
-s, _r23x3_v = call("POST", "/vendors", _r23x3_tok, {"nameAr": "نشاط اختبار R23 X3 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345670"})
+s, _r23x3_v = call("POST", "/vendors", _r23x3_tok, {"nameAr": "نشاط اختبار R23 X3 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345670", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _r23x3_v.get("status") == "pending", f"r23x3 vendor -> {s} {_r23x3_v}"
 _r23x3_vid = _r23x3_v["id"]
 s, _r23x3_p = call("POST", f"/vendors/{_r23x3_vid}/products", _r23x3_tok, {"nameAr": "منتج R23 X3 معلق", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
@@ -8307,7 +8392,7 @@ def _r25_merchant_with_credit(tag):
     order as the seed customer, cancel it, approve the refund. Returns
     (merchant_token, merchant_uid, vendor_id, request_id, request_number)."""
     mtok, muid, _ = _mk_email_user(f"r25{tag}", f"تاجر اختبار R25 {tag}")
-    s, _v = call("POST", "/vendors", mtok, {"nameAr": f"نشاط اختبار R25 {tag}", "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+    s, _v = call("POST", "/vendors", mtok, {"nameAr": f"نشاط اختبار R25 {tag}", "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
     assert s in (200, 201) and _v.get("id"), f"R25 {tag} vendor create -> {s} {_v}"
     _vid = _v["id"]
     s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
@@ -8412,7 +8497,7 @@ def _r26_merchant(tag):
     """Minimal approved merchant: returns (token, uid, vendor_id, product_id, name)."""
     mtok, muid, _ = _mk_email_user(f"r26{tag}", f"تاجر اختبار R26 {tag}")
     _vname = f"نشاط اختبار R26 {tag}"
-    s, _v = call("POST", "/vendors", mtok, {"nameAr": _vname, "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد"})
+    s, _v = call("POST", "/vendors", mtok, {"nameAr": _vname, "categoryId": rest["categoryId"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
     assert s in (200, 201) and _v.get("id"), f"R26 {tag} vendor create -> {s} {_v}"
     _vid = _v["id"]
     s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
@@ -9151,7 +9236,7 @@ check("R35 gate-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
 _r35_n46_tok, _r35_n46_uid, _r35_n46_mail = _mk_email_user("r35n46", "صاحب نشاط اختبار R35 N46")
 _r35_cat1 = cats[1]["id"]
 _r35_cat2 = next(c["id"] for c in cats if c["id"] != _r35_cat1 and c.get("slug") not in ("news",))
-s, _r35_n46v = call("POST", "/vendors", _r35_n46_tok, {"nameAr": "نشاط اختبار R35 N46", "categoryId": _r35_cat1, "city": "ديرب نجم"})
+s, _r35_n46v = call("POST", "/vendors", _r35_n46_tok, {"nameAr": "نشاط اختبار R35 N46", "categoryId": _r35_cat1, "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R35 N46 join request created pending", s in (200, 201) and _r35_n46v.get("status") == "pending", _r35_n46v)
 s, _r35_n46a = call("POST", f"/vendors/{_r35_n46v['id']}/approve", admin, {"ownerId": _r35_n46_uid, "amountMonthly": 100, "commissionPercent": 0, "categoryId": _r35_cat1, "categoryIds": [_r35_cat1, _r35_cat2]})  # R36 D-8: the 2nd section may be booking-only, commission must be 0
 check("R35 N46 approve with categoryIds returns extraVendorIds", s in (200, 201) and len(_r35_n46a.get("extraVendorIds") or []) == 1, _r35_n46a)
@@ -9258,7 +9343,7 @@ s, _r35_rep_dis2 = call("POST", f"/reports/{_r35_rep4['id']}/action", admin, {"a
 check("R35 wrong-kind report dismissed in cleanup", s in (200, 201) and _r35_rep_dis2.get("status") == "dismissed", _r35_rep_dis2)
 # Content report: report a vendor, disable it, re-enable in cleanup.
 _r35_cv_tok, _r35_cv_uid, _r35_cv_mail = _mk_email_user("r35cv", "صاحب نشاط اختبار R35 بلاغ")
-s, _r35_cv = call("POST", "/vendors", _r35_cv_tok, {"nameAr": "نشاط اختبار R35 بلاغ", "categoryId": _REST_CAT["id"], "city": "ديرب نجم"})
+s, _r35_cv = call("POST", "/vendors", _r35_cv_tok, {"nameAr": "نشاط اختبار R35 بلاغ", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R35 content-report vendor created", s in (200, 201) and _r35_cv.get("id"), _r35_cv)
 s, _r35_rep_c = call("POST", "/reports", _r35_rp_tok, {"kind": "content", "targetId": _r35_cv["id"], "reason": "محتوى مخالف للاختبار"})
 check("R35 resident reports a vendor's content (201)", s in (200, 201) and _r35_rep_c.get("id"), _r35_rep_c)
@@ -10592,14 +10677,14 @@ s, _r64_b2_cats = call("GET", "/categories", admin)
 _r64_b2_rest = next((c for c in (_r64_b2_cats or []) if c.get("slug") == "restaurants"), None)
 check("R64 (b2) restaurants category found", _r64_b2_rest is not None)
 if _r64_b2_rest and _r64_courier_row:
-    s, _r64_pv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط محمي R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_courier_row["id"]})
+    s, _r64_pv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط محمي R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_courier_row["id"], "lat": 30.751545, "lng": 31.457491})
     check("R64 (b2) vendor owned by 01000000004 created", s in (200, 201) and _r64_pv.get("id"), _r64_pv)
     if _r64_pv.get("id"):
         s, _r64_pv403 = call("DELETE", f"/vendors/{_r64_pv['id']}", admin)
         check("R64 (b2) vendor owned by named protected identity -> 403", s == 403, _r64_pv403)
         s, _r64_pvstill = call("GET", f"/vendors/{_r64_pv['id']}", admin)
         check("R64 (b2) protected vendor still readable after refused delete", s == 200, _r64_pvstill)
-    s, _r64_sv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط اختبار مالك R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_admin_id})
+    s, _r64_sv = call("POST", "/vendors/owner", admin, {"nameAr": f"نشاط اختبار مالك R64f {int(time.time())}", "categoryId": _r64_b2_rest["id"], "city": "ديرب نجم", "area": "وسط البلد", "ownerId": _r64_admin_id, "lat": 30.751545, "lng": 31.457491})
     check("R64 (b2) admin-owned scratch vendor created", s in (200, 201) and _r64_sv.get("id"), _r64_sv)
     if _r64_sv.get("id"):
         s, _r64_sv200 = call("DELETE", f"/vendors/{_r64_sv['id']}", admin)
@@ -10766,7 +10851,7 @@ check("R64 (g) non-owner reset -> 403", s == 403, _r64_nonowner)
 # Demo happy path: build a named vendor (عربيات) first, then reset demo.
 _r64_tok, _r64_uid = _s2_user("u1d")
 s, _r64_v = call("POST", "/vendors", _r64_tok, {
-    "nameAr": "عربيات", "categoryId": _r64_rest_cat["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+    "nameAr": "عربيات", "categoryId": _r64_rest_cat["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R64 (g) عربيات vendor created", s in (200, 201) and _r64_v.get("id"), _r64_v)
 if _r64_v.get("id"):
     s, _r64_ap = call("POST", f"/vendors/{_r64_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
@@ -10847,7 +10932,7 @@ def _r65_user(tag):
 # R65 ordering customer is a fresh registered user, not the seed one.
 _r65_customer, _r65_customer_id = _r65_user("f")
 def _r65_vendor(tok, cat, name, approve_body):
-    s, v = call("POST", "/vendors", tok, {"nameAr": name, "categoryId": cat["id"], "city": "ديرب نجم"})
+    s, v = call("POST", "/vendors", tok, {"nameAr": name, "categoryId": cat["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
     assert s in (200, 201) and v.get("status") == "pending", (s, v)
     return v
 def _r65_product(tok, vid, price):
@@ -11073,7 +11158,7 @@ s, _r2_cats = call("GET", "/categories")
 _r2_rest_cat = next((c for c in (_r2_cats or []) if c.get("slug") == "restaurants"), None)
 assert _r2_rest_cat, "restaurants category missing after R64 resets"
 _r2_vtok, _r2_vuid, _r2_vmail = _mk_email_user("r2vend", "صاحب نشاط اختبار الكوبونات")
-s, _r2_rest = call("POST", "/vendors", _r2_vtok, {"nameAr": f"مطعم اختبار الكوبونات R2 {_r2_suffix}", "categoryId": _r2_rest_cat["id"], "city": "ديرب نجم"})
+s, _r2_rest = call("POST", "/vendors", _r2_vtok, {"nameAr": f"مطعم اختبار الكوبونات R2 {_r2_suffix}", "categoryId": _r2_rest_cat["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("D7 own test vendor created (pending)", s in (200, 201) and _r2_rest.get("status") == "pending", _r2_rest)
 s, _r2_appr = call("POST", f"/vendors/{_r2_rest['id']}/approve", admin, {"ownerId": _r2_vuid, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r2_rest_cat["id"]})
 check("D7 own test vendor approved", s in (200, 201) and (_r2_appr.get("vendor") or {}).get("status") == "approved", _r2_appr)
@@ -11261,7 +11346,7 @@ _s4_vtok, _s4_vphone = _s4_fresh_customer()
 s, _s4_cats = call("GET", "/categories")
 assert s == 200 and _s4_cats, f"S4 categories -> {s} {_s4_cats}"
 _s4_cat = next((c for c in _s4_cats if c.get("slug") == "restaurants"), _s4_cats[0])
-s, _s4_rest = call("POST", "/vendors", _s4_vtok, {"nameAr": "مطعم اختبار إس أربعة", "categoryId": _s4_cat["id"], "city": "ديرب نجم", "area": "وسط البلد"})
+s, _s4_rest = call("POST", "/vendors", _s4_vtok, {"nameAr": "مطعم اختبار إس أربعة", "categoryId": _s4_cat["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _s4_rest.get("id"), f"S4 vendor -> {s} {_s4_rest}"
 s, _s4_ap = call("POST", f"/vendors/{_s4_rest['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 assert s in (200, 201), f"S4 vendor approve -> {s} {_s4_ap}"

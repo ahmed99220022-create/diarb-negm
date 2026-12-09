@@ -236,7 +236,7 @@ describe('unified login — one login for everyone', () => {
     const catId = (cats.body as unknown as Record<string, unknown>[])[0].id as string;
     const v = await req('POST', '/vendors', tok, {
       nameAr: `نشاط موظف منتهٍ ${Date.now()}`, categoryId: catId, city: 'ديرب نجم', area: 'وسط البلد',
-    });
+    lat: 30.751545, lng: 31.457491});
     expect([200, 201]).toContain(v.status);
     const vendorId = v.body.id as string;
     const appr = await req('PATCH', `/vendors/${vendorId}/status`, admin, { status: 'approved' });
