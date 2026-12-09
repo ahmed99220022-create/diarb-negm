@@ -167,6 +167,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(Array.isArray(d.body)).toBe(true);
     return d.body as any[];
   }
+  async function vendorSubView(vendorId: string) {
     const d = await req('GET', `/subscriptions/vendor/${vendorId}`, admin);
     expect(d.status).toBe(200);
     return d.body as any;
