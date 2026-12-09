@@ -390,12 +390,13 @@ describe('Audit R1 team C — sections 11-15', () => {
   });
 
   // DESIGN (verified in code + probes, run 4): education / home-services /
-  // transport do NOT sell through the cart — POST /orders on them is 400
-  // "هذا القسم بلا دفع داخل التطبيق". They sell through SERVICE BOOKINGS
-  // (POST /bookings/service). The 400 message is misleading copy (the
-  // section DOES take in-app payment — via booking), recorded as finding
-  // F-C2 in the report; the behaviour itself (cart closed, booking open)
-  // is the documented design (createOrder comment + ORDER_CATEGORY_SLUGS).
+  // transport do NOT sell through the cart — POST /orders on them is 400.
+  // They sell through SERVICE BOOKINGS (POST /bookings/service).
+  // Audit R1 team C (F-C2, FIXED on branch audit-r1-c-fixes): the 400
+  // message used to say "هذا القسم بلا دفع داخل التطبيق" for booking
+  // sections too — misleading copy, since the section DOES take in-app
+  // payment via booking. Booking sections now get "يبيع عن طريق الحجز
+  // وليس السلة"; true no-payment sections keep the contact-only message.
   async function makeServiceBooking(vendorId: string, productId: string, paymentMethod = 'instapay', timeSlot = 'morning') {
     const { status, body } = await req('POST', '/bookings/service', customer.token, {
       vendorId, productId, date: datePlus(30), timeSlot, paymentMethod, notes: 'تدقيق جولة1',
@@ -422,7 +423,7 @@ describe('Audit R1 team C — sections 11-15', () => {
       deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
     });
     expect(cart.status).toBe(400);
-    expect(String(cart.body.message ?? '')).toMatch(/بلا دفع داخل التطبيق/);
+    expect(String(cart.body.message ?? '')).toMatch(/يبيع عن طريق الحجز/);
     const bk = await makeServiceBooking(vendor.id, product.id, 'instapay', '15:00');
     expect(Number(bk.totalPrice)).toBe(80);
     await payBooking(bk, 'instapay');

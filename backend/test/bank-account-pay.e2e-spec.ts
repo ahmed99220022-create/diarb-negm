@@ -161,7 +161,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: pd, enabledPaymentMethods: ENABLED,
     });
     expect(res.status).toBe(400);
-    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*account-holder name/);
+    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم صاحب الحساب/);
   });
 
   it('4. full triple saves; the vendor reads bank name AND holder name back', async () => {
