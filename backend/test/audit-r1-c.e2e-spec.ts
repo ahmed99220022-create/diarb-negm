@@ -219,10 +219,20 @@ describe('Audit R1 team C — sections 11-15', () => {
       expect(cats[s]).toBeTruthy();
     }
     // Seeded vendors/products per section (order flows run on these).
+    // Pick by the SEED name (not first-in-category): re-runs against the
+    // same DB must not pick up a prior run's fresh vendor.
+    const SEED_NAME: Record<string, string> = {
+      education: 'مركز التفوق التعليمي',
+      'home-services': 'أبو يوسف — كهرباء وصيانة',
+      events: 'قاعة ليالينا للأفراح',
+      transport: 'النور لنقل الأثاث',
+      shops: 'العطور الملكية',
+    };
     const vendors = await get('/vendors', admin);
     expect(vendors.status).toBe(200);
     for (const s of SECTIONS) {
-      const v = (vendors.body as any[]).find((x: any) => x.categoryId === cats[s].id);
+      const v = (vendors.body as any[]).find((x: any) => x.categoryId === cats[s].id && x.nameAr === SEED_NAME[s])
+        ?? (vendors.body as any[]).find((x: any) => x.categoryId === cats[s].id);
       expect(v).toBeTruthy();
       seedVendor[s] = v;
       const prods = await get(`/vendors/${v.id}/products`, admin);
