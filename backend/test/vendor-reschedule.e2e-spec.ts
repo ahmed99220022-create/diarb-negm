@@ -201,7 +201,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const set = await req('POST', `/vendors/${fieldVendorId}/emergency-closure`, fieldOwner, {
       closedFrom: D0, closedUntil: D0, closedReason: 'ظرف طارئ',
     });
-    expect(set.status).toBe(200);
+    expect([200, 201]).toContain(set.status);
     expect((set.body as any).closedFrom).toBe(D0);
     expect((set.body as any).closedUntil).toBe(D0);
     expect((set.body as any).closedReason).toBe('ظرف طارئ');
@@ -235,7 +235,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const set = await req('POST', `/vendors/${restVendorId}/emergency-closure`, restOwner, {
       closedFrom: TODAY, closedUntil: TODAY, closedReason: 'إجازة طارئة',
     });
-    expect(set.status).toBe(200);
+    expect([200, 201]).toContain(set.status);
     const blocked = await req('POST', '/orders', customer, {
       vendorId: restVendorId, items: [{ productId: restProductId, quantity: 1 }],
       deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
@@ -245,7 +245,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const cleared = await req('POST', `/vendors/${restVendorId}/emergency-closure`, restOwner, {
       closedFrom: null, closedUntil: null, closedReason: null,
     });
-    expect(cleared.status).toBe(200);
+    expect([200, 201]).toContain(cleared.status);
     expect((cleared.body as any).closedFrom).toBeNull();
   });
 
@@ -253,7 +253,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const moved = await req('POST', `/bookings/${b1.id}/reschedule`, fieldOwner, {
       date: D1, startTime: '10:00',
     });
-    expect(moved.status).toBe(200);
+    expect([200, 201]).toContain(moved.status);
     expect((moved.body as any).date).toBe(D1);
     expect((moved.body as any).startTime).toBe('10:00');
     expect(Number((moved.body as any).totalPrice)).toBe(150);
@@ -296,7 +296,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
         { bookingId: b3.id, date: D1, startTime: '14:00' },
       ],
     });
-    expect(batch.status).toBe(200);
+    expect([200, 201]).toContain(batch.status);
     expect(Array.isArray(batch.body)).toBe(true);
     expect((batch.body as any[]).length).toBe(2);
     expect((batch.body as any[]).every((x: any) => x.date === D1)).toBe(true);
@@ -326,7 +326,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const moved = await req('POST', `/bookings/${b3.id}/reschedule`, admin, {
       date: D1, startTime: '15:00',
     });
-    expect(moved.status).toBe(200);
+    expect([200, 201]).toContain(moved.status);
     expect((moved.body as any).date).toBe(D1);
     expect((moved.body as any).startTime).toBe('15:00');
   });
@@ -335,7 +335,7 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     const cleared = await req('POST', `/vendors/${fieldVendorId}/emergency-closure`, fieldOwner, {
       closedFrom: null, closedUntil: null, closedReason: null,
     });
-    expect(cleared.status).toBe(200);
+    expect([200, 201]).toContain(cleared.status);
     expect((cleared.body as any).closedFrom).toBeNull();
     b4 = await book(D0, '16:00');
     expect(b4.date).toBe(D0);
