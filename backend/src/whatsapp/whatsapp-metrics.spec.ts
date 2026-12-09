@@ -68,6 +68,8 @@ describe('whatsapp-metrics — حزمة التفعيل', () => {
     expect(p.activationUrl).toContain('facebook.com/v21.0/dialog/oauth');
     expect(p.activationUrl).toContain('client_id=123456789');
     expect(p.activationUrl).toContain('whatsapp_business_messaging');
+    // العودة لمسار عام في وحدة الـ webhook (بلا حراس) — لا 404.
+    expect(p.activationUrl).toContain('redirect_uri=' + encodeURIComponent('https://diarb-negm-production.up.railway.app/whatsapp/embedded-signup-return'));
     expect(p.checklist.find((c) => c.key === 'connection')?.ready).toBe(true);
   });
   it('رقم غير صالح يعلّم خانة الرقم غير جاهزة', () => {

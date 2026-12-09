@@ -209,6 +209,30 @@ export class WhatsappService {
     return challenge;
   }
 
+  /** صفحة عودة الـ Embedded Signup — عامة بلا حراس (Meta يعيد توجيه
+   *  المتصفح إليها بعد الموافقة). الكود لا يُسجَّل أبدًا ولا يُعاد
+   *  عرضه: رمز لمرة واحدة قصير العمر، وتبادله يحتاج سر التطبيق
+   *  (متغير بيئة) فلا يتم هنا — الصفحة توجه المالك للخطوات المتبقية
+   *  فقط (توكن + رقم هاتف في بيئة Railway، ثم «تحقق من الربط»). */
+  embeddedSignupReturnPage(q: { code?: string; state?: string; error?: string }): { status: number; html: string } {
+    const wrap = (title: string, body: string) =>
+      '<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>' + title + '</title></head>'
+      + '<body style="font-family:sans-serif;max-width:640px;margin:40px auto;padding:0 16px;line-height:1.8"><h1>' + title + '</h1><p>' + body + '</p></body></html>';
+    if (q.error) {
+      return { status: 200, html: wrap('أُلغيت عملية الربط في Meta', 'لم يكتمل الربط لأن العملية أُلغيت في Meta. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد لإعادة المحاولة.') };
+    }
+    if (q.state !== 'whatsapp-activation' || !q.code) {
+      return { status: 403, html: wrap('رابط غير صالح', 'رابط العودة غير صحيح. ارجع إلى لوحة المالك في المنصة واضغط «تفعيل» من جديد.') };
+    }
+    return {
+      status: 200,
+      html: wrap(
+        'تم استلام رمز التفعيل من Meta',
+        'وصلنا رد Meta بنجاح. لإكمال الربط: (1) من WhatsApp Manager انسخ رقم الهاتف (phone_number_id) وتوكن الوصول (access token)، (2) ضعهما في متغيرات بيئة Railway (WHATSAPP_ACCESS_TOKEN وWHATSAPP_PHONE_NUMBER_ID)، (3) ارجع إلى لوحة المالك واضغط «تحقق من الربط» ثم «تفعيل». وأخيرًا وافق على قالب «diarbnegm_update» في WhatsApp Manager حتى تصل رسايل المعاملات.',
+      ),
+    };
+  }
+
   private async defaultSender(args: { url: string; token: string; body: unknown }): Promise<{ ok: boolean; status: number }> {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), WHATSAPP_SEND_TIMEOUT_MS);
@@ -326,9 +350,27 @@ export class WhatsappWebhookController {
   }
 }
 
+/** عودة الـ Embedded Signup — عامة بلا حراس (Meta يعيد توجيه
+ *  المتصفح إليها بعد الموافقة). الكود لا يُسجَّل ولا يُعرض. */
+@Controller('whatsapp')
+export class WhatsappEmbeddedSignupController {
+  constructor(private svc: WhatsappService) {}
+
+  @Get('embedded-signup-return')
+  async embeddedSignupReturn(
+    @Query('code') code: string | undefined,
+    @Query('state') state: string | undefined,
+    @Query('error') error: string | undefined,
+    @Res() res: Response,
+  ) {
+    const page = this.svc.embeddedSignupReturnPage({ code, state, error });
+    return res.status(page.status).type('text/html; charset=utf-8').send(page.html);
+  }
+}
+
 @Module({
   imports: [TypeOrmModule.forFeature([AppConfig, AuditLog, User])],
-  controllers: [WhatsappController, WhatsappWebhookController],
+  controllers: [WhatsappController, WhatsappWebhookController, WhatsappEmbeddedSignupController],
   providers: [WhatsappService],
   exports: [WhatsappService],
 })
