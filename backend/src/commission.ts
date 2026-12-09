@@ -3,10 +3,12 @@
  *  reports can never disagree about them.
  *
  *  The model (Ahmed 2026-11-26, fixed at 10%, adjustable any time,
- *  owner-only): commission accrues ONLY on online product orders, so
- *  only the six sections whose vendors sell products online can carry
- *  a % above 0 (the D-8 gate in setVendorTerms enforces this). The
- *  global rate is the server-side DEFAULT for a buy-online vendor
+ *  owner-only): commission accrues ONLY where money is collected
+ *  in-app (online product orders + car-rental bookings). Ahmed
+ *  2026-12-09: the owner may set ANY % on ANY section (the D-8
+ *  gate in setVendorTerms is gone) — on sections with no accruing
+ *  transactions the % is stored as his chosen term but accrues 0.
+ *  The global rate is the server-side DEFAULT for a buy-online vendor
  *  approved without an explicit % (persisted in AppConfig key
  *  `global_commission_rate`, { percent }, seeded at 10, editable via
  *  POST /admin/config). It is applied ONCE, at approval time
@@ -32,10 +34,14 @@ export const GLOBAL_COMMISSION_RATE_KEY = 'global_commission_rate';
  *  - 'subscription' — subscription dues accrue, commission NEVER
  *    accrues (effective % = 0 in reports and in owed);
  *  - 'commission' — NO subscription row / dues / reminders /
- *    suspension; commission accrues on buy-online orders only;
+ *    suspension; commission accrues on buy-online orders (+ car
+ *    rental bookings) only;
  *  - 'both' — both accrue.
- *  Booking sections (non-order categories) MUST be 'subscription'
- *  (the terms endpoints 400 anything else, commission % forced 0).
+ *  Ahmed 2026-12-09: the model is the owner's free choice for
+ *  EVERY vendor in EVERY section (subscription / commission /
+ *  both, any amount may be 0) — the old booking-section gate is
+ *  gone. Default for used/new/workshop cars (and other no-payment
+ *  sections) is 'subscription' with commission 0.
  *  Default 'subscription' = today's behaviour for every existing
  *  vendor (added by synchronize, no SQL migration). */
 export const REVENUE_MODELS = ['subscription', 'commission', 'both'] as const;
@@ -138,8 +144,10 @@ export function isNoPaymentCarsVendor(vendor: { carsKind?: string | null } | nul
 
 /** True when commission can accrue on this vendor's activity:
  *  online product sections (orders) + car rental (bookings collect
- *  money under the vendor's payment policy). Every other booking
- *  section stays subscription-only (R65). */
+ *  money under the vendor's payment policy). On every other section
+ *  the owner may still CHOOSE any model / % (Ahmed 2026-12-09) —
+ *  it just accrues 0 there, since no in-app collection exists.
+ *  Used by applyCommissionDefault (the server-side default %). */
 export function commissionCanAccrueForSection(slug?: string | null, carsKind?: string | null): boolean {
   return isOrderCategorySlug(slug) || (slug === 'cars' && isRentalCarsKind(carsKind));
 }

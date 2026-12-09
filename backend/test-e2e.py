@@ -2626,15 +2626,16 @@ check("N5 sports tier plan (600) exists to reproduce the frontend's planId",
       s == 200 and _sport_tier is not None, _sport_tier)
 s, _ap7 = call("POST", f"/vendors/{_r7_vid}/approve", admin,
                {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 0, "planId": (_sport_tier or {}).get("id")})
-# R35 (D-8) — commission on a booking-only (sports) vendor is gated to
-# 0%: it can never accrue there. N5's purpose is the amount winning
-# over the tier planId, so the commission asserted here is 0.
-check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier), commission 0% (D-8 gate)",
+# N5's purpose is the amount winning over the tier planId; the
+# commission asserted here is 0 because 0% was typed (the D-8 gate
+# that used to force 0% on booking-only vendors is gone since Ahmed's
+# 2026-12-09 correction — the model is open for every vendor).
+check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier), commission 0% (as typed)",
       s in (200, 201) and float((_ap7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500
       and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 0
       and (_ap7.get("vendor") or {}).get("subscriptionStanding") == "owed", _ap7.get("vendor"))
 s, _r7gv = call("GET", f"/vendors/{_r7_vid}", admin)
-check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 0% (D-8 gate)",
+check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 0% (as typed)",
       s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 0, _r7gv)
 s, _r7vs = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
 check("N5 single-vendor subscription view agrees: amountMonthly 500, standing owed",
@@ -6654,7 +6655,7 @@ s, _r35_hsv = call("POST", "/vendors", _r35_hsv_tok,
                    "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678"})
 assert s in (200, 201) and _r35_hsv.get("id"), f"R35 homesvc vendor create -> {s} {_r35_hsv}"
 s, _r35_hsv_ap = call("POST", f"/vendors/{_r35_hsv['id']}/approve", admin,
-                     {"amountMonthly": 500, "commissionPercent": 0})  # R36 D-8: home-services is booking-only, commission must be 0
+                     {"amountMonthly": 500, "commissionPercent": 0})  # home-services vendor approved with commission 0% as typed (D-8 gate gone, Ahmed 2026-12-09)
 assert s in (200, 201), f"R35 homesvc vendor approve -> {s} {_r35_hsv_ap}"
 s, _r35_bad_vid = call("POST", "/service-requests", _f15s_tok,
                       {"type": "توصيل طلبات", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14,
@@ -7420,12 +7421,15 @@ check("R17 plan-test vendor created", s in (200, 201) and _r17v.get("id"), _r17v
 _r17v_vid = _r17v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17v_vid}/status", admin, {"status": "approved"})
 check("R17 plan-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
-# R35 (D-8) — commission on a booking-only (sports) vendor is gated
-# to 0%; the plan binding below is what R17 tests, so set 0%.
+# The plan binding below is what R17 tests, so set 0% first; then the
+# D-8 gate is gone (Ahmed 2026-12-09: the model is open for every
+# vendor) — commission 10% on a booking-only vendor stores fine now.
 s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 0, "amountMonthly": _R17_PRICE + 1})
 check("R17 plan-test vendor terms set", s == 200 and _r17_terms.get("subscription", {}).get("status") == "active", _r17_terms)
 s, _r17_gate = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10})
-check("R17 D-8 gate: commission 10% on the booking-only vendor is 400", s == 400, _r17_gate)
+check("R17 commission 10% on the booking-only vendor -> 200 (D-8 gate removed, Ahmed 2026-12-09)", s == 200, _r17_gate)
+s, _r17_gv = call("GET", f"/vendors/{_r17v_vid}", admin)
+check("R17 commission 10% stored on the booking-only vendor", s == 200 and float(_r17_gv.get("commissionPercent") or 0) == 10, _r17_gv)
 s, _r17_vsub = call("GET", f"/subscriptions/vendor/{_r17v_vid}", admin)
 check("R17 subscription is bound to the scratch plan", s == 200 and _r17_vsub.get("planId") == _r17p2_id, _r17_vsub)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
@@ -10879,16 +10883,18 @@ s, _r65_rb = call("POST", f"/vendors/{_r65_vb['id']}/approve", _r65_admin, {"own
 check("R65 commission-only + amountMonthly approve -> 400", s == 400, _r65_rb)
 s, _r65_vb2 = call("GET", f"/vendors/{_r65_vb['id']}", _r65_admin)
 check("R65 contradictory approve leaves vendor pending", s == 200 and _r65_vb2.get("status") == "pending", _r65_vb2.get("status"))
-# booking sections must stay subscription.
+# booking sections: the model is open for every vendor (Ahmed 2026-12-09).
 _r65_tok_c, _r65_uid_c = _r65_user("c")
 _r65_vc = _r65_vendor(_r65_tok_c, _r65_docs, "عيادة عمولة R65", None)
-for _r65_m in ("commission", "both"):
-    s, _r65_rc = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "revenueModel": _r65_m, "commissionPercent": 10, "categoryId": _r65_docs["id"]})
-    check(f"R65 booking section approve as {_r65_m} -> 400", s == 400, _r65_rc)
-s, _r65_rc2 = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "categoryId": _r65_docs["id"]})
+s, _r65_rc = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r65_docs["id"]})
+check("R65 booking section approve as commission -> 200, model commission, no subscription row", s in (200, 201) and (_r65_rc.get("vendor") or {}).get("revenueModel") == "commission" and _r65_rc.get("subscription") is None and float((_r65_rc.get("vendor") or {}).get("commissionPercent")) == 10, _r65_rc.get("vendor"))
+s, _r65_rc3 = call("PATCH", f"/vendors/{_r65_vc['id']}/terms", _r65_admin, {"revenueModel": "both", "amountMonthly": 400})
+check("R65 setVendorTerms flips a booking vendor to both -> 200", s == 200 and (_r65_rc3.get("vendor") or {}).get("revenueModel") == "both", _r65_rc3.get("vendor"))
+# a booking vendor approved with no model typed defaults to subscription.
+_r65_tok_f, _r65_uid_f = _r65_user("f")
+_r65_vc2 = _r65_vendor(_r65_tok_f, _r65_docs, "عيادة اشتراك R65", None)
+s, _r65_rc2 = call("POST", f"/vendors/{_r65_vc2['id']}/approve", _r65_admin, {"ownerId": _r65_uid_f, "categoryId": _r65_docs["id"]})
 check("R65 booking vendor approves fine as subscription", s in (200, 201) and (_r65_rc2.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rc2.get("vendor"))
-s, _r65_rc3 = call("PATCH", f"/vendors/{_r65_vc['id']}/terms", _r65_admin, {"revenueModel": "both"})
-check("R65 setVendorTerms cannot flip a booking vendor to both -> 400", s == 400, _r65_rc3)
 # commission accrues on orders; absent from subscribers/dues.
 _r65_paydetails(_r65_tok_a, _r65_va["id"])
 _r65_pa = _r65_product(_r65_tok_a, _r65_va["id"], 100)

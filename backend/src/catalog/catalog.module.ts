@@ -141,9 +141,14 @@ export class VendorTermsDto {
   /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
    *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
    *  'commission' takes NO subscription terms (amountMonthly/planId
-   *  with it is 400); 'commission'/'both' on a booking section is 400
-   *  (booking sections must be 'subscription', commission % forced 0).
-   *  Omitted = keep the vendor's current model. */
+   *  with it is 400). Ahmed 2026-12-09: the model choice is open
+   *  for EVERY vendor in EVERY section (subscription / commission /
+   *  both, any amount may be 0) — the old booking-section gate is
+   *  gone. Commission only ACCRUES where money is collected in-app
+   *  (online orders + car-rental bookings); on other sections a %
+   *  above 0 is stored as the owner's chosen term but accrues 0.
+   *  Default for used/new/workshop cars is 'subscription' with
+   *  commission 0. Omitted = keep the vendor's current model. */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
 }
 /** Fix round 5, H6 — one-call join approval (atomic): approve the
@@ -167,8 +172,8 @@ export class VendorApproveDto {
   @IsOptional() @IsString() categoryId?: string;
   /** R65 — the per-vendor revenue model chosen at approval (same
    *  rules as VendorTermsDto: 'commission' creates NO subscription
-   *  row — amountMonthly/planId with it is 400 — and booking
-   *  sections must be 'subscription'). */
+   *  row — amountMonthly/planId with it is 400 — and the model is
+   *  the owner's free choice for every section, Ahmed 2026-12-09). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
   /** قسم السيارات — النوع الفرعي عند الاعتماد (أحمد 2026-12-09):
    *  used / new / rental / workshop. للسيارات بس؛ قيمة غلط أو
@@ -1763,33 +1768,17 @@ export class CatalogService {
       }
     }
     // R65 — validate the revenue model BEFORE the status flip, so a
-    // contradictory approve (commission-only + subscription terms, or
-    // commission on a booking section) 400s while the vendor is still
-    // pending instead of leaving an approved vendor with no terms.
-    // setVendorTerms re-checks the same rules; this is the early gate.
+    // contradictory approve (commission-only + subscription terms)
+    // 400s while the vendor is still pending instead of leaving an
+    // approved vendor with no terms. setVendorTerms re-checks the
+    // same rules; this is the early gate. Ahmed 2026-12-09: the
+    // model itself is the owner's free choice for EVERY section —
+    // the old booking-section gate is gone.
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
       throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
     }
     if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
-    }
-    if (dto.revenueModel === 'commission' || dto.revenueModel === 'both') {
-      const checkCats = [dto.categoryId ?? v.categoryId];
-      for (const catId of [...new Set(checkCats)]) {
-        // R55: a non-UUID category id must 404, never reach Postgres
-        // as a uuid cast and 500.
-        if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
-        const cat = await this.cats.findOne({ where: { id: catId } });
-        // قسم السيارات — التأجير بس بيقبل عمولة (حجوزات بتجمع فلوس
-        // بسياسة دفع التاجر)؛ مستعملة/جديدة/ورشة تواصل بس فعمولتها
-        // مستحيلة زي باقي أقسام الحجوزات/الإعلانات.
-        const effKind = cat?.slug === 'cars' ? (dto.carsKind ?? v.carsKind ?? null) : null;
-        if (!cat || !commissionCanAccrueForSection(cat.slug, effKind)) {
-          throw new BadRequestException(
-            `Revenue model «${dto.revenueModel}» needs an online product section — the «${cat?.nameAr ?? catId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
-          );
-        }
-      }
     }
     // Fix round 34 (R34) — this path was the live 15–20 s spinner:
     // the ledger summary + vendor enrich were computed THREE times
@@ -1902,13 +1891,16 @@ export class CatalogService {
    *  owner-created) without an explicit %: a buy-online vendor gets
    *  the persisted global rate (PeopleService.globalCommissionRate,
    *  10 unless the owner changed it via POST /admin/config); a
-   *  booking-only vendor gets an explicit 0 (commission can never
-   *  accrue there — the D-8 gate). The stored % is then the truth
-   *  everywhere (reports, owed, frontend). Callers: setVendorTerms
-   *  (first assignment only), approveVendorJoin and
-   *  createVendorByOwner (their no-terms branches). NEVER called from
-   *  the batch/boot heals — vendors approved before R35 keep their
-   *  stored 0 (indistinguishable from an owner-set 0). */
+   *  vendor on a section with no in-app collections gets an explicit
+   *  0 (the DEFAULT — Ahmed 2026-12-09: the owner may set any % on
+   *  any section; commission only accrues on online orders +
+   *  car-rental bookings, so a % there accrues 0 in practice). The
+   *  stored % is then the truth everywhere (reports, owed,
+   *  frontend). Callers: setVendorTerms (first assignment only),
+   *  approveVendorJoin and createVendorByOwner (their no-terms
+   *  branches). NEVER called from the batch/boot heals — vendors
+   *  approved before R35 keep their stored 0 (indistinguishable
+   *  from an owner-set 0). */
   async applyCommissionDefault(v: Vendor): Promise<number> {
     const cat = await this.cats.findOne({ where: { id: v.categoryId } });
     // قسم السيارات — التأجير بس بياخد النسبة العامة (حجوزات بتجمع
@@ -1989,10 +1981,15 @@ export class CatalogService {
     // which bypass the controller's ValidationPipe.
     // - 'commission' takes NO subscription terms: an amountMonthly
     //   or planId with it is a contradiction (400).
-    // - 'commission' / 'both' need a buy-online section: booking
-    //   sections MUST be 'subscription' (400 otherwise — the same
-    //   rule the D-8 gate below applies to a % above 0). The category
-    //   above already landed on `v`, so this reads the final section.
+    // - Ahmed 2026-12-09: the model is the owner's free choice for
+    //   EVERY vendor in EVERY section (subscription / commission /
+    //   both, any amount may be 0) — the old booking-section gate
+    //   is gone. Commission only ACCRUES where money is collected
+    //   in-app (online orders + car-rental bookings); on other
+    //   sections a % above 0 is stored as the owner's chosen term
+    //   but accrues 0 in practice. Default for used/new/workshop
+    //   cars (and other no-payment sections) is 'subscription'
+    //   with commission 0 (applyCommissionDefault below).
     // - 'subscription' keeps the STORED commission % as-is: the
     //   effective % is 0 via the model gate (reports / owed), so
     //   switching back to 'both' later restores the owner's last %.
@@ -2004,16 +2001,6 @@ export class CatalogService {
     if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
     }
-    if (effectiveModel === 'commission' || effectiveModel === 'both') {
-      const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-      // قسم السيارات — التأجير بس بيقبل عمولة (حجوزات بتجمع فلوس
-      // بسياسة دفع التاجر)؛ مستعملة/جديدة/ورشة تواصل بس.
-      if (!cat || !commissionCanAccrueForSection(cat.slug, v.carsKind)) {
-        throw new BadRequestException(
-          `Revenue model «${effectiveModel}» needs an online product section — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
-        );
-      }
-    }
     if (dto.revenueModel !== undefined) {
       v.revenueModel = dto.revenueModel as Vendor['revenueModel'];
     }
@@ -2021,26 +2008,14 @@ export class CatalogService {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
         throw new BadRequestException('Commission percent must be 0–100');
       }
-      // R35 (D-8) — commission accrues ONLY from product orders
-      // (admin.module bookingsCounts / revenueReport read orders only;
-      // bookings never contribute). A commission % above 0 on a
-      // booking-only section would be a dead term: the vendor is told
-      // «عمولة 10%» while no commission row can ever accrue. The
-      // order-selling sections are the six whose vendors sell products
-      // online (restaurants, fashion, mobiles, pharmacies,
-      // supermarkets, shops); every other section is booking / listing
-      // / directory only. Setting 0 anywhere is always allowed (it is
-      // the explicit «no commission» the owner approves).
-      if (dto.commissionPercent > 0) {
-        const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-        // قسم السيارات — التأجير بس بيقبل عمولة (حجوزات بتجمع
-        // فلوس بسياسة دفع التاجر)؛ مستعملة/جديدة/ورشة تواصل بس.
-        if (!cat || !commissionCanAccrueForSection(cat.slug, v.carsKind)) {
-          throw new BadRequestException(
-            `Commission only applies to online product sales — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so a commission % above 0 can never accrue here`,
-          );
-        }
-      }
+      // Ahmed 2026-12-09: the D-8 gate is gone — the owner may set
+      // any commission % (incl. above 0) on ANY section. Commission
+      // accrues ONLY where money is collected in-app (online orders
+      // + car-rental bookings); on other sections a % above 0 is
+      // stored as the owner's chosen term but accrues 0 in practice
+      // (no accruing transactions exist there). Setting 0 anywhere
+      // is always allowed (the explicit «no commission» the owner
+      // approves).
       v.commissionPercent = dto.commissionPercent;
       // R35 (S12-D-03): the owner has now explicitly set this vendor's
       // rate (any value incl. 0%) — it wins over the global rate. Without

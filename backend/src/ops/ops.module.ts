@@ -1009,13 +1009,13 @@ export class OpsService {
     }
     return false;
   }
-  /** إعلان بيع مجاني (أحمد 2026-12-09 — تقسيم السيارات): عقارات
-   *  (isEstateListing) + بيع سيارات مستعملة/جديدة — تواصل بس،
-   *  مجانية زي العقارات (معفية من باقة D-05) تحت اشتراك/عمولة
-   *  التاجر، بلا رسم لكل إعلان. القاعدة: بتاجر — نوع نشاطه
-   *  مستعملة/جديدة (وقسم الإعلان السيارات أو بلا قسم)؛ بلا
+  /** إعلان بيع بلا رسم نشر (أحمد 2026-12-09 — تقسيم السيارات):
+   *  عقارات (isEstateListing) + بيع سيارات مستعملة/جديدة — تواصل
+   *  بس، بلا رسم لكل إعلان زي العقارات (معفية من باقة D-05) تحت
+   *  اشتراك التاجر — التواصل مجاني للعميل. القاعدة: بتاجر — نوع
+   *  نشاطه مستعملة/جديدة (وقسم الإعلان السيارات أو بلا قسم)؛ بلا
    *  تاجر (إعلان مقيم) — نوع بيع سيارات أو قسم السيارات. تاجر
-   *  تأجير/ورشة أو قسم تاني = مش مجاني (D-05 عادي). */
+   *  تأجير/ورشة أو قسم تاني = مش معفي (D-05 عادي). */
   private async isFreeListing(dto: { targetSectionId?: string | null; adType?: string | null; vendorId?: string | null }): Promise<boolean> {
     if (await this.isEstateListing(dto)) return true;
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
@@ -1023,7 +1023,7 @@ export class OpsService {
       const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
       if (v && carsCat && v.categoryId === carsCat.id) {
         // تاجر قسم سيارات فعلًا: نوعه هو اللي يقرر — مستعملة/جديدة
-        // مجانية (بلا نوع قديم = مستعملة)، تأجير/ورشة مش مجانية.
+        // بلا رسم (بلا نوع قديم = مستعملة)، تأجير/ورشة مش معفية.
         const kind = v.carsKind ?? 'used';
         if (kind !== 'used' && kind !== 'new') return false;
         return !dto.targetSectionId || dto.targetSectionId === carsCat.id;

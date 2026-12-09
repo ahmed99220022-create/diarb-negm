@@ -388,16 +388,40 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     expect(got.status).toBe(200);
     expect((got.body as any).carsKind).toBe('rental');
     expect((got.body as any).status).toBe('approved');
-    // مستعملة + عمولة عند الاعتماد -> مرفوضة (العمولة للتأجير بس).
+    // مستعملة + عمولة عند الاعتماد -> يمشي (الخيار مفتوح لكل تاجر،
+    // أحمد 2026-12-09).
     const usedJoin = await req('POST', '/vendors', customer, {
       nameAr: 'معرض تجريبي مستعمل', categoryId: carsCatId, carsKind: 'used',
       phone: '01000000993', lat: 30.75, lng: 31.45,
     });
     expect([200, 201]).toContain(usedJoin.status);
     const usedVendorId = (usedJoin.body as any).id;
-    const no = await req('POST', `/vendors/${usedVendorId}/approve`, owner, {
+    const okUsed = await req('POST', `/vendors/${usedVendorId}/approve`, owner, {
       revenueModel: 'commission', commissionPercent: 10,
     });
-    expect(no.status).toBe(400);
+    expect([200, 201]).toContain(okUsed.status);
+    expect((okUsed.body as any).vendor.revenueModel).toBe('commission');
+    expect(Number((okUsed.body as any).vendor.commissionPercent)).toBe(10);
+    expect((okUsed.body as any).subscription).toBeFalsy();
+  });
+
+  it('C14 — default for used/new approval: no revenueModel typed -> subscription, commission 0 (Ahmed 2026-12-09)', async () => {
+    for (const [name, kind, phone] of [
+      ['معرض تجريبي مستعمل — افتراضي', 'used', '01000000989'],
+      ['معرض تجريبي جديد — افتراضي', 'new', '01000000988'],
+    ] as const) {
+      const join = await req('POST', '/vendors', customer, {
+        nameAr: name, categoryId: carsCatId, carsKind: kind,
+        phone, lat: 30.75, lng: 31.45,
+      });
+      expect([200, 201]).toContain(join.status);
+      const res = await req('POST', `/vendors/${join.body.id}/approve`, owner, {
+        amountMonthly: 400,
+      });
+      expect([200, 201]).toContain(res.status);
+      expect((res.body as any).vendor.revenueModel).toBe('subscription');
+      expect(Number((res.body as any).vendor.commissionPercent)).toBe(0);
+      expect((res.body as any).subscription).toBeTruthy();
+    }
   });
 });

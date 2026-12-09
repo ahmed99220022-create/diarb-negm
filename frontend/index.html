@@ -1319,7 +1319,7 @@ function hourOf(hhmm, fallback){
   var n = parseInt(String(hhmm == null ? '' : hhmm).split(':')[0], 10);
   return isNaN(n) ? fallback : n;
 }
-/* وسما الإعلان من رد الخادم: المجاني (isFree) والممول (sponsored) — حقول الخادم
+/* وسما الإعلان من رد الخادم: العادي (isFree) والممول (sponsored) — حقول الخادم
    الأول، وعند غيابها يُستنتج من السعر/المدفوع (المجاني سعره ومدفوعه صفر). */
 function adFreeFlags(a){
   if(!a) return {isFree:false, sponsored:true};
@@ -18633,7 +18633,7 @@ __bridge('verifyRegCode',function(){return verifyRegCode;},function(v){verifyReg
 /* ================= المرحلة 12 (2026-11-26): «صلح الكل» — دفعة أحمد الكاملة =================
    ١) طلب النشاط يصل للمالك، والمالك وحده يعتمد قيمة الاشتراك ونسبة العمولة لكل نشاط
       (النسبة العامة الأساسية 10% — وحتى لو كانت صفر لا تُعتمد إلا بقرار المالك).
-      الحجوزات بالاشتراك بس، والشراء الأونلاين بالعمولة المعتمدة.
+      النموذج مفتوح لكل تاجر (اشتراك أو عمولة أو الاتنين) بقرار المالك، والعمولة بتتراكم على المدفوعات اللي بتتم جوه التطبيق.
    ٢) الأطباء والعيادات: حجز موعد + دفع الكشف في أول القسم. ولكل قسم نموذج تعامل واضح.
    ٣) كل منتج أو نشاط أو إعلان جديد يدخل «قيد مراجعة الإدارة» ولا يظهر قبل الاعتماد.
    ٤) الإعلان المدفوع: يُدفع ثمنه أثناء إنشائه، ولا يظهر إلا بعد موافقة المالك،
@@ -18721,9 +18721,10 @@ function commForOrder(o){
 }
 /* REV-W2-START — نموذج الإيراد لكل نشاط (W2): اشتراك بس / عمولة بس / الاتنين.
    العقد: Vendor.revenueModel ∈ {subscription, commission, both} (الافتراضي subscription)؛
-   أقسام الحجوزات اشتراك بس دائمًا (العمولة لا تُطبَّق عليها)؛ الاشتراك بس لا يراكم
-   عمولة أبدًا، والعمولة بس لا تستحق اشتراكات. كل نص يواجه التاجر يُبنى من revTermsText
-   حتى لا يظهر له إلا ما يشمله نموذجه.
+   أحمد 2026-12-09: الخيار مفتوح لكل تاجر في كل قسم — اشتراك أو عمولة أو الاتنين،
+   وأي مبلغ ممكن يبقى صفر؛ الافتراضي للمستعملة/الجديدة/الورشة اشتراك بس (عمولة 0).
+   الاشتراك بس لا يراكم عمولة أبدًا، والعمولة بس لا تستحق اشتراكات. كل نص يواجه
+   التاجر يُبنى من revTermsText حتى لا يظهر له إلا ما يشمله نموذجه.
    ملاحظة التوافق: قبل عقد W1 كان كل نشاط فعلًا «اشتراك + عمولة» معًا؛ فعند غياب
    revenueModel من الخادم يُحفَظ السلوك القديم — نسبة عمولة معتمدة صراحةً تعني 'both'،
    وإلا الافتراضي 'subscription' حسب العقد. */
@@ -18759,11 +18760,10 @@ function bizRevenueModel(b){
   var m = null;
   if(b.revenueModel) m = b.revenueModel;
   else { try{ var s = (typeof S !== 'undefined' && S.subs) ? S.subs[b.id] : null; if(s && s.revenueModel) m = s.revenueModel; }catch(e){} }
-  if(m){ m = revNormModel(m); if(revIsBookingCat(b.cat)) return 'subscription'; return m; }
+  if(m){ return revNormModel(m); }
   /* بلا نموذج مخزَّن: نسبة معتمدة بصراحة = النموذج القديم (الاتنين)؛ وإلا الافتراضي. */
   var explicit = false;
   try{ explicit = !!b.commissionExplicit || !!((S.subs && S.subs[b.id]) ? S.subs[b.id].commExplicit : false); }catch(e){}
-  if(revIsBookingCat(b.cat)) return 'subscription';
   return explicit ? 'both' : 'subscription';
 }
 function revHasSub(b){ var m = bizRevenueModel(b); return m === 'subscription' || m === 'both'; }
@@ -18797,25 +18797,21 @@ function revApprovedTitle(b){
   return 'وافق مالك المنصة على طلبك واعتمد اشتراكك';
 }
 /* مجموعة اختيار النموذج (راديو) لحقول المالك. prefix: jr | gr | cm | w4 | bv.
-   عند الحجز تُقفل خيارات العمولة وتظهر ملاحظة «الحجوزات بالاشتراك بس». */
+   أحمد 2026-12-09: الخيارات التلاتة مفتوحة لكل تاجر في كل قسم —
+   isBooking متسابة في التوقيع بس لتوافق مواقع الاستدعاء، ولا
+   تُقفل أي خيار. الافتراضي اشتراك بس. */
 function revModelChoiceHTML(prefix, id, current, isBooking){
   var cur = revNormModel(current);
-  if(isBooking) cur = 'subscription';
   function opt(val, label){
-    var dis = (isBooking && val !== 'subscription') ? ' disabled' : '';
     var chk = (cur === val) ? ' checked' : '';
-    return '<label class="small" style="font-weight:800;display:inline-flex;gap:4px;align-items:center"><input type="radio" name="' + prefix + '-model-' + id + '" value="' + val + '"' + chk + dis + ' onchange="revModelChanged(\'' + prefix + '\',\'' + id + '\')" /> ' + label + '</label>';
+    return '<label class="small" style="font-weight:800;display:inline-flex;gap:4px;align-items:center"><input type="radio" name="' + prefix + '-model-' + id + '" value="' + val + '"' + chk + ' onchange="revModelChanged(\'' + prefix + '\',\'' + id + '\')" /> ' + label + '</label>';
   }
-  return '<span id="' + prefix + '-model-box-' + id + '" data-booking="' + (isBooking ? '1' : '0') + '" style="display:inline-flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="small" style="font-weight:800">نموذج الإيراد:</span> '
+  return '<span id="' + prefix + '-model-box-' + id + '" style="display:inline-flex;gap:10px;align-items:center;flex-wrap:wrap"><span class="small" style="font-weight:800">نموذج الإيراد:</span> '
     + opt('subscription', 'اشتراك بس') + opt('commission', 'عمولة بس') + opt('both', 'الاتنين')
-    + (isBooking ? ' <span class="small muted" id="' + prefix + '-booking-note-' + id + '">الحجوزات بالاشتراك بس</span>' : '')
     + '</span>';
 }
 function revModelChanged(prefix, id){
-  var box = document.getElementById(prefix + '-model-box-' + id);
-  var forcedSub = !!(box && box.getAttribute('data-booking') === '1');
   var m = revReadModel(prefix, id);
-  if(forcedSub) m = 'subscription';
   var sw = document.getElementById(prefix + '-sub-wrap-' + id);
   var cw = document.getElementById(prefix + '-comm-wrap-' + id);
   if(sw) sw.style.display = (m === 'subscription' || m === 'both') ? '' : 'none';
@@ -18830,37 +18826,18 @@ function revReadModel(prefix, id){
   }catch(e){}
   return 'subscription';
 }
-/* اختيار قسم النشر (jr) يغيّر إلزام الحجز: القسم حجوزات →
-   اشتراك بس وتُقفل خيارات العمولة؛ وإلا تُفتح الخيارات كلها. */
+/* اختيار قسم النشر (jr): أحمد 2026-12-09 — الخيارات التلاتة
+   مفتوحة لكل قسم، فتغيير القسم مبيقفلش أي خيار ومبيفرضش نموذجًا.
+   (الافتراضي اشتراك بس — شوف jrCurModel.) */
 function revJrCatChanged(id){
-  var sel = document.getElementById('jr-cat-' + id);
-  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): قسم واحد بس — لا «الكل». */
-  var cats = (sel && sel.value) ? [sel.value] : [];
-  var allBooking = cats.length > 0 && cats.every(function(c){ return revIsBookingCat(c); });
-  var box = document.getElementById('jr-model-box-' + id);
-  if(box) box.setAttribute('data-booking', allBooking ? '1' : '0');
-  var note = document.getElementById('jr-booking-note-' + id);
-  if(allBooking && !note && box){
-    var sp = document.createElement('span');
-    sp.className = 'small muted'; sp.id = 'jr-booking-note-' + id; sp.textContent = 'الحجوزات بالاشتراك بس';
-    box.appendChild(sp);
-  }
-  if(!allBooking && note && note.parentNode) note.parentNode.removeChild(note);
-  try{
-    var els = document.querySelectorAll('input[name="jr-model-' + id + '"]');
-    for(var j = 0; j < els.length; j++){
-      var v = els[j].value;
-      if(allBooking){ els[j].disabled = (v !== 'subscription'); if(v === 'subscription') els[j].checked = true; }
-      else els[j].disabled = false;
-    }
-  }catch(e){}
   revModelChanged('jr', id);
   try{ if(typeof jrFormInput === 'function') jrFormInput(id); }catch(e){}
 }
 function revForceModelForCats(model, cats){
-  if(!cats || !cats.length) return revNormModel(model);
-  var allBooking = cats.every(function(c){ return revIsBookingCat(c); });
-  return allBooking ? 'subscription' : revNormModel(model);
+  /* أحمد 2026-12-09: مفيش فرض نموذج حسب القسم — النموذج اللي
+     المالك اختاره بيمشي زي ما هو لأي قسم. الدالة متسابة عشان
+     مواقع الاستدعاء بتعدّي عليها. */
+  return revNormModel(model);
 }
 /* REV-F1-W1: جسم الشروط الوحيد المعتمد — عمولة بس لا تحمل أي حقل
    اشتراك: لا amountMonthly ولا planId، حتى لو صفر. الخادم يرفض
@@ -20124,12 +20101,12 @@ function doLogout(){
 function adminJoinRequests(){
   if(guardOwnerOnly('اعتماد طلبات الانضمام')) return '<div class="empty">هذا القسم خاص بمالك المنصة بس.</div>';
   var list = joinStore();
-  var h = '<p class="muted" style="margin-top:0">طلبات المستخدمين للانضمام (بيع على المنصة / توصيل طلبات). الاعتماد أو الرفض قرارك اليدوي بس — لا يُفعَّل أي حساب لوحده. <b>ومع كل اعتماد أنت من يحدد بنفسك قيمة الاشتراك الشهري ونسبة عمولة الشراء الأونلاين لهذا النشاط</b> — حتى لو النسبة صفر، الاعتماد ييجي منك هنا ويتسجل باسمك ووقته. الحجوزات بالاشتراك بس، والعمولة على الشراء الأونلاين بس.</p>';
+  var h = '<p class="muted" style="margin-top:0">طلبات المستخدمين للانضمام (بيع على المنصة / توصيل طلبات). الاعتماد أو الرفض قرارك اليدوي بس — لا يُفعَّل أي حساب لوحده. <b>ومع كل اعتماد أنت من يحدد بنفسك قيمة الاشتراك الشهري ونسبة عمولة الشراء الأونلاين لهذا النشاط</b> — حتى لو النسبة صفر، الاعتماد ييجي منك هنا ويتسجل باسمك ووقته. نموذج الإيراد مفتوح لكل تاجر بقرارك، والعمولة بتتراكم على المدفوعات اللي بتتم جوه التطبيق بس.</p>';
   if(!list.length) return h + '<div class="empty">لا توجد طلبات انضمام بعد.</div>';
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(r){
     var defSub = (r.type==='sell' && FREE_START_CATS.indexOf(r.cat)>-1) ? 0 : (S.tiers[r.cat]||0);
-    var jrCurModel = revIsBookingCat(r.cat) ? 'subscription' : revNormModel(r.revenueModel || 'subscription');
+    var jrCurModel = revNormModel(r.revenueModel || 'subscription');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.name)+'</b> '+joinStatusPill(r.status)+'<br />'
       + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+esc(r.phone) : '')+'</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>'+esc(r.bizName)+'</b></span><br />' : '')
@@ -20246,7 +20223,7 @@ adminGrants = function(){
   var rows = (S.businesses || []).slice();
   if(!rows.length) return h;
   h += '<div class="sec-head"><h2>الاشتراك والعمولة المعتمدة لكل نشاط — قرار المالك بس</h2><span class="line"></span></div>'
-    + '<p class="muted" style="margin-top:0">غيّر قيمة اشتراك أي نشاط أو نسبة عمولته في أي وقت من هنا — ولو خلّيت العمولة صفر، الصفر ده قرارك انت وبيتسجل. الحجوزات بالاشتراك بس، والعمولة على الشراء الأونلاين بس.</p><div class="grid" style="gap:10px">';
+    + '<p class="muted" style="margin-top:0">غيّر نموذج إيراد أي نشاط (اشتراك أو عمولة أو الاتنين) وقيمته في أي وقت من هنا — ولو خلّيت العمولة صفر، الصفر ده قرارك انت وبيتسجل. العمولة بتتراكم على المدفوعات اللي بتتم جوه التطبيق بس (الشراء الأونلاين وحجوزات التأجير).</p><div class="grid" style="gap:10px">';
   rows.forEach(function(b){
     var w14OwnerName = '';
     try{ w14OwnerName = (typeof w4BizOwnerName === 'function') ? (w4BizOwnerName(b) || '') : ''; }catch(e){}
@@ -21473,7 +21450,7 @@ function saveCommSettings(){
      local mirror updates only after the server confirms. */
   apiPost('/admin/config', {key:'global_commission_rate', value:{percent: v}}).then(function(){
     S.settings.commissionRate = v;
-    addLog('حدّد المالك نسبة عمولة الشراء الأونلاين العامة: '+v+'% — تُطبق على الأقسام الشرائية لأي نشاط من غير نسبة خاصة معتمدة له، والحجوزات بالاشتراك بس بلا عمولة.');
+    addLog('حدّد المالك نسبة عمولة الشراء الأونلاين العامة: '+v+'% — تُطبق على الأقسام الشرائية لأي نشاط من غير نسبة خاصة معتمدة له؛ وأقسام الحجوزات/التواصل افتراضيها صفر.');
     saveState();
     if(typeof w4SyncConfig === 'function') w4SyncConfig();
     render();
@@ -21523,7 +21500,7 @@ function adminComm(){
   h += '<div class="sec-head"><h2>اشتراك وعمولة كل نشاط — اعتماد المالك</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
     var cmModel = bizRevenueModel(b);
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(revIsBookingCat(b.cat) ? ' (قسم حجوزات/تواصل — العمولة لا تُطبق عليه)' : '')+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span></div>'
       + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<span id="cm-comm-wrap-'+b.id+'"'+(revHasComm(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">عمولة (%) <input id="cm-rate-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+bizCommRate(b)+'" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
@@ -21845,12 +21822,12 @@ function adsHomeHTML(){
   var changed = false;
   live.forEach(function(a){ if(adCountImp(a)){ changed = true; trackSilent('adview', 'مشاهدة إعلان «'+a.title+'» في الرئيسية', 'المعلن: '+(bizOf(a.biz) ? bizOf(a.biz).name : (a.ownerName||''))); } });
   if(changed) saveState();
-  /* فصل المجموعتين: المجانية بوسم «إعلان» بس، والمدفوعة بوسم «ممول» */
+  /* فصل المجموعتين: العادية بوسم «إعلان» بس، والمدفوعة بوسم «ممول» */
   var free = live.filter(function(a){ return a.isFree; });
   var paid = live.filter(function(a){ return !a.isFree; });
   var h = '';
   if(free.length){
-    h += '<div class="sec-head"><h2>إعلانات</h2><span class="line"></span><p>إعلانات مجانية معتمدة من مالك المنصة</p></div>'
+    h += '<div class="sec-head"><h2>إعلانات</h2><span class="line"></span><p>إعلانات معتمدة من مالك المنصة</p></div>'
       + '<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));margin-top:16px">';
     free.forEach(function(a){ h += adCardHTML(a, 'إعلان'); });
     h += '</div>';
@@ -21874,7 +21851,7 @@ function adsCatHTML(catId){
   var changed = false;
   live.forEach(function(a){ if(adCountImp(a)){ changed = true; trackSilent('adview', 'مشاهدة إعلان «'+a.title+'» داخل قسم '+(catOf(catId)?catOf(catId).name:''), 'المعلن: '+(bizOf(a.biz) ? bizOf(a.biz).name : (a.ownerName||''))); } });
   if(changed) saveState();
-  /* فصل المجموعتين داخل القسم أيضًا: مجانية «إعلان» بس، ومدفوعة «ممول» */
+  /* فصل المجموعتين داخل القسم أيضًا: عادية «إعلان» بس، ومدفوعة «ممول» */
   var free = live.filter(function(a){ return a.isFree; });
   var paid = live.filter(function(a){ return !a.isFree; });
   var h = '';
@@ -22513,7 +22490,7 @@ function submitListing(kind){
   /* الإعلان يمر عبر الخادم: يُرسل POST /ads — والحفظ المحلي وحده لا يكفي
      ولا يُنشئ إعلان. R35 F-Ads (D-05): الإعلان مدفوع عند الإنشاء — باقة
      + طريقة دفع + رقم إيصال؛ بلا إيصال لا يُرسل. إعلان العقارات معفي
-     (مجاني — تحت اشتراك/عمولة التاجر، بلا رسم لكل إعلان). */
+     (بلا رسم لكل إعلان — التواصل مجاني للعميل والتاجر بيدفع اشتراك). */
   var srvAuthed = (typeof getToken === 'function' && getToken() && typeof accountActive === 'function' && accountActive());
   if(srvAuthed){
     /* R35 F-Ads (D2-D6, D-S3-04, D-05, R35-SCOPE): the listing goes
@@ -22691,7 +22668,7 @@ function carsExtraHTML(){
   }
   h += '<div class="sec-head"><h2>عندك عربية للبيع؟ أضفها هنا</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">حط السعر والوصف والمميزات ورقم التواصل — إعلانك يروح للإدارة الأول ومش بيظهر غير بعد اعتمادها.</p>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم ومجاني</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. إعلانات السيارات (مستعملة وجديدة) بلا رسم نشر — تحت اشتراك/عمولة التاجر، زي العقارات.</span></div>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. التواصل مع المعلن مجاني للعميل؛ وإعلانات السيارات (مستعملة وجديدة) بلا رسم نشر — التاجر بيدفع اشتراكه الشهري، زي العقارات.</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="car-title">العنوان *</label><input id="car-title" placeholder="مثال: هيونداي إلنترا 2018" /></div>'
     + '<div class="field"><label for="car-cond">حالة العربية *</label><select id="car-cond" onchange="var t=document.getElementById(\'car-type\'); if(t) t.value = (this.value===\'new\' ? \'سيارات جديدة\' : \'سيارات ومركبات\');"><option value="used"'+(f!=='new'?' selected':'')+'>مستعملة</option><option value="new"'+(f==='new'?' selected':'')+'>جديدة (زيرو)</option></select></div>'
@@ -22730,10 +22707,11 @@ function submitCarListing(){
      تمامًا (submitListing) — الحفظ المحلي وحده لا يُنشئ إعلانًا. */
   var srvAuthed = (typeof getToken === 'function' && getToken() && typeof accountActive === 'function' && accountActive());
   if(!srvAuthed){ toast('سجّل حسابك وفعّله الأول لنشر إعلان سيارة.', true); return; }
-  /* قسم السيارات — مجاني (أحمد 2026-12-09): إعلانات السيارات
+  /* قسم السيارات — بلا رسم نشر (أحمد 2026-12-09): إعلانات السيارات
      المستعملة والجديدة بلا رسم نشر (زي العقارات) — بلا باقة ولا
-     دفع ولا إيصال؛ نفس جسم إعلان العقارات المجاني (package
-     'weekly' بسعر 0). حالة العربية من القائمة بتحدد النوع. */
+     دفع ولا إيصال؛ نفس جسم إعلان العقارات (package
+     'weekly' بسعر 0) — التواصل مجاني للعميل والتاجر بيدفع اشتراك.
+     حالة العربية من القائمة بتحدد النوع. */
   if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جاري إرسال إعلانك — انتظر لحظة.', true); return; }
   var carCond = v('car-cond') || 'used';
   if(carCond==='new') carType = 'سيارات جديدة';
@@ -23228,7 +23206,7 @@ adminJoinRequests = function(){
   /* عمولة الموظف على التجار اللي جابهم — قائمة الموظفين للجالب. */
   try{ if(typeof empCommEnsureEmployees === 'function') empCommEnsureEmployees(); }catch(e){}
   var list = joinStore().filter(function(r){ return !(r.type==='deliver' && !r.serverJoinSent); });
-  var h = '<p class="muted" style="margin-top:0">طلبات المستخدمين للانضمام (بيع على المنصة / توصيل طلبات). الاعتماد أو الرفض قرارك اليدوي بس — لا يُفعَّل أي حساب لوحده. <b>ومع كل اعتماد أنت من يحدد بنفسك قيمة الاشتراك الشهري ونسبة عمولة الشراء الأونلاين لهذا النشاط</b> — حتى لو النسبة صفر، الاعتماد ييجي منك هنا ويتسجل باسمك ووقته. الحجوزات بالاشتراك بس، والعمولة على الشراء الأونلاين بس.</p>';
+  var h = '<p class="muted" style="margin-top:0">طلبات المستخدمين للانضمام (بيع على المنصة / توصيل طلبات). الاعتماد أو الرفض قرارك اليدوي بس — لا يُفعَّل أي حساب لوحده. <b>ومع كل اعتماد أنت من يحدد بنفسك قيمة الاشتراك الشهري ونسبة عمولة الشراء الأونلاين لهذا النشاط</b> — حتى لو النسبة صفر، الاعتماد ييجي منك هنا ويتسجل باسمك ووقته. نموذج الإيراد مفتوح لكل تاجر بقرارك، والعمولة بتتراكم على المدفوعات اللي بتتم جوه التطبيق بس.</p>';
   if(!list.length) return h + '<div class="empty">لا توجد طلبات انضمام بعد.</div>';
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(r){
@@ -23244,7 +23222,7 @@ adminJoinRequests = function(){
     /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — الجالب
        المختار يُستعاد من JR_FORM بعد أي إعادة رسم. */
     var jrRecVal = (jrSaved && jrSaved.recruiter !== undefined && jrSaved.recruiter !== null) ? jrSaved.recruiter : (r.recruiterId || '');    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
-    var jrCurModel = revIsBookingCat(r.cat) ? 'subscription' : revNormModel((jrSaved && jrSaved.model) || r.revenueModel || 'subscription');
+    var jrCurModel = revNormModel((jrSaved && jrSaved.model) || r.revenueModel || 'subscription');
       + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + esc(r.phone) : '') + '</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>' + esc(r.bizName) + '</b></span><br />' : '')
       + (r.type === 'sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>' + esc(catOf(r.cat).name) + '</b></span><br />' : '')
@@ -34095,7 +34073,7 @@ function w6AdToListing(a){
   var itemPrice = isListing ? Number(a.itemPrice || 0) : 0;
   return {
     id: 'srvad-' + a.id, serverAdId: a.id, fromServerAd: true,
-    kind: a.cat || 'classified', type: (a.type || (a.isFree ? 'إعلان مجاني' : 'إعلان ممول')),
+    kind: a.cat || 'classified', type: (a.type || (a.isFree ? 'إعلان' : 'إعلان ممول')),
     title: (a.title || ''), price: itemPrice, hidePrice: !isListing || !(itemPrice > 0),
     isSponsored: !isListing,
     size: (a.sizeSqm != null ? a.sizeSqm : null), areaName: (a.zone ? w6ZoneLabel(a.zone) : 'الكل'), desc: (a.description || a.text || ''), features: (a.features || ''),
@@ -35106,7 +35084,7 @@ if(__w6orig_adminAdsReview){
         owner: adPublicOwnerName(b ? b.name : (a.ownerName || 'اسم المعلن غير مسجل')), status: stMap[a.status] || 'pending',
         mine: false, color: '#8a3c20', rejectReason: (a.status === 'rejected' && a.reviewNote) ? a.reviewNote : '', time: pub.startDate || '',
         /* D-05: حالة دفع الباقة (للحملات والإعلانات المدفوعة) — إعلانات
-           العقارات مجانية (بلا رسم لكل إعلان). */
+           العقارات بلا رسم لكل إعلان (التواصل مجاني للعميل والتاجر بيدفع اشتراك). */
         paymentStatus: a.paymentStatus || pub.paymentStatus || 'unpaid',
         receiptNumber: a.receiptNumber || pub.receiptNumber || ''
       });

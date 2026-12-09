@@ -9,8 +9,8 @@
 //   T2  approve single section + revenueModel 'subscription' +
 //       amountMonthly -> approved, one row, subscription terms stored
 //   T3  approve 'commission' + amountMonthly -> 400
-//   T4  approve cars vendor with revenueModel 'both' -> 400
-//       (non-order section: subscription only)
+//   T4  approve cars vendor with revenueModel 'both' -> 200
+//       (Ahmed 2026-12-09: model open for every section)
 //   T5  product in another section -> 400; own section -> 201
 //   T6  moving a product to another section (PATCH) -> 400
 //   T7  bookable resource in another section -> 400
@@ -139,13 +139,16 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
     expect(res.status).toBe(400);
   });
 
-  it('T4 — approve cars vendor with revenue model both -> 400 (non-order section)', async () => {
+  it('T4 — approve cars vendor with revenue model both -> 200 (model open for every section, Ahmed 2026-12-09)', async () => {
     const v = await createPendingVendor('ورشة القسم الواحد — اختبار 4', 'cars');
     const res = await req('POST', `/vendors/${v.id}/approve`, owner, {
       categoryId: cats['cars'], revenueModel: 'both',
       amountMonthly: 400, commissionPercent: 5,
     });
-    expect(res.status).toBe(400);
+    expect([200, 201]).toContain(res.status);
+    expect((res.body as any).vendor.revenueModel).toBe('both');
+    expect(Number((res.body as any).vendor.commissionPercent)).toBe(5);
+    expect((res.body as any).subscription).toBeTruthy();
   });
 
   it('T5 — product in another section -> 400; own section -> 201', async () => {
