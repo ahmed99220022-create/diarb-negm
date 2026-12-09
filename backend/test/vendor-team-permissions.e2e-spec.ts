@@ -1,0 +1,247 @@
+// Round-2 audit B-1 — vendor team members (spec §27 item 8: staff log in
+// with their OWN account linked to the vendor, passwords never shared).
+// Real HTTP against $API_BASE (default http://localhost:3000), seeded DB.
+// OWNER_PASSWORD + SEED_DEFAULT_PASSWORD env.
+//
+// Before the fix no authorization check read vendor_team_members at all:
+// a receptionist with orders.view got 403 'Not your order' on his own
+// vendor's orders and an empty GET /orders list — even with a normal
+// (non-temp) password and even after changing a temp password (the
+// temp-password guard 403 'Password change required' is a real but
+// separate mechanism). The fix wires team rows into the commerce
+// read/act helpers + a vendor-scoped fallback in PermissionsGuard.
+// Deliberate boundary (NOT changed): confirming a payment receipt stays
+// owner-or-admin only at the service layer ('Only the vendor can confirm
+// receipt') — a financial act, not a read.
+const BASE = process.env.API_BASE || 'http://localhost:3000';
+jest.setTimeout(30000);
+
+async function req(method: string, path: string, token?: string, payload?: unknown) {
+  const res = await fetch(BASE + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+  });
+  const body = await res.json().catch(() => ({}));
+  return { status: res.status, body };
+}
+
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required');
+  return pw;
+}
+
+async function loginAs(phone: string): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+async function ownerToken(): Promise<string> {
+  const ownerPassword = process.env.OWNER_PASSWORD;
+  if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required');
+  const { status, body } = await req('POST', '/auth/login', undefined, {
+    phone: '01000000000',
+    password: ownerPassword,
+  });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
+let SEQ = 0;
+async function freshUser(): Promise<{ phone: string; id: string; token: string }> {
+  SEQ += 1;
+  const phone = `015${String(Date.now() % 1000).padStart(3, '0')}${String(SEQ).padStart(5, '0')}`;
+  const r = await req('POST', '/auth/register', undefined, {
+    phone, password: 'TestPass2026!', fullName: `موظف فريق أ2 ${SEQ} تدقيق`,
+  });
+  expect(r.status).toBe(201);
+  expect((r.body as any).code).toBeTruthy();
+  const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: (r.body as any).code });
+  expect([200, 201]).toContain(v.status);
+  expect((v.body as any).token).toBeTruthy();
+  return { phone, id: (r.body as any).id, token: (v.body as any).token };
+}
+
+async function makeVendor(ownerUser: { token: string }, name: string, cats: any): Promise<{ id: string; productId: string }> {
+  const v = await req('POST', '/vendors', ownerUser.token, {
+    nameAr: name, categoryId: cats.pharmacies, phone: '01000000003',
+    city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
+    paymentDetails: {
+      wallets: { vodafone: '01044444444' }, walletNames: { vodafone: name },
+      instapay: 'audit-teamfix@instapay', instapayName: name,
+    },
+  });
+  expect([200, 201]).toContain(v.status);
+  const vid = (v.body as any).id;
+  expect(vid).toBeTruthy();
+  const admin = await ownerToken();
+  const ap = await req('POST', `/vendors/${vid}/approve`, admin, {
+    categoryId: cats.pharmacies, revenueModel: 'subscription', amountMonthly: 300, commissionPercent: 0,
+  });
+  expect([200, 201]).toContain(ap.status);
+  const sub = await req('POST', `/subscriptions/vendor/${vid}/submit-receipt`, ownerUser.token, {
+    method: 'instapay', receiptNumber: `A2B1-SUB-${vid.slice(0, 8)}`, amount: 300,
+  });
+  expect([200, 201]).toContain(sub.status);
+  const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, {});
+  expect([200, 201]).toContain(cf.status);
+  const p = await req('POST', `/vendors/${vid}/products`, ownerUser.token, {
+    nameAr: 'فيتامين سي فريق', categoryId: cats.pharmacies, price: 60, stock: 20, kind: 'product',
+  });
+  expect([200, 201]).toContain(p.status);
+  expect((p.body as any).id).toBeTruthy();
+  return { id: vid, productId: (p.body as any).id };
+}
+
+describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
+  let admin: string;
+  let customer: string;
+  let cats: any;
+  let vendorA: { id: string; productId: string };
+  let vendorB: { id: string; productId: string };
+  let ownerA: { phone: string; id: string; token: string };
+  let orderA: any;
+  let orderB: any;
+  let m1: { phone: string; id: string; token: string };
+  let m1RowId: string;
+
+  beforeAll(async () => {
+    admin = await ownerToken();
+    customer = await loginAs('01000000003');
+    const c = await req('GET', '/categories', customer);
+    expect(c.status).toBe(200);
+    cats = Object.fromEntries((c.body as any[]).map((x: any) => [x.slug, x.id]));
+    expect(cats.pharmacies).toBeTruthy();
+    ownerA = await freshUser();
+    const ownerB = await freshUser();
+    vendorA = await makeVendor(ownerA, 'صيدلية فريق إصلاح أ2', cats);
+    vendorB = await makeVendor(ownerB, 'صيدلية فريق إصلاح ب2', cats);
+    const o1 = await req('POST', '/orders', customer, {
+      vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(o1.status);
+    orderA = o1.body;
+    const o2 = await req('POST', '/orders', customer, {
+      vendorId: vendorB.id, items: [{ productId: vendorB.productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(o2.status);
+    orderB = o2.body;
+    // view-only member on vendor A
+    m1 = await freshUser();
+    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      userId: m1.id, role: 'receptionist', permissions: ['orders.view'],
+    });
+    expect([200, 201]).toContain(tm.status);
+    m1RowId = (tm.body as any).id;
+    expect(m1RowId).toBeTruthy();
+  });
+
+  it('T1 — view-only team member reads his vendor order (200) and sees it in GET /orders', async () => {
+    const one = await req('GET', `/orders/${orderA.id}`, m1.token);
+    expect(one.status).toBe(200);
+    expect((one.body as any).id).toBe(orderA.id);
+    const lst = await req('GET', '/orders', m1.token);
+    expect(lst.status).toBe(200);
+    expect(((lst.body as any[]) ?? []).some((o: any) => o.id === orderA.id)).toBe(true);
+  });
+
+  it('T2 — view-only member still cannot create a product (403)', async () => {
+    const p = await req('POST', `/vendors/${vendorA.id}/products`, m1.token, {
+      nameAr: 'x', categoryId: cats.pharmacies, price: 1,
+    });
+    expect(p.status).toBe(403);
+  });
+
+  it('T3 — no-permission member: 403 on the order, absent from the list', async () => {
+    const m2 = await freshUser();
+    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      userId: m2.id, role: 'staff', permissions: [],
+    });
+    expect([200, 201]).toContain(tm.status);
+    const one = await req('GET', `/orders/${orderA.id}`, m2.token);
+    expect(one.status).toBe(403);
+    const lst = await req('GET', '/orders', m2.token);
+    expect(lst.status).toBe(200);
+    expect(((lst.body as any[]) ?? []).some((o: any) => o.id === orderA.id)).toBe(false);
+  });
+
+  it('T4 — member of vendor A cannot read vendor B order (403, absent)', async () => {
+    const one = await req('GET', `/orders/${orderB.id}`, m1.token);
+    expect(one.status).toBe(403);
+    const lst = await req('GET', '/orders', m1.token);
+    expect(lst.status).toBe(200);
+    expect(((lst.body as any[]) ?? []).some((o: any) => o.id === orderB.id)).toBe(false);
+  });
+
+  it('T5 — temp-password member: guard 403 first, reads after changing the password', async () => {
+    const m3 = await freshUser();
+    const rst = await req('POST', `/admin/users/${m3.id}/reset-password`, admin, {});
+    expect([200, 201]).toContain(rst.status);
+    const temp = (rst.body as any).tempPassword as string;
+    expect(temp).toBeTruthy();
+    expect((rst.body as any).mustChangePassword).toBe(true);
+    const l0 = await req('POST', '/auth/login', undefined, { phone: m3.phone, password: temp });
+    expect([200, 201]).toContain(l0.status);
+    const tempToken = (l0.body as any).token as string;
+    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      userId: m3.id, role: 'receptionist', permissions: ['orders.view'],
+    });
+    expect([200, 201]).toContain(tm.status);
+    const blocked = await req('GET', `/orders/${orderA.id}`, tempToken);
+    expect(blocked.status).toBe(403);
+    expect(JSON.stringify(blocked.body)).toContain('Password change required');
+    const ch = await req('POST', '/auth/change-password', tempToken, {
+      currentPassword: temp, newPassword: 'ChangedPass2026!',
+    });
+    expect([200, 201]).toContain(ch.status);
+    expect((ch.body as any).changed).toBe(true);
+    const l2 = await req('POST', '/auth/login', undefined, { phone: m3.phone, password: 'ChangedPass2026!' });
+    expect([200, 201]).toContain(l2.status);
+    const one = await req('GET', `/orders/${orderA.id}`, (l2.body as any).token);
+    expect(one.status).toBe(200);
+  });
+
+  it('T6 — confirm stays owner-only: member with orders.confirm_payment gets the service 403, owner confirms', async () => {
+    const m4 = await freshUser();
+    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      userId: m4.id, role: 'receptionist', permissions: ['orders.view', 'orders.confirm_payment'],
+    });
+    expect([200, 201]).toContain(tm.status);
+    const o = await req('POST', '/orders', customer, {
+      vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(o.status);
+    const rc = await req('POST', `/orders/${(o.body as any).id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: `A2B1-RC-${(o.body as any).id.slice(0, 8)}`, amount: 60,
+    });
+    expect([200, 201]).toContain(rc.status);
+    const one = await req('GET', `/orders/${(o.body as any).id}`, m4.token);
+    expect(one.status).toBe(200);
+    const cf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m4.token, {});
+    expect(cf.status).toBe(403);
+    expect(JSON.stringify(cf.body)).toContain('Only the vendor can confirm receipt');
+    const ownerCf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, ownerA.token, {});
+    expect([200, 201]).toContain(ownerCf.status);
+    expect((ownerCf.body as any).status).toBe('confirmed');
+  });
+
+  it('T7 — deactivated member loses access (403 + absent from list)', async () => {
+    const upd = await req('PATCH', `/vendors/${vendorA.id}/team/${m1RowId}`, ownerA.token, { status: 'inactive' });
+    expect([200, 201]).toContain(upd.status);
+    const one = await req('GET', `/orders/${orderA.id}`, m1.token);
+    expect(one.status).toBe(403);
+    const lst = await req('GET', '/orders', m1.token);
+    expect(lst.status).toBe(200);
+    expect(((lst.body as any[]) ?? []).some((o: any) => o.id === orderA.id)).toBe(false);
+  });
+});

@@ -31,6 +31,7 @@ import {
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer, RoleEntity,
+  VendorTeamMember,
   vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES,
   normalizeOutingsSubtype, OUTINGS_SUBTYPE_MAX_LEN,
 } from '../entities';
@@ -1127,9 +1128,27 @@ export class CommerceService {
    *  equal the row's vendor. The blanket `user.employeeId` bypass is
    *  gone: an employeeId in the JWT used to open ANY order/booking
    *  platform-wide. Admins pass (the DB-role check is the caller's). */
+  /** Round-2 audit B-1 — vendor team membership (spec §27 item 8: staff
+   *  log in with their OWN account linked to the vendor, passwords are
+   *  never shared). An ACTIVE vendor_team_members row whose permissions
+   *  include the required permission grants that vendor's rows to the
+   *  member — INDEPENDENT of his effective (platform) permissions, which
+   *  never carried team membership: before this fix no authorization
+   *  check read vendor_team_members at all, so a receptionist with
+   *  orders.view got 403 'Not your order' on his own vendor's orders
+   *  (and an empty list). The row is vendor-scoped by construction, and
+   *  inactive rows grant nothing. */
+  private async teamMemberHasPerm(userId: string, vendorId: string | null, perm: string): Promise<boolean> {
+    if (!vendorId) return false;
+    const row = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { userId, vendorId, status: 'active' },
+    });
+    return !!row && Array.isArray(row.permissions) && row.permissions.includes(perm);
+  }
   private async employeeMayReadVendor(user: AuthedUser, vendorId: string | null, viewPerm: string): Promise<boolean> {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
+    if (await this.teamMemberHasPerm(user.id, vendorId, viewPerm)) return true;
     const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*')) return true;
     if (!permissions.includes(viewPerm)) return false;
@@ -1148,6 +1167,7 @@ export class CommerceService {
   private async employeeMayActOnVendor(user: AuthedUser, vendorId: string | null, perm: string): Promise<boolean> {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
+    if (await this.teamMemberHasPerm(user.id, vendorId, perm)) return true;
     const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*')) return true;
     if (!permissions.includes(perm)) return false;
@@ -1190,6 +1210,16 @@ export class CommerceService {
     const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
     if (scopeVendorId && (permissions.includes('*') || permissions.includes(viewPerm)) && !ids.includes(scopeVendorId)) {
       ids.push(scopeVendorId);
+    }
+    // Round-2 audit B-1: vendors the caller serves as an ACTIVE team
+    // member with this view permission (vendor-scoped, never platform-wide).
+    const teamRows = await this.ds.getRepository(VendorTeamMember).find({
+      where: { userId: user.id, status: 'active' },
+    });
+    for (const row of teamRows) {
+      if (Array.isArray(row.permissions) && row.permissions.includes(viewPerm) && !ids.includes(row.vendorId)) {
+        ids.push(row.vendorId);
+      }
     }
     return ids;
   }
