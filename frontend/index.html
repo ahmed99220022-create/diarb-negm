@@ -2950,6 +2950,9 @@ function w8AddToCart(pid, btn){
   var _pp = null; try{ _pp = prodOf(pid); }catch(e){}
   var _bb = _pp ? bizOf(_pp.biz) : null;
   if(_bb && _bb.cat==='gov'){ toast('هذا القسم دليل إرشادي بس — لا بيع فيه.', true); return; }
+  /* إعادة الجدولة (2026-12-09): التاجر المقفول (closedStatus.closed)
+     ماينفعش الطلب منه — زرار «أضف للسلة» مقفول برسالة واضحة. */
+  if(_bb && _bb.closedStatus && _bb.closedStatus.closed){ toast('المحل مغلق حاليًا — ماينفعش الطلب منه دلوقتي.', true); return; }
   if(_bb && _bb.cat==='fashion' && w8SizeOptions(_pp) && !_sz){ toast('اختر المقاس الأول.', true); return; }
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:'', size:_sz||''}); }catch(e){}
@@ -3448,14 +3451,26 @@ function bookingHTML(b){
     + '</div></div>'
     + '<div class="field"><label>أسعار '+placeWord+'</label><div class="small" style="padding-top:6px">نهاري (قبل '+fmtHour(f.nightFrom)+'): <b class="price">'+(f.dayPrice!=null && Number(f.dayPrice)>0 ? egp(f.dayPrice) : '…')+'</b> / ساعة<br />ليلي (من '+fmtHour(f.nightFrom)+'): <b class="price">'+(f.nightPrice!=null && Number(f.nightPrice)>0 ? egp(f.nightPrice) : '…')+'</b> / ساعة</div></div>'
     + '</div>';
+  /* إعادة الجدولة (2026-12-09): التاجر المقفول — كل الأوقات مقفولة
+     وتظهر رسالة الإغلاق بدل جدول الأوقات؛ وساعات عمل التاجر من رد
+     التوافر تقفل الساعات برّه النطاق حتى لو المورد نفسه فاتح. */
+  var _bkRes = null;
+  try{ (W3.resources||[]).forEach(function(r){ if(r.vendorId===b.id && (r.type==='field' || r.type==='outings')) _bkRes = r; }); }catch(e){}
+  var _bkAv = (_bkRes && typeof w6ClosedEntry==='function') ? w6ClosedEntry(_bkRes.id, BK.date) : null;
+  if(_bkAv && _bkAv.vendorClosed){
+    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('info')+'<span><b>المحل مغلق حاليًا.</b> '+esc(w6ClosedMsg(_bkAv))+'</span></div>';
+    return h;
+  }
   h += '<div class="field" style="margin-top:14px"><label>الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار</label><div class="slot-grid">';
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var booked = slotBooked(b.id, BK.date, hr);
     var off = f.disabledSlots.indexOf(hr)>-1;
     var sel = BK.start!==null && hr>=BK.start && hr<BK.start+BK.hours;
     var past = BK.date===dateISO(0) && bookingDateTime(BK.date, hr) <= new Date();
+    var whOff = (typeof w6HourOutsideWH==='function') ? w6HourOutsideWH(_bkAv, hr) : false;
     if(off) h += '<button type="button" class="slot off" disabled>'+fmtHour(hr)+'<small>مغلقة من إدارة '+placeWord+'</small></button>';
     else if(past) h += '<button type="button" class="slot off" disabled>'+fmtHour(hr)+'<small>انتهى وقتها</small></button>';
+    else if(whOff) h += '<button type="button" class="slot off" disabled>'+fmtHour(hr)+'<small>خارج ساعات العمل</small></button>';
     else if(booked) h += '<button type="button" class="slot booked" disabled>'+fmtHour(hr)+'<small>محجوزة بالفعل</small></button>';
     else h += '<button type="button" class="slot avail'+(sel?' sel':'')+'" onclick="BK.start='+hr+';refreshBkZone()">'+fmtHour(hr)+'<small>'+(slotPrice(f,hr)!=null && Number(slotPrice(f,hr))>0 ? egp(slotPrice(f,hr))+' / ساعة' : 'جاري تحميل السعر…')+'</small></button>';
   }
@@ -3467,7 +3482,7 @@ function bookingHTML(b){
     var rangeOk = true, total = 0;
     for(var k=0;k<BK.hours;k++){
       var hh = BK.start+k;
-      if(hh>=f.closeHour || f.disabledSlots.indexOf(hh)>-1 || slotBooked(b.id, BK.date, hh)) rangeOk = false;
+      if(hh>=f.closeHour || f.disabledSlots.indexOf(hh)>-1 || slotBooked(b.id, BK.date, hh) || ((typeof w6HourOutsideWH==='function') ? w6HourOutsideWH(_bkAv, hh) : false)) rangeOk = false;
       else total += slotPrice(f, hh);
     }
     if(!rangeOk){
@@ -3561,6 +3576,7 @@ function openTableBooking(bizId){
     + '<div class="field"><label for="tb-time">الوقت</label><select id="tb-time">'+times+'</select></div>'
     + '<div class="field"><label for="tb-guests">عدد الأشخاص</label><input id="tb-guests" type="number" min="1" max="30" value="4" /></div>'
     + '</div>'
+    + '<div id="tb-closed-msg"></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="tableDepositScreen(\''+bizId+'\')">متابعة إلى شاشة العربون</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>';
   openModal(h);
   /* R8/B4-e: خانات الوقت تحمل عربون مورد الطاولة من الخادم متى عُرف — بلا «0 ج.م» أبدًا */
@@ -3583,6 +3599,14 @@ function tableDepositScreen(bizId){
   var time = parseInt(document.getElementById('tb-time').value,10);
   var guests = parseInt(document.getElementById('tb-guests').value,10);
   if(!date || isNaN(guests) || guests<1){ toast('أكمل بيانات الحجز (اليوم وعدد الأشخاص).', true); return; }
+  /* إعادة الجدولة (2026-12-09): التاجر المقفول ماينفعش حجز طاولة منه —
+     حارس ثانٍ بعد تعطيل الأوقات في w6TableAvail. */
+  if(b && b.closedStatus && b.closedStatus.closed){ toast('المحل مغلق حاليًا' + (b.closedStatus.messageAr ? ' — ' + b.closedStatus.messageAr : ' — ماينفعش الحجز دلوقتي.'), true); return; }
+  try{
+    var _tbRes = null; (W3.resources||[]).forEach(function(r){ if(r.vendorId===bizId && r.type==='table') _tbRes = r; });
+    var _tbAv = (_tbRes && typeof w6ClosedEntry==='function') ? w6ClosedEntry(_tbRes.id, date) : null;
+    if(_tbAv && _tbAv.vendorClosed){ toast(w6ClosedMsg(_tbAv), true); return; }
+  }catch(e){}
   var dep = S.settings.tableDeposit;
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>عربون حجز الطاولة</h3>'
     + '<div class="kv"><span>المطعم</span><b>'+esc(b.name)+'</b></div>'
@@ -4694,6 +4718,8 @@ function vendorHoursTab(b){
     + '<div class="field"><label for="vh-reason">سبب الإجازة (بيظهر للعميل — اختياري)</label><input id="vh-reason" value="'+esc(b.closedReason||'')+'" placeholder="مثال: سفر" /></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveVendorHours(\''+b.id+'\')">حفظ مواعيد العمل</button>'
     + '<button class="btn btn-ghost" onclick="clearVendorVacation(\''+b.id+'\')">إنهاء الإجازة</button></div>'
+    + ((b.closedFrom && b.closedUntil) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-soft" onclick="loadAffectedBookings(\''+b.id+'\',\''+esc(b.closedFrom)+'\',\''+esc(b.closedUntil)+'\')">عرض المواعيد المتأثرة بالإجازة</button></div>' : '')
+    + '<div id="vh-affected" style="margin-top:14px"></div>'
     + '</section>';
   return h;
 }
@@ -4708,19 +4734,152 @@ function saveVendorHours(bizId){
   if(!days.length){ toast('اختر يوم عمل واحدًا على الأقل.', true); return; }
   if((from && !to) || (!from && to)){ toast('حدد ساعتي الفتح والإغلاق معًا، أو سيبهما فاضيين.', true); return; }
   if((cf && !cu) || (!cf && cu)){ toast('حدد تاريخي بداية الإجازة ونهايتها معًا، أو سيبهما فاضيين.', true); return; }
-  var payload = {workingDays: (days.length === 7 ? null : days), workingHours: (from && to) ? {from: from, to: to} : null, closedFrom: cf || null, closedUntil: cu || null, closedReason: reason || null};
+  if(cf && cu && cu < cf){ toast('تاريخ نهاية الإجازة لازم يكون بعد تاريخ بدايتها.', true); return; }
+  var b0 = (typeof bizOf === 'function') ? bizOf(bizId) : null;
+  var hadClosure = !!(b0 && b0.closedFrom && b0.closedUntil);
+  /* إعادة الجدولة (2026-12-09): أيام وساعات العمل بس تتحفظ بـ PATCH
+     العادي؛ فترة الإجازة (من/إلى + السبب) تتحفظ بـ POST
+     /vendors/:id/emergency-closure — والمسح بنفس المسار بقيم null.
+     بعد حفظ إجازة جديدة تُعرض المواعيد المتأثرة في الفترة على طول. */
+  var payload = {workingDays: (days.length === 7 ? null : days), workingHours: (from && to) ? {from: from, to: to} : null};
   apiPatch('/vendors/' + bizId, payload).then(function(v){
     try{ upsertBizFromServer(v); }catch(e){}
-    render();
-    toast('تم حفظ مواعيد العمل والإجازات.');
+    var afterHours = function(){
+      if(cf && cu){
+        return apiPost('/vendors/' + bizId + '/emergency-closure', {closedFrom: cf, closedUntil: cu, closedReason: reason || null}).then(function(v2){
+          try{ upsertBizFromServer(v2); }catch(e){}
+          render();
+          toast('تم حفظ مواعيد العمل والإجازة — دي المواعيد المتأثرة في فترة الإجازة، انقل كل واحد لمعاد جديد.');
+          loadAffectedBookings(bizId, cf, cu);
+        }).catch(function(err){
+          render();
+          toast(srvErrMsg(err, 'تم حفظ مواعيد العمل، لكن ماقدرناش نحفظ الإجازة — حاول مرة أخرى.'), true);
+        });
+      }
+      if(hadClosure){
+        return apiPost('/vendors/' + bizId + '/emergency-closure', {closedFrom: null, closedUntil: null, closedReason: null}).then(function(v2){
+          try{ upsertBizFromServer(v2); }catch(e){}
+          render();
+          toast('تم حفظ مواعيد العمل وإنهاء الإجازة — محلك مفتوح حسب مواعيد عملك.');
+        }).catch(function(err){
+          render();
+          toast(srvErrMsg(err, 'تم حفظ مواعيد العمل، لكن ماقدرناش نإنهاء الإجازة.'), true);
+        });
+      }
+      render();
+      toast('تم حفظ مواعيد العمل والإجازات.');
+      return null;
+    };
+    return afterHours();
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نحفظ مواعيد العمل — حاول مرة أخرى.'), true); });
 }
 function clearVendorVacation(bizId){
-  apiPatch('/vendors/' + bizId, {closedFrom: null, closedUntil: null, closedReason: null}).then(function(v){
+  /* إنهاء الإجازة عبر مسار الإغلاق الطارئ نفسه (قيم null) — مش PATCH. */
+  apiPost('/vendors/' + bizId + '/emergency-closure', {closedFrom: null, closedUntil: null, closedReason: null}).then(function(v){
     try{ upsertBizFromServer(v); }catch(e){}
     render();
     toast('تم إنهاء الإجازة — محلك مفتوح حسب مواعيد عملك.');
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نإنهاء الإجازة.'), true); });
+}
+/* إعادة جدولة مواعيد العملاء عند إجازة طارئة (2026-12-09) — قايمة
+   المواعيد المتأثرة في فترة الإغلاق (GET /bookings/affected) مع نقل
+   كل موعد لمعاد جديد (حجز: POST /bookings/:id/reschedule — معاينة:
+   PATCH /viewing-requests/:id الموجود من R46)، ونقل جماعي للحجوزات
+   المحددة (POST /bookings/reschedule-batch — الكل بينجح أو الكل
+   بيفشل) مع نقل طلبات المعاينة المحددة كل واحد لوحده. التعارض 409
+   يظهر «الموعد ده محجوز أصلًا». */
+function vhAffectedErrMsg(err){
+  if(err && err.status === 409) return 'الموعد ده محجوز أصلًا — اختر وقتًا تاني.';
+  return srvErrMsg(err, 'ماقدرناش ننقل الموعد — حاول مرة أخرى.');
+}
+function loadAffectedBookings(bizId, from, to){
+  var box = document.getElementById('vh-affected');
+  if(!box){ toast('افتح تبويب «مواعيد العمل والإجازات» الأول.', true); return; }
+  window.__vhAffected = null;
+  window.__vhAffectedRange = {bizId: bizId, from: from, to: to};
+  box.innerHTML = '<p class="small muted">جاري تحميل المواعيد المتأثرة في الفترة…</p>';
+  apiGet('/bookings/affected?vendorId=' + encodeURIComponent(bizId) + '&from=' + encodeURIComponent(from) + '&to=' + encodeURIComponent(to)).then(function(res){
+    renderAffectedBookings(bizId, res);
+  }).catch(function(err){
+    box.innerHTML = '';
+    toast(srvErrMsg(err, 'ماقدرناش نجيب المواعيد المتأثرة — حاول مرة أخرى.'), true);
+  });
+}
+function renderAffectedBookings(bizId, res){
+  var box = document.getElementById('vh-affected');
+  if(!box) return;
+  var items = (res && Array.isArray(res.items)) ? res.items : [];
+  window.__vhAffected = items;
+  if(!items.length){
+    box.innerHTML = '<div class="notice notice-green">'+icon('info')+'<span>مفيش مواعيد متأثرة في الفترة من <b>'+esc(res.from||'')+'</b> إلى <b>'+esc(res.to||'')+'</b> — مفيش حاجة تتنقل.</span></div>';
+    return;
+  }
+  var h = '<div class="notice notice-gold">'+icon('info')+'<span><b>'+items.length+' موعد متأثر</b> في الفترة من <b>'+esc(res.from||'')+'</b> إلى <b>'+esc(res.to||'')+'</b> — اختر معادًا جديدًا لكل موعد وانقله، أو علّم كذا موعد وانقلهم مع بعض بزر «نقل المحدد».</span></div>'
+    + '<div class="grid" style="gap:10px;margin-top:10px">';
+  items.forEach(function(it, i){
+    var num = it.bookingNumber || it.requestNumber || it.id || '';
+    var tm = (it.startTime || '') + (it.endTime ? ' – ' + it.endTime : '');
+    h += '<div class="card row-card"><div class="grow">'
+      + '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="vh-aff-check" data-idx="'+i+'" style="width:17px;height:17px" /> <b class="t">'+esc(it.kindAr || (it.kind === 'viewing' ? 'معاينة' : 'حجز'))+' — '+esc(it.resourceName || '')+'</b></label>'
+      + ' <span class="small muted">'+esc(num)+'</span><br />'
+      + '<span>العميل: <b>'+esc(it.customerName || '—')+'</b>'+(it.customerPhone ? ' — <a href="tel:'+esc(it.customerPhone)+'">'+esc(it.customerPhone)+'</a>' : '')+'</span><br />'
+      + '<span class="small muted">المعاد القديم: '+esc(it.date || '')+' '+esc(tm)+(it.totalPrice != null ? ' — الإجمالي: '+egp(Number(it.totalPrice)||0) : '')+' — الحالة: '+esc(it.status || '')+'</span>'
+      + '<div class="form-grid" style="margin-top:8px"><div class="field"><label for="vh-aff-date-'+i+'">التاريخ الجديد</label><input id="vh-aff-date-'+i+'" type="date" value="'+esc(it.date || '')+'" /></div>'
+      + '<div class="field"><label for="vh-aff-time-'+i+'">الوقت الجديد</label><input id="vh-aff-time-'+i+'" type="time" value="'+esc(it.startTime || '')+'" /></div></div>'
+      + '</div><div class="row-actions"><button class="btn btn-green btn-sm" onclick="rescheduleAffectedRow(\''+bizId+'\','+i+')">نقل الموعد</button></div></div>';
+  });
+  h += '</div>'
+    + '<div class="form-actions" style="margin-top:12px"><button class="btn btn-green" onclick="rescheduleAffectedBatch(\''+bizId+'\')">نقل المحدد</button><span class="small muted">ينقل كل المواعيد المعلَّمة — كل واحد لمعاده الجديد المكتوب جنبه.</span></div>';
+  box.innerHTML = h;
+}
+function vhAffectedRowValues(i){
+  var date = ((document.getElementById('vh-aff-date-' + i)||{}).value || '').trim();
+  var startTime = ((document.getElementById('vh-aff-time-' + i)||{}).value || '').trim();
+  return {date: date, startTime: startTime};
+}
+function vhAffectedMoveOne(it, date, startTime){
+  if(it.kind === 'viewing') return apiPatch('/viewing-requests/' + it.id, {date: date, startTime: startTime});
+  return apiPost('/bookings/' + it.id + '/reschedule', {date: date, startTime: startTime});
+}
+function vhAffectedReload(){
+  var r = window.__vhAffectedRange;
+  if(r) loadAffectedBookings(r.bizId, r.from, r.to);
+}
+function rescheduleAffectedRow(bizId, i){
+  var items = window.__vhAffected || [];
+  var it = items[i];
+  if(!it){ toast('الموعد ده مبقاش موجود — حدّث القايمة.', true); return; }
+  var v = vhAffectedRowValues(i);
+  if(!v.date || !v.startTime){ toast('اختر التاريخ والوقت الجديدين الأول.', true); return; }
+  vhAffectedMoveOne(it, v.date, v.startTime).then(function(){
+    toast('تم نقل الموعد إلى '+v.date+' الساعة '+v.startTime+'.');
+    try{ if(typeof w3RefreshAll === 'function') w3RefreshAll().catch(function(){}); }catch(e){}
+    vhAffectedReload();
+  }).catch(function(err){ toast(vhAffectedErrMsg(err), true); });
+}
+function rescheduleAffectedBatch(bizId){
+  var items = window.__vhAffected || [];
+  var checked = [];
+  document.querySelectorAll('.vh-aff-check:checked').forEach(function(c){ var idx = parseInt(c.getAttribute('data-idx'), 10); if(!isNaN(idx) && items[idx]) checked.push(idx); });
+  if(!checked.length){ toast('علّم موعد واحد على الأقل الأول.', true); return; }
+  for(var k = 0; k < checked.length; k++){
+    var v = vhAffectedRowValues(checked[k]);
+    if(!v.date || !v.startTime){ toast('اكتب التاريخ والوقت الجديدين لكل موعد معلَّم الأول.', true); return; }
+  }
+  var bookings = [], viewings = [];
+  checked.forEach(function(idx){
+    var it = items[idx], vv = vhAffectedRowValues(idx);
+    if(it.kind === 'viewing') viewings.push({it: it, date: vv.date, startTime: vv.startTime});
+    else bookings.push({bookingId: it.id, date: vv.date, startTime: vv.startTime});
+  });
+  var jobs = [];
+  if(bookings.length) jobs.push(apiPost('/bookings/reschedule-batch', {vendorId: bizId, moves: bookings}));
+  viewings.forEach(function(vw){ jobs.push(vhAffectedMoveOne(vw.it, vw.date, vw.startTime)); });
+  Promise.all(jobs).then(function(){
+    toast('تم نقل '+checked.length+' موعد للمواعيد الجديدة.');
+    try{ if(typeof w3RefreshAll === 'function') w3RefreshAll().catch(function(){}); }catch(e){}
+    vhAffectedReload();
+  }).catch(function(err){ toast(vhAffectedErrMsg(err), true); });
 }
 /* ================= إدارة فريق صاحب النشاط — موظفون بصلاحيات محددة =================
    صاحب النشاط لا يشارك كلمة مروره أبدًا: كل عضو فريق يدخل بحسابه الخاص
@@ -5301,7 +5460,7 @@ function vendorBookings(b, isField){
         + w47BookingContactHTML(bk)
         + w3VendorBookingBalanceHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.paymentStatus==='pending_cod' ? 'كاش بالكامل عند الحضور — '+egp(bk.total)+' — بانتظار تأكيدك استلام الكاش من زر «تم استلام الكاش»' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد'))))+' — اتعمل: '+esc(bk.created)+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button>' + vendorReschedBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + vendorReschedBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -5326,7 +5485,7 @@ function vendorBookings(b, isField){
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
         + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' '+(bk.balanceMethod==='cash_on_delivery' ? 'كاش عند الحضور — أكّد استلامه من زر «تم استلام باقي الكاش»' : 'بانتظار تحويل العميل') : (bk.paymentStatus==='pending_cod' ? 'كاش بالكامل عند الحضور — '+egp(bk.total)+' — بانتظار تأكيدك استلام الكاش' : 'غير مدفوع بعد'))))+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button>' + vendorReschedBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + vendorReschedBtnHTML(bk) + '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button></div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -5341,7 +5500,7 @@ function vendorBookings(b, isField){
       + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
       + w47BookingContactHTML(tb)
       + '</div>'
-      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button><button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
+      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button>' + vendorReschedBtnHTML(tb) + '<button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : (tb.status==='confirmed' ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button>' + vendorReschedBtnHTML(tb) + '<button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button></div>' : ''))
       + '</div>';
   });
   return h + '</div>';
@@ -5380,6 +5539,59 @@ function vendorCancelHallBooking(id){
   addLog('ألغى صاحب القاعة الحجز '+bk.no+' من لوحته — حُرّرت الفترة للمستخدمين.');
   saveState(); render();
   toast('تم إلغاء الحجز '+bk.no+' وتحرير فترته — يمكن لمستخدم آخر حجزها الآن.');
+}
+/* إعادة جدولة حجز حي من لوحة التاجر (2026-12-09) — بس للحجز المؤكد
+   أو بانتظار تأكيد استلام الدفع، وبلا زر أصلًا للحجز المحلي (بلا
+   serverId) أو الملغي أو بانتظار الدفع. POST /bookings/:id/reschedule
+   — التعارض 409 يظهر «الموعد ده محجوز أصلًا». */
+function vendorReschedBtnHTML(bk){
+  if(!bk || !bk.serverId) return '';
+  if(bk.status !== 'confirmed' && bk.status !== 'awaiting_payment_confirmation') return '';
+  return '<button class="btn btn-soft btn-sm" onclick="openVendorBookingReschedule(\''+bk.id+'\')">إعادة جدولة</button>';
+}
+function vendorBkStartTime(bk){
+  if(bk.startTime) return String(bk.startTime).slice(0, 5);
+  var h = (bk.start != null ? bk.start : bk.time);
+  if(h == null || isNaN(Number(h))) return '';
+  var hh = Math.floor(Number(h)), mm = Math.round((Number(h) - hh) * 60);
+  return String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+}
+function openVendorBookingReschedule(localId){
+  var bk = null;
+  (S.bookings||[]).forEach(function(x){ if(x.id===localId) bk = x; });
+  if(!bk) (S.tableBookings||[]).forEach(function(x){ if(x.id===localId) bk = x; });
+  if(!bk || !bk.serverId){ toast('الحجز ده ماينفعش إعادة جدولته من المنصة.', true); return; }
+  var today = (typeof cairoToday === 'function') ? cairoToday(0) : '';
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إعادة جدولة الحجز ' + esc(bk.no || '') + '</h3>'
+    + '<p class="small muted" style="margin-top:0">' + esc(bk.customer || '') + ' — المعاد الحالي: ' + esc(bk.date || '') + ' ' + esc(vendorBkStartTime(bk)) + '</p>'
+    + '<div class="field"><label for="vr-date">التاريخ الجديد *</label><input id="vr-date" type="date" min="' + today + '" value="' + esc(bk.date || '') + '" /></div>'
+    + '<div class="field"><label for="vr-time">وقت البدء الجديد *</label><input id="vr-time" type="time" value="' + esc(vendorBkStartTime(bk)) + '" /></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="saveVendorBookingReschedule(\'' + localId + '\')">حفظ المعاد الجديد</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function saveVendorBookingReschedule(localId){
+  var bk = null;
+  (S.bookings||[]).forEach(function(x){ if(x.id===localId) bk = x; });
+  if(!bk) (S.tableBookings||[]).forEach(function(x){ if(x.id===localId) bk = x; });
+  if(!bk || !bk.serverId){ toast('الحجز ده ماينفعش إعادة جدولته من المنصة.', true); return; }
+  var date = ((document.getElementById('vr-date')||{}).value || '').trim();
+  var startTime = ((document.getElementById('vr-time')||{}).value || '').trim();
+  if(!date || !startTime){ toast('اختر التاريخ ووقت البدء الجديدين.', true); return; }
+  var oldDate = bk.date;
+  apiPost('/bookings/' + bk.serverId + '/reschedule', {date: date, startTime: startTime}).then(function(res){
+    closeModal();
+    try{ if(typeof w3MirrorBooking === 'function' && res) w3MirrorBooking(res); }catch(e){}
+    try{
+      if(typeof W3 !== 'undefined' && W3 && W3.availCache && typeof w6AvailKey === 'function' && res && res.resourceId){
+        delete W3.availCache[w6AvailKey(res.resourceId, oldDate)];
+        delete W3.availCache[w6AvailKey(res.resourceId, date)];
+      }
+    }catch(e){}
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+    toast('تم نقل الحجز ' + (bk.no || '') + ' إلى ' + date + ' الساعة ' + startTime + '.');
+  }).catch(function(err){
+    if(err && err.status === 409){ toast('الموعد ده محجوز أصلًا — اختر وقتًا تاني.', true); return; }
+    toast(srvErrMsg(err, 'ماقدرناش ننقل الحجز — حاول مرة أخرى.'), true);
+  });
 }
 function setTableStatus(id, st){
   var tb = null; S.tableBookings.forEach(function(x){ if(x.id===id) tb=x; });
@@ -9994,7 +10206,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['stale_orders.cancel','إلغاء الطلبات المتأخرة']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['bookings.reschedule','إعادة جدولة الحجوزات']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    المسح. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -11413,6 +11625,12 @@ function docSlotsHTML(d){
     var offWhy = (d.daysOff && d.daysOff.indexOf(date)>-1) ? 'يوم إجازة محدد من الطبيب' : 'ليس من أيام عمل الطبيب (' + docDaysLabel(d) + ')';
     return '<div class="notice notice-gold" style="margin:0">' + icon('info') + '<span><b>لا توجد مواعيد في ' + esc(date) + ' (' + esc(DOC_DAY_NAMES[docWeekday(date)] || '') + ')</b> — ' + esc(offWhy) + '. اختر يومًا آخر من أيام العمل.</span></div>';
   }
+  /* إعادة الجدولة (2026-12-09): التاجر المقفول — رسالة الإغلاق بدل
+     المواعيد؛ والساعات برّه ساعات عمل التاجر معطّلة. */
+  var _docAv = (typeof w6ClosedEntry==='function') ? w6ClosedEntry(d.id, date) : null;
+  if(_docAv && _docAv.vendorClosed){
+    return '<div class="notice notice-red" style="margin:0">' + icon('info') + '<span><b>المحل مغلق حاليًا.</b> ' + esc(w6ClosedMsg(_docAv)) + '</span></div>';
+  }
   var h = '<div class="slot-grid">';
   d.slots.forEach(function(s){
     var from = (s.from!==undefined ? s.from : s.h);
@@ -11420,8 +11638,10 @@ function docSlotsHTML(d){
     var label = 'من '+fmtHour(from)+' إلى '+fmtHour(to);
     var booked = !!medConflict(d.id, date, from, to);
     var past = date===cairoToday(0) && bookingDateTime(date, from) <= new Date();
+    var whOff = (typeof w6SlotOutsideWH==='function') ? w6SlotOutsideWH(_docAv, from, to) : false;
     if(!s.on) h += '<button type="button" class="slot off" disabled>'+label+'<small>غير متاحة من الطبيب</small></button>';
     else if(past) h += '<button type="button" class="slot off" disabled>'+label+'<small>انتهى وقتها</small></button>';
+    else if(whOff) h += '<button type="button" class="slot off" disabled>'+label+'<small>خارج ساعات العمل</small></button>';
     else if(booked) h += '<button type="button" class="slot booked" disabled>'+label+'<small>محجوزة بالفعل</small></button>';
     else h += '<button type="button" class="slot avail'+(DOC.id===d.id && DOC.time===from && DOC.date===date ? ' sel' : '')+'" onclick="DOC={id:\''+d.id+'\',date:\''+date+'\',time:'+from+',reason:(DOC.reason||\'new\'),patientName:(DOC.patientName||\'\')};render()">'+label+'<small>متاحة'+(d.fee!=null && Number(d.fee)>0 ? ' — '+egp(d.fee) : '')+'</small></button>';
   });
@@ -19607,7 +19827,12 @@ function renderBizPage(){
      + (b.phone && b.phone!=='—' ? '<button class="btn btn-soft btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>' : '')
      + '</div>'
      + (b.active ? '' : '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة (بسبب تأخر الاشتراك) — ماينفعش الطلب منه دلوقتي.</span></div>')
-     + (b.cat==='food' && b.active ? '<div class="form-actions" style="margin-top:14px"><button class="btn btn-gold" onclick="openTableBooking(\''+b.id+'\')">'+icon('clock')+' احجز طاولة — عربون '+egp(S.settings.tableDeposit)+'</button></div>' : '')
+     /* إعادة الجدولة (2026-12-09): التاجر المقفول — تنبيه واضح وزرار
+        الحجز/الطلب مقفول برسالة «المحل مغلق حاليًا»، مش بس إخفاء من
+        النتايج (إضافة المنتجات للسلة تتقفل من w8AddToCart، وتأكيد الطلب
+        يتقفل من w3SubmitCheckout). */
+     + ((b.closedStatus && b.closedStatus.closed) ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مغلق حاليًا.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>' : '')
+     + (b.cat==='food' && b.active ? '<div class="form-actions" style="margin-top:14px">' + ((b.closedStatus && b.closedStatus.closed) ? '<button class="btn btn-gold" disabled title="المحل مغلق حاليًا">'+icon('clock')+' احجز طاولة — المحل مغلق حاليًا</button>' : '<button class="btn btn-gold" onclick="openTableBooking(\''+b.id+'\')">'+icon('clock')+' احجز طاولة — عربون '+egp(S.settings.tableDeposit)+'</button>') + '</div>' : '')
      + (b.cat==='doctors' && b.active ? '<div class="form-actions" style="margin-top:14px"><button class="btn btn-gold" onclick="goCat(\'doctors\')">'+icon('med')+' احجز موعدًا وادفع الكشف أونلاين — من دليل الأطباء</button></div>' : '')
      + '</div></section>';
   /* حجز الملعب / حجز مكان الألعاب: نفس الشبكة (bookingHTML) — العنوان
@@ -25627,6 +25852,10 @@ placeOrder = function(){
   S.cart.forEach(function(c){ var p = prodOf(c.pid); if(!p) return; (groups[p.biz] = groups[p.biz] || []).push({p:p, c:c}); });
   var bizIds = Object.keys(groups);
   if(!bizIds.length) return;
+  /* إعادة الجدولة (2026-12-09): أي نشاط مقفول في السلة يقفل زرار
+     تأكيد الطلب برسالة «المحل مغلق حاليًا» (والحارس في
+     w3SubmitCheckout يمنع التأكيد برضه لو اتقفل بعد فتح النافذة). */
+  var _closedBizNames = bizIds.map(function(bid){ var _b = bizOf(bid); return (_b && _b.closedStatus && _b.closedStatus.closed) ? (_b.name || '') : ''; }).filter(function(n){ return !!n; });
   if(!w3IsAuthed()){ toast('سجّل دخولك الأول لإتمام الطلب.', true); return; }
   window.__w3pickupBiz = {};
   var placeName = addr ? w3AddressPlace(addr) : null;
@@ -25667,7 +25896,8 @@ placeOrder = function(){
       + '<div class="kv"><span>إجمالي ما تحوّله لأصحاب الأنشطة (أونلاين)</span><b class="price" id="w3-grand-online">'+egp(Math.max(0, cartSubtotal() - couponDiscount()))+'</b></div>'
       + '<div class="kv"><span>إجمالي أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم</span><b class="price" id="w3-grand-cod">'+w3GrandCodText()+'</b></div>'
       + '<p class="small muted" style="margin:6px 0 0">تدفع أونلاين فلوس كل صاحب نشاط لوحده، وتدفع أجرة التوصيل كاش لمسؤول التوصيل لما يوصّل لك الطلب.</p></section>'
-      + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جاري تحميل رسوم التوصيل من المنصة…"')+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
+      + (_closedBizNames.length ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مغلق حاليًا:</b> '+esc(_closedBizNames.join('، '))+' — ماينفعش الطلب منه دلوقتي. شيل منتجاته من السلة لإتمام باقي طلبك.</span></div>' : '')
+      + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+(_closedBizNames.length ? ' disabled title="المحل مغلق حاليًا"' : ((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جاري تحميل رسوم التوصيل من المنصة…"'))+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
     window.__w3checkout = {groups:groups, bizIds:bizIds, addr:addr};
     openModal(h);
   }).catch(function(e){
@@ -25697,6 +25927,10 @@ function w3SubmitCheckout(){
      actually posted (reset per checkout attempt). */
   window.__w3couponSent = false;
   if(!ctx){ closeModal(); return; }
+  /* إعادة الجدولة (2026-12-09): حارس ثانٍ — نشاط اتقفل بعد فتح نافذة
+     التأكيد لا يُنشأ له طلب. */
+  var _closedSubmit = (ctx.bizIds||[]).filter(function(bid){ var _b = bizOf(bid); return _b && _b.closedStatus && _b.closedStatus.closed; });
+  if(_closedSubmit.length){ var _nm = _closedSubmit.map(function(bid){ return (bizOf(bid)||{}).name || ''; }).filter(function(n){ return !!n; }).join('، '); toast('المحل مغلق حاليًا' + (_nm ? ' — «'+_nm+'»' : '') + ' — ماينفعش الطلب منه دلوقتي.', true); return; }
   /* R35 (D-56/D6): لا تأكيد قبل وصول عرض رسوم المنصة أو ظهور
      الاحتياطي المحلي الموسوم عند فشل الطلب — الزر نفسه معطّل حتى
      ذلك الحين، وهذا حارس ثانٍ لمن وصل هنا بأي طريق آخر. */
@@ -26605,6 +26839,24 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
     }
     if(!res){ toast('لا يوجد مورد قابل للحجز لهذا النشاط على المنصة بعد.', true); return; }
     apiGet('/resources/'+res.id+'/availability?date='+encodeURIComponent(date)).then(function(av){
+      /* إعادة الجدولة (2026-12-09): التاجر المقفول أو الوقت برّه ساعات
+         عمله — الحجز يتوقف هنا برسالة عربية قبل أي إنشاء (الخادم
+         بيرفض برضه، والواجهة للتوضيح). */
+      if(av && av.vendorClosed){
+        toast(av.vendorClosedMessageAr || 'المحل مغلق حاليًا', true);
+        if(onDone) onDone();
+        return;
+      }
+      if(av && av.vendorWorkingHours && av.vendorWorkingHours.from && av.vendorWorkingHours.to){
+        var _whF = (typeof w6HHMMToMin==='function') ? w6HHMMToMin(av.vendorWorkingHours.from) : null;
+        var _whT = (typeof w6HHMMToMin==='function') ? w6HHMMToMin(av.vendorWorkingHours.to) : null;
+        var _stM = (typeof w6HHMMToMin==='function') ? w6HHMMToMin(startTime) : null;
+        if(_whF != null && _whT != null && _stM != null && (_stM < _whF || _stM >= _whT)){
+          toast('الوقت ده خارج ساعات عمل المحل — اختر وقتًا ضمن ساعات العمل.', true);
+          if(onDone) onDone();
+          return;
+        }
+      }
       /* سعر الملعب/مكان الألعاب مصدره واحد: رد التوافر من الخادم (اليومي/الليلي/بداية الليل) —
          يُزامَن إلى بطاقة الصفحة الرئيسية وشاشة الحجز بدل أي سعر محلي قديم */
       if(av && type==='field') w3ApplyFieldPrices(biz.id, av);
@@ -34023,11 +34275,18 @@ function w6FetchAvail(resId, date, cb){
   apiGet('/resources/' + resId + '/availability?date=' + encodeURIComponent(date)).then(function(av){
     if(!av){ w6AvailFailed(key, null); w6Settle(W3.availCache[key], false); return; }
     var booked = (av.bookedStartTimes || []).map(function(x){ return String(x); });
-    var changed = !cur || JSON.stringify(cur.booked) !== JSON.stringify(booked);
+    /* إعادة الجدولة (2026-12-09): رد التوافر يحمل حالة إغلاق التاجر
+       (vendorClosed + vendorClosedMessageAr) وساعات عمله
+       (vendorWorkingHours {from,to}|null) — تُحفَظ في إدخال الكاش
+       نفسه فيعرض الويدجت الرسالة ويقفل الأوقات، وتُحسَب في `changed`
+       فيعيد الويدجت الرسم عند وصولها. */
+    var _vc = !!av.vendorClosed;
+    var _vwh = (av.vendorWorkingHours && typeof av.vendorWorkingHours === 'object') ? {from: av.vendorWorkingHours.from || '', to: av.vendorWorkingHours.to || ''} : null;
+    var changed = !cur || JSON.stringify(cur.booked) !== JSON.stringify(booked) || !!cur.vendorClosed !== _vc || JSON.stringify(cur.vendorWorkingHours || null) !== JSON.stringify(_vwh);
     /* الأسعار تُخزَّن في مخزن دائم مستقل (10 دقائق لكل مورد) فلا تنتهي
        بانتهاء إدخال الخانات قصير العمر، والخانات تبقى لكل مورد|تاريخ */
     W3.priceCache[resId] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()};
-    W3.availCache[key] = {booked: booked, dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()};
+    W3.availCache[key] = {booked: booked, dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, vendorClosed: _vc, vendorClosedMessageAr: av.vendorClosedMessageAr || '', vendorWorkingHours: _vwh, at: Date.now()};
     w6Settle(W3.availCache[key], changed);
   }).catch(function(){ w6AvailFailed(key, null); w6Settle(W3.availCache[key], false); });
 }
@@ -34042,6 +34301,38 @@ function w6SrvBooked(resId, date, startTimeStr){
   if(!W3.availCache) return false;
   var c = W3.availCache[w6AvailKey(resId, date)];
   return !!(c && c.booked.indexOf(startTimeStr) > -1);
+}
+/* إعادة الجدولة (2026-12-09): قراءة إدخال التوافر المخزَّن (إغلاق
+   التاجر + ساعات عمله) من غير جلب جديد — للويدجتس المتزامنة. */
+function w6ClosedEntry(resId, date){
+  try{
+    if(!W3.availCache || typeof w6AvailKey !== 'function') return null;
+    return W3.availCache[w6AvailKey(resId, date)] || null;
+  }catch(e){ return null; }
+}
+function w6HHMMToMin(s){
+  var p = String(s || '').split(':');
+  var h = parseInt(p[0], 10), m = parseInt(p[1], 10);
+  if(isNaN(h)) return null;
+  return h * 60 + (isNaN(m) ? 0 : m);
+}
+function w6ClosedMsg(entry){
+  if(entry && entry.vendorClosedMessageAr) return entry.vendorClosedMessageAr;
+  return 'المحل مغلق حاليًا.';
+}
+/* هل الساعة (رقم صحيح، 24) برّه ساعات عمل التاجر من رد التوافر؟ بلا
+   vendorWorkingHours لا تقييد — ساعات المورد نفسه هي الحكم. */
+function w6HourOutsideWH(entry, hr){
+  if(!entry || !entry.vendorWorkingHours) return false;
+  var f = w6HHMMToMin(entry.vendorWorkingHours.from), t = w6HHMMToMin(entry.vendorWorkingHours.to);
+  if(f == null || t == null) return false;
+  return (hr * 60) < f || (hr * 60) >= t;
+}
+function w6SlotOutsideWH(entry, fromHr, toHr){
+  if(!entry || !entry.vendorWorkingHours) return false;
+  var f = w6HHMMToMin(entry.vendorWorkingHours.from), t = w6HHMMToMin(entry.vendorWorkingHours.to);
+  if(f == null || t == null || fromHr == null || toHr == null) return false;
+  return (fromHr * 60) < f || (toHr * 60) > t;
 }
 /* شبكة الملعب: الخانة المحجوزة على الخادم معطّلة حتى لو لم تصل المرايا بعد */
 var __w6orig_slotBooked = (typeof slotBooked === 'function') ? slotBooked : null;
@@ -34198,11 +34489,24 @@ function w6TableAvail(bizId){
     w6FetchAvail(res.id, dEl.value, function(entry){
       var sel = document.getElementById('tb-time');
       if(!sel || !entry) return;
+      /* إعادة الجدولة (2026-12-09): التاجر المقفول — كل الأوقات
+         معطّلة وتظهر رسالة الإغلاق؛ والساعات برّه ساعات عمل التاجر
+         معطّلة. */
+      var _tbMsg = document.getElementById('tb-closed-msg');
+      if(entry.vendorClosed){
+        for(var ci = 0; ci < sel.options.length; ci++){ sel.options[ci].disabled = true; }
+        if(_tbMsg) _tbMsg.innerHTML = '<div class="notice notice-red" style="margin-top:10px">'+icon('info')+'<span><b>المحل مغلق حاليًا.</b> '+esc(w6ClosedMsg(entry))+'</span></div>';
+        return;
+      }
+      if(_tbMsg) _tbMsg.innerHTML = '';
       var firstFree = -1;
       for(var i = 0; i < sel.options.length; i++){
         var hr = parseInt(sel.options[i].value, 10);
         var st = String(hr).padStart(2, '0') + ':00';
-        if(entry.booked.indexOf(st) > -1){
+        if((typeof w6HourOutsideWH==='function') && w6HourOutsideWH(entry, hr)){
+          sel.options[i].disabled = true;
+          if(sel.options[i].textContent.indexOf('خارج ساعات العمل') === -1) sel.options[i].textContent = fmtHour(hr) + ' — خارج ساعات العمل';
+        } else if(entry.booked.indexOf(st) > -1){
           sel.options[i].disabled = true;
           if(sel.options[i].textContent.indexOf('محجوزة') === -1) sel.options[i].textContent = fmtHour(hr) + ' — محجوزة بالفعل';
         } else if(firstFree === -1) firstFree = i;
