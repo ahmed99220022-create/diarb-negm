@@ -284,6 +284,9 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
   });
 
   it('O7 — double booking the same slot -> 409', async () => {
+    // O5 خلّت سياسة مكان الأطفال cash_full — رجّعها للافتراضي
+    // (online_full) قبل اختبارات الحجز العادي دي.
+    await setPolicy('kids', null, null, ['instapay']);
     const first = await createBooking(resources.kids.id, { date: '2027-04-15', startTime: '17:00', hoursCount: 1 });
     expect(first.id).toBeTruthy();
     const second = await req('POST', '/bookings', customer, {
@@ -306,8 +309,9 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
       paymentMethod: 'instapay', productId: hourProductId,
     });
     expect(night.status).toBe(400);
-    // نفس المنتج على موعد نهاري يمشي، والإجمالي = سعر المنتج × الساعات.
-    const day = await createBooking(resources.kids.id, { date: '2027-04-18', startTime: '17:00', hoursCount: 2, productId: hourProductId });
+    // نفس المنتج على موعد نهاري (15:00 ساعتين — الساعتين نهاري،
+    // 120+120) يمشي، والإجمالي = سعر المنتج × الساعات.
+    const day = await createBooking(resources.kids.id, { date: '2027-04-18', startTime: '15:00', hoursCount: 2, productId: hourProductId });
     expect(Number(day.totalPrice)).toBe(240);
   });
 
