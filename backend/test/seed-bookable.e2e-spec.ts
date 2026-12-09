@@ -42,7 +42,7 @@ describe('W6 D-W4-1 — seeded bookable vendors accept a prepaid method', () => 
   beforeAll(async () => {
     customer = await loginAs('01000000003');
     const byType: Record<string, any> = {};
-    for (const type of ['lesson', 'hall', 'doctor', 'table', 'field']) {
+    for (const type of ['lesson', 'hall', 'doctor', 'table', 'field', 'outings']) {
       const r = await req('GET', `/resources?type=${type}`, customer);
       expect(r.status).toBe(200);
       expect(Array.isArray(r.body)).toBe(true);
@@ -59,6 +59,8 @@ describe('W6 D-W4-1 — seeded bookable vendors accept a prepaid method', () => 
       table: byType.table.find((x: any) => x.nameAr === 'طاولة — مطعم دار الضيافة'),
       // The 2nd field vendor (b-sports2 academy), NOT the hand-built field.
       field: byType.field.find((x: any) => x.nameAr === 'ملعب أكاديمية المستقبل'),
+      // Outings & Games (2026-12-09): the kids-play venue (b-out1).
+      outings: byType.outings.find((x: any) => x.nameAr === 'صالة ألعاب — ملاهي النجوم للأطفال'),
     };
     for (const [type, res] of Object.entries(resources)) {
       expect(res).toBeTruthy();
@@ -140,6 +142,20 @@ describe('W6 D-W4-1 — seeded bookable vendors accept a prepaid method', () => 
     expect(body.id).toBeTruthy();
     expect(body.status).toBe('awaiting_payment_confirmation');
     expect(Number(body.totalPrice)).toBe(100);
+    await cancelQuietly(body.id);
+  });
+
+  it('seeded outings venue offers instapay and books with it (day rate, subtype kids_play)', async () => {
+    await methodsIncludeInstapay(resources.outings);
+    expect(resources.outings.subtype).toBe('kids_play');
+    const { status, body } = await req('POST', '/bookings', customer, {
+      resourceId: resources.outings.id, date: '2027-01-21', startTime: '17:00',
+      hoursCount: 1, paymentMethod: 'instapay',
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    expect(body.status).toBe('awaiting_payment_confirmation');
+    expect(Number(body.totalPrice)).toBe(120);
     await cancelQuietly(body.id);
   });
 });

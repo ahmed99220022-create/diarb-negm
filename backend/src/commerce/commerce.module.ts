@@ -8323,7 +8323,11 @@ export class CommerceService {
     // offers 1–3 hours, and an unbounded count could book a whole day.
     if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
     if ((r.type === 'field' || r.type === 'outings') && hours > 3) {
-      throw new BadRequestException('Field bookings are at most 3 hours');
+      throw new BadRequestException(
+        r.type === 'outings'
+          ? 'Outings venue bookings are at most 3 hours'
+          : 'Field bookings are at most 3 hours',
+      );
     }
     const wh = workingHoursWindow(r);
     const slotMins = r.type === 'doctor' ? (wh?.slotMinutes ?? 60) : (r.workingHours?.slotMinutes ?? 60);    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
