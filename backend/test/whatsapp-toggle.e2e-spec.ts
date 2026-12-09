@@ -150,4 +150,19 @@ describe('WhatsApp toggle (owner panel)', () => {
     expect(res.status).toBe(200);
     expect((await res.json() as any).received).toBe(true);
   });
+
+  it('عودة الـ Embedded Signup: كود صحيح 200 بصفحة خطوات بلا كود، وحالة غلط 403', async () => {
+    const ok = await fetch(BASE + '/whatsapp/embedded-signup-return?code=CODE-SECRET-123&state=whatsapp-activation');
+    expect(ok.status).toBe(200);
+    const html = await ok.text();
+    expect(html).toContain('تم استلام رمز التفعيل');
+    expect(html).toContain('WHATSAPP_ACCESS_TOKEN');
+    expect(html).toContain('diarbnegm_update');
+    expect(html).not.toContain('CODE-SECRET-123');
+    const bad = await fetch(BASE + '/whatsapp/embedded-signup-return?code=x&state=nope');
+    expect(bad.status).toBe(403);
+    const err = await fetch(BASE + '/whatsapp/embedded-signup-return?error=access_denied&state=whatsapp-activation');
+    expect(err.status).toBe(200);
+    expect(await err.text()).toContain('أُلغيت');
+  });
 });
