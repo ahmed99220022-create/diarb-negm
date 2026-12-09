@@ -80,7 +80,10 @@ async function freshVendorWithProduct() {
   const u = await freshPhoneUser('تاجر بوابة جديد تماما');
   const cats = await get('/categories');
   expect(cats.status).toBe(200);
-  const catId = (cats.body as any[])[0].id;
+  // Round 4 (أقسام بلا دفع، أحمد 2026-12-09): cats[0] هو «الملاعب والرياضة»
+  // وهو قسم حجوزات بلا دفع داخل التطبيق — مسار طلب COD يحتاج قسمًا بيعيًا
+  // (مطاعم)، فالتاجر هنا مطعم صراحةً مش أول قسم في القائمة.
+  const catId = ((cats.body as any[]).find((c: any) => c.slug === 'restaurants') || (cats.body as any[])[0]).id;
   const nameAr = `متجر البوابة ${Date.now().toString().slice(-6)}`;
   const { status, body } = await req('POST', '/vendors', u.token, {
     nameAr, categoryId: catId, phone: u.phone, city: 'ديرب نجم', area: 'وسط البلد',

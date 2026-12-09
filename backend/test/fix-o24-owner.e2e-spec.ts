@@ -160,6 +160,11 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
     };
     const vendorAId = await mkVendor(vendorA.id, 'نشاط اختبار مالك أ ' + stamp, phoneFor(4));
     await mkVendor(vendorB.id, 'نشاط اختبار مالك ب ' + stamp, phoneFor(5));
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
+    // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
+    // الاختبار يختبر سكوب المالك مش البوابة.
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorAId}/allow-first-listing`, token, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     // Vendor A accepts Vodafone Cash so the customer can pay online and
     // the vendor can confirm the receipt (the approval row under test).
     const pd = await req('PATCH', '/vendors/' + vendorAId + '/payment-details', token, {
