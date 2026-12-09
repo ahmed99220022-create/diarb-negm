@@ -270,7 +270,8 @@ describe('F32 search-export — notifications keyset + server search', () => {
     for (let i = 0; i < 4; i++) {
       const applicant = await freshCustomer();
       const v = await req('POST', '/vendors', applicant.token, {
-        nameAr: `${NOTIF_PREFIX} ${i}`, categoryId: cat.id,
+        nameAr: `${NOTIF_PREFIX} ${i}`, categoryId: cat.id, city: 'ديرب نجم',
+        area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
       });
       expect([200, 201]).toContain(v.status);
     }

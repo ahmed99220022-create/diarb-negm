@@ -396,6 +396,7 @@ describe('finish-32 — ads / jobs / support', () => {
     const catId = (cats.body as any[])[1].id as string;
     const v = await req('POST', '/vendors', custB.token, {
       nameAr: 'مطعم اختبار الوظائف F32', categoryId: catId, city: 'ديرب نجم', area: 'وسط البلد',
+      lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(v.status);
     vendorBId = (v.body as any).id as string;

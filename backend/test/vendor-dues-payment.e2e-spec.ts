@@ -101,7 +101,8 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
 
   async function makePendingVendor(owner: any, categoryId: string, nameAr: string) {
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr, categoryId, city: 'ديرب نجم',
+      nameAr, categoryId, city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545,
+      lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');

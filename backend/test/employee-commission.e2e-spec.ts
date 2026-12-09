@@ -125,6 +125,7 @@ async function makeVendor(owner: { id: string; token: string }, recruiterId: str
   const name = `نشاط عمولة ${tag} ` + Date.now();
   const { status, body } = await req('POST', '/vendors', owner.token, {
     nameAr: name, categoryId: rest.id, city: 'ديرب نجم', area: 'وسط البلد',
+    lat: 30.751545, lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
   const vendorId = body.id as string;

@@ -160,7 +160,7 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
     expect(food?.id).toBeTruthy();
     const v = await req('POST', '/vendors', token, {
       nameAr: `نشاط اختبار مؤقت ${Date.now()}`, categoryId: food!.id as string,
-      city: 'ديرب نجم', area: 'وسط البلد',
+      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(v.status);
     const appr = await req('PATCH', `/vendors/${(v.body as Record<string, unknown>).id}/status`, admin, { status: 'approved' });

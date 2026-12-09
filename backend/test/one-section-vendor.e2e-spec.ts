@@ -91,6 +91,7 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
   async function createPendingVendor(nameAr: string, catSlug: string) {
     const { status, body } = await req('POST', '/vendors', customer, {
       nameAr, categoryId: cats[catSlug], phone: '01000000003', city: 'ديرب نجم',
+      area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect((body as any).id).toBeTruthy();

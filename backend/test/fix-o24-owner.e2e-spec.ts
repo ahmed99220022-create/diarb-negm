@@ -153,6 +153,7 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
     const mkVendor = async (ownerId: string, nameAr: string, phone: string) => {
       const v = await req('POST', '/vendors/owner', token, {
         nameAr, categoryId: catId, ownerId, phone, amountMonthly: 300, revenueModel: 'subscription',
+        city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
       });
       expect([200, 201]).toContain(v.status);
       return (v.body as any).id as string;

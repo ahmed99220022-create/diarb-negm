@@ -90,12 +90,18 @@ async function freshVendor(slug: string, gender?: 'male' | 'female', nameSuffix 
   const nameAr = `متجر F32 ${slug} ${Date.now().toString().slice(-6)}${nameSuffix}`;
   const { status, body } = await req('POST', '/vendors', u.token, {
     nameAr, categoryId: catId, phone: u.phone, city: 'ديرب نجم', area: 'وسط البلد',
+    lat: 30.751545, lng: 31.457491,
   });
   expect([200, 201]).toContain(status);
   const vendorId = body.id as string;
   const admin = await ownerToken();
   const ap = await req('POST', `/vendors/${vendorId}/approve`, admin, {});
   expect([200, 201]).toContain(ap.status);
+  // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
+  // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
+  // الاختبار يختبر حقول الدفع مش البوابة.
+  const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+  expect([200, 201]).toContain(allow.status);
   const pr = await req('POST', `/vendors/${vendorId}/products`, u.token, {
     nameAr: 'منتج F32 الأول', price: 50, stock: 10, categoryId: catId,
   });

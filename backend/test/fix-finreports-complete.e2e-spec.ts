@@ -109,7 +109,7 @@ describe('fix-finance-reports-complete', () => {
     const vName = `متجر عمولة اختبار ${Date.now().toString().slice(-6)}`;
     const vc = await req('POST', '/vendors', vu.token, {
       nameAr: vName, categoryId: restCat.id, phone: vu.phone,
-      city: 'ديرب نجم', area: 'وسط البلد',
+      city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
       paymentDetails: {
         wallets: { vodafone: '01001234567' },
         walletNames: { vodafone: 'تاجر العمولة' },

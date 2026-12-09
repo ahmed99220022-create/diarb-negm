@@ -100,6 +100,11 @@ describe('R65 — per-vendor revenue-model choice', () => {
   }
 
   async function makeProduct(ownerToken: string, vendorId: string, price: number) {
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
+    // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
+    // الاختبار يختبر العمولة والاشتراك مش البوابة (السماح idempotent).
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
       // Stock MUST be set: a product without stock defaults to 0 and
       // every order 400s with "Not enough stock".
@@ -159,22 +164,32 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(still.body.status).toBe('pending');
   });
 
-  it('booking-section vendors must stay subscription: commission/both approve is 400', async () => {
+  it('booking-section vendors follow the owner-chosen model: commission/both approve is 200 (Ahmed 2026-12-09)', async () => {
+    // 89d2012 removed the booking-section gate deliberately: the revenue
+    // model is the owner's free choice for EVERY vendor in EVERY section
+    // (subscription / commission / both, any amount may be 0).
     const owner = await freshUser();
     const pending = await makePendingVendor(owner, doctorsCat.id, uniqName('عيادة عمولة'));
-    for (const model of ['commission', 'both']) {
-      const bad = await approveVendor(pending.id, owner.id, {
-        revenueModel: model, commissionPercent: 10, categoryId: doctorsCat.id,
-      });
-      expect(bad.status).toBe(400);
-    }
-    // The same vendor approves fine as subscription-only.
-    const ok = await approveVendor(pending.id, owner.id, { categoryId: doctorsCat.id });
-    expect([200, 201]).toContain(ok.status);
-    expect(ok.body.vendor.revenueModel).toBe('subscription');
-    // ...and setVendorTerms cannot flip a booking vendor to 'both' either.
-    const badTerms = await req('PATCH', `/vendors/${pending.id}/terms`, admin, { revenueModel: 'both' });
-    expect(badTerms.status).toBe(400);
+    const okComm = await approveVendor(pending.id, owner.id, {
+      revenueModel: 'commission', commissionPercent: 10, categoryId: doctorsCat.id,
+    });
+    expect([200, 201]).toContain(okComm.status);
+    expect(okComm.body.vendor.revenueModel).toBe('commission');
+    const owner2 = await freshUser();
+    const pending2 = await makePendingVendor(owner2, doctorsCat.id, uniqName('عيادة الاثنين'));
+    const okBoth = await approveVendor(pending2.id, owner2.id, {
+      revenueModel: 'both', amountMonthly: 500, commissionPercent: 10, categoryId: doctorsCat.id,
+    });
+    expect([200, 201]).toContain(okBoth.status);
+    expect(okBoth.body.vendor.revenueModel).toBe('both');
+    // ...and setVendorTerms can flip a booking vendor to 'both' too.
+    const owner3 = await freshUser();
+    const pending3 = await makePendingVendor(owner3, doctorsCat.id, uniqName('عيادة اشتراك'));
+    const okSub = await approveVendor(pending3.id, owner3.id, { categoryId: doctorsCat.id });
+    expect([200, 201]).toContain(okSub.status);
+    expect(okSub.body.vendor.revenueModel).toBe('subscription');
+    const terms = await req('PATCH', `/vendors/${pending3.id}/terms`, admin, { revenueModel: 'both' });
+    expect([200, 201]).toContain(terms.status);
   });
 
   it('commission accrues on orders; the vendor is absent from subscribers/dues', async () => {

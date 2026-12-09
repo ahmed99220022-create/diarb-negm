@@ -374,13 +374,13 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     const restCatId = (cats.body as any[]).find((c: any) => c.slug === 'restaurants').id;
     const wrongCat = await req('POST', '/vendors', customer, {
       nameAr: 'مطعم تجريبي — نوع سيارات', categoryId: restCatId, carsKind: 'rental',
-      phone: '01000000991', lat: 30.75, lng: 31.45,
+      phone: '01000000991', area: 'وسط البلد', lat: 30.75, lng: 31.45,
     });
     expect(wrongCat.status).toBe(400);
     // تأجير + عمولة عند الاعتماد -> يمشي.
     const rentalJoin = await req('POST', '/vendors', customer, {
       nameAr: 'مكتب تجريبي للتأجير', categoryId: carsCatId, carsKind: 'rental',
-      phone: '01000000992', lat: 30.75, lng: 31.45,
+      phone: '01000000992', area: 'وسط البلد', lat: 30.75, lng: 31.45,
     });
     expect([200, 201]).toContain(rentalJoin.status);
     const rentalVendorId = (rentalJoin.body as any).id;
@@ -397,7 +397,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     // أحمد 2026-12-09).
     const usedJoin = await req('POST', '/vendors', customer, {
       nameAr: 'معرض تجريبي مستعمل', categoryId: carsCatId, carsKind: 'used',
-      phone: '01000000993', lat: 30.75, lng: 31.45,
+      phone: '01000000993', area: 'وسط البلد', lat: 30.75, lng: 31.45,
     });
     expect([200, 201]).toContain(usedJoin.status);
     const usedVendorId = (usedJoin.body as any).id;
@@ -417,7 +417,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     ] as const) {
       const join = await req('POST', '/vendors', customer, {
         nameAr: name, categoryId: carsCatId, carsKind: kind,
-        phone, lat: 30.75, lng: 31.45,
+        phone, area: 'وسط البلد', lat: 30.75, lng: 31.45,
       });
       expect([200, 201]).toContain(join.status);
       const res = await req('POST', `/vendors/${join.body.id}/approve`, owner, {

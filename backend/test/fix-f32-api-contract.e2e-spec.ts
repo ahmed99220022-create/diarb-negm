@@ -234,6 +234,7 @@ describe('f32-api-contract: pending vendors stay out of the public list', () => 
     expect(catId).toBeTruthy();
     const pv = await post('/vendors', c.token, {
       nameAr: 'متجر اختبار عقد API', categoryId: catId, phone: c.phone, area: 'ديرب نجم',
+      lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(pv.status);
     const pendingId = pv.body.id as string;

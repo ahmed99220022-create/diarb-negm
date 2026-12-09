@@ -85,6 +85,11 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     expect(rest).toBeTruthy();
     vendorId = rest.id as string;
     categoryId = rest.categoryId as string;
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر البذري لم يدفع
+    // اشتراكًا بعد — المالك يسمح له بالنشر الأول عشان الاختبار يختبر تعديل
+    // الطلبات مش البوابة (نفس النمط في fix-f32-api-contract).
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, adminToken, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     const otherVendor = (vendors as any[]).find((v) => (v.nameAr as string).includes('النور'));
     expect(otherVendor).toBeTruthy();
     const { body: otherProds } = await get(`/vendors/${otherVendor.id}/products`);

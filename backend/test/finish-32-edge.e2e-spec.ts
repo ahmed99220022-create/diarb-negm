@@ -95,6 +95,7 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     const owner = await freshUser();
     const { status, body } = await req('POST', '/vendors', owner.token, {
       nameAr: uniqName('مطعم اختبار الحافة'), categoryId: restCat.id, city: 'ديرب نجم',
+      area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');

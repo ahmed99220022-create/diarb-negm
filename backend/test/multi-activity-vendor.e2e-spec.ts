@@ -111,6 +111,7 @@ describe('multi-activity vendor — one account, separate terms + reports (Ahmed
   async function createPendingVendor(nameAr: string, catSlug: string) {
     const { status, body } = await req('POST', '/vendors', vendorUser.token, {
       nameAr, categoryId: cats[catSlug], phone: vendorUser.phone, city: 'ديرب نجم',
+      area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(status);
     expect((body as any).id).toBeTruthy();
