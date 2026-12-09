@@ -1981,6 +1981,11 @@ export class OpsService {
     const defaultAddr = await this.addresses.findOne({ where: { userId: user.id, isDefault: true } })
       ?? await this.addresses.findOne({ where: { userId: user.id } });
     const myContact = resolveBookingContact(me?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null));
+    // Ahmed 2026-12-09 — «مين اللي لغاه»: أسماء الملغين دفعة واحدة
+    // (استعلام واحد) بدل N+1 داخل الحلقة. المالك يظهر «المالك».
+    const cancellerIds = [...new Set(orders.filter((o) => o.status === 'cancelled' && o.cancelledBy).map((o) => o.cancelledBy as string))];
+    const cancellerRows = cancellerIds.length ? await this.users.find({ where: cancellerIds.map((id) => ({ id })) }) : [];
+    const cancellerName = new Map(cancellerRows.map((u) => [u.id, u.role === 'admin' ? 'المالك' : (u.fullName ?? null)]));
     const items: Record<string, unknown>[] = [];
     for (const o of orders) {
       const hist = await this.history.find({ where: { orderId: o.id }, order: { createdAt: 'ASC' } });
@@ -2008,7 +2013,9 @@ export class OpsService {
         paymentMethod: o.paymentMethod, paymentStatus: o.paymentStatus,
         createdAt: o.createdAt,
         timeline: hist.map((h) => ({ status: h.status, at: h.createdAt, note: h.note ?? null })),
-        cancel: o.status === 'cancelled' ? { reason: o.cancelReason ?? null, at: o.cancelledAt ?? null } : null,
+        // Ahmed 2026-12-09 — الإلغاء يلغي الطلب كامل، ويتكتب جنبه
+        // مين اللي لغاه (by/byId) والسبب (reason) ووقته (at).
+        cancel: o.status === 'cancelled' ? { reason: o.cancelReason ?? null, at: o.cancelledAt ?? null, by: o.cancelledBy ? (cancellerName.get(o.cancelledBy) ?? null) : null, byId: o.cancelledBy ?? null } : null,
         refund: o.paymentStatus === 'refunded' ? { amount: o.refundAmount != null ? Number(o.refundAmount) : null, reason: o.refundReason ?? null, at: o.refundedAt ?? null } : null,
       });
     }

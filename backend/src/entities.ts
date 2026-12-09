@@ -870,6 +870,11 @@ export class Order {
   /** Cancellation / refund detail (unified «طلباتي وحجوزاتي» view). */
   @Column({ nullable: true }) cancelReason?: string;
   @Column({ type: 'timestamptz', nullable: true }) cancelledAt?: Date;
+  /** Ahmed 2026-12-09 — «الإلغاء بيلغي الطلب كامل ويتكتب جنبه مين
+   *  اللي لغاه والسبب ايه»: مين اللي لغى الطلب (user id) — يُعرض
+   *  جنب الطلب مع cancelReason (cancelledByName في presentOrder).
+   *  يُسجَّل في doCancelOrder لكل مسارات الإلغاء. */
+  @Column({ type: 'uuid', nullable: true }) cancelledBy?: string | null;
   /** Fix round 21 (Z3) — stock-restore guard. Cancelling an order
    *  returns its reserved stock exactly once; an owner hard-delete of
    *  an already-cancelled order must NOT restore it a second time,

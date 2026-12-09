@@ -4134,6 +4134,9 @@ async function sendPushTest(){
    الزمني الكامل، مع تفاصيل الإلغاء/الاسترداد عند وجودها. */
 var ORDER_STATUS_LABELS = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'بانتظار اختيار عرض', pending_payment:'بانتظار الدفع', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', on_way:'في الطريق', no_show:'لم يحضر', pending_cod:'دفع عند الاستلام', paid:'مدفوع', picked_up:'تم الاستلام من النشاط', accepted:'مقبولة', pending:'بانتظار القبول', approved:'معتمد', suspended:'موقوف', expired:'منتهية', stopped:'موقوف', reviewing:'قيد المراجعة', processing:'قيد المعالجة', waiting_customer:'بانتظار المستخدم', resolved:'تم الحل', closed:'مغلقة', active:'نشط', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', none:'لا يوجد اشتراك', terminated:'منتهي', onleave:'إجازة', doing:'قيد التنفيذ', waiting:'بانتظار', done:'مكتملة'};
 function orderStatusLabel(st){ if(!st) return '—'; return ORDER_STATUS_LABELS[st] || ORDER_LABELS[st] || '—'; }
+/* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: تسمية سبب الإلغاء
+   للعرض جنب الطلب (vendor_refused يعني رفضه صاحب النشاط). */
+function cancelReasonLabel(r){ if(!r) return ''; if(r==='vendor_refused') return 'رفضه صاحب النشاط'; return r; }
 /* سجّل حدث تغيّر حالة في سجل العنصر — يتجاهل تكرار نفس الحالة مرتين متتاليتين. */
 function pushHistory(ent, st, note){
   if(!ent) return;
@@ -4278,6 +4281,9 @@ function openOrderTimeline(kind, id){
     + '<div class="kv"><span>الدفع</span><b>'+w3PayStatusLabel(found)+'</b></div>'
     + (found.ent && w3HasReceipt(found.ent) ? w3SentReceiptKV(found.ent)+'<div class="kv"><span>حالة الإيصال</span><b>'+(found.ent.receiptStatus==='confirmed' ? 'مؤكد — تم تأكيد استلام الدفع' : (found.ent.receiptStatus==='rejected' ? 'مرفوض — أرسل رقمًا صحيحًا من «طلباتي»' : 'بانتظار تأكيد صاحب النشاط'))+'</b></div>' : '')
     + '<div class="kv"><span>الحالة الحالية</span><b>'+esc(orderStatusLabel(found.status))+'</b></div>'
+    /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
+       يُكتب جنبه مين اللي لغاه والسبب ووقت الإلغاء. */
+    + ((found.status==='cancelled' && found.cancelSrv && (found.cancelSrv.by || found.cancelSrv.reason)) ? '<div class="kv"><span>ألغاه</span><b>'+esc(found.cancelSrv.by || '—')+'</b></div>' + (found.cancelSrv.reason ? '<div class="kv"><span>سبب الإلغاء</span><b>'+esc(cancelReasonLabel(found.cancelSrv.reason))+'</b></div>' : '') + (found.cancelSrv.at ? '<div class="kv"><span>وقت الإلغاء</span><b>'+esc(w3FmtCairo(found.cancelSrv.at))+'</b></div>' : '') : '')
     + '<div class="kv"><span>وقت الإنشاء</span><b>'+esc(found.created||'—')+'</b></div>'
     + (found.refundRec ? '<div class="kv"><span>الاسترداد '+esc(found.refundRec.no)+'</span><b>'+({pending:'قيد مراجعة الإدارة',approved:'اعتُمد',rejected:'مرفوض'})[found.refundRec.status]+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
     + '<h4 style="margin:14px 0 4px">سجل تغيّر الحالة</h4>' + orderTimelineHTML(found.ent)
@@ -5823,6 +5829,9 @@ function vendorOrders(myOrders){
       + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + (o.receiptPhotoUrl ? w3ReceiptPhotoThumb(o.receiptPhotoUrl) : '') + '<br />' : '')
       + (o.status==='awaiting_payment_confirmation' && !w3HasReceipt(o) ? '<span class="small muted">لم يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.</span><br />' : '')
       + '<span class="muted small">'+esc(o.time)+' — الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')
+      /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
+         يُكتب جنبه مين اللي لغاه والسبب. */
+      + ((o.status==='cancelled' && (o.cancelledByName || o.cancelReason)) ? '<br /><span class="muted small">ألغاه '+esc(o.cancelledByName || '—')+(o.cancelReason ? ' — السبب: '+esc(cancelReasonLabel(o.cancelReason)) : '')+'</span>' : '')
       + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على الشراء الأونلاين): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(Math.round((o.total-commForOrder(o))*100)/100)+'</b>' : '')
       + (o.fee? '<span class="muted small"> — منها رسوم توصيل (كاش لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
       + (o.flow==='v2' ? trackSteps(o.status) : '')
@@ -24364,6 +24373,9 @@ function w3MirrorOrder(o){
     vendorPaymentDetail:o.vendorPaymentDetail||null, serverStatus:o.status,
     /* Zone-to-zone (2026-12-08): نوع الطلب (توصيل/استلام) + بيانات الاستلام من المحل كما يردّها الخادم. */
     deliveryType:(o.deliveryType||null), pickupInfo:(o.pickupInfo||null),
+    /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: حقول الإلغاء
+       تصل للقوايم والتفاصيل (الاسم من presentOrder). */
+    cancelReason:(o.cancelReason||null), cancelledAt:(o.cancelledAt||null), cancelledBy:(o.cancelledBy||null), cancelledByName:(o.cancelledByName||null),
     amountDueOnline:(o.amountDueOnline!=null ? Number(o.amountDueOnline) : (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : null)),
     walletCreditApplied:(o.walletCreditApplied!=null ? Number(o.walletCreditApplied) : 0),
     receiptMethod:(o.receiptMethod||o.paymentMethod||null), sizeText:w3ExtractSizeText(o),
@@ -24439,6 +24451,9 @@ function w3MirrorRxOrder(o){
     receiptStatus:(o.receiptStatus||null),
     time:w3FmtCairo(o.createdAt), ts:o.createdAt||new Date().toISOString(),
     vendorPaymentDetail:o.vendorPaymentDetail||null, serverStatus:o.status,
+    /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه» (نفس حقول
+       w3MirrorOrder — الروشتة طلب برضه). */
+    cancelReason:(o.cancelReason||null), cancelledAt:(o.cancelledAt||null), cancelledBy:(o.cancelledBy||null), cancelledByName:(o.cancelledByName||null),
     amountDueOnline:(o.amountDueOnline!=null ? Number(o.amountDueOnline) : (o.onlinePayableTotal!=null ? Number(o.onlinePayableTotal) : null)),
     walletCreditApplied:(o.walletCreditApplied!=null ? Number(o.walletCreditApplied) : 0)
   };
@@ -31590,6 +31605,9 @@ function w4OpsShowOrder(orderId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>الطلب ' + esc(o.no || o.id) + '</h3>'
     + '<div class="kv"><span>صاحب الطلب</span><b>' + esc(o.customer || '—') + '</b></div>' + '<div class="kv"><span>الأصناف</span><b>' + esc(o.items || '—') + '</b></div>' + '<div class="kv"><span>النشاط</span><b>' + esc(b ? b.name : '') + '</b></div>'
     + '<div class="kv"><span>الحالة</span><b>' + esc(orderStatusLabel(o.status)) + '</b></div>'
+    /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
+       يُكتب جنبه مين اللي لغاه والسبب. */
+    + (((o.status==='cancelled') && (o.cancelledByName || o.cancelReason)) ? '<div class="kv"><span>ألغاه</span><b>' + esc(o.cancelledByName || '—') + '</b></div>' + (o.cancelReason ? '<div class="kv"><span>سبب الإلغاء</span><b>' + esc(cancelReasonLabel(o.cancelReason)) + '</b></div>' : '') : '')
     + '<div class="kv"><span>الإجمالي</span><b class="price">' + egp(o.total || 0) + '</b></div>'
     + '<div class="kv"><span>وقت الإنشاء</span><b>' + esc(o.time || '') + '</b></div>'
     + (function(){ var _tl = ''; try{ _tl = w4OrderTicketLinkHTML(o.serverId || o.id, o.no); }catch(e){} return _tl ? '<div class="kv"><span>تذكرة الدعم</span><b>' + _tl + '</b></div>' : ''; })()
@@ -32207,7 +32225,9 @@ mineRefundLine = function(e){
         + (rr.status==='settled_cash' ? ' <span class="small muted">استلمت المبلغ كاش — رصيدك من هذا النشاط صفر.</span>' : '');
     }
     if(e.refundSrv) return '<br /><span class="pill pill-paid">تم الاسترداد — ' + egp(e.refundSrv.amount || 0) + (e.refundSrv.reason ? ' — ' + esc(e.refundSrv.reason) : '') + '</span>';
-    if(e.cancelSrv) return '<br /><span class="small muted">اتلغى' + (e.cancelSrv.reason ? ': ' + esc(e.cancelSrv.reason) : '') + '</span>';
+    /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: سطر الإلغاء
+       في القايمة يذكر مين اللي لغاه والسبب. */
+    if(e.cancelSrv) return '<br /><span class="small muted">اتلغى' + (e.cancelSrv.by ? ' — ألغاه ' + esc(e.cancelSrv.by) : '') + (e.cancelSrv.reason ? ' — السبب: ' + esc(cancelReasonLabel(e.cancelSrv.reason)) : '') + '</span>';
     /* R15: طلب/حجز ملغي مدفوع بلا طلب استرداد ظاهر — زر الطلب (حالة ملاحظة 18). */
     if((e.status==='cancelled' || e.status==='rejected') && e.paid && e.ent && e.ent.serverId) return refundBtnHTML(e.kind==='order'?'order':(e.kind==='field'?'booking':(e.kind==='table'?'table':(e.kind==='med'?'med':'svc'))), e.ent);
     return '';
@@ -38426,6 +38446,9 @@ function adminOrdersBookings(){
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
       h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge" style="cursor:pointer" title="فتح الطلب" onclick="w4OpsShowOrder(\'' + sid + '\')">' + esc(o.no || o.id) + '</span><br />'
         + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
+        /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب
+           ملغي يُكتب جنبه مين اللي لغاه والسبب. */
+        + ((o.status==='cancelled' && (o.cancelledByName || o.cancelReason)) ? '<span class="small muted">ألغاه ' + esc(o.cancelledByName || '—') + (o.cancelReason ? ' — السبب: ' + esc(cancelReasonLabel(o.cancelReason)) : '') + '</span><br />' : '')
         + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
         + '</div><div class="row-actions">' + w45OrderStatusSelect(o, sid) + '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">امسح نهائي</button></div></div>';
     });
