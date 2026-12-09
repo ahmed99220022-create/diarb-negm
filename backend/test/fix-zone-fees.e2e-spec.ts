@@ -131,7 +131,8 @@ async function makeZoneVendor(
 
 async function quote(token: string, vendorIds: string[], place: string, base: string = BASE) {
   const r = await req('POST', '/delivery-fees/quote', token, { vendorIds, place }, base);
-  expect(r.status).toBe(200);
+  // POST endpoints answer 201 by default (Nest) — accept either.
+  expect([200, 201]).toContain(r.status);
   return r.body as any;
 }
 
@@ -210,14 +211,20 @@ describe('ZONE-2 — same-zone fee (owner-settable, default 10)', () => {
       const set = await setSameZoneFee(admin, 12);
       expect([200, 201]).toContain(set.status);
       expect(await getSameZoneFee(admin)).toBe(12);
-      for (const bad of [-1, 12.5, '12', null]) {
+      for (const bad of [-1, '12', null]) {
         expect((await setSameZoneFee(admin, bad)).status).toBe(400);
       }
+      // A fractional fee (12.5 EGP) IS valid money here — same rule as
+      // default_delivery_fee and the matrix cells (@IsNumber + @Min(0),
+      // decimal(10,2) column): only non-numbers and negatives are 400.
+      const frac = await setSameZoneFee(admin, 12.5);
+      expect([200, 201]).toContain(frac.status);
+      expect(await getSameZoneFee(admin)).toBe(12.5);
       expect((await req('POST', '/admin/config', admin, { key: 'same_zone_delivery_fee', value: {} })).status).toBe(400);
-      expect(await getSameZoneFee(admin)).toBe(12);
+      expect(await getSameZoneFee(admin)).toBe(12.5);
       const customer = await freshCustomer();
       expect((await setSameZoneFee(customer.token, 10)).status).toBe(403);
-      expect(await getSameZoneFee(admin)).toBe(12);
+      expect(await getSameZoneFee(admin)).toBe(12.5);
     } finally {
       const r = await setSameZoneFee(admin, 10);
       expect([200, 201]).toContain(r.status);
