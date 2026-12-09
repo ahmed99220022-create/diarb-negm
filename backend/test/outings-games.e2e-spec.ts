@@ -58,7 +58,7 @@ async function ownerToken(): Promise<string> {
   if (!ownerPassword) throw new Error('OWNER_PASSWORD env var is required');
   const { status, body } = await req('POST', '/auth/login', undefined, {
     phone: '01000000000',
-password: <redacted>
+    password: ownerPassword,
   });
   expect([200, 201]).toContain(status);
   expect(body.token).toBeTruthy();
