@@ -21,7 +21,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull } from 'typeorm';
+import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -53,6 +53,9 @@ import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayS
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord } from '../rbac';
 import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
+/** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+ *  منطق الإغلاق على مستوى التاجر (دوام/إجازات) من open-now. */
+import { vendorClosedStatus, vendorClosedOnDate, vendorSlotAvailable } from '../open-now';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService, courierProfileIncomplete, COURIER_PROFILE_INCOMPLETE_MSG } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
@@ -1141,16 +1144,17 @@ export class CommerceService {
     return !!dbUser?.customRoleId;
   }
   /** Refund loop (2026-12-08) — موظف مخوّل يلغي طلب/حجز مدفوع:
-   *  نفس قاعدة القراءة (F16) لكن بصلاحية الإلغاء: صلاحياته الفعلية
-   *  (من قاعدة البيانات) تشمل orders.cancel / bookings.cancel،
-   *  ونطاقه (scopeVendorId) يطابق التاجر أو هو موظف منصة بلا نطاق
-   *  يحمل دورًا مخصّصًا. المالك يمنح الصلاحية من لوحة الأدوار. */
-  private async employeeMayCancelVendor(user: AuthedUser, vendorId: string | null, cancelPerm: string): Promise<boolean> {
+   *  نفس قاعدة القراءة (F16) لكن بصلاحية الإجراء: صلاحياته الفعلية
+   *  (من قاعدة البيانات) تشمل الصلاحية المطلوبة، ونطاقه
+   *  (scopeVendorId) يطابق التاجر أو هو موظف منصة بلا نطاق يحمل
+   *  دورًا مخصّصًا. المالك يمنح الصلاحية من لوحة الأدوار. (الاسم
+   *  عام — نفس الفحص بيخدم الإلغاء وإعادة الجدولة وغيرهما.) */
+  private async employeeMayActOnVendor(user: AuthedUser, vendorId: string | null, perm: string): Promise<boolean> {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
     const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*')) return true;
-    if (!permissions.includes(cancelPerm)) return false;
+    if (!permissions.includes(perm)) return false;
     if (scopeVendorId) return scopeVendorId === vendorId;
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     return !!dbUser?.customRoleId;
@@ -2379,6 +2383,15 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+    // المحل المقفول (خارج الدوام أو في إجازة) ميتطلبش منه خالص:
+    // فلتر «فاتح دلوقتي» بيخفيه من نتايج البحث بس، أما الطلب نفسه
+    // فيتقفل هنا على الخادم — مفيش طلب يعدّي من واجهة مباشرة.
+    // (تاجر مظبطش دوام/إجازات خالص: فاتح على طول، زي قبل كده.)
+    const _cs = vendorClosedStatus(vendor, new Date());
+    if (_cs.closed) {
+      throw new BadRequestException(_cs.messageAr ?? 'المحل مغلق حاليًا ولا يستقبل طلبات');
+    }
     // R61 — an order needs a reachable mobile: the ACCOUNT phone must
     // exist to create an order (legacy email-only accounts have none).
     // The frontend prompts for it first and saves it via PATCH
@@ -3673,7 +3686,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const isVendor = !!(v && v.ownerId === user.id);
     // Refund loop — موظف مخوّل (صلاحية orders.cancel + النطاق) يلغي.
-    const isEmployee = await this.employeeMayCancelVendor(user, o.vendorId, 'orders.cancel');
+    const isEmployee = await this.employeeMayActOnVendor(user, o.vendorId, 'orders.cancel');
     const allowed = user.role === 'admin' || user.id === o.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('Cannot cancel this order');
     // Refund loop §1 — إلغاء التاجر/المالك/الموظف لطلب مدفوع لازم
@@ -5495,7 +5508,7 @@ export class CommerceService {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    const isEmployee = await this.employeeMayCancelVendor(user, o.vendorId, 'stale_orders.cancel');
+    const isEmployee = await this.employeeMayActOnVendor(user, o.vendorId, 'stale_orders.cancel');
     if (user.role !== 'admin' && !isEmployee) {
       throw new ForbiddenException('Only the owner or an employee with the stale-orders cancel permission can cancel a stale order');
     }
@@ -7747,6 +7760,12 @@ export class CommerceService {
     // THIS date is bookable at all (a day off / non-working weekday
     // is rejected by POST /bookings too; this is only the display).
     const doctorSettings = r.type === 'doctor' ? doctorSettingsOf(r) : null;
+    // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+    // التاجر نفسه مقفول في اليوم ده (إجازة أو مش يوم شغل) أو ساعات
+    // عمله بتحدد الساعات المتاحة: الواجهة بتقفل كل الأوقات لما
+    // vendorClosed=true، وcreateBooking بيقفلها على الخادم برضه.
+    const _availVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
+    const _vendorDayClosed = _availVendor ? vendorClosedOnDate(_availVendor, date) : { closed: false, reasonAr: null };
     return {
       resourceId, date, workingHours: r.workingHours ?? null,
       slotMinutes: r.workingHours?.slotMinutes ?? 60,
@@ -7797,6 +7816,12 @@ export class CommerceService {
       workingDay: doctorSettings
         ? (doctorSettings.workingDays === null || doctorSettings.workingDays.includes(weekdayOf(date)))
         : true,
+      // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+      // إغلاق التاجر نفسه في اليوم ده + ساعات عمله (الواجهة بتقفل كل
+      // الأوقات لما vendorClosed=true).
+      vendorClosed: _vendorDayClosed.closed,
+      vendorClosedMessageAr: _vendorDayClosed.reasonAr,
+      vendorWorkingHours: _availVendor?.workingHours ?? null,
     };
   }
 
@@ -8089,6 +8114,11 @@ export class CommerceService {
     // stored endTime string must never be compared as a string.
     const startMin = toMinutes(dto.startTime);
     const endMin = startMin + slotMinutes;
+    // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+    // طلب المعاينة برضه مسار حجز: لازم يبقى برّه أي إجازة وجوه دوام
+    // التاجر (تاجر مظبطش دوام/إجازات خالص بيعدّي زي قبل كده).
+    const _vwSlotOk = vendorSlotAvailable(v, dto.date, dto.startTime, endTime);
+    if (!_vwSlotOk.ok) throw new BadRequestException(_vwSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل');
     if (purpose === 'viewing') {
       // R35-HALLS (D-20): no viewing hours set = NO viewing. The
       // frontend already shows "no hours = no slots"; the backend
@@ -8288,6 +8318,10 @@ export class CommerceService {
           throw new BadRequestException(`Viewing slots start every ${slotMinutes} minutes from ${hours.fromTime}`);
         }
       }
+      // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+      // المعاينة المنقولة لازم تبقى برّه أي إجازة وجوه دوام التاجر.
+      const _vrSlotOk = vendorSlotAvailable(v, newDate, newStart, newEnd);
+      if (!_vrSlotOk.ok) throw new BadRequestException(_vrSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل');
       try {
         await this.ds.transaction(async (tx) => {
           const existing = await tx.find(ViewingRequest, {
@@ -8707,6 +8741,12 @@ export class CommerceService {
     const wh = workingHoursWindow(r);
     const slotMins = r.type === 'doctor' ? (wh?.slotMinutes ?? 60) : (r.workingHours?.slotMinutes ?? 60);    const durationMins = r.type === 'doctor' ? slotMins : hours * 60;
     const endTime = addMinutes(startTime, durationMins);
+    // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+    // الموعد لازم يبقى جوه دوام التاجر وبرّه أي إجازة: التاجر اللي
+    // مظبطش دوام/إجازات خالص بيعدّي زي قبل كده، وأي موعد خارج دوامه
+    // أو في إجازته بيتقفل هنا على الخادم (مش في الواجهة بس).
+    const _slotOk = vendorSlotAvailable(vendor, dto.date, startTime, endTime);
+    if (!_slotOk.ok) throw new BadRequestException(_slotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل');
     // R35 (D5) — a doctor with no (or malformed) working hours takes no
     // bookings at all (the hours check used to be skipped entirely when
     // null); other resources keep the old leniency (no hours set = no
@@ -9095,6 +9135,11 @@ export class CommerceService {
       throw new BadRequestException('Vendor does not offer this payment method');
     }
     const endTime = addMinutes(startTime, 60);
+    // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+    // موعد الخدمة/الدرس لازم يبقى جوه دوام التاجر وبرّه أي إجازة
+    // (تاجر مظبطش دوام/إجازات خالص بيعدّي زي قبل كده).
+    const _svcSlotOk = vendorSlotAvailable(vendor, dto.date, startTime, endTime);
+    if (!_svcSlotOk.ok) throw new BadRequestException(_svcSlotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل');
     // R35 fix (Sections item 24 / D-43) — LESSON bookings (education-
     // category vendors) DO get a conflict check + hours enforcement,
     // scoped to lessons only: other service bookings sharing this
@@ -9399,6 +9444,345 @@ export class CommerceService {
     return r?.vendorId ?? null;
   }
 
+  // ---------------- EMERGENCY RESCHEDULE (Ahmed 2026-12-09) ----------------
+  /** إعادة جدولة مواعيد العملاء عند إجازة طارئة: التاجر يحدد إغلاق
+   *  طارئ (POST /vendors/:id/emergency-closure)، وبعدين بيشوف هنا
+   *  كل المواعيد المتأثرة في الفترة وينقلها لمواعيد جديدة، والعميل
+   *  بيتبلغ بالموعد الجديد. الصلاحية: المالك أي تاجر؛ التاجر تاجره
+   *  هو بس؛ الموظف حسب صلاحية 'bookings.reschedule' الممنوحة من
+   *  المالك (القايمة نفسها بصلاحية القراءة 'bookings.view'). */
+  private async assertRescheduleScope(user: AuthedUser, vendorId: string): Promise<void> {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (user.role === 'admin') return;
+    if (v.ownerId === user.id) return;
+    if (await this.employeeMayActOnVendor(user, vendorId, 'bookings.reschedule')) return;
+    throw new ForbiddenException('Only the activity owner (or an authorized employee) reschedules its appointments');
+  }
+
+  /** قايمة المواعيد المتأثرة بإغلاق طارئ في [from, to] (شامل
+   *  الطرفين): حجوزات حيّة (confirmed / awaiting_payment_confirmation
+   *  — دكتور، ملعب، درس، خدمة، قاعة، طاولة، أماكن ألعاب) + طلبات
+   *  معاينة حيّة (pending / confirmed). مرتبة بالتاريخ ثم الوقت.
+   *  كل سطر فيه نوع الحجز واسمه ورقمه وبيانات العميل وموعدها القديم
+   *  — عشان التاجر يختار الموعد الجديد لكل واحد. */
+  async listAffectedAppointments(user: AuthedUser, vendorId: string, from: string, to: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
+      throw new BadRequestException('from and to are required as YYYY-MM-DD, from <= to');
+    }
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const allowed = user.role === 'admin' || v.ownerId === user.id
+      || (await this.employeeMayReadVendor(user, vendorId, 'bookings.view'));
+    if (!allowed) throw new ForbiddenException('Only the activity owner (or an authorized employee) lists its affected appointments');
+    const liveStatuses = ['confirmed', 'awaiting_payment_confirmation'] as const;
+    const live = await this.bookings.find({
+      where: { vendorId, date: Between(from, to), status: In([...liveStatuses]) },
+      order: { date: 'ASC', startTime: 'ASC' },
+    });
+    // حجوزات الموارد: vendorId بتاع الصف قد يكون فاضي لصفوف قديمة
+    // (orphan) — المورد بتاعها هو اللي يربطها بالتاجر.
+    const vendorResources = await this.resources.find({ where: { vendorId } });
+    const resourceIds = vendorResources.map((r) => r.id);
+    const resourceBookings = resourceIds.length ? await this.bookings.find({
+      where: { resourceId: In(resourceIds), date: Between(from, to), status: In([...liveStatuses]) },
+      order: { date: 'ASC', startTime: 'ASC' },
+    }) : [];
+    const seen = new Set(live.map((b) => b.id));
+    const all = [...live, ...resourceBookings.filter((b) => !seen.has(b.id))];
+    all.sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
+    const resourcesById = new Map(vendorResources.map((r) => [r.id, r]));
+    const customerIds = [...new Set(all.map((b) => b.userId))];
+    const customers = new Map((customerIds.length
+      ? await this.users.find({ where: customerIds.map((id) => ({ id })) })
+      : []).map((u) => [u.id, u]));
+    const viewing = await this.viewingRequests.find({
+      where: { vendorId, date: Between(from, to), status: In(['pending', 'confirmed']) },
+      order: { date: 'ASC', startTime: 'ASC' },
+    });
+    const viewingResourceIds = [...new Set(viewing.map((x) => x.resourceId).filter((x): x is string => !!x))];
+    const viewingResources = new Map((viewingResourceIds.length
+      ? await this.resources.find({ where: { id: In(viewingResourceIds) } })
+      : []).map((r) => [r.id, r]));
+    const viewingCustomerIds = [...new Set(viewing.map((x) => x.userId))];
+    const viewingCustomers = new Map((viewingCustomerIds.length
+      ? await this.users.find({ where: viewingCustomerIds.map((id) => ({ id })) })
+      : []).map((u) => [u.id, u]));
+    const isLessonVendor = await this.isLessonBooking(v);
+    const kindAr = (r: BookableResource | undefined, b: Booking): string => {
+      if (b.resourceId) return { field: 'ملعب', doctor: 'كشف طبيب', hall: 'قاعة', table: 'طاولة', lesson: 'درس', outings: 'مكان ألعاب' }[r?.type ?? ''] ?? 'حجز';
+      return isLessonVendor ? 'درس' : 'خدمة';
+    };
+    const bookings = all.map((b) => {
+      const r = b.resourceId ? resourcesById.get(b.resourceId) : undefined;
+      const c = customers.get(b.userId);
+      return {
+        kind: 'booking' as const, id: b.id, bookingNumber: b.bookingNumber,
+        kindAr: kindAr(r, b), resourceName: r?.nameAr ?? null,
+        date: b.date, startTime: b.startTime, endTime: b.endTime ?? null,
+        hoursCount: b.hoursCount ?? null,
+        customerId: b.userId, customerName: c?.fullName ?? null,
+        customerPhone: c?.phone ?? null,
+        status: b.status, paymentStatus: b.paymentStatus,
+        totalPrice: Number(b.totalPrice), vendorId,
+      };
+    });
+    const viewings = viewing.map((x) => {
+      const c = viewingCustomers.get(x.userId);
+      const r = x.resourceId ? viewingResources.get(x.resourceId) : undefined;
+      return {
+        kind: 'viewing' as const, id: x.id, requestNumber: x.requestNumber,
+        kindAr: x.purpose === 'meeting' ? 'اجتماع' : 'معاينة',
+        resourceName: r?.nameAr ?? null,
+        date: x.date, startTime: x.startTime, endTime: x.endTime,
+        hoursCount: null as number | null,
+        customerId: x.userId, customerName: c?.fullName ?? null,
+        customerPhone: c?.phone ?? null,
+        status: x.status, paymentStatus: null as string | null,
+        totalPrice: null as number | null, vendorId,
+      };
+    });
+    const items = [...bookings, ...viewings];
+    items.sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime));
+    return { vendorId, vendorName: v.nameAr, from, to, count: items.length, items };
+  }
+
+  /** نقل حجز واحد لموعد جديد (تاريخ + وقت بداية). السعر الإجمالي
+   *  وعدد الساعات مبيتغيروش أبدًا عند النقل: السعر اتفق عليه وقت
+   *  الحجز، وأي إيصال معلّق مربوط بالمبلغ القديم (قاعدة المبلغ
+   *  المطابق S4) — لو السعر لازم يتغير، التاجر يلغي ويحجز من جديد.
+   *  الفحص: الموعد الجديد لازم يبقى في المستقبل، وجوه دوام التاجر
+   *  وبرّه إجازاته، وجوه ساعات المورد/الطبيب، ومش متعارض مع حجز
+   *  تاني (منع الحجز المزدوج للملاعب والقاعات والدروس؛ وسعة التاجر
+   *  لباقي الأنواع — لما تتوفر). بعد الحفظ: تدقيق + إشعار للعميل
+   *  (قديم ← جديد) وللتاجر لو الناقل مش هو. */
+  async rescheduleBooking(id: string, user: AuthedUser, body: { date?: string; startTime?: string; timeSlot?: string }) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('Booking not found');
+    const b = await this.bookings.findOne({ where: { id } });
+    if (!b) throw new NotFoundException('Booking not found');
+    const vendorId = await this.vendorIdForBooking(b);
+    if (!vendorId) throw new BadRequestException('This booking has no activity to reschedule');
+    await this.assertRescheduleScope(user, vendorId);
+    if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
+      throw new BadRequestException('Only a live booking (confirmed or awaiting payment) can be rescheduled');
+    }
+    const newDate = body.date ?? b.date;
+    const newStart = body.startTime
+      ?? (body.timeSlot
+        ? (SERVICE_TIME_SLOTS[body.timeSlot] ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(body.timeSlot) ? body.timeSlot : null))
+        : null)
+      ?? b.startTime;
+    if (!newStart) throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
+    const prepared = await this.prepareReschedule(b, vendorId, newDate, newStart);
+    const updated = await this.ds.transaction(async (tx) =>
+      this.applyRescheduleInTx(tx, prepared.b, prepared.vendor, prepared.r, prepared.lessonRes, prepared.newDate, prepared.newStart, prepared.newEnd, prepared.durationMins));
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'booking.rescheduled', resourceType: 'booking',
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId, oldDate: prepared.oldDate, oldStartTime: prepared.oldStart, newDate: prepared.newDate, newStartTime: prepared.newStart },
+    }));
+    await this.notifyRescheduled(prepared, user, vendorId);
+    return this.presentBookingLoaded(updated);
+  }
+
+  /** نقل جماعي لنفس التاجر في طلب واحد — كل النقلات بتنجح مع بعض
+   *  أو بتفشل كلها (معاملة واحدة)، وكل عميل اتنقل بيتبلغ بموعدها
+   *  الجديد. أي نقلة فاشلة بترجع 409/400 باسم رقم الحجز بتاعها،
+   *  ومفيش حاجة بتتحفظ. */
+  async rescheduleBatch(user: AuthedUser, body: { vendorId?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
+    const vendorId = body.vendorId;
+    if (!vendorId || !UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const moves = body.moves ?? [];
+    if (!Array.isArray(moves) || !moves.length) throw new BadRequestException('moves is required — at least one booking to reschedule');
+    if (moves.length > 50) throw new BadRequestException('At most 50 bookings per batch');
+    await this.assertRescheduleScope(user, vendorId);
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    // تحقق مسبق لكل نقلة (برّه المعاملة) عشان الرسالة تبقى واضحة
+    // باسم رقم الحجز، وبعدين معاملة واحدة بتنفذ الكل.
+    const prepared: Awaited<ReturnType<CommerceService['prepareReschedule']>>[] = [];
+    for (const m of moves) {
+      if (!m.bookingId || !UUID_RE.test(m.bookingId)) throw new BadRequestException('Each move needs a bookingId');
+      const b = await this.bookings.findOne({ where: { id: m.bookingId } });
+      if (!b) throw new NotFoundException(`Booking not found: ${m.bookingId}`);
+      const bVendorId = await this.vendorIdForBooking(b);
+      if (bVendorId !== vendorId) throw new BadRequestException(`Booking ${b.bookingNumber} does not belong to this activity`);
+      if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
+        throw new BadRequestException(`Booking ${b.bookingNumber} is not live — only confirmed or awaiting-payment bookings can be rescheduled`);
+      }
+      const newDate = m.date ?? b.date;
+      const newStart = m.startTime
+        ?? (m.timeSlot
+          ? (SERVICE_TIME_SLOTS[m.timeSlot] ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(m.timeSlot) ? m.timeSlot : null))
+          : null)
+        ?? b.startTime;
+      if (!newStart) throw new BadRequestException(`Booking ${b.bookingNumber}: timeSlot must be morning, afternoon, evening or HH:MM`);
+      prepared.push(await this.prepareReschedule(b, vendorId, newDate, newStart, vendor));
+    }
+    // معاملة واحدة: النقلات مرتبة حسب (المورد + التاريخ) عشان
+    // القفل الاستشاري يتاخد بترتيب ثابت وميحصلش deadlock.
+    const sorted = [...prepared].sort((a, c) =>
+      `${a.r?.id ?? 'svc'}:${a.newDate}`.localeCompare(`${c.r?.id ?? 'svc'}:${c.newDate}`));
+    const updated = await this.ds.transaction(async (tx) => {
+      const out: Booking[] = [];
+      for (const p of sorted) {
+        out.push(await this.applyRescheduleInTx(tx, p.b, p.vendor, p.r, p.lessonRes, p.newDate, p.newStart, p.newEnd, p.durationMins));
+      }
+      return out;
+    });
+    for (const p of prepared) {
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'booking.rescheduled', resourceType: 'booking',
+        resourceId: p.b.id, details: { bookingNumber: p.b.bookingNumber, vendorId, oldDate: p.oldDate, oldStartTime: p.oldStart, newDate: p.newDate, newStartTime: p.newStart, batch: true },
+      }));
+      await this.notifyRescheduled(p, user, vendorId);
+    }
+    return Promise.all(updated.map((b) => this.presentBookingLoaded(b)));
+  }
+
+  /** تحقق مشترك (فردي + جماعي) قبل النقل: الصيغ، المستقبل، دوام
+   *  التاجر/إجازاته. فحص التعارض وساعات المورد بيحصل جوه المعاملة
+   *  (applyRescheduleInTx) عشان ميتسابقش. */
+  private async prepareReschedule(b: Booking, vendorId: string, newDate: string, newStart: string, vendorPre?: Vendor) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate) || Number.isNaN(Date.parse(newDate))) {
+      throw new BadRequestException(`Booking ${b.bookingNumber}: date is required as YYYY-MM-DD`);
+    }
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(newStart)) {
+      throw new BadRequestException(`Booking ${b.bookingNumber}: startTime is required as HH:MM`);
+    }
+    if (newDate === b.date && newStart === b.startTime) {
+      throw new BadRequestException(`Booking ${b.bookingNumber}: nothing to change — send a new date or start time`);
+    }
+    const today = cairoTodayStr();
+    if (newDate < today || (newDate === today && toMinutes(newStart) <= cairoNowMinutes())) {
+      throw new BadRequestException(`Booking ${b.bookingNumber}: the new appointment must be in the future`);
+    }
+    const vendor = vendorPre ?? await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    // مدة الحجز زي ما هي (ساعات الحجز × 60 للموارد، slotMinutes
+    // للطبيب، 60 دقيقة للخدمة).
+    const durationMins = r
+      ? (r.type === 'doctor' ? (workingHoursWindow(r)?.slotMinutes ?? 60) : (b.hoursCount || 1) * 60)
+      : 60;
+    const newEnd = addMinutes(newStart, durationMins);
+    const slotOk = vendorSlotAvailable(vendor, newDate, newStart, newEnd);
+    if (!slotOk.ok) throw new BadRequestException(`Booking ${b.bookingNumber}: ${slotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل'}`);
+    const lessonRes = !r && (await this.isLessonBooking(vendor))
+      ? await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } })
+      : null;
+    return { b, vendor, r, lessonRes, newDate, newStart, newEnd, durationMins, oldDate: b.date, oldStart: b.startTime };
+  }
+
+  /** قلب إعادة الجدولة جوه معاملة: ساعات المورد + الفترة المعطّلة
+   *  (نفس فحص createBooking)، قاعدة فترة القاعة الواحدة في اليوم،
+   *  منع الحجز المزدوج بتداخل الفترات مع قفل استشاري على
+   *  (المورد + التاريخ) — وفحص تعارض الدرس لحجوزات الخدمة التعليمية
+   *  (نفس فحص createServiceBooking). السعر وعدد الساعات مبيتغيروش. */
+  private async applyRescheduleInTx(tx: EntityManager, b: Booking, vendor: Vendor, r: BookableResource | null, lessonRes: BookableResource | null, newDate: string, newStart: string, newEnd: string, durationMins: number): Promise<Booking> {
+    if (r) {
+      if (r.type === 'doctor') {
+        const wh = workingHoursWindow(r);
+        if (!wh) throw new BadRequestException('Doctor working hours are not set — the doctor must set his working hours before bookings can be accepted');
+        if (toMinutes(newStart) < toMinutes(wh.from) || toMinutes(newStart) + durationMins > toMinutes(wh.to)) {
+          throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+        }
+        const _sh = hourNum(newStart);
+        if (_sh !== null && doctorSettingsOf(r).disabledSlots.includes(_sh)) {
+          throw new BadRequestException({
+            statusCode: 400, message: 'هذه الفترة معطّلة من الطبيب — اختر وقتًا آخر',
+            error: 'Bad Request', reason: 'doctor_slot_disabled', startTime: newStart,
+          });
+        }
+        const ds = doctorSettingsOf(r);
+        if (ds.daysOff.includes(newDate)) throw new BadRequestException('The doctor is off on this date');
+        if (ds.workingDays !== null && !ds.workingDays.includes(weekdayOf(newDate))) {
+          throw new BadRequestException(`The doctor does not work on ${WEEKDAY_AR[weekdayOf(newDate)]}`);
+        }
+      } else {
+        const wh = workingHoursWindow(r);
+        if (wh && (toMinutes(newStart) < toMinutes(wh.from) || toMinutes(newStart) + durationMins > toMinutes(wh.to))) {
+          throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+        }
+        const _ds = (r.disabledSlots ?? []).map((x) => (typeof x === 'number' ? `${String(x).padStart(2, '0')}:00` : String(x)));
+        if (_ds.includes(newStart)) throw new BadRequestException('This time slot is disabled for this activity');
+      }
+      // القاعة: فترة واحدة في اليوم (نفس قاعدة الإنشاء).
+      if (r.type === 'hall') {
+        const period = timeOfDayFor(newStart, r.nightFromHour);
+        const sameDay = await tx.find(Booking, {
+          where: [
+            { resourceId: r.id, date: newDate, status: 'confirmed' },
+            { resourceId: r.id, date: newDate, status: 'awaiting_payment_confirmation' },
+          ],
+        });
+        if (sameDay.some((x) => x.id !== b.id && timeOfDayFor(x.startTime, r.nightFromHour) === period)) {
+          throw new ConflictException('This hall period is already booked for this date');
+        }
+      }
+      // منع الحجز المزدوج: تداخل الفترات (نفس فحص الإنشاء).
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${newDate}`]);
+      const live = await tx.find(Booking, {
+        where: { resourceId: r.id, date: newDate, status: In(['confirmed', 'awaiting_payment_confirmation']) },
+      });
+      const startMin = minutesOf(newStart);
+      let endMin = startMin + durationMins;
+      if (endMin <= startMin) endMin += 1440;
+      for (const ex of live) {
+        if (ex.id === b.id) continue;
+        if (isStaleAwaitingBooking(ex)) continue;
+        const exStart = minutesOf(ex.startTime);
+        let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
+        if (exEnd <= exStart) exEnd += 1440;
+        if (startMin < exEnd && exStart < endMin) {
+          throw new ConflictException('This time slot is already booked');
+        }
+      }
+    } else if (lessonRes) {
+      // حجز خدمة تعليمي (درس): فحص ساعات الدرس + تعارض الساعة.
+      if (lessonRes.workingHours) {
+        if (newStart < lessonRes.workingHours.from || newEnd > lessonRes.workingHours.to) {
+          throw new BadRequestException(`Outside lesson hours ${lessonRes.workingHours.from}–${lessonRes.workingHours.to}`);
+        }
+      }
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${newDate}`]);
+      const live = await tx.find(Booking, {
+        where: { vendorId: vendor.id, resourceId: IsNull(), date: newDate, status: In(['confirmed', 'awaiting_payment_confirmation']) },
+      });
+      const startMin = minutesOf(newStart);
+      const endMin = startMin + 60;
+      for (const ex of live) {
+        if (ex.id === b.id) continue;
+        if (isStaleAwaitingBooking(ex)) continue;
+        const exStart = minutesOf(ex.startTime);
+        const exEnd = exStart + 60;
+        if (startMin < exEnd && exStart < endMin) {
+          throw new ConflictException('This time slot is already booked');
+        }
+      }
+    }
+    b.date = newDate;
+    b.startTime = newStart;
+    b.endTime = newEnd;
+    return tx.save(b);
+  }
+
+  /** إشعار إعادة الجدولة (قاعدة الإشعارات: كل طرف يُشعَر بكل ما
+   *  يخصه): العميل بالموعد الجديد والقديم، والتاجر لو الناقل مش
+   *  هو. push + إشعار داخل التطبيق (نفس قناة notify). */
+  private async notifyRescheduled(p: { b: Booking; vendor: Vendor; r: BookableResource | null; oldDate: string; oldStart: string; newDate: string; newStart: string }, user: AuthedUser, vendorId: string) {
+    const label = p.r?.nameAr ?? 'الحجز';
+    await this.notify(p.b.userId, 'booking', 'تم تغيير موعد حجزك',
+      `تغيّر موعد حجزك ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}`,
+      { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, actionKind: 'booking_rescheduled' });
+    if (p.vendor.ownerId !== user.id) {
+      await this.notify(p.vendor.ownerId, 'booking', 'تمت إعادة جدولة حجز',
+        `تم نقل الحجز ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}${user.role === 'admin' ? ' بواسطة المالك' : ' بواسطة موظف'}`,
+        { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, actionKind: 'booking_rescheduled' });
+    }
+  }
+
   /** Fix round 7, N8 — the CUSTOMER declares the direct transfer is
    *  done ("أكدت التحويل"). Bookings are prepaid-only and there is no
    *  payment gateway: the customer transfers the money himself to the
@@ -9658,7 +10042,7 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const isVendor = !!(v && v.ownerId === user.id);
     // Refund loop — موظف مخوّل (صلاحية bookings.cancel + النطاق) يلغي.
-    const isEmployee = await this.employeeMayCancelVendor(user, vendorId, 'bookings.cancel');
+    const isEmployee = await this.employeeMayActOnVendor(user, vendorId, 'bookings.cancel');
     const allowed = user.role === 'admin' || user.id === b.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('Cannot cancel this booking');
     if (b.status === 'cancelled') throw new BadRequestException('Booking already cancelled');
@@ -11488,6 +11872,13 @@ export class BookingsController {
    *  still sees his own bookings here). */
   @RequirePermissions('bookings.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyBookings(u); }
+  /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+   *  قايمة المواعيد المتأثرة بإغلاق طارئ في فترة [from, to].
+   *  Static route قبل :id (نفس قاعدة mine — W20-B2). */
+  @RequirePermissions('bookings.view')
+  @Get('affected') affected(@CurrentUser() u: AuthedUser, @Query('vendorId') vendorId: string, @Query('from') from: string, @Query('to') to: string) {
+    return this.svc.listAffectedAppointments(u, vendorId, from, to);
+  }
   @RequirePermissions('bookings.view')
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getBooking(id, u); }
   @RequirePermissions('bookings.confirm_payment')
@@ -11541,6 +11932,19 @@ export class BookingsController {
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
     // Refund loop §1 — سبب الإلغاء (إجباري للتاجر/المالك/الموظف).
     return this.svc.cancelBooking(id, u, b?.reason);
+  }
+  /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
+   *  نقل حجز واحد لموعد جديد {date?, startTime?, timeSlot?}، ونقل
+   *  جماعي لنفس التاجر {vendorId, moves: [{bookingId, date?,
+   *  startTime?, timeSlot?}]}. بلا @RequirePermissions — الخدمة
+   *  نفسها بتفرض النطاق (المالك أي تاجر، التاجر تاجره هو بس،
+   *  الموظف حسب 'bookings.reschedule')، زي PATCH /vendors/:id.
+   *  Static route 'reschedule-batch' قبل ':id/reschedule'. */
+  @Post('reschedule-batch') rescheduleBatch(@CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
+    return this.svc.rescheduleBatch(u, b ?? {});
+  }
+  @Post(':id/reschedule') reschedule(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { date?: string; startTime?: string; timeSlot?: string }) {
+    return this.svc.rescheduleBooking(id, u, b ?? {});
   }
   /** R35 fix (D-77) — vendor/owner marks a confirmed booking
    *  completed (table 'attended' / service 'done'). Guarded by

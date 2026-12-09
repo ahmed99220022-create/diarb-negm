@@ -4,6 +4,7 @@
 import {
   vendorClosedStatus, isOpenNow, cairoParts,
   validateVendorClosedInput, assertWholeVacationRange,
+  vendorClosedOnDate, vendorSlotAvailable,
 } from './open-now';
 
 /** لحظة UTC من وقت قاهرة «HH:MM» في يوم ديسمبر 2026 (UTC+2). */
@@ -144,5 +145,65 @@ describe('open-now: assertWholeVacationRange', () => {
     expect(() => assertWholeVacationRange('2026-12-10', '2026-12-12')).not.toThrow();
     expect(() => assertWholeVacationRange(null, null)).not.toThrow();
     expect(() => assertWholeVacationRange(undefined, undefined)).not.toThrow();
+  });
+});
+
+describe('open-now: vendorClosedOnDate', () => {
+  it('تاجر مظبطش حاجة مفتوح أي يوم', () => {
+    expect(vendorClosedOnDate({}, '2026-12-08')).toEqual({ closed: false, reasonAr: null });
+  });
+
+  it('الإجازة شاملة الطرفين واليوم اللي بعدها مفتوح', () => {
+    const v = { closedFrom: '2026-12-10', closedUntil: '2026-12-12', closedReason: 'سفر' };
+    expect(vendorClosedOnDate(v, '2026-12-10').closed).toBe(true);
+    expect(vendorClosedOnDate(v, '2026-12-12').closed).toBe(true);
+    expect(vendorClosedOnDate(v, '2026-12-13').closed).toBe(false);
+    expect(vendorClosedOnDate(v, '2026-12-09').closed).toBe(false);
+  });
+
+  it('يوم خارج أيام العمل مقفول — الجمعة خارج الأحد–الخميس', () => {
+    // 11 ديسمبر 2026 جمعة.
+    const v = { workingDays: [0, 1, 2, 3, 4] };
+    expect(vendorClosedOnDate(v, '2026-12-11').closed).toBe(true);
+    expect(vendorClosedOnDate(v, '2026-12-13').closed).toBe(false); // الأحد
+  });
+
+  it('تاريخ غلط بيرجع مقفول', () => {
+    expect(vendorClosedOnDate({}, '2026-02-30').closed).toBe(true);
+    expect(vendorClosedOnDate({}, 'مش تاريخ').closed).toBe(true);
+  });
+});
+
+describe('open-now: vendorSlotAvailable', () => {
+  it('تاجر مظبطش حاجة: أي موعد متاح', () => {
+    expect(vendorSlotAvailable({}, '2026-12-08', '10:00', '11:00')).toEqual({ ok: true, reasonAr: null });
+  });
+
+  it('الإجازة بتمنع الموعد في أي وقت', () => {
+    const v = { closedFrom: '2026-12-10', closedUntil: '2026-12-12' };
+    expect(vendorSlotAvailable(v, '2026-12-11', '10:00', '11:00').ok).toBe(false);
+    expect(vendorSlotAvailable(v, '2026-12-13', '10:00', '11:00').ok).toBe(true);
+  });
+
+  it('يوم مش شغل بيتمنع — الجمعة خارج الأحد–الخميس', () => {
+    const v = { workingDays: [0, 1, 2, 3, 4] };
+    expect(vendorSlotAvailable(v, '2026-12-11', '10:00').ok).toBe(false); // جمعة
+    expect(vendorSlotAvailable(v, '2026-12-13', '10:00').ok).toBe(true); // أحد
+  });
+
+  it('حدود ساعات العمل: من بداية الفتح لنهاية القفل بالظبط، والنهاية بتتحسب', () => {
+    const v = { workingHours: { from: '09:00', to: '22:00' } };
+    expect(vendorSlotAvailable(v, '2026-12-08', '09:00', '10:00').ok).toBe(true);
+    expect(vendorSlotAvailable(v, '2026-12-08', '21:00', '22:00').ok).toBe(true);
+    expect(vendorSlotAvailable(v, '2026-12-08', '08:59', '09:59').ok).toBe(false);
+    expect(vendorSlotAvailable(v, '2026-12-08', '21:30', '22:30').ok).toBe(false);
+    // بلا نهاية مبعوتة: ساعة واحدة من البداية — 21:30 + ساعة = 22:30 خارج.
+    expect(vendorSlotAvailable(v, '2026-12-08', '21:30').ok).toBe(false);
+    expect(vendorSlotAvailable(v, '2026-12-08', '21:00').ok).toBe(true);
+  });
+
+  it('تاريخ/وقت بصيغة غلط بيترفض', () => {
+    expect(vendorSlotAvailable({}, '10/12/2026', '10:00').ok).toBe(false);
+    expect(vendorSlotAvailable({}, '2026-12-08', '10').ok).toBe(false);
   });
 });

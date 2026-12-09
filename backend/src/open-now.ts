@@ -263,3 +263,56 @@ export function assertWholeVacationRange(closedFrom: string | null | undefined, 
     throw new Error('تاريخ بداية الإجازة يجب ألا يكون بعد تاريخ نهايتها');
   }
 }
+
+const WEEKDAY_AR_OPEN_NOW = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+
+/** هل التاجر مقفول في يوم معين (إجازة أو مش يوم شغل)؟ — لفحص
+ *  التوافر باليوم (availability) وقايمة المواعيد المتأثرة بإغلاق
+ *  طارئ. الساعات مش هنا: اليوم نفسه مفتوح أو مقفول. */
+export function vendorClosedOnDate(v: VendorClosedSettings, dateStr: string): { closed: boolean; reasonAr: string | null } {
+  if (!isValidDateStr(dateStr)) return { closed: true, reasonAr: 'التاريخ غير صحيح' };
+  if (isOnVacation(v, dateStr)) {
+    return { closed: true, reasonAr: `المحل في إجازة حتى يوم ${dateStr}` };
+  }
+  if (!isWorkingDay(v, dateStr)) {
+    return { closed: true, reasonAr: `المحل لا يعمل يوم ${WEEKDAY_AR_OPEN_NOW[new Date(`${dateStr}T12:00:00Z`).getUTCDay()]}` };
+  }
+  return { closed: false, reasonAr: null };
+}
+
+/** هل موعد (تاريخ + بداية [+ نهاية]) جوه مواعيد عمل التاجر؟ —
+ *  إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09):
+ *  الموعد الجديد لازم يبقى برّه أي إجازة، وفي يوم شغل، وجوه ساعات
+ *  العمل (لما تكون متظبطة). endTime اختياري: لو مش مبعوت بيتحسب
+ *  ساعة واحدة من البداية. بلا أي قيد متظبط (تاجر مظبطش حاجة) كل
+ *  موعد متاح — نفس سلوك «فاتح على طول». */
+export function vendorSlotAvailable(
+  v: VendorClosedSettings, dateStr: string, startTime: string, endTime?: string,
+): { ok: boolean; reasonAr: string | null } {
+  if (!isValidDateStr(dateStr)) return { ok: false, reasonAr: 'التاريخ غير صحيح — لازم YYYY-MM-DD' };
+  if (!HHMM_RE.test(startTime)) return { ok: false, reasonAr: 'وقت البداية غير صحيح — لازم HH:MM' };
+  const end = endTime && HHMM_RE.test(endTime) ? endTime : addMinutes(startTime, 60);
+  const day = vendorClosedOnDate(v, dateStr);
+  if (day.closed) return { ok: false, reasonAr: day.reasonAr };
+  const wh = v.workingHours ?? null;
+  if (wh) {
+    const fromMin = hhmmToMinutes(wh.from);
+    const toMin = hhmmToMinutes(wh.to);
+    const sMin = hhmmToMinutes(startTime);
+    const eMin = hhmmToMinutes(end);
+    if (sMin < fromMin || eMin > toMin) {
+      return { ok: false, reasonAr: `خارج مواعيد عمل المحل (${wh.from}–${wh.to})` };
+    }
+  }
+  return { ok: true, reasonAr: null };
+}
+
+/** نهاية HH:MM زائد دقائق (لفّة بعد منتصف الليل مسموحة هنا لأن
+ *  المقارنة فوق رقمية على نفس اليوم — موعد يعبر منتصف الليل بيترفض
+ *  أصلًا في مسارات الحجز قبل الوصول هنا). */
+function addMinutes(t: string, mins: number): string {
+  const total = hhmmToMinutes(t) + mins;
+  const hh = Math.floor(total / 60) % 24;
+  const mm = total % 60;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
