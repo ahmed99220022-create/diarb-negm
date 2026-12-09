@@ -6662,7 +6662,7 @@ function adminMerchants(){
     + '<div class="field"><label for="mf-cat">القسم *</label><select id="mf-cat">'+S.cats.map(function(c){return '<option value="'+c.id+'">'+esc(c.name)+'</option>';}).join('')+'</select></div>'
     + '<div class="field"><label for="mf-phone">رقم الهاتف *</label><input id="mf-phone" required placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-area">المنطقة</label><input id="mf-area" placeholder="وسط البلد" value="وسط البلد" /></div>'
-    + '<div class="field"><label>موقع النشاط (GPS) *</label><div class="small muted" style="margin-bottom:6px">إحداثيات النشاط إجبارية — رسوم التوصيل تُحسب منها، والعميل يوصله رابط الاتجاهات. حدّدها من GPS أو اكتبها يدويًا من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="mf-lat">خط العرض (Latitude)</label><input id="mf-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" /></div><div class="field"><label for="mf-lng">خط الطول (Longitude)</label><input id="mf-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'mf-lat\',\'mf-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
+    + '<div class="field"><label>موقع النشاط (GPS) *</label><div class="small muted" style="margin-bottom:6px">إحداثيات النشاط إجبارية — رسوم التوصيل تُحسب منها، والعميل يوصله رابط الاتجاهات. حدّدها من GPS أو اكتبها بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="mf-lat">خط العرض (Latitude)</label><input id="mf-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" /></div><div class="field"><label for="mf-lng">خط الطول (Longitude)</label><input id="mf-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'mf-lat\',\'mf-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
     + '<div class="field"><label for="mf-bank">رقم الحساب البنكي (اختياري — بيانات الدفع المباشر)</label><input id="mf-bank" dir="ltr" placeholder="رقم الحساب البنكي لصاحب النشاط" /></div>'
     + '<div class="field"><label for="mf-bankname">اسم البنك (اختياري — مع رقم الحساب البنكي)</label><input id="mf-bankname" placeholder="مثال: البنك الأهلي المصري" /></div>'
     + '<div class="field"><label for="mf-vodafone">فودافون كاش (اختياري)</label><input id="mf-vodafone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
@@ -9994,7 +9994,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['stale_orders.cancel','إلغاء الطلبات المتأخرة']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    المسح. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -17113,7 +17113,7 @@ function renderJoinTab(){
       + '<div class="field"><label for="jrs-cat">أقسام نشاطك *</label><select id="jrs-cat" multiple size="6" onmousedown="return w15CatMouseDown(event, this)" onchange="w15AllToggle(this)"><option value="all"'+((jrSelCats.length && jrSelCats.length>=jrAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(jrSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value; jrSaveDraft()" /></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-area">منطقة نشاطك *</label><input id="jrs-area" placeholder="مثال: وسط البلد — شارع النصر" value="'+esc(JRS.area||'')+'" oninput="JRS.area=this.value; jrSaveDraft()" /></div>'
-      + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه يدويًا من جوجل مابس (اضغط مطولًا على مكان نشاطك وانسخ الرقمين).</div><div class="form-grid"><div class="field"><label for="jrs-lat">خط العرض (Latitude)</label><input id="jrs-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(JRS.lat||'')+'" oninput="JRS.lat=this.value; jrSaveDraft()" /></div><div class="field"><label for="jrs-lng">خط الطول (Longitude)</label><input id="jrs-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(JRS.lng||'')+'" oninput="JRS.lng=this.value; jrSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'jrs-lat\',\'jrs-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
+      + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس (اضغط مطولًا على مكان نشاطك وانسخ الرقمين).</div><div class="form-grid"><div class="field"><label for="jrs-lat">خط العرض (Latitude)</label><input id="jrs-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(JRS.lat||'')+'" oninput="JRS.lat=this.value; jrSaveDraft()" /></div><div class="field"><label for="jrs-lng">خط الطول (Longitude)</label><input id="jrs-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(JRS.lng||'')+'" oninput="JRS.lng=this.value; jrSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'jrs-lat\',\'jrs-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()">'+esc(JRS.detail||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'sell\')">إرسال طلب الإعلان لمالك المنصة</button></div>';
   }
@@ -17944,7 +17944,7 @@ function w3GeoFillInputs(latId, lngId){
     if(la) la.value = String(p.lat);
     if(ln) ln.value = String(p.lng);
     toast('تم تحديد الموقع — الإحداثيات الآن في الحقلين.');
-  }).catch(function(err){ toast(typeof err === 'string' ? err : 'تعذّر تحديد الموقع حاليًا — حاول مرة أخرى.', true); });
+  }).catch(function(err){ toast(typeof err === 'string' ? err : 'ماقدرناش نحدّد الموقع دلوقتي — حاول مرة تانية.', true); });
 }
 /* Zone-to-zone (2026-12-08): لافتة موقع النشاط في لوحة صاحب النشاط — تظهر فقط حين يكون موقعه ناقصًا (locationComplete===false) مع نموذج حفظ الدبوس (منطقة + إحداثيات + GPS + رابط جوجل مابس لاختيار الدبوس) عبر PATCH /vendors/:id. */
 function w3VendorLocationBannerHTML(b){
@@ -17958,20 +17958,20 @@ function w3VendorLocationBannerHTML(b){
 }
 function w3SaveVendorLocation(){
   var b = (typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) ? bizOf(VENDOR_BIZ) : null;
-  if(!b || !b.id){ toast('تعذّر تحديد نشاطك — حدّث الصفحة وحاول مجددًا.', true); return; }
+  if(!b || !b.id){ toast('ماقدرناش نحدّد نشاطك — حدّث الصفحة وحاول تاني.', true); return; }
   var area = ((document.getElementById('w3vl-area')||{value:''}).value || '').trim();
   var latV = ((document.getElementById('w3vl-lat')||{value:''}).value || '').trim();
   var lngV = ((document.getElementById('w3vl-lng')||{value:''}).value || '').trim();
   var lat = latV === '' ? NaN : Number(latV);
   var lng = lngV === '' ? NaN : Number(lngV);
-  if(!area){ toast('اكتب منطقة نشاطك أولًا.', true); return; }
+  if(!area){ toast('اكتب منطقة نشاطك الأول.', true); return; }
   if(isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180){ toast('حدّد موقع نشاطك: اضغط «حدّد موقعي الحالي (GPS)» أو اكتب خط العرض وخط الطول من جوجل مابس.', true); return; }
   apiPatch('/vendors/' + b.id, {area:area, lat:lat, lng:lng}).then(function(v){
     if(v) upsertBizFromServer(v);
     addLog('سجّل صاحب النشاط «'+b.name+'» موقع نشاطه ('+area+' — '+lat+', '+lng+').');
     toast('تم حفظ موقع نشاطك — يظهر الآن رابط الاتجاهات للعملاء وتُحسب رسوم التوصيل من مكانك.');
     try{ render(); }catch(e){}
-  }).catch(function(e){ toast(srvErrMsg(e, 'تعذّر حفظ موقع النشاط — حاول مرة أخرى.'), true); });
+  }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نحفظ موقع النشاط — حاول مرة تانية.'), true); });
 }
 /* Zone-to-zone (2026-12-08): بطاقة بيانات الاستلام من المحل بعد إنشاء طلب استلام — منطقة النشاط + رابط الاتجاهات + التعليمات، بلا رسوم توصيل. */
 function w3PickupInfoHTML(pi){
@@ -18002,7 +18002,7 @@ function w3DeliveryTypeChanged(){
       var dir = (b && b.directionsUrl) ? ' <a href="'+esc(b.directionsUrl)+'" target="_blank" rel="noopener">اتجاهات الوصول في جوجل مابس</a>' : '';
       note.innerHTML = 'استلام من المحل — بلا رسوم توصيل ولا عنوان توصيل. عنوان النشاط: <b>'+esc(b ? (b.area||'') : '')+'</b>.'+dir;
     } else {
-      note.textContent = (ctx.addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل أضف عنوانًا أولًا — أو اختر «استلام من المحل».');
+      note.textContent = (ctx.addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل ضيف عنوان الأول — أو اختر «استلام من المحل».');
     }
   });
   window.__w3feeQuote = null; window.__w3feeFailed = false;
@@ -18289,7 +18289,7 @@ function openAdvertise(){
     + '<div class="field" style="margin-top:10px"><label for="adv-cat">أقسام نشاطك * (اختر واحدًا أو أكثر — أو «الكل»)</label><select id="adv-cat" multiple size="6" onmousedown="return w15CatMouseDown(event, this)" onchange="w15AllToggle(this)"><option value="all"'+((advSelCats.length && advSelCats.length>=advAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(advSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(ADV.phone || (cu ? (cu.phone||'') : ''))+'" oninput="ADV.phone=this.value; advSaveDraft()" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-area">منطقة نشاطك *</label><input id="adv-area" placeholder="مثال: وسط البلد — شارع النصر" value="'+esc(ADV.area||'')+'" oninput="ADV.area=this.value; advSaveDraft()" /></div>'
-    + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه يدويًا من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="adv-lat">خط العرض (Latitude)</label><input id="adv-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(ADV.lat||'')+'" oninput="ADV.lat=this.value; advSaveDraft()" /></div><div class="field"><label for="adv-lng">خط الطول (Longitude)</label><input id="adv-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(ADV.lng||'')+'" oninput="ADV.lng=this.value; advSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'adv-lat\',\'adv-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
+    + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="adv-lat">خط العرض (Latitude)</label><input id="adv-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(ADV.lat||'')+'" oninput="ADV.lat=this.value; advSaveDraft()" /></div><div class="field"><label for="adv-lng">خط الطول (Longitude)</label><input id="adv-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(ADV.lng||'')+'" oninput="ADV.lng=this.value; advSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'adv-lat\',\'adv-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()">'+esc(ADV.msg||'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdvertise()">إرسال الرسالة لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -23053,7 +23053,7 @@ submitJoinRequest = function(type){
   var jrsArea = (document.getElementById('jrs-area') ? document.getElementById('jrs-area').value.trim() : '') || (JRS.area || '').trim();
   var jrsLat = Number((document.getElementById('jrs-lat') ? document.getElementById('jrs-lat').value.trim() : '') || JRS.lat || '');
   var jrsLng = Number((document.getElementById('jrs-lng') ? document.getElementById('jrs-lng').value.trim() : '') || JRS.lng || '');
-  if(!jrsArea){ toast('اكتب منطقة نشاطك أولًا — مثال: وسط البلد — شارع النصر.', true); return; }
+  if(!jrsArea){ toast('اكتب منطقة نشاطك الأول — مثال: وسط البلد — شارع النصر.', true); return; }
   if(!isFinite(jrsLat) || !isFinite(jrsLng) || jrsLat < -90 || jrsLat > 90 || jrsLng < -180 || jrsLng > 180){ toast('حدّد موقع نشاطك على الخريطة: اضغط «حدّد موقعي الحالي (GPS)» أو اكتب خط العرض وخط الطول من جوجل مابس — بلا موقع لن يُقبل طلب الانضمام.', true); return; }
   var createdCats = [], failedCats = [];
   var chain = Promise.resolve();
@@ -23107,7 +23107,7 @@ submitAdvertise = function(){
   var advArea = (document.getElementById('adv-area') ? document.getElementById('adv-area').value.trim() : '') || (ADV.area || '').trim();
   var advLat = Number((document.getElementById('adv-lat') ? document.getElementById('adv-lat').value.trim() : '') || ADV.lat || '');
   var advLng = Number((document.getElementById('adv-lng') ? document.getElementById('adv-lng').value.trim() : '') || ADV.lng || '');
-  if(!advArea){ toast('اكتب منطقة نشاطك أولًا — مثال: وسط البلد — شارع النصر.', true); return; }
+  if(!advArea){ toast('اكتب منطقة نشاطك الأول — مثال: وسط البلد — شارع النصر.', true); return; }
   if(!isFinite(advLat) || !isFinite(advLng) || advLat < -90 || advLat > 90 || advLng < -180 || advLng > 180){ toast('حدّد موقع نشاطك على الخريطة: اضغط «حدّد موقعي الحالي (GPS)» أو اكتب خط العرض وخط الطول من جوجل مابس — بلا موقع لن يُقبل الطلب.', true); return; }
   var pendCats = {};
   myJoinRequests().filter(function(r){ return r.type === 'sell' && r.status === 'pending'; }).forEach(function(r){ if(r.cat) pendCats[r.cat] = 1; });
@@ -23787,9 +23787,10 @@ finishOnboarding = function(){
       if(!catUuid){ __obFinishDone(); toast('ماقدرناش نتصل بالمنصة… حاول تاني', true); return; }
       var prodErr = null;
       /* Zone-to-zone (2026-12-08): إنشاء نشاط جديد بلا دبوس يرفضه الخادم 400 — أوقف الإنهاء برسالة واضحة بدل خطأ الخادم. */
-      if(!OB.d.area || typeof OB.d.lat !== 'number' || typeof OB.d.lng !== 'number'){ __obFinishDone(); toast('حدّد موقع نشاطك على الخريطة أولًا — ارجع للخطوة الأولى واضغط «تحديد موقعي الحالي (GPS)» أو اكتب خط العرض وخط الطول يدويًا.', true); return; }
+      if(!OB.d.area || typeof OB.d.lat !== 'number' || typeof OB.d.lng !== 'number'){ __obFinishDone(); toast('حدّد موقع نشاطك على الخريطة الأول — ارجع للخطوة الأولى واضغط «تحديد موقعي الحالي (GPS)» أو اكتب خط العرض وخط الطول بإيدك.', true); return; }
       var _nvBody = {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area, phone: OB.d.phone || '', paymentDetails: pd, lat: OB.d.lat, lng: OB.d.lng};
-      /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل فقط عند وجود رابط. */      if(vendorImgUrl) _nvBody.imageUrl = vendorImgUrl;
+      /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل فقط عند وجود رابط. */
+      if(vendorImgUrl) _nvBody.imageUrl = vendorImgUrl;
       dnCreatePost('/vendors', _nvBody).then(function(nv){        if(nv && nv.id) upsertBizFromServer(nv);
         /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
            كانت تُسقط بصمت لأن addProdsTo لم يُستدعَ إلا في فرع النشاط الموجود. */
@@ -25621,11 +25622,12 @@ placeOrder = function(){
   if(!S.cart.length) return;
   if(guardCustomerAction('إتمام الطلب')) return;
   var addr = selectedCheckoutAddress() || defaultAddress();
-  /* Zone-to-zone (2026-12-08): بلا عنوان يُفتح التأكيد للاستلام من المحل فقط — التوصيل لأي نشاط ما زال يحتاج عنوانًا عند التأكيد (انظر w3SubmitCheckout)؛ وبلا عنوان لا تُطلب رسوم قبل اختيار طريقة الاستلام. */  var groups = {};
+  /* Zone-to-zone (2026-12-08): بلا عنوان يُفتح التأكيد للاستلام من المحل فقط — التوصيل لأي نشاط ما زال يحتاج عنوانًا عند التأكيد (انظر w3SubmitCheckout)؛ وبلا عنوان لا تُطلب رسوم قبل اختيار طريقة الاستلام. */
+  var groups = {};
   S.cart.forEach(function(c){ var p = prodOf(c.pid); if(!p) return; (groups[p.biz] = groups[p.biz] || []).push({p:p, c:c}); });
   var bizIds = Object.keys(groups);
   if(!bizIds.length) return;
-  if(!w3IsAuthed()){ toast('سجّل دخولك أولًا لإتمام الطلب.', true); return; }
+  if(!w3IsAuthed()){ toast('سجّل دخولك الأول لإتمام الطلب.', true); return; }
   window.__w3pickupBiz = {};
   var placeName = addr ? w3AddressPlace(addr) : null;
   var feeNow = (addr && W3.feesLoaded) ? w3FeeForPlace(placeName) : null;
@@ -25637,11 +25639,11 @@ placeOrder = function(){
   /* طرق دفع كل نشاط + رسوم الأماكن — ثم نافذة تأكيد واحدة */
   Promise.all(bizIds.map(function(bid){ return w3VendorMethods(bid); })).then(function(methodsList){
     var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد طلبك — الدفع مباشر لصاحب النشاط</h3>'
-      + '<div class="notice notice-gold">'+icon('info')+'<span>ستدفع <b>مباشرة لكل صاحب نشاط</b> ببيانات دفعه الخاصة — اختر طريقة الدفع لكل نشاط، وستظهر لك بيانات التحويل الخاصة بها فقط بعد التأكيد.</span></div>'
+      + '<div class="notice notice-gold">'+icon('info')+'<span>ستدفع <b>على طول لكل صاحب نشاط</b> ببيانات دفعه الخاصة — اختر طريقة الدفع لكل نشاط، وهتظهر لك بيانات التحويل الخاصة بها بس بعد التأكيد.</span></div>'
       + (addr
-        ? '<div class="field" style="margin-top:12px"><label for="w3-place" id="w3-place-label">مكان التوصيل — من عنوانك المختار (رسوم التوصيل ثابتة من المنصة — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')</label><select id="w3-place" disabled title="مكان التوصيل من عنوانك المختار — لا يمكن تغييره لأنه يحدد رسوم التوصيل">'
+        ? '<div class="field" style="margin-top:12px"><label for="w3-place" id="w3-place-label">مكان التوصيل — من عنوانك المختار (رسوم التوصيل ثابتة من المنصة — ' + ((window.__w3feeQuote && window.__w3feeQuote.singleTrip) ? 'مشوار واحد' : 'لكل قرية لوحدها') + ')</label><select id="w3-place" disabled title="مكان التوصيل من عنوانك المختار — ماينفعش تغييره لأنه يحدد رسوم التوصيل">'
         + (W3.feesLoaded ? w3PlaceOptionsHTML(placeName) : '<option value="'+esc(placeName)+'" selected>'+esc(placeName)+' — '+egp(feeNow)+'</option>')
-        + '</select><p class="small muted" style="margin:4px 0 0">مكان التوصيل هو مكان عنوانك المختار أعلاه — لا يمكن تغييره هنا، لأن رسوم التوصيل تُحسب منه. لتغيير المكان، غيّر عنوان التوصيل.</p></div>'
+        + '</select><p class="small muted" style="margin:4px 0 0">مكان التوصيل هو مكان عنوانك المختار أعلاه — ماينفعش تغييره هنا، لأن رسوم التوصيل تُحسب منه. لتغيير المكان، غيّر عنوان التوصيل.</p></div>'
         + '<div class="kv"><span>عنوان التوصيل</span><b>'+esc(addressText(addr))+'</b></div>'
         : '<div class="notice notice-gold" style="margin-top:12px">'+icon('info')+'<span><b>لا عنوان توصيل محفوظ.</b> اختر «استلام من المحل» لكل نشاط بالأسفل لتأكيد الطلب بلا عنوان — أو أضف عنوانًا من «حسابي — عناويني» إن أردت التوصيل.</span></div>')      + '<div id="w3-phone-step">' + w3PhoneStepHTML() + '</div>'
       + (S.cartCoupon ? '<div class="notice notice-gold">'+icon('info')+'<span>الكوبون «'+esc(S.cartCoupon)+'» — خصم '+egp(couponDiscount())+' يُحتسب على أول طلب عند الإنشاء (الخصم النهائي يُحسب على المنصة من قيمة ذلك الطلب).</span></div>' : '');
@@ -25652,8 +25654,8 @@ placeOrder = function(){
       h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">'+esc(b?b.name:'')+'</h3>'
         + '<div class="small">'+items.map(function(g){ return esc(g.p.name)+' ×'+g.c.qty+(g.c.size ? ' (مقاس '+esc(g.c.size)+')' : ''); }).join(' + ')+'</div>'
         + '<div class="kv"><span>قيمة المنتجات</span><b class="price">'+egp(sub)+'</b></div>'
-        + '<div class="field" style="margin-top:10px"><label>طريقة الاستلام</label><div style="display:flex;gap:14px;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="delivery" checked onchange="w3DeliveryTypeChanged()" /> توصيل إلى عنواني</label><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="pickup" onchange="w3DeliveryTypeChanged()" /> استلام من المحل — بلا رسوم توصيل</label></div><p class="small muted" id="w3dt-note-'+bid+'" style="margin:6px 0 0">'+(addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل أضف عنوانًا أولًا — أو اختر «استلام من المحل».')+'</p></div>'
-        + '<div class="kv"><span>رسوم التوصيل — نقدًا لمسؤول التوصيل عند الاستلام</span><b class="price w3-fee-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeLegText(bid)+'</b></div>'        + ((i===0 && S.cartCoupon) ? '<div class="kv"><span>خصم الكوبون «'+esc(S.cartCoupon)+'»</span><b class="price">− '+egp(couponDiscount())+'</b></div>' : '')
+        + '<div class="field" style="margin-top:10px"><label>طريقة الاستلام</label><div style="display:flex;gap:14px;flex-wrap:wrap"><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="delivery" checked onchange="w3DeliveryTypeChanged()" /> توصيل إلى عنواني</label><label style="display:flex;gap:6px;align-items:center"><input type="radio" name="w3dt-'+bid+'" value="pickup" onchange="w3DeliveryTypeChanged()" /> استلام من المحل — بلا رسوم توصيل</label></div><p class="small muted" id="w3dt-note-'+bid+'" style="margin:6px 0 0">'+(addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل ضيف عنوان الأول — أو اختر «استلام من المحل».')+'</p></div>'
+        + '<div class="kv"><span>رسوم التوصيل — كاش لمسؤول التوصيل عند الاستلام</span><b class="price w3-fee-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeLegText(bid)+'</b></div>'        + ((i===0 && S.cartCoupon) ? '<div class="kv"><span>خصم الكوبون «'+esc(S.cartCoupon)+'»</span><b class="price">− '+egp(couponDiscount())+'</b></div>' : '')
         + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price w3-total-line" data-sub="'+sub+'" data-biz="'+bid+'">'+egp((i===0 && S.cartCoupon) ? Math.max(0, sub - couponDiscount()) : sub)+'</b></div>'
         + '<div class="kv"><span>الإجمالي الكامل (أونلاين + توصيل كاش)</span><b class="price w3-grand-line" data-sub="'+sub+'" data-biz="'+bid+'">'+w3FeeGrandText(bid, sub)+'</b></div>'
         + '<div class="field" style="margin-top:10px"><label>طريقة الدفع</label>'
@@ -25701,7 +25703,7 @@ function w3SubmitCheckout(){
   if(!window.__w3feeQuote && !window.__w3feeFailed){ toast('جاري تحميل رسوم التوصيل من المنصة — انتظر لحظة وحاول تاني.', true); return; }
   /* Zone-to-zone (2026-12-08): أي نشاط بالتوصيل يحتاج عنوانًا — الاستلام من المحل وحده بلا عنوان. */
   var _needsAddr = ctx.bizIds.some(function(bid){ return w3PickedDeliveryType(bid) !== 'pickup'; });
-  if(_needsAddr && !ctx.addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» أولًا — أو اختر «استلام من المحل» لكل الأنشطة.', true); return; }  /* R61 — رقم الاستلام: لازم رقم موبايل مسجّل على الحساب، وإلا لا طلب
+  if(_needsAddr && !ctx.addr){ toast('أضف عنوان توصيل من «حسابي — عناويني» الأول — أو اختر «استلام من المحل» لكل الأنشطة.', true); return; }  /* R61 — رقم الاستلام: لازم رقم موبايل مسجّل على الحساب، وإلا لا طلب
      (الخادم يرفض إنشاء الطلب بلا رقم). «رقم تاني» يُرسل deliveryPhone؛
      «نفس الرقم» لا يرسل شيئًا فيعتمد الخادم على رقم الحساب. */
   var acctPh = w3AccountPhone();
@@ -27788,7 +27790,7 @@ function w3AddFee(){
     w3ReloadFeeLists();
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نإضافة المنطقة.', true); });
 }
-/* Zone-to-zone (2026-12-08): مصفوفة رسوم التوصيل من منطقة لمنطقة — يقرأها المالك من GET /delivery-fees/matrix (عامة) ويكتبها عبر POST/DELETE /admin/delivery-fee-matrix ورسم المنطقة نفسها عبر POST /admin/config. خلية فارغة تعني أن الزوج يُسعَّر تلقائيًا: خلية صريحة ← رسم المنطقة نفسها ← الزوج العكسي ← رسم المدينة→الوجهة — ولا يُحاسَب أي زوج بصفر أبدًا. صف المدينة هنا هو نفسه جدول المناطق أعلاه (الخادم يزامنهما رقمًا واحدًا): عدّل أيًا منهما يتحدّث الآخر بعد إعادة الجلب. */
+/* Zone-to-zone (2026-12-08): مصفوفة رسوم التوصيل من منطقة لمنطقة — يقرأها المالك من GET /delivery-fees/matrix (عامة) ويكتبها عبر POST/DELETE /admin/delivery-fee-matrix ورسم المنطقة نفسها عبر POST /admin/config. خلية فارغة تعني أن الزوج بيتسعّر لوحده: خلية صريحة ← رسم المنطقة نفسها ← الزوج العكسي ← رسم المدينة→الوجهة — ولا يُحاسَب أي زوج بصفر أبدًا. صف المدينة هنا هو نفسه جدول المناطق أعلاه (الخادم يزامنهما رقمًا واحدًا): عدّل أيًا منهما يتحدّث الآخر بعد إعادة الجلب. */
 var W3_FEE_MATRIX = {loaded:false, loading:false, cells:[], sameZoneFee:10, zones:[]};
 var W3_ZONE_AR_FALLBACK = {'z-city':'داخل مدينة ديرب نجم', 'z-near':'صفط زريق والقرى القريبة', 'z-far':'القرى البعيدة', 'z-hamlet':'عزبة / تجمع سكني بعيد'};
 var W3_ZONE_SHORT = {'z-city':'المدينة', 'z-near':'القريبة', 'z-far':'البعيدة', 'z-hamlet':'العزبة'};
@@ -27822,11 +27824,11 @@ function w3MatrixFallbackFee(o, d){
 function w3FeeMatrixHTML(){
   if(!W3_FEE_MATRIX.loaded){
     if(!W3_FEE_MATRIX.loading){ w3LoadFeeMatrix().then(function(){ try{ render(); }catch(e){} }); }
-    return '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 6px">رسوم التوصيل من منطقة لمنطقة</h3><p class="small muted" style="margin:0">جارٍ تحميل المصفوفة من المنصة…</p></section>';
+    return '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 6px">رسوم التوصيل من منطقة لمنطقة</h3><p class="small muted" style="margin:0">بنحمّل المصفوفة من المنصة…</p></section>';
   }
   var ids = (W3_FEE_MATRIX.zones||[]).map(function(z){ return z.id; });
   var h = '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 4px">رسوم التوصيل من منطقة لمنطقة</h3>'
-    + '<p class="small muted" style="margin:0 0 10px">سعر المشوار الواحد من منطقة صاحب النشاط إلى منطقة العميل. خلية فارغة تعني أن الزوج يُسعَّر تلقائيًا: <b>خلية صريحة ← رسم المنطقة نفسها ← الزوج العكسي ← رسم المدينة→الوجهة</b> — ولا يُحاسَب أي زوج بصفر أبدًا. وصف المدينة في الجدول أعلاه هو نفسه خلايا صف المدينة هنا: عدّل أيًا منهما يتحدّث الآخر.</p>'
+    + '<p class="small muted" style="margin:0 0 10px">سعر المشوار الواحد من منطقة صاحب النشاط إلى منطقة العميل. خلية فارغة تعني أن الزوج بيتسعّر لوحده: <b>خلية صريحة ← رسم المنطقة نفسها ← الزوج العكسي ← رسم المدينة→الوجهة</b> — ولا يُحاسَب أي زوج بصفر أبدًا. وصف المدينة في الجدول أعلاه هو نفسه خلايا صف المدينة هنا: عدّل أيًا منهما يتحدّث الآخر.</p>'
     + '<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:.92rem"><thead><tr><th style="text-align:right;padding:6px 8px;border-bottom:1.5px solid var(--line)">من \\ إلى</th>'
     + ids.map(function(d){ return '<th style="padding:6px 8px;border-bottom:1.5px solid var(--line)">'+esc(W3_ZONE_SHORT[d]||w3MatrixZoneName(d))+'</th>'; }).join('')
     + '</tr></thead><tbody>';
@@ -27836,7 +27838,7 @@ function w3FeeMatrixHTML(){
       var cell = w3MatrixCellFor(o, d);
       var fb = cell ? null : w3MatrixFallbackFee(o, d);
       h += '<td style="padding:6px 8px;border-bottom:1px solid var(--line);text-align:center">'
-        + '<input id="w3mx-'+o+'-'+d+'" type="number" min="0" step="1" value="'+(cell ? Number(cell.fee) : '')+'" placeholder="—" title="'+(cell ? 'سعر صريح لهذا الزوج' : 'بلا سعر صريح — يُحاسَب تلقائيًا بـ '+egp(fb.fee))+'" style="width:74px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface);text-align:center" />'
+        + '<input id="w3mx-'+o+'-'+d+'" type="number" min="0" step="1" value="'+(cell ? Number(cell.fee) : '')+'" placeholder="—" title="'+(cell ? 'سعر صريح لهذا الزوج' : 'بلا سعر صريح — بيتحاسب لوحده بـ '+egp(fb.fee))+'" style="width:74px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface);text-align:center" />'
         + (cell ? ' <button class="btn btn-danger btn-sm" title="إلغاء السعر الصريح — يعود الزوج للقاعدة الاحتياطية" onclick="w3DeleteMatrixCell(\''+cell.id+'\')">✕</button>' : '<div class="small muted">تلقائي: '+egp(fb.fee)+'</div>')
         + '</td>';
     });
@@ -27868,17 +27870,17 @@ function w3SaveMatrixAll(){
   Promise.all(jobs).then(function(){
     addLog('حدّث المالك مصفوفة رسوم التوصيل من منطقة لمنطقة ('+jobs.length+' خلية).');
     return w3LoadFeeMatrix().then(function(){ return w3LoadFees(); });
-  }).then(function(){ try{ render(); }catch(e){} toast('تم حفظ المصفوفة — تسري فورًا على الطلبات الجديدة.'); })
-  .catch(function(e){ toast((e&&e.message)||'تعذّر حفظ المصفوفة.', true); });
+  }).then(function(){ try{ render(); }catch(e){} toast('تم حفظ المصفوفة — بتسري على طول على الطلبات الجديدة.'); })
+  .catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ المصفوفة.', true); });
 }
 function w3DeleteMatrixCell(cellId){
-  if(guardPerm('orders','w','حذف خلية من مصفوفة رسوم التوصيل')) return;
+  if(guardPerm('orders','w','مسح خلية من مصفوفة رسوم التوصيل')) return;
   if(!cellId) return;
   apiDelete('/admin/delivery-fee-matrix/'+encodeURIComponent(cellId)).then(function(){
-    addLog('حذف المالك خلية من مصفوفة رسوم التوصيل — عاد الزوج للقاعدة الاحتياطية.');
+    addLog('مسح المالك خلية من مصفوفة رسوم التوصيل — عاد الزوج للقاعدة الاحتياطية.');
     return w3LoadFeeMatrix().then(function(){ return w3LoadFees(); });
-  }).then(function(){ try{ render(); }catch(e){} toast('أُلغيت الخلية — يُسعَّر الزوج الآن تلقائيًا من القاعدة الاحتياطية.'); })
-  .catch(function(e){ toast((e&&e.message)||'تعذّر إلغاء الخلية.', true); });
+  }).then(function(){ try{ render(); }catch(e){} toast('اتلغت الخلية — الزوج هيتسعّر دلوقتي من القاعدة الاحتياطية.'); })
+  .catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي الخلية.', true); });
 }
 function w3SaveSameZoneFee(){
   if(guardPerm('orders','w','تعديل رسم التوصيل داخل المنطقة نفسها')) return;
@@ -27888,8 +27890,8 @@ function w3SaveSameZoneFee(){
   apiPost('/admin/config', {key:'same_zone_delivery_fee', value:{fee:fee}}).then(function(){
     addLog('حدّث المالك رسم التوصيل داخل المنطقة نفسها إلى '+egp(fee)+'.');
     return w3LoadFeeMatrix().then(function(){ return w3LoadFees(); });
-  }).then(function(){ try{ render(); }catch(e){} toast('تم حفظ رسم المنطقة نفسها — يسري فورًا على الطلبات الجديدة.'); })
-  .catch(function(e){ toast((e&&e.message)||'تعذّر حفظ رسم المنطقة نفسها.', true); });
+  }).then(function(){ try{ render(); }catch(e){} toast('تم حفظ رسم المنطقة نفسها — بيسري على طول على الطلبات الجديدة.'); })
+  .catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ رسم المنطقة نفسها.', true); });
 }
 /* S3: بلا احتياطي محلي — كان الغلاف يعود للحفظ المحلي الأصلي عند
    غياب صف المنطقة على الخادم (انقسام المصدر)؛ الآن بلا صف مطابق
@@ -29331,6 +29333,10 @@ function w4BellActionButtons(n){
   } else if(k === 'order_review' && n.data.orderId){
     /* R35 (item 29) — new orders carry 'order_review'. */
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenOrder(\'' + n.data.orderId + '\',\'' + n.id + '\')">فتح الطلب</button>';
+  } else if(k === 'stale_order_reminder' && n.data.orderId){
+    /* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09) — التذكير يفتح
+       الطلب نفسه (للدفع أو الإلغاء)، مثل order_review. */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenOrder(\'' + n.data.orderId + '\',\'' + n.id + '\')">فتح الطلب</button>';
   } else if(k === 'booking_review' && n.data.bookingId){
     /* R35 (item 29) — new bookings carry 'booking_review'. */
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenBooking(\'' + n.data.bookingId + '\',\'' + n.id + '\')">فتح الحجز</button>';
@@ -30417,7 +30423,7 @@ function mailDiagHTML(){
   var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">حالة نقل البريد الذي تُرسَل به أكواد التفعيل — الفحص لا يرسل أي بريد، ولا يعرض هنا أي سر أو توكن؛ النقل وحالته بس.</p>';
   if(typeof W4 !== 'undefined' && W4 && W4._mailDiagLoading && !d){
-    h += '<div class="empty">جاري فحص نقل البريد…</div>';
+    h += '<div class="empty">بنفحص نقل البريد…</div>';
   } else if(typeof W4 !== 'undefined' && W4 && W4.mailDiagError){
     h += '<div class="notice notice-red">'+icon('x')+'<span><b>ماقدرناش نفحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">إعادة المحاولة</button></div>';
@@ -38343,6 +38349,40 @@ function w10FetchStaffOrdersBookings(){
   }).catch(function(){}));
   Promise.all(jobs).then(done, done);
 }
+/* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): قائمة الخادم
+   GET /orders/stale — تُحمَّل عند فتح تبويب الطلبات والحجوزات
+   (أو زر «تحديث»)، وتُحفَظ هنا لحد التحديث الجاي. */
+var WStaleOrders = null;
+var WStaleLoading = false;
+function wStaleLoad(force){
+  if(!force && (WStaleOrders !== null || WStaleLoading)) return;
+  if(typeof apiGet !== 'function' || typeof getToken !== 'function' || !getToken()){ WStaleOrders = []; return; }
+  if(force) WStaleOrders = null;
+  WStaleLoading = true;
+  apiGet('/orders/stale').then(function(l){
+    WStaleOrders = Array.isArray(l) ? l : [];
+    WStaleLoading = false;
+    try{ render(); }catch(e){}
+  }).catch(function(){ WStaleLoading = false; if(WStaleOrders === null) WStaleOrders = []; });
+}
+function wStaleAskCancel(id){
+  if(typeof w6ConfirmDo !== 'function'){ toast('ماقدرناش نفتح تأكيد الإلغاء.', true); return; }
+  var row = null;
+  (WStaleOrders || []).forEach(function(x){ if(x.id === id) row = x; });
+  var no = row ? (row.orderNumber || row.id) : id;
+  w6ConfirmDo('إلغاء طلب متأخر', 'سيُلغى الطلب المتأخر ' + esc(no) + ' من غير دفع — الإلغاء يوقف التذكيرات كل 6 ساعات. السبب إجباري ويتسجل في سجل العمليات.'
+    + '<div class="field" style="margin-top:8px"><label for="w-stale-reason">سبب الإلغاء (إلزامي)</label><input id="w-stale-reason" placeholder="مثال: العميل مش بيرد والطلب مش مهم" /></div>',
+    'إلغاء الطلب', function(){
+    var r = ((document.getElementById('w-stale-reason') || {}).value || '').trim();
+    if(!r){ toast('السبب إجباري عند إلغاء طلب متأخر — اكتب ليه الطلب اتلغى.', true); return; }
+    if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإلغاء الطلب.', true); return; }
+    apiPost('/orders/' + id + '/cancel-stale', {reason: r}).then(function(){
+      toast('تم إلغاء الطلب المتأخر — والتذكيرات وقفت.');
+      try{ closeModal(); }catch(e){}
+      wStaleLoad(true);
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نلغي الطلب.') : ((e && e.message) || 'ماقدرناش نلغي الطلب.')), true); });
+  });
+}
 function adminOrdersBookings(){
   /* N6: لا تُعرض أي صفوف طلبات/حجوزات قبل وصول أول GET /orders — حالة
      تحميل بدل صفوف البذور المحلية التي كانت تظهر كأنها بيانات خادم */
@@ -38355,6 +38395,27 @@ function adminOrdersBookings(){
   if(typeof w10FetchStaffOrdersBookings === 'function') w10FetchStaffOrdersBookings();
   var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة. المسح هنا نهائي وماينفعش التراجع عنه، وهو لمالك المنصة بس.</p>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ob-q">بحث داخل الطلبات والحجوزات</label><input id="w45-ob-q" placeholder="ابحث برقم الطلب/الحجز أو اسم العميل أو النشاط…" oninput="w45FilterCards(this)" /></div></section>';
+  /* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): تظهر للمالك +
+     الموظفين الحاملين stale_orders.cancel فقط — مخفية تمامًا
+     لغيرهم (لا زر ولا قسم ولا صف). */
+  if(((typeof w4IsOwner === 'function') && w4IsOwner()) || ((typeof w4HasSrvPerm === 'function') && w4HasSrvPerm('stale_orders.cancel'))){
+    if(typeof wStaleLoad === 'function') wStaleLoad();
+    var staleList = (typeof WStaleOrders !== 'undefined' && WStaleOrders) || [];
+    h += '<div class="sec-head"><h2>الطلبات المتأخرة بدون دفع</h2><span class="line"></span><p>' + staleList.length + '</p></div>'
+      + '<p class="muted" style="margin-top:0">طلبات بلا دفع فات يوم كامل على موعدها من غير إلغاء — بيتذكّر بها العميل والتاجر والمالك والموظف المخوّل كل 6 ساعات. الإلغاء من هنا للمالك والموظف المخوّل بس، وبسبب إجباري، وبيوقف التذكيرات.</p>';
+    if(!staleList.length) h += '<div class="empty">لا توجد طلبات متأخرة بدون دفع.</div>';
+    else{
+      h += '<div class="grid" style="gap:10px">';
+      staleList.forEach(function(x){
+        h += '<div class="card row-card"><div class="grow"><b class="t">طلب متأخر ' + esc(x.orderNumber || x.id) + '</b> <span class="pill pill-new">بدون دفع</span><br />'
+          + '<span class="small muted">' + esc(x.customerName || 'عميل') + ' — ' + esc(x.merchantName || 'نشاط') + ' — اتعمل ' + esc(String(x.createdAt || '').slice(0, 10)) + ' — متأخر ' + (x.hoursOverdue || 0) + ' ساعة — تذكيرات: ' + (x.staleReminderCount || 0) + '</span><br />'
+          + '<span class="small">القيمة: </span><b class="price">' + egp(x.total || 0) + '</b>'
+          + '</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="wStaleAskCancel(\'' + x.id + '\')">إلغاء الطلب</button></div></div>';
+      });
+      h += '</div>';
+    }
+    h += '<div style="margin:6px 0 12px"><button class="btn btn-soft btn-sm" onclick="wStaleLoad(true)">تحديث القائمة</button></div>';
+  }
   var orders = (typeof S !== 'undefined' && S && S.orders) || [];
   h += '<div class="sec-head"><h2>الطلبات</h2><span class="line"></span><p>' + orders.length + '</p></div>';
   if(!orders.length) h += '<div class="empty">لا توجد طلبات مسجلة.</div>';

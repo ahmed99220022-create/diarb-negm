@@ -26,10 +26,11 @@ import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, M
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
-  Delivery, Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,  DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
+  Delivery, Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,
+  DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
-  ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer,
+  ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer, RoleEntity,
   vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES,
   normalizeOutingsSubtype, OUTINGS_SUBTYPE_MAX_LEN,
 } from '../entities';
@@ -48,9 +49,10 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr } from '../common';
+import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayStr } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord } from '../rbac';
+import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
 import { AppConfig } from '../entities';
 import { PeopleModule, PeopleService, courierProfileIncomplete, COURIER_PROFILE_INCOMPLETE_MSG } from '../people/people.module';
 import { PushModule, PushService } from '../push/push.module';
@@ -1597,7 +1599,8 @@ export class CommerceService {
     if (allMerchantsNear(points, await this.zoneKeywords())) return;
     for (const s of active) {
       const v = vById.get(s.vendorId ?? '')!;
-      const leg = await this.deliveryFeeForRoute(v.area ?? v.city ?? null, s.place ?? o.place);      if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
+      const leg = await this.deliveryFeeForRoute(v.area ?? v.city ?? null, s.place ?? o.place);
+      if (Number(s.cashOnDeliveryFee ?? 0) !== leg.fee || Number(s.deliveryFee ?? 0) !== leg.fee) {
         s.cashOnDeliveryFee = leg.fee;
         s.deliveryFee = leg.fee;
         await this.orders.save(s);
@@ -2272,7 +2275,8 @@ export class CommerceService {
         directionsUrl: vendorDirectionsUrl(vendor),
         locationComplete: vendorLocationComplete(vendor),
         instructionsAr: 'استلام من المحل — تعالَ إلى عنوان النشاط أعلاه في مواعيد العمل، وأظهر رقم الطلب عند الاستلام. لا توجد رسوم توصيل ولا مندوب توصيل لهذا الطلب.',
-      } : null,      customerName: customer?.fullName ?? null,
+      } : null,
+      customerName: customer?.fullName ?? null,
       // Vendor titles / customer honorifics: the vendor sees the
       // customer as «السيد/السيدة <name>» (bare name when gender is
       // unknown — never guessed), and the merchant's own profession
@@ -5330,6 +5334,172 @@ export class CommerceService {
       escalated++;
     }
     return { escalated };
+  }
+
+  // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09 09:58) — فحص دوري
+  // كل 6 ساعات (مهمة فاصلة في المؤقّت الوحيد للتطبيق، مش مؤقّت
+  // جديد — تُسجَّل في main.ts): طلب لم يُدفع منه شيء وفات يوم كامل
+  // على موعده (إنشائه — لا موعد تنفيذ مجدول على الطلب اليوم) بلا
+  // إلغاء، يتذكّر به العميل والتاجر والمالك والموظفون الحاملون
+  // صلاحية إلغاء الطلبات المتأخرة، كل 6 ساعات لحد ما يتحل.
+  // التذكير يقف فور الحل (الإلغاء/الدفع/الاكتمال يخرج الطلب من
+  // قاعدة «متأخر» فلا يعود مرشحًا أصلًا). نفس شكل قاعدة انتهاء
+  // الحجوزات غير المدفوعة بعد 24 ساعة: بلا إيصال معلّق، وCOD
+  // مستثناة (طبيعتها الدفع عند التسليم). كل طلب يُعالَج وحده —
+  // فشل طلب لا يوقف باقي الطلبات، والفشل يُجمَع في التقرير.
+  async sweepStaleOrders(now: Date = new Date()): Promise<{ checked: number; stale: number; reminded: number; skipped: number; errors: string[] }> {
+    const out = { checked: 0, stale: 0, reminded: 0, skipped: 0, errors: [] as string[] };
+    const cutoff = new Date(now.getTime() - STALE_ORDER_HOURS * 3600 * 1000);
+    const candidates = await this.orders.createQueryBuilder('o')
+      .where(`o.status = 'awaiting_payment_confirmation'`)
+      .andWhere(`o."paymentStatus" = 'awaiting_payment_confirmation'`)
+      .andWhere(`(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`)
+      .andWhere(`o."createdAt" < :cutoff`, { cutoff })
+      .getMany();
+    out.checked = candidates.length;
+    const staffIds = await this.staleOrderStaffUserIds();
+    for (const o of candidates) {
+      if (!isStaleOrderRow(o, now)) { out.skipped++; continue; }
+      out.stale++;
+      if (!staleReminderDue(o, now)) { out.skipped++; continue; }
+      try {
+        const count = Number(o.staleReminderCount ?? 0) + 1;
+        const merchant = await this.merchantNameOf(o.vendorId);
+        const customer = await this.customerNameOf(o.userId);
+        const due = dayStr(o.createdAt) ?? '';
+        const data = { orderId: o.id, orderNumber: o.orderNumber, customerId: o.userId, customerName: customer, merchantName: merchant, vendorId: o.vendorId, amount: Number(o.total), dueAt: due, reminderCount: count, actionKind: 'stale_order_reminder' };
+        const notified = new Set<string>([o.userId]);
+        // العميل صاحب الطلب.
+        await this.notify(o.userId, 'order', 'طلبك متأخر بدون دفع — تذكير',
+          `طلبك ${o.orderNumber} من «${merchant ?? 'النشاط'}» اتعمل يوم ${due} ولسه بدون دفع ولا إلغاء — ادفع من مدفوعاتي أو ألغِ الطلب لو مش محتاجه.`,
+          data);
+        // التاجر.
+        const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
+        if (v) {
+          notified.add(v.ownerId);
+          await this.notify(v.ownerId, 'order', 'طلب متأخر بدون دفع — تذكير',
+            `الطلب ${o.orderNumber} من «${customer ?? 'عميل'}» اتعمل يوم ${due} ولسه بدون دفع ولا إلغاء — راجع الطلب وتابع مع العميل.`,
+            data);
+        }
+        // الموظفون الحاملون صلاحية إلغاء الطلبات المتأخرة.
+        for (const sid of staffIds) {
+          if (notified.has(sid)) continue;
+          notified.add(sid);
+          await this.notify(sid, 'order', 'طلب متأخر بدون دفع — محتاج متابعة',
+            `الطلب ${o.orderNumber} — العميل «${customer ?? ''}» — النشاط «${merchant ?? ''}» — اتعمل يوم ${due} ولسه بدون دفع ولا إلغاء — ده التذكير رقم ${count}.`,
+            data);
+        }
+        // المالك (كل مدير نشط) — التخطّي يمنع التكرار لمن وصله الإشعار بصفة تانية.
+        await this.notifyAdmins('order', 'طلب متأخر بدون دفع — تذكير',
+          `طلب متأخر بدون دفع: ${o.orderNumber} — العميل «${customer ?? ''}» — النشاط «${merchant ?? ''}» — اتعمل يوم ${due} ولسه بدون دفع ولا إلغاء — ده التذكير رقم ${count}.`,
+          data, [...notified]);
+        o.staleRemindedAt = now;
+        o.staleReminderCount = count;
+        await this.orders.save(o);
+        await this.audit.save(this.audit.create({
+          action: 'order.stale_reminder', resourceType: 'order', resourceId: o.id,
+          details: { orderNumber: o.orderNumber, vendorId: o.vendorId, customerId: o.userId, reminderCount: count, dueAt: due, actor: 'system' },
+        }));
+        out.reminded++;
+      } catch (e: unknown) {
+        out.errors.push(`order ${o.id}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return out;
+  }
+
+  /** الموظفون الحاملون صلاحية إلغاء الطلبات المتأخرة (أدوار مخصصة
+   *  فقط — الصلاحية يمنحها المالك، ولا توجد في أي دور أساسي): هم
+   *  مستلمو تذكيرات الطلبات المتأخرة من الموظفين، وهم وحدهم من
+   *  يقدر يلغي طلبًا متأخرًا من زر الإلغاء. */
+  private async staleOrderStaffUserIds(): Promise<string[]> {
+    const roles = await this.ds.getRepository(RoleEntity).find();
+    const roleIds = roles.filter((r) => (r.permissions ?? []).includes('stale_orders.cancel')).map((r) => r.id);
+    if (!roleIds.length) return [];
+    const users = await this.users.find({ where: { customRoleId: In(roleIds), status: 'active' } });
+    return users.map((u) => u.id);
+  }
+
+  /** قائمة الطلبات المتأخرة بدون دفع (للوحة المالك والموظفين).
+   *  النطاق: المالك يرى الكل؛ الموظف المخوّل يرى نطاقه (أو الكل بلا
+   *  نطاق — نفس قاعدة unscopedStaffMayReadAll)؛ صاحب النشاط يرى
+   *  نشاطه بس. العميل العادي (بلا نطاق ولا صلاحية) 403 — طلباته
+   *  المتأخرة يراها في «طلباتي» أصلًا. */
+  async listStaleOrders(user: AuthedUser, now: Date = new Date()) {
+    const cutoff = new Date(now.getTime() - STALE_ORDER_HOURS * 3600 * 1000);
+    let vendorIds: string[] | null = null;
+    if (user.role !== 'admin') {
+      const unscoped = await this.unscopedStaffMayReadAll(user, 'stale_orders.cancel');
+      if (!unscoped) {
+        vendorIds = await this.readableVendorIds(user, 'stale_orders.cancel');
+        if (!vendorIds.length) throw new ForbiddenException('Only the owner, the vendor, or an employee with the stale-orders permission can list stale orders');
+      }
+    }
+    const qb = this.orders.createQueryBuilder('o')
+      .where(`o.status = 'awaiting_payment_confirmation'`)
+      .andWhere(`o."paymentStatus" = 'awaiting_payment_confirmation'`)
+      .andWhere(`(o."receiptStatus" IS NULL OR o."receiptStatus" <> 'pending')`)
+      .andWhere(`o."createdAt" < :cutoff`, { cutoff });
+    if (vendorIds) qb.andWhere(`o."vendorId" IN (:...vendorIds)`, { vendorIds });
+    const rows = await qb.orderBy(`o."createdAt"`, 'ASC').getMany();
+    const out: { id: string; orderNumber: string; customerId: string; customerName: string | null; vendorId: string | null; merchantName: string | null; total: number; createdAt: Date; staleRemindedAt: Date | null; staleReminderCount: number; hoursOverdue: number }[] = [];
+    for (const o of rows) {
+      out.push({
+        id: o.id, orderNumber: o.orderNumber,
+        customerId: o.userId, customerName: await this.customerNameOf(o.userId),
+        vendorId: o.vendorId, merchantName: await this.merchantNameOf(o.vendorId),
+        total: Number(o.total), createdAt: o.createdAt,
+        staleRemindedAt: o.staleRemindedAt ?? null,
+        staleReminderCount: Number(o.staleReminderCount ?? 0),
+        hoursOverdue: Math.floor((now.getTime() - new Date(o.createdAt).getTime()) / 3600000),
+      });
+    }
+    return out;
+  }
+
+  /** إلغاء طلب متأخر بدون دفع — المالك أو موظف يحمل صلاحية
+   *  stale_orders.cancel فقط (العميل والتاجر يلغون طلباتهم من
+   *  POST /orders/:id/cancel بالقواعد الموجودة). السبب إجباري،
+   *  والإلغاء يوقف التذكيرات فورًا (الطلب الملغى يخرج من قاعدة
+   *  «متأخر»). يعيد استخدام doCancelOrder (استرداد المخزون،
+   *  تحرير المندوب، إشعارات الإلغاء للعميل والتاجر والمالك). */
+  async cancelStaleOrder(orderId: string, user: AuthedUser, reason?: string) {
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const o = await this.orders.findOne({ where: { id: orderId } });
+    if (!o) throw new NotFoundException('Order not found');
+    const isEmployee = await this.employeeMayCancelVendor(user, o.vendorId, 'stale_orders.cancel');
+    if (user.role !== 'admin' && !isEmployee) {
+      throw new ForbiddenException('Only the owner or an employee with the stale-orders cancel permission can cancel a stale order');
+    }
+    if (!isStaleOrderRow(o)) {
+      throw new BadRequestException('هذا الطلب ليس طلبًا متأخرًا بدون دفع — لا يمكن إلغاؤه من هنا');
+    }
+    if (!(reason ?? '').trim()) {
+      throw new BadRequestException('السبب إجباري عند إلغاء طلب متأخر — اكتب ليه الطلب اتلغى');
+    }
+    const cleanReason = (reason ?? '').trim();
+    const out = await this.doCancelOrder(o, user, cleanReason, { autoApprove: true });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'order.stale_cancelled', resourceType: 'order', resourceId: o.id,
+      details: { orderNumber: o.orderNumber, vendorId: o.vendorId, customerId: o.userId, reason: cleanReason, reminderCount: Number(o.staleReminderCount ?? 0) },
+    }));
+    // باقي الموظفين المخوّلين يعرفوا إن الطلب اتلغى (التذكيرات تقف).
+    const actorName = user.role === 'admin' ? 'المالك' : (await this.customerNameOf(user.id)) ?? 'موظف';
+    const staff = await this.staleOrderStaffUserIds();
+    for (const sid of staff) {
+      if (sid === user.id) continue;
+      await this.notify(sid, 'order', 'أُلغي طلب متأخر',
+        `ألغى ${actorName} الطلب المتأخر ${o.orderNumber} — السبب: ${cleanReason}`,
+        { orderId: o.id, orderNumber: o.orderNumber, vendorId: o.vendorId, customerId: o.userId, actionKind: 'stale_order_cancelled' });
+    }
+    return out;
+  }
+
+  /** تشغيل يدوي لفحص الطلبات المتأخرة (المالك بس — نفس نمط
+   *  runStaleBookingExpiry؛ وللاختبارات بدل انتظار 6 ساعات). */
+  async runStaleOrderSweep(user: AuthedUser) {
+    await this.assertOwner(user);
+    return this.sweepStaleOrders();
   }
 
   /** S4b — the customer opens a «نزاع» (dispute) on a payment
@@ -10988,6 +11158,12 @@ export class OrdersController {
   @Get('receipt-reject-review') receiptRejectReview(@CurrentUser() u: AuthedUser) { return this.svc.receiptRejectReview(u); }
   @RequirePermissions('orders.view')
   @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyOrders(u); }
+  /** الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): قائمة المالك +
+   *  الموظفين المخوّلين + صاحب النشاط (نشاطه بس). تُسجَّل قبل :id
+   *  (نفس فخ /orders/mine — لو سقطت بعده، id='stale' يضرب الـ uuid
+   *  ويرجع 500). الخدمة تفرض النطاق. */
+  @RequirePermissions('orders.view')
+  @Get('stale') listStale(@CurrentUser() u: AuthedUser) { return this.svc.listStaleOrders(u); }
   @RequirePermissions('orders.view')
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getOrder(id, u); }
   @RequirePermissions('orders.confirm_payment')
@@ -11019,6 +11195,19 @@ export class OrdersController {
   @RequirePermissions('orders.cancel')
   @Post(':id/cancel') cancel(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
     return this.svc.cancelOrder(id, u, b?.reason);
+  }
+  /** إلغاء طلب متأخر بدون دفع — المالك أو موظف يحمل صلاحية
+   *  stale_orders.cancel فقط (العميل والتاجر يلغون من /cancel
+   *  بالقواعد الموجودة). السبب إجباري، والإلغاء يوقف التذكيرات. */
+  @RequirePermissions('stale_orders.cancel')
+  @Post(':id/cancel-stale') cancelStale(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.cancelStaleOrder(id, u, b?.reason);
+  }
+  /** تشغيل يدوي لفحص الطلبات المتأخرة (المالك بس — الخدمة تفرض
+   *  assertOwner؛ نفس نمط POST /bookings/expire-stale). */
+  @RequirePermissions('orders.cancel')
+  @Post('admin/run-stale-order-sweep') runStaleSweep(@CurrentUser() u: AuthedUser) {
+    return this.svc.runStaleOrderSweep(u);
   }
   /** R35 fix (S1-D3) — POST /orders/:id/exchange {itemId, size}: swap
    *  one item to another size of the same product. Customer-owned (or
@@ -11611,7 +11800,8 @@ export class WalletController {
 @Module({
   imports: [PeopleModule, PushModule, WhatsappModule, UploadsModule, CouponsModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking, Delivery,
-    Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification, AppConfig,    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
+    Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification, AppConfig,
+    PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
     ServiceRequest, ServiceRequestQuote, SupportTicket, PartialOffer, ])],
   providers: [CommerceService],
   controllers: [PublicFeesController, DeliveryFeeQuoteController, OrdersController, OrderChatController, ResourcesController, ViewingHoursController, ViewingBookedController, ViewingRequestsController, BookingsController, PaymentsController, DeliveriesController, RefundsController, PartialOffersController, ReceiptsController, WalletController],

@@ -65,8 +65,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // updatedAt (4) + RecurringOrderDraft.scheduledFor/expiresAt/
     // createdAt/updatedAt (4) = 171, + 1 for Order.purchasedAt
     // («اطلب أي حاجة», Round 3) = 172, + 2 for the zone-to-zone
-    // DeliveryFeeMatrix.createdAt/updatedAt (Round 4) = 174.
-    expect(timestamptz).toBe(174);
+    // DeliveryFeeMatrix.createdAt/updatedAt (Round 4) = 174, + 1 for
+    // Order.staleRemindedAt (الطلبات المتأخرة بدون دفع، Round 4) = 175.
+    expect(timestamptz).toBe(175);
     await ds.destroy().catch(() => undefined);
   });
 });

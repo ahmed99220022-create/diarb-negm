@@ -48,7 +48,8 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 // «فاتح دلوقتي» (better-features فكرة 5) — حالة الفتح/الإغلاق
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
-import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';// R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
+import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
+// R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
@@ -1780,7 +1781,8 @@ export class CatalogService {
           // as well, never a block.
           area: v.area ?? undefined,
           lat: v.lat != null ? Number(v.lat) : undefined,
-          lng: v.lng != null ? Number(v.lng) : undefined,        } as any);
+          lng: v.lng != null ? Number(v.lng) : undefined,
+        } as any);
         if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.revenueModel !== undefined) {
           await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId, revenueModel: dto.revenueModel }, admin, { skipEnrich: true });
         }

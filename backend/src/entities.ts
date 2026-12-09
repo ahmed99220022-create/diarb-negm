@@ -901,6 +901,13 @@ export class Order {
    *  payment date; without it the date fell back to updatedAt, which
    *  also moves on status changes. */
   @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
+  /** الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): آخر تذكير دوري
+   *  أُرسل عن هذا الطلب + عدّاده — الفحص كل 6 ساعات يذكّر فقط إن
+   *  مرّت 6 ساعات على آخر تذكير (أول تذكير عند أول اكتشاف للتأخر).
+   *  الإلغاء/الدفع/الاكتمال يخرج الطلب من قاعدة «متأخر» فيوقف
+   *  التذكير وحده. Added by synchronize (NULL/0 للصفوف السابقة). */
+  @Column({ type: 'timestamptz', nullable: true }) staleRemindedAt?: Date | null;
+  @Column({ default: 0 }) staleReminderCount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;
   @Column({ type: 'timestamptz', nullable: true }) refundedAt?: Date;
@@ -3150,7 +3157,8 @@ export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,  VendorVerification, VerificationDocument, VendorViolation,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
+  VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
   Department, Employee, EmployeeActivity, PaymentConfirmation,

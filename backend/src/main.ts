@@ -6,6 +6,7 @@ import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes, backfillDeliveryFeeMatrix, healCategories } from './seed';
+import { enforceRlsOnAllTables } from './rls';
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
@@ -284,6 +285,22 @@ async function bootstrap() {
       console.error('[seed] failed:', (e as Error).message);
       throw e;
     }
+  }
+
+  // RLS at boot (Round 4, 2026-12-09 — root-cause fix for round 3):
+  // backend/migrations/r3-new-tables-rls.sql never ran because NOTHING
+  // runs the migration chain in the deploy path (no runner, Railway CMD
+  // is plain `node dist/main.js`, the image has no migrations/ or psql).
+  // The backend now enforces RLS itself on every boot, for every entity
+  // table (see src/rls.ts — idempotent, per-table failures collected).
+  // Runs even when SEED=false, and after synchronize has created the
+  // tables. A failure here must never fail the boot.
+  try {
+    const ds = app.get(DataSource);
+    const rls = await enforceRlsOnAllTables(ds);
+    console.log('[rls]', JSON.stringify(rls));
+  } catch (e) {
+    console.error('[rls] failed:', (e as Error).message);
   }
 
   // Owner password upsert (Ahmed 2026-11-27): applies OWNER_PASSWORD to the
@@ -590,6 +607,11 @@ async function bootstrap() {
     // inside the hour. The owner can also force it from POST
     // /payments/admin/escalate-stale-receipts.
     sched.registerIntervalTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts(), RECEIPT_ESCALATION_SWEEP_MINUTES * 60 * 1000);
+    // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): تذكير كل 6
+    // ساعات للعميل والتاجر والمالك والموظفين الحاملين صلاحية إلغاء
+    // الطلبات المتأخرة — يركب على المؤقّت نفسه كمهمة فاصلة؛ بلا
+    // نظام جدولة جديد، والفحص نفسه idempotent (آخر تذكير لكل طلب).
+    sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
     // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
     // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
     // المؤقّت نفسه كمهمة فاصلة كل 15 دقيقة — لا نظام جدولة جديد، ولا

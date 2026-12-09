@@ -23,6 +23,7 @@ later file before an earlier one.
 | 6 | `s4-receipt-antifraud.sql` | S4/S4b columns + `receiptNumberNorm` backfill + per-method + photo-hash indexes; **drops the R35 global index** | S4 (2026-12-07) |
 | 7 | `perf-report-indexes.sql` | Report/list hot-path indexes (CONCURRENTLY) | Finish-line perf |
 | 8 | `r3-new-tables-rls.sql` | RLS على الجداول الـ 16 الجديدة في الجولة (بلا سياسات، بلا FORCE) — يُنفذ بعد أول بوت ينشئ الجداول | Round 3 (2026-12-09) |
+| 9 | `r4-delivery-fee-matrix-rls.sql` | RLS على جدول `delivery_fee_matrix` الجديد (مصفوفة رسوم المناطق) — سجل/backstop فقط؛ البوت نفسه يفرض الـ RLS على كل الجداول من `src/rls.ts` | Round 4 (2026-12-09) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).

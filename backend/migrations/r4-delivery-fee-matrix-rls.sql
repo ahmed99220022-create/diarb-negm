@@ -1,0 +1,11 @@
+-- Round 4: RLS for the new delivery_fee_matrix table (zone-to-zone fees).
+-- ENABLE ROW LEVEL SECURITY, no policies, no FORCE — the same posture as
+-- r3-new-tables-rls.sql (2026-12-02 fix on all 45 tables).
+-- This file is a RECORD / backstop only: the backend enforces RLS itself
+-- at boot (see src/rls.ts — enforceRlsOnAllTables), because nothing runs
+-- the migration chain in the deploy path (round-3 root cause: the r3 file
+-- never executed, RLS was fixed by hand from the Supabase dashboard).
+-- The backstop still matters for a synchronize-off deploy: run it AFTER
+-- the first boot that creates the table (IF EXISTS is a silent no-op
+-- before that — see the tracking-table trap in the round-4 log).
+ALTER TABLE IF EXISTS delivery_fee_matrix ENABLE ROW LEVEL SECURITY;

@@ -10,7 +10,8 @@ import {
   COURIER_NEARBY_KM, COURIER_NEARBY_TOWN_SPEED_KMH, isValidLatLng,
   etaMinutesForKm, etaMinutesAr, courierNearDestination, courierNearbyPushTag,
   SAME_ZONE_DELIVERY_FEE, sameZoneDeliveryFeeOf, placeZoneId, resolveRouteFee,
-  vendorLocationComplete, vendorDirectionsUrl, DELIVERY_ZONE_IDS,} from './delivery-math';
+  vendorLocationComplete, vendorDirectionsUrl, DELIVERY_ZONE_IDS,
+} from './delivery-math';
 
 // Diarb Negm city centre (the frontend's map centre).
 const CITY = { lat: 30.751545, lng: 31.457491, area: 'ديرب نجم' };
