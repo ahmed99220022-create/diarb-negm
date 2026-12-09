@@ -170,6 +170,40 @@ export function balanceMethodForMode(mode: VendorPaymentMode | null | undefined)
   return null;
 }
 
+/** أنواع أماكن الألعاب (قسم «الخروجات والألعاب»، 2026-12-09):
+ *  ملاهي أطفال، بلايستيشن، بولينج — والقائمة قابلة للإضافة: أي نص
+ *  حر (حتى 40 حرفًا) يتقبل كنوع جديد، فيظهر كخيار تصفية في القسم.
+ *  القيم المخزنة مفاتيح لاتينية؛ العربي للعرض بس. */
+export const OUTINGS_VENUE_TYPES = ['kids_play', 'playstation', 'bowling', 'other'] as const;
+export type OutingsVenueType = (typeof OUTINGS_VENUE_TYPES)[number];
+export const OUTINGS_VENUE_TYPE_LABELS_AR: Record<string, string> = {
+  kids_play: 'ملاهي أطفال',
+  playstation: 'بلايستيشن',
+  bowling: 'بولينج',
+  other: 'نوع آخر',
+};
+/** طوّل النوع الحر: أي نوع جديد أطول من كده يترفض (400) عند الحفظ. */
+export const OUTINGS_SUBTYPE_MAX_LEN = 40;
+/** وحّد نوع مكان الألعاب: مفتاح معروف يرجع كمفتاح، والتسمية العربية
+ *  المعروفة ترجع لمفتاحها، وأي نص حر نظيف يرجع كما هو (ليظهر كما كُتب).
+ *  فاضي/غير نص = null (بلا نوع). الطول يُفحص عند الحفظ، مش هنا. */
+export function normalizeOutingsSubtype(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') return null;
+  const t = value.trim();
+  if (!t) return null;
+  if ((OUTINGS_VENUE_TYPES as readonly string[]).includes(t)) return t;
+  for (const [key, label] of Object.entries(OUTINGS_VENUE_TYPE_LABELS_AR)) {
+    if (label === t) return key;
+  }
+  return t;
+}
+/** التسمية العربية لنوع مكان ألعاب مخزّن (مفتاح معروف أو نص حر). */
+export function outingsSubtypeLabelAr(subtype: string | null | undefined): string | null {
+  if (!subtype) return null;
+  return OUTINGS_VENUE_TYPE_LABELS_AR[subtype] ?? subtype;
+}
+
 /** Return ONLY the vendor payment detail for the chosen method — never the whole object. */
 export function paymentDetailForMethod(
   method: PaymentMethod,
@@ -975,7 +1009,11 @@ export class BookableResource {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
   @Column() categoryId!: string;
-  @Column({ type: 'varchar' }) type!: string; // field | table | doctor | hall | lesson
+  @Column({ type: 'varchar' }) type!: string; // field | table | doctor | hall | lesson | outings
+  /** نوع مكان الألعاب (type='outings' بس): مفتاح من
+   *  OUTINGS_VENUE_TYPES أو نص حر لنوع جديد (حتى 40 حرفًا).
+   *  null = بلا نوع (أو مورد مش مكان ألعاب). */
+  @Column({ type: 'varchar', nullable: true }) subtype?: string | null;
   @Column() nameAr!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;
   /** Night rate for field-type resources (e.g. floodlit hours). When set,

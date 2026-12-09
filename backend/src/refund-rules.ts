@@ -52,6 +52,9 @@ export type RefundRuleKey =
   | 'field_full_48h'
   | 'field_half_48_24h'
   | 'field_none_24h'
+  | 'outings_full_48h'
+  | 'outings_half_48_24h'
+  | 'outings_none_24h'
   | 'hall_full_7d'
   | 'hall_deposit_half_3d'
   | 'hall_balance_only'
@@ -82,6 +85,11 @@ export const REFUND_RULE_LABELS: Record<RefundRuleKey, string> = {
   field_full_48h: 'إلغاء الملعب قبل أكثر من 48 ساعة — استرداد كامل (100%)',
   field_half_48_24h: 'إلغاء الملعب قبل 48 ساعة وأكثر من 24 ساعة — استرداد 50%',
   field_none_24h: 'إلغاء الملعب قبل 24 ساعة أو أقل — لا يوجد استرداد',
+  // أماكن الألعاب (2026-12-09): نفس نطاقات الملعب 48/24 — حجز بالساعة
+  // يُلغى قبل الموعد بفترة كافية يرجع كاملًا، وقبلها بيوم يرجع نصه.
+  outings_full_48h: 'إلغاء مكان الألعاب قبل أكثر من 48 ساعة — استرداد كامل (100%)',
+  outings_half_48_24h: 'إلغاء مكان الألعاب قبل 48 ساعة وأكثر من 24 ساعة — استرداد 50%',
+  outings_none_24h: 'إلغاء مكان الألعاب قبل 24 ساعة أو أقل — لا يوجد استرداد',
   // R35-HALLS (D-18): hall deposit bands — the DEPOSIT follows the
   // hall's displayed depositRefundPolicy (7d full / 3d 50% / after 0);
   // any BALANCE paid follows the general 24h rule. The four keys cover
@@ -110,6 +118,11 @@ export const REFUND_POLICY = [
   {
     scope: 'bookings_field',
     titleAr: 'حجوزات الملاعب',
+    ruleAr: 'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
+  },
+  {
+    scope: 'bookings_outings',
+    titleAr: 'حجوزات أماكن الألعاب',
     ruleAr: 'الإلغاء قبل أكثر من 48 ساعة = استرداد كامل (100%)؛ قبل 48 ساعة وأكثر من 24 ساعة = استرداد 50%؛ قبل 24 ساعة أو أقل = لا يوجد استرداد.',
   },
   {
@@ -159,8 +172,9 @@ export function hoursUntil(appointmentAt: string | Date | null | undefined, now:
 export interface ComputeBookingRefundInput {
   /** Paid amount (booking totalPrice; for tables the deposit). */
   paidAmount: number;
-  /** Resource type: 'field' gets the 48h/50% bands; anything else
-   *  (doctor/table/hall/lesson/service) gets the general 24h rule. */
+  /** Resource type: 'field' and 'outings' get the 48h/50% bands;
+   *  anything else (doctor/table/hall/lesson/service) gets the
+   *  general 24h rule. */
   resourceType?: string | null;
   appointmentAt: string | Date | null | undefined;
   now?: Date;
@@ -227,14 +241,20 @@ export function parseHallDepositBands(policy?: string | null): { fullBeforeHours
 export function computeBookingRefund(input: ComputeBookingRefundInput, bands: RefundBands = DEFAULT_REFUND_BANDS): RefundComputation {
   const paid = round2(input.paidAmount);  const hours = hoursUntil(input.appointmentAt, input.now);
   const h = hours ?? 0;
-  if (input.resourceType === 'field') {
+  if (input.resourceType === 'field' || input.resourceType === 'outings') {
+    // أماكن الألعاب (2026-12-09): نفس نطاقات الملعب 48/24 — القواعد
+    // بمفاتيح/تسميات خاصة بها (outings_*) عشان تظهر في التقارير.
+    const prefix = input.resourceType === 'outings' ? 'outings' : 'field';
+    const fullRule = `${prefix}_full_48h` as RefundRuleKey;
+    const halfRule = `${prefix}_half_48_24h` as RefundRuleKey;
+    const noneRule = `${prefix}_none_24h` as RefundRuleKey;
     if (h > bands.fieldFullHours) {
-      return { amount: paid, rule: 'field_full_48h', ruleLabelAr: REFUND_RULE_LABELS.field_full_48h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+      return { amount: paid, rule: fullRule, ruleLabelAr: REFUND_RULE_LABELS[fullRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
     if (h > bands.fieldHalfHours) {
-      return { amount: round2(paid * bands.fieldHalfPercent / 100), rule: 'field_half_48_24h', ruleLabelAr: REFUND_RULE_LABELS.field_half_48_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+      return { amount: round2(paid * bands.fieldHalfPercent / 100), rule: halfRule, ruleLabelAr: REFUND_RULE_LABELS[halfRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
-    return { amount: 0, rule: 'field_none_24h', ruleLabelAr: REFUND_RULE_LABELS.field_none_24h, deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+    return { amount: 0, rule: noneRule, ruleLabelAr: REFUND_RULE_LABELS[noneRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }
   if (input.resourceType === 'hall' && (input.hallDeposit || (input.depositAmount ?? 0) > 0)) {
     // R35-HALLS + R35-Booking (D-18): deposit portion on the hall's

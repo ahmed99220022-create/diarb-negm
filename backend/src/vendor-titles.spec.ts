@@ -32,6 +32,7 @@ describe('vendorTitleFor — all 18 slugs', () => {
       cars: ['صاحب المعرض', 'صاحبة المعرض'],
       jobs: ['صاحب شركة التوظيف', 'صاحبة شركة التوظيف'],
       events: ['صاحب القاعة', 'صاحبة القاعة'],
+      outings: ['صاحب مكان الألعاب', 'صاحبة مكان الألعاب'],
       transport: ['صاحب شركة النقل', 'صاحبة شركة النقل'],
       classifieds: ['المعلن', 'المعلنة'],
     };
@@ -39,8 +40,8 @@ describe('vendorTitleFor — all 18 slugs', () => {
       expect(vendorTitleFor(slug, 'male')).toBe(m);
       expect(vendorTitleFor(slug, 'female')).toBe(f);
     }
-    // The map covers exactly the 18 slugs.
-    expect(Object.keys(VENDOR_TITLES)).toHaveLength(18);
+    // The map covers exactly the 19 slugs.
+    expect(Object.keys(VENDOR_TITLES)).toHaveLength(19);
   });
   it('government / news / home-services have NO personal title', () => {
     expect(vendorTitleFor('government', 'male')).toBeNull();

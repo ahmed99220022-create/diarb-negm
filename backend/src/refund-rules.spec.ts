@@ -60,6 +60,24 @@ describe('refund rules — fields (48h / 50% bands, note 15)', () => {
   });
 });
 
+describe('refund rules — outings venues (same 48h / 50% bands as fields, 2026-12-09)', () => {
+  it('outings cancel >48h = 100%', () => {
+    const r = computeBookingRefund({ paidAmount: 240, resourceType: 'outings', appointmentAt: at(49), now });
+    expect(r.amount).toBe(240);
+    expect(r.rule).toBe('outings_full_48h');
+  });
+  it('outings cancel 24–48h = 50%', () => {
+    const r = computeBookingRefund({ paidAmount: 240, resourceType: 'outings', appointmentAt: at(30), now });
+    expect(r.amount).toBe(120);
+    expect(r.rule).toBe('outings_half_48_24h');
+  });
+  it('outings cancel <24h = 0', () => {
+    const r = computeBookingRefund({ paidAmount: 240, resourceType: 'outings', appointmentAt: at(2), now });
+    expect(r.amount).toBe(0);
+    expect(r.rule).toBe('outings_none_24h');
+  });
+});
+
 describe('refund rules — halls (deposit 7d/3d bands + balance 24h rule, R35 D-18)', () => {
   // Deposit 3000 of a 10000 total; balance paid 7000 (paidAmount 10000).
   const hallDep = { depositPaid: 3000, balancePaid: 7000 };

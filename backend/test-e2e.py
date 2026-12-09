@@ -166,7 +166,7 @@ check("unified login: POST /auth/employee-login is gone (404)", s == 404, s)
 s, b = call("GET", "/health")
 check("health 200", s == 200 and b.get("status") == "ok", b)
 s, cats = call("GET", "/categories")
-check("18 categories seeded", s == 200 and len(cats) == 18, f"count={len(cats)}")
+check("19 categories seeded", s == 200 and len(cats) == 19, f"count={len(cats)}")
 
 # --- ids ---
 s, vendors = call("GET", "/vendors")
@@ -10910,7 +10910,7 @@ check("R64 (g) password value absent from every admin.reset audit row",
 # Uses fresh email users (like the S2 section) so it is safe in any
 # order and re-runnable against the same DB.
 s, _r65_cats = call("GET", "/categories")
-check("R65 categories re-fetched after R64 resets", s == 200 and len(_r65_cats) == 18, len(_r65_cats) if isinstance(_r65_cats, list) else _r65_cats)
+check("R65 categories re-fetched after R64 resets", s == 200 and len(_r65_cats) == 19, len(_r65_cats) if isinstance(_r65_cats, list) else _r65_cats)
 _r65_rest = next((c for c in _r65_cats if c.get("slug") == "restaurants"), None)
 _r65_docs = next((c for c in _r65_cats if c.get("slug") == "doctors"), None)
 assert _r65_rest and _r65_docs, "restaurants/doctors categories missing"

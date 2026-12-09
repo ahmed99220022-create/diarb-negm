@@ -29,7 +29,12 @@ import { ORDER_CATEGORY_SLUGS } from './commission';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
 import { areaZoneId, DELIVERY_ZONE_IDS } from './delivery-math';
 
-export const CATEGORIES_18: [string, string, string][] = [
+/** اشتراك قسم الخروجات والألعاب الشهري (جنيه) — باقة قياسية،
+ *  المالك يقدر يغيّرها من لوحته. */
+export const OUTINGS_SUBSCRIPTION_TIER_EGP = 500;
+/** قائمة الأقسام الـ19 (قسم الخروجات والألعاب، 2026-12-09):
+ *  الترتيب = sortOrder؛ الخروجات آخر قسم عشان ترتيب القديم ميتغيرش. */
+export const CATEGORIES_19: [string, string, string][] = [
   ['sports', 'الملاعب والرياضة', 'Sports & Fields'],
   ['restaurants', 'المطاعم والكافيهات', 'Restaurants & Cafes'],
   ['fashion', 'الملابس والأزياء', 'Fashion'],
@@ -48,6 +53,7 @@ export const CATEGORIES_18: [string, string, string][] = [
   ['government', 'الخدمات الحكومية والمجتمعية', 'Government Directory'],
   ['classifieds', 'الإعلانات المبوبة', 'Classifieds'],
   ['news', 'الأخبار والفعاليات المحلية', 'Local News & Events'],
+  ['outings', 'الخروجات والألعاب', 'Outings & Games'],
 ];
 
 /** Fix round 15, R-18 (parent ruling: ONE merged ads activity — Ahmed
@@ -321,6 +327,51 @@ export async function healMergedAdsActivity(ds: DataSource) {
   return { healed: true, created: false, keptId: target.id, removed, renamed };
 }
 
+/** قسم الخروجات والألعاب (2026-12-09) — heal لقاعدة موجودة أصلًا:
+ *  قاعدة اتبذرت قبل القسم الجديد مفيهاش فئة 'outings' ولا باقتها ولا
+ *  شريحتها، فالـ boot يضيفها (idempotent): الفئات المفقودة تُنشأ
+ *  بالترتيب، والموجودة مبتتلمسش أبدًا (المالك ممكن يكون غيّر اسمها).
+ *  وباقة «باقة الخروجات والألعاب» 500 جنيه تُنشأ لو مفيش باقة
+ *  بفئة outings، والشريحة تُلحق بجدول `subscription_tiers` لو ناقصة.
+ *  الفشل هنا مبيفشلش البوت أبدًا (main.ts بيلتقطه). */
+export async function healCategories(ds: DataSource): Promise<{ healed: boolean; created: string[] }> {
+  const cats = ds.getRepository(Category);
+  const created: string[] = [];
+  for (let i = 0; i < CATEGORIES_19.length; i++) {
+    const [slug, nameAr, nameEn] = CATEGORIES_19[i];
+    const existing = await cats.findOne({ where: { slug } });
+    if (!existing) {
+      await cats.save(cats.create({ slug, nameAr, nameEn, sortOrder: i + 1 }));
+      created.push(slug);
+    }
+  }
+  // باقة + شريحة الخروجات: تُنشأ لو ناقصة (حتى لو الفئة كانت موجودة
+  // أصلًا من إنشاء يدوي — الباقة والشريحة ممكن يكونوا اتنسوا).
+  const plans = ds.getRepository(SubscriptionPlan);
+  const allPlans = await plans.find();
+  if (!allPlans.some((p) => (p.features as { category?: string } | null)?.category === 'outings')) {
+    const outCat = await cats.findOne({ where: { slug: 'outings' } });
+    await plans.save(plans.create({
+      nameAr: outCat ? `باقة ${outCat.nameAr}` : 'باقة الخروجات والألعاب',
+      priceMonthly: OUTINGS_SUBSCRIPTION_TIER_EGP,
+      features: { category: 'outings', size: 'standard', defaultTier: true },
+    }));
+    created.push('plan:outings');
+  }
+  const cfg = ds.getRepository(AppConfig);
+  const tiersRow = await cfg.findOne({ where: { key: 'subscription_tiers' } });
+  if (tiersRow && Array.isArray(tiersRow.value)) {
+    const tiers = tiersRow.value as { category: string; size: string; amount: number }[];
+    if (!tiers.some((t) => t.category === 'outings')) {
+      tiers.push({ category: 'outings', size: 'standard', amount: OUTINGS_SUBSCRIPTION_TIER_EGP });
+      tiersRow.value = tiers;
+      await cfg.save(tiersRow);
+      created.push('tier:outings');
+    }
+  }
+  return { healed: created.length > 0, created };
+}
+
 export async function seed(ds: DataSource) {
   const users = ds.getRepository(User);
   if (await users.count()) return { seeded: false, reason: 'users already exist' };
@@ -429,8 +480,8 @@ export async function seed(ds: DataSource) {
   // Categories
   const cats = ds.getRepository(Category);
   const catBySlug = new Map<string, Category>();
-  for (let i = 0; i < CATEGORIES_18.length; i++) {
-    const [slug, nameAr, nameEn] = CATEGORIES_18[i];
+  for (let i = 0; i < CATEGORIES_19.length; i++) {
+    const [slug, nameAr, nameEn] = CATEGORIES_19[i];
     const c = await cats.save(cats.create({ slug, nameAr, nameEn, sortOrder: i + 1 }));
     catBySlug.set(slug, c);
   }
@@ -448,6 +499,7 @@ export async function seed(ds: DataSource) {
     estate: 'real-estate', cars: 'cars', jobs: 'jobs', edu: 'education',
     homesvc: 'home-services', events: 'events', transport: 'transport',
     shops: 'shops', gov: 'government', classified: 'classifieds', news: 'news',
+    outings: 'outings',
   };
   const OWNER_BY_CAT: Record<string, { id: string }> = {
     sports: fieldOwner, food: vendorOwner, fashion: vendorOwner, mobiles: vendorOwner,
@@ -455,9 +507,14 @@ export async function seed(ds: DataSource) {
     estate: owner2, cars: owner2, jobs: owner2, edu: owner2,
     homesvc: owner3, events: owner3, transport: owner3,
     shops: vendorOwner, gov: owner4, classified: owner4, news: owner4,
+    outings: owner3,
   };
   const BIZ_SEED: [string, string, string, string, number, string, string, string][] = [
     ['b-sports2', 'أكاديمية المستقبل لكرة القدم', 'sports', 'طريق صفط زريق', 4.6, '0100 000 0102', '4 عصرًا — 10 مساءً', 'أكاديمية لتدريب الناشئين من 6 إلى 16 سنة مع مدربين معتمدين.'],
+    // قسم الخروجات والألعاب (2026-12-09): ملاهي أطفال + بلايستيشن —
+    // مكانين تجريبيين بمورد حجز بالساعة لكل واحد (شوف موارد الحجز أدناه).
+    ['b-out1', 'ملاهي النجوم للأطفال', 'outings', 'شارع الجمهورية — بجوار مول ديرب', 4.7, '0100 000 0901', '10 صباحًا — 11 مساءً', 'ملاهي أطفال: ترامبولين وزحاليق ومنطقة ألعاب آمنة للأعمار من 3 إلى 12 سنة.'],
+    ['b-out2', 'بلايستيشن النجوم', 'outings', 'وسط البلد — شارع النصر', 4.6, '0100 000 0902', '12 ظهرًا — 11 مساءً', 'أجهزة بلايستيشن 5 بشاشات كبيرة وجلسات مريحة، وحجز بالساعة.'],
     ['b-food1', 'مطعم دار الضيافة', 'food', 'وسط البلد — شارع النصر', 4.9, '0100 000 0201', '10 صباحًا — 12 منتصف الليل', 'مشويات وطواجن ومأكولات شرقية.'],
     ['b-food2', 'كافيه ليالي ديرب', 'food', 'شارع الجمهورية', 4.5, '0100 000 0202', '9 صباحًا — 1 صباحًا', 'قهوة مختصة ومشروبات وحلويات مع جلسات عائلية.'],
     ['b-food3', 'مشويات الحاج محمود', 'food', 'المناحريت', 4.7, '0100 000 0203', '11 صباحًا — 11 مساءً', 'كباب وكفتة وريش على الفحم، لحوم بلدية يوميًا.'],
@@ -524,6 +581,9 @@ export async function seed(ds: DataSource) {
     'b-doc2': { instapay: 'nour-medical@instapay', instapayName: 'مركز النور الطبي' },
     'b-edu1': { instapay: 'tafawoq@instapay', instapayName: 'مركز التفوق' },
     'b-evt1': { instapay: 'layalina-hall@instapay', instapayName: 'قاعة ليالينا' },
+    // قسم الخروجات والألعاب (2026-12-09): إنستاباي لمكاني الألعاب.
+    'b-out1': { instapay: 'nogoum-kids@instapay', instapayName: 'ملاهي النجوم للأطفال' },
+    'b-out2': { instapay: 'nogoum-ps@instapay', instapayName: 'بلايستيشن النجوم' },
   };
   const vendors = ds.getRepository(Vendor);
   const vendorByBiz = new Map<string, Vendor>();
@@ -726,6 +786,10 @@ export async function seed(ds: DataSource) {
     ['p16', 'b-pha1', 'كريم مرطب طبي 100 مل', 95, null, 'ترطيب عميق للبشرة الجافة.', 19],
     ['p17', 'b-sports1', 'حجز ملعب خماسي — ساعة', 150, null, 'حجز ساعة في الفترة النهارية.', 10],
     ['p18', 'b-sports1', 'حجز ملعب خماسي — ساعة ليلية', 200, null, 'حجز ساعة مع إضاءة ليلية كاملة.', 10],
+    // قسم الخروجات والألعاب (2026-12-09): منتجات ساعة لمكاني الألعاب —
+    // سعر المنتج = سعر الساعة النهاري للمورد (فحص مطابقة المنتج).
+    ['p25', 'b-out1', 'حجز ملاهي أطفال — ساعة', 120, null, 'حجز ساعة في ملاهي الأطفال بالفترة النهارية.', 10],
+    ['p26', 'b-out2', 'حجز بلايستيشن — ساعة', 60, null, 'حجز ساعة بلايستيشن بالفترة النهارية.', 10],
     // R35 fix (D-28) — academy offerings so the academy page has
     // something to show and book (training sessions).
     ['p23', 'b-sports2', 'حصة تدريب ناشئين — مجموعة', 80, null, 'حصة تدريب جماعية للناشئين من 6 إلى 16 سنة مع مدرب معتمد.', 30],
@@ -778,6 +842,22 @@ export async function seed(ds: DataSource) {
       nameAr: `طاولة — ${v.nameAr}`, pricePerUnit: 0, depositAmount: 50,
       depositRefundPolicy: 'يُخصم من الفاتورة عند الحضور؛ يُسترد عند الإلغاء قبل 24 ساعة؛ لا يُسترد عند عدم الحضور',
       workingHours: { from: '10:00', to: '23:00', slotMinutes: 60 },
+    }));
+  }
+  // قسم الخروجات والألعاب (2026-12-09): مورد حجز بالساعة لكل مكان
+  // ألعاب تجريبي — نفس محرك الملعب (سعر نهاري/ليلي، حد 3 ساعات،
+  // نطاقات استرداد 48/24). النوع (subtype) على المورد نفسه.
+  const OUTINGS_RESOURCES: [string, string, string, number, number, string, string][] = [
+    // [bizId, subtype, nameAr, dayPrice, nightPrice, from, to]
+    ['b-out1', 'kids_play', 'صالة ألعاب — ملاهي النجوم للأطفال', 120, 180, '10:00', '23:00'],
+    ['b-out2', 'playstation', 'صالة بلايستيشن — بلايستيشن النجوم', 60, 80, '12:00', '23:00'],
+  ];
+  for (const [bizId, subtype, nameAr, dayPrice, nightPrice, from, to] of OUTINGS_RESOURCES) {
+    const v = vendorByBiz.get(bizId)!;
+    await resources.save(resources.create({
+      vendorId: v.id, categoryId: v.categoryId, type: 'outings', subtype,
+      nameAr, pricePerUnit: dayPrice, nightPricePerUnit: nightPrice, nightFromHour: 18,
+      workingHours: { from, to, slotMinutes: 60 },
     }));
   }
   // Fix round 8 — doctor fees/hours from the vendors' own stated hours:
@@ -903,6 +983,7 @@ export async function seed(ds: DataSource) {
     { category: 'government', size: 'standard', amount: 0 },
     { category: 'classifieds', size: 'standard', amount: 100 },
     { category: 'news', size: 'standard', amount: 0 },
+    { category: 'outings', size: 'standard', amount: OUTINGS_SUBSCRIPTION_TIER_EGP },
   ];
   const plans = ds.getRepository(SubscriptionPlan);
   for (const t of SEED_SUBSCRIPTION_TIERS) {
