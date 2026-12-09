@@ -66,12 +66,21 @@ describe('frontend RTL/i18n invariants (F32)', () => {
     expect(html).toContain('input[type="tel"],input[type="email"],input[type="url"]{direction:ltr}');
   });
 
-  it('uses Western digits + Cairo time for every displayed date/time', () => {
+  it('uses Western digits + one platform clock (+03) for every displayed date/time', () => {
     // No bare 'ar-EG' locale in a toLocale* call (Arabic-Indic digits +
-    // device timezone); every such call pins ar-EG-u-nu-latn + Africa/Cairo.
+    // device timezone).
     expect(code).not.toMatch(/toLocale\w*\([^)]*'ar-EG'/);
-    expect((code.match(/toLocale\w*\([^)]*'ar-EG-u-nu-latn'/g) || []).length).toBeGreaterThanOrEqual(7);
-    expect(html).toContain("timeZone:'Africa/Cairo'");
+    // Part-B (بند 6): the clock is a single fixed +03 offset, not
+    // Africa/Cairo (which is +02 in winter). Every displayed time
+    // goes through w3FmtCairo / w3FmtCairoDate / w3FmtCairoTime, and
+    // the few remaining Arabic-locale toLocale* calls format the
+    // +03-shifted date with timeZone:'UTC' — never Africa/Cairo and
+    // never the device zone.
+    expect(html).toContain('var W3_PLATFORM_TZ_OFFSET_MS = 3 * 3600 * 1000;');
+    expect((code.match(/w3FmtCairo\(/g) || []).length).toBeGreaterThanOrEqual(30);
+    expect((code.match(/w3FmtCairoDate\(/g) || []).length).toBeGreaterThanOrEqual(10);
+    expect((code.match(/w3FmtCairoTime\(/g) || []).length).toBeGreaterThanOrEqual(3);
+    expect(code).not.toMatch(/toLocale\w*\([^)]*timeZone:'Africa\/Cairo'/);
     expect(html).toContain('function dateISO(');
     expect(html).toContain('function cairoToday(');
   });

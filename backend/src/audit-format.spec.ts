@@ -5,16 +5,17 @@ import {
 } from './audit-format';
 
 describe('audit-format — Cairo timestamp (F12c)', () => {
-  it('formats a UTC instant as Cairo wall time (+02 in December)', () => {
-    // 2026-12-07 18:22 +03 (auditor wall clock) == 17:22 +02 Cairo.
+  it('formats a UTC instant on the fixed +03 platform clock (Part-B بند 6)', () => {
+    // 2026-12-07 18:22 +03 (auditor wall clock) — was 17:22 under
+    // Africa/Cairo (+02 in December); the platform clock is +03 now.
     expect(formatCairoDateTime(new Date('2026-12-07T15:22:00.000Z')))
-      .toBe('2026-12-07 17:22');
+      .toBe('2026-12-07 18:22');
     expect(formatCairoDateTime('2026-12-07T15:19:00.000Z'))
-      .toBe('2026-12-07 17:19');
+      .toBe('2026-12-07 18:19');
   });
-  it('midnight stays on the same Cairo day (no 24:00)', () => {
+  it('midnight rolls to the next +03 day', () => {
     expect(formatCairoDateTime(new Date('2026-12-07T22:00:00.000Z')))
-      .toBe('2026-12-08 00:00');
+      .toBe('2026-12-08 01:00');
   });
   it('empty / invalid values fall back to the old slice behaviour', () => {
     expect(formatCairoDateTime(null)).toBe('');

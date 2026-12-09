@@ -842,37 +842,54 @@ function cairoToday(offsetDays){
     return y+'-'+m+'-'+d;
   }catch(e){ return dateISO(offsetDays); }
 }
-/* R16 (R-17): عرض أي وقت قادم من الخادم بتوقيت القاهرة دائمًا. الخادم
-   يرسل ISO UTC (timestamptz)، وقصّ السلسلة كان يعرض توقيت UTC كما هو
-   (04:46 بدل 06:46 بتوقيت القاهرة). الشكل المعروض يبقى «YYYY-MM-DD HH:mm»
-   كما كان — يتغير التوقيت بس. القيم الفارغة أو غير الصالحة تعود إلى
-   السلوك القديم (قصّ السلسلة) بدل أن تنكسر الصفحة. */
+/* Part-B (بند 6) — ساعة المنصة الموحّدة: +03 ثابتة.
+   فحص اللايف 2026-12-09 رأى «اتبعت: 03:29» لإيصال اتبعت 04:29
+   بتوقيت +03: العرض كان Intl بتوقيت Africa/Cairo، ومصر في ديسمبر
+   +02 (التوقيت الصيفي بينتهي في أكتوبر) فساعة العرض كانت متأخرة
+   ساعة عن ساعة حائط المستخدم (+03). من الآن ساعة العرض ثابتة
+   +03 في كل الأماكن — إزاحة ثابتة 3 ساعات عن UTC بلا DST، مش
+   منطقة IANA. أي تنسيق وقت للعرض يمر من هنا (w3FmtCairo /
+   w3FmtCairoDate / w3FmtCairoTime) أو من إزاحة w3ShiftPlus3 مع
+   timeZone:'UTC'. حسابات «اليوم» في الخادم (dayStr والتقارير)
+   منطق أعمال مش عرض — فضلت زي ما هي. */
+var W3_PLATFORM_TZ_OFFSET_MS = 3 * 3600 * 1000;
+/* أزِح لحظة 3 ساعات وقدّمها كتاريخ تُقرأ حقوله UTC — فحقول UTC
+   للمنزاح هي ساعة حائط +03. ترجع null للقيم الفارغة/غير الصالحة. */
+function w3ShiftPlus3(iso){
+  if(!iso) return null;
+  var d = new Date(iso);
+  if(isNaN(d.getTime())) return null;
+  return new Date(d.getTime() + W3_PLATFORM_TZ_OFFSET_MS);
+}
+function w3Pad2(n){ return (n < 10 ? '0' : '') + n; }
+/* R16 (R-17): عرض أي وقت قادم من الخادم بتوقيت المنصة (+03) دائمًا.
+   الخادم يرسل ISO UTC (timestamptz). الشكل المعروض يبقى
+   «YYYY-MM-DD HH:mm» كما كان — يتغير التوقيت بس. القيم الفارغة أو
+   غير الصالحة تعود إلى السلوك القديم (قصّ السلسلة) بدل أن تنكسر الصفحة. */
 function w3FmtCairo(iso){
   if(!iso) return '';
-  try{
-    var d = new Date(iso);
-    if(isNaN(d.getTime())) return String(iso).slice(0,16).replace('T',' ');
-    var p = new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(d);
-    var y='', m='', dd='', hh='', mm='';
-    p.forEach(function(x){ if(x.type==='year') y=x.value; if(x.type==='month') m=x.value; if(x.type==='day') dd=x.value; if(x.type==='hour') hh=x.value; if(x.type==='minute') mm=x.value; });
-    if(hh==='24') hh='00';
-    return y+'-'+m+'-'+dd+' '+hh+':'+mm;
-  }catch(e){ return String(iso).slice(0,16).replace('T',' '); }
+  var d = w3ShiftPlus3(iso);
+  if(!d) return String(iso).slice(0,16).replace('T',' ');
+  return d.getUTCFullYear()+'-'+w3Pad2(d.getUTCMonth()+1)+'-'+w3Pad2(d.getUTCDate())+' '+w3Pad2(d.getUTCHours())+':'+w3Pad2(d.getUTCMinutes());
 }
-/* R16 (R-17): تاريخ وحده بتوقيت القاهرة («YYYY-MM-DD»). سلاسل التاريخ
-   الجاهزة (طولها 10) تمر كما هي؛ طوابع ISO الكاملة تُحوَّل إلى تاريخ القاهرة. */
+/* R16 (R-17): تاريخ وحده بتوقيت المنصة (+03) («YYYY-MM-DD»).
+   سلاسل التاريخ الجاهزة (طولها 10) تمر كما هي؛ طوابع ISO الكاملة
+   تُحوَّل إلى تاريخ +03. */
 function w3FmtCairoDate(iso){
   if(!iso) return '';
   var s = String(iso);
   if(/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  try{
-    var d = new Date(s);
-    if(isNaN(d.getTime())) return s.slice(0,10);
-    var p = new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
-    var y='', m='', dd='';
-    p.forEach(function(x){ if(x.type==='year') y=x.value; if(x.type==='month') m=x.value; if(x.type==='day') dd=x.value; });
-    return y+'-'+m+'-'+dd;
-  }catch(e){ return s.slice(0,10); }
+  var d = w3ShiftPlus3(s);
+  if(!d) return s.slice(0,10);
+  return d.getUTCFullYear()+'-'+w3Pad2(d.getUTCMonth()+1)+'-'+w3Pad2(d.getUTCDate());
+}
+/* Part-B (بند 6): وقت وحده بتوقيت المنصة (+03) («HH:mm» 24 ساعة) —
+   لشريط «آخر تحديث» وتشخيص البريد وأي عرض وقت بلا تاريخ. */
+function w3FmtCairoTime(iso){
+  if(!iso) return '';
+  var d = w3ShiftPlus3(iso);
+  if(!d) return '';
+  return w3Pad2(d.getUTCHours())+':'+w3Pad2(d.getUTCMinutes());
 }
 /* الحالة الافتراضية: كل البيانات التجريبية عند أول فتح — الأقسام والأنشطة والمنتجات والطلبات والحجوزات والاشتراكات والإعدادات. تُحفظ بعدها في localStorage. */
 /* بيانات الدفع الافتراضية لكل نشاط (تعريف مبكر: يُستدعى من defaultState عند أول تحميل قبل تعريف باقي الدوال). */
@@ -1092,7 +1109,9 @@ function defaultState(){
   return st;
 }
 function nowStr(){
-  try{ return new Date().toLocaleString('ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
+  /* Part-B (بند 6): «الآن» على ساعة المنصة +03 — التاريخ المنزاح
+     يُنسَّق بمنطقة UTC فتطلع ساعة حائط +03 بالشكل العربي نفسه. */
+  try{ return new Date(new Date().getTime() + W3_PLATFORM_TZ_OFFSET_MS).toLocaleString('ar-EG-u-nu-latn',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
 }
 var LS_KEY = 'diarbNegmPhase2_v1';
 var S = null;
@@ -1659,7 +1678,7 @@ function bootFromApi(){
   return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/news').catch(function(){ return null; }), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
   }).then(function(res){
     buildServerState(res[0], res[1], res[2], res[3], res[4], res[7]);
-    try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date:(n.createdAt||'').slice(0,10)}; }); }catch(e){}
+    try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: w3FmtCairoDate(n.createdAt)}; }); }catch(e){}
     try{ applyPublicSettings(res[6]); }catch(e){}
     window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){      applyMe(me);
       return fetchServerPerms();
@@ -2070,7 +2089,8 @@ function actAsBarHTML(){
 /* F32 (RTL/i18n) — قاعدة الأرقام والتواريخ في كل الواجهة: أرقام غربية
    (0-9) في كل مكان — المبالغ عبر fmt/en-US، والتواريخ المعروضة
    بالعربي عبر 'ar-EG-u-nu-latn' (أسماء شهور عربية بأرقام غربية) —
-   وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
+   وكل وقت معروض على ساعة المنصة الموحّدة +03 ثابتة، لا توقيت الجهاز
+   ولا Africa/Cairo (اللي بتبقى +02 في الشتاء — Part-B بند 6). لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function ltr(x){ return '<bdi dir="ltr">'+esc(x)+'</bdi>'; }
@@ -2106,7 +2126,8 @@ function prodOf(id){ for(var i=0;i<S.products.length;i++) if(S.products[i].id===
 function bizCount(catId){ return S.businesses.filter(function(b){return b.cat===catId && b.active;}).length; }
 function nextDueStr(){
   var d = new Date(); var due = new Date(d.getFullYear(), d.getMonth()+1, 1);
-  try{ return due.toLocaleDateString('ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
+  /* Part-B (بند 6): التاريخ المنزاح +03 يُنسَّق بمنطقة UTC. */
+  try{ return new Date(due.getTime() + W3_PLATFORM_TZ_OFFSET_MS).toLocaleDateString('ar-EG-u-nu-latn',{timeZone:'UTC',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
 }
 function subPill(st){
   if(st==='paid') return '<span class="pill pill-paid">مدفوع</span>';
@@ -2242,19 +2263,15 @@ function bookingConflict(bizId, date, start, hours, ignoreId){
 }
 function slotBooked(bizId, date, h){ return !!bookingConflict(bizId, date, h, 1, null); }
 function bookingDateTime(date, hour){
-/* F32 (RTL/i18n): ساعة الحجز ساعة حائط بتوقيت القاهرة — البناء بـ
-   new Date(y, m, d, h) كان يفسّرها بتوقيت الجهاز (في الكويت مثلًا
-   تفرق ساعة شتاءً)، فيُحسب «فاتت» لموعد لم يفت أو العكس. تُحسب
-   اللحظة من إزاحة القاهرة في ذلك اليوم؛ حدّها الوحيد ساعة منتصف
-   الليل في يومي تغيير التوقيت الصيفي (ساعة غير موجودة/مكررة). */
+/* F32 (RTL/i18n): ساعة الحجز ساعة حائط على ساعة المنصة الموحّدة
+   +03 — البناء بـ new Date(y, m, d, h) كان يفسّرها بتوقيت الجهاز
+   (في الكويت مثلًا تفرق ساعة شتاءً)، فيُحسب «فاتت» لموعد لم يفت أو
+   العكس. تُحسب اللحظة من الإزاحة الثابتة +03 (cairoOffsetMsAt). */
 function cairoOffsetMsAt(utcMs){
-  try{
-    var p = new Intl.DateTimeFormat('en-US',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).formatToParts(new Date(utcMs));
-    var o={}; p.forEach(function(x){ o[x.type]=x.value; });
-    if(o.hour==='24') o.hour='00';
-    var asUTC = Date.UTC(+o.year, +o.month-1, +o.day, +o.hour, +o.minute, +o.second);
-    return asUTC - utcMs;
-  }catch(e){ return 0; }
+  /* Part-B (بند 6): إزاحة ثابتة +03 — كانت تُحسب من Africa/Cairo
+     (+02 شتاءً) فكانت ساعة الحجز تُفسَّر ساعة متأخرة عن ساعة
+     العرض +03. بلا DST فمفيش حدّ منتصف الليل أصلًا. */
+  return 3 * 3600 * 1000;
 }
   var p = date.split('-');
   var guess = Date.UTC(+p[0], +p[1]-1, +p[2], hour, 0, 0);
@@ -3695,7 +3712,7 @@ function recBasketsTabHTML(){
   } else {
     h += subs.map(function(s){
       var next = '';
-      try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
+      try{ next = new Date(new Date(s.nextRunAt).getTime() + W3_PLATFORM_TZ_OFFSET_MS).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'UTC',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
       var cancelBtn = s.status === 'active'
         ? (REC_CANCEL_ARMED === s.id
           ? '<button class="btn btn-danger btn-sm" onclick="recCancelSub(\'' + s.id + '\', true)">اضغط تاني للتأكيد — الإلغاء يوقف المسودات الجاية على طول</button>'
@@ -7588,6 +7605,18 @@ async function submitSubReceipt(){
     if(typeof render === 'function') render();
   } catch(e){
     if(btn) btn.disabled = false;
+    /* Part-B (بند 7): 409 مش كلها «إيصال بانتظار التأكيد» — صورة إيصال
+       مستخدمة قبل كده (DUPLICATE_RECEIPT_PHOTO) أو رقم مستخدم قبل
+       كده (DUPLICATE_RECEIPT_NUMBER) كانوا بيتحوّلوا لرسالة «يوجد
+       إيصال بانتظار تأكيد المالك» المضلِّلة. كل حالة برسالتها الواضحة. */
+    if(e && e.status === 409 && e.data && e.data.error === 'DUPLICATE_RECEIPT_PHOTO'){
+      toast('هذه الصورة استُخدمت من قبل — صورة واحدة مبتثبتش دفعتين. ارفع صورة إيصال تحويلك أنت لهذا الدفع.', true);
+      return;
+    }
+    if(e && e.status === 409 && e.data && e.data.error === 'DUPLICATE_RECEIPT_NUMBER'){
+      toast('رقم الإيصال ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش. تأكد أنك تنسخ رقم تحويلك أنت.', true);
+      return;
+    }
     /* 409 = an identical receipt is already pending (or the month is
        already paid): the money is on file either way — do not leave
        the vendor staring at an error for a receipt already submitted. */
@@ -8332,16 +8361,22 @@ function w8OwnerConfirmReceipt(kind, serverId){
 }
 /* R16 (F2): رفض المالك لإيصال معلّق — عبر مسار الرفض الخادمي على طولً
    (لا markPaymentNotReceived المحلية — فهي لا تستدعي الخادم أصلًا).
-   السبب اختياري خلفيًا؛ يُرسل بلا سبب من هذا الزر. */
+   السبب اختياري خلفيًا؛ يُرسل بلا سبب من هذا الزر.
+   Part-B (بند 4): الرفض كان فوريًا بلا أي تأكيد — ضغطة بالغلط كانت
+   بترفض الإيصال على طول (حصل فعلًا في فحص اللايف 2026-12-09). صار
+   الرفض خلف نافذة تأكيد w6ConfirmDo — مفيش رفض من غير تأكيد. */
 function w8OwnerRejectReceipt(kind, serverId){
   if(!serverId){ toast('ماقدرناش نلاقي هذا الطلب/الحجز.', true); return; }
+  if(typeof w6ConfirmDo !== 'function'){ toast('ماقدرناش نفتح نافذة التأكيد — حدّث الصفحة وحاول تاني.', true); return; }
   var isOrder = (kind==='order');
   var path = isOrder ? '/orders/' : '/bookings/';
-  apiPost(path + serverId + '/reject-receipt', {}).then(function(){
-    toast('رُفض الإيصال — عاد الطلب/الحجز إلى «بانتظار الدفع» ليرسل صاحبه رقمًا صحيحًا.');
-    w8LoadPendingReceipts(true).then(function(){ try{ render(); }catch(e){} });
-    if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
-  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نرفض الإيصال — حاول تاني.', true); });
+  w6ConfirmDo('رفض الإيصال', 'هيرجع الطلب/الحجز إلى «بانتظار الدفع» ويقدر صاحبه يبعت إيصال صحيح — والرفض بيتسجّل في «مراجعة رفض الإيصالات».', 'رفض الإيصال', function(){
+    apiPost(path + serverId + '/reject-receipt', {}).then(function(){
+      toast('رُفض الإيصال — عاد الطلب/الحجز إلى «بانتظار الدفع» ليرسل صاحبه رقمًا صحيحًا.');
+      w8LoadPendingReceipts(true).then(function(){ try{ render(); }catch(e){} });
+      if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
+    }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نرفض الإيصال — حاول تاني.', true); });
+  });
 }
 /* R35 (F-LocalOnly, D-71): settlements live on the server now
    (GET/POST /settlements + POST /settlements/:id/mark-paid). The amounts
@@ -8871,7 +8906,7 @@ function routeSchematicHTML(t){
    المحفوظة في ORDER_CHAT بدل إعادة الجلب. */
 var ORDER_CHAT = {}; // orderId -> {loading, data, error, footKey}
 function orderChatTime(iso){
-  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})); }catch(e){ return ''; }
+  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(new Date(iso).getTime() + 3*3600*1000).toLocaleString('ar-EG-u-nu-latn', {timeZone:'UTC'})); }catch(e){ return ''; }
 }
 function orderChatFootHTML(orderId, d){
   var st = ORDER_CHAT[orderId] || {};
@@ -10344,7 +10379,11 @@ function render(){
   else if(effRole==='vendor') app.innerHTML = renderVendor();
   else if(effRole==='courier') app.innerHTML = renderCourier();
   else app.innerHTML = renderAdmin();
-  }catch(e){ try{ app.innerHTML = '<div class="panel-head"><h1>ماقدرناش نعرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
+  }catch(e){ /* Part-B (بند 8): الخطأ كان بيتبلع صامتًا — مفيش أي أثر
+     يدل على مكان الوقوع، فكل سقوط أول-فتح كان غير قابل للتشخيص.
+     سجّل التبويب والخطأ قبل رسم صفحة السقوط. */
+    try{ console.error('[render] crash tab=', (typeof adminTab !== 'undefined' ? adminTab : '?'), 'role=', role, e); }catch(e2){}
+    try{ app.innerHTML = '<div class="panel-head"><h1>ماقدرناش نعرض هذه الصفحة</h1></div><div class="empty">حدث خطأ أثناء عرض الصفحة — جرّب إعادة المحاولة، وإن تكرر أخبر الإدارة.<br /><br /><button class="btn btn-green btn-sm" onclick="render()">إعادة المحاولة</button> <button class="btn btn-ghost btn-sm" onclick="goHome()">الرئيسية</button></div>'; }catch(e2){} }
   try{ window.scrollTo(0, _sy); }catch(e){}
   if(typeof renderRegBtn==='function') renderRegBtn();
 }
@@ -12486,7 +12525,7 @@ function renderHelpTab(){
     mine.forEach(function(c){
       /* ملاحظات الموظفين الداخلية (c.notes) لا تُعرض هنا عمدًا — المستخدم يرى الحالة والرد بس */
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.customer||'مستخدم')+' — '+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+ltr(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'])+'</span><br /><span class="small muted">'+esc(c.details)+'</span>'
-        + (c.refCode ? '<br /><span class="small muted">مرتبطة بـ: '+esc(c.refCode)+'</span>' : (c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId)) ? '<br /><span class="small muted">مرتبطة بـ: '+esc(c.refId)+'</span>' : ''))
+        + (function(){ var _rl=''; try{ _rl = w4TicketRefLinkHTML(c); }catch(e){} return _rl ? '<br /><span class="small muted">مرتبطة بـ: '+_rl+'</span>' : ''; })()
         + ((c.attachments||[]).length ? '<br /><span class="small muted">المرفق: '+esc(c.attachments[0].name)+(c.attachments[0].note ? ' — '+esc(c.attachments[0].note) : '')+'</span>' : '')
         + (c.reply ? '<br /><span class="small"><b>رد الإدارة:</b> '+esc(c.reply)+'</span>' : '')
         + '<br /><span class="small muted">'+esc(c.time)+'</span>'
@@ -13583,7 +13622,7 @@ function w4SyncNews(){
        paths PATCH/DELETE by serverId) + F-Ads' date derived from
        createdAt (the OpsModule NewsItem has no date column). */
     S.newsItems = arr.map(function(n){
-      return {id: n.id, serverId: n.id, title: n.title, body: n.body, source: n.source, cat: n.cat || 'أخبار المدينة', date: (n.createdAt||'').slice(0,10), time: n.createdAt || ''};
+      return {id: n.id, serverId: n.id, title: n.title, body: n.body, source: n.source, cat: n.cat || 'أخبار المدينة', date: w3FmtCairoDate(n.createdAt), time: n.createdAt || ''};
     });
     W4_NEWS_SYNCED = true;
     saveState();
@@ -15138,6 +15177,12 @@ function w3RefreshAddressZoneSelect(){
 }
 function openAddressForm(editId){
   var a = editId ? addressById(editId) : null;
+  /* Part-B D6: a manual zone pick (or the stored zone when editing)
+     is an explicit choice — the district auto-pick must never
+     overwrite it, whatever order the fields are filled in. The flag
+     is reset on every open, so a fresh form auto-picks again until
+     the user touches the zone select. */
+  window.__afZoneManual = !!a;
   /* R35 (D-56/D2): the form collects the STRUCTURED address the spec
      requires — governorate / city / district (village or neighbourhood)
      / street / building / floor / apartment — plus label + phone.
@@ -15148,10 +15193,10 @@ function openAddressForm(editId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+(a?'تعديل عنوان':'إضافة عنوان جديد')+'</h3>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="af-label">العلامة</label><input id="af-label" list="af-label-list" placeholder="البيت" value="'+(a?esc(a.label||'البيت'):'البيت')+'" /><datalist id="af-label-list"><option value="البيت"></option><option value="الشغل"></option><option value="أخرى"></option></datalist></div>'
-    + '<div class="field"><label for="af-zone">المنطقة (رسوم التوصيل ثابتة حسب المنطقة)</label><select id="af-zone">'+w3AddressZoneOptionsHTML(a ? (a.placeName || zoneName(a.zone)) : null)+'</select></div>'
+    + '<div class="field"><label for="af-zone">المنطقة (رسوم التوصيل ثابتة حسب المنطقة)</label><select id="af-zone" onchange="window.__afZoneManual=true;">'+w3AddressZoneOptionsHTML(a ? (a.placeName || zoneName(a.zone)) : null)+'</select></div>'
     + '<div class="field"><label for="af-gov">المحافظة</label><input id="af-gov" value="'+esc(a&&a.gov?a.gov:cityGov())+'" /></div>'
     + '<div class="field"><label for="af-city">المدينة</label><input id="af-city" value="'+esc(a&&a.city?a.city:cityName())+'" /></div>'
-    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var pn=null;try{pn=w3AddressZoneForDistrict(this.value);}catch(e){} if(pn){var s=document.getElementById(\'af-zone\'); if(s) s.value=pn;}" /></div>'
+    + '<div class="field"><label for="af-district">الحي / القرية *</label><input id="af-district" placeholder="مثال: وسط البلد أو صفط زريق" value="'+(a?esc(a.district||''):'')+'" onchange="var pn=null;try{pn=w3AddressZoneForDistrict(this.value);}catch(e){} if(pn && !window.__afZoneManual){var s=document.getElementById(\'af-zone\'); if(s) s.value=pn;}" /></div>'
     + '<div class="field"><label for="af-street">الشارع *</label><input id="af-street" placeholder="مثال: شارع النصر" value="'+(a?esc(a.street||a.text||''):'')+'" /></div>'
     + '<div class="field"><label for="af-building">رقم العقار</label><input id="af-building" placeholder="مثال: 12" value="'+(a?esc(a.building||''):'')+'" /></div>'
     + '<div class="field"><label for="af-floor">الدور</label><input id="af-floor" placeholder="مثال: 2" value="'+(a?esc(a.floor||''):'')+'" /></div>'
@@ -16271,10 +16316,12 @@ function inProgressCardHTML(){
    (whose usage, over what window); «عروض موسمية» — no seasonal-offer
    data source exists. ---------- */
 /* Cairo date (YYYY-MM-DD) for «upcoming» comparisons — the server pins
-   TZ=Africa/Cairo; toLocaleDateString with that zone is the honest
-   equivalent in the browser. */
+   TZ=Africa/Cairo; w3FmtCairoDate on the fixed +03 platform clock is
+   the display-side equivalent. (Part-B بند 6: was toLocaleDateString
+   Africa/Cairo — +02 in winter, a day behind at the 00:00–01:00
+   boundary.) */
 function w5CairoToday(){
-  try{ return new Date().toLocaleDateString('en-CA', {timeZone:'Africa/Cairo'}); }catch(e){ return new Date().toISOString().slice(0,10); }
+  try{ return w3FmtCairoDate(new Date()); }catch(e){ return new Date().toISOString().slice(0,10); }
 }
 /* «طلباتي الحالية» — in-progress product/pharmacy orders of the signed-in
    customer (same source as the «طلباتي وحجوزاتي» tab). */
@@ -18646,6 +18693,16 @@ async function submitCommReceipt(){
     if(typeof render === 'function') render();
   }catch(e){
     if(btn) btn.disabled = false;
+    /* Part-B (بند 7): 409 مش كلها «إيصال بانتظار التأكيد» — صورة/رقم
+       مستخدم قبل كده ليهم رسالتهم الواضحة (نفس إصلاح submitSubReceipt). */
+    if(e && e.status === 409 && e.data && e.data.error === 'DUPLICATE_RECEIPT_PHOTO'){
+      toast('هذه الصورة استُخدمت من قبل — صورة واحدة مبتثبتش دفعتين. ارفع صورة إيصال تحويلك أنت لهذا الدفع.', true);
+      return;
+    }
+    if(e && e.status === 409 && e.data && e.data.error === 'DUPLICATE_RECEIPT_NUMBER'){
+      toast('رقم الإيصال ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش. تأكد أنك تنسخ رقم تحويلك أنت.', true);
+      return;
+    }
     if(e && e.status === 409){ closeModal(); toast('يوجد إيصال عمولة بانتظار تأكيد المالك بالفعل — ستُصفَّى عمولتك فور تأكيده.'); if(typeof render === 'function') render(); return; }
     toast('ماقدرناش نبعت الإيصال: ' + (e && e.message ? e.message : 'خطأ غير معروف'), true);
   }
@@ -19941,14 +19998,16 @@ function reviewPill(p){
 
 /* ---------- تبويب المالك: مراجعة المنتجات والأنشطة الجديدة قبل ظهورها ---------- */
 function pendingReviewCount(){
-  return S.products.filter(function(p){return p.reviewStatus==='pending';}).length
-       + S.businesses.filter(function(b){return b.reviewStatus==='pending';}).length;
+  /* Part-B (بند 8): نفس حارس القوائم الفارغة — حالة localStorage
+     قديمة ممكن تسيب القايمتين null فيرمي .filter ويوقع الصفحة. */
+  return (S.products||[]).filter(function(p){return p.reviewStatus==='pending';}).length
+       + (S.businesses||[]).filter(function(b){return b.reviewStatus==='pending';}).length;
 }
 function adminProdReview(){
   if(guardPerm('merchants','a','مراجعة المنتجات والأنشطة')) return '<div class="empty">هذا القسم لمن عنده صلاحية اعتماد الأنشطة من فريق الإدارة.</div>';
-  var pb = S.businesses.filter(function(b){return b.reviewStatus==='pending';});
-  var pp = S.products.filter(function(p){return p.reviewStatus==='pending';});
-  var rj = S.products.filter(function(p){return p.reviewStatus==='rejected';}).concat(S.businesses.filter(function(b){return b.reviewStatus==='rejected';}));
+  var pb = (S.businesses||[]).filter(function(b){return b.reviewStatus==='pending';});
+  var pp = (S.products||[]).filter(function(p){return p.reviewStatus==='pending';});
+  var rj = (S.products||[]).filter(function(p){return p.reviewStatus==='rejected';}).concat((S.businesses||[]).filter(function(b){return b.reviewStatus==='rejected';}));
   var h = '<p class="muted" style="margin-top:0">القاعدة: <b>أي إضافة جديدة (نشاط، منتج، إعلان) لا تظهر للمستخدمين قبل مراجعتك واعتمادك هنا.</b> الاعتماد ينشر على طول، والرفض يخفي الإضافة ويُشعر صاحبها.</p>';
   h += '<div class="sec-head"><h2>أنشطة جديدة قيد المراجعة</h2><span class="line"></span><p>'+pb.length+'</p></div>';
   if(!pb.length) h += '<div class="empty">لا توجد أنشطة بانتظار المراجعة.</div>';
@@ -20042,9 +20101,9 @@ function renderAdmin(){
   var adminGroups = [
     {g:'نظرة عامة', tabs:[['dash','لوحة المعلومات'],['ops','مركز العمليات ('+(((typeof W4!=='undefined' && W4 && W4.ops==null && typeof w4IsOwner==='function' && w4IsOwner()) ? '…' : ((typeof opsCenterData==='function') ? opsCenterData().counts.total : 0)))+' مفتوح)'],['stats','التقارير والإحصاءات']]},
     {g:'الأنشطة والاشتراكات', tabs:[['cats','إدارة الأقسام (18)'],['merchants','إدارة الأنشطة التجارية'],['trust','الأنشطة الموثوقة'],['subs','إدارة الاشتراكات'],['subscribers','المشتركين'],['resprices','أسعار موارد الحجز'],['prodreview','مراجعة المنتجات والأنشطة ('+w9MenuCount(pendingReviewCount(), !!((typeof W3!=='undefined' && W3 && W3.lastSync>0) || (typeof W4!=='undefined' && W4 && W4.lastSync>0)))+' قيد المراجعة)'],['delivery','التوصيل ومسؤولو التوصيل والمناطق']]},
-    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount((W4.refundsSrv||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!(W4.refundsSrv))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
-    {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount(S.listings.filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
-    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount(S.reports.filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount(S.complaints.filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
+    {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount(((typeof W4!=='undefined' && W4 && W4.refundsSrv)||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!((typeof W4!=='undefined' && W4 && W4.refundsSrv)))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
+    {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount((S.listings||[]).filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
+    {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount((S.reports||[]).filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount((S.complaints||[]).filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
     {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
@@ -20058,7 +20117,7 @@ function renderAdmin(){
   }
   var isEmpSession = !!S.meEmployee || !!actingAs;
   var w15SyncTxt = '';
-  try{ w15SyncTxt = (typeof W4 !== 'undefined' && W4 && W4.lastSync) ? ('آخر تحديث: ' + new Date(W4.lastSync).toLocaleTimeString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})) : 'آخر تحديث: —'; }catch(e){ w15SyncTxt = 'آخر تحديث: —'; }
+  try{ w15SyncTxt = (typeof W4 !== 'undefined' && W4 && W4.lastSync) ? ('آخر تحديث: ' + w3FmtCairoTime(W4.lastSync)) : 'آخر تحديث: —'; }catch(e){ w15SyncTxt = 'آخر تحديث: —'; }
   var h = '<div class="panel-head"><h1>لوحة تحكم المنصة</h1><span class="demo-badge">'+panelWhoLine()+'</span> <span class="small muted" id="w14-sync-state">' + w15SyncTxt + '</span> <button class="btn btn-ghost btn-sm" onclick="w14ManualRefresh()">تحديث الآن</button></div>'
     + (isEmpSession
       ? '<p class="muted" style="margin-top:0">هذه أقسام اللوحة المتاحة لك حسب الصلاحيات الممنوحة لك من مالك المنصة — لا يظهر لك أي قسم أو سجل خارج نطاقك، وكل إجراء هنا يُحفظ ويُسجَّل.</p>'
@@ -21289,7 +21348,7 @@ function w2VendorAccountHTML(b){
         + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
         + (r.receiptPhotoUrl ? ' — <a href="' + esc(r.receiptPhotoUrl) + '" target="_blank" rel="noopener">صورة الإيصال</a>' : '')
         + (r.rejectReason ? ' — السبب: ' + esc(r.rejectReason) : '')
-        + ' — اتبعت: ' + esc(r.createdAt ? String(r.createdAt).slice(0, 10) : '—') + '</span></div></div>';
+        + ' — اتبعت: ' + esc(r.createdAt ? w3FmtCairoDate(r.createdAt) : '—') + '</span></div></div>';
     });
     h += '</div>';
   }
@@ -23963,6 +24022,9 @@ function w3MirrorOrder(o){
     payDetailsSnapshot:(o.payDetailsSnapshot||null), payDetailsChanged:!!o.payDetailsChanged,
     receiptDeadlineAt:(o.receiptDeadlineAt||null), receiptEscalated:!!o.receiptEscalated,
     receiptSubmittedAt:(o.receiptSubmittedAt||null),
+    /* Part-B (بند 3): تحذيرات الإيصال — اسم المرسل vs حساب العميل + اسم المستلم vs التاجر. */
+    senderMismatch:!!o.senderMismatch, senderMismatchDetail:(o.senderMismatchDetail||null),
+    payeeMismatch:!!o.payeeMismatch, payeeMismatchDetail:(o.payeeMismatchDetail||null),
     /* «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل: بلا تاجر، كاش بس. */
     isOpenRequest:!!o.isOpenRequest, openRequestText:(o.openRequestText||null), shopName:(o.shopName||null),
     purchaseAmount:(o.purchaseAmount!=null ? Number(o.purchaseAmount) : null),
@@ -24085,7 +24147,7 @@ function w3MirrorOrphanBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
     customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
   var ex=null; (S.orphanBookings||[]).forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in ob) ex[k]=ob[k]; ex.id=id; return ex; }
   if(!S.orphanBookings) S.orphanBookings=[];
@@ -24139,7 +24201,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
     S.bookings.unshift(bk); return bk;
@@ -24158,7 +24220,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
     S.tableBookings.unshift(tb); return tb;
@@ -24175,7 +24237,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
     S.medAppts.unshift(a); return a;
@@ -24203,7 +24265,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
@@ -24230,7 +24292,7 @@ function w3MirrorBooking(b){
       ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var exL=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) exL=x; });
     if(exL){ var idL=exL.id; for(var kL in les) exL[kL]=les[kL]; exL.id=idL; return exL; }
     S.svcBookings.unshift(les); return les;
@@ -24258,7 +24320,7 @@ function w3MirrorServiceBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -24669,6 +24731,9 @@ function w3ReceiptRowBadges(r){
   var h = '';
   if(r && r.crossMethodDuplicate) h += ' <span class="pill pill-conf" title="الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال">⚠️ رقم ظهر مع وسيلة تانية</span>';
   if(r && r.payeeMismatch) h += ' <span class="pill pill-late" title="اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عند التاجر — راجع الإيصال قبل ما تأكد">⚠️ اسم المستلم مختلف</span>';
+  /* Part-B (بند 3): اسم المرسل في الإيصال مختلف عن اسم حساب العميل —
+     تحذير بس، الطلب ميرفضش بسبب الاسم وحده. */
+  if(r && r.senderMismatch) h += ' <span class="pill pill-late" title="اسم المرسل في الإيصال مختلف عن اسم حساب العميل — راجع الإيصال قبل ما تأكد">⚠️ اسم المرسل مختلف' + (r.senderMismatchDetail ? ' — ' + esc(r.senderMismatchDetail) : '') + '</span>';
   if(r && r.receiptEscalated) h += ' <span class="pill pill-late">⏰ متأخر — عدى ساعة من غير رد</span>';
   else if(r && r.receiptDeadlineAt) h += ' <span class="pill pill-conf">مهلة الرد حتى ' + esc(w3FmtCairo(r.receiptDeadlineAt)) + '</span>';
   return h;
@@ -24862,6 +24927,10 @@ function w3PayDetailHTML(ent, title){
       + '<div class="kv"><span>حالة الدفع</span><b>'+w3PayStatusLabel(ent)+'</b></div>'
       /* S4b — مهلة الساعة لرد التاجر على الإيصال المعلق (التصعيد للمالك بعدها). */
       + (ent.receiptStatus==='pending' && ent.receiptDeadlineAt ? '<div class="kv"><span>مهلة رد التاجر</span><b>'+(ent.receiptEscalated ? '⏰ عدى ساعة من غير رد — اتصعّد للمالك' : 'حتى '+esc(w3FmtCairo(ent.receiptDeadlineAt)))+'</b></div>' : '')
+      /* Part-B (بند 3): تحذير اسم المرسل — الإيصال ميرفضش بسبب الاسم
+         وحده؛ التاجر يراجع قبل ما يأكد. (نفس القاعدة لاسم المستلم.) */
+      + (ent.senderMismatch ? '<div class="notice notice-red">'+icon('x')+'<span><b>⚠️ اسم المرسل في الإيصال مختلف عن اسم حساب العميل'+(ent.senderMismatchDetail ? ' — المرسل في الإيصال: «'+esc(ent.senderMismatchDetail)+'»' : '')+'</b> — راجع الإيصال كويس قبل ما تأكد؛ الاسم المختلف لوحده مش سبب للرفض.</span></div>' : '')
+      + (ent.payeeMismatch ? '<div class="notice notice-red">'+icon('x')+'<span><b>⚠️ اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عند التاجر</b> — راجع الإيصال كويس قبل ما تأكد؛ الاختلاف لوحده مش سبب للرفض.</span></div>' : '')
       + '<p class="small muted">'+esc(w3PayKindText(kind))+'</p>'
       + w3ReceiptFormHTML(ent);
   }
@@ -25003,18 +25072,25 @@ function w3SubmitReceipt(serverId, kind){
        (3) إعادة إرسال نفس الرقم لنفس السجل لا تصل هنا أصلًا — الخادم
        يعيد 200 (idempotent). */
     var msg = (e && e.message) || 'ماقدرناش نبعت الإيصال — حاول تاني.';
+    /* Part-B (بند 7): رفض الصورة/الرقم المكرر رسالة ثابتة
+       (toastSticky) — الـtoast العابر 3.4 ثوانٍ كان بيفوت المستخدم
+       (نفس نمط R28). */
+    var sticky = false;
     if(e && e.status===409){
       if(e.data && e.data.error==='DUPLICATE_RECEIPT_NUMBER'){
         msg = 'رقم الإيصال هذا اتبعت من قبل لطلب/حجز آخر — كل رقم إيصال يُستخدم مرة واحدة بس. تأكد أنك تنسخ رقم تحويلك أنت لهذا الطلب.';
+        sticky = true;
       } else if(e.data && e.data.error==='DUPLICATE_RECEIPT_PHOTO'){
-        msg = 'صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني — كل عملية دفع ليها إيصالها الخاص. ارفع صورة إيصال تحويلك أنت لهذا الطلب.';
+        msg = 'هذه الصورة استُخدمت من قبل — صورة الإيصال دي مستخدمة قبل كده في تأكيد دفع تاني. كل عملية دفع ليها إيصالها الخاص — ارفع صورة إيصال تحويلك أنت لهذا الطلب.';
+        sticky = true;
       } else {
         msg = 'يوجد إيصال بانتظار تأكيد صاحب النشاط لهذا الطلب بالفعل — لا ترسل إيصالًا آخر حتى يبتّ فيه.';
       }
       if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
       else w3RefreshAll().then(function(){ render(); });
     }
-    toast(msg, true);
+    if(sticky && typeof toastSticky === 'function') toastSticky(msg);
+    else toast(msg, true);
   });
 }
 function w3ShowPayDetail(kind, localId){
@@ -25035,7 +25111,7 @@ function w3ShowPayDetail(kind, localId){
       if(m){ openModal(w3PayDetailHTML(m, 'بيانات الدفع — '+(m.no||''))); return; }
       /* ماقدرناش نبناء المرآة من الرد — حدّث حقول الإيصال على المرآة المحلية
          من الرد نفسه حتى تظهر حالة الرفض/الانتظار كما قررها الخادم. */
-      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptPhotoUrl = (res.receiptPhotoUrl!=null ? res.receiptPhotoUrl : ent.receiptPhotoUrl); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; }
+      if(res){ ent.receiptNumber = (res.receiptNumber!=null ? res.receiptNumber : ent.receiptNumber); ent.receiptPhotoUrl = (res.receiptPhotoUrl!=null ? res.receiptPhotoUrl : ent.receiptPhotoUrl); ent.receiptStatus = (res.receiptStatus!=null ? res.receiptStatus : ent.receiptStatus); if(res.paymentStatus) ent.paymentStatus = res.paymentStatus; /* Part-B (بند 3): تحذيرات الإيصال من القراءة المنفردة. */ if(res.senderMismatch!=null) ent.senderMismatch = !!res.senderMismatch; if(res.senderMismatchDetail!=null) ent.senderMismatchDetail = res.senderMismatchDetail; if(res.payeeMismatch!=null) ent.payeeMismatch = !!res.payeeMismatch; if(res.payeeMismatchDetail!=null) ent.payeeMismatchDetail = res.payeeMismatchDetail; }
       openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||'')));
     }).catch(function(){ openModal(w3PayDetailHTML(ent, 'بيانات الدفع — '+(ent.no||''))); });
     return;
@@ -26607,9 +26683,10 @@ renderCourier = function(){
    للبطاقة — «جاهز بعد X دقيقة / الساعة HH:MM»، و«جاهز الآن» بعد
    انقضاء الوقت. w3ClockOf صياغة ساعة بس لنافذة الاستلام. */
 function w3ClockOf(v){
-  if(!v) return '';
-  var dt = new Date(v); if(isNaN(dt.getTime())) return '';
-  return String(dt.getHours()).padStart(2,'0')+':'+String(dt.getMinutes()).padStart(2,'0');
+  /* Part-B (بند 6): ساعة حائط على ساعة المنصة +03 — كانت
+     getHours/getMinutes بتوقيت الجهاز (في الكويت +03 تفرق ساعة
+     عن القاهرة شتاءً، وعلى جهاز UTC تفرق ساعتين). */
+  return w3FmtCairoTime(v);
 }
 function w3ReadyLabel(d){
   if(!d.readyAt) return '';
@@ -26762,7 +26839,7 @@ function w3LastKnownLocationHTML(){
   var mins = Math.max(0, Math.round((Date.now() - at) / 60000));
   var age = mins === 0 ? 'الآن' : (mins < 60 ? 'منذ ' + mins + ' دقيقة' : 'منذ أكثر من ساعة');
   var when = '';
-  try{ when = new Date(at).toLocaleString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',dateStyle:'medium', timeStyle:'short'}); }catch(e){ when = ''; }
+  try{ when = w3FmtCairo(at); }catch(e){ when = ''; }
   return '<div class="kv" style="margin-top:6px"><span>آخر موقع معروف</span><b>'
     + '<a href="https://www.google.com/maps/search/?api=1&query=' + Number(c.lat) + ',' + Number(c.lng) + '" target="_blank" rel="noopener">' + esc(when) + '</a>'
     + ' <span class="small muted">(' + esc(age) + ')</span></b></div>';
@@ -27413,7 +27490,7 @@ function w4Err(e){
   }catch(_){}
 }
 function w4LogErr(tag, e){ try{ if(window.console) console.warn('[W4] ' + tag, e); }catch(_){} }
-function w4Today(){ try{ return dateISO(0); }catch(e){ var d = new Date(); return d.toISOString().slice(0, 10); } }
+function w4Today(){ /* Part-B (بند 6): «اليوم» على ساعة المنصة +03 — كان dateISO(0) بتوقيت الجهاز، فيسبق/يتأخر يوم حول منتصف الليل. */ try{ return w3FmtCairoDate(new Date()); }catch(e){ try{ return dateISO(0); }catch(e2){ var d = new Date(); return d.toISOString().slice(0, 10); } } }
 function w4AddDays(iso, n){ var d = new Date((iso || w4Today()) + 'T12:00:00'); d.setDate(d.getDate() + (n || 0)); return d.toISOString().slice(0, 10); }
 function w4ShortDate(s){ if(!s) return '—'; s = String(s); if(s.length <= 10) return s; return w3FmtCairoDate(s); }
 /* R46 (grace-date): the owner's browser IANA zone, sent with a
@@ -28148,7 +28225,7 @@ function w4MapTicket(t){
   return {
     id: t.id, no: t.ticketNumber || t.id, type: (t.category && W4_TICKET_CAT_LABEL[t.category]) || meta.typeLabel || 'شكوى',
     subject: t.subject || '', details: t.description || '', kind: meta.kind || kind,
-    refId: t.orderId || t.bookingId || '', refCode: t.bookingCode || t.orderCode || '', priority: pri,
+    refId: t.orderId || t.bookingId || '', refCode: t.bookingCode || t.orderNumber || '', priority: pri,
     assignee: t.assigneeId || null, notes: [], replies: [], attachments: [],
     status: localStatus, reply: '', mine: mine,
     time: t.createdAt ? w3FmtCairo(t.createdAt) : '',
@@ -28166,6 +28243,49 @@ function w4MapTicket(t){
    must show both halves, newest first. The complaints tab, its menu
    count, the ops-center local fallback and «تذاكري» keep using
    S.complaints only, on purpose. */
+/* Part-B D4 — cross-links between orders/bookings and their support
+   tickets. The server enriches every ticket with the linked order's
+   DN- number (orderNumber) / booking code (bookingCode); the mapped
+   ticket keeps the raw row in `server`, so both directions can be
+   resolved locally without another fetch. */
+function w4TicketForOrder(orderId, orderNumber){
+  var list = [];
+  try{ list = list.concat(S.complaints || []); }catch(e){}
+  try{ list = list.concat((typeof W4 !== 'undefined' && W4 && W4.viewingTickets) || []); }catch(e){}
+  var found = null;
+  list.forEach(function(c){
+    if(found) return;
+    var srv = (c && c.server) || {};
+    if(orderId && (srv.orderId === orderId || c.refId === orderId)) found = c;
+    else if(orderNumber && (srv.orderNumber === orderNumber || c.refCode === orderNumber)) found = c;
+  });
+  return found;
+}
+/* Link for the order dialog: «التذكرة: TK-…» opens the linked ticket
+   in the Support tab. '' when no ticket is linked to this order. */
+function w4OrderTicketLinkHTML(orderId, orderNumber){
+  var t = null;
+  try{ t = w4TicketForOrder(orderId, orderNumber); }catch(e){}
+  if(!t) return '';
+  return '<a href="#" onclick="w4OpenTicketInSupport(\'' + t.id + '\');return false;">التذكرة: ' + esc(t.no || '') + '</a>';
+}
+/* Link for a ticket row's linked record: the DN-/BK- number opens the
+   order/booking detail dialog. Plain text when the linked record has
+   no openable id (defensive — never a dead link). */
+function w4TicketRefLinkHTML(c){
+  var srv = (c && c.server) || {};
+  var code = (c && c.refCode) || '';
+  var label = code || ((c && c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId))) ? c.refId : '');
+  if(!label) return '';
+  if(srv.orderId || (c && c.refId && !srv.bookingId)){
+    var oid = srv.orderId || (c && c.refId);
+    return '<a href="#" onclick="w4OpsShowOrder(\'' + oid + '\');return false;">' + esc(label) + '</a>';
+  }
+  if(srv.bookingId){
+    return '<a href="#" onclick="w4OpsShowBooking(\'' + srv.bookingId + '\');return false;">' + esc(label) + '</a>';
+  }
+  return esc(label);
+}
 function w4FindTicket(id){
   var c = null;
   (S.complaints || []).forEach(function(x){ if(x.id === id) c = x; });
@@ -28470,7 +28590,7 @@ function w4RefreshAll(){
      التحديث كله ولا تمنع lastSync، وإلا بقي شريط «جاري الاتصال» للأبد. */
   return Promise.all(jobs.map(function(j){ return j.catch(function(){ return null; }); })).then(function(){
     W4.lastSync = Date.now(); W4._refreshing = false;
-    try{ var w14se = document.getElementById('w14-sync-state'); if(w14se) w14se.textContent = 'آخر تحديث: ' + new Date(W4.lastSync).toLocaleTimeString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'}); }catch(e){}
+    try{ var w14se = document.getElementById('w14-sync-state'); if(w14se) w14se.textContent = 'آخر تحديث: ' + w3FmtCairoTime(W4.lastSync); }catch(e){}
   }).catch(function(){ try{ W4.lastSync = Date.now(); }catch(e){} W4._refreshing = false; });
 }
 /* ---- R8/D1: مركز إبطال واحد بعد كل طفرة — لا رسم قبل اكتمال إعادة الجلب.
@@ -29284,7 +29404,7 @@ function w4PendingSubReceiptsHTML(){
       + (r.receiptPhotoUrl ? ' — <a href="' + esc(r.receiptPhotoUrl) + '" target="_blank" rel="noopener">عرض صورة الإيصال</a>' : '')
       + (r.ownerName ? ' — ' + (r.ownerTitle ? esc(r.ownerTitle) : 'صاحب النشاط') + ': <b>' + esc(r.ownerName) + '</b>' : '')
       + (r.ownerPhone ? ' — <span dir="ltr">' + esc(r.ownerPhone) + '</span>' : '')
-      + ' — اتبعت: ' + esc(r.createdAt ? String(r.createdAt).slice(0, 10) : '—') + '</span></div>'
+      + ' — اتبعت: ' + esc(r.createdAt ? w3FmtCairoDate(r.createdAt) : '—') + '</span></div>'
       + '<div class="row-actions">'
       + '<button class="btn btn-green btn-sm" onclick="w4ConfirmSubReceipt(\'' + r.id + '\')">تأكيد الاستلام — يُسجَّل الدفع</button>'
       + '<button class="btn btn-ghost btn-sm" onclick="w4RejectSubReceipt(\'' + r.id + '\')">رفض</button>'
@@ -29777,9 +29897,9 @@ function mailDiagHTML(){
   var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">حالة نقل البريد الذي تُرسَل به أكواد التفعيل — الفحص لا يرسل أي بريد، ولا يعرض هنا أي سر أو توكن؛ النقل وحالته بس.</p>';
   if(typeof W4 !== 'undefined' && W4 && W4._mailDiagLoading && !d){
-    h += '<div class="empty">جارٍ فحص نقل البريد…</div>';
+    h += '<div class="empty">جاري فحص نقل البريد…</div>';
   } else if(typeof W4 !== 'undefined' && W4 && W4.mailDiagError){
-    h += '<div class="notice notice-red">'+icon('x')+'<span><b>تعذّر فحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
+    h += '<div class="notice notice-red">'+icon('x')+'<span><b>ماقدرناش نفحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">إعادة المحاولة</button></div>';
   } else if(d){
     var transportAr = d.transport === 'gmail-api' ? 'Gmail API' : (d.transport === 'smtp' ? 'SMTP' : 'لا يوجد نقل مهيأ');
@@ -29801,7 +29921,7 @@ function mailDiagHTML(){
       diagCls = 'notice-gold';
     }
     var at = '';
-    try{ if(W4.mailDiagAt) at = new Date(W4.mailDiagAt).toLocaleTimeString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo', hour: '2-digit', minute: '2-digit'}); }catch(e){}
+    try{ if(W4.mailDiagAt) at = w3FmtCairoTime(W4.mailDiagAt); }catch(e){}
     h += '<div style="display:grid;gap:6px;margin-bottom:12px">'
       + '<div><b>النقل المستخدم:</b> ' + esc(transportAr) + '</div>'
       + '<div><b>النقل مهيأ:</b> ' + (d.configured ? 'نعم' : 'لا') + '</div>'
@@ -30543,7 +30663,7 @@ function w4TicketListHTML(withActions){
     var notes = c.notes || [];
     var notesLoaded = !!W4.ticketNotes[c.id];
     h += '<section class="card"' + ' data-w4-ticket="' + c.id + '"' + ' style="padding:15px 17px' + (focus ? ';border:2px solid var(--green-700)' : '') + '"><b>' + esc(c.subject) + '</b> ' + ticketPill(c.status) + ' ' + ticketPriorityPill(c.priority || 'normal') + ' <span class="demo-badge">' + esc(c.no) + ' — ' + esc(c.type) + ' — ' + esc(TICKET_KINDS[c.kind || 'other']) + '</span><br />'
-      + '<span class="small muted">' + ((typeof w4IsViewingTicket === 'function' && w4IsViewingTicket(c)) ? 'صاحب طلب المعاينة: ' : 'صاحب الشكوى: ') + esc(c.customer || '—') + ' — ' + esc(c.time) + ' — المسؤول: ' + esc(ticketAssignee(c)) + (c.refCode ? ' — مرتبطة بـ: ' + esc(c.refCode) : (c.refId && !(typeof w4IsUuid === 'function' && w4IsUuid(c.refId)) ? ' — مرتبطة بـ: ' + esc(c.refId) : '')) + (c.reopenCount ? ' — اتعاد فتحها ' + c.reopenCount + ' مرة' : '') + '</span><p style="margin:6px 0;color:var(--ink-2)">' + esc(c.details) + '</p>'
+      + '<span class="small muted">' + ((typeof w4IsViewingTicket === 'function' && w4IsViewingTicket(c)) ? 'صاحب طلب المعاينة: ' : 'صاحب الشكوى: ') + esc(c.customer || '—') + ' — ' + esc(c.time) + ' — المسؤول: ' + esc(ticketAssignee(c)) + (function(){ var _rl = ''; try{ _rl = w4TicketRefLinkHTML(c); }catch(e){} return _rl ? ' — مرتبطة بـ: ' + _rl : ''; })() + (c.reopenCount ? ' — اتعاد فتحها ' + c.reopenCount + ' مرة' : '') + '</span><p style="margin:6px 0;color:var(--ink-2)">' + esc(c.details) + '</p>'
       + ((c.replies || []).length ? '<div class="small" style="margin:4px 0 8px"><b>الردود:</b>' + c.replies.map(function(r){ return '<div style="border-right:3px solid var(--green-700);padding:4px 8px;margin:4px 0"><b>' + esc(r.by) + '</b> <span class="muted">' + esc(r.time) + '</span><br />' + esc(r.text) + '</div>'; }).join('') + '</div>' : '')
       + (withActions ? ('<div class="field"><label for="tka-' + c.id + '">تعيين موظف مسؤول</label><select id="tka-' + c.id + '"><option value="">— غير مُسندة —</option>'
       + (W4.employees || []).map(function(e){ var uid = e.userId || (e.user && e.user.id) || ''; return '<option value="' + uid + '"' + (c.assignee === uid ? ' selected' : '') + '>' + esc(w4EmpNameOf(e)) + '</option>'; }).join('')
@@ -30946,6 +31066,7 @@ function w4OpsShowOrder(orderId){
     + '<div class="kv"><span>الحالة</span><b>' + esc(orderStatusLabel(o.status)) + '</b></div>'
     + '<div class="kv"><span>الإجمالي</span><b class="price">' + egp(o.total || 0) + '</b></div>'
     + '<div class="kv"><span>وقت الإنشاء</span><b>' + esc(o.time || '') + '</b></div>'
+    + (function(){ var _tl = ''; try{ _tl = w4OrderTicketLinkHTML(o.serverId || o.id, o.no); }catch(e){} return _tl ? '<div class="kv"><span>تذكرة الدعم</span><b>' + _tl + '</b></div>' : ''; })()
     + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
 function w4OpsShowBooking(bookingId){
@@ -33647,6 +33768,7 @@ if(__w6orig_w4OpsShowOrder){
         + '<div class="kv"><span>الحالة</span><b>' + esc(typeof orderStatusLabel === 'function' ? orderStatusLabel(st) : st) + '</b></div>'
         + '<div class="kv"><span>الإجمالي</span><b class="price">' + egp(Number(srv.total || 0)) + '</b></div>'
         + '<div class="kv"><span>وقت الإنشاء</span><b>' + esc(srv.createdAt ? w3FmtCairo(srv.createdAt) : '') + '</b></div>'
+        + (function(){ var _tl = ''; try{ _tl = w4OrderTicketLinkHTML(srv.id, srv.orderNumber); }catch(e){} return _tl ? '<div class="kv"><span>تذكرة الدعم</span><b>' + _tl + '</b></div>' : ''; })()
         + '<div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نجيب الطلب من المنصة.', true); });
   };
@@ -35064,7 +35186,7 @@ function w6SearchAll(q, from, to){
      بلا نطاق يسلك dateOk الصحيح دائمًا فلا يتغير شيء. سجل بلا تاريخ
      يُستبعد أثناء تفعيل النطاق (نفس قاعدة الطلبات والحجوزات). */
   var usrs = [];
-  Object.keys(typeof W4 !== 'undefined' && W4 && W4.users ? W4.users : {}).forEach(function(uid){ var u = W4.users[uid]; if(dateOk(u) && (w6Match(u.fullName, q) || w6Match(u.email, q) || w6Match(u.phone, q))) usrs.push({title: u.fullName || '—', sub: (u.email || u.phone || '') + (hasRange && u.createdAt ? ' — مسجَّل: ' + String(u.createdAt).slice(0, 10) : ''), hl: u.fullName || ''}); });
+  Object.keys(typeof W4 !== 'undefined' && W4 && W4.users ? W4.users : {}).forEach(function(uid){ var u = W4.users[uid]; if(dateOk(u) && (w6Match(u.fullName, q) || w6Match(u.email, q) || w6Match(u.phone, q))) usrs.push({title: u.fullName || '—', sub: (u.email || u.phone || '') + (hasRange && u.createdAt ? ' — مسجَّل: ' + w3FmtCairoDate(u.createdAt) : ''), hl: u.fullName || ''}); });
   (S.customers || []).forEach(function(c){ if(dateOk(c) && (w6Match(c.name, q) || w6Match(c.email, q) || w6Match(c.phone, q))) usrs.push({title: c.name, sub: c.email || c.phone || '', hl: c.name}); });
   add('المستخدمون', 'grants', usrs);
   /* الاسترداد — محتوى الطلبات: رقم الطلب، العميل، النشاط، السبب */
@@ -37708,7 +37830,7 @@ function adminOrdersBookings(){
     orders.forEach(function(o){
       var b = null; try{ b = bizOf(o.biz); }catch(e){}
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge">' + esc(o.no || o.id) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge" style="cursor:pointer" title="فتح الطلب" onclick="w4OpsShowOrder(\'' + sid + '\')">' + esc(o.no || o.id) + '</span><br />'
         + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
         + '<span class="small">القيمة: </span><b class="price">' + egp(o.total || 0) + '</b>' + (o.fee ? ' <span class="small muted">+ رسوم توصيل ' + egp(o.fee) + '</span>' : '')
         + '</div><div class="row-actions">' + w45OrderStatusSelect(o, sid) + '<button class="btn btn-soft btn-sm" onclick="w45AskCancelOrder(\'' + sid + '\')">إلغاء الطلب</button><button class="btn btn-danger btn-sm" onclick="w7AskDeleteOrder(\'' + sid + '\')">امسح نهائي</button></div></div>';
@@ -38668,7 +38790,7 @@ function w11SubmitDeliverJoin(){
       /* R35 (Fees D6): the w11 modal promises the request is NOT sent without
          location permission — the old code warned and posted anyway (with
          gpsAcknowledged: true). Return early: nothing is sent. */
-      var msg = 'لم يُرسَل طلبك: إذن الموقع (GPS) مرفوض أو غير مفعّل — فعّل إذن الموقع من إعدادات المتصفح ثم أعد إرسال الطلب؛ بدون الموقع لن يراك صاحب النشاط كأقرب مسؤول توصيل ولن تصلك طلبات.';
+      var msg = 'لم يُرسَل طلبك: إذن الموقع (GPS) مرفوض أو غير مفعّل — فعّل إذن الموقع من إعدادات المتصفح وبعدين أعد إرسال الطلب؛ بدون الموقع لن يراك صاحب النشاط كأقرب مسؤول توصيل ولن تصلك طلبات.';
       if(errBox) errBox.innerHTML = '<div class="notice notice-red" style="margin-top:10px">' + icon('pin') + '<span>' + msg + '</span></div>';
       toast(msg, true);
       return;
@@ -38884,7 +39006,7 @@ function w14ManualRefresh(){
   var done = function(){
     try{ if(typeof w6LoadSubscribers === 'function') w6LoadSubscribers(); }catch(e){}
     try{ render(); }catch(e){}
-    try{ var se = document.getElementById('w14-sync-state'); if(se && typeof W4 !== 'undefined' && W4.lastSync) se.textContent = 'آخر تحديث: ' + new Date(W4.lastSync).toLocaleTimeString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'}); }catch(e){}
+    try{ var se = document.getElementById('w14-sync-state'); if(se && typeof W4 !== 'undefined' && W4.lastSync) se.textContent = 'آخر تحديث: ' + w3FmtCairoTime(W4.lastSync); }catch(e){}
     toast('تم تحديث اللوحة');
   };
   /* R33 (U1): «تحديث الآن» كان يعيد كل شيء إلا المستحقات — w4RefreshAll
@@ -39317,7 +39439,7 @@ function w16CourierJoinRow(){
   var c = (typeof W3 !== 'undefined' && W3) ? W3.myCourier : null;
   if(!c) return null;
   var st = (c.status === 'approved') ? 'approved' : ((c.status === 'rejected') ? 'rejected' : ((c.status === 'suspended') ? 'suspended' : 'pending'));
-  return {id: 'srv-courier-' + c.id, serverCourier: true, userId: (typeof S !== 'undefined' && S) ? (S.currentCustomerId || '') : '', type: 'deliver', status: st, time: (c.createdAt ? String(c.createdAt).slice(0, 10) : ''), bizName: '', cat: '', detail: 'وسيلة التوصيل: ' + ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : (c.vehicleType || ''))};
+  return {id: 'srv-courier-' + c.id, serverCourier: true, userId: (typeof S !== 'undefined' && S) ? (S.currentCustomerId || '') : '', type: 'deliver', status: st, time: (c.createdAt ? w3FmtCairoDate(c.createdAt) : ''), bizName: '', cat: '', detail: 'وسيلة التوصيل: ' + ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : (c.vehicleType || ''))};
 }
 /* R-35b: incoming viewing requests for the owner dashboard — one call per
    events vendor (GET /viewing-requests/vendor/:id; the owner passes the
@@ -40431,6 +40553,11 @@ function w45TicketQuickReply(id){
    ========================================================================== */
 function w45OwnerOpsLoad(){
   if(typeof apiGet !== 'function' || typeof getToken !== 'function' || !getToken()) return;
+  /* Part-B (بند 8): حارس تحميل — كل رسم قبل اكتمال التحميل كان
+     بيجدول تحميلًا جديدًا (setTimeout 0) فتتكرر الحزمة السداسية. */
+  if(typeof __w45 === 'undefined' || !__w45) return;
+  if(__w45.loading) return;
+  __w45.loading = true;
   var g = function(p){ return apiGet(p).catch(function(){ return []; }); };
   Promise.all([
     g('/jobs'), g('/jobs/applications'), g('/jobs/seekers'),
@@ -40443,10 +40570,14 @@ function w45OwnerOpsLoad(){
     __w45.viewing = Array.isArray(res[4]) ? res[4] : [];
     __w45.doctors = Array.isArray(res[5]) ? res[5] : (res[5] && res[5].items) || [];
     __w45.loaded.all = true;
+    __w45.loading = false;
     try{ if(typeof adminTab !== 'undefined' && adminTab === 'ownerops') render(); }catch(e){}
-  });
+  }).catch(function(){ __w45.loading = false; });
 }
 function w45OwnerOps(){
+  /* Part-B (بند 8): لو الحالة لسه ما اتهيأتش، هيّأها هنا بدل ما
+     يرمي على أول وصول. */
+  if(typeof __w45 === 'undefined' || !__w45) window.__w45 = {jobs: [], apps: [], seekers: [], svcReq: [], viewing: [], doctors: [], loaded: {}};
   if(!__w45.loaded.all) setTimeout(w45OwnerOpsLoad, 0);
   var h = '<p class="muted" style="margin-top:0">المسارات التي لم يكن لها أي قائمة في اللوحة — الوظائف وطلباتها والباحثون عن عمل، وطلبات الخدمة، وطلبات المعاينة، والأطباء — كلها هنا للمالك بس: بحث وتعديل وإلغاء ومسح.</p>';
   /* Fix round 2 (D8) — the owner can POST a job, not only search /
