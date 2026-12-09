@@ -9801,7 +9801,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق والكوبونات'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['stale_orders.cancel','إلغاء الطلبات المتأخرة']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    المسح. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -28691,6 +28691,10 @@ function w4BellActionButtons(n){
   } else if(k === 'order_review' && n.data.orderId){
     /* R35 (item 29) — new orders carry 'order_review'. */
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenOrder(\'' + n.data.orderId + '\',\'' + n.id + '\')">فتح الطلب</button>';
+  } else if(k === 'stale_order_reminder' && n.data.orderId){
+    /* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09) — التذكير يفتح
+       الطلب نفسه (للدفع أو الإلغاء)، مثل order_review. */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenOrder(\'' + n.data.orderId + '\',\'' + n.id + '\')">فتح الطلب</button>';
   } else if(k === 'booking_review' && n.data.bookingId){
     /* R35 (item 29) — new bookings carry 'booking_review'. */
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenBooking(\'' + n.data.bookingId + '\',\'' + n.id + '\')">فتح الحجز</button>';
@@ -29777,9 +29781,9 @@ function mailDiagHTML(){
   var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">حالة نقل البريد الذي تُرسَل به أكواد التفعيل — الفحص لا يرسل أي بريد، ولا يعرض هنا أي سر أو توكن؛ النقل وحالته بس.</p>';
   if(typeof W4 !== 'undefined' && W4 && W4._mailDiagLoading && !d){
-    h += '<div class="empty">جارٍ فحص نقل البريد…</div>';
+    h += '<div class="empty">بنفحص نقل البريد…</div>';
   } else if(typeof W4 !== 'undefined' && W4 && W4.mailDiagError){
-    h += '<div class="notice notice-red">'+icon('x')+'<span><b>تعذّر فحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
+    h += '<div class="notice notice-red">'+icon('x')+'<span><b>ماقدرناش نفحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">إعادة المحاولة</button></div>';
   } else if(d){
     var transportAr = d.transport === 'gmail-api' ? 'Gmail API' : (d.transport === 'smtp' ? 'SMTP' : 'لا يوجد نقل مهيأ');
@@ -37688,6 +37692,40 @@ function w10FetchStaffOrdersBookings(){
   }).catch(function(){}));
   Promise.all(jobs).then(done, done);
 }
+/* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): قائمة الخادم
+   GET /orders/stale — تُحمَّل عند فتح تبويب الطلبات والحجوزات
+   (أو زر «تحديث»)، وتُحفَظ هنا لحد التحديث الجاي. */
+var WStaleOrders = null;
+var WStaleLoading = false;
+function wStaleLoad(force){
+  if(!force && (WStaleOrders !== null || WStaleLoading)) return;
+  if(typeof apiGet !== 'function' || typeof getToken !== 'function' || !getToken()){ WStaleOrders = []; return; }
+  if(force) WStaleOrders = null;
+  WStaleLoading = true;
+  apiGet('/orders/stale').then(function(l){
+    WStaleOrders = Array.isArray(l) ? l : [];
+    WStaleLoading = false;
+    try{ render(); }catch(e){}
+  }).catch(function(){ WStaleLoading = false; if(WStaleOrders === null) WStaleOrders = []; });
+}
+function wStaleAskCancel(id){
+  if(typeof w6ConfirmDo !== 'function'){ toast('ماقدرناش نفتح تأكيد الإلغاء.', true); return; }
+  var row = null;
+  (WStaleOrders || []).forEach(function(x){ if(x.id === id) row = x; });
+  var no = row ? (row.orderNumber || row.id) : id;
+  w6ConfirmDo('إلغاء طلب متأخر', 'سيُلغى الطلب المتأخر ' + esc(no) + ' من غير دفع — الإلغاء يوقف التذكيرات كل 6 ساعات. السبب إجباري ويتسجل في سجل العمليات.'
+    + '<div class="field" style="margin-top:8px"><label for="w-stale-reason">سبب الإلغاء (إلزامي)</label><input id="w-stale-reason" placeholder="مثال: العميل مش بيرد والطلب مش مهم" /></div>',
+    'إلغاء الطلب', function(){
+    var r = ((document.getElementById('w-stale-reason') || {}).value || '').trim();
+    if(!r){ toast('السبب إجباري عند إلغاء طلب متأخر — اكتب ليه الطلب اتلغى.', true); return; }
+    if(typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){ toast('يلزم الاتصال بالمنصة لإلغاء الطلب.', true); return; }
+    apiPost('/orders/' + id + '/cancel-stale', {reason: r}).then(function(){
+      toast('تم إلغاء الطلب المتأخر — والتذكيرات وقفت.');
+      try{ closeModal(); }catch(e){}
+      wStaleLoad(true);
+    }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نلغي الطلب.') : ((e && e.message) || 'ماقدرناش نلغي الطلب.')), true); });
+  });
+}
 function adminOrdersBookings(){
   /* N6: لا تُعرض أي صفوف طلبات/حجوزات قبل وصول أول GET /orders — حالة
      تحميل بدل صفوف البذور المحلية التي كانت تظهر كأنها بيانات خادم */
@@ -37700,6 +37738,27 @@ function adminOrdersBookings(){
   if(typeof w10FetchStaffOrdersBookings === 'function') w10FetchStaffOrdersBookings();
   var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة. المسح هنا نهائي وماينفعش التراجع عنه، وهو لمالك المنصة بس.</p>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ob-q">بحث داخل الطلبات والحجوزات</label><input id="w45-ob-q" placeholder="ابحث برقم الطلب/الحجز أو اسم العميل أو النشاط…" oninput="w45FilterCards(this)" /></div></section>';
+  /* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): تظهر للمالك +
+     الموظفين الحاملين stale_orders.cancel فقط — مخفية تمامًا
+     لغيرهم (لا زر ولا قسم ولا صف). */
+  if(((typeof w4IsOwner === 'function') && w4IsOwner()) || ((typeof w4HasSrvPerm === 'function') && w4HasSrvPerm('stale_orders.cancel'))){
+    if(typeof wStaleLoad === 'function') wStaleLoad();
+    var staleList = (typeof WStaleOrders !== 'undefined' && WStaleOrders) || [];
+    h += '<div class="sec-head"><h2>الطلبات المتأخرة بدون دفع</h2><span class="line"></span><p>' + staleList.length + '</p></div>'
+      + '<p class="muted" style="margin-top:0">طلبات بلا دفع فات يوم كامل على موعدها من غير إلغاء — بيتذكّر بها العميل والتاجر والمالك والموظف المخوّل كل 6 ساعات. الإلغاء من هنا للمالك والموظف المخوّل بس، وبسبب إجباري، وبيوقف التذكيرات.</p>';
+    if(!staleList.length) h += '<div class="empty">لا توجد طلبات متأخرة بدون دفع.</div>';
+    else{
+      h += '<div class="grid" style="gap:10px">';
+      staleList.forEach(function(x){
+        h += '<div class="card row-card"><div class="grow"><b class="t">طلب متأخر ' + esc(x.orderNumber || x.id) + '</b> <span class="pill pill-new">بدون دفع</span><br />'
+          + '<span class="small muted">' + esc(x.customerName || 'عميل') + ' — ' + esc(x.merchantName || 'نشاط') + ' — اتعمل ' + esc(String(x.createdAt || '').slice(0, 10)) + ' — متأخر ' + (x.hoursOverdue || 0) + ' ساعة — تذكيرات: ' + (x.staleReminderCount || 0) + '</span><br />'
+          + '<span class="small">القيمة: </span><b class="price">' + egp(x.total || 0) + '</b>'
+          + '</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="wStaleAskCancel(\'' + x.id + '\')">إلغاء الطلب</button></div></div>';
+      });
+      h += '</div>';
+    }
+    h += '<div style="margin:6px 0 12px"><button class="btn btn-soft btn-sm" onclick="wStaleLoad(true)">تحديث القائمة</button></div>';
+  }
   var orders = (typeof S !== 'undefined' && S && S.orders) || [];
   h += '<div class="sec-head"><h2>الطلبات</h2><span class="line"></span><p>' + orders.length + '</p></div>';
   if(!orders.length) h += '<div class="empty">لا توجد طلبات مسجلة.</div>';
@@ -38668,7 +38727,7 @@ function w11SubmitDeliverJoin(){
       /* R35 (Fees D6): the w11 modal promises the request is NOT sent without
          location permission — the old code warned and posted anyway (with
          gpsAcknowledged: true). Return early: nothing is sent. */
-      var msg = 'لم يُرسَل طلبك: إذن الموقع (GPS) مرفوض أو غير مفعّل — فعّل إذن الموقع من إعدادات المتصفح ثم أعد إرسال الطلب؛ بدون الموقع لن يراك صاحب النشاط كأقرب مسؤول توصيل ولن تصلك طلبات.';
+      var msg = 'لم يُرسَل طلبك: إذن الموقع (GPS) مرفوض أو غير مفعّل — فعّل إذن الموقع من إعدادات المتصفح وبعدين أعد إرسال الطلب؛ بدون الموقع لن يراك صاحب النشاط كأقرب مسؤول توصيل ولن تصلك طلبات.';
       if(errBox) errBox.innerHTML = '<div class="notice notice-red" style="margin-top:10px">' + icon('pin') + '<span>' + msg + '</span></div>';
       toast(msg, true);
       return;

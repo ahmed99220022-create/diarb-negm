@@ -313,6 +313,26 @@ describe('role permissions — R35 whitelist (D-65)', () => {
   });
 });
 
+describe('role permissions — stale orders (2026-12-09)', () => {
+  it('stale_orders.cancel is grantable to a custom role (owner-granted only)', () => {
+    expect(isGrantablePermission('stale_orders.cancel')).toBe(true);
+    // No other action may be invented on the stale_orders domain.
+    expect(isGrantablePermission('stale_orders.view')).toBe(true);
+    expect(isGrantablePermission('stale_orders.manage')).toBe(true);
+    expect(isGrantablePermission('stale_orders.frobnicate')).toBe(false);
+    expect(isGrantablePermission('stale_orders.delete')).toBe(true);
+  });
+  it('the editor map round-trips the stale_orders.cancel full-code row exactly as the frontend sends it', () => {
+    // The frontend role editor sends full code 'stale_orders.cancel'
+    // (r -> itself) — see PERM_DOMAINS, same pattern as hosting.pay.
+    expect(rolePermissionsFromMap({
+      'stale_orders.cancel': { r: 1, w: 1, a: 1, d: 1, m: 1 },
+    })).toEqual(['stale_orders.cancel']);
+    expect(rolePermissionsFromMap(rolePermissionsToMap(['stale_orders.cancel'])))
+      .toEqual(['stale_orders.cancel']);
+  });
+});
+
 describe('role permissions — hosting panel (2026-12-08)', () => {
   it('hosting.view and hosting.pay are grantable to a custom role', () => {
     expect(isGrantablePermission('hosting.view')).toBe(true);

@@ -11207,8 +11207,11 @@ check("F26-followup frontend: «تشخيص البريد» section in owner Setti
       'id="mail-diag"' in _md_fe and "تشخيص البريد" in _md_fe and "h += mailDiagHTML();" in _md_fe, "")
 check("F26-followup frontend: section calls GET /admin/mail-status + refresh + retry + loading state",
       "apiGet('/admin/mail-status'" in _md_fe and "إعادة الفحص" in _md_fe
-      and "إعادة المحاولة" in _md_fe and "جارٍ فحص نقل البريد…" in _md_fe
-      and "تعذّر فحص نقل البريد" in _md_fe, "")
+      and "إعادة المحاولة" in _md_fe and "بنفحص نقل البريد…" in _md_fe
+      and "ماقدرناش نفحص نقل البريد" in _md_fe, "")
+# (2026-12-09: the loading/error strings above are Egyptian by design —
+# the jest rtl-i18n spec bans the old Fusha forms «جارٍ» / «تعذّر» in
+# code regions, so this pin follows the Egyptian wording.)
 _md_span = _md_fn_span("mailDiagHTML")
 check("F26-followup frontend: renderer reads only the four safe fields, never a secret",
       "d.transport" in _md_span and "d.configured" in _md_span and "d.reachable" in _md_span

@@ -88,8 +88,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // Round 3): RecurringOrder.nextRunAt/lastDraftAt/createdAt/
     // updatedAt (4) + RecurringOrderDraft.scheduledFor/expiresAt/
     // createdAt/updatedAt (4) = 171, + 1 for Order.purchasedAt
-    // («اطلب أي حاجة», Round 3) = 172.
-    expect(timestamptz).toBe(172);
+    // («اطلب أي حاجة», Round 3) = 172, + 1 for Order.staleRemindedAt
+    // (الطلبات المتأخرة بدون دفع، 2026-12-09) = 173.
+    expect(timestamptz).toBe(173);
 
 
 

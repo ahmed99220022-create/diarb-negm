@@ -64,7 +64,7 @@ const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
   'deliveries', 'departments', 'employee_commissions', 'employees', 'expenses', 'hall-pricing', 'hosting', 'jobs',
   'budget',
   'myorders', 'notifications', 'ops', 'orders', 'products', 'refunds',
-  'resources', 'seekers', 'service_requests', 'subscriptions', 'tasks',
+  'resources', 'seekers', 'service_requests', 'stale_orders', 'subscriptions', 'tasks',
   'tickets', 'vendor_team', 'vendors', 'viewing', 'wallet',
   // Legacy role-editor local domains (see header comment — inert codes).
   'cats', 'merchants', 'subs', 'payments', 'marketing',

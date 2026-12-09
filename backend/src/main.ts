@@ -565,6 +565,11 @@ async function bootstrap() {
     // inside the hour. The owner can also force it from POST
     // /payments/admin/escalate-stale-receipts.
     sched.registerIntervalTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts(), RECEIPT_ESCALATION_SWEEP_MINUTES * 60 * 1000);
+    // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): تذكير كل 6
+    // ساعات للعميل والتاجر والمالك والموظفين الحاملين صلاحية إلغاء
+    // الطلبات المتأخرة — يركب على المؤقّت نفسه كمهمة فاصلة؛ بلا
+    // نظام جدولة جديد، والفحص نفسه idempotent (آخر تذكير لكل طلب).
+    sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
     // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
     // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
     // المؤقّت نفسه كمهمة فاصلة كل 15 دقيقة — لا نظام جدولة جديد، ولا

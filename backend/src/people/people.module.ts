@@ -4708,7 +4708,11 @@ export class PeopleService {
     // viewings and opens his orders; the bell button acts on his own
     // data). Owner-only powers (vendor/courier approvals, refunds,
     // tickets, ads) are still stripped for non-owners.
-    const OWN_ACTION_KINDS = ['viewing_review', 'receipt_review', 'order_review', 'booking_review', 'delivery_review'];
+    const OWN_ACTION_KINDS = ['viewing_review', 'receipt_review', 'order_review', 'booking_review', 'delivery_review',
+      // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): التذكير يخص
+      // طلب المستلم نفسه، مثل order_review — يبقى actionKind في
+      // الجرس عشان زر «فتح الطلب» يظهر للعميل والتاجر والموظف.
+      'stale_order_reminder'];
     return rows.map((n) => {
       const d = (n.data ?? {}) as Record<string, unknown>;
       if (OWN_ACTION_KINDS.includes(d.actionKind as string)) return n;

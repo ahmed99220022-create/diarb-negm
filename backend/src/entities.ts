@@ -867,6 +867,13 @@ export class Order {
    *  payment date; without it the date fell back to updatedAt, which
    *  also moves on status changes. */
   @Column({ type: 'timestamptz', nullable: true }) paidAt?: Date | null;
+  /** الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): آخر تذكير دوري
+   *  أُرسل عن هذا الطلب + عدّاده — الفحص كل 6 ساعات يذكّر فقط إن
+   *  مرّت 6 ساعات على آخر تذكير (أول تذكير عند أول اكتشاف للتأخر).
+   *  الإلغاء/الدفع/الاكتمال يخرج الطلب من قاعدة «متأخر» فيوقف
+   *  التذكير وحده. Added by synchronize (NULL/0 للصفوف السابقة). */
+  @Column({ type: 'timestamptz', nullable: true }) staleRemindedAt?: Date | null;
+  @Column({ default: 0 }) staleReminderCount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;
   @Column({ type: 'timestamptz', nullable: true }) refundedAt?: Date;
