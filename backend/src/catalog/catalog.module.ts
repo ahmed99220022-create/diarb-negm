@@ -305,33 +305,61 @@ function hasPaymentDetail(d?: PaymentDetails | null): boolean {
     || !!d.wallets?.vodafone || !!d.wallets?.etisalat || !!d.wallets?.orange);
 }
 
+/** Audit R1-A (F-A2) — legacy NESTED bank-account shape:
+ *  `{bankAccount: {accountNumber, bankName, accountHolderName}}`.
+ *  The canonical PaymentDetails shape is FLAT (bankAccount = the
+ *  number string, bankAccountName = the holder name — see entities.ts),
+ *  and the seed + frontend only ever send flat. But POST /vendors
+ *  accepts any object and used to store it raw, so a nested payload
+ *  was persisted as-is; sanitizePaymentDetails then dropped it on
+ *  the next PATCH (trim(object) === '' -> whole paymentDetails
+ *  silently wiped to {}), and stripPaymentDetailNames copied the
+ *  nested object whole — leaking accountHolderName to live
+ *  customers. Normalize nested -> flat FIRST, on every write path
+ *  (sanitize + vendor creation), and strip defensively on read. */
+export function normalizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
+  if (!d) return {};
+  const out: PaymentDetails = { ...(d as PaymentDetails) };
+  const nested: any = (d as any).bankAccount;
+  if (nested && typeof nested === 'object') {
+    if (typeof nested.accountNumber === 'string') out.bankAccount = nested.accountNumber;
+    else delete (out as any).bankAccount;
+    if (typeof nested.bankName === 'string' && !(out as any).bankName) out.bankName = nested.bankName;
+    if (typeof nested.accountHolderName === 'string' && !(out as any).bankAccountName) {
+      out.bankAccountName = nested.accountHolderName;
+    }
+  }
+  return out;
+}
+
 /** Fix round 14 — normalize vendor payment details on write: trim
  *  every value, drop blank strings and empty wallet entries, so a
  *  half-filled form can never store « » as a wallet number (which
  *  hasPaymentDetail would then count as a real method). */
 function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
+  const n = normalizePaymentDetails(d);
   const trim = (s?: string | null) => (typeof s === 'string' ? s.trim() : '');
   const wallets: NonNullable<PaymentDetails['wallets']> = {};
-  if (trim(d?.wallets?.vodafone)) wallets.vodafone = trim(d?.wallets?.vodafone);
-  if (trim(d?.wallets?.etisalat)) wallets.etisalat = trim(d?.wallets?.etisalat);
-  if (trim(d?.wallets?.orange)) wallets.orange = trim(d?.wallets?.orange);
+  if (trim(n?.wallets?.vodafone)) wallets.vodafone = trim(n?.wallets?.vodafone);
+  if (trim(n?.wallets?.etisalat)) wallets.etisalat = trim(n?.wallets?.etisalat);
+  if (trim(n?.wallets?.orange)) wallets.orange = trim(n?.wallets?.orange);
   // S4b — the account-holder names ride along with the numbers (same
   // trim/drop-blank rule); dropping them here would silently erase the
   // names the OCR payee check compares against.
   const walletNames: NonNullable<PaymentDetails['walletNames']> = {};
-  if (trim(d?.walletNames?.vodafone)) walletNames.vodafone = trim(d?.walletNames?.vodafone);
-  if (trim(d?.walletNames?.etisalat)) walletNames.etisalat = trim(d?.walletNames?.etisalat);
-  if (trim(d?.walletNames?.orange)) walletNames.orange = trim(d?.walletNames?.orange);
+  if (trim(n?.walletNames?.vodafone)) walletNames.vodafone = trim(n?.walletNames?.vodafone);
+  if (trim(n?.walletNames?.etisalat)) walletNames.etisalat = trim(n?.walletNames?.etisalat);
+  if (trim(n?.walletNames?.orange)) walletNames.orange = trim(n?.walletNames?.orange);
   const out: PaymentDetails = {};
   if (Object.keys(wallets).length) out.wallets = wallets;
   if (Object.keys(walletNames).length) out.walletNames = walletNames;
-  if (trim(d?.instapay)) out.instapay = trim(d?.instapay);
-  if (trim(d?.instapayName)) out.instapayName = trim(d?.instapayName);
-  if (trim(d?.bankAccount)) out.bankAccount = trim(d?.bankAccount);
+  if (trim(n?.instapay)) out.instapay = trim(n?.instapay);
+  if (trim(n?.instapayName)) out.instapayName = trim(n?.instapayName);
+  if (trim(n?.bankAccount)) out.bankAccount = trim(n?.bankAccount);
   // اسم البنك يتحفظ مع الرقم (أحمد 2026-12-08) — إسقاطه هنا كان
   // هيمسح البنك من أي حفظ جديد.
-  if (trim(d?.bankName)) out.bankName = trim(d?.bankName);
-  if (trim(d?.bankAccountName)) out.bankAccountName = trim(d?.bankAccountName);
+  if (trim(n?.bankName)) out.bankName = trim(n?.bankName);
+  if (trim(n?.bankAccountName)) out.bankAccountName = trim(n?.bankAccountName);
   return out;
 }
 
@@ -340,12 +368,21 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
  *  pays TO these numbers but must never see the names (Ahmed: «العميل
  *  ميشوفش الاسم أبدًا، الرقم بس»). Returns a NEW object; the input is
  *  never mutated (the vendor row's nested object must stay intact). */
-function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetails {
+export function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetails {
   if (!d) return {};
   const out: PaymentDetails = {};
   if (d.wallets) out.wallets = d.wallets;
   if (d.instapay) out.instapay = d.instapay;
-  if (d.bankAccount) out.bankAccount = d.bankAccount;
+  // Audit R1-A (F-A1): a LEGACY nested bankAccount object must never
+  // pass through whole — it carries accountHolderName. Emit only the
+  // account number string (+ bank name below).
+  if (typeof d.bankAccount === 'string') out.bankAccount = d.bankAccount;
+  else if (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string') {
+    out.bankAccount = (d.bankAccount as any).accountNumber;
+    if (typeof (d.bankAccount as any).bankName === 'string' && !d.bankName) {
+      out.bankName = (d.bankAccount as any).bankName;
+    }
+  }
   // اسم البنك يفضل (أحمد 2026-12-08) — ده اسم البنك نفسه مش اسم
   // صاحب الحساب، والعميل محتاجه مع الرقم عشان يعرف يحوّل على أنهو بنك.
   if (d.bankName) out.bankName = d.bankName;
@@ -917,8 +954,11 @@ export class CatalogService {
     // proof of a Vodafone Cash wallet — the old phone-derived
     // {wallets:{vodafone: phone}} let customers transfer to a wallet
     // that may not exist.
-    const paymentDetails = hasPaymentDetail(dto.paymentDetails)
-      ? dto.paymentDetails!
+    // Audit R1-A (F-A2): normalize the legacy nested bankAccount
+    // shape FIRST — storing it raw left legacy rows the read/write
+    // paths could not handle (name leak + PATCH wipe).
+    const paymentDetails = hasPaymentDetail(normalizePaymentDetails(dto.paymentDetails))
+      ? sanitizePaymentDetails(dto.paymentDetails)!
       : {};
     // Fix round 22 (W1 / B1): one vendor per merchant per category per NAME.
     // finishOnboarding's else branch used to POST /vendors on every
@@ -1040,8 +1080,10 @@ export class CatalogService {
       revenueModel: (revenueModel ?? 'subscription') as Vendor['revenueModel'],
       // R35 (sections item 8 / D-48): no details passed -> {} — offer
       // ONLY explicitly registered details (see createVendor above).
-      paymentDetails: hasPaymentDetail(dto.paymentDetails)
-        ? dto.paymentDetails!
+      // Audit R1-A (F-A2): normalize the legacy nested bankAccount
+      // shape FIRST — see normalizePaymentDetails.
+      paymentDetails: hasPaymentDetail(normalizePaymentDetails(dto.paymentDetails))
+        ? sanitizePaymentDetails(dto.paymentDetails)!
         : {},
     }));
     if (owner.role === 'customer' && !owner.customRoleId) {

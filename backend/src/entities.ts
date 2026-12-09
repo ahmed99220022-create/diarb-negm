@@ -234,10 +234,15 @@ export function paymentDetailForMethod(
       // اسم البنك يرجع مع الرقم (أحمد 2026-12-08) — العميل يشوف
       // «البنك + رقم الحساب» في شاشة الدفع. اسم صاحب الحساب لا يرجع
       // هنا أبدًا (انظر paymentDetailNameForMethod).
-      if (!d.bankAccount) return null;
+      // Audit R1-A (F-A1): a legacy NESTED bankAccount object must
+      // never be returned as `value` — it carries accountHolderName.
+      // Emit only the account-number string (+ bank name).
+      const raw: any = (d as any).bankAccount;
+      const num = typeof raw === 'string' ? raw : (raw && typeof raw === 'object' ? raw.accountNumber : null);
+      if (!num || typeof num !== 'string') return null;
       const out: { method: PaymentMethod; label: string; value: string; bankName?: string } =
-        { method, label: 'Bank account', value: d.bankAccount };
-      const bn = d.bankName?.trim();
+        { method, label: 'Bank account', value: num };
+      const bn = (d.bankName?.trim()) || (raw && typeof raw === 'object' && typeof raw.bankName === 'string' ? raw.bankName.trim() : '');
       if (bn) out.bankName = bn;
       return out;
     }
