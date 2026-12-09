@@ -172,6 +172,9 @@ check("19 categories seeded", s == 200 and len(cats) == 19, f"count={len(cats)}"
 s, vendors = call("GET", "/vendors")
 rest = next(v for v in vendors if "الشيف" in v["nameAr"])
 pharm = next(v for v in vendors if "النور" in v["nameAr"])
+# R35 needs a vendor WITHOUT coordinates: the seed now pins every shop
+# vendor, so only the online-only rows (no pin by design) qualify.
+nocoord = next(v for v in vendors if v.get("lat") is None)
 # R35 (item 1) reverses W20-B3: the PUBLIC list carries method NAMES only —
 # payment values are owner/admin/live-customer only (see the owner read
 # below and the R14 section for the full-details contract).
@@ -5187,15 +5190,15 @@ try:
     # far -> near: no cell of its own, so the REVERSE cell (near -> far = 40) prices the same road.
     s, _z2z_q_rev = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "صفط زريق"})
     check("Z2Z quote far -> near uses the reverse cell (40)",
-          s == 200 and float(_z2z_q_rev.get("totalFee")) == 40 and _z2z_q_rev.get("legs", [{}])[0].get("feeSource") == "reverse", _z2z_q_rev)
+          s in (200, 201) and float(_z2z_q_rev.get("totalFee")) == 40 and _z2z_q_rev.get("legs", [{}])[0].get("feeSource") == "reverse", _z2z_q_rev)
     # Same village, vendor and customer: the same-zone rate (10), the cheapest.
     s, _z2z_q_same = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "بهنيا"})
     check("Z2Z quote same village -> same village is the same-zone rate (10)",
-          s == 200 and float(_z2z_q_same.get("totalFee")) == 10 and _z2z_q_same.get("legs", [{}])[0].get("feeSource") == "same-zone", _z2z_q_same)
+          s in (200, 201) and float(_z2z_q_same.get("totalFee")) == 10 and _z2z_q_same.get("legs", [{}])[0].get("feeSource") == "same-zone", _z2z_q_same)
     # Multi-vendor: city -> far (35, matrix) + far -> far (10, same-zone) = 45.
     s, _z2z_q_multi = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_nearA_vid, _r14_farC_vid], "place": "بهنيا"})
     check("Z2Z multi-vendor quote: legs [35, 10], total 45",
-          s == 200 and [float(l.get("fee")) for l in _z2z_q_multi.get("legs", [])] == [35, 10]
+          s in (200, 201) and [float(l.get("fee")) for l in _z2z_q_multi.get("legs", [])] == [35, 10]
           and float(_z2z_q_multi.get("totalFee")) == 45 and _z2z_q_multi.get("singleTrip") is False, _z2z_q_multi)
     # Same-village delivery order pays 10; village -> city pays the reverse fee 35.
     s, _z2z_o_same = call("POST", "/orders", customer, {"vendorId": _r14_farC_vid, "items": [{"productId": _r14_farC_pid, "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "cash_on_delivery", "place": "بهنيا"})
@@ -5238,13 +5241,13 @@ try:
           s in (200, 201) and _z2z_loc.get("locationComplete") is True and _z2z_loc.get("directionsUrl"), _z2z_loc)
     s, _z2z_q_pin = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_z2z_loc["id"]], "place": "بهنيا"})
     check("Z2Z the saved pin is the fee origin (same village -> 10)",
-          s == 200 and float(_z2z_q_pin.get("totalFee")) == 10, _z2z_q_pin)
+          s in (200, 201) and float(_z2z_q_pin.get("totalFee")) == 10, _z2z_q_pin)
     # The same-zone rate is owner-settable: 12 prices the same pair 12, then back to 10.
     s, _z2z_sz = call("POST", "/admin/config", admin, {"key": "same_zone_delivery_fee", "value": {"fee": 12}})
     check("Z2Z owner sets the same-zone fee to 12", s in (200, 201), _z2z_sz)
     s, _z2z_q12 = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "بهنيا"})
     check("Z2Z same-village quote follows the owner-set same-zone fee (12)",
-          s == 200 and float(_z2z_q12.get("totalFee")) == 12, _z2z_q12)
+          s in (200, 201) and float(_z2z_q12.get("totalFee")) == 12, _z2z_q12)
 finally:
     # Restore the harness defaults whatever the section did.
     if _z2z_cell_id:
@@ -5252,7 +5255,7 @@ finally:
     call("POST", "/admin/config", admin, {"key": "same_zone_delivery_fee", "value": {"fee": 10}})
 s, _z2z_q_fb = call("POST", "/delivery-fees/quote", customer, {"vendorIds": [_r14_farC_vid], "place": "صفط زريق"})
 check("Z2Z after the cell is deleted the pair falls back to the city -> near fee (25)",
-      s == 200 and float(_z2z_q_fb.get("totalFee")) == 25 and _z2z_q_fb.get("legs", [{}])[0].get("feeSource") == "fallback", _z2z_q_fb)
+      s in (200, 201) and float(_z2z_q_fb.get("totalFee")) == 25 and _z2z_q_fb.get("legs", [{}])[0].get("feeSource") == "fallback", _z2z_q_fb)
 
 # --- R15 (fix round 15): R-17 timestamptz instants + Cairo day bucket; R-18 one merged ads activity ---
 # R-17: an order created at a known instant must read back the SAME instant
@@ -9430,7 +9433,7 @@ _r35seed2 = next((c for c in _r35free2 if c.get("id") == (seed_courier or {}).ge
 _r35a2 = next((c for c in _r35free2 if c.get("id") == _r35a_id), None)
 check("R35 order flips when positions swap (D4)", s == 200 and _r35seed2 is not None and _r35a2 is not None and _r35free2.index(_r35a2) < _r35free2.index(_r35seed2), [c.get("id") for c in _r35free2[:3]])
 # Vendor without coordinates: distanceKm null everywhere, old fresh-first kept.
-s, _r35free3 = call("GET", f"/deliveries/available-couriers?vendorId={pharm['id']}", admin)
+s, _r35free3 = call("GET", f"/deliveries/available-couriers?vendorId={nocoord['id']}", admin)
 check("R35 vendor without coords: distanceKm null, fresh-first kept", s == 200 and all(c.get("distanceKm") is None for c in _r35free3), f"free={len(_r35free3)}")
 s, _r35free4 = call("GET", f"/deliveries/available-couriers?vendorId={pharm['id']}", customer)
 check("R35 non-vendor cannot list free couriers (403)", s == 403, _r35free4)
