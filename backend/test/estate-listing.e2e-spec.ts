@@ -1,18 +1,17 @@
-// R35 (D-01) — real-estate PAID LISTING fee (jest e2e, real HTTP).
-//
-// The brief's "real estate has payment but NO booking": the payment is a
-// fee to publish the listing, owner-settable via AppConfig
-// `estate_listing_fee`. Flow: poster submits the listing (fee snapshot at
-// creation, status pending, paymentStatus unpaid) -> owner approval is
-// REFUSED while the fee is unpaid -> poster submits a transfer receipt
-// (four direct methods only, amount == fee exactly) -> owner confirms
-// receipt -> owner approval publishes it. Viewing requests stay FREE.
+// Estate listings publish FREE (Ahmed 2026-12-09 «شيلها من الكود»):
+// the per-ad real-estate publishing fee (AppConfig `estate_listing_fee`,
+// estateListingFee(), the receipt flow, the reviewAd fee gate and the
+// /ads/estate-listing-fee* routes) was removed from the code entirely.
+// An estate listing now publishes under the vendor's ordinary
+// subscription/commission model: create with NO package payment and NO
+// receipt -> owner approves -> public. The fee routes are gone (404).
+// D-05 package fee (200) on NON-estate ads is untouched and is
+// still enforced (negative control below). Viewing requests stay FREE.
 //
 // Runs against the live local API (like app.e2e-spec.ts): start it first
 // (fresh local DB, SEED=true). Cleans up after itself: deletes the test
-// listings and resets the fee to 0, cancels the viewing request.
+// listings.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
-const FEE = 100;
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
   const res = await fetch(BASE + path, {
@@ -70,11 +69,6 @@ async function freshCustomer() {
   return { token: v.body.token as string };
 }
 
-let receiptSeq = 0;
-function receiptNo() {
-  return `R35EST-${Date.now()}-${receiptSeq++}`;
-}
-
 // Next Friday at least 30 days out (UTC, matching the backend's
 // weekdayOf which reads the date at UTC noon) — far from any other
 // test's viewing slots.
@@ -84,34 +78,19 @@ function viewingFriday(): string {
   return d.toISOString().slice(0, 10);
 }
 
-describe('R35 estate paid-listing fee (D-01)', () => {
-  // Defensive cleanup: if a test fails midway, its R35 ads + the fee
-  // must not leak into the next run (fee back to 0 = free, as before).
+describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', () => {
+  // Defensive cleanup: if a test fails midway, its R35 ads must not
+  // leak into the next run.
   afterAll(async () => {
     try {
       const admin = await ownerToken();
       const list = await get('/ads', admin);
       const mine = ((list.body as any[]) || []).filter((a) => typeof a.titleAr === 'string' && a.titleAr.includes('R35'));
       for (const a of mine) await req('DELETE', `/ads/${a.id}`, admin);
-      await req('POST', '/admin/config', admin, { key: 'estate_listing_fee', value: { amount: 0 } });
     } catch { /* best-effort only */ }
   });
 
-  it('fee defaults to 0 (free) and is owner-settable', async () => {
-    const admin = await ownerToken();
-    const { status, body } = await get('/ads/estate-listing-fee');
-    expect(status).toBe(200);
-    expect(typeof body.fee).toBe('number');
-    expect(body.fee).toBeGreaterThanOrEqual(0);
-    const { status: s2 } = await req('POST', '/admin/config', admin, {
-      key: 'estate_listing_fee', value: { amount: FEE },
-    });
-    expect([200, 201]).toContain(s2);
-    const after = await get('/ads/estate-listing-fee');
-    expect(after.body.fee).toBe(FEE);
-  });
-
-  it('unpaid estate listing stays unpublished; receipt -> confirm -> approve publishes it', async () => {
+  it('estate listing publishes with NO per-ad fee under subscription/commission', async () => {
     const admin = await ownerToken();
     // Seeded estate vendor «مكتب النجم للعقارات» (b-est1), owned by the
     // seeded vendor user 01000000010.
@@ -119,119 +98,89 @@ describe('R35 estate paid-listing fee (D-01)', () => {
     const cats = await get('/categories');
     expect(cats.status).toBe(200);
     const estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
-    const classifiedCat = (cats.body as any[]).find((c) => c.slug === 'classifieds');
     expect(estateCat).toBeTruthy();
-    expect(classifiedCat).toBeTruthy();
     const vendors = await get('/vendors');
     expect(vendors.status).toBe(200);
     const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
     expect(estateVendor).toBeTruthy();
     const vendorId = estateVendor.id as string;
-    const title = `شقة اختبار رسم النشر R35 ${Date.now()}`;
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
+    // عشان الاختبار يختبر رسم النشر مش البوابة.
+    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
+    const title = `شقة اختبار بلا رسم R35 ${Date.now()}`;
 
-    // Negative control: a classified ad from the same vendor carries NO fee.
-    // R35 (D-05): non-estate ads are PAID while creating — price +
-    // paidAmount == the weekly package price (150), receipt-backed.
-    // (The estate listing below is exempt per D-80; D-01 is its sole gate.)
-    const { status: cs, body: classified } = await req('POST', '/ads', poster, {
-      vendorId, package: 'weekly', titleAr: `إعلان مبوب ضابط R35 ${Date.now()}`,
-      price: 150, paidAmount: 150, receiptNumber: `RCPT-JEST-CL-${Date.now()}`,
-      paymentMethod: 'vodafone_cash', targetSectionId: classifiedCat.id, adType: 'بيع',
-    });
-    expect(cs).toBe(201);
-    expect(classified.listingFee == null || Number(classified.listingFee) === 0).toBe(true);
-
-    // The estate listing: fee snapshot at creation, unpaid, pending.
+    // The estate listing: NO package payment, NO receipt — the DTO
+    // still requires package + price (sent as weekly / 0); the server
+    // prices estate at 0 with a 30-day duration and writes no ledger row.
     const { status, body: ad } = await req('POST', '/ads', poster, {
-      vendorId, package: 'weekly', titleAr: title, price: 0, paidAmount: 0,
+      vendorId, package: 'weekly', titleAr: title, price: 0,
       targetSectionId: estateCat.id, adType: 'شقة للبيع',
+      kind: 'listing', itemPrice: 250000,
     });
     expect(status).toBe(201);
-    expect(Number(ad.listingFee)).toBe(FEE);
+    expect(ad.price).toBe(0);
+    expect(ad.paidAmount == null).toBe(true);
+    expect('listingFee' in ad).toBe(false);
     expect(ad.paymentStatus).toBe('unpaid');
     expect(ad.status).toBe('pending');
     const adId = ad.id as string;
 
-    // Owner approval of the UNPAID listing is refused, and it is not public.
-    const { status: revBad } = await req('POST', `/ads/${adId}/review`, admin, { status: 'approved' });
-    expect(revBad).toBe(400);
-    const activeBefore = await get('/ads/active');
-    expect(activeBefore.status).toBe(200);
-    expect((activeBefore.body as any[]).some((a) => a.id === adId)).toBe(false);
-
-    // Receipt guards: wrong amount, cash method, then the real receipt.
-    const wrong = await req('POST', `/ads/${adId}/receipt`, poster, {
-      method: 'vodafone_cash', receiptNumber: receiptNo(), amount: FEE - 1,
-    });
-    expect(wrong.status).toBe(400);
-    const cash = await req('POST', `/ads/${adId}/receipt`, poster, {
-      method: 'cash_on_delivery', receiptNumber: receiptNo(), amount: FEE,
-    });
-    expect(cash.status).toBe(400);
-    const rn = receiptNo();
-    const { status: rs, body: submitted } = await req('POST', `/ads/${adId}/receipt`, poster, {
-      method: 'vodafone_cash', receiptNumber: rn, amount: FEE,
-    });
-    expect(rs).toBe(201);
-    expect(submitted.paymentStatus).toBe('receipt_submitted');
-    expect(submitted.receiptNumber).toBe(rn);
-
-    // Same receipt re-submit is idempotent; a different number while one
-    // waits is a 409; a non-owner cannot confirm.
-    const again = await req('POST', `/ads/${adId}/receipt`, poster, {
-      method: 'vodafone_cash', receiptNumber: rn, amount: FEE,
-    });
-    expect([200, 201]).toContain(again.status);
-    expect(again.body.paymentStatus).toBe('receipt_submitted');
-    const clash = await req('POST', `/ads/${adId}/receipt`, poster, {
-      method: 'vodafone_cash', receiptNumber: receiptNo(), amount: FEE,
-    });
-    expect(clash.status).toBe(409);
-    const confirmByPoster = await req('POST', `/ads/${adId}/confirm-receipt`, poster, {});
-    expect(confirmByPoster.status).toBe(403);
-
-    // Owner confirms receipt: paid, ledger written; then approval works.
-    const { status: cfs, body: confirmed } = await req('POST', `/ads/${adId}/confirm-receipt`, admin, {});
-    expect([200, 201]).toContain(cfs);
-    expect(confirmed.paymentStatus).toBe('paid');
-    expect(Number(confirmed.paidAmount)).toBe(FEE);
+    // Owner approval works directly — no fee gate anymore — and the
+    // listing goes public.
     const { status: revOk, body: approved } = await req('POST', `/ads/${adId}/review`, admin, { status: 'approved' });
     expect([200, 201]).toContain(revOk);
     expect(approved.status).toBe('approved');
     const activeAfter = await get('/ads/active');
+    expect(activeAfter.status).toBe(200);
     expect((activeAfter.body as any[]).some((a) => a.id === adId)).toBe(true);
 
-    // Cleanup: delete both test ads, reset the fee to 0 (free, as before).
-    const del1 = await req('DELETE', `/ads/${adId}`, admin);
-    expect(del1.status).toBe(200);
-    const del2 = await req('DELETE', `/ads/${classified.id}`, admin);
-    expect(del2.status).toBe(200);
-    const { status: reset } = await req('POST', '/admin/config', admin, {
-      key: 'estate_listing_fee', value: { amount: 0 },
-    });
-    expect([200, 201]).toContain(reset);
-    const feeAfter = await get('/ads/estate-listing-fee');
-    expect(feeAfter.body.fee).toBe(0);
+    // Cleanup: delete the test ad.
+    const del = await req('DELETE', `/ads/${adId}`, admin);
+    expect(del.status).toBe(200);
   });
 
-  it('fee-free estate listing approves without payment (fee 0 = as before)', async () => {
+  it('the estate fee routes are gone (404 — the public path now hits the authed :id route, so guests get 401, never a fee)', async () => {
     const admin = await ownerToken();
     const poster = await login('01000000010', seedPassword());
-    const cats = await get('/categories');
-    const estateCat = (cats.body as any[]).find((c) => c.slug === 'real-estate');
-    const vendors = await get('/vendors');
-    const estateVendor = (vendors.body as any[]).find((v) => (v.nameAr as string).includes('مكتب النجم للعقارات'));
-    const { status, body: ad } = await req('POST', '/ads', poster, {
-      vendorId: estateVendor.id, package: 'weekly',
-      titleAr: `شقة مجانية R35 ${Date.now()}`, price: 0, paidAmount: 0,
-      targetSectionId: estateCat.id, adType: 'شقة للإيجار',
+    // The literal path is gone: a guest hits GET /ads/:id's auth guard
+    // (401 — no fee is disclosed publicly anymore); an authed caller
+    // gets 404 (no ad with that id, no fee endpoint).
+    const feeGuest = await get('/ads/estate-listing-fee');
+    expect(feeGuest.status).toBe(401);
+    const fee = await get('/ads/estate-listing-fee', poster);
+    expect(fee.status).toBe(404);
+    const payee = await get('/ads/estate-listing-fee/payee', poster);
+    expect(payee.status).toBe(404);
+    const payeeAdmin = await get('/ads/estate-listing-fee/payee', admin);
+    expect(payeeAdmin.status).toBe(404);
+    // The receipt flow is gone too: posting a receipt to any ad id 404s.
+    const receipt = await req('POST', '/ads/00000000-0000-0000-0000-000000000000/receipt', poster, {
+      method: 'vodafone_cash', receiptNumber: `R35EST-GONE-${Date.now()}`, amount: 100,
     });
-    expect(status).toBe(201);
-    expect(Number(ad.listingFee)).toBe(0);
-    const { status: rev } = await req('POST', `/ads/${ad.id}/review`, admin, { status: 'approved' });
-    expect([200, 201]).toContain(rev);
-    const del = await req('DELETE', `/ads/${ad.id}`, admin);
-    expect(del.status).toBe(200);
+    expect(receipt.status).toBe(404);
+    const confirm = await req('POST', '/ads/00000000-0000-0000-0000-000000000000/confirm-receipt', admin, {});
+    expect(confirm.status).toBe(404);
+    const reject = await req('POST', '/ads/00000000-0000-0000-0000-000000000000/reject-receipt', admin, { reason: 'x' });
+    expect(reject.status).toBe(404);
+  });
+
+  it('D-05 is untouched: a non-estate ad without payment is still rejected', async () => {
+    const poster = await login('01000000010', seedPassword());
+    const cats = await get('/categories');
+    const classifiedCat = (cats.body as any[]).find((c) => c.slug === 'classifieds');
+    expect(classifiedCat).toBeTruthy();
+    // Resident posting (no vendorId — filed under the merged ads
+    // activity), so the one-section gate does not fire first and the
+    // D-05 payment gate is what rejects it.
+    const { status, body } = await req('POST', '/ads', poster, {
+      package: 'monthly', kind: 'listing',
+      titleAr: `إعلان مبوب بلا دفع R35 ${Date.now()}`, price: 200,
+      targetSectionId: classifiedCat.id, adType: 'بيع', itemPrice: 5000,
+    });
+    expect(status).toBe(400);
+    expect(String(body.message || '')).toMatch(/200|receipt|إيصال|package price/i);
   });
 
   it('viewing request stays FREE and working (no fee, no receipt)', async () => {

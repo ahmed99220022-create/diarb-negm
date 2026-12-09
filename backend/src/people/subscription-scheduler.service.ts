@@ -32,7 +32,7 @@
 // from POST /subscriptions/admin/run-daily-job.
 import { Injectable, Inject, forwardRef } from '@nestjs/common';
 import { PeopleService } from './people.module';
-import { shouldSuspendVendorDaily, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
+import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
 import { dayStr } from '../common';
 
 export type DailyTask = () => Promise<unknown>;
@@ -61,6 +61,11 @@ export type DailyJobReport = {
   suspendedTotal: number;
   remindersSent: number;
   remindersSkipped: number;
+  /** كشف العمولة الشهري (أحمد 2026-12-09): نتيجة تسوية أول الشهر
+   *  (تُملأ في أول يوم من الشهر فقط) + سويب تذكيرات/تصعيد تأخير
+   *  العمولة اليومي (الحالة ج من مصفوفة الدفع). */
+  commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number } | null;
+  commissionReminders?: { date: string; reminded: number; escalated: number; skipped: number } | null;
   tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
   errors: string[];
 };
@@ -236,8 +241,16 @@ export class SubscriptionSchedulerService {
             const paidMonths = (summary?.paidMonths ?? []) as string[];
             const oldest = oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
             const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
-            if (vendor.status === 'approved' && !vendor.manuallySuspended
-              && shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })) {
+            // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
+            // مفعّل (paidUntil) يُقاس إيقافه بنهاية ذلك الشهر + فترة
+            // السماح — فلا يُوقف أبدًا وشهره المدفوع لسه مخلصش، حتى
+            // لو قال التقويم «عليه الشهر الحالي». بلا paidUntil (لم
+            // يدفع أي اشتراك بعد) تبقى القاعدة التقويمية كما كانت.
+            const paidUntil = (summary as any)?.subscriptionPaidUntil as string | null;
+            const pastDue = paidUntil
+              ? shouldSuspendVendorRolling({ paidUntil, today, graceActive, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })
+              : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) });
+            if (vendor.status === 'approved' && !vendor.manuallySuspended && pastDue) {
               const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
               if (!suspendEnabled) {
                 // Boot run: record what would have happened, do not act.
@@ -266,6 +279,27 @@ export class SubscriptionSchedulerService {
         }
       } catch (e: unknown) {
         report.errors.push(`snapshot: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      // كشف العمولة الشهري (أحمد 2026-12-09): في أول يوم من الشهر
+      // تُسوَّى عمولة الشهر المنتهي (كشف + إشعار لكل تاجر عليه
+      // عمولة > 0 — والصفر سكوت). وسويب تذكيرات/تصعيد تأخير العمولة
+      // (الحالة ج) يعمل كل يوم. أي فشل هنا يُسجَّل ولا يوقف باقي
+      // المهمة أبدًا.
+      try {
+        if (dayOfMonth === 1) {
+          const s = await this.people.runMonthlyCommissionSettlement();
+          report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting };
+        } else {
+          report.commissionSettlement = null;
+        }
+      } catch (e: unknown) {
+        report.errors.push(`commission-settlement: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
+        const r = await this.people.runCommissionReminderSweep(today);
+        report.commissionReminders = { date: r.date, reminded: r.reminded, escalated: r.escalated, skipped: r.skipped };
+      } catch (e: unknown) {
+        report.errors.push(`commission-reminders: ${e instanceof Error ? e.message : String(e)}`);
       }
       // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
       for (const [name, fn] of this.tasks) {

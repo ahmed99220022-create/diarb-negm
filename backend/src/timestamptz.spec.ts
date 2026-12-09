@@ -66,8 +66,13 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // createdAt/updatedAt (4) = 171, + 1 for Order.purchasedAt
     // («اطلب أي حاجة», Round 3) = 172, + 2 for the zone-to-zone
     // DeliveryFeeMatrix.createdAt/updatedAt (Round 4) = 174, + 1 for
-    // Order.staleRemindedAt (الطلبات المتأخرة بدون دفع، Round 4) = 175.
-    expect(timestamptz).toBe(175);
+    // Order.staleRemindedAt (الطلبات المتأخرة بدون دفع، Round 4) = 175,
+    // − 2 for the removed estate-listing-fee receipt columns
+    // (Ad.receiptSubmittedAt/Ad.receiptConfirmedAt — fee removed
+    // 2026-12-09 per Ahmed «شيلها من الكود»), + 3 for the monthly
+    // commission statement (CommissionStatement.createdAt/updatedAt/
+    // escalatedAt — كشف العمولة الشهري، أحمد 2026-12-09) = 176.
+    expect(timestamptz).toBe(176);
     await ds.destroy().catch(() => undefined);
   });
 });

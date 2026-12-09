@@ -171,9 +171,14 @@ describe('f32-api-contract: public ad reads carry no payment evidence', () => {
     const vendors = await get('/vendors', owner);
     const v = (vendors.body as any[]).find((x) => x.ownerId === vendorMe.body.id) ?? (vendors.body as any[])[0];
     expect(v?.id).toBeTruthy();
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
+    // عشان الاختبار يختبر إخفاء حقول الإيصال مش البوابة.
+    const allow = await patch(`/subscriptions/vendor/${v.id}/allow-first-listing`, owner, { allowed: true });
+    expect([200, 201]).toContain(allow.status);
     const ad = await post('/ads', vendorTok, {
-      vendorId: v.id, package: 'weekly', titleAr: 'إعلان اختبار عقد API',
-      price: 150, paidAmount: 150, receiptNumber: 'RCPT-F32-1', paymentMethod: 'vodafone_cash',
+      vendorId: v.id, package: 'monthly', titleAr: 'إعلان اختبار عقد API',
+      price: 200, paidAmount: 200, receiptNumber: 'RCPT-F32-1', paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(ad.status);
     const adId = ad.body.id as string;

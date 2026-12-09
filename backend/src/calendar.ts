@@ -47,6 +47,21 @@ export function shiftMonthKey(yyyyMm: string, n: number): string {
   const mm = total - yy * 12 + 1;
   return `${yy}-${String(mm).padStart(2, '0')}`;
 }
+/** النموذج المتدحرج (أحمد 2026-12-09): نفس يوم الشهر بعد n شهرًا
+ *  تقويميًا — مع التثبيت على آخر يوم حين لا يوجد اليوم نفسه في
+ *  الشهر الهدف (31 يناير + شهر = 28 فبراير). «شهر من ضغطة تم
+ *  الاستلام» يعني هذا التاريخ بالذات، لا أول الشهر ولا آخره. */
+export function addCalendarMonth(d: Date | string, n = 1): string {
+  const dt = typeof d === 'string' ? new Date(d.length > 10 ? d : d + 'T00:00:00') : d;
+  const y = dt.getFullYear();
+  const m = dt.getMonth();
+  const day = dt.getDate();
+  const total = y * 12 + m + n;
+  const yy = Math.floor(total / 12);
+  const mm = total - yy * 12;
+  const lastDay = new Date(yy, mm + 1, 0).getDate();
+  return dateKey(new Date(yy, mm, Math.min(day, lastDay)));
+}
 /** R46 (grace-date) — the calendar day of an instant in a NAMED IANA
  *  timezone (e.g. the acting owner's browser TZ, 'Asia/Kuwait').
  *  dayStr() in common.ts reads the SERVER-local calendar (Africa/Cairo,

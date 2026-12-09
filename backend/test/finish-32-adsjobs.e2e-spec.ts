@@ -136,57 +136,55 @@ describe('finish-32 — ads / jobs / support', () => {
   });
 
   // ---------------- ADS ----------------
-  it('ADS-01: packages are weekly 150 / monthly 500 (spec)', async () => {
+  it('ADS-01: ONE package — monthly 200 / 30 days (Ahmed 2026-12-09)', async () => {
     const { status, body } = await get('/ads/packages');
     expect(status).toBe(200);
     const pkgs = (body as any).packages as any[];
-    const wk = pkgs.find((p) => p.id === 'wk');
+    expect(pkgs.length).toBe(1);
     const mo = pkgs.find((p) => p.id === 'mo');
-    expect(wk).toBeTruthy();
-    expect(Number(wk.price)).toBe(150);
-    expect(Number(wk.days)).toBe(7);
     expect(mo).toBeTruthy();
-    expect(Number(mo.price)).toBe(500);
+    expect(Number(mo.price)).toBe(200);
     expect(Number(mo.days)).toBe(30);
+    expect(mo.name).toBe('شهري');
   });
 
-  let weeklyAd: any;
-  let monthlyAd: any;
+  let mainAd: any;
+  let idemAd: any;
   let expiredAd: any;
 
-  it('ADS-02: owner creates a paid weekly campaign (receipt-backed) -> 201, pending, dates = today..+7d', async () => {
+  it('ADS-02: owner creates a paid campaign (receipt-backed) -> 201, pending, dates = today..+30d, price 200', async () => {
     const { status, body } = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان اختبار أسبوعي F32',
-      price: 150, paidAmount: 150, receiptNumber: rcpt('W1'), paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان اختبار شهري F32',
+      price: 200, paidAmount: 200, receiptNumber: rcpt('W1'), paymentMethod: 'vodafone_cash',
       idempotencyKey: `f32-w1-${Date.now()}`,
     });
     expect([200, 201]).toContain(status);
     expect(body.status).toBe('pending');
-    expect(Number(body.price)).toBe(150);
-    expect(Number(body.paidAmount)).toBe(150);
+    expect(Number(body.price)).toBe(200);
+    expect(Number(body.paidAmount)).toBe(200);
     expect(String(body.startsAt)).toBe(todayStr());
-    expect(String(body.endsAt)).toBe(addDays(new Date(), 7));
-    weeklyAd = body;
+    expect(String(body.endsAt)).toBe(addDays(new Date(), 30));
+    mainAd = body;
   });
 
   it('ADS-03: server re-prices — wrong price / wrong paidAmount / paid-without-receipt -> 400', async () => {
     const base = {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان سعر خاطئ F32',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان سعر خاطئ F32',
       paymentMethod: 'vodafone_cash', receiptNumber: rcpt('BAD'),
     };
-    const r1 = await req('POST', '/ads', admin, { ...base, price: 149, paidAmount: 150 });
+    const r1 = await req('POST', '/ads', admin, { ...base, price: 199, paidAmount: 200 });
     expect(r1.status).toBe(400);
-    const r2 = await req('POST', '/ads', admin, { ...base, price: 150, paidAmount: 100, receiptNumber: rcpt('BAD2') });
+    const r2 = await req('POST', '/ads', admin, { ...base, price: 200, paidAmount: 100, receiptNumber: rcpt('BAD2') });
     expect(r2.status).toBe(400);
-    const r3 = await req('POST', '/ads', admin, { ...base, price: 150, paidAmount: 150, receiptNumber: undefined, paymentMethod: undefined });
+    const r3 = await req('POST', '/ads', admin, { ...base, price: 200, paidAmount: 200, receiptNumber: undefined, paymentMethod: undefined });
     expect(r3.status).toBe(400);
   });
 
   it('ADS-04: duplicate receipt number at creation -> 409 (same transfer cannot pay twice)', async () => {
     const dup = rcpt('DUP');
     const first = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان إيصال مكرر F32 أول',
-      price: 150, paidAmount: 150, receiptNumber: dup, paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان إيصال مكرر F32 أول',
+      price: 200, paidAmount: 200, receiptNumber: dup, paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(first.status);
     // Clean up the first one right away so later revenue deltas stay exact.
@@ -195,13 +193,13 @@ describe('finish-32 — ads / jobs / support', () => {
     // Re-create with the same number now that the first row is gone:
     // a freed number must work again (same rule as orders/bookings).
     const again = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان إيصال مكرر F32 ثانٍ',
-      price: 150, paidAmount: 150, receiptNumber: dup, paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان إيصال مكرر F32 ثانٍ',
+      price: 200, paidAmount: 200, receiptNumber: dup, paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(again.status);
     const second = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان إيصال مكرر F32 ثالث',
-      price: 150, paidAmount: 150, receiptNumber: dup, paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان إيصال مكرر F32 ثالث',
+      price: 200, paidAmount: 200, receiptNumber: dup, paymentMethod: 'vodafone_cash',
     });
     expect(second.status).toBe(409);
     // Leave the second (live) one for the revenue checks, then delete it.
@@ -213,7 +211,7 @@ describe('finish-32 — ads / jobs / support', () => {
     const key = `f32-idem-${Date.now()}`;
     const payload = {
       vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان شهري F32',
-      price: 500, paidAmount: 500, receiptNumber: rcpt('MO'), paymentMethod: 'vodafone_cash',
+      price: 200, paidAmount: 200, receiptNumber: rcpt('MO'), paymentMethod: 'vodafone_cash',
       idempotencyKey: key,
     };
     const one = await req('POST', '/ads', admin, payload);
@@ -221,27 +219,27 @@ describe('finish-32 — ads / jobs / support', () => {
     const two = await req('POST', '/ads', admin, payload);
     expect([200, 201]).toContain(two.status);
     expect((two.body as any).id).toBe((one.body as any).id);
-    monthlyAd = one.body;
+    idemAd = one.body;
     const rep = await get('/ads/report', admin);
     expect(rep.status).toBe(200);
     // Only ONE ledger row for this campaign (the replay added none).
     const mine = await get('/ads', admin);
     expect((mine.body as any[]).filter((a: any) => a.id === (one.body as any).id).length).toBe(1);
-    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(150 + 500);
+    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(200 + 200);
   });
 
   it('ADS-06: approval gating — pending ad is not served; customer cannot approve; owner approval serves it sponsored', async () => {
     const activeBefore = await get('/ads/active');
     expect(activeBefore.status).toBe(200);
-    expect((activeBefore.body as any[]).some((a: any) => a.id === weeklyAd.id)).toBe(false);
-    const asCust = await req('POST', `/ads/${weeklyAd.id}/review`, custA.token, { status: 'approved' });
+    expect((activeBefore.body as any[]).some((a: any) => a.id === mainAd.id)).toBe(false);
+    const asCust = await req('POST', `/ads/${mainAd.id}/review`, custA.token, { status: 'approved' });
     expect(asCust.status).toBe(403);
-    const ok = await req('POST', `/ads/${weeklyAd.id}/review`, admin, { status: 'approved' });
+    const ok = await req('POST', `/ads/${mainAd.id}/review`, admin, { status: 'approved' });
     expect([200, 201]).toContain(ok.status);
     expect((ok.body as any).status).toBe('approved');
     const activeAfter = await get('/ads/active');
     expect(activeAfter.status).toBe(200);
-    const row = (activeAfter.body as any[]).find((a: any) => a.id === weeklyAd.id);
+    const row = (activeAfter.body as any[]).find((a: any) => a.id === mainAd.id);
     expect(row).toBeTruthy();
     expect(row.sponsored).toBe(true);
     expect(row.isFree).toBe(false);
@@ -249,8 +247,8 @@ describe('finish-32 — ads / jobs / support', () => {
 
   it('ADS-07: expiry — an approved ad past endsAt is not served; a future startsAt is not served yet', async () => {
     const { status, body } = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان منتهي F32',
-      price: 150, paidAmount: 150, receiptNumber: rcpt('EXP'), paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان منتهي F32',
+      price: 200, paidAmount: 200, receiptNumber: rcpt('EXP'), paymentMethod: 'vodafone_cash',
       endsAt: addDays(new Date(), -1),
     });
     expect([200, 201]).toContain(status);
@@ -260,9 +258,9 @@ describe('finish-32 — ads / jobs / support', () => {
     const active = await get('/ads/active');
     expect((active.body as any[]).some((a: any) => a.id === expiredAd.id)).toBe(false);
     const future = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان مستقبلي F32',
-      price: 150, paidAmount: 150, receiptNumber: rcpt('FUT'), paymentMethod: 'vodafone_cash',
-      startsAt: addDays(new Date(), 2), endsAt: addDays(new Date(), 9),
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان مستقبلي F32',
+      price: 200, paidAmount: 200, receiptNumber: rcpt('FUT'), paymentMethod: 'vodafone_cash',
+      startsAt: addDays(new Date(), 2), endsAt: addDays(new Date(), 32),
     });
     expect([200, 201]).toContain(future.status);
     await req('POST', `/ads/${(future.body as any).id}/review`, admin, { status: 'approved' });
@@ -274,94 +272,102 @@ describe('finish-32 — ads / jobs / support', () => {
   });
 
   it('ADS-08: impressions + clicks bump counters', async () => {
-    await req('POST', `/ads/${weeklyAd.id}/impression`);
-    await req('POST', `/ads/${weeklyAd.id}/impression`);
-    await req('POST', `/ads/${weeklyAd.id}/click`);
-    const got = await get(`/ads/${weeklyAd.id}`, admin);
+    await req('POST', `/ads/${mainAd.id}/impression`);
+    await req('POST', `/ads/${mainAd.id}/impression`);
+    await req('POST', `/ads/${mainAd.id}/click`);
+    const got = await get(`/ads/${mainAd.id}`, admin);
     expect(got.status).toBe(200);
     expect(Number((got.body as any).impressions)).toBe(2);
     expect(Number((got.body as any).clicks)).toBe(1);
   });
 
   it('ADS-09: ads revenue is in the ad report AND in finance (report totals + ledger AD- rows)', async () => {
-    // Paid so far: weekly 150 + monthly 500 + expired 150 = 800 (all live rows).
+    // Paid so far: main 200 + idem 200 + expired 200 = 600 (all live rows).
     const rep = await get('/ads/report', admin);
     expect(rep.status).toBe(200);
-    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(800);
-    expect(Number((rep.body as any).revenuePending) - 0).toBe(500); // monthly still pending
-    expect(Number((rep.body as any).approvedCampaignsRevenue)).toBe(150 + 150);
+    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(600);
+    expect(Number((rep.body as any).revenuePending) - 0).toBe(200); // idem ad still pending
+    expect(Number((rep.body as any).approvedCampaignsRevenue)).toBe(200 + 200);
     const fin = await get('/finance/report', admin);
     expect(fin.status).toBe(200);
-    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(800);
+    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(600);
     const adLines = ((fin.body as any).lines as any[]).filter((l: any) => l.kind === 'ad');
     expect(adLines.length).toBe(3);
-    expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(800);
+    expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(600);
     const ledger = await get('/finance/ledger', admin);
     expect(ledger.status).toBe(200);
-    const adRows = ((ledger.body as any).rows ?? (ledger.body as any[])).filter((r: any) => r.kind === 'ad');
+    // The ledger returns {items, total, truncated} (finance-reports
+    // paging slice) — the old `.rows` read was stale since that slice.
+    const adRows = (((ledger.body as any).items ?? (ledger.body as any).rows ?? (ledger.body as any[])) as any[]).filter((r: any) => r.kind === 'ad');
     expect(adRows.length).toBe(3);
-    expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(800);
+    expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(600);
   });
 
-  it('ADS-10: owner can change package prices; new creations follow the new price; restore after', async () => {
-    const save = await req('PUT', '/ads/packages', admin, {
+  it('ADS-10: owner can change the single package price; new creations follow the new price; restore after', async () => {
+    // Two packages are rejected now — one package only (Ahmed 2026-12-09).
+    const two = await req('PUT', '/ads/packages', admin, {
       packages: [
-        { id: 'wk', name: 'أسبوعي', days: 7, price: 200 },
-        { id: 'mo', name: 'شهري', days: 30, price: 500 },
+        { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
+        { id: 'mo', name: 'شهري', days: 30, price: 200 },
       ],
+    });
+    expect(two.status).toBe(400);
+    const save = await req('PUT', '/ads/packages', admin, {
+      packages: [{ id: 'mo', name: 'شهري', days: 30, price: 250 }],
     });
     expect(save.status).toBe(200);
     const pkgs = await get('/ads/packages');
-    expect(Number((pkgs.body as any).packages.find((p: any) => p.id === 'wk').price)).toBe(200);
+    expect((pkgs.body as any).packages.length).toBe(1);
+    expect(Number((pkgs.body as any).packages.find((p: any) => p.id === 'mo').price)).toBe(250);
     const stale = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان سعر قديم F32',
-      price: 150, paidAmount: 150, receiptNumber: rcpt('OLD'), paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان سعر قديم F32',
+      price: 200, paidAmount: 200, receiptNumber: rcpt('OLD'), paymentMethod: 'vodafone_cash',
     });
     expect(stale.status).toBe(400);
     const fresh = await req('POST', '/ads', admin, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان سعر جديد F32',
-      price: 200, paidAmount: 200, receiptNumber: rcpt('NEW'), paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان سعر جديد F32',
+      price: 250, paidAmount: 250, receiptNumber: rcpt('NEW'), paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(fresh.status);
     // Delete it: the ledger reversal must drop revenue back.
     const repBefore = await get('/ads/report', admin);
     const del = await req('DELETE', `/ads/${(fresh.body as any).id}`, admin);
     expect(del.status).toBe(200);
-    expect(Number((del.body as any).reversedAmount)).toBe(200);
+    expect(Number((del.body as any).reversedAmount)).toBe(250);
     const repAfter = await get('/ads/report', admin);
-    expect(Number((repAfter.body as any).revenuePaidTotal)).toBe(Number((repBefore.body as any).revenuePaidTotal) - 200);
+    expect(Number((repAfter.body as any).revenuePaidTotal)).toBe(Number((repBefore.body as any).revenuePaidTotal) - 250);
     const restore = await req('PUT', '/ads/packages', admin, {
-      packages: [
-        { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
-        { id: 'mo', name: 'شهري', days: 30, price: 500 },
-      ],
+      packages: [{ id: 'mo', name: 'شهري', days: 30, price: 200 }],
     });
     expect(restore.status).toBe(200);
   });
 
-  it('ADS-11: customer cannot create an ad for another vendor; estate fee endpoint answers', async () => {
+  it('ADS-11: customer cannot create an ad for another vendor; the estate fee endpoint is gone (removed 2026-12-09)', async () => {
     const r = await req('POST', '/ads', custA.token, {
-      vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان عميل على مطعم F32',
-      price: 150, paidAmount: 150, receiptNumber: rcpt('STR'), paymentMethod: 'vodafone_cash',
+      vendorId: rest.vendorId, package: 'monthly', titleAr: 'إعلان عميل على مطعم F32',
+      price: 200, paidAmount: 200, receiptNumber: rcpt('STR'), paymentMethod: 'vodafone_cash',
     });
     expect(r.status).toBe(403);
-    const fee = await get('/ads/estate-listing-fee');
-    expect(fee.status).toBe(200);
-    expect(typeof Number((fee.body as any).fee)).toBe('number');
+    // The fee path is gone: a guest hits GET /ads/:id's auth guard
+    // (401 — no fee disclosed publicly); an authed caller gets 404.
+    const feeGuest = await get('/ads/estate-listing-fee');
+    expect(feeGuest.status).toBe(401);
+    const fee = await get('/ads/estate-listing-fee', admin);
+    expect(fee.status).toBe(404);
   });
 
   it('ADS-12: deleting a paid campaign reverses its ledger row (revenue drops back)', async () => {
     const before = await get('/ads/report', admin);
-    const del = await req('DELETE', `/ads/${monthlyAd.id}`, admin);
+    const del = await req('DELETE', `/ads/${idemAd.id}`, admin);
     expect(del.status).toBe(200);
-    expect(Number((del.body as any).reversedAmount)).toBe(500);
+    expect(Number((del.body as any).reversedAmount)).toBe(200);
     const after = await get('/ads/report', admin);
-    expect(Number((after.body as any).revenuePaidTotal)).toBe(Number((before.body as any).revenuePaidTotal) - 500);
-    const gone = await get(`/ads/${monthlyAd.id}`, admin);
+    expect(Number((after.body as any).revenuePaidTotal)).toBe(Number((before.body as any).revenuePaidTotal) - 200);
+    const gone = await get(`/ads/${idemAd.id}`, admin);
     expect(gone.status).toBe(404);
     // Finance follows the reversal too.
     const fin = await get('/finance/report', admin);
-    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(300); // weekly 150 + expired 150
+    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(400); // main 200 + expired 200
   });
 
   // ---------------- JOBS (D8 re-verify) ----------------
@@ -670,7 +676,7 @@ describe('finish-32 — ads / jobs / support', () => {
 
   afterAll(async () => {
     // Best-effort cleanup of anything the tests left live.
-    for (const id of [weeklyAd?.id, expiredAd?.id].filter(Boolean)) {
+    for (const id of [mainAd?.id, expiredAd?.id].filter(Boolean)) {
       await req('DELETE', `/ads/${id}`, admin);
     }
     if (vendorBId) {

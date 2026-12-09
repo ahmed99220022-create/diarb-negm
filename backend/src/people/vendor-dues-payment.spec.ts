@@ -19,6 +19,10 @@ function buildService(push: any, admins: any[] = []) {
   users.find = jest.fn(async () => admins);
   const svc = new (PeopleService as any)(
     mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(),
+    // كشف العمولة الشهري (أحمد 2026-12-09): مستودع CommissionStatement
+    // الجديد — قبل paymentReceipts؛ بدونه تقع كل المستودعات بعده في
+    // غير موضعها ويصمت notify() (الجرس يروح لمستودع آخر).
+    mkRepo(),
     mkRepo(), mkRepo(), notifications, mkRepo(), mkRepo(), users,
     mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(),
     // 3 مستودعات شركات التوصيل (courier-affiliation, Round 3) قبل

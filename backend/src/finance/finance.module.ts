@@ -915,10 +915,21 @@ export class FinanceService {
         const p = b.productId ? prodById.get(b.productId) : undefined;
         const vId = b.vendorId ?? r?.vendorId ?? null;
         const refunded = refunds.get(`b:${b.id}`)?.amount ?? 0;
+        // قرار منتج 3 — لقطة الحجز تغلب شروط التاجر الحالية (نفس
+        // الطلبات): حجز أُنشئ قبل تغيير النموذج/النسبة يفضل على
+        // لقطته (لا رجعية). حجز قديم بلا لقطة (null) يُحسب بالشروط
+        // الحالية كما كان. العمولة أصلًا لتأجير السيارات بس — باقي
+        // الحجوزات لقطتها 0/لا تستحق (اشتراك فقط).
+        const bTerms = vId && vendorById.has(vId)
+          ? vendorTerms.get(vId)!
+          : { rate: 0, model: 'subscription', accrues: false, reason: 'اشتراك فقط — لا عمولة' };
+        const bRate = b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : bTerms.rate;
+        const bAccrues = b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : bTerms.accrues;
         const money = bookingMoney({
           status: b.status, paymentStatus: b.paymentStatus,
           totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
           approvedRefundAmount: refunded,
+          commissionRate: bRate, commissionAccrues: bAccrues,
           // سياسة دفع التاجر — تقسيمة المدفوع/المعلّق حسب طريقة
           // التحصيل (Ahmed 2026-12-08 20:26/20:29/20:30). العربون
           // الفعلي: القاعة من المورد، والتقسيم من لقطة التاجر.
@@ -947,7 +958,7 @@ export class FinanceService {
           paymentMethod: PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? (b.paymentMethod ?? ''),
           status: BOOKING_STATUS_AR[b.status] ?? b.status,
           bucket: bookingBucket(b.status, refunded),
-          commissionRate: 0, commissionModel: 'subscription',
+          commissionRate: bTerms.rate, commissionModel: bTerms.model,
         });
       }
     }

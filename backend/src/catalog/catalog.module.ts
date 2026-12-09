@@ -51,7 +51,7 @@ import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
+import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
@@ -94,6 +94,10 @@ export class VendorDto {
   @IsString({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
   @IsNotEmpty({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
   area!: string;
+  /** قسم السيارات — النوع الفرعي (أحمد 2026-12-09): used (مستعملة)
+   *  / new (جديدة) / rental (تأجير) / workshop (ورش صيانة). للسيارات
+   *  بس؛ قيمة في قسم تاني مرفوضة، وسيارات بلا قيمة = 'used'. */
+  @IsOptional() @IsString() carsKind?: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
   @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'phone must be an Egyptian mobile (01 + 9 digits)' }) phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
@@ -158,9 +162,14 @@ export class VendorTermsDto {
   /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
    *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
    *  'commission' takes NO subscription terms (amountMonthly/planId
-   *  with it is 400); 'commission'/'both' on a booking section is 400
-   *  (booking sections must be 'subscription', commission % forced 0).
-   *  Omitted = keep the vendor's current model. */
+   *  with it is 400). Ahmed 2026-12-09: the model choice is open
+   *  for EVERY vendor in EVERY section (subscription / commission /
+   *  both, any amount may be 0) — the old booking-section gate is
+   *  gone. Commission only ACCRUES where money is collected in-app
+   *  (online orders + car-rental bookings); on other sections a %
+   *  above 0 is stored as the owner's chosen term but accrues 0.
+   *  Default for used/new/workshop cars is 'subscription' with
+   *  commission 0. Omitted = keep the vendor's current model. */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
 }
 /** Fix round 5, H6 — one-call join approval (atomic): approve the
@@ -184,15 +193,19 @@ export class VendorApproveDto {
   @IsOptional() @IsString() categoryId?: string;
   /** R65 — the per-vendor revenue model chosen at approval (same
    *  rules as VendorTermsDto: 'commission' creates NO subscription
-   *  row — amountMonthly/planId with it is 400 — and booking
-   *  sections must be 'subscription'). */
+   *  row — amountMonthly/planId with it is 400 — and the model is
+   *  the owner's free choice for every section, Ahmed 2026-12-09). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
-  /** R35 F-Ads (N46): the owner may approve a vendor for SEVERAL
-   *  publishing sections at once (2-3 activities). `categoryIds`
-   *  lists them; when present it wins over the single `categoryId`.
-   *  The service approves the vendor in the first section and
-   *  creates/approves a sibling vendor row (same owner + name) for
-   *  each further section, so each activity has its own terms. */
+  /** قسم السيارات — النوع الفرعي عند الاعتماد (أحمد 2026-12-09):
+   *  used / new / rental / workshop. للسيارات بس؛ قيمة غلط أو
+   *  في قسم تاني مرفوضة. بلا قيمة: يفضل النوع اللي في الطلب،
+   *  وسيارات بلا نوع أصلًا = 'used'. */
+  @IsOptional() @IsString() carsKind?: string;
+  /** أحمد 2026-12-09 (قسم واحد لكل تاجر): `categoryIds` أُلغي —
+   *  التاجر قسم واحد بس (categoryId). أي `categoryIds` غير فاضٍ
+   *  يترفض 400 من approveVendorJoin — الحقل متساب في الـ DTO
+   *  عشان الرفض يبقى صريح بدل ما الـ whitelist يمسحه في صمت
+   *  (كان N46: اعتماد متعدد الأقسام مع صفوف إخوة siblings). */
   @IsOptional() @IsArray() categoryIds?: string[];
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
    *  الموظف اللي جاب التاجر (Employee.id)؛ غيابه = «مباشر». */
@@ -268,7 +281,7 @@ export function normalizeSizes(input: unknown): string[] | null {
  *  header): `paymentDetails` is always `{}` here and `paymentMethods`
  *  carries the available method names. Callers that may see full
  *  values pass `full: true` to enrichVendor instead. */
-function publicVendor(v: Vendor) {
+function publicVendor(v: Vendor, phoneVisible = false) {
   // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
   // with it — strip it explicitly: it is subscription money, full-read
   // only (enrichVendor adds it back when `full` is true). Same for
@@ -277,9 +290,12 @@ function publicVendor(v: Vendor) {
   // list rides on the full read only. Same for `wrongfulRejectStrikes`
   // (final merge): an internal trust signal — only the vendor himself
   // and the platform owner ever see it.
-  const { commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown; wrongfulRejectStrikes?: unknown };
-  void _cp; void _epm; void _wrs;
-  return { ...rest, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
+  // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
+  // `phone` لا يظهر للضيف أبدًا — null + phoneVisible: false؛ أي
+  // مسجَّل (requester موجود) يشوف الرقم زي قبل كده.
+  const { commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs, phone: _ph, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown; wrongfulRejectStrikes?: unknown; phone?: unknown };
+  void _cp; void _epm; void _wrs; void _ph;
+  return { ...rest, phone: phoneVisible ? v.phone : null, phoneVisible, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
  *  detail? An empty {} (the join/owner-create default) counts as none,
@@ -377,8 +393,10 @@ async function enrichVendor(
    *  full read: the registered account-holder names and the
    *  subscription money. Defaults to true (every pre-existing caller
    *  keeps its shape); getVendor / listVendors pass false for a live
-   *  customer, who sees the payment NUMBERS only. */
-  visibility?: { namesVisible?: boolean; moneyVisible?: boolean },
+   *  customer, who sees the payment NUMBERS only.
+   *  أحمد 2026-12-09 (أرقام للمسجلين بس): `phoneVisible` — true
+   *  يعني القارئ مسجَّل فيشوف رقم التواصل؛ الضيف ياخد null. */
+  visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean },
 ) {
   // R35 — `full` is the ONLY path to payment values and subscription
   // money: the vendor's owner, the platform owner, or a customer with
@@ -392,7 +410,10 @@ async function enrichVendor(
   // account-holder names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
-  const base = full ? { ...v } : publicVendor(v);
+  const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true);
+  // القراءة الكاملة دايمًا لقارئ مسجَّل (مالك النشاط/المالك/عميل
+  // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
+  if (full) (base as any).phoneVisible = true;
   if (full && !namesVisible && (base as Vendor).paymentDetails) {
     (base as Vendor).paymentDetails = stripPaymentDetailNames((base as Vendor).paymentDetails);
   }
@@ -505,6 +526,12 @@ async function enrichVendor(
       subscriptionStanding: summary.status ?? null,
       subscriptionStartsAt: summary.startsAt ?? null,
       subscriptionPattern: summary.pattern ?? null,
+      // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): كلمات
+      // حالة عامة (مثل subscriptionStanding) — تقود تنبيه لوحة
+      // التاجر وقفل أزرار النشر. أول-اشتراك مدفوع؟ البوابة مقفولة؟
+      firstSubscriptionPaid: !!(summary as any).firstSubscriptionPaid,
+      firstListingBlocked: !!(summary as any).firstListingBlocked,
+      firstListingAllowed: !!(summary as any).firstListingAllowed,
       // S4b (N5) — the money half of the summary is private too (see
       // above); the standing words stay public.
       ...(full && moneyVisible ? {
@@ -531,6 +558,9 @@ async function enrichVendors(
    *  requester's OWN businesses); undefined = keep the old shape
    *  (every row visible — internal callers only). */
   privateIds?: Set<string> | null,
+  /** أحمد 2026-12-09 (أرقام للمسجلين بس): رقم تواصل التاجر ظاهر
+   *  للمسجَّل بس — listVendors بيمرّر !!requester. */
+  phoneVisible = false,
 ) {
   if (!list.length) return [];
   // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
@@ -558,7 +588,7 @@ async function enrichVendors(
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
       owner: userById.get(v.ownerId) ?? null,
       categorySlug: slugByCategoryId?.get(v.categoryId) ?? null,
-    }, { namesVisible: priv, moneyVisible: priv });
+    }, { namesVisible: priv, moneyVisible: priv, phoneVisible });
   }));
 }
 
@@ -618,7 +648,7 @@ export class CatalogService {
     const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
     return new Map(cats.map((c) => [c.id, c.slug]));
   }
-  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean }) {
+  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean }) {
     const slugs = await this.categorySlugMap([v.categoryId]);
     return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
       categorySlug: slugs.get(v.categoryId) ?? null,
@@ -898,13 +928,14 @@ export class CatalogService {
     // the product vanished on reload (approved-only GET /products).
     // Return the existing row (any status — pending or approved) instead
     // of inserting a duplicate; the controller maps the __deduped marker
-    // to HTTP 200 and strips it before responding. A merchant may still
-    // hold vendors in DIFFERENT categories (two activities) — and the
-    // suite (and the product) legitimately hold several same-owner+category
-    // vendors with DIFFERENT names, so only the same
-    // (ownerId, categoryId, nameAr) dedups: the sheet duplicate always
-    // carries the same business name as the join-request vendor. No second
-    // owner notification:
+    // to HTTP 200 and strips it before responding. أحمد 2026-12-09
+    // (قسم واحد لكل تاجر): التاجر قسم واحد بس — صفوف الإخوة (نفس
+    // المالك في أقسام مختلفة) اتلغت للجديد؛ الصفوف القديمة متتلمسش
+    // (لا حذف بيانات)، والاعتماد والمنح الجديدان يرفضوا أي قسم
+    // تاني 400. والتاجر نفسه يقدر يطلب نشاطًا تانيًا باسم مختلف —
+    // كل نشاط صف مستقل بقسمه. نفس (ownerId, categoryId, nameAr)
+    // هو اللي يعمل dedup: المكرر من الشيت بيحمل نفس اسم النشاط.
+    // No second owner notification:
     // the original row already notified the owner.
     // NOTE: no DB unique index was added — the vendors table has no
     // deleted/soft-delete column for a partial index to condition on,
@@ -925,7 +956,25 @@ export class CatalogService {
     // row id — the other vendor's panel would read 0 for orders placed
     // on this row. Reject the join request now, with the name to change.
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
-    const v = this.vendors.create({ ...dto, ownerId, paymentDetails });
+    // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): للسيارات بس،
+    // قيمة صحيحة من الأربعة (بلا قيمة = 'used')؛ في قسم تاني
+    // carsKind مرفوضة (نشاط واحد = قسم واحد = نوع واحد). القسم
+    // بيتجاب هنا عشان سلَجه — و404 للقسم المفقود أحسن من 500
+    // لاحقًا في loadSubscriptionContext (R55).
+    const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
+    if (!cat) throw new NotFoundException('Category not found');
+    let carsKind: string | null = null;
+    if (cat.slug === 'cars') {
+      if (dto.carsKind !== undefined && dto.carsKind !== null) {
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        carsKind = dto.carsKind;
+      } else {
+        carsKind = 'used';
+      }
+    } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
+      throw new BadRequestException('carsKind is only allowed for the cars section');
+    }
+    const v = this.vendors.create({ ...dto, ownerId, paymentDetails, carsKind });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     // Fix round 18 (B-01, R-33 pattern): the notification carries the
@@ -964,12 +1013,27 @@ export class CatalogService {
     if (!owner) throw new NotFoundException('Owner user not found');
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('Category not found');
+    // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): نفس قاعدة
+    // createVendor — للسيارات بس (بلا قيمة = 'used')؛ في قسم
+    // تاني مرفوضة.
+    let carsKind: string | null = null;
+    if (cat.slug === 'cars') {
+      if (dto.carsKind !== undefined && dto.carsKind !== null) {
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        carsKind = dto.carsKind;
+      } else {
+        carsKind = 'used';
+      }
+    } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
+      throw new BadRequestException('carsKind is only allowed for the cars section');
+    }
     const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, ...business } = dto as OwnerVendorDto & { ownerId: string };
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
     const saved = await this.vendors.save(this.vendors.create({
       ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
+      carsKind,
       // R65 — the model rides on the created row (default
       // 'subscription' when omitted); a commission-only row gets NO
       // subscription terms below (ensureTermsForVendor skips it).
@@ -1054,10 +1118,18 @@ export class CatalogService {
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
       if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
       if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
+      // أحمد 2026-12-09 (أرقام للمسجلين بس): بحث الضيف مبيطابقش
+      // أرقام موبايل أبدًا — لا رقم التاجر ولا رقم صاحب النشاط —
+      // عشان ميبقاش oracle يتأكد بيه من وجود رقم. المسجَّل بس
+      // يبحث بالرقم زي قبل كده.
       qb.andWhere(
-        `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
+        requester
+          ? `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
-             AND (u."fullName" ILIKE :like OR u.phone LIKE :like)))`,
+             AND (u."fullName" ILIKE :like OR u.phone LIKE :like)))`
+          : `(v."nameAr" ILIKE :like OR EXISTS (
+           SELECT 1 FROM users u WHERE u.id = v."ownerId"
+             AND u."fullName" ILIKE :like))`,
         { like },
       );
       out = await qb.orderBy('v."createdAt"', 'DESC').getMany();
@@ -1092,7 +1164,7 @@ export class CatalogService {
     // but never private.
     const fullIds = await this.fullVendorIdsFor(requester);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
-    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds);
+    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds, !!requester);
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1117,7 +1189,7 @@ export class CatalogService {
     const fullIds = await this.fullVendorIdsFor(requester);
     const full = await this.canSeeVendorFull(v, requester, fullIds);
     const priv = await this.seesVendorPrivate(v, requester, fullIds);
-    return this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv });
+    return this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester });
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
@@ -1152,6 +1224,19 @@ export class CatalogService {
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
+    // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع + تقسيم
+    // السيارات): تاجر في قسم بلا دفع مبيسجّلش بيانات دفع ولا سياسة
+    // دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع (عقارات/وظائف/
+    // حكومية/مبوبة/أخبار/سيارات). العميل بيتواصل معاه مباشرة،
+    // وإيراد المنصة من التاجر ده اشتراكه/عمولته حسب تحديد المالك
+    // عند الموافقة. **استثناء واحد: تأجير السيارات مدفوع** —
+    // حجز بسياسة دفع التاجر، فبيسجّل بيانات دفع وسياسة عادي.
+    if (v.categoryId) {
+      const _cat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (isNoPaymentCategorySlug(_cat?.slug) && !(_cat?.slug === 'cars' && isRentalCarsKind(v.carsKind))) {
+        throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+      }
+    }
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24): القرار للتاجر —
     // المالك يشوفها بس، مبيغيرهاش. لو المالك بعت حقول السياسة
     // بنفسه يترفض بوضوح بدل ما تتسجّل من وراه.
@@ -1241,6 +1326,7 @@ export class CatalogService {
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
     workingDays?: unknown; workingHours?: unknown;
     closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
+    carsKind?: unknown;
   }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
@@ -1354,6 +1440,30 @@ export class CatalogService {
         if (v.status === 'approved') await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
         v.categoryId = catId;
       }
+    }
+    /* قسم السيارات — النوع الفرعي (أحمد 2026-12-09): المالك بس
+     * (نفس قاعدة تغيير القسم فوق — التاجر مبيغيّرش نوع نشاطه
+     * بنفسه). قيمة غلط أو في قسم غير السيارات = 400. نقل قسم
+     * للسيارات بلا نوع = 'used'؛ نقل قسم من السيارات لغيرها
+     * بيمسح النوع (null). */
+    if ((b as { carsKind?: unknown }).carsKind !== undefined) {
+      const me = await this.users.findOne({ where: { id: u.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner can change a cars subtype');
+      const kind = asText('carsKind', (b as { carsKind?: unknown }).carsKind);
+      const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
+      if (kind === null) {
+        v.carsKind = null;
+      } else if (!isCarsKind(kind)) {
+        throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+      } else if (cat?.slug !== 'cars') {
+        throw new BadRequestException('carsKind is only allowed for the cars section');
+      } else {
+        v.carsKind = kind;
+      }
+    } else if (b.categoryId !== undefined) {
+      const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
+      if (cat?.slug === 'cars' && !v.carsKind) v.carsKind = 'used';
+      if (cat?.slug !== 'cars') v.carsKind = null;
     }
     const saved = await this.vendors.save(v);
     await this.audit.save(this.audit.create({
@@ -1682,6 +1792,12 @@ export class CatalogService {
     if (v.status !== 'pending') {
       throw new ConflictException(`Vendor join request is already ${v.status}`);
     }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا اعتماد متعدد الأقسام
+    // — التاجر قسم واحد بس، وصفوف الإخوة (siblings) من N46 اتلغت.
+    // أي categoryIds غير فاضٍ يترفض 400 صراحةً (مش يُمسح في صمت).
+    if (dto.categoryIds && dto.categoryIds.length) {
+      throw new BadRequestException('التاجر قسم واحد بس — اختر قسم نشر واحد عند القبول');
+    }
     // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
     // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
     // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
@@ -1715,30 +1831,36 @@ export class CatalogService {
         resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
       }));
     }
+    // قسم السيارات — النوع الفرعي عند الاعتماد (أحمد 2026-12-09):
+    // قيمة غلط مرفوضة؛ في قسم غير السيارات مرفوضة؛ سيارات بلا
+    // نوع أصلًا = 'used'. بتتطبق قبل قلب الحالة عشان بوابة
+    // نموذج الإيراد تحت (تأجير السيارات بس بيقبل عمولة).
+    {
+      const finalCatId = dto.categoryId ?? v.categoryId;
+      const finalCat = changedCat ?? await this.cats.findOne({ where: { id: finalCatId } });
+      const finalSlug = (finalCat as any)?.slug as string | undefined;
+      if (dto.carsKind !== undefined && dto.carsKind !== null) {
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        if (finalSlug !== 'cars') throw new BadRequestException('carsKind is only allowed for the cars section');
+        v.carsKind = dto.carsKind;
+        await this.vendors.save(v);
+      } else if (finalSlug === 'cars' && !v.carsKind) {
+        v.carsKind = 'used';
+        await this.vendors.save(v);
+      }
+    }
     // R65 — validate the revenue model BEFORE the status flip, so a
-    // contradictory approve (commission-only + subscription terms, or
-    // commission on a booking section) 400s while the vendor is still
-    // pending instead of leaving an approved vendor with no terms.
-    // setVendorTerms re-checks the same rules; this is the early gate.
+    // contradictory approve (commission-only + subscription terms)
+    // 400s while the vendor is still pending instead of leaving an
+    // approved vendor with no terms. setVendorTerms re-checks the
+    // same rules; this is the early gate. Ahmed 2026-12-09: the
+    // model itself is the owner's free choice for EVERY section —
+    // the old booking-section gate is gone.
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
       throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
     }
     if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
-    }
-    if (dto.revenueModel === 'commission' || dto.revenueModel === 'both') {
-      const checkCats = [dto.categoryId ?? v.categoryId, ...((dto.categoryIds ?? []).map((c) => String(c)).filter(Boolean))];
-      for (const catId of [...new Set(checkCats)]) {
-        // R55: a non-UUID category id must 404, never reach Postgres
-        // as a uuid cast and 500.
-        if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
-        const cat = await this.cats.findOne({ where: { id: catId } });
-        if (!cat || !isOrderCategorySlug(cat.slug)) {
-          throw new BadRequestException(
-            `Revenue model «${dto.revenueModel}» needs an online product section — the «${cat?.nameAr ?? catId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
-          );
-        }
-      }
     }
     // Fix round 34 (R34) — this path was the live 15–20 s spinner:
     // the ledger summary + vendor enrich were computed THREE times
@@ -1795,46 +1917,8 @@ export class CatalogService {
         plan: sub ? await this.plans.findOne({ where: { id: sub.planId } }) : null,
       };
     }
-    // R35 F-Ads (N46): extra publishing sections — one approved
-    // vendor row per section (same owner + name), each with the same
-    // owner-set terms when the owner typed them. A single categoryId
-    // (or none) behaves exactly as before.
-    const extraVendorIds: string[] = [];
-    const extraCats = (dto.categoryIds ?? []).map((c) => String(c)).filter(Boolean);
-    if (extraCats.length) {
-      const effectiveFirst = v.categoryId;
-      for (const catId of [...new Set(extraCats)]) {
-        if (catId === effectiveFirst) continue;
-        const cat = await this.cats.findOne({ where: { id: catId } });
-        if (!cat) throw new NotFoundException(`Category not found: ${catId}`);
-        const existing = await this.vendors.findOne({ where: { ownerId: vendor.ownerId, categoryId: catId, nameAr: v.nameAr } });
-        if (existing) {
-          if (existing.status !== 'approved') await this.setVendorStatus(existing.id, 'approved', admin.id, undefined, undefined, { skipEnrich: true });
-          extraVendorIds.push(existing.id);
-          continue;
-        }
-        const created = await this.createVendorByOwner(admin, {
-          ownerId: vendor.ownerId, nameAr: v.nameAr, categoryId: catId,
-          phone: v.phone ?? undefined, city: v.city ?? 'ديرب نجم',
-          // عمولة الموظف على التجار اللي جابهم — الجالب المختار عند
-          // الاعتماد يسري على كل الأقسام الإضافية لنفس التاجر.
-          recruitedByEmployeeId: v.recruitedByEmployeeId ?? undefined,
-          // Zone-to-zone (2026-12-08): a second-section twin is the
-          // SAME business in another section, so it inherits the
-          // source vendor's registered place (area + pin) when one is
-          // set. A legacy source without a pin leaves the twin
-          // location-incomplete too — the panel prompt applies to it
-          // as well, never a block.
-          area: v.area ?? undefined,
-          lat: v.lat != null ? Number(v.lat) : undefined,
-          lng: v.lng != null ? Number(v.lng) : undefined,
-        } as any);
-        if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.revenueModel !== undefined) {
-          await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId, revenueModel: dto.revenueModel }, admin, { skipEnrich: true });
-        }
-        extraVendorIds.push(created.id);
-      }
-    }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا أقسام إضافية — بلوك
+    // N46 (صف أخ sibling لكل قسم إضافي) اتلغى؛ الاعتماد قسم واحد بس.
     const owner = await this.users.findOne({ where: { id: vendor.ownerId } });
     // Fix round 7, N5 — `vendor` above was enriched BEFORE the terms
     // were applied (setVendorStatus runs first, so it still carried the
@@ -1843,16 +1927,38 @@ export class CatalogService {
     // made the approval LOOK ignored even when the terms were right.
     // Re-read the vendor after the terms so the response IS the truth.
     const freshRow = await this.vendors.findOne({ where: { id } });
+    const summaryRow = await this.summaryFor(id);
     const freshVendor = freshRow
-      ? await this.enrichVendorRow(freshRow, true, await this.summaryFor(id))
+      ? await this.enrichVendorRow(freshRow, true, summaryRow)
       : vendor;
+    // «ادفع الاشتراك الأول قبل النشر» — الدورة الكاملة (أحمد
+    // 2026-12-09): لحظة الموافقة يصل التاجر إشعار فوري بدفع الاشتراك
+    // الأول (push + جرس عبر notify) — بالمبلغ وبيانات دفع المالك
+    // وطريقة إرسال الإيصال. اشتراك 0 أو عمولة-بس = سكوت (amountMonthly
+    // null حين لا يستحق الاشتراك، فلا «عليك صفر» أبدًا). إشعار
+    // القبول العام («تم قبول طلب انضمام نشاطك») يأتي من setVendorStatus
+    // أعلاه؛ وهذا إشعار دفع مستقل عنه.
+    {
+      const amt = Number((summaryRow as any)?.amountMonthly ?? 0);
+      if (amt > 0) {
+        const pay = await this.people.getOwnerPaymentDetails().catch(() => null);
+        const bits: string[] = [];
+        if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
+        if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
+        const walletEntries = pay?.wallets ? Object.entries(pay.wallets) : [];
+        for (const [k, n] of walletEntries) bits.push(`محفظة ${k} ${n}`);
+        const details = bits.length ? bits.join('، ') : 'تواصل مع المالك لبيانات الدفع';
+        await this.notify(v.ownerId, 'subscription_first_payment_due', 'ادفع اشتراكك الأول عشان تنشر',
+          `وافق المالك على نشاط «${v.nameAr}» — اشتراكك الشهري ${amt} جنيه. ادفع الأول عشان النشر يتفتح: حوّل ${details} من تبويب «الاشتراك الشهري» وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» يتفعّل لك شهر من وقتها.`,
+          { vendorId: id, amount: amt, subscriptionId: (summaryRow as any)?.subscriptionId ?? null, senderName: 'مالك المنصة' });
+      }
+    }
     return {
       vendor: freshVendor,
       owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
       subscription: terms.subscription,
       plan: terms.plan,
       approved: true,
-      extraVendorIds,
     };
   }
 
@@ -1890,16 +1996,21 @@ export class CatalogService {
    *  owner-created) without an explicit %: a buy-online vendor gets
    *  the persisted global rate (PeopleService.globalCommissionRate,
    *  10 unless the owner changed it via POST /admin/config); a
-   *  booking-only vendor gets an explicit 0 (commission can never
-   *  accrue there — the D-8 gate). The stored % is then the truth
-   *  everywhere (reports, owed, frontend). Callers: setVendorTerms
-   *  (first assignment only), approveVendorJoin and
-   *  createVendorByOwner (their no-terms branches). NEVER called from
-   *  the batch/boot heals — vendors approved before R35 keep their
-   *  stored 0 (indistinguishable from an owner-set 0). */
+   *  vendor on a section with no in-app collections gets an explicit
+   *  0 (the DEFAULT — Ahmed 2026-12-09: the owner may set any % on
+   *  any section; commission only accrues on online orders +
+   *  car-rental bookings, so a % there accrues 0 in practice). The
+   *  stored % is then the truth everywhere (reports, owed,
+   *  frontend). Callers: setVendorTerms (first assignment only),
+   *  approveVendorJoin and createVendorByOwner (their no-terms
+   *  branches). NEVER called from the batch/boot heals — vendors
+   *  approved before R35 keep their stored 0 (indistinguishable
+   *  from an owner-set 0). */
   async applyCommissionDefault(v: Vendor): Promise<number> {
     const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-    const percent = isOrderCategorySlug((cat as any)?.slug)
+    // قسم السيارات — التأجير بس بياخد النسبة العامة (حجوزات بتجمع
+    // فلوس)؛ مستعملة/جديدة/ورشة = 0 صريح.
+    const percent = commissionCanAccrueForSection((cat as any)?.slug, v.carsKind)
       ? await this.people.globalCommissionRate()
       : 0;
     // R35 fix — partial update ONLY, never a full-entity save: callers
@@ -1975,10 +2086,15 @@ export class CatalogService {
     // which bypass the controller's ValidationPipe.
     // - 'commission' takes NO subscription terms: an amountMonthly
     //   or planId with it is a contradiction (400).
-    // - 'commission' / 'both' need a buy-online section: booking
-    //   sections MUST be 'subscription' (400 otherwise — the same
-    //   rule the D-8 gate below applies to a % above 0). The category
-    //   above already landed on `v`, so this reads the final section.
+    // - Ahmed 2026-12-09: the model is the owner's free choice for
+    //   EVERY vendor in EVERY section (subscription / commission /
+    //   both, any amount may be 0) — the old booking-section gate
+    //   is gone. Commission only ACCRUES where money is collected
+    //   in-app (online orders + car-rental bookings); on other
+    //   sections a % above 0 is stored as the owner's chosen term
+    //   but accrues 0 in practice. Default for used/new/workshop
+    //   cars (and other no-payment sections) is 'subscription'
+    //   with commission 0 (applyCommissionDefault below).
     // - 'subscription' keeps the STORED commission % as-is: the
     //   effective % is 0 via the model gate (reports / owed), so
     //   switching back to 'both' later restores the owner's last %.
@@ -1990,14 +2106,6 @@ export class CatalogService {
     if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
     }
-    if (effectiveModel === 'commission' || effectiveModel === 'both') {
-      const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-      if (!cat || !isOrderCategorySlug(cat.slug)) {
-        throw new BadRequestException(
-          `Revenue model «${effectiveModel}» needs an online product section — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
-        );
-      }
-    }
     if (dto.revenueModel !== undefined) {
       v.revenueModel = dto.revenueModel as Vendor['revenueModel'];
     }
@@ -2005,24 +2113,14 @@ export class CatalogService {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
         throw new BadRequestException('Commission percent must be 0–100');
       }
-      // R35 (D-8) — commission accrues ONLY from product orders
-      // (admin.module bookingsCounts / revenueReport read orders only;
-      // bookings never contribute). A commission % above 0 on a
-      // booking-only section would be a dead term: the vendor is told
-      // «عمولة 10%» while no commission row can ever accrue. The
-      // order-selling sections are the six whose vendors sell products
-      // online (restaurants, fashion, mobiles, pharmacies,
-      // supermarkets, shops); every other section is booking / listing
-      // / directory only. Setting 0 anywhere is always allowed (it is
-      // the explicit «no commission» the owner approves).
-      if (dto.commissionPercent > 0) {
-        const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-        if (!cat || !isOrderCategorySlug(cat.slug)) {
-          throw new BadRequestException(
-            `Commission only applies to online product sales — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so a commission % above 0 can never accrue here`,
-          );
-        }
-      }
+      // Ahmed 2026-12-09: the D-8 gate is gone — the owner may set
+      // any commission % (incl. above 0) on ANY section. Commission
+      // accrues ONLY where money is collected in-app (online orders
+      // + car-rental bookings); on other sections a % above 0 is
+      // stored as the owner's chosen term but accrues 0 in practice
+      // (no accruing transactions exist there). Setting 0 anywhere
+      // is always allowed (the explicit «no commission» the owner
+      // approves).
       v.commissionPercent = dto.commissionPercent;
       // R35 (S12-D-03): the owner has now explicitly set this vendor's
       // rate (any value incl. 0%) — it wins over the global rate. Without
@@ -2362,6 +2460,14 @@ export class CatalogService {
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // الجديد لا ينشر منتجًا قبل تأكيد دفع أول اشتراك — المالك (admin)
+    // مستثنى: هو من يمنح السماح أصلًا.
+    if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
+    if (dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
+    }
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
     return this.products.save(this.products.create({
       ...rest, vendorId, sizes: normalizeSizes(sizes),
@@ -2450,6 +2556,10 @@ export class CatalogService {
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل منتج لقسم تاني مرفوض.
+    if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
+    }
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
     Object.assign(p, rest);
     // An explicit sizes value (array, comma text, or null) replaces
@@ -3017,6 +3127,7 @@ export class VendorsController {
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
     workingDays?: unknown; workingHours?: unknown;
     closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
+    carsKind?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }

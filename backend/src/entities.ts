@@ -64,12 +64,13 @@ export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelle
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
 export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped' | 'banned';
 export type AdPackage = 'weekly' | 'monthly';
-/** R35 (D-01) — real-estate PAID LISTING fee: the payment state of an
- *  ad campaign's listing fee. 'unpaid' = fee due and not yet evidenced;
- *  'receipt_submitted' = the poster sent a transfer receipt, waiting
- *  for the owner to confirm; 'paid' = the owner confirmed receipt.
- *  Non-estate ads and fee-free estate listings carry 'unpaid' with
- *  listingFee null/0 — no fee is due, so nothing is gated on it. */
+/** Ad payment state (D-05 campaigns): the payment state of a paid
+ *  campaign's package. 'unpaid' = package price due and not yet
+ *  evidenced; 'receipt_submitted' = the poster sent a transfer
+ *  receipt, waiting for the owner to confirm; 'verified' = the
+ *  owner confirmed the receipt; 'paid' = legacy value (kept for
+ *  existing rows). Estate listings are free (no per-ad fee) and
+ *  always carry 'unpaid' with no price due — nothing is gated on it. */
 export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'verified' | 'paid';
 /** R35 (D-01) — the «النوع» values the estate form offers. An ad is an
  *  estate listing iff its targetSectionId is the real-estate category
@@ -78,6 +79,14 @@ export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'verified' | 'pai
  *  them, so the two signals never collide). */
 export const ESTATE_AD_TYPES: string[] = [
   'شقة للبيع', 'شقة للإيجار', 'أرض للبيع', 'محل للإيجار', 'مكتب إداري',
+];
+/** قسم السيارات (أحمد 2026-12-09) — «النوع» بتاع إعلانات بيع
+ *  السيارات (مستعملة/جديدة): إعلان بيع سيارة بلا رسم نشر زي
+ *  العقارات (معفي من باقة D-05) تحت اشتراك التاجر — بلا رسم لكل
+ *  إعلان؛ التواصل مجاني للعميل. التأجير والورشة مش إعلانات بيع
+ *  أصلًا (حجز/تواصل). */
+export const CARS_SALE_AD_TYPES: string[] = [
+  'سيارات ومركبات', 'سيارات جديدة',
 ];
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
  *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
@@ -88,7 +97,7 @@ export const ESTATE_AD_TYPES: string[] = [
  *  type outside this list (400). */
 export const AD_TYPES: string[] = [
   'بيع', 'شراء', 'إيجار', 'خدمة', 'عرض عمل', 'مطلوب موظف',
-  'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'موبايلات',
+  'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'سيارات جديدة', 'موبايلات',
   'أثاث مستعمل', 'أجهزة كهربائية', 'إلكترونيات', 'ملابس',
   'عقارات', 'أراضي', 'محلات', 'حيوانات', 'مستلزمات أطفال',
   'أدوات منزلية', 'كتب وتعليم', 'رياضة', 'صحة', 'إعلان عام', 'أخرى',
@@ -601,6 +610,11 @@ export class Vendor {
    *  toggles it back on. A real approval (status 'approved') clears it.
    *  Added by synchronize (default false for all pre-existing rows). */
   @Column({ default: false }) manuallySuspended!: boolean;
+  // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): سماح صريح من
+  // المالك بنشر أول منتج/إعلان/مورد قبل دفع أول اشتراك — بلا سماح،
+  // التاجر الجديد المعتمَد بنموذج فيه اشتراك بمبلغ > 0 لا ينشر شيئًا
+  // حتى يُؤكَّد دفع أول اشتراك (الدفتر هو الحكم، لا هذا الحقل).
+  @Column({ default: false }) firstListingAllowed!: boolean;
   /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): وقت تجهيز
    *  الطلب الافتراضي بالدقائق — الطلب يكون جاهزًا بعد هذه المدة من
    *  تأكيد التاجر. يحدده التاجر بنفسه من لوحته (PATCH /vendors/:id/prep)
@@ -629,6 +643,13 @@ export class Vendor {
    *  today's behaviour for every existing vendor. Added by
    *  synchronize (default for all pre-existing rows). */
   @Column({ type: 'varchar', default: 'subscription' }) revenueModel!: 'subscription' | 'commission' | 'both';
+  /** قسم السيارات — النوع الفرعي للنشاط (أحمد 2026-12-09: السيارات
+   *  4 أنواع: مستعملة للبيع / جديدة للبيع / تأجير / ورش صيانة).
+   *  معنى بس لما تكون فئة التاجر هي السيارات؛ null = قديم/غير
+   *  محدد = يُعامل معاملة المستعملة (تواصل بس، بلا دفع) — آمن
+   *  للصفوف القديمة. التأجير بس هو اللي مدفوع (حجز بسياسة دفع
+   *  التاجر)؛ التلاتة التانيين تواصل بس تحت اشتراك التاجر. */
+  @Column({ type: 'varchar', nullable: true }) carsKind?: string | null;
   /** Real coordinates, collected later at REAL vendor registration.
    *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend
@@ -1026,6 +1047,13 @@ export class BookableResource {
    *  OUTINGS_VENUE_TYPES أو نص حر لنوع جديد (حتى 40 حرفًا).
    *  null = بلا نوع (أو مورد مش مكان ألعاب). */
   @Column({ type: 'varchar', nullable: true }) subtype?: string | null;
+  /** سعة الحجوزات (أحمد 2026-12-09 — 3 تعديلات): أقصى عدد
+   *  حجوزات متزامنة في كل نص ساعة / كل ساعة لهذا المورد.
+   *  null = الافتراضي 1. الملاعب دايمًا 1 (منع الحجز المزدوج
+   *  للملاعب فقط)؛ غيرها من إعداد صاحب النشاط (مثال: بلايستيشن
+   *  4 حجوزات في الساعة). */
+  @Column({ type: 'int', nullable: true }) maxBookingsPerHalfHour?: number | null;
+  @Column({ type: 'int', nullable: true }) maxBookingsPerHour?: number | null;
   @Column() nameAr!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;
   /** Night rate for field-type resources (e.g. floodlit hours). When set,
@@ -1068,6 +1096,12 @@ export class BookableResource {
 @Index(['bookingNumber'], { unique: true })
 // DB-level double-booking guard (phase-1 §4.6): one confirmed/awaiting booking
 // per resource+date+start_time. Cancelled/completed bookings do not block.
+// أحمد 2026-12-09 (3 تعديلات): القيد ده للملاعب بس —
+// «الملاعب فقط هي اللي ممنوع حجز مزدوج لنفس الوقت». باقي الأنواع
+// (قاعات، طاولات، أطباء، دروس، خروجات) سعتها من إعداد صاحب النشاط
+// (maxBookingsPerHalfHour/maxBookingsPerHour) وفحص السعة في
+// createBooking؛ القيد هنا backstop للملاعب بس عبر عمود resourceType
+// (لقطة من نوع المورد وقت الإنشاء؛ null لحجوزات الخدمة بلا مورد).
 // R35-HALLS: this index is only the exact-startTime backstop. A hall is
 // sold per DAY/NIGHT period, not per hour, so two hall bookings on the
 // same date at different startTimes inside one period are a conflict too —
@@ -1075,7 +1109,7 @@ export class BookableResource {
 // a period cannot be expressed in this index without a generated column.
 @Index(['resourceId', 'date', 'startTime'], {
   unique: true,
-  where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
+  where: `"status" IN ('confirmed','awaiting_payment_confirmation') AND "resourceType" = 'field'`,
 })
 @Index(['userId'])
 // Finish-line perf slice (2026-12-07): report/list hot paths filter by
@@ -1095,6 +1129,10 @@ export class Booking {
    *  distinct, so service bookings never false-conflict with each
    *  other. Every read path must tolerate a null resourceId. */
   @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
+  /** نوع المورد وقت الحجز (لقطة من BookableResource.type — أحمد
+   *  2026-12-09): يدعم القيد الفريد الجزئي للملاعب فقط (منع الحجز
+   *  المزدوج للملاعب بس). null لحجوزات الخدمة بلا مورد. */
+  @Column({ type: 'varchar', nullable: true }) resourceType?: string | null;
   /** Fix round 8 (service bookings) — the booked vendor, set directly
    *  on service bookings (and derivable from the resource otherwise).
    *  The vendor's bookings list and the owner hard-delete use it, so a
@@ -1129,6 +1167,13 @@ export class Booking {
    *  (كاش عند الحضور) أو 'online' (أونلاين عند الحضور). NULL
    *  للكامل (مفيش باقي أصلًا) وللحجوزات القديمة. */
   @Column({ type: 'varchar', nullable: true }) balanceMethod?: 'cash_on_delivery' | 'online' | null;
+  /** لقطة عمولة التاجر وقت الحجز (أحمد 2026-12-09 — تأجير
+   *  السيارات باشتراك وعمولة): نفس قرار منتج 3 بتاع الطلبات —
+   *  حجز أُنشئ قبل تغيير النموذج/النسبة يفضل على لقطته (لا
+   *  رجعية). حجز قديم بلا لقطة (null) يُحسب بالشروط الحالية.
+   *  null = قبل الميزة أو بلا عمولة مستحقة. */
+  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true }) commissionRateSnapshot?: number | null;
+  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?: boolean | null;
   /** مبلغ العربون اللي اتحجز بيه (لقطة من التاجر وقت الإنشاء —
    *  للقاعة بييجي من المورد مش من هنا). NULL للكامل وللقاعة
    *  والطاولة وللحجوزات القديمة. */
@@ -1965,16 +2010,18 @@ export class AdCampaign {
   @Column({ type: 'varchar', nullable: true }) area?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   /** R35 F-Ads (D2-D5, D15) — the LISTING's own fields, distinct from
-   *  the campaign package `price` above. A classified/estate/car
-   *  listing is a free ad (package price 0) whose ITEM price lives in
-   *  `itemPrice`; before R35 the frontend sent price: 0 and no
-   *  description/contact/size at all, so buyers and the approving
-   *  owner saw no price, no description, the vendor's phone instead
-   *  of the seller's, and size null. Since R35 (D-05) a listing pays
-   *  the package price while creating like every other ad — there
-   *  are no free ads. `kind` separates a market listing from a
-   *  sponsored campaign, so a paid campaign's package price can never
-   *  render as an item's sale price (D15). */
+   *  the campaign package `price` above. A classified/car listing
+   *  pays the package price while creating like every other ad
+   *  (D-05); an estate listing is free — it publishes under the
+   *  vendor's subscription/commission, with no per-ad fee (the
+   *  estate listing fee was removed 2026-12-09 per Ahmed «شيلها من
+   *  الكود»). The ITEM price lives in `itemPrice`; before R35 the
+   *  frontend sent price: 0 and no description/contact/size at all,
+   *  so buyers and the approving owner saw no price, no description,
+   *  the vendor's phone instead of the seller's, and size null.
+   *  `kind` separates a market listing from a sponsored campaign, so
+   *  a paid campaign's package price can never render as an item's
+   *  sale price (D15). */
   @Column({ type: 'varchar', default: 'campaign' }) kind!: 'campaign' | 'listing';
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true }) itemPrice?: number | null;
   @Column({ type: 'text', nullable: true }) description?: string | null;
@@ -1995,34 +2042,14 @@ export class AdCampaign {
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
   @Column({ type: 'varchar', default: 'unpaid' }) paymentStatus!: AdPaymentStatus;
-  // R35 merge: one paymentStatus for both flows — F-Ads' creation
-  // receipt flow (unpaid -> receipt_submitted -> verified) and the
-  // estate listing-fee flow (unpaid -> receipt_submitted -> paid).
+  // One paymentStatus for the F-Ads creation receipt flow
+  // (unpaid -> receipt_submitted -> verified).
   /** R35 F-Ads (R35-SCOPE) — idempotency key for POST /ads. A retry
    *  or double-click re-sending the same key returns the original
    *  campaign instead of creating a duplicate campaign + duplicate
    *  ledger row. Unique (nulls exempt in Postgres). */
   @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
-  /** R35 (D-01) — PAID LISTING fee for real-estate listings (the brief's
-   *  "real estate has payment but NO booking": the payment is a fee to
-   *  publish the listing, owner-settable via AppConfig key
-   *  `estate_listing_fee`, snapshot at creation so a later config
-   *  change never reprices a submitted listing. Null = not an estate
-   *  listing; 0 = estate listing with no fee set (free, as today).
-   *  The listing stays unpublished until the fee is paid AND the owner
-   *  approves it — reviewAd refuses to approve while listingFee > 0
-   *  and paymentStatus !== 'paid'. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) listingFee?: number | null;
-  /** R35 (D-01) — the listing-fee receipt, mirroring the order/booking
-   *  receipt pattern (receiptNumber — the single column above — +
-   *  method + amount on the record, plus a PaymentReceipt row with
-   *  kind='ad'). */
-  @Column({ type: 'varchar', nullable: true }) receiptMethod?: string | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
-  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
    *  while creating the ad; the ad appears ONLY after owner approval).
    *  No gateway is connected — this is the manual/direct payment record
@@ -2859,6 +2886,34 @@ export class Banner {
 // period were paid out: one open-or-paid row per vendor + period.
 // ---------------------------------------------------------------------------
 export type SettlementStatus = 'review' | 'paid';
+/** كشف العمولة الشهري (أحمد 2026-12-09 — توضيح ثانٍ + مصفوفة الدفع):
+ *  «العمولة بتكون آخر كل شهر» — في آخر كل شهر يُنشأ لكل تاجر عليه
+ *  عمولة مستحقة كشفٌ بهذا الشهر والمبلغ المستحق لحظتها (الرصيد
+ *  المستحق كاملًا: المتراكم ناقص المدفوع، كما يحسبه ملخص الاشتراك)،
+ *  ويُشعَر التاجر به (إن كان المبلغ > 0 — قاعدة «الصفر = سكوت»).
+ *  الكشف «معلّق» حتى يدفع التاجر؛ كل دفعة عمولة مؤكدة تُخصم من
+ *  أقدم الكشوف المعلّقة أولًا (paidAmount/الحالة). وإن تأخر عن
+ *  الدفع أسبوعًا بعد الكشف، يُصعَّد الأمر للمالك أو المفوَّض (قرار
+ *  بشري — بلا إيقاف تلقائي أبدًا). يُنشئه synchronize؛ وهجرة SQL
+ *  هنا للتشغيل الحي (مع RLS). */
+@Entity('commission_statements')
+@Index(['vendorId'])
+@Index(['vendorId', 'period'], { unique: true })
+export class CommissionStatement {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  /** الشهر المحاسبي 'YYYY-MM' الذي أُنشئ عنه الكشف (الشهر المنتهي). */
+  @Column() period!: string;
+  /** العمولة المستحقة لحظة إنشاء الكشف (جنيه) — الرصيد المستحق كاملًا. */
+  @Column({ type: 'decimal', precision: 10, scale: 2 }) amount!: number;
+  /** ما سُدد من هذا الكشف حتى الآن (جنيه) — يُخصم من أقدم كشف أولًا. */
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) paidAmount!: number;
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'partial' | 'paid';
+  /** لحظة تصعيد التأخير للمالك/المفوَّض (null = لم يُصعَّد بعد). */
+  @Column({ type: 'timestamptz', nullable: true }) escalatedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
 @Entity('settlements')
 export class Settlement {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -3162,7 +3217,7 @@ export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, CommissionStatement, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,

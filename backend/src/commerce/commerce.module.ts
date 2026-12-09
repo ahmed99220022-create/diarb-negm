@@ -72,7 +72,14 @@ import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
+  isOrderCategorySlug, isNoPaymentCategorySlug,
+  isRentalCarsKind, isNoPaymentCarsVendor,
 } from '../commission';
+// دوال سعة الحجوزات النقية (ملف منفصل — شوف booking-capacity.ts).
+import {
+  minutesOf, BOOKING_HOLD_MS, isStaleAwaitingBooking,
+  resourceCapacity, capacityAllows, coerceBookingCapacity,
+} from '../booking-capacity';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
 import {
@@ -150,13 +157,6 @@ function addMinutes(t: string, mins: number) {
   const d = new Date(2000, 0, 1, h, m + mins);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
-/** R35 fix (S1-D2) — "HH:MM" -> minutes since midnight, for interval
- *  overlap maths (string comparison breaks when an end time wraps past
- *  midnight, e.g. 22:00 + 2h = "00:00"). */
-function minutesOf(t: string): number {
-  const [h, m] = String(t).split(':').map(Number);
-  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
-}
 function hhmmOf(mins: number): string {
   const m = ((mins % 1440) + 1440) % 1440;
   return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
@@ -171,27 +171,6 @@ function cairoTodayStr(): string {
 function cairoNowMinutes(): number {
   const n = new Date();
   return n.getHours() * 60 + n.getMinutes();
-}
-/** R35 fix (Fields D6 / D-19) — an unpaid booking holds its slot for
- *  24h only. ONE place owns the 24h rule: the clash check and the
- *  availability list both ignore a stale awaiting booking (the daily
- *  scheduler, F-Subs, cancels such rows for real; until it runs, the
- *  slot is already free here). */
-export const BOOKING_HOLD_MS = 24 * 3600 * 1000;
-/** سياسة دفع الحجوزات للتاجر (Ahmed 2026-12-08 20:24 + 20:26 + 20:29)
- *  — تلغي قاعدة «ملعب/دكتور = كامل بس» الصلبة من فرع
- *  fix-field-booking-fullpay (الفرع ده اتلغى واستُبدل بفرع
- *  fix-vendor-payment-policy): التاجر هو اللي يحدد من 4 اختيارات
- *  (online_full / cash_full / split_cash / split_online — انظر
- *  Vendor.paymentMode في entities.ts). الوضع الافتراضي لتاجر لسه
- *  محددش: كله أونلاين. stagedReceiptExpectation وstageConfirmedReceipt
- *  بيقروا الوضع من التاجر (أو من لقطة الحجز)، مش من نوع المورد. */
-export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | string | null }): boolean {
-  if (b.status !== 'awaiting_payment_confirmation') return false;
-  if (!b.createdAt) return false;
-  const t = b.createdAt instanceof Date ? b.createdAt.getTime() : Date.parse(String(b.createdAt));
-  if (Number.isNaN(t)) return false;
-  return Date.now() - t > BOOKING_HOLD_MS;
 }
 /** R35 fix (S9-D3) — the only order statuses PATCH /orders/:id/status
  *  may set. Anything else (incl. arbitrary strings) is a 400.
@@ -655,6 +634,16 @@ function validateOutingsSubtype(
   }
   return norm;
 }
+
+
+// ---------- أقسام بلا دفع (أحمد 2026-12-09 — 3 تعديلات) ----------
+// سلَج قسم التاجر من categoryId؛ null لو مفيش قسم مربوط.
+async function vendorCategorySlug(vendor: Vendor, categories: Repository<Category>): Promise<string | null> {
+  if (!vendor.categoryId) return null;
+  const cat = await categories.findOne({ where: { id: vendor.categoryId } });
+  return cat?.slug ?? null;
+}
+
 // Fix round 14 (B4 — note 22): hall pricing matrix. Seasons (northern
 // hemisphere, Egypt): winter Dec–Feb, spring Mar–May, summer Jun–Aug,
 // autumn Sep–Nov. Thursday costs MORE than any other day, every week
@@ -917,10 +906,17 @@ export class RejectReceiptDto {
 }
 export class CreateResourceDto {
   @IsString() categoryId!: string;
-  @IsString() type!: string; // field | table | doctor | hall | lesson | outings
+  @IsString() type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
   /** نوع مكان الألعاب (type='outings' بس): مفتاح معروف أو نص حر
    *  لنوع جديد (حتى 40 حرفًا)؛ غيرها 400. */
   @IsOptional() @IsString() subtype?: string | null;
+  /** سعة الحجوزات (أحمد 2026-12-09): أقصى عدد حجوزات متزامنة
+   *  في كل نص ساعة / كل ساعة. 1–50؛ null = الافتراضي 1.
+   *  الملاعب والتأجير دايمًا 1 (الخادم بيفرضها). لازم تتسجل هنا عشان
+   *  الـ ValidationPipe ميمسحهاش في POST /resources/vendor/:vendorId
+   *  قبل ما الخدمة تشوفها. */
+  @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?: number | null;
+  @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHour?: number | null;
   @IsString() nameAr!: string;
   @IsNumber() pricePerUnit!: number;
   /** Alias for pricePerUnit (the daytime rate) — the booking UI sends
@@ -2391,6 +2387,15 @@ export class CommerceService {
     const _cs = vendorClosedStatus(vendor, new Date());
     if (_cs.closed) {
       throw new BadRequestException(_cs.messageAr ?? 'المحل مغلق حاليًا ولا يستقبل طلبات');
+    }
+    // أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع): الطلب من تاجر
+    // في قسم مش بيبيع منتجات أونلاين مرفوض — العميل يتواصل مع
+    // صاحب النشاط مباشرة. ده بيقفل بيع السيارات من السلة (العرض
+    // تواصل فقط زي العقارات) وكل أقسام بلا دفع (عقارات/وظائف/
+    // حكومية/مبوبة/أخبار)؛ أقسام الحجز (ملاعب/أطباء/مناسبات/
+    // خروجات/تعليم/خدمات/نقل) بتتباع عبر الحجز مش السلة.
+    if (!isOrderCategorySlug(await vendorCategorySlug(vendor, this.categories))) {
+      throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
     }
     // R61 — an order needs a reachable mobile: the ACCOUNT phone must
     // exist to create an order (legacy email-only accounts have none).
@@ -7530,6 +7535,29 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
+    // الجديد لا ينشئ موردًا قابلًا للحجز قبل تأكيد دفع أول اشتراك —
+    // المالك مستثنى.
+    if (user.role !== 'admin') await this.people.assertFirstSubscriptionPaid(vendorId);
+    // أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع + تقسيم
+    // السيارات): تاجر في قسم بلا دفع مبيعملش مورد قابل للحجز
+    // (الحجز مدفوع). **استثناء واحد: تأجير السيارات** — التاجر
+    // بتاع التأجير بيعمل مورد تأجير ('rental') بس، وممنوع عليه
+    // أي نوع تاني؛ وتاجر سيارات غير تأجير مبيعملش مورد أصلًا.
+    // نوع 'rental' نفسه محجوز لتاجر تأجير سيارات بس.
+    const vendorSlug = await vendorCategorySlug(v, this.categories);
+    if (dto.type === 'rental') {
+      if (vendorSlug !== 'cars' || !isRentalCarsKind(v.carsKind)) {
+        throw new BadRequestException('مورد التأجير لتاجر تأجير سيارات بس');
+      }
+    } else if (isNoPaymentCategorySlug(vendorSlug)) {
+      throw new BadRequestException('هذا القسم بلا حجز داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+    }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): المورد القابل للحجز في
+    // قسم نشاطه بس.
+    if (dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المورد لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
+    }
     const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number; doctorSettings?: Record<string, unknown> };
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
@@ -7548,7 +7576,17 @@ export class CommerceService {
       : dto.subtype !== undefined
         ? validateOutingsSubtype(dto, false)
         : undefined;
-    const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, subtype: outingsSubtype ?? null, ...doctor }));
+    // سعة الحجوزات (أحمد 2026-12-09): 1–50؛ الملاعب دايمًا null
+    // (= 1 عبر resourceCapacity — المنع للملاعب بس)؛ التأجير
+    // دايمًا null برضه (= 1 حجز في اليوم — عربية واحدة).
+    const capHalf = dto.type === 'field' || dto.type === 'rental' ? null : coerceBookingCapacity(dto.maxBookingsPerHalfHour, 'maxBookingsPerHalfHour');
+    const capHour = dto.type === 'field' || dto.type === 'rental' ? null : coerceBookingCapacity(dto.maxBookingsPerHour, 'maxBookingsPerHour');
+    // تأجير السيارات (أحمد 2026-12-09): السعر اليومي إجباري
+    // (> 0) — هو اللي بيتحجز بيه اليوم كامل.
+    if (dto.type === 'rental' && !(Number(pricePerUnit) > 0)) {
+      throw new BadRequestException('سعر إيجار اليوم إجباري وأكبر من صفر');
+    }
+    const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, subtype: outingsSubtype ?? null, maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour, ...doctor }));
     return presentResource(saved);
   }
   /** Owner (or the vendor himself) updates a resource — price, day/night
@@ -7563,6 +7601,10 @@ export class CommerceService {
     if (!r) throw new NotFoundException('Resource not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('Not your resource');
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل مورد لقسم تاني مرفوض.
+    if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
+    }
     if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('Price must be >= 0');
     if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null && dto.dayPricePerUnit < 0) {
       throw new BadRequestException('Day price must be >= 0');
@@ -7629,6 +7671,18 @@ export class CommerceService {
       (rest as Partial<CreateResourceDto>).subtype = validateOutingsSubtype(
         rest as Partial<CreateResourceDto>, r.type === 'outings',
       );
+    }
+    // سعة الحجوزات (أحمد 2026-12-09): 1–50؛ null تمسح للافتراضي
+    // (1). الملاعب دايمًا null (= 1 عبر resourceCapacity) مهما اتبعت؛
+    // التأجير زيها (عربية واحدة في اليوم).
+    if ((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour !== undefined
+      || (rest as Partial<CreateResourceDto>).maxBookingsPerHour !== undefined) {
+      (rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour = r.type === 'field' || r.type === 'rental'
+        ? null
+        : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour, 'maxBookingsPerHalfHour');
+      (rest as Partial<CreateResourceDto>).maxBookingsPerHour = r.type === 'field' || r.type === 'rental'
+        ? null
+        : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHour, 'maxBookingsPerHour');
     }
     const doctor = validateDoctorSettings(dto, r.type === 'doctor', r.followUpCount, r.followUpPrices, r.workingHours);
     Object.assign(r, rest, doctor);
@@ -7766,6 +7820,22 @@ export class CommerceService {
     // vendorClosed=true، وcreateBooking بيقفلها على الخادم برضه.
     const _availVendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     const _vendorDayClosed = _availVendor ? vendorClosedOnDate(_availVendor, date) : { closed: false, reasonAr: null };
+    // سعة الحجوزات (أحمد 2026-12-09): الساعة «محجوزة» في الواجهة
+    // لما حجز ساعة يبدأ فيها يخالف السعة (مش لما يكون فيها أي حجز
+    // — ده كان المنع القديم للكل، وبقى للملاعب بس بسعة 1).
+    const cap = resourceCapacity(r);
+    const liveBooked = booked.filter((b) => !isStaleAwaitingBooking(b));
+    const bookedCountsByHour: Record<string, number> = {};
+    for (let h = 0; h < 24; h++) {
+      let n = 0;
+      for (const b of liveBooked) {
+        const sMin = minutesOf(b.startTime);
+        let eMin = b.endTime ? minutesOf(b.endTime) : sMin + (b.hoursCount || 1) * 60;
+        if (eMin <= sMin) eMin += 1440;
+        if (sMin < (h + 1) * 60 && h * 60 < eMin) n++;
+      }
+      bookedCountsByHour[String(h).padStart(2, '0')] = n;
+    }
     return {
       resourceId, date, workingHours: r.workingHours ?? null,
       slotMinutes: r.workingHours?.slotMinutes ?? 60,
@@ -7773,6 +7843,10 @@ export class CommerceService {
       dayPricePerUnit: Number(r.pricePerUnit),
       nightPricePerUnit: r.nightPricePerUnit != null ? Number(r.nightPricePerUnit) : null,
       nightFromHour: r.nightFromHour ?? 18,
+      // سعة الحجوزات الفعالة (أحمد 2026-12-09): الملاعب 1/1 دايمًا.
+      maxBookingsPerHalfHour: cap.half,
+      maxBookingsPerHour: cap.hour,
+      bookedCountsByHour,
       // Fix round 6, I3 — tells the widget whether a night rate is
       // CONFIGURED at all: null nightPricePerUnit means "no night rate",
       // not "prices failed to load" (doctor/table resources have none
@@ -7785,18 +7859,21 @@ export class CommerceService {
       // hour as free. Derived from startTime + endTime (healed to
       // hoursCount when endTime is missing); end <= start wraps past
       // midnight and is treated as next-day.
+      // أحمد 2026-12-09: الساعة «محجوزة» لما حجز ساعة يبدأ فيها
+      // يخالف السعة (capacityAllows) — للملاعب (سعة 1) ده نفس
+      // التوسيع القديم؛ لغيرها الساعة تفضل متاحة لحد ما تتملي.
       bookedStartTimes: (() => {
-        const out: string[] = [];
-        for (const b of booked) {
-          // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold no
-          // longer blocks the hour; the scheduler cancels the row.
-          if (isStaleAwaitingBooking(b)) continue;
-          const sMin = minutesOf(b.startTime);
-          let eMin = b.endTime ? minutesOf(b.endTime) : sMin + (b.hoursCount || 1) * 60;
-          if (eMin <= sMin) eMin += 1440;
-          for (let m = sMin; m < eMin; m += 60) out.push(hhmmOf(m));
+        // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
+        // كامل — أي حجز حي في اليوم ده بيقفل اليوم كله (كل الساعات
+        // الـ 24) في الواجهة، مش ساعة الاستلام بس.
+        if (r.type === 'rental' && liveBooked.length > 0) {
+          return Array.from({ length: 24 }, (_, h) => hhmmOf(h * 60));
         }
-        return [...new Set(out)].sort();
+        const out: string[] = [];
+        for (let h = 0; h < 24; h++) {
+          if (!capacityAllows(liveBooked, h * 60, h * 60 + 60, cap.half, cap.hour)) out.push(hhmmOf(h * 60));
+        }
+        return out;
       })(),
       /* R35 (D6) — hours the doctor switched off in his panel: the
          booking widget must not offer them, and createBooking rejects
@@ -8726,8 +8803,20 @@ export class CommerceService {
     // R35-HALLS (D-04): a hall is sold per day/night PERIOD, not per
     // hour — the matrix price is ONE period price, so hoursCount is
     // forced to 1 for halls (a client-sent 3 used to charge 3x the
-    // quoted period price).
-    const hours = r.type === 'hall' ? 1 : (dto.hoursCount ?? 1);
+    // quoted period price). Rental cars (أحمد 2026-12-09) are the
+    // same shape: ONE day at the daily rate, never hours — a
+    // client-sent hoursCount is ignored, and the vendor behind the
+    // resource MUST be a rental cars vendor (a stale/changed row
+    // must never take a rental booking).
+    if (r.type === 'rental') {
+      if (isNoPaymentCarsVendor(vendor)) {
+        throw new BadRequestException('مورد التأجير ده لتاجر تأجير سيارات بس — نوع نشاط التاجر اتغيّر');
+      }
+      if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+        throw new BadRequestException('date is required as YYYY-MM-DD');
+      }
+    }
+    const hours = r.type === 'hall' || r.type === 'rental' ? 1 : (dto.hoursCount ?? 1);
     // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
     // offers 1–3 hours, and an unbounded count could book a whole day.
     if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
@@ -8873,6 +8962,18 @@ export class CommerceService {
     // the merge reconciles). totalPrice above is the per-hour matrix
     // sum; depositPaid stays 0 here until that diff lands.
 
+    // قرار منتج 3 — لقطة شروط عمولة التاجر وقت إنشاء الحجز (النسبة
+    // الفعالة + هل تستحق): تغيير النموذج/النسبة لاحقًا لا يرجّع على
+    // الحجوزات القديمة — كل حجز يفضل على لقطته (أحمد 2026-12-09 —
+    // تأجير السيارات باشتراك وعمولة).
+    const bkGlobalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+      ?? await this.config.findOne({ where: { key: 'commission_global' } });
+    const bkSnapRate = effectiveCommissionPercentForModel(
+      vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
+      vendor.commissionExplicit, parseGlobalCommissionRate(bkGlobalPctRow?.value),
+    );
+    const bkSnapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
+
     try {
       const created = await this.ds.transaction(async (tx) => {
         // R35-HALLS (D-03): a hall is sold per day/night period. Two
@@ -8904,21 +9005,51 @@ export class CommerceService {
         // startTime) stays as the same-start backstop; a true DB
         // exclusion constraint would need a range column + migration,
         // so the lock + check is the backstop that ships here).
+        // أحمد 2026-12-09 (3 تعديلات): المنع ده للملاعب بس —
+        // «الملاعب فقط هي اللي ممنوع حجز مزدوج لنفس الوقت». باقي
+        // الأنواع بفحص السعة (resourceCapacity): صاحب النشاط بيحدد
+        // عدد الحجوزات لكل نص ساعة ولكل ساعة. قاعدة فترة القاعة
+        // (hall period) فوق فضلت زي ما هي — هي بتمنع حجزين في نفس
+        // الفترة حتى لو في أوقات مختلفة، مش حجز مزدوج لنفس الوقت.
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${dto.date}`]);
         const live = await tx.find(Booking, {
           where: { resourceId: r.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },        });
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
-        for (const ex of live) {
-          // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold
-          // does not block the slot.
-          if (isStaleAwaitingBooking(ex)) continue;
-          const exStart = minutesOf(ex.startTime);
-          let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
-          if (exEnd <= exStart) exEnd += 1440;
-          if (startMin < exEnd && exStart < endMin) {
-            throw new ConflictException('This time slot is already booked');
+        if (r.type === 'rental') {
+          // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
+          // كامل — أي حجز حي (مؤكد أو في انتظار تأكيد الدفع، غير
+          // بايت) في نفس اليوم بيمنع حجز تاني لنفس العربية في نفس
+          // اليوم، بأي وقت استلام. القراءة دي تحت القفل الاستشاري
+          // (booking:<resource>:<date>) فحجزين متزامنين لنفس اليوم
+          // مبيعدّوش مع بعض.
+          if (live.some((b) => !isStaleAwaitingBooking(b))) {
+            throw new ConflictException('هذه السيارة محجوزة بالفعل في هذا اليوم — اختر يومًا آخر');
+          }
+        } else if (r.type === 'field') {
+          for (const ex of live) {
+            // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold
+            // does not block the slot.
+            if (isStaleAwaitingBooking(ex)) continue;
+            const exStart = minutesOf(ex.startTime);
+            let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
+            if (exEnd <= exStart) exEnd += 1440;
+            if (startMin < exEnd && exStart < endMin) {
+              throw new ConflictException('This time slot is already booked');
+            }
+          }
+        } else {
+          const cap = resourceCapacity(r);
+          if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
+            throw new ConflictException({
+              statusCode: 409,
+              message: 'هذه الفترة مكتملة — وصلت للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+              error: 'Conflict',
+              reason: 'resource_capacity_reached',
+              maxBookingsPerHalfHour: cap.half,
+              maxBookingsPerHour: cap.hour,
+            });
           }
         }
         // Fix round 14 — a follow-up booking is priced at THIS
@@ -8960,6 +9091,9 @@ export class CommerceService {
         const b = tx.create(Booking, {
           bookingNumber: orderNumber('BK'),
           userId: user.id, resourceId: r.id,
+          // لقطة نوع المورد (أحمد 2026-12-09): القيد الفريد
+          // الجزئي للملاعب بس بيعتمد عليها.
+          resourceType: r.type,
           // Finish-line DATA (orphan bookings) — a resource booking
           // used to be created with vendorId NULL (the vendor was
           // only derivable from the resource), so every resource
@@ -8980,6 +9114,11 @@ export class CommerceService {
           // عربون من نوعها — القاعة من المورد، والطاولة إجماليها هو
           // العربون). كله-كاش: الحجز مؤكد من إنشائه والدفع معلّق كاش
           // عند الحضور (pending_cod) — مفيش إيصال أونلاين أصلًا.
+          // لقطة عمولة التاجر وقت الحجز (أحمد 2026-12-09 — تأجير
+          // السيارات باشتراك وعمولة): نفس قرار منتج 3 بتاع الطلبات —
+          // تغيير النموذج/النسبة بعد الحجز مبيغيّرش عمولة الحجز ده.
+          commissionRateSnapshot: bkSnapRate,
+          commissionAccruesSnapshot: bkSnapAccrues,
           paymentMode: bkMode,
           balanceMethod: balanceMethodForMode(bkMode),
           vendorDepositAmount: isSplitPaymentMode(bkMode) && r.type !== 'hall' && r.type !== 'table'
@@ -9065,6 +9204,13 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no service bookings
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    // أحمد 2026-12-09 (3 تعديلات + تعديل الصيانة — أقسام بلا دفع):
+    // حجز خدمة لتاجر في قسم بلا دفع مرفوض (عقارات/وظائف/حكومية/
+    // مبوبة/أخبار/سيارات بيعًا وصيانةً — «حتى الصيانة زيها برده»).
+    // صيانة المنازل (home-services) مش في القايمة — حجزها مدفوع مقصود.
+    if (isNoPaymentCategorySlug(await vendorCategorySlug(vendor, this.categories))) {
+      throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+    }
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
     // cannot pay ONLINE, so he cannot book a vendor whose policy needs
     // online payment. A cash_full vendor takes NO online money — the
@@ -9155,6 +9301,16 @@ export class CommerceService {
         }
       }
     }
+    // قرار منتج 3 — لقطة شروط عمولة التاجر وقت إنشاء حجز الخدمة
+    // (نفس createBooking): تغيير النموذج/النسبة لاحقًا لا يرجّع
+    // على الحجوزات القديمة.
+    const svcGlobalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+      ?? await this.config.findOne({ where: { key: 'commission_global' } });
+    const svcSnapRate = effectiveCommissionPercentForModel(
+      vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
+      vendor.commissionExplicit, parseGlobalCommissionRate(svcGlobalPctRow?.value),
+    );
+    const svcSnapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
     const row = {
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
@@ -9163,6 +9319,8 @@ export class CommerceService {
       // سياسة الدفع (لقطة — نفس createBooking): حجوزات الخدمة بلا
       // مورد، فعربون التاجر يسري عليها في التقسيم.
       paymentMode: svcMode,
+      commissionRateSnapshot: svcSnapRate,
+      commissionAccruesSnapshot: svcSnapAccrues,
       balanceMethod: balanceMethodForMode(svcMode),
       vendorDepositAmount: isSplitPaymentMode(svcMode) ? Number(vendor.depositAmount ?? 0) || null : null,
       status: (svcMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation') as 'confirmed' | 'awaiting_payment_confirmation',
@@ -9175,6 +9333,13 @@ export class CommerceService {
       payDetailsSnapshot: { details: vendor.paymentDetails ?? {}, enabled: vendor.enabledPaymentMethods ?? null },
       notes: dto.notes,
     };
+    // أحمد 2026-12-09 (3 تعديلات): قفل المعلم الصلب بقى فحص سعة —
+    // المعلم (كمورّد دروس) يقدر يحدد عدد الحجوزات لكل نص ساعة
+    // ولكل ساعة (مثال: درس جماعي)؛ الافتراضي 1 زي قبل.
+    const lessonResForCap = isLesson
+      ? await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } })
+      : null;
+    const lessonCap = lessonResForCap ? resourceCapacity(lessonResForCap) : { half: 1, hour: 1 };
     let created = isLesson
       ? await this.ds.transaction(async (tx) => {
           // Serialise concurrent lesson bookings for this vendor+date.
@@ -9183,17 +9348,23 @@ export class CommerceService {
             where: { vendorId: vendor.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
           });
           const sMin = minutesOf(startTime);
-          const eMin = minutesOf(endTime);
-          for (const ex of live) {
-            if (isStaleAwaitingBooking(ex)) continue;
-            const exS = minutesOf(ex.startTime);
-            let exE = ex.endTime ? minutesOf(ex.endTime) : exS + (ex.hoursCount || 1) * 60;
-            if (exE <= exS) exE += 1440;
-            if (sMin < exE && exS < eMin) {
-              throw new ConflictException('This lesson time is already booked for this teacher');
-            }
+          const eMinRaw = minutesOf(endTime);
+          const eMin = eMinRaw <= sMin ? eMinRaw + 1440 : eMinRaw;
+          if (!capacityAllows(live, sMin, eMin, lessonCap.half, lessonCap.hour)) {
+            throw new ConflictException(
+              lessonCap.half === 1 && lessonCap.hour === 1
+                ? 'This lesson time is already booked for this teacher'
+                : {
+                    statusCode: 409,
+                    message: 'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+                    error: 'Conflict',
+                    reason: 'lesson_capacity_reached',
+                    maxBookingsPerHalfHour: lessonCap.half,
+                    maxBookingsPerHour: lessonCap.hour,
+                  },
+            );
           }
-          const b = tx.create(Booking, row);
+          const b = tx.create(Booking, { ...row, resourceType: 'lesson' });
           await tx.save(b);
           return b;
         })

@@ -3,10 +3,12 @@
  *  reports can never disagree about them.
  *
  *  The model (Ahmed 2026-11-26, fixed at 10%, adjustable any time,
- *  owner-only): commission accrues ONLY on online product orders, so
- *  only the six sections whose vendors sell products online can carry
- *  a % above 0 (the D-8 gate in setVendorTerms enforces this). The
- *  global rate is the server-side DEFAULT for a buy-online vendor
+ *  owner-only): commission accrues ONLY where money is collected
+ *  in-app (online product orders + car-rental bookings). Ahmed
+ *  2026-12-09: the owner may set ANY % on ANY section (the D-8
+ *  gate in setVendorTerms is gone) — on sections with no accruing
+ *  transactions the % is stored as his chosen term but accrues 0.
+ *  The global rate is the server-side DEFAULT for a buy-online vendor
  *  approved without an explicit % (persisted in AppConfig key
  *  `global_commission_rate`, { percent }, seeded at 10, editable via
  *  POST /admin/config). It is applied ONCE, at approval time
@@ -32,10 +34,14 @@ export const GLOBAL_COMMISSION_RATE_KEY = 'global_commission_rate';
  *  - 'subscription' — subscription dues accrue, commission NEVER
  *    accrues (effective % = 0 in reports and in owed);
  *  - 'commission' — NO subscription row / dues / reminders /
- *    suspension; commission accrues on buy-online orders only;
+ *    suspension; commission accrues on buy-online orders (+ car
+ *    rental bookings) only;
  *  - 'both' — both accrue.
- *  Booking sections (non-order categories) MUST be 'subscription'
- *  (the terms endpoints 400 anything else, commission % forced 0).
+ *  Ahmed 2026-12-09: the model is the owner's free choice for
+ *  EVERY vendor in EVERY section (subscription / commission /
+ *  both, any amount may be 0) — the old booking-section gate is
+ *  gone. Default for used/new/workshop cars (and other no-payment
+ *  sections) is 'subscription' with commission 0.
  *  Default 'subscription' = today's behaviour for every existing
  *  vendor (added by synchronize, no SQL migration). */
 export const REVENUE_MODELS = ['subscription', 'commission', 'both'] as const;
@@ -82,6 +88,68 @@ export function effectiveCommissionPercentForModel(
 // هل هذا القسم يبيع منتجات أونلاين (فيمكن أن تستحق عليه عمولة)؟
 export function isOrderCategorySlug(slug?: string | null): boolean {
   return !!slug && (ORDER_CATEGORY_SLUGS as readonly string[]).includes(slug);
+}
+
+/** أقسام بلا دفع عميل داخل التطبيق (أحمد 2026-12-09 — 3 تعديلات +
+ *  تعديل الصيانة + تقسيم السيارات): العقارات (إعلان + تواصل + طلب
+ *  معاينة مجاني)، الوظائف (تقديم + CV + رقم تواصل)، الحكومية
+ *  (دليل إرشادي — والكود كان يحظر البيع فيها أصلًا)، المبوبة
+ *  (إعلان + تواصل)، الأخبار (قراءة فقط)، السيارات بيعًا (مستعملة
+ *  وجديدة) وصيانةً (ورش — إعلان + تواصل مباشرة — «حتى الصيانة
+ *  زيها برده»). **استثناء واحد داخل السيارات: التأجير مدفوع**
+ *  (حجز بسياسة دفع التاجر، اشتراك وعمولة) — فبوابات الدفع لازم
+ *  تفرّق بنوع نشاط السيارات (isNoPaymentCarsVendor) مش بالقسم
+ *  بس. صيانة المنازل (home-services) مش في القايمة دي — حجزها
+ *  مدفوع مقصود. إيراد المنصة من تاجر القسم ده اشتراكه/عمولته
+ *  حسب تحديد المالك عند الموافقة — مفيش رسم نشر لكل إعلان
+ *  (أحمد 2026-12-09). */
+// أقسام بلا دفع داخل التطبيق — العميل يتواصل مع صاحب النشاط مباشرة.
+export const NO_PAYMENT_CATEGORY_SLUGS = [
+  'real-estate', 'jobs', 'government', 'classifieds', 'news', 'cars',
+] as const;
+
+/** True when the section takes no customer payment inside the app. */
+// هل القسم بلا دفع داخل التطبيق؟
+export function isNoPaymentCategorySlug(slug?: string | null): boolean {
+  return !!slug && (NO_PAYMENT_CATEGORY_SLUGS as readonly string[]).includes(slug);
+}
+
+/** قسم السيارات — الأنواع الفرعية الأربعة (أحمد 2026-12-09):
+ *  مستعملة للبيع / جديدة للبيع / تأجير / ورش صيانة. التاجر صف
+ *  واحد لكل نشاط، فالنوع على صف التاجر نفسه (Vendor.carsKind).
+ *  null = قديم/غير محدد = يُعامل معاملة المستعملة (تواصل بس). */
+// أنواع أنشطة السيارات الأربعة — القيم المخزنة في Vendor.carsKind.
+export const CARS_KINDS = ['used', 'new', 'rental', 'workshop'] as const;
+export type CarsKind = (typeof CARS_KINDS)[number];
+
+/** True when this is a valid cars-subtype value. */
+export function isCarsKind(v: unknown): v is CarsKind {
+  return typeof v === 'string' && (CARS_KINDS as readonly string[]).includes(v);
+}
+
+/** True when the vendor is a car-rental activity — the ONLY paid
+ *  kind inside the cars section (bookings under the vendor's payment
+ *  policy, subscription + commission). Every other cars kind
+ *  (used / new / workshop / null legacy) is contact-only. */
+export function isRentalCarsKind(kind?: string | null): boolean {
+  return kind === 'rental';
+}
+
+/** True when this vendor takes NO customer payment inside the app
+ *  even though his section is cars: used / new / workshop / legacy.
+ *  A rental cars vendor DOES take payment (bookings). */
+export function isNoPaymentCarsVendor(vendor: { carsKind?: string | null } | null | undefined): boolean {
+  return !isRentalCarsKind(vendor?.carsKind);
+}
+
+/** True when commission can accrue on this vendor's activity:
+ *  online product sections (orders) + car rental (bookings collect
+ *  money under the vendor's payment policy). On every other section
+ *  the owner may still CHOOSE any model / % (Ahmed 2026-12-09) —
+ *  it just accrues 0 there, since no in-app collection exists.
+ *  Used by applyCommissionDefault (the server-side default %). */
+export function commissionCanAccrueForSection(slug?: string | null, carsKind?: string | null): boolean {
+  return isOrderCategorySlug(slug) || (slug === 'cars' && isRentalCarsKind(carsKind));
 }
 
 /** Parse a stored global_commission_rate AppConfig value ({ percent });

@@ -225,11 +225,15 @@ describe('fix-finance-reports-complete', () => {
     expect(status).toBe(200);
     expect(Number(d.totals?.commissionSettled ?? 0)).toBe(commissionPaidAmount);
     expect(commissionPaidAmount).toBeGreaterThan(0);
-    // معادلة الربح لم تتغير: العمولة المسددة إخبارية لا تُطرح.
+    // معادلة الربح (قرار أحمد 2026-12-08، d46ad2b): عمولة التجار إيراد
+    // لا مصروف — الربح = مدفوع + اشتراك + إعلانات − مسترد − تكاليف −
+    // عمولة موظفين؛ وعمولة التجار (شريحة إخبارية من «المدفوع») لا
+    // تُطرح ولا تُضاف مرة ثانية. الصيغة القديمة هنا كانت تطرح
+    // t.commission فكانت تخالف القرار (الربح 700 لا 680).
     const t = d.totals;
     expect(Number(t.profit)).toBe(
       Number(t.paid) + Number(t.subscription) + Number(t.adRevenue)
-      - Number(t.commission) - Number(t.refunded) - Number(t.costs),
+      - Number(t.refunded) - Number(t.costs) - Number(t.employeeCommission ?? 0),
     );
     const commRow = (d.byVendor as any[]).find((r) => r.id === commVendor.vendorId);
     expect(commRow).toBeTruthy();

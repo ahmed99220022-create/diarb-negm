@@ -22,13 +22,14 @@ import {
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
-  ESTATE_AD_TYPES, DIRECT_PAYMENT_METHODS, NewsItem,
+  ESTATE_AD_TYPES, CARS_SALE_AD_TYPES, NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
   RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
+import { PeopleModule, PeopleService } from '../people/people.module';
+import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
-import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
@@ -67,16 +68,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *  «مدفوع» fact the frontend labels from (not receipt evidence).
  *  The owner and the ad's own creator/vendor still read the full row
  *  (their own receipt flow screens need it). */
-function publicAd(a: AdCampaign): Record<string, unknown> {
+function publicAd(a: AdCampaign, contactVisible = false): Record<string, unknown> {
   const {
     receiptNumber: _rn, paymentMethod: _pm, receiptMethod: _rm,
     receiptAmount: _ra, receiptStatus: _rs, receiptSubmittedAt: _rsa,
     receiptConfirmedAt: _rca, idempotencyKey: _ik, createdById: _cb,
-    reviewedBy: _rb, reviewNote: _rnote, ...rest
+    reviewedBy: _rb, reviewNote: _rnote, contactPhone: _cp, ...rest
   } = a as AdCampaign & Record<string, unknown>;
   void _rn; void _pm; void _rm; void _ra; void _rs; void _rsa;
-  void _rca; void _ik; void _cb; void _rb; void _rnote;
-  return rest;
+  void _rca; void _ik; void _cb; void _rb; void _rnote; void _cp;
+  // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
+  // في الإعلان لا يظهر للضيف أبدًا — null + contactVisible: false؛
+  // أي مسجَّل يشوفه زي قبل كده.
+  return { ...rest, contactPhone: contactVisible ? a.contactPhone : null, contactVisible };
 }
 /** Fix round 6, I3 — same end-time math as CommerceService
  *  (presentBooking): duration + healed endTime for the unified
@@ -184,9 +188,10 @@ export class CreateAdDto {
    *  rejects a mismatch (400). Kept in the DTO so older callers'
    *  payloads still validate; the value is checked, never used. */
   @IsNumber() price!: number;
-  /** Amount the customer paid while creating the ad (the app's ad packages
-   *  are 150 EGP weekly / 500 EGP monthly). Recorded with the payment time;
-   *  the ad still stays hidden until the owner approves it. */
+  /** Amount the customer paid while creating the ad (the app's single
+   *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
+   *  with the payment time; the ad still stays hidden until the owner
+   *  approves it. */
   @IsOptional() @IsNumber() paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
@@ -313,7 +318,10 @@ export class OpsService {
     @InjectRepository(RefundRequest) private refunds: Repository<RefundRequest>,
     @InjectRepository(EmployeeCommissionRate) private empCommRates: Repository<EmployeeCommissionRate>,
     @InjectRepository(EmployeeCommissionPayment) private empCommPayments: Repository<EmployeeCommissionPayment>,
-    @InjectDataSource() private ds: DataSource,  ) {}
+    @InjectDataSource() private ds: DataSource,
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): حارس النشر
+    // في createAd — الحكم من دفتر PeopleService، لا من حقل يدوي.
+    private people: PeopleService,  ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     // FINISH-LINE (notifications-audit — fill-test sender labels):
@@ -988,31 +996,14 @@ export class OpsService {
     };
   }
 
-  // ---------------- ADS & SPONSORSHIP (§14) ----------------  // R35 (D-01) — real-estate PAID LISTING fee. The brief's "real estate
-  // has payment but NO booking" is a fee to publish the listing: the
-  // amount is owner-settable (AppConfig `estate_listing_fee`,
-  // {amount}; absent or 0 = no fee, listings behave exactly as today).
-  // The fee is paid to the OWNER (the platform), never to a vendor, so
-  // the receipt is confirmed by the owner — not by the listing vendor.
-  // Payment details shown to the poster come ONLY from the owner-payee
-  // config (`owner_payee_details`, written by the D-61 owner-payee
-  // settings UI); when it is absent the frontend shows "not configured
-  // yet" — details are never fabricated (D-48).
-  private async estateListingFee(): Promise<number> {
-    const row = await this.config.findOne({ where: { key: 'estate_listing_fee' } });
-    const amount = (row?.value as { amount?: unknown } | null | undefined)?.amount;
-    return typeof amount === 'number' && Number.isFinite(amount) && amount > 0 ? amount : 0;
-  }
-  private async ownerPayeeDetails(): Promise<PaymentDetails | null> {
-    const row = await this.config.findOne({ where: { key: 'owner_payee_details' } });
-    const v = row?.value as PaymentDetails | null | undefined;
-    return v && typeof v === 'object' ? v : null;
-  }
-  /** Public read of the estate listing fee + the owner's registered
-   *  payment details (only the methods he actually registered). */
-  async getEstateListingFee() {
-    return { fee: await this.estateListingFee(), payee: await this.ownerPayeeDetails() };
-  }
+  // ---------------- ADS & SPONSORSHIP (§14) ----------------
+  // ملاحظة (أحمد 2026-12-09 «شيلها من الكود»): رسم نشر إعلان العقارات
+  // (AppConfig `estate_listing_fee`) اتشال خالص من الكود — إعلانات
+  // العقارات بتنشر تحت نموذج اشتراك/عمولة التاجر العادي، من غير أي رسم
+  // لكل إعلان. اللي فضل زي ما هو: باقة الإعلانات D-05 (200 جنيه شهري —
+  // باقة واحدة، أحمد 2026-12-09) للإعلانات غير العقارية، والحملات
+  // المموّلة (باقة + مدة + اعتماد المالك)، وبوابة الدفع D-05 في reviewAd
+  // (معفية منها العقارات).
   /** True iff this ad is a real-estate listing: its section is the
    *  real-estate category, or its type is one of the estate form's
    *  five types. */
@@ -1024,20 +1015,35 @@ export class OpsService {
     }
     return false;
   }
-  /** R35 (D-01) — receipt-input validation, mirroring CommerceService's
-   *  validateReceiptInput, but the method must be one of the DIRECT
-   *  (non-cash) methods: a listing fee is a transfer, never cash. */
-  private validateAdReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
-    if (!b || typeof b.method !== 'string' || !DIRECT_PAYMENT_METHODS.includes(b.method as PaymentMethod)) {
-      throw new BadRequestException('طريقة الدفع يجب أن تكون تحويلًا مباشرًا (محفظة، إنستاباي، تحويل بنكي)');
+  /** إعلان بيع بلا رسم نشر (أحمد 2026-12-09 — تقسيم السيارات):
+   *  عقارات (isEstateListing) + بيع سيارات مستعملة/جديدة — تواصل
+   *  بس، بلا رسم لكل إعلان زي العقارات (معفية من باقة D-05) تحت
+   *  اشتراك التاجر — التواصل مجاني للعميل. القاعدة: بتاجر — نوع
+   *  نشاطه مستعملة/جديدة (وقسم الإعلان السيارات أو بلا قسم)؛ بلا
+   *  تاجر (إعلان مقيم) — نوع بيع سيارات أو قسم السيارات. تاجر
+   *  تأجير/ورشة أو قسم تاني = مش معفي (D-05 عادي). */
+  private async isFreeListing(dto: { targetSectionId?: string | null; adType?: string | null; vendorId?: string | null }): Promise<boolean> {
+    if (await this.isEstateListing(dto)) return true;
+    const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+    if (dto.vendorId) {
+      const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
+      if (v && carsCat && v.categoryId === carsCat.id) {
+        // تاجر قسم سيارات فعلًا: نوعه هو اللي يقرر — مستعملة/جديدة
+        // بلا رسم (بلا نوع قديم = مستعملة)، تأجير/ورشة مش معفية.
+        const kind = v.carsKind ?? 'used';
+        if (kind !== 'used' && kind !== 'new') return false;
+        return !dto.targetSectionId || dto.targetSectionId === carsCat.id;
+      }
+      // تاجر قسم تاني — منهم نشاط «الإعلانات المبوبة» المشترك اللي
+      // بتتسجّل تحته قوائم الأهالي بلا تاجر (carsKind null): نوعه مش
+      // سيارات أصلًا، فبنقع على إشارتي النوع/القسم تحت بدل ما نرجّع
+      // false على طول (كان بيكسّر اعتماد إعلانات المستعملة/الجديدة
+      // في reviewAd رغم إن إنشاءها اتعامل مجاني).
+      // صف التاجر مش موجود (اتمسح): نفس الوقوع تحت.
     }
-    if (typeof b.receiptNumber !== 'string' || !b.receiptNumber.trim() || b.receiptNumber.trim().length > 64) {
-      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا)');
-    }
-    if (typeof b.amount !== 'number' || !Number.isFinite(b.amount) || b.amount < 0) {
-      throw new BadRequestException('المبلغ يجب أن يكون رقمًا أكبر من أو يساوي صفر');
-    }
-    return { method: b.method as PaymentMethod, receiptNumber: b.receiptNumber.trim(), amount: b.amount };
+    if (dto.adType && CARS_SALE_AD_TYPES.includes(dto.adType)) return true;
+    if (dto.targetSectionId && carsCat && dto.targetSectionId === carsCat.id) return true;
+    return false;
   }
   /** S4 — per-method NORMALISED receipt-number uniqueness (replaces
    *  the R35 global check), same rule as
@@ -1104,32 +1110,34 @@ export class OpsService {
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can confirm listing-fee receipts');
   }
   /** R35 F-Ads (D9): the server's ad-package store — AppConfig key
-   *  'ad_packages'. Defaults are weekly 150 / monthly 500 EGP. The
-   *  owner edits them from the admin panel (PUT /ads/packages); the
-   *  frontend reads them from GET /ads/packages on every sync, so an
+   *  'ad_packages'. Ahmed 2026-12-09 («رسوم باقة الاعلانات خليها
+   *  ٢٠٠ جنية»): ONE package only — monthly, 30 days, 200 EGP. The
+   *  owner edits the amount from the admin panel (PUT /ads/packages);
+   *  the frontend reads it from GET /ads/packages on every sync, so an
    *  edit survives reloads and constrains every new request.
    *  NOTE (coordination): F-Settings (r35-fix-settings) also touches
    *  package edits server-side only insofar as this store — this is
    *  the single store; keep changes here minimal and shared. */
   static readonly DEFAULT_AD_PACKAGES = [
-    { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
-    { id: 'mo', name: 'شهري', days: 30, price: 500 },
+    { id: 'mo', name: 'شهري', days: 30, price: 200 },
   ];
   async adPackages() {
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
     const v = row?.value as { packages?: unknown } | null | undefined;
     const pkgs = Array.isArray((v as any)?.packages) ? (v as any).packages : null;
-    if (pkgs && pkgs.length === 2 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
+    if (pkgs && pkgs.length === 1 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
       return { packages: pkgs.map((x: any) => ({ id: String(x.id), name: String(x.name ?? x.id), days: Number(x.days), price: Number(x.price) })) };
     }
     return { packages: OpsService.DEFAULT_AD_PACKAGES.map((x) => ({ ...x })) };
   }
-  private async adPackage(pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+  private async adPackage(_pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+    // Ahmed 2026-12-09: ONE package (monthly 200 EGP / 30 days) —
+    // whatever the caller sends ('weekly' or 'monthly', old clients
+    // included), it prices as the single package. No 150/500 fallback.
     const { packages } = await this.adPackages();
-    const id = pkg === 'weekly' ? 'wk' : 'mo';
-    const found = packages.find((x) => x.id === id);
+    const found = packages[0];
     if (found) return { price: Number(found.price), days: Number(found.days) };
-    return pkg === 'weekly' ? { price: 150, days: 7 } : { price: 500, days: 30 };
+    return { price: 200, days: 30 };
   }
   private async adPackagePrice(pkg: 'weekly' | 'monthly'): Promise<number> {
     return (await this.adPackage(pkg)).price;
@@ -1144,11 +1152,13 @@ export class OpsService {
     return { startsAt: start, endsAt: endsAt ?? dayStr(d)! };
   }
   async saveAdPackages(pkgs: { id: string; name: string; days: number; price: number }[]) {
-    if (!Array.isArray(pkgs) || pkgs.length !== 2) {
-      throw new BadRequestException('packages must be exactly the two packages (wk + mo)');
+    // Ahmed 2026-12-09: ONE package only ({id:'mo', days:30,
+    // price:200} by default) — the owner changes the AMOUNT later
+    // via this same endpoint; a two-package payload is rejected.
+    if (!Array.isArray(pkgs) || pkgs.length !== 1) {
+      throw new BadRequestException('packages must be exactly the one package (mo)');
     }
-    const ids = new Set(pkgs.map((x) => x.id));
-    if (!ids.has('wk') || !ids.has('mo')) throw new BadRequestException('packages must contain wk and mo');
+    if (pkgs[0].id !== 'mo') throw new BadRequestException('packages must contain the single package mo');
     for (const x of pkgs) {
       if (!x || !Number.isInteger(Number(x.days)) || Number(x.days) < 1 || Number(x.price) < 0 || Number.isNaN(Number(x.price))) {
         throw new BadRequestException('each package needs days >= 1 and price >= 0');
@@ -1156,7 +1166,7 @@ export class OpsService {
     }
     // R35 F-Ads: the name is display-only — default it when a caller
     // sends only id/days/price.
-    const clean = pkgs.map((x) => ({ id: x.id, name: (typeof x.name === 'string' && x.name.trim()) ? x.name.trim() : (x.id === 'wk' ? 'أسبوعي' : 'شهري'), days: Number(x.days), price: Number(x.price) }));
+    const clean = pkgs.map((x) => ({ id: x.id, name: (typeof x.name === 'string' && x.name.trim()) ? x.name.trim() : 'شهري', days: Number(x.days), price: Number(x.price) }));
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
     if (row) { row.value = { packages: clean }; await this.config.save(row); }
     else await this.config.save(this.config.create({ key: 'ad_packages', value: { packages: clean } }));
@@ -1201,31 +1211,28 @@ export class OpsService {
       if (!areas.includes(dto.area)) {
         throw new BadRequestException(`area must be one of: ${areas.join('، ')}`);
       }
-    }    // R35 (D-01) — estate listing fee: snapshot the owner-set fee at
-    // creation. A fee-bearing listing is NEVER paid at creation — the
-    // poster pays by transfer and proves it with a receipt (POST
-    // /ads/:id/receipt), the owner confirms, and only then may the
-    // listing be approved. A paidAmount passed here for such a listing
-    // is rejected: money must go through the receipt flow.
-    // D-80: the D-05 all-ads-paid gate below EXEMPTS estate listings
-    // (ESTATE_AD_TYPES / real-estate section) — the D-01 gate is the
-    // sole gate for estate.
-    const _r35estate = await this.isEstateListing(dto);
-    const _r35fee = _r35estate ? await this.estateListingFee() : 0;
-    if (_r35estate && _r35fee > 0 && dto.paidAmount != null && Number(dto.paidAmount) > 0) {
-      throw new BadRequestException(`This estate listing carries a ${ _r35fee} EGP publishing fee — pay it by transfer and submit the receipt (POST /ads/:id/receipt) instead of paying at creation`);
-    }
+    }    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر إعلان العقارات
+    // اتشال — إعلان العقارات مفيهوش أي رسم لكل إعلان، وبينشر تحت نموذج
+    // اشتراك/عمولة التاجر العادي. الباقة هنا {سعر 0، مدة 30 يوم} للإعلانات
+    // المجانية (عقارات + بيع سيارات مستعملة/جديدة — أحمد 2026-12-09)
+    // بس (بلا دفع عند الإنشاء)؛ غيرها ياخد باقة D-05 عادي.
+    // D-80: بوابة D-05 (كل الإعلانات مدفوعة عند الإنشاء) تحت ما زالت
+    // تستثني الإعلانات المجانية — الإعفاء ده هو اللي بيخليها مجانية.
+    const _r35estate = await this.isFreeListing(dto);
     // R35 F-Ads (D-05, BINDING): ALL non-estate ads are PAID while
     // creating — including community/classified listings. There are NO
     // free ads. Every ad carries a duration (package days) and a price
     // (the package price); the item's sale price is separate
     // (itemPrice). This overrides the old activeAds comment
-    // ("approval is the ONLY gate — payment is never a filter"): the
-    // spec wins. Estate listings are exempt from the payment
+    // ("approval is the ONLY gate — payment is never a filter"):
+    // the spec wins. Estate listings are exempt from the payment
     // enforcement below (D-80) — their D-01 receipt flow decides.
-    const pkg = await this.adPackage(dto.package);
+    // (2026-12-09: بيع السيارات المستعملة/الجديدة معفي زي العقارات.)
+    const pkg = _r35estate ? { price: 0, days: 30 } : await this.adPackage(dto.package);
     const serverPrice = pkg.price;
-    const paid = dto.paidAmount != null ? Number(dto.paidAmount) : 0;
+    // الإعلانات المجانية: paid = 0 دايمًا — أي paidAmount مبعوت
+    // لإعلان مجاني يتجاهل (مفيش رسم لكل إعلان) فلا سطر دفتر ولا حالة دفع.
+    const paid = _r35estate ? 0 : (dto.paidAmount != null ? Number(dto.paidAmount) : 0);
     let vendorId = dto.vendorId;
     let itemPrice: number | null = null;
     if (kind === 'listing') {
@@ -1259,13 +1266,34 @@ export class OpsService {
       if (!vendorId) throw new BadRequestException('vendorId is required for a sponsored campaign');
       await this.vendorOrAdmin(vendorId, user);
     }
+    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
+    // التاجر الجديد لا يُنشأ قبل تأكيد دفع أول اشتراك — المالك
+    // مستثنى، وإعلانات السكان تحت النشاط المدمج «الإعلانات المبوبة»
+    // (بلا تاجر خاص) مستثناة.
+    if (user.role !== 'admin' && vendorId) {
+      const _gv = await this.vendors.findOne({ where: { id: vendorId } });
+      if (_gv && _gv.nameAr !== 'الإعلانات المبوبة') {
+        await this.people.assertFirstSubscriptionPaid(vendorId);
+      }
+    }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): حملة التاجر الممولة تظهر
+    // في قسمه بس — لا تستهدف قسمًا آخر. إعلانات القوائم (listings)
+    // مستثناة: قسمها قسم الفورم نفسه، والتاجر فيها نسبة عرضية (أو
+    // النشاط المدمج «الإعلانات المبوبة» للسكان).
+    if (kind === 'campaign' && dto.targetSectionId) {
+      const _av = await this.vendors.findOne({ where: { id: vendorId } });
+      if (_av && _av.categoryId !== dto.targetSectionId) {
+        throw new BadRequestException('الحملة الممولة تظهر في قسم نشاطك بس — التاجر قسم واحد');
+      }
+    }
     // D-05, enforced for BOTH kinds — EXCEPT estate listings (D-80):
     // the ad price IS the package price (no free ads), the customer
     // pays it while creating, and the payment is receipt-backed — a
     // claim without a receipt number + method is rejected, so no
     // unverified payment may reach the ledger. Owner approval is
     // still required before the ad appears publicly (reviewAd gates
-    // on payment too).
+    // on payment too). Estate listings are exempt: they publish free
+    // under the vendor's subscription/commission (no per-ad fee).
     if (!_r35estate) {
       if (Number(dto.price) !== serverPrice) {
         throw new BadRequestException(`price must be the package price (${serverPrice} EGP)`);
@@ -1284,12 +1312,11 @@ export class OpsService {
     const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);
     // F32-ADS — duplicate receipt at creation: a paid campaign is
     // receipt-backed, so the SAME transfer reference (same method,
-    // normalised) must not pay for two campaigns. The S4 rule that
-    // submitAdReceipt enforces via assertAdReceiptNumberFree only
-    // covers ad_receipts rows (estate listing fees); campaign ads
-    // carry their receipt on the ad row itself, so the ad table is
-    // checked too (assertAdCampaignReceiptFree). A deleted campaign
-    // is gone from the table, so its number is free again; a
+    // normalised) must not pay for two campaigns. assertAdReceiptNumberFree
+    // checks the shared receipts table (order/booking receipts);
+    // campaign ads carry their receipt on the ad row itself, so the ad
+    // table is checked too (assertAdCampaignReceiptFree). A deleted
+    // campaign is gone from the table, so its number is free again; a
     // rejected campaign frees its number for ITS owner only.
     if (paid > 0 && dto.receiptNumber?.trim() && dto.paymentMethod?.trim()) {
       await this.assertAdReceiptNumberFree('', dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
@@ -1312,7 +1339,7 @@ export class OpsService {
       paymentStatus: paid > 0 ? 'receipt_submitted' : 'unpaid',
       idempotencyKey: dto.idempotencyKey?.trim() || null,
       // Paid at creation (the customer pays while creating the ad).
-      paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,      listingFee: _r35estate ? _r35fee : null,
+      paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
     })).catch(async (e: any) => {
       // Unique-key race: two concurrent posts with the same key —
       // return the winner instead of a 500.
@@ -1340,129 +1367,7 @@ export class OpsService {
     await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} ج.م` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
     return ad;
   }
-  /** R35 (D-01) — the listing poster submits his transfer receipt for
-   *  the estate listing fee. Mirrors submitOrderReceipt: one PENDING
-   *  receipt per ad at a time (409 while one waits; a re-submit of the
-   *  SAME number is idempotent); the amount must equal the listing fee
-   *  exactly; the number must not already evidence another payment.
-   *  Sets paymentStatus='receipt_submitted' so the owner knows to
-   *  check it. Viewing requests stay FREE — this flow is only for the
-   *  listing fee, never for a viewing. */
-  async submitAdReceipt(adId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
-    const input = this.validateAdReceiptInput(b);
-    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(adId)) throw new NotFoundException('Ad not found');
-    const a = await this.ads.findOne({ where: { id: adId } });
-    if (!a) throw new NotFoundException('Ad not found');
-    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
-    if (!v || v.ownerId !== user.id) throw new ForbiddenException('Only the vendor who posted this listing can submit its receipt');
-    if (a.listingFee == null || Number(a.listingFee) <= 0) {
-      throw new BadRequestException('This listing has no publishing fee — nothing to pay');
-    }
-    if (a.status === 'rejected' || a.status === 'stopped') throw new BadRequestException('This listing is not awaiting publication');
-    if (a.paymentStatus === 'paid') throw new BadRequestException('The listing fee is already paid');
-    const expected = Number(a.listingFee);
-    if (Math.abs(input.amount - expected) > 0.005) {
-      throw new BadRequestException(`Receipt amount must equal the listing fee (${expected} EGP)`);
-    }
-    const pending = await this.adReceipts.findOne({ where: { kind: 'ad', adId, status: 'pending' } });
-    if (pending) {
-      // S4: the same-number test is NORMALISED.
-      if (pending.receiptNumber && normalizeReceiptRef(pending.receiptNumber) === normalizeReceiptRef(input.receiptNumber)) return a;
-      throw new ConflictException('A receipt is already waiting for owner confirmation for this listing');
-    }
-    const { crossMethod } = await this.assertAdReceiptNumberFree(adId, input.receiptNumber, input.method, user.id);
-    const poster = await this.users.findOne({ where: { id: user.id } });
-    await this.adReceipts.save(this.adReceipts.create({
-      kind: 'ad', adId: a.id, userId: user.id, vendorId: a.vendorId,
-      method: input.method, receiptNumber: input.receiptNumber,
-      receiptNumberNorm: normalizeReceiptRef(input.receiptNumber),
-      crossMethodDuplicate: crossMethod,
-      amount: input.amount, status: 'pending',
-    }));
-    a.receiptNumber = input.receiptNumber;
-    a.receiptMethod = input.method;
-    a.receiptAmount = input.amount;
-    a.receiptStatus = 'pending';
-    a.receiptSubmittedAt = new Date();
-    a.paymentStatus = 'receipt_submitted';
-    await this.ads.save(a);
-    await this.log(user.id, 'ad.receipt_submitted', 'ad_campaign', a.id, { vendorId: a.vendorId, titleAr: a.titleAr, method: input.method, receiptNumber: input.receiptNumber, amount: input.amount });
-    await this.notifyAdmins('payment', 'إيصال رسم نشر عقاري جديد',
-      `«${poster?.fullName ?? 'معلن'}» أرسل إيصال دفع رسم نشر الإعلان العقاري «${a.titleAr}» بقيمة ${input.amount} جنيه (إيصال رقم ${input.receiptNumber}) — راجع الإيصال وأكّد الاستلام`,
-      { adId: a.id, actionKind: 'ad_receipt_review', customerId: user.id, customerName: poster?.fullName ?? null, merchantName: v.nameAr, vendorId: a.vendorId, receiptNumber: input.receiptNumber, amount: input.amount });
-    return a;
-  }
-  /** R35 (D-01) — the OWNER confirms he RECEIVED the listing fee for
-   *  a submitted receipt. The fee is paid to the owner, so only the
-   *  owner (DB role admin) confirms — never the listing vendor. Marks
-   *  the fee paid, stamps paidAmount/paidAt and writes the ad_payments
-   *  ledger row (revenue counts once, at confirmation — never at
-   *  creation, where the fee is only a due). Idempotent replay: an
-   *  already-paid listing returns as-is. */
-  async confirmAdReceipt(adId: string, user: AuthedUser) {
-    await this.assertOwner(user);
-    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(adId)) throw new NotFoundException('Ad not found');
-    const a = await this.ads.findOne({ where: { id: adId } });
-    if (!a) throw new NotFoundException('Ad not found');
-    if (a.paymentStatus === 'paid' && a.receiptStatus === 'confirmed') return a;
-    if (a.paymentStatus !== 'receipt_submitted' || a.receiptStatus !== 'pending') {
-      throw new BadRequestException('No pending receipt for this listing — the poster must submit a payment receipt first (POST /ads/:id/receipt)');
-    }
-    const fee = Number(a.listingFee ?? 0);
-    a.paymentStatus = 'paid';
-    a.receiptStatus = 'confirmed';
-    a.receiptConfirmedAt = new Date();
-    a.paidAmount = fee;
-    a.paidAt = new Date();
-    await this.ads.save(a);
-    await this.adReceipts.update(
-      { kind: 'ad', adId: a.id, status: 'pending' },
-      { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
-    );
-    await this.adPayments.save(this.adPayments.create({
-      adId: a.id, vendorId: a.vendorId, amount: fee, paidAt: new Date(), source: 'live',
-    }));
-    await this.log(user.id, 'ad.receipt_confirmed', 'ad_campaign', a.id, { vendorId: a.vendorId, titleAr: a.titleAr, amount: fee });
-    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
-    if (v) {
-      await this.notify(v.ownerId, 'payment', 'تم تأكيد استلام رسم النشر',
-        `تم تأكيد استلام رسم نشر إعلانك العقاري «${a.titleAr}» (${fee} جنيه) — بانتظار اعتماد الإدارة للنشر`,
-        { adId: a.id, merchantName: v.nameAr, vendorId: a.vendorId });
-    }
-    return a;
-  }
-  /** R35 (D-01) — the OWNER rejects a listing-fee receipt (wrong
-   *  number/amount, no transfer found). The listing goes back to
-   *  'unpaid' so the poster may submit a corrected receipt; the
-   *  rejected receipt number is freed for reuse by its rightful
-   *  record (same rule as orders/bookings). */
-  async rejectAdReceipt(adId: string, user: AuthedUser, reason?: string) {
-    await this.assertOwner(user);
-    // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(adId)) throw new NotFoundException('Ad not found');
-    const a = await this.ads.findOne({ where: { id: adId } });
-    if (!a) throw new NotFoundException('Ad not found');
-    if (a.paymentStatus !== 'receipt_submitted' || a.receiptStatus !== 'pending') {
-      throw new BadRequestException('No pending receipt for this listing');
-    }
-    a.paymentStatus = 'unpaid';
-    a.receiptStatus = 'rejected';
-    await this.ads.save(a);
-    await this.adReceipts.update(
-      { kind: 'ad', adId: a.id, status: 'pending' },
-      { status: 'rejected', rejectReason: reason ?? undefined },
-    );
-    await this.log(user.id, 'ad.receipt_rejected', 'ad_campaign', a.id, { vendorId: a.vendorId, titleAr: a.titleAr, reason: reason ?? null });
-    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
-    if (v) {
-      await this.notify(v.ownerId, 'payment', 'تم رفض إيصال رسم النشر',
-        `تم رفض إيصال رسم نشر إعلانك العقاري «${a.titleAr}»${reason ? ` — ${reason}` : ''} — أرسل إيصالًا صحيحًا لإتمام النشر`,
-        { adId: a.id, merchantName: v.nameAr, vendorId: a.vendorId });
-    }
-    return a;
-  }
+
   async listAds(user: AuthedUser) {
     if (user.role === 'admin' || (await this.hasPerm(user, 'ads.manage'))) {
       return this.ads.find({ order: { createdAt: 'DESC' } });
@@ -1530,12 +1435,38 @@ export class OpsService {
    *  false) — which used to hide every approved ad that had dates
    *  set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
-  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string) {
+  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string, requester?: AuthedUser) {
     const today = dayStr(new Date())!;
     const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
-    // D-05: unpaid ads never serve (legacy pre-R35 free rows included).
-    const paidOnly = all.filter((a) => a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid');
+    // D-05: unpaid ads never serve (legacy pre-R35 free rows included)
+    // — EXCEPT free listings: أحمد 2026-12-09 («شيلها من الكود»)
+    // إعلانات العقارات مجانية (تحت اشتراك/عمولة التاجر، بلا رسم لكل
+    // إعلان)، فالاعتماد وحده هو بوابتها للظهور. بلا الاستثناء ده كان
+    // الإعلان العقاري المعتمَد مخفي عن العموم للأبد (paidAmount null
+    // وpaymentStatus 'unpaid'). غير العقارات يفضل على قاعدة D-05.
+    // (2026-12-09: بيع السيارات المستعملة/الجديدة مجاني زي العقارات —
+    // نوع نشاط التاجر مستعملة/جديدة، أو نوع بيع سيارات/قسم السيارات
+    // لإعلان مقيم بلا تاجر.)
+    const realEstateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+    const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+    const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!))];
+    const adVendors = adVendorIds.length ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) }) : [];
+    const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
+    const isEstateAd = (a: AdCampaign) =>
+      (a.adType != null && ESTATE_AD_TYPES.includes(a.adType)) ||
+      (realEstateCat != null && a.targetSectionId === realEstateCat.id);
+    const isFreeAd = (a: AdCampaign): boolean => {
+      if (isEstateAd(a)) return true;
+      const v = a.vendorId ? adVendorById.get(a.vendorId) : undefined;
+      if (v) {
+        return (v.carsKind === 'used' || v.carsKind === 'new')
+          && (!a.targetSectionId || !carsCat || a.targetSectionId === carsCat.id);
+      }
+      return (a.adType != null && CARS_SALE_AD_TYPES.includes(a.adType))
+        || (carsCat != null && a.targetSectionId === carsCat.id);
+    };
+    const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid'));
     return paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
       const end = toDay(a.endsAt);
@@ -1559,8 +1490,9 @@ export class OpsService {
       // was not attached at creation.
       const isFree = Number(a.price) === 0 && (a.paidAmount == null || Number(a.paidAmount) === 0);
       // F32 api-contract (F3): the public list never carries receipt
-      // evidence or internal fields — see publicAd().
-      return { ...publicAd(a), sponsored: !isFree, isFree };
+      // evidence or internal fields — see publicAd(). أحمد 2026-12-09
+      // (أرقام للمسجلين بس): رقم التواصل للمسجَّل بس (!!requester).
+      return { ...publicAd(a, !!requester), sponsored: !isFree, isFree };
     });
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
@@ -1619,8 +1551,8 @@ export class OpsService {
    *  section is unified. The frontend renders ONE section from this
    *  endpoint (or GET /ads/active with the same filters) instead of
    *  two. */
-  async unifiedAds(type?: string, area?: string) {
-    const ads = await this.activeAds(undefined, undefined, type, area);
+  async unifiedAds(type?: string, area?: string, requester?: AuthedUser) {
+    const ads = await this.activeAds(undefined, undefined, type, area, requester);
     return {
       section: 'unified',
       sectionNameAr: 'الإعلانات المبوبة',
@@ -1633,21 +1565,15 @@ export class OpsService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
-    if (!a) throw new NotFoundException('Ad not found');    // R35 (D-01 + D-80) — estate listings: the D-01 gate is the SOLE
-    // gate. An estate listing with an unpaid listing fee can NEVER be
-    // published: approval requires the fee paid AND owner-confirmed
-    // (paymentStatus 'paid'). A fee-free listing (listingFee 0/null —
-    // no fee set, or created before the fee existed) is unaffected.
-    // Rejection/stopping is always allowed. Estate-ness is by type /
-    // section (isEstateListing), NOT by fee — a fee-free estate
-    // listing must not fall into the D-05 gate below.
-    const _r35isEstate = await this.isEstateListing(a);
-    if (status === 'approved' && _r35isEstate && a.listingFee != null && Number(a.listingFee) > 0 && a.paymentStatus !== 'paid') {
-      throw new BadRequestException(`Cannot approve this estate listing before its ${Number(a.listingFee)} EGP publishing fee is paid and confirmed — the poster must submit a receipt (POST /ads/:id/receipt) and the owner must confirm it`);
-    }
+    if (!a) throw new NotFoundException('Ad not found');    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر العقارات اتشال —
+    // مفيش بوابة رسم هنا بعد كده؛ اعتماد إعلان عقاري زي أي إعلان
+    // (المالك يعتمد/يرفض). الإعفاء بالنوع/القسم/التاجر
+    // (isFreeListing — عقارات + بيع سيارات مستعملة/جديدة) — إعلان
+    // مجاني لازم ميدخلش بوابة D-05 تحت.
+    const _r35isEstate = await this.isFreeListing(a);
     // R35 F-Ads (D-05/D2): payment is enforced BEFORE approval —
     // an unpaid ad (or one with no receipt) can never be approved
-    // into public visibility, even a legacy pre-R35 row. Estate
+    // into public visibility, even a legacy pre-R35 row. Free
     // listings are exempt (D-80) — their D-01 gate above decides.
     if (status === 'approved' && !_r35isEstate) {
       if (a.paidAmount == null || Number(a.paidAmount) <= 0 || !a.receiptNumber || a.paymentStatus === 'unpaid') {
@@ -1705,7 +1631,9 @@ export class OpsService {
     if (a.createdById && a.createdById === requester.id) return a;
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
     if (v && v.ownerId === requester.id) return a;
-    return publicAd(a);
+    // القارئ مسجَّل بس مش صاحب الإعلان — الشكل العام مع رقم
+    // التواصل ظاهر (أحمد 2026-12-09: أرقام للمسجلين بس).
+    return publicAd(a, true);
   }
   /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
    *  can delete ANYTHING). Removes the campaign row entirely — it
@@ -2927,14 +2855,14 @@ export class OpsCenterController {
 // What is deliberately NOT exposed here: loyalty (owner-only control,
 // hidden from users by design — read via /admin/config only) and the
 // global commission % (owner-only — read via /admin/config only).// Writes stay owner-only: POST /admin/config (admin.config).
-/** R35 (S12-D-05) — the spec default ad packages (weekly 150 EGP /
- *  monthly 500 EGP), used when the owner has not set packages yet.
+/** R35 (S12-D-05) — the spec default ad package (Ahmed 2026-12-09:
+ *  ONE package: monthly 200 EGP / 30 days), used when the owner has
+ *  not set a package yet.
  *  THE store F-Ads's D9 enforcement reads is the app_config key
  *  `ad_packages` ({packages: [{id, name, days, price}]}), written by
  *  the owner via POST /admin/config and read here + via /admin/config. */
 export const DEFAULT_AD_PACKAGES = [
-  { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
-  { id: 'mo', name: 'شهري', days: 30, price: 500 },
+  { id: 'mo', name: 'شهري', days: 30, price: 200 },
 ];
 @Controller('public-settings')
 export class PublicSettingsController {
@@ -3011,7 +2939,10 @@ export class PublicSettingsController {
         mapCenter,
         zoneKeywords,
       },
-      adPackages: pkgs.length ? pkgs : DEFAULT_AD_PACKAGES,
+      // Ahmed 2026-12-09: ONE ad package only — a stored row with
+      // anything but exactly one valid package falls back to the
+      // single default, same rule as OpsService.adPackages().
+      adPackages: pkgs.length === 1 ? pkgs : DEFAULT_AD_PACKAGES,
       policyTexts,
     };  }
 }
@@ -3034,21 +2965,19 @@ export class AdsController {
   @Get('areas') areas() { return this.svc.adAreas(); }
   /** Fix round 14 (B4 — note 36): THE single ads source — the two
    *  sections merged into one. Public: the frontend renders ONE
-   *  section from here. */
-  @Get('unified') unified(@Query('type') type?: string, @Query('area') area?: string) {
-    return this.svc.unifiedAds(type, area);
+   *  section from here. أحمد 2026-12-09 (أرقام للمسجلين بس):
+   *  OptionalJwtGuard يمرّر المسجَّل عشان رقم التواصل يظهر له،
+   *  والضيف ياخد الإعلانات بلا رقم. */
+  @UseGuards(OptionalJwtGuard)
+  @Get('unified') unified(@CurrentUser() u: AuthedUser, @Query('type') type?: string, @Query('area') area?: string) {
+    return this.svc.unifiedAds(type, area, u);
   }
-  @Get('active') active(@Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string) {
-    return this.svc.activeAds(sectionId, zone, type, area);
+  @UseGuards(OptionalJwtGuard)
+  @Get('active') active(@CurrentUser() u: AuthedUser, @Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string) {
+    return this.svc.activeAds(sectionId, zone, type, area, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Get('report') report() { return this.svc.adReport(); }  /** R35 (D-01) — the estate listing fee + the owner's registered
-   *  payment details. Public: the estate form reads it before the
-   *  poster submits (a price list, no secrets — only the methods the
-   *  owner registered). Must stay above `:id` so the literal path is
-   *  not swallowed by the param route. */
-  @Get('estate-listing-fee') estateListingFee() { return this.svc.getEstateListingFee(); }
-  /** R35 F-Ads (D9): the server package store — public read, owner
+  @Get('report') report() { return this.svc.adReport(); }  /** R35 F-Ads (D9): the server package store — public read, owner
    *  write. The frontend syncs prices from here on every boot. */
   @Get('packages') packages() { return this.svc.adPackages(); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
@@ -3058,21 +2987,6 @@ export class AdsController {
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getAd(id, u); }
   @Post(':id/impression') impression(@Param('id') id: string) { return this.svc.bumpAd(id, 'impressions'); }
   @Post(':id/click') click(@Param('id') id: string) { return this.svc.bumpAd(id, 'clicks'); }
-  /** R35 (D-01) — listing-fee receipt flow (mirrors the order/booking
-   *  receipt flow): the poster submits a transfer receipt, the OWNER
-   *  confirms or rejects it. Approval stays gated until paid. */
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.create')
-  @Post(':id/receipt') submitReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { method?: unknown; receiptNumber?: unknown; amount?: unknown }) {
-    return this.svc.submitAdReceipt(id, u, b ?? {});
-  }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Post(':id/confirm-receipt') confirmReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.confirmAdReceipt(id, u);
-  }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Post(':id/reject-receipt') rejectReceipt(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
-    return this.svc.rejectAdReceipt(id, u, b?.reason);
-  }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped' | 'banned'; note?: string; banOwner?: boolean }) {
     return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);
@@ -3182,7 +3096,7 @@ export class OpsAdminController {
 }
 
 @Module({
-  imports: [PushModule, TypeOrmModule.forFeature([
+  imports: [PushModule, PeopleModule, TypeOrmModule.forFeature([
     Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
     Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
     VendorViolation, SupportTicket, TicketReply, TicketInternalNote,

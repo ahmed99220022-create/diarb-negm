@@ -440,7 +440,7 @@ expect403("customer cannot open ops center", "GET", "/ops/center", customer)
 # ===== ADS & SPONSORSHIP (§14) =====
 s, _adbase = call("GET", "/ads/report", admin)
 _adbase = _adbase if s == 200 else {"totalImpressions": 0, "totalClicks": 0, "revenueAds": 0}
-s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "عرض الأسبوع — مطعم الشيف", "price": 150, "paidAmount": 150, "receiptNumber": "RC-377", "paymentMethod": "cash", "targetZone": "ديرب نجم"})
+s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "عرض الشهر — مطعم الشيف", "price": 200, "paidAmount": 200, "receiptNumber": "RC-377", "paymentMethod": "cash", "targetZone": "ديرب نجم"})
 check("vendor requests ad (pending review)", s in (200, 201) and ad.get("status") == "pending", ad)
 ad_id = ad["id"]
 s, active = call("GET", "/ads/active")
@@ -454,7 +454,7 @@ check("impression counted", s in (200, 201) and b.get("impressions") == 1, b)
 s, b = call("POST", f"/ads/{ad_id}/click")
 check("click counted", s in (200, 201) and b.get("clicks") == 1, b)
 s, rep = call("GET", "/ads/report", admin)
-check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 150, rep)
+check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 200, rep)
 expect403("customer cannot request ad", "POST", "/ads", customer, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 1})
 
 # ===== UNIFIED «طلباتي وحجوزاتي» (§10) =====
@@ -671,6 +671,11 @@ s, own = call("GET", f"/vendors/{jv_id}", customer)
 check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
 s, terms = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["vendor"].get("commissionPercent")) == 10 and terms.get("subscription", {}).get("status") == "active", terms)
+# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
+# معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
+# عشان بقية السويت (منتجات/طلبات على نفس التاجر) تختبر شغلها مش البوابة.
+s, _pf_allow = call("PATCH", f"/subscriptions/vendor/{jv_id}/allow-first-listing", admin, {"allowed": True})
+check("pay-first: owner allows first listing for the suite vendor", s in (200, 201) and _pf_allow.get("firstListingAllowed") is True, _pf_allow)
 s, audit = call("GET", "/admin/audit-log", admin)
 check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") == "vendor.approved" for a in audit) and any(a.get("action") == "vendor.terms_set" for a in audit), len(audit))
 # R22 W5 — E2E snippet for backend/test-e2e.py (P22-2-backend).
@@ -784,8 +789,8 @@ if s == 400 and "already exists" in str(cour.get("message")):  # re-run: profile
 check("courier register with GPS ack -> pending", s in (200, 201) and cour.get("status") == "pending_approval" and cour.get("gpsAcknowledged") is True, cour)
 
 # paid ad: paid at creation, hidden until owner approval
-s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 500, "paidAmount": 500, "receiptNumber": "RC-654", "paymentMethod": "instapay"})
-check("ad created pending with payment recorded", s in (200, 201) and ad2.get("status") == "pending" and float(ad2.get("paidAmount")) == 500 and ad2.get("paidAt"), ad2)
+s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-654", "paymentMethod": "instapay"})
+check("ad created pending with payment recorded", s in (200, 201) and ad2.get("status") == "pending" and float(ad2.get("paidAmount")) == 200 and ad2.get("paidAt"), ad2)
 s, active = call("GET", "/ads/active")
 check("pending ad NOT in active ads", s == 200 and not any(a["id"] == ad2["id"] for a in active), len(active))
 s, b = call("POST", f"/ads/{ad2['id']}/review", admin, {"status": "approved"})
@@ -1137,10 +1142,10 @@ check("D-ADDR address delete works", s == 200 and b.get("deleted") is True, b)
 
 # D-ADS — R35 F-Ads (D-05): NO free ads exist any more. Approved PAID ad
 # is visible publicly (no dates, and with dates); unpaid creation is 400.
-s, _dads_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان بلا دفع — اختبار", "price": 150})
+s, _dads_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان بلا دفع — اختبار", "price": 200})
 check("D-ADS unpaid ad creation rejected (D-05: paid while creating)", s == 400, _dads_bad)
-s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-DADS", "paymentMethod": "cash"})
-check("D-ADS paid ad created pending (150 + receipt)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
+s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-DADS", "paymentMethod": "cash"})
+check("D-ADS paid ad created pending (200 + receipt)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
 free_id = free_ad["id"]
 s, b = call("POST", f"/ads/{free_id}/review", admin, {"status": "approved"})
 check("D-ADS owner approves paid ad", s in (200, 201) and b.get("status") == "approved", b)
@@ -1148,8 +1153,8 @@ s, active = call("GET", "/ads/active")
 check("D-ADS approved PAID ad served publicly, marked sponsored", s == 200 and any(a["id"] == free_id and a.get("sponsored") is True for a in active), f"active={len(active)}")
 import datetime as _dt
 _today = _cairo_today().isoformat()
-_next = (_cairo_today() + _dt.timedelta(days=7)).isoformat()
-s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع بتواريخ — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-DADS2", "paymentMethod": "wallet", "startsAt": _today, "endsAt": _next})
+_next = (_cairo_today() + _dt.timedelta(days=30)).isoformat()
+s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع بتواريخ — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-DADS2", "paymentMethod": "wallet", "startsAt": _today, "endsAt": _next})
 check("D-ADS dated paid ad created", s in (200, 201) and dated_ad.get("status") == "pending", dated_ad)
 s, b = call("POST", f"/ads/{dated_ad['id']}/review", admin, {"status": "approved"})
 check("D-ADS dated paid ad approved", s in (200, 201) and b.get("status") == "approved", b)
@@ -1423,7 +1428,7 @@ check("R18 search with no match returns empty", s == 200 and subs["totals"]["cou
 expect403("R18 plain customer cannot list subscribers", "GET", "/subscriptions/admin/subscribers", mail_token)
 
 # R11 — owner hard-deletes an ad
-s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان حذف — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R11", "paymentMethod": "cash"})
+s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان حذف — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R11", "paymentMethod": "cash"})
 check("R11 scratch ad created", s in (200, 201) and dad.get("id"), dad)
 expect403("R11 customer cannot delete an ad", "DELETE", f"/ads/{dad['id']}", mail_token)
 s, b = call("DELETE", f"/ads/{dad['id']}", admin)
@@ -1833,6 +1838,11 @@ def w2_mk_vendor(token, name):
     s, ap = call("POST", f"/vendors/{v['id']}/approve", admin,
                  {"amountMonthly": 500, "commissionPercent": 10})
     assert s in (200, 201), f"w2 vendor approve -> {s} {ap}"
+    # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
+    # معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
+    # عشان اختبارات W2 تنشئ منتجات/طلبات على التاجر ده.
+    s, _pf = call("PATCH", f"/subscriptions/vendor/{v['id']}/allow-first-listing", admin, {"allowed": True})
+    assert s in (200, 201) and _pf.get("firstListingAllowed") is True, f"w2 allow-first-listing -> {s} {_pf}"
     # R35 (D-48) — a vendor with no explicitly registered payment
     # details offers NO direct method, so the order below would 400.
     # Register the owner's Vodafone wallet first (as the owner).
@@ -1933,14 +1943,22 @@ check("W2 exactly ONE audit row for the heavy delete (no duplicate cascade ran)"
 # stock is readable afterwards). Orders are never cancelled here, so
 # stockRestored stays false and the restore must equal the ordered qty.
 s, _w2_seed_vendors = call("GET", "/vendors", admin)
-_w2_seed_vid = next((v["id"] for v in (_w2_seed_vendors or []) if v.get("ownerId") == vendor_id
+_w2_seed_vendor = next((v for v in (_w2_seed_vendors or []) if v.get("ownerId") == vendor_id
                     and ((v.get("paymentDetails") or {}).get("wallets") or {}).get("vodafone")), None)
-assert _w2_seed_vid, f"w2 seed vendor not found in {str(_w2_seed_vendors)[:200]}"
+assert _w2_seed_vendor, f"w2 seed vendor not found in {str(_w2_seed_vendors)[:200]}"
+_w2_seed_vid = _w2_seed_vendor["id"]
+# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر البذري
+# ده معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر الأول
+# عشان اختبار المخزون ينشئ منتجه المخصص عليه.
+s, _w2_seed_allow = call("PATCH", f"/subscriptions/vendor/{_w2_seed_vid}/allow-first-listing", admin, {"allowed": True})
+assert s in (200, 201) and _w2_seed_allow.get("firstListingAllowed") is True, f"w2 seed allow-first-listing -> {s} {_w2_seed_allow}"
 # Dedicated high-stock product on the seed vendor (seed products only
 # carry stock 12–100 — too small for 25 x qty 2, and shared with other
 # checks). Created + deleted by this snippet; the seed vendor owns it.
+# أحمد 2026-12-09 (قسم واحد لكل تاجر): المنتج لازم يكون في قسم
+# نشاط التاجر — فئة التاجر نفسه، مش cats[1] العامة.
 s, _w2_seed_prod = call("POST", f"/vendors/{_w2_seed_vid}/products", vendor,
-                        {"nameAr": "منتج مخزون W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
+                        {"nameAr": "منتج مخزون W2", "categoryId": _w2_seed_vendor["categoryId"], "price": 50, "stock": 100000})
 assert s in (200, 201) and _w2_seed_prod.get("id"), f"w2 stock product -> {s} {_w2_seed_prod}"
 _w2_stock_tok, _w2_stock_uid, _w2_stock_mail = w2_mk_email_user("w2stock", "عميل مخزون W2")
 _w2_stock_before = _w2_seed_prod["stock"]
@@ -2194,23 +2212,23 @@ check("G2 deleted employee record is gone", s == 404, _b)
 # --- G10: ads revenue sums real PAID amounts ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r0, _rp0 = float((_rep0 or {}).get("revenueAds", 0)), float((_rep0 or {}).get("revenuePaidTotal", 0))
-s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 150, "paidAmount": 150, "receiptNumber": "RC-G10-1", "paymentMethod": "cash"})
-check("G10 paid ad created (150)", s in (200, 201) and _ad1.get("id"), _ad1)
+s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 200, "paidAmount": 200, "receiptNumber": "RC-G10-1", "paymentMethod": "cash"})
+check("G10 paid ad created (200)", s in (200, 201) and _ad1.get("id"), _ad1)
 s, _b = call("POST", f"/ads/{_ad1['id']}/review", admin, {"status": "approved"})
 check("G10 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _rep1 = call("GET", "/ads/report", admin)
-check("G10 revenueAds counts the approved paid campaign (+150)",
-      s == 200 and abs(float(_rep1.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep1.get("revenueAds"), _r0))
+check("G10 revenueAds counts the approved paid campaign (+200)",
+      s == 200 and abs(float(_rep1.get("revenueAds", 0)) - _r0 - 200) < 0.01, (_rep1.get("revenueAds"), _r0))
 # R35 F-Ads (D-05): price-0 / paid-mismatch ads are rejected at creation now
 s, _ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 سعر صفر", "price": 0, "paidAmount": 200})
 check("G10 price-0 ad rejected (D-05: price must be the package price)", s == 400, _ad2)
-s, _ad2b = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 بلا إيصال", "price": 150, "paidAmount": 150})
+s, _ad2b = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 بلا إيصال", "price": 200, "paidAmount": 200})
 check("G10 paid ad without receipt rejected (D-05)", s == 400, _ad2b)
-s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 500, "paidAmount": 500, "receiptNumber": "RC-G10-3", "paymentMethod": "bank"})
+s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 200, "paidAmount": 200, "receiptNumber": "RC-G10-3", "paymentMethod": "bank"})
 s, _rep3 = call("GET", "/ads/report", admin)
 check("G10 pending paid ad adds to revenuePaidTotal but NOT to revenueAds",
-      s == 200 and abs(float(_rep3.get("revenuePaidTotal", 0)) - _rp0 - 650) < 0.01
-      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
+      s == 200 and abs(float(_rep3.get("revenuePaidTotal", 0)) - _rp0 - 400) < 0.01
+      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 200) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
 for _ad in (_ad1, _ad3):
     s, _b = call("DELETE", f"/ads/{_ad['id']}", admin)
 check("G10 test ads cleaned up", s == 200 and _b.get("deleted") is True, _b)
@@ -2268,15 +2286,20 @@ check("H6 one-call approval: ownerId==requester, approved, active, terms 500/10%
       and (_appr.get("vendor") or {}).get("active") is True
       and (_appr.get("owner") or {}).get("id") == _h6_uid
       and float((_appr.get("vendor") or {}).get("subscriptionAmount") or 0) == 500, _appr)
+# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
+# معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
+# عشان اختبار H6 ينشئ إعلانه المدفوع.
+s, _h6_allow = call("PATCH", f"/subscriptions/vendor/{_h6_vid}/allow-first-listing", admin, {"allowed": True})
+check("H6 pay-first: owner allows first listing", s in (200, 201) and _h6_allow.get("firstListingAllowed") is True, _h6_allow)
 s, _me6 = call("GET", "/auth/me", _h6_tok)
 check("H6 requester promoted to vendor; /auth/me carries vendorId",
       s == 200 and _me6.get("role") == "vendor" and _me6.get("vendorId") == _h6_vid, _me6)
 s, _gv = call("GET", f"/vendors/{_h6_vid}", _h6_tok)
 check("H6 vendor read: ownerId + ownerName + active true",
       s == 200 and _gv.get("ownerId") == _h6_uid and _gv.get("ownerName") == _pad_name("صاحب نشاط اختبار H6") and _gv.get("active") is True, _gv)
-s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 500, "paidAmount": 500, "receiptNumber": "RC-H6", "paymentMethod": "cash"})
-check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 500)",
-      s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 500, _ad6)
+s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 200, "paidAmount": 200, "receiptNumber": "RC-H6", "paymentMethod": "cash"})
+check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 200)",
+      s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 200, _ad6)
 s, _off = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": False})
 check("H6 activation toggle OFF persists (suspended, active false)",
       s == 200 and _off.get("status") == "suspended" and _off.get("active") is False, _off)
@@ -2626,15 +2649,16 @@ check("N5 sports tier plan (600) exists to reproduce the frontend's planId",
       s == 200 and _sport_tier is not None, _sport_tier)
 s, _ap7 = call("POST", f"/vendors/{_r7_vid}/approve", admin,
                {"ownerId": _r7_uid, "amountMonthly": 500, "commissionPercent": 0, "planId": (_sport_tier or {}).get("id")})
-# R35 (D-8) — commission on a booking-only (sports) vendor is gated to
-# 0%: it can never accrue there. N5's purpose is the amount winning
-# over the tier planId, so the commission asserted here is 0.
-check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier), commission 0% (D-8 gate)",
+# N5's purpose is the amount winning over the tier planId; the
+# commission asserted here is 0 because 0% was typed (the D-8 gate
+# that used to force 0% on booking-only vendors is gone since Ahmed's
+# 2026-12-09 correction — the model is open for every vendor).
+check("N5 approve with amountMonthly=500 + sports planId=600 applies 500 (not the tier), commission 0% (as typed)",
       s in (200, 201) and float((_ap7.get("vendor") or {}).get("subscriptionAmount") or 0) == 500
       and float((_ap7.get("vendor") or {}).get("commissionPercent") or 0) == 0
       and (_ap7.get("vendor") or {}).get("subscriptionStanding") == "owed", _ap7.get("vendor"))
 s, _r7gv = call("GET", f"/vendors/{_r7_vid}", admin)
-check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 0% (D-8 gate)",
+check("N5 fresh vendor read agrees: subscriptionAmount 500, commission 0% (as typed)",
       s == 200 and float(_r7gv.get("subscriptionAmount") or 0) == 500 and float(_r7gv.get("commissionPercent") or 0) == 0, _r7gv)
 s, _r7vs = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
 check("N5 single-vendor subscription view agrees: amountMonthly 500, standing owed",
@@ -2654,15 +2678,15 @@ check("N5 PATCH terms with amountMonthly=500 + planId=600 still applies 500",
 # re-check reversed it: ledger rows exist only while the campaign exists) ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r7_base = {k: float(_rep0.get(k) or 0) for k in ("revenuePaidTotal", "revenueAds", "approvedCampaignsRevenue", "paidCampaignsEver", "livePaidCampaigns", "paidCampaigns", "total")}
-s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R7", "paymentMethod": "cash"})
-check("N7 paid ad created pending (150 EGP)", s in (200, 201) and float(_ad7.get("paidAmount") or 0) == 150, _ad7)
+s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R7", "paymentMethod": "cash"})
+check("N7 paid ad created pending (200 EGP)", s in (200, 201) and float(_ad7.get("paidAmount") or 0) == 200, _ad7)
 _ad7_id = _ad7["id"]
 s, _b = call("POST", f"/ads/{_ad7_id}/review", admin, {"status": "approved"})
 check("N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _rep1 = call("GET", "/ads/report", admin)
-check("N7 report while live: ledger +150 AND live approved-campaign revenue +150",
-      s == 200 and float(_rep1.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 150
-      and float(_rep1.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"] + 150
+check("N7 report while live: ledger +200 AND live approved-campaign revenue +200",
+      s == 200 and float(_rep1.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 200
+      and float(_rep1.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"] + 200
       and float(_rep1.get("livePaidCampaigns") or 0) == _r7_base["livePaidCampaigns"] + 1, _rep1)
 s, _b = call("DELETE", f"/ads/{_ad7_id}", admin)
 check("N7 paid ad deleted by owner", s == 200 and _b.get("deleted") is True, _b)
@@ -3104,22 +3128,22 @@ for _i in range(10):
 check("D5 burst of 10 vendor-list reads all return 200 (pool does not stall)", _burst_ok, "")
 
 # ================= FIX ROUND 9 — 2026-11-28 (N7 ad-ledger reversal + heal, D1 delete timings, booking customerName) =================
-# N7 (a) — create a paid ad (150) -> approve -> ledger +150/+1 -> delete -> ledger drops back
+# N7 (a) — create a paid ad (200) -> approve -> ledger +200/+1 -> delete -> ledger drops back
 s, _r9rep0 = call("GET", "/ads/report", admin)
 _r9p0 = float((_r9rep0 or {}).get("revenuePaidTotal", 0))
 _r9c0 = int((_r9rep0 or {}).get("paidCampaignsEver", 0))
-s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R9", "paymentMethod": "cash"})
-check("R9 N7 paid ad created (150)", s in (200, 201) and _r9ad.get("id"), _r9ad)
+s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R9", "paymentMethod": "cash"})
+check("R9 N7 paid ad created (200)", s in (200, 201) and _r9ad.get("id"), _r9ad)
 s, _b = call("POST", f"/ads/{_r9ad['id']}/review", admin, {"status": "approved"})
 check("R9 N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _r9rep1 = call("GET", "/ads/report", admin)
-check("R9 N7 approved paid ad adds +150/+1 to the ledger",
-      s == 200 and abs(float(_r9rep1.get("revenuePaidTotal", 0)) - _r9p0 - 150) < 0.01
+check("R9 N7 approved paid ad adds +200/+1 to the ledger",
+      s == 200 and abs(float(_r9rep1.get("revenuePaidTotal", 0)) - _r9p0 - 200) < 0.01
       and int(_r9rep1.get("paidCampaignsEver", 0)) == _r9c0 + 1, _r9rep1)
 s, _b = call("DELETE", f"/ads/{_r9ad['id']}", admin)
 check("R9 N7 owner deletes the paid ad (ledger reversal reported)",
       s == 200 and _b.get("deleted") is True and _b.get("ledgerReversed") == 1
-      and abs(float(_b.get("reversedAmount", 0)) - 150) < 0.01, _b)
+      and abs(float(_b.get("reversedAmount", 0)) - 200) < 0.01, _b)
 s, _r9rep2 = call("GET", "/ads/report", admin)
 check("R9 N7 ledger totals drop back after delete (revenuePaidTotal / paidCampaignsEver)",
       s == 200 and abs(float(_r9rep2.get("revenuePaidTotal", 0)) - _r9p0) < 0.01
@@ -4333,8 +4357,8 @@ if _hall and _hall_vendor:
     check("R14 GET /ads/unified: one merged section (الإعلانات المبوبة)",
           s == 200 and _uni0.get("section") == "unified" and _uni0.get("sectionNameAr") == "الإعلانات المبوبة" and isinstance(_uni0.get("ads"), list), _uni0)
     s, _ad14 = call("POST", "/ads", vendor,
-                    {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R14 — بيع", "price": 150,
-                     "paidAmount": 150, "receiptNumber": "RC-R14", "paymentMethod": "cash",
+                    {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R14 — بيع", "price": 200,
+                     "paidAmount": 200, "receiptNumber": "RC-R14", "paymentMethod": "cash",
                      "adType": "بيع", "area": "بهنيا"})
     check("R14 ad created with النوع=بيع + area=بهنيا",
           s in (200, 201) and _ad14.get("adType") == "بيع" and _ad14.get("area") == "بهنيا", _ad14)
@@ -4985,6 +5009,11 @@ def _r14_mk_vendor(name, lat, lng, area):
     vid = v["id"]
     s, pd = call("PATCH", f"/vendors/{vid}/payment-details", tok, {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"r14 payment-details {name} -> {s} {pd}"
+    # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
+    # منشأ من المالك باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
+    # الأول عشان اختبارات R14 تنشئ منتجات/طلبات عليه.
+    s, _r14_allow = call("PATCH", f"/subscriptions/vendor/{vid}/allow-first-listing", admin, {"allowed": True})
+    assert s in (200, 201) and _r14_allow.get("firstListingAllowed") is True, f"r14 allow-first-listing {name} -> {s} {_r14_allow}"
     s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج {name}", "categoryId": _REST_CAT["id"], "price": 100, "stock": 50})
     assert s in (200, 201), f"r14 product {name} -> {s} {p}"
     return tok, uid, vid, p["id"]
@@ -5589,7 +5618,7 @@ if _r15_hall:
 # ad: seed vendor creates an ad; the owner's bell must name submitter + business.
 s, _r15_me_v = call("GET", "/auth/me", vendor)
 _r15_vname = _r15_me_v.get("fullName")
-s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R15", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R15", "paymentMethod": "cash", "adType": "بيع", "area": "بهنيا"})
+s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R15", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R15", "paymentMethod": "cash", "adType": "بيع", "area": "بهنيا"})
 check("R15 vendor ad created", s in (200, 201) and _r15_ad.get("id"), _r15_ad)
 if _r15_ad.get("id"):
     s, _r15_anotes = call("GET", "/notifications", admin)
@@ -6578,6 +6607,11 @@ check("F15 B15-2 owner grants sell with a section -> 200, role vendor",
 _f15g_vid = (_f15g.get("vendorIds") or [None])[0]
 check("F15 B15-2 grant changes effective permissions (products.create appears)",
       "products.create" in _f15_perms(_f15u_tok), _f15_perms(_f15u_tok))
+# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الممنوح
+# ده معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر الأول
+# عشان اختبار المنح ينشئ منتجه.
+s, _f15g_allow = call("PATCH", f"/subscriptions/vendor/{_f15g_vid}/allow-first-listing", admin, {"allowed": True})
+check("F15 B15-2 pay-first: owner allows first listing", s in (200, 201) and _f15g_allow.get("firstListingAllowed") is True, _f15g_allow)
 s, _f15g_prod = call("POST", f"/vendors/{_f15g_vid}/products", _f15u_tok,
                     {"nameAr": "منتج اختبار المنح", "categoryId": _f15_rest_cat["id"], "price": 50, "stock": 5})
 check("F15 B15-2 granted user can create a product in his business (permission-gated endpoint)",
@@ -6739,7 +6773,7 @@ s, _r35_hsv = call("POST", "/vendors", _r35_hsv_tok,
                    "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345678", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _r35_hsv.get("id"), f"R35 homesvc vendor create -> {s} {_r35_hsv}"
 s, _r35_hsv_ap = call("POST", f"/vendors/{_r35_hsv['id']}/approve", admin,
-                     {"amountMonthly": 500, "commissionPercent": 0})  # R36 D-8: home-services is booking-only, commission must be 0
+                     {"amountMonthly": 500, "commissionPercent": 0})  # home-services vendor approved with commission 0% as typed (D-8 gate gone, Ahmed 2026-12-09)
 assert s in (200, 201), f"R35 homesvc vendor approve -> {s} {_r35_hsv_ap}"
 s, _r35_bad_vid = call("POST", "/service-requests", _f15s_tok,
                       {"type": "توصيل طلبات", "area": "ديرب نجم", "date": _f15_svc_date, "timeHour": 14,
@@ -7427,6 +7461,11 @@ check("R17 scratch merchant vendor created", s in (200, 201) and _r17m_v.get("id
 _r17m_vid = _r17m_v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17m_vid}/status", admin, {"status": "approved"})
 check("R17 scratch merchant vendor approved", s == 200 and _b.get("status") == "approved", _b)
+# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
+# معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر الأول
+# عشان اختبار الحذف ينشئ منتجه وطلبه الحي.
+s, _r17m_allow = call("PATCH", f"/subscriptions/vendor/{_r17m_vid}/allow-first-listing", admin, {"allowed": True})
+check("R17 pay-first: owner allows first listing", s in (200, 201) and _r17m_allow.get("firstListingAllowed") is True, _r17m_allow)
 s, _r17m_p = call("POST", f"/vendors/{_r17m_vid}/products", _r17m_tok, {"nameAr": "منتج حذف R17", "categoryId": _REST_CAT["id"], "price": 40, "stock": 5})
 check("R17 product on scratch merchant vendor", s in (200, 201) and _r17m_p.get("id"), _r17m_p)
 s, _r17m_o = call("POST", "/orders", customer, {"vendorId": _r17m_vid, "items": [{"productId": _r17m_p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
@@ -7452,6 +7491,11 @@ check("R17 refund-test vendor created", s in (200, 201) and _r17r_v.get("id"), _
 _r17r_vid = _r17r_v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17r_vid}/status", admin, {"status": "approved"})
 check("R17 refund-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
+# سيناريو الحذف/الاسترداد يكمل (نفس نمط F15/R17 أعلاه).
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r17r_vid}/allow-first-listing", admin, {"allowed": True})
+check("R17 refund-test vendor first-listing allowance", s in (200, 201), _b)
 s, _r17r_p = call("POST", f"/vendors/{_r17r_vid}/products", _r17r_tok, {"nameAr": "منتج استرداد R17", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
 check("R17 product on refund-test vendor", s in (200, 201) and _r17r_p.get("id"), _r17r_p)
 s, _r17r_login = call("POST", "/auth/login-email", body={"email": _r17r_mail, "password": "secret123"})
@@ -7505,12 +7549,15 @@ check("R17 plan-test vendor created", s in (200, 201) and _r17v.get("id"), _r17v
 _r17v_vid = _r17v["id"]
 s, _b = call("PATCH", f"/vendors/{_r17v_vid}/status", admin, {"status": "approved"})
 check("R17 plan-test vendor approved", s == 200 and _b.get("status") == "approved", _b)
-# R35 (D-8) — commission on a booking-only (sports) vendor is gated
-# to 0%; the plan binding below is what R17 tests, so set 0%.
+# The plan binding below is what R17 tests, so set 0% first; then the
+# D-8 gate is gone (Ahmed 2026-12-09: the model is open for every
+# vendor) — commission 10% on a booking-only vendor stores fine now.
 s, _r17_terms = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 0, "amountMonthly": _R17_PRICE + 1})
 check("R17 plan-test vendor terms set", s == 200 and _r17_terms.get("subscription", {}).get("status") == "active", _r17_terms)
 s, _r17_gate = call("PATCH", f"/vendors/{_r17v_vid}/terms", admin, {"commissionPercent": 10})
-check("R17 D-8 gate: commission 10% on the booking-only vendor is 400", s == 400, _r17_gate)
+check("R17 commission 10% on the booking-only vendor -> 200 (D-8 gate removed, Ahmed 2026-12-09)", s == 200, _r17_gate)
+s, _r17_gv = call("GET", f"/vendors/{_r17v_vid}", admin)
+check("R17 commission 10% stored on the booking-only vendor", s == 200 and float(_r17_gv.get("commissionPercent") or 0) == 10, _r17_gv)
 s, _r17_vsub = call("GET", f"/subscriptions/vendor/{_r17v_vid}", admin)
 check("R17 subscription is bound to the scratch plan", s == 200 and _r17_vsub.get("planId") == _r17p2_id, _r17_vsub)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
@@ -7553,6 +7600,11 @@ s, _r18v = call("POST", "/vendors", _r18v_tok, {"nameAr": "نشاط اختبار
 _r18v_id = _r18v["id"]
 s, _r18v_appr = call("POST", f"/vendors/{_r18v_id}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("vendor") or {}).get("status") == "approved", _r18v_appr)
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
+# سيناريو مدفوعات التاجر يكمل (نفس نمط F15/R17/R18 أعلاه).
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r18v_id}/allow-first-listing", admin, {"allowed": True})
+check("R18 B-02 vendor first-listing allowance", s in (200, 201), _b)
 # R35 (D-48) — the fresh vendor has no registered payment details, so
 # the 50 EGP order below would 400. Register the owner's wallet first.
 s, _r18v_pd = call("PATCH", f"/vendors/{_r18v_id}/payment-details", _r18v_tok,
@@ -7678,6 +7730,11 @@ check("R18 B-04 regression: a user with < 50 notifications sees one page, DESC",
 _r18s_tok, _r18s_uid, _r18s_mail = _mk_email_user("r18susp", "صاحب نشاط موقوف R18")
 s, _r18s_v = call("POST", "/vendors", _r18s_tok, {"nameAr": "نشاط اختبار B05", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345680", "lat": 30.751545, "lng": 31.457491})
 s, _r18s_a = call("POST", f"/vendors/{_r18s_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
+# سيناريو الإيقاف يكمل (المنتج لازم يتخلق قبل الإيقاف).
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r18s_v['id']}/allow-first-listing", admin, {"allowed": True})
+check("R18 B-05 vendor first-listing allowance", s in (200, 201), _b)
 s, _r18s_p = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05", "categoryId": _REST_CAT["id"], "price": 10, "stock": 5})
 _r18s_pid = _r18s_p["id"]
 s, _r18s_susp = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "suspended"})
@@ -7757,6 +7814,11 @@ check("R18 B-07 regression: courier back to available for B-08", s == 200 and _r
 _r18d_tok, _r18d_uid, _r18d_mail = _mk_email_user("r18del", "صاحب نشاط توصيل R18")
 s, _r18d_v = call("POST", "/vendors", _r18d_tok, {"nameAr": "نشاط اختبار B08", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345682", "lat": 30.751545, "lng": 31.457491})
 s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
+# سيناريو قائمة توصيلات المالك يكمل.
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r18d_v['id']}/allow-first-listing", admin, {"allowed": True})
+check("R18 B-08 vendor first-listing allowance", s in (200, 201), _b)
 # R35 (D-48) — the fresh vendor offers no direct method until its
 # wallets are configured (same pattern as the R25/R26 helpers).
 s, _r18d_pd = call("PATCH", f"/vendors/{_r18d_v['id']}/payment-details", _r18d_tok,
@@ -7815,6 +7877,10 @@ def _r19_mk_merchant(tag):
     vid = v["id"]
     s, appr = call("POST", f"/vendors/{vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
     assert s in (200, 201) and (appr.get("vendor") or {}).get("status") == "approved", f"r19 approve {tag} -> {s} {appr}"
+    # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي
+    # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
+    s, _b = call("PATCH", f"/subscriptions/vendor/{vid}/allow-first-listing", admin, {"allowed": True})
+    assert s in (200, 201), f"r19 first-listing allowance {tag} -> {s} {_b}"
     # R35 (D-48) — the fresh vendor offers no direct method until its
     # wallets are configured (same pattern as the R25/R26 helpers).
     s, _pd = call("PATCH", f"/vendors/{vid}/payment-details", tok,
@@ -7846,6 +7912,11 @@ check("R19 B-01 join request created (pending, no desc/hours yet)",
       s in (200, 201) and _r19_v.get("status") == "pending" and _r19_v.get("description") is None and _r19_v.get("hours") is None, _r19_v)
 s, _r19_appr = call("POST", f"/vendors/{_r19_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 check("R19 B-01 setup: vendor approved", s in (200, 201) and (_r19_appr.get("vendor") or {}).get("status") == "approved", _r19_appr)
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
+# سيناريو معالج الانضمام يكمل.
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r19_vid}/allow-first-listing", admin, {"allowed": True})
+check("R19 B-01 vendor first-listing allowance", s in (200, 201), _b)
 s, _r19_patch = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"nameAr": "نشاط اختبار R19", "description": "وصف النشاط R19", "hours": "9 صباحًا - 10 مساءً", "area": "حي النور", "phone": "01012345679"})
 check("R19 B-01 owner PATCH profile -> 200 with all five fields",
       s == 200 and _r19_patch.get("description") == "وصف النشاط R19" and _r19_patch.get("hours") == "9 صباحًا - 10 مساءً"
@@ -8229,6 +8300,11 @@ check("R21 D1 pending vendor's product is NOT in GET /products?vendorId=<pending
 # and the pending-created product becomes publicly visible.
 s, _r21d_appr = call("POST", f"/vendors/{_r21d_vid}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 assert s in (200, 201) and (_r21d_appr.get("vendor") or {}).get("status") == "approved", f"r21d approve -> {s} {_r21d_appr}"
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر معتمَد
+# باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان الاختبار
+# ده يقيس انتقال الاعتماد (مش الدفع).
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r21d_vid}/allow-first-listing", admin, {"allowed": True})
+check("R21 D1 vendor first-listing allowance", s in (200, 201), _b)
 s, _r21d_p2 = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"nameAr": "منتج R21 D1 بعد الاعتماد", "categoryId": _REST_CAT["id"], "price": 90, "stock": 5})
 check("R21 D1 approved vendor still creates a product -> 201",
       s in (200, 201) and _r21d_p2.get("id"), (_r21d_p2, s))
@@ -8400,6 +8476,10 @@ def _r25_merchant_with_credit(tag):
     _vid = _v["id"]
     s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
     assert s == 200 and _ap.get("status") == "approved", f"R25 {tag} vendor approve -> {s} {_ap}"
+    # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي
+    # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
+    s, _b = call("PATCH", f"/subscriptions/vendor/{_vid}/allow-first-listing", admin, {"allowed": True})
+    assert s in (200, 201), f"R25 {tag} first-listing allowance -> {s} {_b}"
     # A fresh vendor offers no direct payment method until its wallets
     # are configured (createOrder 400s otherwise) — give it a Vodafone
     # wallet so vodafone_cash orders can be placed on it.
@@ -8505,6 +8585,10 @@ def _r26_merchant(tag):
     _vid = _v["id"]
     s, _ap = call("PATCH", f"/vendors/{_vid}/status", admin, {"status": "approved"})
     assert s == 200 and _ap.get("status") == "approved", f"R26 {tag} vendor approve -> {s} {_ap}"
+    # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي
+    # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
+    s, _b = call("PATCH", f"/subscriptions/vendor/{_vid}/allow-first-listing", admin, {"allowed": True})
+    assert s in (200, 201), f"R26 {tag} first-listing allowance -> {s} {_b}"
     s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
                   {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"R26 {tag} payment-details -> {s} {_pd}"
@@ -9176,8 +9260,8 @@ check("R35 deleted news is gone for the second account", s == 200 and not any(n.
 # customer with NO business posts a paid listing; price/description/
 # contact/size/features survive to a second account after approval.
 _r35_tok, _r35_uid, _r35_mail = _mk_email_user("r35lst", "مقيم اختبار R35")
-s, _r35_lst = call("POST", "/ads", _r35_tok, {"package": "weekly", "titleAr": "شقة اختبار R35", "price": 150,
-    "paidAmount": 150, "receiptNumber": "RC-R35-LST", "paymentMethod": "cash", "kind": "listing",
+s, _r35_lst = call("POST", "/ads", _r35_tok, {"package": "monthly", "titleAr": "شقة اختبار R35", "price": 200,
+    "paidAmount": 200, "receiptNumber": "RC-R35-LST", "paymentMethod": "cash", "kind": "listing",
     "itemPrice": 75000, "description": "شقة 120م تشطيب سوبر لوكس", "contactPhone": "01012345678",
     "sizeSqm": 120, "features": "أسانسير، قريبة من الخدمات", "adType": "عقارات", "area": "بهنيا",
     "imageUrl": "data:image/png;base64,iVBORw0KGgo="})
@@ -9199,35 +9283,37 @@ check("R35 listing cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # Package enforcement + owner edit durability (S6-D9 / D-52)
 s, _r35_pkgs = call("GET", "/ads/packages", mail_token)
-check("R35 GET /ads/packages public (weekly 150 / monthly 500)", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 150 for p in (_r35_pkgs.get("packages") or [])), _r35_pkgs)
-s, _r35_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 500, "paidAmount": 500, "receiptNumber": "RC-X", "paymentMethod": "cash"})
-check("R35 weekly price 500 rejected (package price is 150)", s == 400, _r35_bad)
-s, _r35_set = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 200}, {"id": "mo", "days": 30, "price": 500}]})
-check("R35 owner changes weekly package price to 200", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 200 for p in (_r35_set.get("packages") or [])), _r35_set)
-s, _r35_old = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 150, "paidAmount": 150, "receiptNumber": "RC-X", "paymentMethod": "cash"})
-check("R35 old price 150 now rejected after owner edit", s == 400, _r35_old)
-s, _r35_new = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — سعر جديد", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-PKG", "paymentMethod": "cash"})
-check("R35 new price 200 accepted", s in (200, 201) and _r35_new.get("id"), _r35_new)
+check("R35 GET /ads/packages public (ONE package: monthly 200)", s == 200 and len(_r35_pkgs.get("packages") or []) == 1 and any(p.get("id") == "mo" and float(p.get("price")) == 200 for p in (_r35_pkgs.get("packages") or [])), _r35_pkgs)
+s, _r35_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "x", "price": 150, "paidAmount": 150, "receiptNumber": "RC-X", "paymentMethod": "cash"})
+check("R35 monthly price 150 rejected (package price is 200)", s == 400, _r35_bad)
+s, _r35_set = call("PUT", "/ads/packages", admin, {"packages": [{"id": "mo", "days": 30, "price": 250}]})
+check("R35 owner changes the single package price to 250", s == 200 and len(_r35_set.get("packages") or []) == 1 and any(p.get("id") == "mo" and float(p.get("price")) == 250 for p in (_r35_set.get("packages") or [])), _r35_set)
+s, _r35_two = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 150}, {"id": "mo", "days": 30, "price": 200}]})
+check("R35 two packages rejected (one package only)", s == 400, _r35_two)
+s, _r35_old = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "x", "price": 200, "paidAmount": 200, "receiptNumber": "RC-X", "paymentMethod": "cash"})
+check("R35 old price 200 now rejected after owner edit", s == 400, _r35_old)
+s, _r35_new = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — سعر جديد", "price": 250, "paidAmount": 250, "receiptNumber": "RC-R35-PKG", "paymentMethod": "cash"})
+check("R35 new price 250 accepted", s in (200, 201) and _r35_new.get("id"), _r35_new)
 s, _b = call("DELETE", f"/ads/{_r35_new['id']}", admin)
 check("R35 package-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
-s, _r35_rst = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 150}, {"id": "mo", "days": 30, "price": 500}]})
-check("R35 package prices restored (150/500)", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 150 for p in (_r35_rst.get("packages") or [])), _r35_rst)
+s, _r35_rst = call("PUT", "/ads/packages", admin, {"packages": [{"id": "mo", "days": 30, "price": 200}]})
+check("R35 package price restored (200)", s == 200 and any(p.get("id") == "mo" and float(p.get("price")) == 200 for p in (_r35_rst.get("packages") or [])), _r35_rst)
 
 # Idempotency (R35-SCOPE): same key twice -> one campaign, one ledger row
 s, _r35_rep0 = call("GET", "/ads/report", admin)
 _r35_rp0 = float((_r35_rep0 or {}).get("revenuePaidTotal", 0))
 _r35_key = "adk-r35-" + str(int(time.time()))
-s, _r35_i1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
+s, _r35_i1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
 check("R35 idempotent ad created once", s in (200, 201) and _r35_i1.get("id"), _r35_i1)
-s, _r35_i2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
+s, _r35_i2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
 check("R35 same idempotency key returns the SAME ad (no duplicate)", s in (200, 201) and _r35_i2.get("id") == _r35_i1.get("id"), _r35_i2)
 s, _r35_rep1 = call("GET", "/ads/report", admin)
-check("R35 duplicate submit wrote ONE ledger row (+150 only)", s == 200 and abs(float(_r35_rep1.get("revenuePaidTotal", 0)) - _r35_rp0 - 150) < 0.01, (_r35_rep1.get("revenuePaidTotal"), _r35_rp0))
+check("R35 duplicate submit wrote ONE ledger row (+200 only)", s == 200 and abs(float(_r35_rep1.get("revenuePaidTotal", 0)) - _r35_rp0 - 200) < 0.01, (_r35_rep1.get("revenuePaidTotal"), _r35_rp0))
 s, _b = call("DELETE", f"/ads/{_r35_i1['id']}", admin)
 check("R35 idempotency-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # reviewAd payment gate (D2/D-05): a legacy unpaid row cannot be approved
-s, _r35_g = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — بوابة الاعتماد", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-GATE", "paymentMethod": "cash"})
+s, _r35_g = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — بوابة الاعتماد", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-GATE", "paymentMethod": "cash"})
 check("R35 gate-test ad created paid", s in (200, 201) and _r35_g.get("id"), _r35_g)
 psql(f"UPDATE ad_campaigns SET \"paidAmount\"=0, \"receiptNumber\"=NULL WHERE id='{_r35_g['id']}';")
 s, _r35_gb = call("POST", f"/ads/{_r35_g['id']}/review", admin, {"status": "approved"})
@@ -9235,21 +9321,22 @@ check("R35 approving an unpaid ad is refused (400, D-05 gate)", s == 400, _r35_g
 s, _b = call("DELETE", f"/ads/{_r35_g['id']}", admin)
 check("R35 gate-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
-# N46: approve with categoryIds -> sibling vendor created in the 2nd section
+# N46 (أحمد 2026-12-09 — قسم واحد لكل تاجر): الاعتماد متعدد الأقسام
+# أُلغي — approve مع categoryIds (قسمين) يترفض 400، والتاجر يفضل
+# pending، ومفيش صف أخ في القسم التاني.
 _r35_n46_tok, _r35_n46_uid, _r35_n46_mail = _mk_email_user("r35n46", "صاحب نشاط اختبار R35 N46")
 _r35_cat1 = cats[1]["id"]
 _r35_cat2 = next(c["id"] for c in cats if c["id"] != _r35_cat1 and c.get("slug") not in ("news",))
 s, _r35_n46v = call("POST", "/vendors", _r35_n46_tok, {"nameAr": "نشاط اختبار R35 N46", "categoryId": _r35_cat1, "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("R35 N46 join request created pending", s in (200, 201) and _r35_n46v.get("status") == "pending", _r35_n46v)
-s, _r35_n46a = call("POST", f"/vendors/{_r35_n46v['id']}/approve", admin, {"ownerId": _r35_n46_uid, "amountMonthly": 100, "commissionPercent": 0, "categoryId": _r35_cat1, "categoryIds": [_r35_cat1, _r35_cat2]})  # R36 D-8: the 2nd section may be booking-only, commission must be 0
-check("R35 N46 approve with categoryIds returns extraVendorIds", s in (200, 201) and len(_r35_n46a.get("extraVendorIds") or []) == 1, _r35_n46a)
-_r35_xid = (_r35_n46a.get("extraVendorIds") or [None])[0]
-s, _r35_xv = call("GET", f"/vendors/{_r35_xid}", admin) if _r35_xid else (404, {})
-check("R35 N46 sibling vendor approved in the 2nd section", s == 200 and _r35_xv.get("status") == "approved" and _r35_xv.get("categoryId") == _r35_cat2, _r35_xv)
-for _vid in (_r35_n46v["id"], _r35_xid):
-    if _vid:
-        s, _b = call("DELETE", f"/vendors/{_vid}", admin)
-check("R35 N46 probe vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _r35_n46a = call("POST", f"/vendors/{_r35_n46v['id']}/approve", admin, {"ownerId": _r35_n46_uid, "amountMonthly": 100, "commissionPercent": 0, "categoryId": _r35_cat1, "categoryIds": [_r35_cat1, _r35_cat2]})
+check("R35 N46 approve with categoryIds (2 sections) -> 400 one-section", s == 400 and "قسم واحد" in str(_r35_n46a.get("message") or ""), _r35_n46a)
+s, _r35_n46v2 = call("GET", f"/vendors/{_r35_n46v['id']}", admin)
+check("R35 N46 vendor stays pending after refused multi-section approve", s == 200 and _r35_n46v2.get("status") == "pending", _r35_n46v2)
+s, _r35_n46all = call("GET", "/vendors", admin)
+check("R35 N46 no sibling vendor created in the 2nd section", s == 200 and len([v for v in (_r35_n46all or []) if v.get("nameAr") == "نشاط اختبار R35 N46"]) == 1, _r35_n46all)
+s, _b = call("DELETE", f"/vendors/{_r35_n46v['id']}", admin)
+check("R35 N46 probe vendor cleaned up", s == 200 and _b.get("deleted") is True, _b)
 s, _b = call("DELETE", f"/admin/users/{_r35_n46_uid}", admin)
 check("R35 N46 probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
 s, _b = call("DELETE", f"/admin/users/{_r35_uid}", admin)
@@ -9267,8 +9354,8 @@ s, _r35_ca_off = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", admin, {"c
 check("R35 owner switches canAds off", s == 200 and _r35_ca_off.get("canAds") is False, _r35_ca_off)
 s, _r35_ca_me2 = call("GET", "/auth/me", _r35_ca_tok)
 check("R35 canAds false is visible to the user himself", s == 200 and _r35_ca_me2.get("canAds") is False, _r35_ca_me2)
-s, _r35_ca_blk = call("POST", "/ads", _r35_ca_tok, {"package": "weekly", "titleAr": "إعلان محظور", "price": 150,
-    "paidAmount": 150, "receiptNumber": "RC-R35-CA", "paymentMethod": "cash", "kind": "listing",
+s, _r35_ca_blk = call("POST", "/ads", _r35_ca_tok, {"package": "monthly", "titleAr": "إعلان محظور", "price": 200,
+    "paidAmount": 200, "receiptNumber": "RC-R35-CA", "paymentMethod": "cash", "kind": "listing",
     "itemPrice": 1000, "adType": "إعلان عام", "area": "ديرب نجم"})
 check("R35 user with canAds=false cannot post (403, server-enforced)", s == 403, _r35_ca_blk)
 expect403("R35 non-owner cannot toggle canAds", "PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", vendor, {"canAds": True})
@@ -9279,8 +9366,8 @@ s, _r35_ca_adm = call("PATCH", f"/admin/users/{_r35_adm_me['id']}/can-ads", admi
 check("R35 the owner account itself can never lose ads permission (403)", s == 403, _r35_ca_adm)
 s, _r35_ca_on = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", admin, {"canAds": True})
 check("R35 owner switches canAds back on", s == 200 and _r35_ca_on.get("canAds") is True, _r35_ca_on)
-s, _r35_ca_ad = call("POST", "/ads", _r35_ca_tok, {"package": "weekly", "titleAr": "إعلان اختبار R35 canAds", "price": 150,
-    "paidAmount": 150, "receiptNumber": "RC-R35-CA2", "paymentMethod": "cash", "kind": "listing",
+s, _r35_ca_ad = call("POST", "/ads", _r35_ca_tok, {"package": "monthly", "titleAr": "إعلان اختبار R35 canAds", "price": 200,
+    "paidAmount": 200, "receiptNumber": "RC-R35-CA2", "paymentMethod": "cash", "kind": "listing",
     "itemPrice": 1000, "adType": "إعلان عام", "area": "ديرب نجم"})
 check("R35 user with canAds=true posts again (201)", s in (200, 201) and _r35_ca_ad.get("id"), _r35_ca_ad)
 s, _b = call("DELETE", f"/ads/{_r35_ca_ad['id']}", admin)
@@ -9295,8 +9382,8 @@ _r35_rv_tok, _r35_rv_uid, _r35_rv_mail = _mk_email_user("r35rv", "معلن اخ�
 # ban advertiser 1's ads only, and must NOT touch ad3.
 _r35_rv2_tok, _r35_rv2_uid, _r35_rv2_mail = _mk_email_user("r35rv2", "معلن ثانٍ اختبار R35")
 def _r35_paid_listing(tok, title, rc):
-    s, ad = call("POST", "/ads", tok, {"package": "weekly", "titleAr": title, "price": 150,
-        "paidAmount": 150, "receiptNumber": rc, "paymentMethod": "cash", "kind": "listing",
+    s, ad = call("POST", "/ads", tok, {"package": "monthly", "titleAr": title, "price": 200,
+        "paidAmount": 200, "receiptNumber": rc, "paymentMethod": "cash", "kind": "listing",
         "itemPrice": 5000, "adType": "إعلان عام", "area": "ديرب نجم"})
     assert s in (200, 201), (title, s, ad)
     return ad
@@ -10963,16 +11050,18 @@ s, _r65_rb = call("POST", f"/vendors/{_r65_vb['id']}/approve", _r65_admin, {"own
 check("R65 commission-only + amountMonthly approve -> 400", s == 400, _r65_rb)
 s, _r65_vb2 = call("GET", f"/vendors/{_r65_vb['id']}", _r65_admin)
 check("R65 contradictory approve leaves vendor pending", s == 200 and _r65_vb2.get("status") == "pending", _r65_vb2.get("status"))
-# booking sections must stay subscription.
+# booking sections: the model is open for every vendor (Ahmed 2026-12-09).
 _r65_tok_c, _r65_uid_c = _r65_user("c")
 _r65_vc = _r65_vendor(_r65_tok_c, _r65_docs, "عيادة عمولة R65", None)
-for _r65_m in ("commission", "both"):
-    s, _r65_rc = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "revenueModel": _r65_m, "commissionPercent": 10, "categoryId": _r65_docs["id"]})
-    check(f"R65 booking section approve as {_r65_m} -> 400", s == 400, _r65_rc)
-s, _r65_rc2 = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "categoryId": _r65_docs["id"]})
+s, _r65_rc = call("POST", f"/vendors/{_r65_vc['id']}/approve", _r65_admin, {"ownerId": _r65_uid_c, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r65_docs["id"]})
+check("R65 booking section approve as commission -> 200, model commission, no subscription row", s in (200, 201) and (_r65_rc.get("vendor") or {}).get("revenueModel") == "commission" and _r65_rc.get("subscription") is None and float((_r65_rc.get("vendor") or {}).get("commissionPercent")) == 10, _r65_rc.get("vendor"))
+s, _r65_rc3 = call("PATCH", f"/vendors/{_r65_vc['id']}/terms", _r65_admin, {"revenueModel": "both", "amountMonthly": 400})
+check("R65 setVendorTerms flips a booking vendor to both -> 200", s == 200 and (_r65_rc3.get("vendor") or {}).get("revenueModel") == "both", _r65_rc3.get("vendor"))
+# a booking vendor approved with no model typed defaults to subscription.
+_r65_tok_f, _r65_uid_f = _r65_user("f")
+_r65_vc2 = _r65_vendor(_r65_tok_f, _r65_docs, "عيادة اشتراك R65", None)
+s, _r65_rc2 = call("POST", f"/vendors/{_r65_vc2['id']}/approve", _r65_admin, {"ownerId": _r65_uid_f, "categoryId": _r65_docs["id"]})
 check("R65 booking vendor approves fine as subscription", s in (200, 201) and (_r65_rc2.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rc2.get("vendor"))
-s, _r65_rc3 = call("PATCH", f"/vendors/{_r65_vc['id']}/terms", _r65_admin, {"revenueModel": "both"})
-check("R65 setVendorTerms cannot flip a booking vendor to both -> 400", s == 400, _r65_rc3)
 # commission accrues on orders; absent from subscribers/dues.
 _r65_paydetails(_r65_tok_a, _r65_va["id"])
 _r65_pa = _r65_product(_r65_tok_a, _r65_va["id"], 100)
@@ -11021,6 +11110,10 @@ _r65_tok_d, _r65_uid_d = _r65_user("d")
 _r65_vd = _r65_vendor(_r65_tok_d, _r65_rest, "مطعم اشتراك فقط R65", None)
 s, _r65_rd = call("POST", f"/vendors/{_r65_vd['id']}/approve", _r65_admin, {"ownerId": _r65_uid_d, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _r65_rest["id"]})
 check("R65 subscription-only approve reports model subscription", s in (200, 201) and (_r65_rd.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rd.get("vendor"))
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r65_vd['id']}/allow-first-listing", _r65_admin, {"allowed": True})
+check("R65 subscription-only vendor first-listing allowance", s in (200, 201), _b)
 _r65_paydetails(_r65_tok_d, _r65_vd["id"])
 _r65_pd = _r65_product(_r65_tok_d, _r65_vd["id"], 200)
 _r65_od = _r65_order(_r65_vd["id"], _r65_pd["id"])
@@ -11036,6 +11129,10 @@ _r65_tok_e, _r65_uid_e = _r65_user("e")
 _r65_ve = _r65_vendor(_r65_tok_e, _r65_rest, "مطعم الاثنين R65", None)
 s, _r65_re = call("POST", f"/vendors/{_r65_ve['id']}/approve", _r65_admin, {"ownerId": _r65_uid_e, "revenueModel": "both", "amountMonthly": 500, "commissionPercent": 10, "categoryId": _r65_rest["id"]})
 check("R65 both approve: model both + subscription row exists", s in (200, 201) and (_r65_re.get("vendor") or {}).get("revenueModel") == "both" and _r65_re.get("subscription") is not None, _r65_re.get("vendor"))
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
+s, _b = call("PATCH", f"/subscriptions/vendor/{_r65_ve['id']}/allow-first-listing", _r65_admin, {"allowed": True})
+check("R65 both vendor first-listing allowance", s in (200, 201), _b)
 _r65_paydetails(_r65_tok_e, _r65_ve["id"])
 _r65_pe = _r65_product(_r65_tok_e, _r65_ve["id"], 100)
 _r65_oe = _r65_order(_r65_ve["id"], _r65_pe["id"])
@@ -11356,6 +11453,10 @@ s, _s4_rest = call("POST", "/vendors", _s4_vtok, {"nameAr": "مطعم اختبا
 assert s in (200, 201) and _s4_rest.get("id"), f"S4 vendor -> {s} {_s4_rest}"
 s, _s4_ap = call("POST", f"/vendors/{_s4_rest['id']}/approve", admin, {"amountMonthly": 500, "commissionPercent": 10})
 assert s in (200, 201), f"S4 vendor approve -> {s} {_s4_ap}"
+# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
+# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
+s, _b = call("PATCH", f"/subscriptions/vendor/{_s4_rest['id']}/allow-first-listing", admin, {"allowed": True})
+assert s in (200, 201), f"S4 first-listing allowance -> {s} {_b}"
 s, _s4_pd = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok, {
     "paymentDetails": {
         "wallets": {"vodafone": "01001234567", "etisalat": "01111234567"},
