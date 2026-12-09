@@ -14,7 +14,7 @@ import { Repository, QueryFailedError, ILike } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
 import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { JwtAuthGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -95,12 +95,15 @@ function presentJob(j: Job) {
  *  (the frontend's field name) as well as the stored `notes` — the
  *  list used to return the raw row, so a stored note was only visible
  *  as `notes` while the form sends/reads `note`. */
-// شكل ملف الباحث عن عمل كما يُرسل للواجهة.
-function presentSeeker(s: SeekerProfile) {
+// شكل ملف الباحث عن عمل كما يُرسل للواجهة. أحمد 2026-12-09
+// (3 تعديلات — أرقام للمسجلين بس): رقم الباحث لا يظهر للضيف
+// أبدًا — null + phoneVisible: false؛ أي مسجَّل يشوفه زي قبل كده.
+function presentSeeker(s: SeekerProfile, phoneVisible = false) {
   return {
     id: s.id, userId: s.userId, name: s.name, title: s.title,
     specialization: s.specialization ?? null,
-    experience: s.experience ?? null, phone: s.phone ?? null,
+    experience: s.experience ?? null,
+    phone: phoneVisible ? (s.phone ?? null) : null, phoneVisible,
     area: (s as SeekerProfile).area ?? null,
     notes: s.notes ?? null, note: s.notes ?? null,
     createdAt: s.createdAt,
@@ -376,13 +379,14 @@ export class JobsService {
     }));
   }
 
-  // ملفات الباحثين عن عمل (لأصحاب الأنشطة والإدارة).
-  async listSeekers(specialization?: string) {
+  // ملفات الباحثين عن عمل (لأصحاب الأنشطة والإدارة). أحمد
+  // 2026-12-09 (أرقام للمسجلين بس): رقم الباحث للمسجَّل بس.
+  async listSeekers(specialization?: string, requester?: AuthedUser) {
     const list = await this.seekers.find({
       where: specialization ? { specialization } : {},
       order: { createdAt: 'DESC' },
     });
-    return list.map(presentSeeker);
+    return list.map((s) => presentSeeker(s, !!requester));
   }
 
   // أنشئ ملف باحث عن عمل.
@@ -413,7 +417,7 @@ export class JobsService {
     await this.notifyAdmins('job', 'باحث عن عمل جديد',
       `باحث عن عمل جديد: «${dto.name}»${dto.specialization ? ` — ${dto.specialization}` : ''}${dto.area ? ` — ${dto.area}` : ''}`,
       { seekerId: saved.id, customerId: user.id, customerName: dto.name });
-    return presentSeeker(saved);
+    return presentSeeker(saved, true);
   }
 
   /** Fix round 10 — the OWNER's applications list (the cleanup
@@ -536,9 +540,12 @@ export class JobsController {
     return this.svc.listJobs(specialization, q);
   }
   /** Public seeker list (?specialization= filter). Registered BEFORE
-   *  :id so 'seekers' is never read as a job id. */
-  @Get('seekers') seekers(@Query('specialization') specialization?: string) {
-    return this.svc.listSeekers(specialization);
+   *  :id so 'seekers' is never read as a job id. أحمد 2026-12-09
+   *  (أرقام للمسجلين بس): رقم الباحث للمسجَّل بس — الضيف يشوف
+   *  الاسم والتخصص والمنطقة بلا رقم. */
+  @UseGuards(OptionalJwtGuard)
+  @Get('seekers') seekers(@CurrentUser() u: AuthedUser, @Query('specialization') specialization?: string) {
+    return this.svc.listSeekers(specialization, u);
   }
   /** The caller's own applications (job title + company attached). */
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.apply')

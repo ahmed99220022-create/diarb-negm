@@ -764,17 +764,21 @@ export async function seed(ds: DataSource) {
   // قسم الخروجات والألعاب (2026-12-09): مورد حجز بالساعة لكل مكان
   // ألعاب تجريبي — نفس محرك الملعب (سعر نهاري/ليلي، حد 3 ساعات،
   // نطاقات استرداد 48/24). النوع (subtype) على المورد نفسه.
-  const OUTINGS_RESOURCES: [string, string, string, number, number, string, string][] = [
-    // [bizId, subtype, nameAr, dayPrice, nightPrice, from, to]
-    ['b-out1', 'kids_play', 'صالة ألعاب — ملاهي النجوم للأطفال', 120, 180, '10:00', '23:00'],
-    ['b-out2', 'playstation', 'صالة بلايستيشن — بلايستيشن النجوم', 60, 80, '12:00', '23:00'],
+  // أحمد 2026-12-09 (3 تعديلات — سعة الحجز): الملاهي تقبل 3
+  // حجوزات كل نص ساعة و6 في الساعة؛ البلايستيشن 2 كل نص ساعة
+  // و4 في الساعة (الملاعب سعة 1 بسبب منع الحجز المزدوج).
+  const OUTINGS_RESOURCES: [string, string, string, number, number, string, string, number, number][] = [
+    // [bizId, subtype, nameAr, dayPrice, nightPrice, from, to, capHalf, capHour]
+    ['b-out1', 'kids_play', 'صالة ألعاب — ملاهي النجوم للأطفال', 120, 180, '10:00', '23:00', 3, 6],
+    ['b-out2', 'playstation', 'صالة بلايستيشن — بلايستيشن النجوم', 60, 80, '12:00', '23:00', 2, 4],
   ];
-  for (const [bizId, subtype, nameAr, dayPrice, nightPrice, from, to] of OUTINGS_RESOURCES) {
+  for (const [bizId, subtype, nameAr, dayPrice, nightPrice, from, to, capHalf, capHour] of OUTINGS_RESOURCES) {
     const v = vendorByBiz.get(bizId)!;
     await resources.save(resources.create({
       vendorId: v.id, categoryId: v.categoryId, type: 'outings', subtype,
       nameAr, pricePerUnit: dayPrice, nightPricePerUnit: nightPrice, nightFromHour: 18,
       workingHours: { from, to, slotMinutes: 60 },
+      maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour,
     }));
   }
   // Fix round 8 — doctor fees/hours from the vendors' own stated hours:

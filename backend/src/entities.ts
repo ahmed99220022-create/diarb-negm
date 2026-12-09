@@ -1014,6 +1014,13 @@ export class BookableResource {
    *  OUTINGS_VENUE_TYPES أو نص حر لنوع جديد (حتى 40 حرفًا).
    *  null = بلا نوع (أو مورد مش مكان ألعاب). */
   @Column({ type: 'varchar', nullable: true }) subtype?: string | null;
+  /** سعة الحجوزات (أحمد 2026-12-09 — 3 تعديلات): أقصى عدد
+   *  حجوزات متزامنة في كل نص ساعة / كل ساعة لهذا المورد.
+   *  null = الافتراضي 1. الملاعب دايمًا 1 (منع الحجز المزدوج
+   *  للملاعب فقط)؛ غيرها من إعداد صاحب النشاط (مثال: بلايستيشن
+   *  4 حجوزات في الساعة). */
+  @Column({ type: 'int', nullable: true }) maxBookingsPerHalfHour?: number | null;
+  @Column({ type: 'int', nullable: true }) maxBookingsPerHour?: number | null;
   @Column() nameAr!: string;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) pricePerUnit!: number;
   /** Night rate for field-type resources (e.g. floodlit hours). When set,
@@ -1056,6 +1063,12 @@ export class BookableResource {
 @Index(['bookingNumber'], { unique: true })
 // DB-level double-booking guard (phase-1 §4.6): one confirmed/awaiting booking
 // per resource+date+start_time. Cancelled/completed bookings do not block.
+// أحمد 2026-12-09 (3 تعديلات): القيد ده للملاعب بس —
+// «الملاعب فقط هي اللي ممنوع حجز مزدوج لنفس الوقت». باقي الأنواع
+// (قاعات، طاولات، أطباء، دروس، خروجات) سعتها من إعداد صاحب النشاط
+// (maxBookingsPerHalfHour/maxBookingsPerHour) وفحص السعة في
+// createBooking؛ القيد هنا backstop للملاعب بس عبر عمود resourceType
+// (لقطة من نوع المورد وقت الإنشاء؛ null لحجوزات الخدمة بلا مورد).
 // R35-HALLS: this index is only the exact-startTime backstop. A hall is
 // sold per DAY/NIGHT period, not per hour, so two hall bookings on the
 // same date at different startTimes inside one period are a conflict too —
@@ -1063,7 +1076,7 @@ export class BookableResource {
 // a period cannot be expressed in this index without a generated column.
 @Index(['resourceId', 'date', 'startTime'], {
   unique: true,
-  where: `"status" IN ('confirmed','awaiting_payment_confirmation')`,
+  where: `"status" IN ('confirmed','awaiting_payment_confirmation') AND "resourceType" = 'field'`,
 })
 @Index(['userId'])
 // Finish-line perf slice (2026-12-07): report/list hot paths filter by
@@ -1083,6 +1096,10 @@ export class Booking {
    *  distinct, so service bookings never false-conflict with each
    *  other. Every read path must tolerate a null resourceId. */
   @Column({ type: 'varchar', nullable: true }) resourceId?: string | null;
+  /** نوع المورد وقت الحجز (لقطة من BookableResource.type — أحمد
+   *  2026-12-09): يدعم القيد الفريد الجزئي للملاعب فقط (منع الحجز
+   *  المزدوج للملاعب بس). null لحجوزات الخدمة بلا مورد. */
+  @Column({ type: 'varchar', nullable: true }) resourceType?: string | null;
   /** Fix round 8 (service bookings) — the booked vendor, set directly
    *  on service bookings (and derivable from the resource otherwise).
    *  The vendor's bookings list and the owner hard-delete use it, so a

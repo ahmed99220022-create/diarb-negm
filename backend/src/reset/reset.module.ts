@@ -168,8 +168,9 @@ export interface ResetPlan {
 /** R64 Path A (D20) — خريطة القسم ← نوع الديمو. تُقرأ من قائمة
  *  الأقسام الحية (18 قسمًا): أقسام البيع ← طلبان؛ أقسام الحجز
  *  (ملعب/طاولة/طبيب/قاعة/حصة) ← حجزان على مورد؛ خدمات (منزلية/نقل)
- *  ← حجزا خدمة على منتج خدمة؛ وظائف/عقارات/مبوبة/أخبار/حكومة ←
- *  سجل تمثيلي (لا مسار طلب/حجز لها). */
+ *  ← حجزا خدمة على منتج خدمة؛ وظائف/عقارات/بيع سيارات/مبوبة/أخبار/
+ *  حكومة ← سجل تمثيلي (لا مسار طلب/حجز لها — بيع السيارات إعلان
+ *  تواصل مباشرة مثل العقارات). */
 type DemoKind = 'order' | 'booking' | 'service_booking' | 'job' | 'listing' | 'vendor' | 'news';
 interface DemoSection {
   slug: string;
@@ -190,7 +191,9 @@ const DEMO_SECTIONS: DemoSection[] = [
   { slug: 'pharmacies', kind: 'order', vendorName: 'صيدلية تجريبية', products: [{ nameAr: 'فيتامين تجريبي', price: 85 }, { nameAr: 'مسكن تجريبي', price: 45 }] },
   { slug: 'supermarkets', kind: 'order', vendorName: 'سوبر ماركت تجريبي', products: [{ nameAr: 'أرز تجريبي (1 كجم)', price: 35 }, { nameAr: 'سكر تجريبي (1 كجم)', price: 30 }] },
   { slug: 'real-estate', kind: 'listing', vendorName: 'مكتب تجريبي للعقارات', listing: { titleAr: 'شقة تجريبية للبيع — ديرب نجم', adType: 'شقة للبيع', itemPrice: 150000 } },
-  { slug: 'cars', kind: 'order', vendorName: 'معرض تجريبي للسيارات', products: [{ nameAr: 'سيارة تجريبية مستعملة', price: 150000 }, { nameAr: 'كاوتش تجريبي', price: 2500 }] },
+  // بيع السيارات بلا دفع داخل التطبيق (تواصل مباشرة مثل العقارات —
+  // قرار 2026-12-09) — فالديمو يعرضها إعلانًا لا طلبين.
+  { slug: 'cars', kind: 'listing', vendorName: 'معرض تجريبي للسيارات', listing: { titleAr: 'سيارة تجريبية مستعملة — ديرب نجم', adType: 'سيارات ومركبات', itemPrice: 150000 } },
   { slug: 'jobs', kind: 'job', vendorName: 'شركة تجريبية للتوظيف', jobs: [{ title: 'مندوب مبيعات تجريبي' }, { title: 'محاسب تجريبي' }] },
   { slug: 'education', kind: 'booking', vendorName: 'مركز تجريبي للتعليم', resource: { type: 'lesson', nameAr: 'حصة تجريبية — رياضيات', pricePerUnit: 100 } },
   { slug: 'home-services', kind: 'service_booking', vendorName: 'شركة تجريبية للخدمات المنزلية', products: [{ nameAr: 'تنظيف تجريبي', price: 300, kind: 'service' }] },

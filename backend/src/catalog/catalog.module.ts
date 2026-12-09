@@ -247,7 +247,7 @@ export function normalizeSizes(input: unknown): string[] | null {
  *  header): `paymentDetails` is always `{}` here and `paymentMethods`
  *  carries the available method names. Callers that may see full
  *  values pass `full: true` to enrichVendor instead. */
-function publicVendor(v: Vendor) {
+function publicVendor(v: Vendor, phoneVisible = false) {
   // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
   // with it — strip it explicitly: it is subscription money, full-read
   // only (enrichVendor adds it back when `full` is true). Same for
@@ -256,9 +256,12 @@ function publicVendor(v: Vendor) {
   // list rides on the full read only. Same for `wrongfulRejectStrikes`
   // (final merge): an internal trust signal — only the vendor himself
   // and the platform owner ever see it.
-  const { commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown; wrongfulRejectStrikes?: unknown };
-  void _cp; void _epm; void _wrs;
-  return { ...rest, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
+  // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
+  // `phone` لا يظهر للضيف أبدًا — null + phoneVisible: false؛ أي
+  // مسجَّل (requester موجود) يشوف الرقم زي قبل كده.
+  const { commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs, phone: _ph, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown; wrongfulRejectStrikes?: unknown; phone?: unknown };
+  void _cp; void _epm; void _wrs; void _ph;
+  return { ...rest, phone: phoneVisible ? v.phone : null, phoneVisible, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
  *  detail? An empty {} (the join/owner-create default) counts as none,
@@ -356,8 +359,10 @@ async function enrichVendor(
    *  full read: the registered account-holder names and the
    *  subscription money. Defaults to true (every pre-existing caller
    *  keeps its shape); getVendor / listVendors pass false for a live
-   *  customer, who sees the payment NUMBERS only. */
-  visibility?: { namesVisible?: boolean; moneyVisible?: boolean },
+   *  customer, who sees the payment NUMBERS only.
+   *  أحمد 2026-12-09 (أرقام للمسجلين بس): `phoneVisible` — true
+   *  يعني القارئ مسجَّل فيشوف رقم التواصل؛ الضيف ياخد null. */
+  visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean },
 ) {
   // R35 — `full` is the ONLY path to payment values and subscription
   // money: the vendor's owner, the platform owner, or a customer with
@@ -371,7 +376,10 @@ async function enrichVendor(
   // account-holder names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
-  const base = full ? { ...v } : publicVendor(v);
+  const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true);
+  // القراءة الكاملة دايمًا لقارئ مسجَّل (مالك النشاط/المالك/عميل
+  // حي) — رقم التواصل ظاهر له، فالعلامة true موحَّدة مع publicVendor.
+  if (full) (base as any).phoneVisible = true;
   if (full && !namesVisible && (base as Vendor).paymentDetails) {
     (base as Vendor).paymentDetails = stripPaymentDetailNames((base as Vendor).paymentDetails);
   }
@@ -501,6 +509,9 @@ async function enrichVendors(
    *  requester's OWN businesses); undefined = keep the old shape
    *  (every row visible — internal callers only). */
   privateIds?: Set<string> | null,
+  /** أحمد 2026-12-09 (أرقام للمسجلين بس): رقم تواصل التاجر ظاهر
+   *  للمسجَّل بس — listVendors بيمرّر !!requester. */
+  phoneVisible = false,
 ) {
   if (!list.length) return [];
   // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
@@ -528,7 +539,7 @@ async function enrichVendors(
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
       owner: userById.get(v.ownerId) ?? null,
       categorySlug: slugByCategoryId?.get(v.categoryId) ?? null,
-    }, { namesVisible: priv, moneyVisible: priv });
+    }, { namesVisible: priv, moneyVisible: priv, phoneVisible });
   }));
 }
 
@@ -588,7 +599,7 @@ export class CatalogService {
     const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
     return new Map(cats.map((c) => [c.id, c.slug]));
   }
-  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean }) {
+  private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean }) {
     const slugs = await this.categorySlugMap([v.categoryId]);
     return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
       categorySlug: slugs.get(v.categoryId) ?? null,
@@ -1024,10 +1035,18 @@ export class CatalogService {
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
       if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
       if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
+      // أحمد 2026-12-09 (أرقام للمسجلين بس): بحث الضيف مبيطابقش
+      // أرقام موبايل أبدًا — لا رقم التاجر ولا رقم صاحب النشاط —
+      // عشان ميبقاش oracle يتأكد بيه من وجود رقم. المسجَّل بس
+      // يبحث بالرقم زي قبل كده.
       qb.andWhere(
-        `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
+        requester
+          ? `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
-             AND (u."fullName" ILIKE :like OR u.phone LIKE :like)))`,
+             AND (u."fullName" ILIKE :like OR u.phone LIKE :like)))`
+          : `(v."nameAr" ILIKE :like OR EXISTS (
+           SELECT 1 FROM users u WHERE u.id = v."ownerId"
+             AND u."fullName" ILIKE :like))`,
         { like },
       );
       out = await qb.orderBy('v."createdAt"', 'DESC').getMany();
@@ -1062,7 +1081,7 @@ export class CatalogService {
     // but never private.
     const fullIds = await this.fullVendorIdsFor(requester);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
-    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds);
+    return enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds, !!requester);
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1087,7 +1106,7 @@ export class CatalogService {
     const fullIds = await this.fullVendorIdsFor(requester);
     const full = await this.canSeeVendorFull(v, requester, fullIds);
     const priv = await this.seesVendorPrivate(v, requester, fullIds);
-    return this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv });
+    return this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester });
   }
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {

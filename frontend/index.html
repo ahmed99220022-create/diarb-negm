@@ -1449,11 +1449,12 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     var wh = r.workingHours || {};
     var from = hourOf(wh.from, 8), to = hourOf(wh.to, 23);
     if(r.type === 'field'){
-      st.fields[r.vendorId] = {dayPrice: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), nightPrice: (r.nightPricePerUnit != null ? parseFloat(r.nightPricePerUnit) : (r.hasNightRate ? null : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null))), nightFrom: (r.nightFromHour != null ? Number(r.nightFromHour) : 18), openHour: from, closeHour: to, disabledSlots: []};
+      st.fields[r.vendorId] = {dayPrice: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), nightPrice: (r.nightPricePerUnit != null ? parseFloat(r.nightPricePerUnit) : (r.hasNightRate ? null : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null))), nightFrom: (r.nightFromHour != null ? Number(r.nightFromHour) : 18), openHour: from, closeHour: to, disabledSlots: [], /* الملعب سعة 1 ثابتة — منع الحجز المزدوج للملاعب بس (أحمد 2026-12-09) */ capHalf: 1, capHour: 1};
     } else if(r.type === 'outings'){
       /* قسم الخروجات والألعاب (2026-12-09): نفس محرك الملعب بالظبط —
-         سعر نهاري/ليلي وساعات عمل، والنوع (subtype) على المورد نفسه. */
-      st.outings[r.vendorId] = {subtype: (r.subtype || null), dayPrice: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), nightPrice: (r.nightPricePerUnit != null ? parseFloat(r.nightPricePerUnit) : (r.hasNightRate ? null : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null))), nightFrom: (r.nightFromHour != null ? Number(r.nightFromHour) : 18), openHour: from, closeHour: to, disabledSlots: []};
+         سعر نهاري/ليلي وساعات عمل، والنوع (subtype) على المورد نفسه.
+         السعة من إعداد صاحب النشاط (افتراضي 1). */
+      st.outings[r.vendorId] = {subtype: (r.subtype || null), dayPrice: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), nightPrice: (r.nightPricePerUnit != null ? parseFloat(r.nightPricePerUnit) : (r.hasNightRate ? null : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null))), nightFrom: (r.nightFromHour != null ? Number(r.nightFromHour) : 18), openHour: from, closeHour: to, disabledSlots: [], capHalf: (r.maxBookingsPerHalfHour != null ? Number(r.maxBookingsPerHalfHour) : 1), capHour: (r.maxBookingsPerHour != null ? Number(r.maxBookingsPerHour) : 1)};
     } else if(r.type === 'doctor'){
       var hrs = []; for(var h = from; h < to; h++) hrs.push(h);
       st.doctors.push({id: r.id, biz: r.vendorId, name: r.nameAr || '', spec: w15DoctorSpec(r), quals: '', fee: (r.dayPricePerUnit != null ? parseFloat(r.dayPricePerUnit) : (r.pricePerUnit != null ? parseFloat(r.pricePerUnit) : null)), workFrom: from, workTo: to, days: null, workDays: (Array.isArray(r.workingDays) ? r.workingDays.slice() : null), daysOff: (Array.isArray(r.daysOff) ? r.daysOff.slice() : []), followupCount: (r.followUpCount!=null ? Number(r.followUpCount) : (r.followupCount!=null ? Number(r.followupCount) : 0)), followUpCount: (r.followUpCount!=null ? Number(r.followUpCount) : (r.followupCount!=null ? Number(r.followupCount) : 0)), followupPrices: (Array.isArray(r.followUpPrices) ? r.followUpPrices.map(function(x){ return Number(x)||0; }) : (Array.isArray(r.followupPrices) ? r.followupPrices.map(function(x){ return Number(x)||0; }) : [])), followUpPrices: (Array.isArray(r.followUpPrices) ? r.followUpPrices.map(function(x){ return Number(x)||0; }) : (Array.isArray(r.followupPrices) ? r.followupPrices.map(function(x){ return Number(x)||0; }) : [])), slots: (function(){ var _dsl = (Array.isArray(r.disabledSlots) ? r.disabledSlots : ((r.doctorSettings && Array.isArray(r.doctorSettings.disabledSlots)) ? r.doctorSettings.disabledSlots : [])); var _ss = (typeof mkSlots === 'function' && hrs.length && r.workingHours) ? mkSlots(hrs, r.slotMinutes || r.durationMinutes) : []; _ss.forEach(function(s){ var _f = (s.from!==undefined ? s.from : s.h); if(_f!==undefined && _dsl.indexOf(_f)>-1) s.on = false; }); return _ss; })()});
@@ -2731,7 +2732,7 @@ function bizCard(b){
     /* قسم الخروجات والألعاب (2026-12-09): سعر الساعة على البطاقة نفسها
        (نهاري/ليلي) — بطاقات باقي الأقسام مبتتغيرش. */
     + ((S.outings && S.outings[b.id]) ? '<div class="biz-meta"><span>'+icon('games')+'سعر الساعة: '+((S.outings[b.id].dayPrice!=null && Number(S.outings[b.id].dayPrice)>0) ? egp(S.outings[b.id].dayPrice) : '…')+' نهاري / '+((S.outings[b.id].nightPrice!=null && Number(S.outings[b.id].nightPrice)>0) ? egp(S.outings[b.id].nightPrice) : '…')+' ليلي — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</span></div>' : '')
-    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(b.phone!=='—'?'<span>'+icon('tel')+esc(b.phone)+'</span>':'')+openNowBadgeHTML(b)+'</div>'
+    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<span>'+icon('tel')+esc(b.phone)+'</span>' : ''; })()+openNowBadgeHTML(b)+'</div>'
     + '<p>'+esc(b.desc)+'</p>'
     + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button></div>'
     + '</div></article>';
@@ -2926,6 +2927,9 @@ function w8AddToCart(pid, btn){
   var _pp = null; try{ _pp = prodOf(pid); }catch(e){}
   var _bb = _pp ? bizOf(_pp.biz) : null;
   if(_bb && _bb.cat==='gov'){ toast('هذا القسم دليل إرشادي بس — لا بيع فيه.', true); return; }
+  /* أحمد 2026-12-09 (أقسام بلا دفع): السلة للأقسام الستة اللي فيها
+     دفع بس — أي منتج تاني (عقارات/سيارات-بيع/حجز/...) مبيتضافش. */
+  if(_bb && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(_bb.cat) === -1){ toast('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط.', true); return; }
   if(_bb && _bb.cat==='fashion' && w8SizeOptions(_pp) && !_sz){ toast('اختر المقاس الأول.', true); return; }
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:'', size:_sz||''}); }catch(e){}
@@ -5399,6 +5403,11 @@ function vendorFieldSettings(b){
     + '<div class="field"><label for="fs-day">سعر الساعة النهاري (قبل '+fmtHour(f.nightFrom)+') — ج.م</label><input id="fs-day" type="number" min="1" step="5" value="'+f.dayPrice+'" /></div>'
     + '<div class="field"><label for="fs-night">سعر الساعة الليلي (من '+fmtHour(f.nightFrom)+') — ج.م</label><input id="fs-night" type="number" min="1" step="5" value="'+f.nightPrice+'" /></div>'
     + '</div>'
+    + (isOut ? '<div class="form-grid" style="margin-top:14px">'
+    + '<div class="field"><label for="fs-caph">عدد الحجوزات المسموح في نفس النص ساعة</label><input id="fs-caph" type="number" min="1" max="50" step="1" value="'+(f.capHalf != null ? f.capHalf : 1)+'" /></div>'
+    + '<div class="field"><label for="fs-cap">عدد الحجوزات المسموح في نفس الساعة</label><input id="fs-cap" type="number" min="1" max="50" step="1" value="'+(f.capHour != null ? f.capHour : 1)+'" /></div>'
+    + '</div>'
+    + '<p class="small muted" style="margin:6px 0 0">سعة المكان: كام حجز يقدر يشتغل في نفس الوقت؟ مثال: مكان بلايستيشن يقبل 4 حجوزات في الساعة. (الملعب حجز واحد بس في نفس الوقت — ممنوع الحجز المزدوج للملاعب.)</p>' : '')
     + '<div class="field" style="margin-top:14px"><label>الفترات الزمنية (المفعّلة تظهر للمستخدم، والمعطّلة تظهر «مغلقة»)</label><div class="slot-grid">';
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var off = f.disabledSlots.indexOf(hr)>-1;
@@ -5415,6 +5424,16 @@ function saveFieldSettings(){
   var day = parseFloat(document.getElementById('fs-day').value);
   var night = parseFloat(document.getElementById('fs-night').value);
   if(!(day>0) || !(night>0)){ toast('أدخل أسعارًا صحيحة أكبر من صفر.', true); return; }
+  /* أحمد 2026-12-09 (3 تعديلات — سعة الحجز): مكان الألعاب يحدد
+     كام حجز مسموح في نفس النص ساعة والساعة (1–50)؛ الملعب ثابت
+     على 1 (منع الحجز المزدوج للملاعب بس). */
+  var capHalf = null, capHour = null;
+  if(_isOut){
+    var _ch = document.getElementById('fs-caph'), _co = document.getElementById('fs-cap');
+    capHalf = _ch ? parseInt(_ch.value, 10) : 1;
+    capHour = _co ? parseInt(_co.value, 10) : 1;
+    if(!(capHalf >= 1 && capHalf <= 50) || !(capHour >= 1 && capHour <= 50)){ toast('عدد الحجوزات المسموح لازم يكون بين 1 و 50.', true); return; }
+  }
   var disabled = [];
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var el = document.getElementById('fs-slot-'+hr);
@@ -5428,6 +5447,7 @@ function saveFieldSettings(){
      claim a save that did not stick. */
   var applyLocal = function(){
     f.dayPrice = day; f.nightPrice = night;
+    if(_isOut){ f.capHalf = capHalf; f.capHour = capHour; }
     f.disabledSlots = disabled.map(function(h){ return parseInt(h, 10); });
     S.products.forEach(function(p){
       if(p.biz!==VENDOR_BIZ) return;
@@ -5449,7 +5469,11 @@ function saveFieldSettings(){
     return apiPatch('/resources/' + res.id, {
       pricePerUnit: day, nightPricePerUnit: night, nightFromHour: f.nightFrom,
       workingHours: { from: String(f.openHour).padStart(2,'0')+':00', to: String(f.closeHour).padStart(2,'0')+':00', slotMinutes: 60 },
-      disabledSlots: disabled
+      disabledSlots: disabled,
+      /* سعة الحجز (أحمد 2026-12-09): لمكان الألعاب بس؛ الملعب
+         الخادم بيجبر سعته 1. */
+      maxBookingsPerHalfHour: _isOut ? capHalf : undefined,
+      maxBookingsPerHour: _isOut ? capHour : undefined
     }).then(function(saved){
       /* Read-back check: the saved resource must carry the new prices
          and the closed hours, or the doctor is told, not reassured. */
@@ -5474,8 +5498,10 @@ function vendorOutingsCreateForm(b){
     + '<div class="field"><label for="oc-night">سعر الساعة — ليلي (ج.م)</label><input id="oc-night" type="number" min="1" step="5" value="80" /></div>'
     + '<div class="field"><label for="oc-from">ساعة الفتح (24)</label><input id="oc-from" type="number" min="0" max="23" value="12" /></div>'
     + '<div class="field"><label for="oc-to">ساعة الإغلاق (24)</label><input id="oc-to" type="number" min="1" max="24" value="23" /></div>'
+    + '<div class="field"><label for="oc-caph">عدد الحجوزات المسموح في نفس النص ساعة</label><input id="oc-caph" type="number" min="1" max="50" step="1" value="2" /></div>'
+    + '<div class="field"><label for="oc-cap">عدد الحجوزات المسموح في نفس الساعة</label><input id="oc-cap" type="number" min="1" max="50" step="1" value="4" /></div>'
     + '</div>'
-    + '<p class="small muted">السعر الليلي يبدأ من 6 مساءً (18:00) — نفس قاعدة الباقي. أقصى مدة حجز: 3 ساعات.</p>'
+    + '<p class="small muted">السعر الليلي يبدأ من 6 مساءً (18:00) — نفس قاعدة الباقي. أقصى مدة حجز: 3 ساعات. سعة المكان: كام حجز يقدر يشتغل في نفس الوقت؟ مثال: مكان بلايستيشن يقبل 4 حجوزات في الساعة.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="createOutingsResource(\''+b.id+'\')">إنشاء مكان الألعاب</button></div></section>';
   return h;
 }
@@ -5496,12 +5522,17 @@ function createOutingsResource(bizId){
   }
   if(isNaN(day) || day<=0 || isNaN(night) || night<=0){ toast('أدخل سعر ساعة صحيحًا أكبر من صفر (نهاري وليلي).', true); return; }
   if(isNaN(from) || isNaN(to) || to<=from || from<0 || from>23 || to<1 || to>24){ toast('أدخل ساعات عمل صحيحة (البداية قبل النهاية).', true); return; }
+  /* أحمد 2026-12-09 (3 تعديلات — سعة الحجز): عدد الحجوزات
+     المسموح في نفس النص ساعة والساعة (1–50)؛ الافتراضي 2/4. */
+  var capHalf = parseInt(((document.getElementById('oc-caph')||{}).value||'2'), 10);
+  var capHour = parseInt(((document.getElementById('oc-cap')||{}).value||'4'), 10);
+  if(!(capHalf >= 1 && capHalf <= 50) || !(capHour >= 1 && capHour <= 50)){ toast('عدد الحجوزات المسموح لازم يكون بين 1 و 50.', true); return; }
   var categoryId = (S.catUuid && S.catUuid[b.cat]) || b.cat || '';
-  apiPost('/resources/vendor/'+b.id, {categoryId: categoryId, type:'outings', subtype: subtype, nameAr: name, pricePerUnit: day, nightPricePerUnit: night, nightFromHour: 18, workingHours: {from: String(from).padStart(2,'0')+':00', to: String(to).padStart(2,'0')+':00', slotMinutes: 60}}).then(function(r){
+  apiPost('/resources/vendor/'+b.id, {categoryId: categoryId, type:'outings', subtype: subtype, nameAr: name, pricePerUnit: day, nightPricePerUnit: night, nightFromHour: 18, maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour, workingHours: {from: String(from).padStart(2,'0')+':00', to: String(to).padStart(2,'0')+':00', slotMinutes: 60}}).then(function(r){
     if(r && r.id){
       try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.resources) W3.resources = []; W3.resources.push(r); if(W3.resourcesById) W3.resourcesById[r.id] = r; } }catch(e){}
       if(!S.outings) S.outings = {};
-      S.outings[b.id] = {subtype: (r.subtype || subtype), dayPrice: day, nightPrice: night, nightFrom: 18, openHour: from, closeHour: to, disabledSlots: []};
+      S.outings[b.id] = {subtype: (r.subtype || subtype), dayPrice: day, nightPrice: night, nightFrom: 18, openHour: from, closeHour: to, disabledSlots: [], capHalf: capHalf, capHour: capHour};
       saveState(); render();
       toast('تم إنشاء مكان الألعاب «'+name+'» — يقدر العملاء يحجزوه دلوقتي.');
     } else { render(); toast('تم إنشاء مكان الألعاب — حدّث الصفحة إن لم يظهر.'); }
@@ -11439,7 +11470,7 @@ function doctorsExtraHTML(){
   S.doctors.forEach(function(d){
     var b = bizOf(d.biz);
     h += '<section class="card" style="padding:16px 18px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.15rem">'+esc(d.name)+'</b><span class="pill pill-new">'+esc(d.spec)+'</span><span style="flex:1"></span>'+(b?w8RatingStarsHTML(b):'')+'</div>'
-      + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+'<span>'+icon('tel')+esc(b?b.phone:'')+'</span></div>'
+      + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b && b.phone) ? '<span>'+icon('tel')+esc(b.phone)+'</span>' : ''; })()+'</div>'
       + (d.quals ? '<p class="small" style="margin:6px 0 0;color:var(--ink-2)"><b>المؤهلات:</b> '+esc(d.quals)+'</p>' : '')
       + '<div class="kv"><span>ساعات العمل</span><b>'+(d.workFrom!=null && d.workTo!=null ? ('من '+fmtHour(d.workFrom)+' إلى '+fmtHour(d.workTo)) : '…')+'</b></div>'
       + '<div class="kv"><span>سعر الكشف</span><b class="price">'+(d.fee!=null && Number(d.fee)>0 ? egp(d.fee) : '…')+'</b></div>'
@@ -11758,15 +11789,10 @@ function listingStatusPill(l){
   if(l.status==='banned') return '<span class="pill pill-late">محظور من الإدارة</span>';
   return '<span class="pill pill-late">مرفوض</span>';
 }
-function listingCard(l, showReport){
-  return '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,'+l.color+','+shade(l.color)+')">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':'tag')+'</span><b>'+esc(l.title)+'</b></div>'
-    + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span><span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
-    + '<p>'+esc(l.desc)+'</p>'
-    + '<div class="biz-meta"><span>المعلن: '+esc(adPublicOwnerName(l.owner))+'</span><span>'+icon('tel')+'التواصل: '+esc(l.contact)+'</span></div>'
-    + '<div class="biz-foot">'+(l.hidePrice ? '' : '<span class="price" style="align-self:center;font-size:1.15rem">'+egp(l.price)+'</span>')
-    + (showReport ? '<button class="btn btn-danger btn-sm" style="flex:0 1 auto" onclick="reportListing(\''+l.id+'\')">'+(l.kind==='estate'?'الإبلاغ عن إعلان وهمي':'إبلاغ عن إعلان مخالف')+'</button>' : '')
-    + '</div></div></article>';
-}
+/* أحمد 2026-12-09 (أرقام للمسجلين بس): النسخة الأولى من listingCard
+   اتحذفت — كانت بتطبع رقم التواصل مباشرة (l.contact) من غير أي
+   بوابة؛ النسخة الفعالة (التانية) بتعرض زر «إظهار رقم التواصل»
+   اللي بيمر من بوابة trackContact. */
 function listingsExtraHTML(kind){
   var isEst = kind==='estate';
   /* R35 (D-01): رسم النشر يُجلب علنًا؛ إن لم يصل بعد، يُجلب الآن ويُعاد الرسم. */
@@ -18499,7 +18525,7 @@ __bridge('verifyRegCode',function(){return verifyRegCode;},function(v){verifyReg
    ٨) لا شريط أوضاع في الأعلى: الزائر يرى كل الخدمات، وأي حجز/شراء يطلب التسجيل،
       وبعد الدخول بالإيميل والرقم السري تظهر اللوحات حسب صلاحيات الحساب بس. */
 
-var BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops','transport'];
+var BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
 var FREE_START_CATS = ['homesvc'];
 var JOBTAB = 'offers';
 function p12settings(){
@@ -18586,8 +18612,18 @@ var REV_MODEL_BOTH = 'both';
    BUY_CATS list wrongly includes 'transport' (a booking section —
    the backend ORDER_CATEGORY_SLUGS excludes it), so the old guards
    treated transport orders as commissionable. Use this list for every
-   revenue-model commission decision. */
+   revenue-model commission decision. (أحمد 2026-12-09: BUY_CATS
+   اتصلحت — 'transport' اتشالت منها، بقت نفس الستة.) */
 var REV_BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
+/* أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع): الأقسام اللي فيها
+   دفع عميل داخل التطبيق هي الستة اللي فوق بس (ORDERABLE_CATS)؛
+   والأقسام بلا دفع (NO_PAY_CATS) العميل يتواصل فيها مع صاحب
+   النشاط مباشرة — مفيش «أضف للسلة» ولا «اطلب هذه الخدمة» ولا
+   اختيار طريقة دفع ولا عربون ولا إيصال. بيع السيارات بلا دفع
+   برضه (تواصل فقط زي العقارات) — بس صيانة السيارات دفع مقصود
+   عبر حجز الخدمة، فـ 'cars' مش في القايمتين دول. */
+var ORDERABLE_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
+var NO_PAY_CATS = ['estate','jobs','gov','classified','news'];
 function revNormModel(m){
   var v = String(m || '').trim();
   if(v === 'commission' || v === 'both') return v;
@@ -18911,11 +18947,19 @@ function contactTitle(kind, id){
   return '';
 }
 function trackContact(kind, id){
+  /* أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): الضيف ميشوفش
+     أي رقم موبايل — زر «إظهار رقم التواصل» يفتح التسجيل بدل
+     نافذة الرقم. البوابة دي بتغطي التاجر والإعلان والباحث دفعة
+     واحدة (الخادم نفسه بيحجب الرقم من الرد للضيف). */
+  if(typeof accountActive !== 'function' || !accountActive()){
+    openRegister('عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.');
+    return;
+  }
   var num = '', label = '';
   if(kind==='lst'){ var l=null; (S.listings||[]).forEach(function(x){ if(x.id===id) l=x; }); if(!l) return; num=l.contact; label='ضغط رقم تواصل إعلان «'+l.title+'» — المعلن: '+l.owner; }
   else if(kind==='biz'){ var b=bizOf(id); if(!b) return; num=b.phone; label='ضغط رقم تواصل نشاط «'+b.name+'»'; }
   else if(kind==='seek'){ var s=null; (S.jobSeekers||[]).forEach(function(x){ if(x.id===id) s=x; }); if(!s) return; num=s.phone; label='ضغط رقم تواصل باحث عن عمل «'+s.name+'» ('+s.spec+')'; }
-  trackEvent('contact', label, 'الرقم: '+num);
+  trackEvent('contact', label, '');
   var cl = contactLinks(num);
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رقم التواصل — '+esc(contactTitle(kind, id))+'</h3>'
     + '<div class="kv"><span>الرقم</span><b dir="ltr" style="font-size:1.2rem">'+esc(num)+'</b></div>'
@@ -19326,7 +19370,15 @@ function prodCard(p, showBiz){
      «اطلب هذه الخدمة» button — including car-maintenance services,
      which used to get no button at all and could never be booked. */
   var isGov = !!(b && b.cat==='gov');
-  var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>' : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>'));  var extraBtns = '';
+  /* أحمد 2026-12-09 (أقسام بلا دفع): منتج في قسم بلا دفع (عقارات/
+     وظائف/حكومية/مبوبة/أخبار) أو في قسم حجز (ملاعب/أطباء/مناسبات/
+     خروجات/تعليم/خدمات/نقل) مبيتباعش من السلة — العميل يتواصل مع
+     صاحب النشاط مباشرة (والحجز من ويدجت الحجز). بيع السيارات برضه
+     تواصل فقط؛ صيانة السيارات (خدمة) تفضل بزرار «اطلب هذه الخدمة». */
+  var isNoPay = !!(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1);
+  var isOrderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
+  var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط مباشرة — هذا القسم بلا دفع داخل التطبيق</span>';
+  var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? (isNoPay ? noPayHtml : '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>') : (!isOrderable ? noPayHtml : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>')));  var extraBtns = '';
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp && !isGov){
     var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x))) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
@@ -19439,7 +19491,7 @@ function renderBizPage(){
      + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span><span>'+icon('clock')+esc(b.hours)+'</span></div>'
      + '<p style="margin:10px 0 0;color:var(--ink-2)">'+esc(b.desc)+'</p>'
      + '<div class="form-actions" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + locationLinkHTML(b)
-     + (b.phone && b.phone!=='—' ? '<button class="btn btn-soft btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>' : '')
+     + (function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<button class="btn btn-soft btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>' : ''; })()
      + '</div>'
      + (b.active ? '' : '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة (بسبب تأخر الاشتراك) — ماينفعش الطلب منه دلوقتي.</span></div>')
      + (b.cat==='food' && b.active ? '<div class="form-actions" style="margin-top:14px"><button class="btn btn-gold" onclick="openTableBooking(\''+b.id+'\')">'+icon('clock')+' احجز طاولة — عربون '+egp(S.settings.tableDeposit)+'</button></div>' : '')
@@ -22242,6 +22294,23 @@ function listingCard(l, showReport){
 function estateFeeInfo(){
   return (typeof S !== 'undefined' && S.estateListingFee) || {fee: 0, payee: null};
 }
+/* أحمد 2026-12-09 (أرقام للمسجلين بس): بيانات دفع المالك لرسم
+   نشر العقارات (محافظ موبايل + إنستا باي + بنك) بتتجاب من المسار
+   المحمي /ads/estate-listing-fee/payee بس — الضيف ميشوفهاش أبدًا.
+   المسار العام /ads/estate-listing-fee بيرجع {fee} بس. */
+function w8LoadEstatePayee(){
+  try{
+    if(typeof w4IsAuthed !== 'function' || !w4IsAuthed()) return;
+    if(S.estateListingFee && S.estateListingFee.payee) return;
+    apiGet('/ads/estate-listing-fee/payee').then(function(r){
+      if(r && r.payee){
+        if(!S.estateListingFee) S.estateListingFee = {fee: (r.fee || 0)};
+        S.estateListingFee.payee = r.payee;
+        try{ render(); }catch(e){}
+      }
+    }).catch(function(){});
+  }catch(e){}
+}
 function estatePayState(l){
   var srv = null;
   try{ (W4.ads || []).forEach(function(a){ if(a && a.id === l.serverAdId) srv = a; }); }catch(e){}
@@ -22260,7 +22329,10 @@ function estatePayPill(l){
   return ' <span class="pill pill-late">بانتظار دفع رسم النشر (' + egp(st.fee) + ')</span>';
 }
 function estatePayeeHTML(){
-  /* بيانات دفع المنصة المسجلة بس — لا يُخترع رقم أبدًا (D-48). */
+  /* بيانات دفع المنصة المسجلة بس — لا يُخترع رقم أبدًا (D-48).
+     أحمد 2026-12-09 (أرقام للمسجلين بس): بيانات الدفع دي فيها
+     أرقام موبايل محافظ، فبتتجاب من المسار المحمي بس بعد التسجيل. */
+  try{ w8LoadEstatePayee(); }catch(e){}
   var payee = estateFeeInfo().payee;
   if(!payee) return '<p class="small muted">بيانات الدفع تحددها إدارة المنصة — هتظهر هنا بعد إعدادها.</p>';
   var rows = [];
@@ -28369,13 +28441,17 @@ function w4SyncAds(){
   try{
     apiGet('/ads/types').then(function(r){ var arr = Array.isArray(r) ? r : ((r && (r.types || r.data)) || []); if(arr && arr.length) S.adTypes = arr; }).catch(function(){});
     apiGet('/ads/areas').then(function(r){ var arr2 = Array.isArray(r) ? r : ((r && r.areas) || []); if(arr2 && arr2.length) S.adAreas = arr2; }).catch(function(){});
-    /* R35 (D-01) — رسم نشر الإعلان العقاري + بيانات دفع المنصة: عامة
-       (قائمة أسعار)، تُقرأ قبل تسجيل الدخول ليظهر الرسم في نموذج العقارات. */
+    /* R35 (D-01) — رسم نشر الإعلان العقاري: عام (قائمة أسعار)،
+       تُقرأ قبل تسجيل الدخول ليظهر الرسم في نموذج العقارات.
+       أحمد 2026-12-09: بيانات دفع المالك (payee) مش في الرد العام
+       ده — بتتجاب من المسار المحمي بعد التسجيل (w8LoadEstatePayee). */
     apiGet('/ads/estate-listing-fee').then(function(r){ if(r) S.estateListingFee = r; }).catch(function(){});
   }catch(e){}
   /* R35 F-Ads (D9): package prices from the server store. */
   try{ apiGet('/ads/packages').then(function(r){ if(r && r.packages && r.packages.length){ S.serverAdPackages = r.packages; if(S.settings) S.settings.adPackages = r.packages; } }).catch(function(){}); }catch(e){}
   if(!w4IsAuthed()) return Promise.resolve();
+  /* بيانات دفع المالك لرسم العقارات — للمسجَّلين بس (أحمد 2026-12-09). */
+  try{ w8LoadEstatePayee(); }catch(e){}
   return apiGet('/ads').then(function(list){
     W4.ads = Array.isArray(list) ? list : [];
     W4.adsSynced = true;
@@ -33887,7 +33963,10 @@ function w6AdToListing(a){
     title: (a.title || ''), price: itemPrice, hidePrice: !isListing || !(itemPrice > 0),
     isSponsored: !isListing,
     size: (a.sizeSqm != null ? a.sizeSqm : null), areaName: (a.zone ? w6ZoneLabel(a.zone) : 'الكل'), desc: (a.description || a.text || ''), features: (a.features || ''),
-    contact: (a.contactPhone || (b ? (b.phone || '') : '')), owner: adPublicOwnerName(owner || 'اسم المعلن غير مسجل'),
+    /* أحمد 2026-12-09 (أرقام للمسجلين بس): لا fallback لرقم
+       التاجر هنا — لو مفيش contactPhone للإعلان يبقى مفيش رقم،
+       عشان الرقم المحجوب من الخادم ميرجعش من طريق تاني. */
+    contact: (a.contactPhone || ''), owner: adPublicOwnerName(owner || 'اسم المعلن غير مسجل'),
     img: (a.img || ''),
     status: 'approved', mine: false, userId: '',
     color: (a.cat === 'estate') ? '#5d6d1e' : '#8a3c20', rejectReason: '', time: a.startDate || ''
@@ -35324,8 +35403,9 @@ function w6SearchAll(q, from, to){
   if(!hasRange){ (typeof W6 !== 'undefined' ? w6SubsItems() : []).forEach(function(it){ var nm = w6SubName(it); if(w6Match(nm, q) || w6Match(w6SubCat(it), q)) subs.push({title: nm, sub: 'مشترك — ' + w6SubCat(it), hl: nm}); });
   if(!subs.length) (S.businesses || []).forEach(function(b){ if(w6Match(b.name, q) && S.subs && S.subs[b.id]) subs.push({title: b.name, sub: 'مشترك — ' + w4CatName(b.cat), hl: b.name}); }); }
   add('المشتركين', 'subscribers', subs);
-  /* الأنشطة */
-  if(!hasRange) add('الأنشطة', 'merchants', (S.businesses || []).filter(function(b){ return w6Match(b.name, q) || w6Match(b.area, q) || w6Match(b.phone, q); }).map(function(b){ return {title: b.name, sub: w4CatName(b.cat) + (b.area ? ' — ' + b.area : ''), hl: b.name}; }));
+  /* الأنشطة — أحمد 2026-12-09 (أرقام للمسجلين بس): البحث مبيطابقش
+     رقم موبايل التاجر أبدًا (لا oracle يتأكد بيه الضيف من رقم). */
+  if(!hasRange) add('الأنشطة', 'merchants', (S.businesses || []).filter(function(b){ return w6Match(b.name, q) || w6Match(b.area, q); }).map(function(b){ return {title: b.name, sub: w4CatName(b.cat) + (b.area ? ' — ' + b.area : ''), hl: b.name}; }));
   /* الطلبات */
   add('الطلبات', 'ops', (S.orders || []).filter(function(o){ return dateOk(o) && (w6Match(o.no, q) || w6Match(o.customer, q) || w6Match(o.items, q)); }).map(function(o){ var b = null; try{ b = bizOf(o.biz); }catch(e){} return {title: o.no || o.id, sub: (b ? b.name : '') + ' — ' + egp(o.total || 0), hl: o.no || o.id}; }));
   /* الحجوزات */

@@ -18,7 +18,9 @@
 //   O5  cash_full: online method at creation -> 400; cash creation ->
 //       confirmed + pending_cod; online receipt -> 400; confirm-cash -> paid
 //   O6  split_online (playstation): deposit -> partially_paid; balance -> paid
-//   O7  double booking the same slot -> 409
+//   O7  same-slot bookings allowed up to venue capacity (kids 3 per
+//       half-hour) — 1st/2nd/3rd -> 201, 4th -> 409 resource_capacity_reached;
+//       availability then lists the slot as booked
 //   O8  hoursCount 4 -> 400 (max 3 hours)
 //   O9  hour-product price must match the day/night rate (night slot + day product -> 400; day slot + day product -> 201, total = product x hours)
 //   O10 paid booking cancelled >48h ahead -> full refund, rule outings_full_48h
@@ -189,6 +191,12 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     expect(Number(resources.playstation.pricePerUnit)).toBe(60);
     expect(Number(resources.playstation.nightPricePerUnit)).toBe(80);
     expect(resources.playstation.workingHours.from).toBe('12:00');
+    // أحمد 2026-12-09 (3 تعديلات — سعة الحجز): الملاهي 3 كل نص
+    // ساعة و6 في الساعة؛ البلايستيشن 2 كل نص ساعة و4 في الساعة.
+    expect(Number(resources.kids.maxBookingsPerHalfHour)).toBe(3);
+    expect(Number(resources.kids.maxBookingsPerHour)).toBe(6);
+    expect(Number(resources.playstation.maxBookingsPerHalfHour)).toBe(2);
+    expect(Number(resources.playstation.maxBookingsPerHour)).toBe(4);
     // صاحب المكان يظهر بلقبه الصح.
     const v = await req('GET', `/vendors/${vendorIds.kids}`, customer);
     expect(v.status).toBe(200);
@@ -283,16 +291,25 @@ describe('outings & games (Ahmed 2026-12-09)', () => {
     expect(Number(confBal.body.paidOnlineAmount)).toBe(60);
   });
 
-  it('O7 — double booking the same slot -> 409', async () => {
+  it('O7 — same-slot bookings allowed up to capacity (kids 3/half-hour), 4th -> 409', async () => {
     // O5 خلّت سياسة مكان الأطفال cash_full — رجّعها للافتراضي
     // (online_full) قبل اختبارات الحجز العادي دي.
     await setPolicy('kids', null, null, ['instapay']);
-    const first = await createBooking(resources.kids.id, { date: '2027-04-15', startTime: '17:00', hoursCount: 1 });
-    expect(first.id).toBeTruthy();
-    const second = await req('POST', '/bookings', customer, {
+    // أحمد 2026-12-09 (3 تعديلات): منع الحجز المزدوج للملاعب بس —
+    // مكان الألعاب يقبل لحد سعته (3 في نفس النص ساعة) وبعدها 409.
+    for (let i = 0; i < 3; i++) {
+      const b = await createBooking(resources.kids.id, { date: '2027-04-15', startTime: '17:00', hoursCount: 1 });
+      expect(b.id).toBeTruthy();
+    }
+    const fourth = await req('POST', '/bookings', customer, {
       resourceId: resources.kids.id, date: '2027-04-15', startTime: '17:00', hoursCount: 1, paymentMethod: 'instapay',
     });
-    expect(second.status).toBe(409);
+    expect(fourth.status).toBe(409);
+    expect((fourth.body as any).reason).toBe('resource_capacity_reached');
+    // التوافر بعد امتلاء السعة: الخانة 17:00 محجوزة.
+    const av = await req('GET', `/resources/${resources.kids.id}/availability?date=2027-04-15`, customer);
+    expect(av.status).toBe(200);
+    expect((av.body as any).bookedStartTimes).toContain('17:00');
   });
 
   it('O8 — hoursCount 4 -> 400 (max 3 hours)', async () => {

@@ -84,6 +84,25 @@ export function isOrderCategorySlug(slug?: string | null): boolean {
   return !!slug && (ORDER_CATEGORY_SLUGS as readonly string[]).includes(slug);
 }
 
+/** أقسام بلا دفع عميل داخل التطبيق (أحمد 2026-12-09 — 3 تعديلات):
+ *  العقارات (إعلان + تواصل + طلب معاينة مجاني)، الوظائف (تقديم
+ *  + CV + رقم تواصل)، الحكومية (دليل إرشادي — والكود كان يحظر
+ *  البيع فيها أصلًا)، المبوبة (إعلان + تواصل)، الأخبار (قراءة
+ *  فقط). بيع السيارات مش في القايمة دي لكنه برضه بلا دفع — لأنه
+ *  خارج ORDER_CATEGORY_SLUGS (البيع تواصل فقط زي العقارات؛
+ *  صيانة السيارات دفع مقصود عبر حجز الخدمة). رسم نشر الإعلان
+ *  (قاعدة D-05) ونوع اشتراك التاجر خارج نطاق القايمة دي. */
+// أقسام بلا دفع داخل التطبيق — العميل يتواصل مع صاحب النشاط مباشرة.
+export const NO_PAYMENT_CATEGORY_SLUGS = [
+  'real-estate', 'jobs', 'government', 'classifieds', 'news',
+] as const;
+
+/** True when the section takes no customer payment inside the app. */
+// هل القسم بلا دفع داخل التطبيق؟
+export function isNoPaymentCategorySlug(slug?: string | null): boolean {
+  return !!slug && (NO_PAYMENT_CATEGORY_SLUGS as readonly string[]).includes(slug);
+}
+
 /** Parse a stored global_commission_rate AppConfig value ({ percent });
  *  anything missing or out of range falls back to the 10% default. */
 // اقرأ النسبة العامة المخزنة (0–100)؛ أي قيمة ناقصة أو خارج النطاق تعود للافتراضي 10%.

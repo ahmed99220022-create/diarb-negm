@@ -28,7 +28,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod, PaymentDetails } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
-import { JwtAuthGuard, CurrentUser, dayStr } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
@@ -67,16 +67,19 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *  «مدفوع» fact the frontend labels from (not receipt evidence).
  *  The owner and the ad's own creator/vendor still read the full row
  *  (their own receipt flow screens need it). */
-function publicAd(a: AdCampaign): Record<string, unknown> {
+function publicAd(a: AdCampaign, contactVisible = false): Record<string, unknown> {
   const {
     receiptNumber: _rn, paymentMethod: _pm, receiptMethod: _rm,
     receiptAmount: _ra, receiptStatus: _rs, receiptSubmittedAt: _rsa,
     receiptConfirmedAt: _rca, idempotencyKey: _ik, createdById: _cb,
-    reviewedBy: _rb, reviewNote: _rnote, ...rest
+    reviewedBy: _rb, reviewNote: _rnote, contactPhone: _cp, ...rest
   } = a as AdCampaign & Record<string, unknown>;
   void _rn; void _pm; void _rm; void _ra; void _rs; void _rsa;
-  void _rca; void _ik; void _cb; void _rb; void _rnote;
-  return rest;
+  void _rca; void _ik; void _cb; void _rb; void _rnote; void _cp;
+  // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
+  // في الإعلان لا يظهر للضيف أبدًا — null + contactVisible: false؛
+  // أي مسجَّل يشوفه زي قبل كده.
+  return { ...rest, contactPhone: contactVisible ? a.contactPhone : null, contactVisible };
 }
 /** Fix round 6, I3 — same end-time math as CommerceService
  *  (presentBooking): duration + healed endTime for the unified
@@ -1008,9 +1011,16 @@ export class OpsService {
     const v = row?.value as PaymentDetails | null | undefined;
     return v && typeof v === 'object' ? v : null;
   }
-  /** Public read of the estate listing fee + the owner's registered
-   *  payment details (only the methods he actually registered). */
+  /** Public read of the estate listing fee ONLY — أحمد 2026-12-09
+   *  (3 تعديلات — أرقام للمسجلين بس): بيانات دفع المالك (محافظ
+   *  موبايل + إنستا باي + بنك) مبتظهرش للضيف أبدًا؛ اللي هيدفع
+   *  الرسم يجيبها من المسار المحمي بعد التسجيل. */
   async getEstateListingFee() {
+    return { fee: await this.estateListingFee() };
+  }
+  /** بيانات دفع المالك لرسم نشر العقارات — للمسجَّلين بس (المسار
+   *  المحمي estate-listing-fee/payee). */
+  async getEstateListingFeePayee() {
     return { fee: await this.estateListingFee(), payee: await this.ownerPayeeDetails() };
   }
   /** True iff this ad is a real-estate listing: its section is the
@@ -1530,7 +1540,7 @@ export class OpsService {
    *  false) — which used to hide every approved ad that had dates
    *  set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
-  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string) {
+  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string, requester?: AuthedUser) {
     const today = dayStr(new Date())!;
     const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
@@ -1559,8 +1569,9 @@ export class OpsService {
       // was not attached at creation.
       const isFree = Number(a.price) === 0 && (a.paidAmount == null || Number(a.paidAmount) === 0);
       // F32 api-contract (F3): the public list never carries receipt
-      // evidence or internal fields — see publicAd().
-      return { ...publicAd(a), sponsored: !isFree, isFree };
+      // evidence or internal fields — see publicAd(). أحمد 2026-12-09
+      // (أرقام للمسجلين بس): رقم التواصل للمسجَّل بس (!!requester).
+      return { ...publicAd(a, !!requester), sponsored: !isFree, isFree };
     });
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
@@ -1619,8 +1630,8 @@ export class OpsService {
    *  section is unified. The frontend renders ONE section from this
    *  endpoint (or GET /ads/active with the same filters) instead of
    *  two. */
-  async unifiedAds(type?: string, area?: string) {
-    const ads = await this.activeAds(undefined, undefined, type, area);
+  async unifiedAds(type?: string, area?: string, requester?: AuthedUser) {
+    const ads = await this.activeAds(undefined, undefined, type, area, requester);
     return {
       section: 'unified',
       sectionNameAr: 'الإعلانات المبوبة',
@@ -1705,7 +1716,9 @@ export class OpsService {
     if (a.createdById && a.createdById === requester.id) return a;
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
     if (v && v.ownerId === requester.id) return a;
-    return publicAd(a);
+    // القارئ مسجَّل بس مش صاحب الإعلان — الشكل العام مع رقم
+    // التواصل ظاهر (أحمد 2026-12-09: أرقام للمسجلين بس).
+    return publicAd(a, true);
   }
   /** Owner hard-delete of an ad campaign (Ahmed 2026-11-28: the owner
    *  can delete ANYTHING). Removes the campaign row entirely — it
@@ -3027,20 +3040,30 @@ export class AdsController {
   @Get('areas') areas() { return this.svc.adAreas(); }
   /** Fix round 14 (B4 — note 36): THE single ads source — the two
    *  sections merged into one. Public: the frontend renders ONE
-   *  section from here. */
-  @Get('unified') unified(@Query('type') type?: string, @Query('area') area?: string) {
-    return this.svc.unifiedAds(type, area);
+   *  section from here. أحمد 2026-12-09 (أرقام للمسجلين بس):
+   *  OptionalJwtGuard يمرّر المسجَّل عشان رقم التواصل يظهر له،
+   *  والضيف ياخد الإعلانات بلا رقم. */
+  @UseGuards(OptionalJwtGuard)
+  @Get('unified') unified(@CurrentUser() u: AuthedUser, @Query('type') type?: string, @Query('area') area?: string) {
+    return this.svc.unifiedAds(type, area, u);
   }
-  @Get('active') active(@Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string) {
-    return this.svc.activeAds(sectionId, zone, type, area);
+  @UseGuards(OptionalJwtGuard)
+  @Get('active') active(@CurrentUser() u: AuthedUser, @Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string) {
+    return this.svc.activeAds(sectionId, zone, type, area, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Get('report') report() { return this.svc.adReport(); }  /** R35 (D-01) — the estate listing fee + the owner's registered
-   *  payment details. Public: the estate form reads it before the
-   *  poster submits (a price list, no secrets — only the methods the
-   *  owner registered). Must stay above `:id` so the literal path is
-   *  not swallowed by the param route. */
+  @Get('report') report() { return this.svc.adReport(); }  /** R35 (D-01) — the estate listing fee. Public: the estate form
+   *  reads the FEE before the poster submits. أحمد 2026-12-09
+   *  (أرقام للمسجلين بس): بيانات دفع المالك اتنقلت للمسار المحمي
+   *  estate-listing-fee/payee — المسار العام ده بيرجع {fee} بس.
+   *  Must stay above `:id` so the literal path is not swallowed by
+   *  the param route. */
   @Get('estate-listing-fee') estateListingFee() { return this.svc.getEstateListingFee(); }
+  /** بيانات دفع المالك لرسم نشر العقارات — مسجَّلين بس (أحمد
+   *  2026-12-09: أرقام للمسجلين بس). الواجهة تطلبه بعد التسجيل
+   *  وقبل دفع الرسم. */
+  @UseGuards(JwtAuthGuard)
+  @Get('estate-listing-fee/payee') estateListingFeePayee() { return this.svc.getEstateListingFeePayee(); }
   /** R35 F-Ads (D9): the server package store — public read, owner
    *  write. The frontend syncs prices from here on every boot. */
   @Get('packages') packages() { return this.svc.adPackages(); }
