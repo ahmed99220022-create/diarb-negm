@@ -481,8 +481,12 @@ export async function seed(ds: DataSource) {
     ['b-gro3', 'مخبز التنور البلدي', 'grocery', 'المناحريت', 4.8, '0100 000 0703', '5 صباحًا — 9 مساءً', 'عيش بلدي وفينو ومخبوزات بالسمن البلدي.'],
     ['b-est1', 'مكتب النجم للعقارات', 'estate', 'شارع الجمهورية', 4.4, '0100 000 0801', '10 صباحًا — 9 مساءً', 'شقق وأراضٍ ومحلات للبيع والإيجار في ديرب نجم وقراها.'],
     ['b-est2', 'عقارات المستقبل', 'estate', 'طحا المرج', 4.2, '0100 000 0802', '10 صباحًا — 9 مساءً', 'تسويق عقاري وتشطيبات، مع معاينة مجانية.'],
-    ['b-car1', 'معرض النور للسيارات', 'cars', 'طريق ديرب — الزقازيق', 4.5, '0100 000 0901', '10 صباحًا — 10 مساءً', 'سيارات جديدة ومستعملة مع إمكانية التقسيط عبر البنوك.'],
+    ['b-car1', 'معرض النور للسيارات', 'cars', 'طريق ديرب — الزقازيق', 4.5, '0100 000 0901', '10 صباحًا — 10 مساءً', 'سيارات مستعملة بحالة ممتازة مع إمكانية التقسيط عبر البنوك.'],
     ['b-car2', 'مركز الأمان لصيانة السيارات', 'cars', 'العصايد', 4.6, '0100 000 0902', '9 صباحًا — 9 مساءً', 'ميكانيكا وكهرباء وعفشة، وكشف كمبيوتر.'],
+    // قسم السيارات — 4 أنواع (أحمد 2026-12-09): b-car1 مستعملة،
+    // b-car3 جديدة، b-car4 تأجير، b-car2 ورشة صيانة.
+    ['b-car3', 'معرض الفجر للسيارات الجديدة', 'cars', 'طريق ديرب — الزقازيق', 4.7, '0100 000 0903', '10 صباحًا — 10 مساءً', 'سيارات جديدة زيرو من الوكيل مع ضمان وصيانة مجانية.'],
+    ['b-car4', 'مكتب النور لتأجير السيارات', 'cars', 'وسط البلد', 4.4, '0100 000 0904', '9 صباحًا — 9 مساءً', 'تأجير سيارات باليوم — استلام وتسليم من المكتب.'],
     ['b-job1', 'شركة النخبة للتوظيف', 'jobs', 'برج الأطباء — الدور الثالث', 4.1, '0100 000 1001', '9 صباحًا — 5 مساءً', 'فرص عمل داخل ديرب نجم وقراها للمؤهلات المختلفة.'],
     ['b-job2', 'بوابة وظائف ديرب', 'jobs', 'أونلاين', 4.0, '0100 000 1002', 'على مدار الساعة', 'إعلانات وظائف محلية محدثة من أصحاب الأعمال في المدينة والقرى.'],
     ['b-edu1', 'مركز التفوق التعليمي', 'edu', 'شارع النصر', 4.7, '0100 000 1101', '12 ظهرًا — 9 مساءً', 'دروس تقوية لجميع المراحل، ومجموعات صغيرة.'],
@@ -534,6 +538,14 @@ export async function seed(ds: DataSource) {
     // قسم الخروجات والألعاب (2026-12-09): إنستاباي لمكاني الألعاب.
     'b-out1': { instapay: 'nogoum-kids@instapay', instapayName: 'ملاهي النجوم للأطفال' },
     'b-out2': { instapay: 'nogoum-ps@instapay', instapayName: 'بلايستيشن النجوم' },
+    // قسم السيارات (2026-12-09): إنستاباي لمكتب التأجير (حجوزات
+    // مدفوعة مسبقًا — بلا تفاصيل دفع مبيبقاش قابل للحجز).
+    'b-car4': { instapay: 'nour-rental@instapay', instapayName: 'مكتب النور لتأجير السيارات' },
+  };
+  // قسم السيارات — النوع الفرعي لكل نشاط (أحمد 2026-12-09):
+  // b-car1 مستعملة / b-car3 جديدة / b-car4 تأجير / b-car2 ورشة.
+  const CARS_KIND_BY_BIZ: Record<string, string> = {
+    'b-car1': 'used', 'b-car3': 'new', 'b-car4': 'rental', 'b-car2': 'workshop',
   };
   const vendors = ds.getRepository(Vendor);
   const vendorByBiz = new Map<string, Vendor>();
@@ -563,6 +575,8 @@ export async function seed(ds: DataSource) {
       // so those eight carry a fixture InstaPay handle from
       // BOOKABLE_SEED_PAYMENTS above.
       paymentDetails: BOOKABLE_SEED_PAYMENTS[bizId] ?? {},
+      // قسم السيارات — النوع الفرعي (أحمد 2026-12-09).
+      carsKind: CARS_KIND_BY_BIZ[bizId] ?? null,
     }));
     vendorByBiz.set(bizId, v);
   }
@@ -779,6 +793,20 @@ export async function seed(ds: DataSource) {
       nameAr, pricePerUnit: dayPrice, nightPricePerUnit: nightPrice, nightFromHour: 18,
       workingHours: { from, to, slotMinutes: 60 },
       maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour,
+    }));
+  }
+  // قسم السيارات — التأجير (أحمد 2026-12-09): عربية واحدة للإيجار
+  // باليوم (800 جنيه/يوم، استلام 09:00–21:00) من مكتب النور.
+  const RENTAL_RESOURCES: [string, string, number, string, string][] = [
+    // [bizId, nameAr, dayPrice, from, to]
+    ['b-car4', 'تويوتا كورولا 2022 — للإيجار', 800, '09:00', '21:00'],
+  ];
+  for (const [bizId, nameAr, dayPrice, from, to] of RENTAL_RESOURCES) {
+    const v = vendorByBiz.get(bizId)!;
+    await resources.save(resources.create({
+      vendorId: v.id, categoryId: v.categoryId, type: 'rental',
+      nameAr, pricePerUnit: dayPrice,
+      workingHours: { from, to, slotMinutes: 60 },
     }));
   }
   // Fix round 8 — doctor fees/hours from the vendors' own stated hours:

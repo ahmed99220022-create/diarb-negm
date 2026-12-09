@@ -4170,7 +4170,7 @@ function mineUnifiedList(){
   }
   (S.orders||[]).forEach(function(o){ var b = bizOf(o.biz); add('order', 'طلب متجر/مطعم', o, b?b.name:'', o.items, o.total, o.fee); });
   (S.rxOrders||[]).forEach(function(r){ var b = bizOf(r.biz); add('rx', 'طلب صيدلية', r, b?b.name:'', r.label + (r.note ? ' — ' + r.note : ''), r.price, r.fee); });
-  (S.bookings||[]).forEach(function(bk){ var b = bizOf(bk.biz); add('field', (b && b.cat==='outings' ? 'حجز مكان ألعاب' : 'حجز ملعب'), bk, b?b.name:'', bk.date + ' — من ' + fmtHour(bk.start) + ' إلى ' + fmtHour(bkEndHour(bk)) + ' (' + bk.hours + ' ساعة)', bk.total, 0); });
+  (S.bookings||[]).forEach(function(bk){ var b = bizOf(bk.biz); var _isR = (bk.resourceType==='rental' || (b && b.cat==='cars')); add('field', _isR ? 'حجز تأجير سيارة' : (b && b.cat==='outings' ? 'حجز مكان ألعاب' : 'حجز ملعب'), bk, b?b.name:'', _isR ? (bk.date + ' — يوم كامل (الاستلام ' + fmtHour(bk.start) + ')') : (bk.date + ' — من ' + fmtHour(bk.start) + ' إلى ' + fmtHour(bkEndHour(bk)) + ' (' + bk.hours + ' ساعة)'), bk.total, 0); });
   (S.tableBookings||[]).forEach(function(tb){ var b = bizOf(tb.biz); add('table', 'حجز طاولة', tb, b?b.name:'', tb.date + ' — ' + fmtHour(tb.time) + ' — ' + tb.guests + ' أشخاص', tb.deposit, 0); });
   (S.medAppts||[]).forEach(function(a){ var d = doctorOf(a.doctorId); var b = bizOf(a.biz); add('med', 'موعد طبي — ' + visitReasonLabel(a), a, (d?d.name:'') + (b ? ' — ' + b.name : ''), a.date + ' — من ' + fmtHour(medSlotFrom(a)) + ' إلى ' + fmtHour(medSlotTo(a)) + ' — المريض: ' + a.patient + ' — ' + (a.visitReason==='followup' ? 'سعر الإعادة' : 'سعر الكشف') + ': ' + egp(a.fee), a.fee, 0); });
   (S.svcBookings||[]).forEach(function(sv){ var b = bizOf(sv.biz); add('svc', svcTypeLabel(sv.type), sv, b?b.name:'', sv.title + ' — ' + sv.date + ' ' + fmtHour(sv.time), sv.price, 0); });
@@ -4269,10 +4269,13 @@ function openOrderTimeline(kind, id){
 }
 function renderMineOrders(){
   var myOrders = S.orders.filter(function(o){ return o.mine; });
-  var myBk = S.bookings.filter(function(b){ return b.mine && !((bizOf(b.biz)||{}).cat==='outings'); });
+  var myBk = S.bookings.filter(function(b){ return b.mine && !((bizOf(b.biz)||{}).cat==='outings') && !((bizOf(b.biz)||{}).cat==='cars'); });
   /* قسم الخروجات والألعاب (2026-12-09): حجوزات أماكن الألعاب في قسم
      مستقل بنفس بطاقات الملاعب — لا تختلط بها. */
   var myOut = S.bookings.filter(function(b){ return b.mine && ((bizOf(b.biz)||{}).cat==='outings'); });
+  /* تأجير السيارات (أحمد 2026-12-09): حجوزات التأجير باليوم في قسم
+     مستقل — لا تختلط بحجوزات الملاعب (صياغة «يوم كامل» بدل الساعات). */
+  var myRental = S.bookings.filter(function(b){ return b.mine && ((bizOf(b.biz)||{}).cat==='cars'); });
   var myTb = S.tableBookings.filter(function(t){ return t.mine; });
   var h = '<p class="muted" style="margin-top:0">كل طلباتك وحجوزاتك، مع حالة الدفع وتتبع الطلب كما يحدّثه صاحب النشاط ومسؤول التوصيل. طلب أو حجز مدفوع ماينفعش تدفع تمنه تاني.</p>';
   h += mineUnifiedHTML();
@@ -4303,6 +4306,27 @@ function renderMineOrders(){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+ltr(bk.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(w4TitledCustomerName(bk) || (S.account && S.account.name) || '—')+'</span><br />'
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع — لا يحجب الفترة</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
         + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + w47BookingContactHTML(bk)
+        + (bk.status==='cancelled' ? '<br /><span class="small muted">الاسترداد وفق السياسة: '+egp(bk.refund||0)+'</span>' : '')
+        + payLineBooking(bk)
+        + '</div>'
+        + (bk.status!=='cancelled' ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="askCancelBooking(\''+bk.id+'\')">إلغاء الحجز</button></div>' : '')
+        + '</div>';
+    });
+    h += '</div>';
+  }
+  /* تأجير السيارات (أحمد 2026-12-09): نفس بطاقات حجوزات الملاعب
+     بالظبط (إيصال، حالة، إجمالي، سطر الدفع، زر الإلغاء) — بس صياغة
+     «يوم كامل (الاستلام HH:MM)» بدل فترة الساعات. */
+  h += '<div class="sec-head"><h2>حجوزات تأجير السيارات</h2><span class="line"></span><p>'+myRental.length+' حجز</p></div>';
+  if(!myRental.length) h += emptyState('لا توجد حجوزات تأجير سيارات بعد — افتح أي عربية من قسم «السيارات» تحت تبويب «للتأجير» واحجز يومك.','احجز عربية للإيجار الآن','goCat(\'cars\')');
+  else{
+    h += '<div class="grid" style="gap:10px">';
+    myRental.forEach(function(bk){
+      var b = bizOf(bk.biz);
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b?b.name:'')+'</b> — إيصال <b>'+ltr(bk.no)+'</b> ' + '<span class="small">صاحب الحجز: '+esc(w4TitledCustomerName(bk) || (S.account && S.account.name) || '—')+'</span><br />'
+        + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع — لا يحجب اليوم</span>' : '<span class="pill pill-paid">مؤكد</span>'))+'<br />'
+        + '<span>'+esc(bk.date)+' — يوم كامل (الاستلام '+fmtHour(bk.start)+') — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
         + (bk.status==='cancelled' ? '<br /><span class="small muted">الاسترداد وفق السياسة: '+egp(bk.refund||0)+'</span>' : '')
         + payLineBooking(bk)
@@ -4540,10 +4564,13 @@ function renderVendor(){
      outings بلا مورد بعد — يظهر له تبويب الأسعار/الإنشاء. */
   var isOutings = !!(S.outings && S.outings[VENDOR_BIZ]);
   var isOutingsCat = !!(b && b.cat==='outings');
+  /* قسم السيارات — تأجير (أحمد 2026-12-09): مكتب تأجير بلا مورد
+     بعد يظهر له تبويب إنشاء عربية للإيجار. */
+  var isRentalCat = !!(b && b.cat==='cars' && typeof carsKindOf==='function' && carsKindOf(b)==='rental');
   /* R35-HALLS (S5-D4): قاعة المناسبات — حجوزاتها مرايا في S.bookings
      (hall:true)، لا في S.tableBookings. نفس كشف vendorHallSettings. */
   var isHall = !!((S.hallsRes||[]).some(function(x){ return x.biz===VENDOR_BIZ; }) || ((EVENT_POLICIES[VENDOR_BIZ]||{}).resourceId));
-  var myBkCount = (isField || isOutings) ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length
+  var myBkCount = (isField || isOutings || isRentalCat) ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length
                           : (isHall ? S.bookings.filter(function(x){return x.biz===VENDOR_BIZ && x.hall===true && x.status!=='cancelled';}).length
                           : S.tableBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length);
   var h = '<div class="panel-head"><h1>إدارة نشاطي</h1></div>'
@@ -4587,8 +4614,8 @@ function renderVendor(){
   h += '<div class="tabs">'
     + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
-    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings)?(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب'):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
-    + (((isField || isOutings || isOutingsCat) && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'" onclick="vendorTab=\'field\';render()">'+((isOutings||isOutingsCat)?'أسعار ومواعيد مكان الألعاب':'أسعار ومواعيد الملعب')+'</button>' : '')
+    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
+    + (((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'" onclick="vendorTab=\'field\';render()">'+(isRentalCat ? 'سياراتي للتأجير وأسعارها' : ((isOutings||isOutingsCat)?'أسعار ومواعيد مكان الألعاب':'أسعار ومواعيد الملعب'))+'</button>' : '')
     + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
     + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
     + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
@@ -4610,7 +4637,7 @@ function renderVendor(){
   if(vendorVis('bookings')) _vtAllowed.push('bookings');
   if(vendorVis('payments')) _vtAllowed.push('payments');
   if(vendorVis('sub')) _vtAllowed.push('sub');
-  if((isField || isOutings || isOutingsCat) && vendorVis('field')) _vtAllowed.push('field');
+  if((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) _vtAllowed.push('field');
   if((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) _vtAllowed.push('hall');
   if(b.cat==='doctors' && vendorVis('doctor')) _vtAllowed.push('doctor');
   if(b.cat==='pharmacy' && vendorVis('rx')) _vtAllowed.push('rx');
@@ -4633,7 +4660,7 @@ function renderVendor(){
   else if(vendorTab==='products') h += vendorProducts(b);
   else if(vendorTab==='orders') h += vendorOrders(myOrders);
   else if(vendorTab==='payments') h += vendorPaymentsTab(b);
-  else if(vendorTab==='bookings') h += vendorBookings(b, isField || isOutings);
+  else if(vendorTab==='bookings') h += vendorBookings(b, isField || isOutings || isRentalCat);
   else if(vendorTab==='doctor' && typeof vendorDoctorTab==='function') h += vendorDoctorTab(b);
   else if(vendorTab==='rx' && typeof vendorRxTab==='function') h += vendorRxTab(b);
   else if(vendorTab==='jobs' && typeof vendorJobsTab==='function') h += vendorJobsTab(b);
@@ -4643,7 +4670,7 @@ function renderVendor(){
   else if(vendorTab==='ads') h += vendorAdsTab(b);
   else if(vendorTab==='team' && typeof vendorTeamTab==='function') h += vendorTeamTab(b);
   else if(vendorTab==='hall' && (b.cat==='events' || b.cat==='estate')) h += vendorHallSettings(b);
-  else if(vendorTab==='field' && (isField || isOutings || isOutingsCat)) h += vendorFieldSettings(b);
+  else if(vendorTab==='field' && (isField || isOutings || isOutingsCat || isRentalCat)) h += vendorFieldSettings(b);
   else if(vendorTab==='sub') h += vendorSub(b, sub);
   else h += '<div class="notice notice-gold">'+icon('info')+'<span><b>لا توجد تبويبات ظاهرة في لوحتك دلوقتي.</b> أخفى مالك المنصة كل تبويبات لوحة صاحب النشاط من شاشة «الأدوار والصلاحيات» — تواصل مع الإدارة لإظهار ما تحتاجه.</span></div>';
   return h;
@@ -5188,8 +5215,10 @@ function r63PaySavedToast(f, onServer){
 function vendorPayDetailsTab(b){
   vendorPayDetails(b.id);
   /* أحمد 2026-12-09 (أقسام بلا دفع): تاجر في قسم بلا دفع مبيسجّلش
-     بيانات دفع ولا سياسة دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع. */
-  if(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1){
+     بيانات دفع ولا سياسة دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع.
+     استثناء: تاجر تأجير سيارات بيدفع عميله بطرق الدفع بتاعته،
+     فبيسجّل بيانات الدفع عادي. */
+  if(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1 && !(b.cat==='cars' && typeof carsKindOf==='function' && carsKindOf(b)==='rental')){
     return '<section class="card form-card"><h3 style="margin:0 0 4px">بيانات الدفع الخاصة بي</h3>'
       + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — العميل بيتواصل معاك مباشرة. مفيش بيانات دفع ولا سياسة دفع هنا؛ إيراد المنصة منك اشتراكك/عمولتك حسب تحديد المالك عند الموافقة.</span></div></section>';
   }
@@ -5273,14 +5302,17 @@ function vendorBookings(b, isField){
        سطران عبر w3VendorBookingBalanceHTML + زر تأكيد الكاش عبر
        w3ConfirmCashBtnHTML) — بس بصياغة مكان الألعاب. */
     var _isOut = !!(S.outings && S.outings[b.id]);
+    /* تأجير السيارات (أحمد 2026-12-09): نفس البطاقة، بس صياغة
+       «يوم كامل» بدل ساعات الملعب. */
+    var _isRental = !!(b && b.cat==='cars' && typeof carsKindOf==='function' && carsKindOf(b)==='rental');
     var list = S.bookings.filter(function(x){return x.biz===b.id;});
-    h += '<p class="muted" style="margin-top:0">'+(_isOut ? 'حجوزات مكان الألعاب كما تصل من واجهة المستخدم. الحجز المؤكد يحجز فترته على طول ويمنع أي حجز متداخل. تقدر تلغي حجز (فترته بتتحرر للمستخدمين على طول).' : 'حجوزات ملعبك كما تصل من واجهة المستخدم. الحجز المؤكد يحجز فترته على طول ويمنع أي حجز متداخل. تقدر تلغي حجز (فترته بتتحرر للمستخدمين على طول).')+'</p>';
+    h += '<p class="muted" style="margin-top:0">'+(_isRental ? 'حجوزات التأجير كما تصل من واجهة المستخدم. الحجز المؤكد يحجز اليوم على طول ويمنع أي حجز في نفس اليوم. تقدر تلغي حجز (اليوم بيتحرر للمستخدمين على طول).' : (_isOut ? 'حجوزات مكان الألعاب كما تصل من واجهة المستخدم. الحجز المؤكد يحجز فترته على طول ويمنع أي حجز متداخل. تقدر تلغي حجز (فترته بتتحرر للمستخدمين على طول).' : 'حجوزات ملعبك كما تصل من واجهة المستخدم. الحجز المؤكد يحجز فترته على طول ويمنع أي حجز متداخل. تقدر تلغي حجز (فترته بتتحرر للمستخدمين على طول).'))+'</p>';
     if(!list.length) return h + '<div class="empty">لا توجد حجوزات بعد.</div>';
     h += '<div class="grid" style="gap:10px">';
     list.forEach(function(bk){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+(_isOut ? 'حجز مكان ألعاب' : 'حجز ملعب')+' — '+esc(bk.no)+'</b> — '+esc(w4TitledCustomerName(bk))+' '
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+(_isRental ? 'حجز تأجير سيارة' : (_isOut ? 'حجز مكان ألعاب' : 'حجز ملعب'))+' — '+esc(bk.no)+'</b> — '+esc(w4TitledCustomerName(bk))+' '
         + (bk.status==='cancelled' ? '<span class="pill pill-late">ملغي</span>' : (bk.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار الدفع</span>' : (bk.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-paid">مؤكد</span>')))+'<br />'
-        + '<span>'+esc(bk.date)+' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة) — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
+        + '<span>'+esc(bk.date)+(_isRental ? ' — يوم كامل (الاستلام '+fmtHour(bk.start)+')' : ' — من '+fmtHour(bk.start)+' إلى '+fmtHour(bkEndHour(bk))+' ('+bk.hours+' ساعة)')+' — الإجمالي: </span><b class="price">'+egp(bk.total)+'</b>'
         + w47BookingContactHTML(bk)
         + w3VendorBookingBalanceHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.paymentStatus==='pending_cod' ? 'كاش بالكامل عند الحضور — '+egp(bk.total)+' — بانتظار تأكيدك استلام الكاش من زر «تم استلام الكاش»' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد'))))+' — اتعمل: '+esc(bk.created)+'</span></div>'
@@ -5396,6 +5428,9 @@ function setTableStatus(id, st){
   toast(st==='attended' ? 'تم تأكيد حضور المستخدم — يُخصم العربون '+egp(tb.deposit)+' من فاتورته.' : 'تم إلغاء حجز الطاولة '+tb.no+' من لوحة المطعم.');
 }
 function vendorFieldSettings(b){
+  /* تأجير السيارات (أحمد 2026-12-09): تبويب «سياراتي للتأجير» —
+     إنشاء عربية للإيجار أو تعديل سعر اليوم ومواعيدها. */
+  if(b && b.cat==='cars' && typeof carsKindOf==='function' && carsKindOf(b)==='rental') return vendorRentalSettings(b);
   /* قسم الخروجات والألعاب: نفس نموذج الأسعار والمواعيد بصياغة المكان؛
      وإن كان نشاط القسم بلا مورد بعد يعرض نموذج الإنشاء بدل النموذج. */
   var isOut = !!(S.outings && S.outings[b.id]);
@@ -5510,6 +5545,73 @@ function vendorOutingsCreateForm(b){
     + '<p class="small muted">السعر الليلي يبدأ من 6 مساءً (18:00) — نفس قاعدة الباقي. أقصى مدة حجز: 3 ساعات. سعة المكان: كام حجز يقدر يشتغل في نفس الوقت؟ مثال: مكان بلايستيشن يقبل 4 حجوزات في الساعة.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="createOutingsResource(\''+b.id+'\')">إنشاء مكان الألعاب</button></div></section>';
   return h;
+}
+/* ---------- تأجير السيارات — لوحة مكتب التأجير (أحمد 2026-12-09) ---------- */
+/* عربية للإيجار = مورد type='rental' بيتحجز باليوم (سعر اليوم هو
+   pricePerUnit)؛ سعته 1 (عربية واحدة = حجز واحد في اليوم) — الخادم
+   بيجبرها. الدفع بسياسة المكتب (طرق + كامل/جزئي + إيصال S4). */
+function vendorRentalSettings(b){
+  var res = (typeof W3 !== 'undefined' && W3 && Array.isArray(W3.resources)) ? W3.resources.filter(function(r){ return r.vendorId===b.id && r.type==='rental'; }) : [];
+  if(!res.length) return vendorRentalCreateForm(b);
+  var h = '<section class="card form-card"><h3 style="margin:0 0 4px">سياراتي للتأجير <span class="demo-badge">حجز باليوم — عربية واحدة = حجز واحد في اليوم</span></h3>'
+    + '<p class="small muted" style="margin:0 0 12px">العميل بيحجز العربية ليوم كامل ويدفع بطرق الدفع بتاعتك (من تبويب «بيانات الدفع الخاصة بي») — كامل أو جزئي حسب سياسة نشاطك، وبإيصال S4. سعر اليوم ومواعيد الاستلام أدناه.</p>'
+    + '<div class="grid biz-grid">';
+  res.forEach(function(r){
+    var wh = (r.workingHours && typeof r.workingHours === 'object') ? r.workingHours : {from:'09:00', to:'21:00'};
+    h += '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(r.nameAr)+'</b></div>'
+      + '<div class="biz-body"><div class="form-grid">'
+      + '<div class="field"><label for="rc-price-'+r.id+'">سعر اليوم (ج.م)</label><input id="rc-price-'+r.id+'" type="number" min="1" step="10" value="'+Number(r.pricePerUnit||0)+'" /></div>'
+      + '<div class="field"><label for="rc-from-'+r.id+'">أول وقت استلام (ساعة 24)</label><input id="rc-from-'+r.id+'" type="number" min="0" max="23" value="'+parseInt(String(wh.from||'09:00').split(':')[0],10)+'" /></div>'
+      + '<div class="field"><label for="rc-to-'+r.id+'">آخر وقت استلام (ساعة 24)</label><input id="rc-to-'+r.id+'" type="number" min="1" max="24" value="'+parseInt(String(wh.to||'21:00').split(':')[0],10)+'" /></div>'
+      + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveRentalSettings(\''+r.id+'\')">حفظ سعر اليوم والمواعيد</button></div></div></article>';
+  });
+  h += '</div></section>';
+  h += vendorRentalCreateForm(b, true);
+  return h;
+}
+function vendorRentalCreateForm(b, compact){
+  var h = '<section class="card form-card"><h3 style="margin:0 0 4px">إضافة عربية للإيجار <span class="demo-badge">تظهر للعملاء فور إنشائها</span></h3>'
+    + '<p class="small muted" style="margin:0 0 12px">سجّل عربية للإيجار بسعر اليوم ومواعيد الاستلام — هتظهر في قسم «السيارات» تحت تبويب «للتأجير»، والعميل يحجزها ليوم كامل ويدفع بطرقك.</p>'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="rc-name">اسم العربية</label><input id="rc-name" type="text" maxlength="80" placeholder="مثال: تويوتا كورولا 2022" /></div>'
+    + '<div class="field"><label for="rc-day">سعر اليوم (ج.م)</label><input id="rc-day" type="number" min="1" step="10" value="800" /></div>'
+    + '<div class="field"><label for="rc-from">أول وقت استلام (ساعة 24)</label><input id="rc-from" type="number" min="0" max="23" value="9" /></div>'
+    + '<div class="field"><label for="rc-to">آخر وقت استلام (ساعة 24)</label><input id="rc-to" type="number" min="1" max="24" value="21" /></div>'
+    + '</div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="createRentalResource(\''+b.id+'\')">إضافة العربية للإيجار</button></div></section>';
+  return h;
+}
+function createRentalResource(bizId){
+  var b = bizOf(bizId); if(!b) return;
+  var name = ((document.getElementById('rc-name')||{}).value||'').trim();
+  var day = parseFloat(((document.getElementById('rc-day')||{}).value||''));
+  var from = parseInt(((document.getElementById('rc-from')||{}).value||''), 10);
+  var to = parseInt(((document.getElementById('rc-to')||{}).value||''), 10);
+  if(!name){ toast('أدخل اسم العربية.', true); return; }
+  if(isNaN(day) || day<=0){ toast('أدخل سعر يوم صحيحًا أكبر من صفر.', true); return; }
+  if(isNaN(from) || isNaN(to) || to<=from || from<0 || from>23 || to<1 || to>24){ toast('أدخل ساعات استلام صحيحة (البداية قبل النهاية).', true); return; }
+  var categoryId = (S.catUuid && S.catUuid[b.cat]) || b.cat || '';
+  apiPost('/resources/vendor/'+b.id, {categoryId: categoryId, type:'rental', nameAr: name, pricePerUnit: day, workingHours: {from: String(from).padStart(2,'0')+':00', to: String(to).padStart(2,'0')+':00', slotMinutes: 60}}).then(function(r){
+    if(r && r.id){
+      try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.resources) W3.resources = []; W3.resources.push(r); if(W3.resourcesById) W3.resourcesById[r.id] = r; } }catch(e){}
+      saveState(); render();
+      toast('تمت إضافة «'+name+'» للإيجار — يقدر العملاء يحجزوها باليوم دلوقتي.');
+    } else { render(); toast('تمت إضافة العربية للإيجار — حدّث الصفحة إن لم تظهر.'); }
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نضيف العربية للإيجار — حاول مرة أخرى.', true); });
+}
+function saveRentalSettings(resId){
+  var day = parseFloat(((document.getElementById('rc-price-'+resId)||{}).value||''));
+  var from = parseInt(((document.getElementById('rc-from-'+resId)||{}).value||''), 10);
+  var to = parseInt(((document.getElementById('rc-to-'+resId)||{}).value||''), 10);
+  if(isNaN(day) || day<=0){ toast('أدخل سعر يوم صحيحًا أكبر من صفر.', true); return; }
+  if(isNaN(from) || isNaN(to) || to<=from || from<0 || from>23 || to<1 || to>24){ toast('أدخل ساعات استلام صحيحة (البداية قبل النهاية).', true); return; }
+  apiPatch('/resources/'+resId, {pricePerUnit: day, workingHours: {from: String(from).padStart(2,'0')+':00', to: String(to).padStart(2,'0')+':00', slotMinutes: 60}}).then(function(saved){
+    var ok = saved && Number(saved.pricePerUnit) === day;
+    if(!ok){ toast('تنبيه: حُفظت البيانات لكن المنصة أعادت سعرًا مختلفًا — أعد تحميل الصفحة للتأكد.', true); }
+    try{ if(typeof W3 !== 'undefined' && W3 && W3.resourcesById && W3.resourcesById[resId]){ W3.resourcesById[resId].pricePerUnit = day; W3.resourcesById[resId].workingHours = {from: String(from).padStart(2,'0')+':00', to: String(to).padStart(2,'0')+':00', slotMinutes: 60}; } }catch(e){}
+    saveState(); render();
+    toast('تم حفظ سعر اليوم ومواعيد الاستلام على المنصة.');
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ التعديل — لم يُحفظ.', true); });
 }
 function createOutingsResource(bizId){
   var b = bizOf(bizId); if(!b) return;
@@ -17629,7 +17731,7 @@ function obSavedForBiz(exBiz){
 }
 function obBuildDraft(exBiz, cu){
   var saved = obSavedForBiz(exBiz);
-  var ob = {step:1, _bizId: exBiz ? exBiz.id : '', _hadGeo: !!(exBiz && exBiz.lat != null && exBiz.lng != null), d:{name: exBiz ? exBiz.name : '', cat:((exBiz && exBiz.cat) || (cu && cu.sellerCat) || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', lat: (exBiz && exBiz.lat != null) ? Number(exBiz.lat) : null, lng: (exBiz && exBiz.lng != null) ? Number(exBiz.lng) : null, hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
+  var ob = {step:1, _bizId: exBiz ? exBiz.id : '', _hadGeo: !!(exBiz && exBiz.lat != null && exBiz.lng != null), d:{name: exBiz ? exBiz.name : '', cat:((exBiz && exBiz.cat) || (cu && cu.sellerCat) || 'food'), phone:(exBiz && exBiz.phone) || (cu ? cu.phone : '') || '', area: exBiz ? (exBiz.area || '') : '', lat: (exBiz && exBiz.lat != null) ? Number(exBiz.lat) : null, lng: (exBiz && exBiz.lng != null) ? Number(exBiz.lng) : null, hours:(exBiz && exBiz.hours && exBiz.hours!=='—') ? exBiz.hours : '9 صباحًا — 10 مساءً', desc: exBiz ? (exBiz.desc || '') : '', img: exBiz ? (exBiz.img || '') : '', bank: saved.bank, wType: saved.wType, wallet: saved.wallet, insta: saved.insta, carskind: (exBiz && exBiz.carsKind) || 'used'}, products: saved.products, draftProd:{name:'', price:'', stock:'10', desc:'', sizes:''}, _pending: !!(exBiz && exBiz.status === 'pending'), _removedSaved: []};
   /* R26 (W5): مسودة غير محفوظة من جلسة سابقة تملأ فراغات هذه الورقة. */
   return obApplyDraft(ob);
 }
@@ -17790,6 +17892,9 @@ function obReadStep1(){
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   OB.d.name = v('ob-name'); OB.d.cat = v('ob-cat') || 'food'; OB.d.phone = v('ob-phone');
   OB.d.area = v('ob-area'); OB.d.hours = v('ob-hours'); OB.d.desc = v('ob-desc');
+  /* قسم السيارات — النوع الفرعي (أحمد 2026-12-09): مستعملة/جديدة/
+     تأجير/ورشة؛ يُقرأ من القائمة المنسدلة لما تكون ظاهرة. */
+  var _ck = v('ob-carskind'); if(_ck) OB.d.carskind = _ck;
   /* R54: الإحداثيات اليدوية تعيش في DOM بس ما لم تُنسخ — لقطة ما قبل
      إعادة الرسم تقرأها هنا حتى لا تمسحها إعادة رسم خلفية. قيمة صحيحة
      بس تُكتب؛ قيمة غير صحيحة تُترك كما هي في OB.d (الزر «حفظ
@@ -17801,6 +17906,17 @@ function obReadStep1(){
       else if(pr.ok && pr.clear){ OB.d.lat = null; OB.d.lng = null; }
     }
   }catch(e){}
+}
+/* قسم السيارات — النوع الفرعي في ورقة الإعداد (أحمد 2026-12-09):
+   مستعملة/جديدة/تأجير/ورشة. القائمة تظهر بس لما القسم المختار هو
+   السيارات (obCarsKindToggle من onchange بتاع #ob-cat). */
+function obCarsKindOptions(sel){
+  return [['used','سيارات مستعملة — للبيع (تواصل بس، بلا دفع)'],['new','سيارات جديدة — للبيع (تواصل بس، بلا دفع)'],['rental','سيارات للتأجير — حجز باليوم (الدفع بطرقك)'],['workshop','ورشة صيانة — إعلان عن الورشة (تواصل بس، بلا دفع)']].map(function(o){ return '<option value="'+o[0]+'"'+(sel===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('');
+}
+function obCarsKindToggle(catId){
+  var _cc = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0];
+  var w = document.getElementById('ob-carskind-wrap');
+  if(w) w.style.display = (_cc && catId===_cc.id) ? '' : 'none';
 }
 function obReadStep3(){
   if(!OB) return;
@@ -17907,7 +18023,8 @@ function renderOnboarding(){
       + '<div class="field"><label for="ob-name">اسم النشاط *</label><input id="ob-name" value="'+esc(OB.d.name)+'" placeholder="مثال: مطعم الأصالة" /></div>'
       + (obLockCat
           ? '<div class="field"><label for="ob-cat">القسم — حدّده مالك المنصة عند منحك صلاحية النشر</label><input id="ob-cat" type="hidden" value="'+esc(obLockCat)+'" /><div class="notice notice-gold" style="margin:0">'+icon('check')+'<span>قسمك المحدد: <b>'+esc(catOf(obLockCat) ? catOf(obLockCat).name : obLockCat)+'</b> — صلاحية النشر الممنوحة لك خاصة بهذا القسم بس، ونشاطك ومنتجاتك هتظهر فيه. لتغيير القسم تواصل مع إدارة المنصة.</span></div></div>'
-          : '<div class="field"><label for="ob-cat">القسم *</label><select id="ob-cat">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(OB.d.cat===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>')
+          : '<div class="field"><label for="ob-cat">القسم *</label><select id="ob-cat" onchange="OB.d.cat=this.value;obCarsKindToggle(this.value)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(OB.d.cat===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>')
+      + (function(){ var _cc = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0]; var _isCars = !!_cc && OB.d.cat===_cc.id; return '<div class="field" id="ob-carskind-wrap" style="'+(_isCars ? '' : 'display:none')+'"><label for="ob-carskind">نوع نشاط السيارات *</label><select id="ob-carskind">'+obCarsKindOptions(OB.d.carskind || 'used')+'</select><span class="small muted">مستعملة وجديدة وورشة: العميل بيتواصل معاك مباشرة بلا دفع جوه التطبيق (تحت اشتراكك)؛ التأجير: حجز باليوم والعميل بيدفع بطرق الدفع بتاعتك.</span></div>'; })()
       + '<div class="field"><label for="ob-phone">رقم الهاتف *</label><input id="ob-phone" value="'+esc(OB.d.phone)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-area">العنوان / المنطقة *</label><input id="ob-area" value="'+esc(OB.d.area)+'" placeholder="مثال: وسط البلد — شارع النصر" /></div>'
       + '<div class="field"><label for="ob-hours">مواعيد العمل</label><input id="ob-hours" value="'+esc(OB.d.hours)+'" /></div>'
@@ -19533,6 +19650,11 @@ function renderCatPage(){
       return st===OUTINGS_SUBTYPE_FILTER;
     });
   }
+  /* قسم السيارات: فلتر نوع النشاط من شريحة الفلتر أعلاه (الكل /
+     مستعملة / جديدة / تأجير / ورش صيانة — أحمد 2026-12-09). */
+  if(c.id==='cars' && CARS_KIND_FILTER){
+    list = list.filter(function(b){ return carsKindOf(b)===CARS_KIND_FILTER; });
+  }
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+esc(c.name)+'</span></nav>';
   /* R46 (owner-options S9): owner preview banner + way back to the
      panel. The extras banner (w46ReadOnlyExtras) sits further down
@@ -19542,7 +19664,7 @@ function renderCatPage(){
   if(!c.enabled) h += '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span>هذا القسم معطّل دلوقتي من لوحة الإدارة (المالك) — يظهر هنا للمراجعة بس، ولا يظهر في الصفحة الرئيسية للمستخدم.</span></div>';
   var extras = (typeof catExtraHTML==='function' ? catExtraHTML(c) : '');
   if(c.id==='doctors' || c.id==='outings'){ h += extras; }
-  if(!list.length && c.id!=='doctors' && c.id!=='outings'){ h += '<div class="empty">لا توجد أنشطة مفعّلة في هذا القسم بعد. يمكن للإدارة إضافة صاحب نشاط جديد من لوحة تحكم المنصة.</div>'; if(c.id!=='doctors' && c.id!=='outings') h += extras; return h; }
+  if(!list.length && c.id!=='doctors' && c.id!=='outings' && !(c.id==='cars' && CARS_KIND_FILTER)){ h += '<div class="empty">لا توجد أنشطة مفعّلة في هذا القسم بعد. يمكن للإدارة إضافة صاحب نشاط جديد من لوحة تحكم المنصة.</div>'; if(c.id!=='doctors' && c.id!=='outings') h += extras; return h; }
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
@@ -19552,6 +19674,8 @@ function renderCatPage(){
     h += '</div>';
   } else if(c.id==='outings'){
     h += '<div class="empty">لا توجد أماكن ألعاب مطابقة للفلتر الحالي — جرّب «الكل» أو نوعًا آخر من الفلتر أعلاه.</div>';
+  } else if(c.id==='cars' && CARS_KIND_FILTER){
+    h += '<div class="empty">لا توجد أنشطة «'+esc(carsKindLabel(CARS_KIND_FILTER))+'» مطابقة للفلتر الحالي — جرّب «الكل» أو نوعًا آخر من الفلتر أعلاه.</div>';
   }
   h += (typeof adsCatHTML==='function' ? adsCatHTML(c.id) : '');
   if(c.id!=='doctors' && c.id!=='outings') h += extras;
@@ -22448,11 +22572,103 @@ function submitListing(kind){
   toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
 }
 /* ---------- السيارات: مميزات + تواصل مُتتبَّع + إضافة سيارة للمراجعة ---------- */
+/* ---------- السيارات: 4 أنواع فرعية (أحمد 2026-12-09) ---------- */
+/* فلتر نوع نشاط السيارات في صفحة القسم: '' = الكل، وإلا أحد
+   الأنواع الأربعة. التاجر القديم بلا نوع = مستعملة. */
+var CARS_KIND_FILTER = '';
+function carsKindOf(b){
+  if(!b) return 'used';
+  return (b.carsKind === 'new' || b.carsKind === 'rental' || b.carsKind === 'workshop') ? b.carsKind : 'used';
+}
+function carsKindLabel(k){
+  return {used:'مستعملة', 'new':'جديدة', rental:'للتأجير', workshop:'ورش صيانة'}[k] || 'مستعملة';
+}
+function carsRentalResources(){
+  return (typeof W3 !== 'undefined' && W3 && Array.isArray(W3.resources) ? W3.resources : []).filter(function(r){ return r && r.type === 'rental'; });
+}
+/* حجز عربية للإيجار باليوم: نافذة يوم الاستلام + وقت الاستلام، وبعدين
+   نفس مسار تأكيد الحجز (w3BookResource) بالمورد نفسه — مش أول مورد
+   تأجير للمكتب (extra.resourceId). */
+function openRentalBooking(resourceId){
+  var r = null; carsRentalResources().forEach(function(x){ if(x.id===resourceId) r = x; });
+  if(!r){ toast('ماقدرناش نلاقي العربية.', true); return; }
+  var b = bizOf(r.vendorId);
+  if(!b){ toast('ماقدرناش نلاقي مكتب التأجير.', true); return; }
+  var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="'+String(hr).padStart(2,'0')+':00">'+fmtHour(hr)+'</option>';
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>احجز «'+esc(r.nameAr)+'» باليوم</h3>'
+    + '<p class="small muted">إيجار يوم كامل بسعر <b class="price">'+egp(r.pricePerUnit)+'</b> — اختر يوم الاستلام ووقته. الدفع بطرق مكتب التأجير، وسياسته بتظهر قبل ما تأكد الحجز.</p>'
+    + '<div class="form-grid"><div class="field"><label for="rb-date">يوم الاستلام</label><input id="rb-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(0)+'" /></div>'
+    + '<div class="field"><label for="rb-time">وقت الاستلام</label><select id="rb-time">'+times+'</select></div></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="confirmRentalBooking(\''+r.id+'\')">تأكيد الحجز</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function confirmRentalBooking(resourceId){
+  var r = null; carsRentalResources().forEach(function(x){ if(x.id===resourceId) r = x; });
+  if(!r){ toast('ماقدرناش نلاقي العربية.', true); return; }
+  var b = bizOf(r.vendorId);
+  if(!b){ toast('ماقدرناش نلاقي مكتب التأجير.', true); return; }
+  var d = ((document.getElementById('rb-date')||{}).value || dateISO(0));
+  var t = ((document.getElementById('rb-time')||{}).value || '10:00');
+  closeModal();
+  w3BookResource(b, 'rental', d, t, 1, 'rental', null, {resourceId: r.id});
+}
 function carsExtraHTML(){
   var times = ''; for(var hr=9; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
   var h = '<div class="sec-head"><h2>سيارات وموتوسيكلات وقطع غيار للبيع</h2><span class="line"></span></div>';
   var carVendors = (S.businesses||[]).filter(function(b){ return b.cat==='cars' && b.active; });
-  var carVendorIds = {}; carVendors.forEach(function(b){ carVendorIds[b.id]=1; });
+  /* شريحة الأنواع الأربعة بعدّاداتها (أحمد 2026-12-09): مستعملة /
+     جديدة / تأجير / ورش صيانة — الفلتر بيصفّي القائمة أعلاه
+     (renderCatPage) والمحتوى هنا معًا. */
+  var counts = {all: carVendors.length, used:0, 'new':0, rental:0, workshop:0};
+  carVendors.forEach(function(b){ counts[carsKindOf(b)]++; });
+  var chip = function(val, label, n){
+    var on = CARS_KIND_FILTER===val;
+    return '<button class="btn btn-sm'+(on ? ' btn-green' : ' btn-soft')+'" onclick="CARS_KIND_FILTER=\''+val+'\';render()">'+esc(label)+' ('+n+')</button>';
+  };
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label>نوع النشاط</label><div style="display:flex;gap:6px;flex-wrap:wrap">'
+    + chip('', 'الكل', counts.all)
+    + chip('used', 'مستعملة', counts.used)
+    + chip('new', 'جديدة', counts['new'])
+    + chip('rental', 'للتأجير', counts.rental)
+    + chip('workshop', 'ورش صيانة', counts.workshop)
+    + '</div><small class="muted">مستعملة وجديدة: تواصل مباشرة مع المعرض بلا دفع جوه التطبيق. للتأجير: حجز باليوم والدفع بطرق مكتب التأجير. ورش صيانة: تواصل مباشرة مع الورشة.</small></div></section>';
+  var f = CARS_KIND_FILTER;
+  if(f==='rental'){
+    /* التأجير: العربيات نفسها (موارد) بسعر اليوم + زر حجز — مكاتب
+       التأجير في القائمة أعلاه. */
+    var rentals = carsRentalResources();
+    if(!rentals.length) h += '<div class="empty">لا توجد سيارات للإيجار دلوقتي — مكاتب التأجير بتضيف عربياتها من لوحاتها.</div>';
+    else{
+      h += '<div class="grid biz-grid">';
+      rentals.forEach(function(r){
+        var vb = bizOf(r.vendorId);
+        h += '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(r.nameAr)+'</b></div>'
+          + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
+          + '<p>'+esc(vb ? ('مكتب: '+vb.name) : '')+'</p>'
+          + '<div class="biz-foot"><span class="price" style="align-self:center;font-size:1.15rem">'+egp(r.pricePerUnit)+' / يوم</span><button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="openRentalBooking(\''+r.id+'\')">احجز باليوم</button></div></div></article>';
+      });
+      h += '</div>';
+    }
+  } else if(f==='workshop'){
+    /* الورشة: خدماتها (منتجات kind='service') + تنبيه التواصل المباشر. */
+    h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>ورش الصيانة بتعلن عن نفسها هنا — تواصل مع الورشة مباشرة (بلا دفع جوه التطبيق)؛ الأسعار أدناه استرشادية من الورشة نفسها.</span></div>';
+    var wsIds = {}; carVendors.filter(function(b){ return carsKindOf(b)==='workshop'; }).forEach(function(b){ wsIds[b.id]=1; });
+    var wsProds = (S.products||[]).filter(function(p){ return wsIds[p.biz] && prodVisible(p); });
+    if(!wsProds.length) h += '<div class="empty">لا توجد خدمات صيانة معروضة دلوقتي.</div>';
+    else{
+      h += '<div class="grid biz-grid">';
+      wsProds.forEach(function(p){
+        var vb = bizOf(p.biz);
+        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+          + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
+          + '<p>'+esc(p.desc||'')+'</p>'
+          + '<div class="biz-meta"><span>الورشة: '+esc(vb?vb.name:'')+'</span></div>'
+          + '<div class="biz-foot"><span class="price" style="align-self:center;font-size:1.15rem">'+egp(p.price)+'</span><button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="goBiz(\''+p.biz+'\')">عرض الورشة</button><button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="trackContact(\'biz\',\''+p.biz+'\')">إظهار رقم التواصل</button></div></div></article>';
+      });
+      h += '</div>';
+    }
+  } else {
+  var kindVendors = carVendors.filter(function(b){ return !f || carsKindOf(b)===f; });
+  var carVendorIds = {}; kindVendors.forEach(function(b){ carVendorIds[b.id]=1; });
   var vehProds = (S.products||[]).filter(function(p){ return carVendorIds[p.biz] && prodVisible(p); });
   if(!vehProds.length) h += '<div class="empty">لا توجد سيارات معروضة دلوقتي — أضف سيارتك من النموذج بالأسفل وهتظهر بعد اعتماد الإدارة.</div>';
   else{
@@ -22467,7 +22683,7 @@ function carsExtraHTML(){
     });
     h += '</div>';
   }
-  var carAds = S.listings.filter(function(l){ return l.kind==='cars' && l.status==='approved'; });
+  var carAds = S.listings.filter(function(l){ return l.kind==='cars' && l.status==='approved' && (!f || (f==='new' ? l.type==='سيارات جديدة' : l.type!=='سيارات جديدة')); });
   if(carAds.length){
     h += '<div class="sec-head"><h2>سيارات أضافها أصحابها واعتمدتها الإدارة</h2><span class="line"></span><p>'+carAds.length+' إعلان</p></div><div class="grid biz-grid">';
     carAds.forEach(function(l){ h += listingCard(l, true); });
@@ -22475,19 +22691,20 @@ function carsExtraHTML(){
   }
   h += '<div class="sec-head"><h2>عندك عربية للبيع؟ أضفها هنا</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">حط السعر والوصف والمميزات ورقم التواصل — إعلانك يروح للإدارة الأول ومش بيظهر غير بعد اعتمادها.</p>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+AD_PAY_NOTE+'</span></div>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم ومجاني</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. إعلانات السيارات (مستعملة وجديدة) بلا رسم نشر — تحت اشتراك/عمولة التاجر، زي العقارات.</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="car-title">العنوان *</label><input id="car-title" placeholder="مثال: هيونداي إلنترا 2018" /></div>'
-    + '<div class="field"><label for="car-type">النوع *</label><select id="car-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(t==='سيارات ومركبات'?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="car-cond">حالة العربية *</label><select id="car-cond" onchange="var t=document.getElementById(\'car-type\'); if(t) t.value = (this.value===\'new\' ? \'سيارات جديدة\' : \'سيارات ومركبات\');"><option value="used"'+(f!=='new'?' selected':'')+'>مستعملة</option><option value="new"'+(f==='new'?' selected':'')+'>جديدة (زيرو)</option></select></div>'
+    + '<div class="field"><label for="car-type">النوع *</label><select id="car-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option'+(((f==='new' && t==='سيارات جديدة') || (f!=='new' && t==='سيارات ومركبات'))?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="car-area">المنطقة المستهدفة</label><select id="car-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="car-price">السعر (ج.م) *</label><input id="car-price" type="number" min="1" placeholder="500000" /></div>'
     + '<div class="field"><label for="car-feat">المميزات</label><input id="car-feat" placeholder="مثال: أوتوماتيك، تكييف، فحص كامل" /></div>'
     + '<div class="field"><label for="car-contact">رقم التواصل *</label><input id="car-contact" placeholder="01xxxxxxxxx" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="car-desc">الوصف</label><textarea id="car-desc" rows="2" placeholder="حالة العربية، العداد، الأوراق…"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة السيارة (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('car', '') : '')+'</div>'
-    + '<div class="form-grid" style="margin-top:10px">'+adPayFieldsHTML('car')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCarListing()">إرسال إعلان السيارة للمراجعة</button></div></section>'
      + (W8_LISTING_GATE ? '<div class="notice notice-red" style="margin-top:10px">'+icon('x')+'<span>'+esc(W8_LISTING_GATE)+'</span></div>' : '');
+  } // نهاية تبويبي البيع (الكل/مستعملة/جديدة) — التأجير والورشة أعلاه بلا نموذج بيع.
   var myCars = S.listings.filter(function(l){ return l.kind==='cars' && l.mine; });
   h += '<div class="sec-head"><h2>سياراتي</h2><span class="line"></span><p>'+myCars.length+' إعلان</p></div>';
   if(!myCars.length) h += '<div class="empty">لم تنشر أي إعلان سيارة بعد.</div>';
@@ -22513,13 +22730,14 @@ function submitCarListing(){
      تمامًا (submitListing) — الحفظ المحلي وحده لا يُنشئ إعلانًا. */
   var srvAuthed = (typeof getToken === 'function' && getToken() && typeof accountActive === 'function' && accountActive());
   if(!srvAuthed){ toast('سجّل حسابك وفعّله الأول لنشر إعلان سيارة.', true); return; }
-  /* R35 F-Ads (D2-D6, D-S3-04, D-05, R35-SCOPE): same as submitListing —
-     resident posting, real item price/description/contact/features/
-     photo to the server, PAID while creating (package + receipt),
-     double-submit lock + idempotency key. */
+  /* قسم السيارات — مجاني (أحمد 2026-12-09): إعلانات السيارات
+     المستعملة والجديدة بلا رسم نشر (زي العقارات) — بلا باقة ولا
+     دفع ولا إيصال؛ نفس جسم إعلان العقارات المجاني (package
+     'weekly' بسعر 0). حالة العربية من القائمة بتحدد النوع. */
   if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جاري إرسال إعلانك — انتظر لحظة.', true); return; }
-  var carPay = (typeof adPayRead === 'function') ? adPayRead('car') : null;
-  if(!carPay){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); return; }
+  var carCond = v('car-cond') || 'used';
+  if(carCond==='new') carType = 'سيارات جديدة';
+  else if(carCond==='used' && carType!=='سيارات جديدة') carType = 'سيارات ومركبات';
   /* حساب واحد بأنشطة متعددة (أحمد 2026-12-09): إعلان السيارة يُنسب
      لنشاط السيارات نفسه، مش للنشاط الافتراضي — عشان إيراد الإعلان
      وتقاريره تروح للنشاط الصح. بلا نشاط سيارات يُنشر باسم الحساب. */
@@ -22527,7 +22745,7 @@ function submitCarListing(){
   if(typeof w15OwnBizForCat === 'function') myBiz = w15OwnBizForCat('cars');
   if(!myBiz && S.meVendorId) myBiz = bizOf(S.meVendorId);
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
-  var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: adPkgServerId(carPay.pkg.id), titleAr: title, price: carPay.pkg.price, paidAmount: carPay.pkg.price, receiptNumber: carPay.receipt, paymentMethod: carPay.method, startsAt: carPay.startsAt, endsAt: carPay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+  var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
   if(myBiz) carBody.vendorId = myBiz.id;
   /* R56 (Defect 1): نفس إصلاح إعلان العقارات/المبوبة — صورة السيارة data: URL
      كانت تُرسَل كما هي؛ تُرفع الأول إلى POST /uploads/photo (kind 'ad')
@@ -22630,6 +22848,9 @@ function srvVendorToBiz(v){
     recruiterId: v.recruitedByEmployeeId || null,
     /* REV-W2: نموذج الإيراد — من الخادم، وإلا ما في المرآة، وإلا يحسمه bizRevenueModel. */
     revenueModel: (v.revenueModel ? String(v.revenueModel) : ((bizOf(v.id) || {}).revenueModel || undefined)),
+    /* قسم السيارات — النوع الفرعي (أحمد 2026-12-09): used / new /
+       rental / workshop؛ null = قديم/غير محدد = مستعملة. */
+    carsKind: v.carsKind || null,
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
     paymentMethods: v.paymentMethods || [],
     /* R63: القائمة الصريحة — إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا تحملها دائمًا). */
@@ -23596,6 +23817,10 @@ finishOnboarding = function(){
       if(!catUuid){ __obFinishDone(); toast('ماقدرناش نتصل بالمنصة… حاول تاني', true); return; }
       var prodErr = null;
       var _nvBody = {nameAr: bizName, categoryId: catUuid, description: OB.d.desc || '', hours: OB.d.hours || '', city: cityName(), area: OB.d.area || '', phone: OB.d.phone || '', paymentDetails: pd};
+      /* قسم السيارات — النوع الفرعي من ورقة الإعداد (أحمد 2026-12-09)؛
+         المالك يقدر يغيّره بعدين عند الاعتماد/من لوحته. */
+      var _carsCatNv = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0];
+      if(_carsCatNv && OB.d.cat === _carsCatNv.id && OB.d.carskind) _nvBody.carsKind = OB.d.carskind;
       if(typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){ _nvBody.lat = OB.d.lat; _nvBody.lng = OB.d.lng; }
       /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل بس عند وجود رابط. */
       if(vendorImgUrl) _nvBody.imageUrl = vendorImgUrl;
@@ -24342,10 +24567,12 @@ function w3MirrorBooking(b){
   var hh = parseInt(stParts[0],10) || 0;
   var startMin = hh*60 + (parseInt(stParts[1],10) || 0);
   var slotMins = Number(b.slotMinutes || b.durationMinutes) || 0;
-  if(r.type==='field' || r.type==='outings'){
+  if(r.type==='field' || r.type==='outings' || r.type==='rental'){
     /* قسم الخروجات والألعاب (2026-12-09): مرآته نفس مرآة الملعب بالظبط
        (S.bookings — ساعات/إجمالي/لقطة سياسة الدفع) فتظهر في كل قوائم
-       الحجوزات والتقارير زي حجوزات الملاعب. */
+       الحجوزات والتقارير زي حجوزات الملاعب. تأجير السيارات (أحمد
+       2026-12-09) نفس المرآة — يوم كامل بسعر اليوم (hoursCount=1)؛
+       صياغة «يوم كامل» في العرض بس، مش في المرآة. */
     var bk = {id:'srvb-'+b.id, serverId:b.id, no:b.bookingNumber, biz:r.vendorId, resourceType:r.type,
       customer:mine?((S.account&&S.account.name)||'أنت'):((b.customerName||b.userName||b.customer||(b.customerId && typeof W4!=='undefined' && W4.users && W4.users[b.customerId] && W4.users[b.customerId].fullName)||(b.userId && typeof W4!=='undefined' && W4.users && W4.users[b.userId] && W4.users[b.userId].fullName)||(b.user && (b.user.fullName||b.user.name))||'')||((r.type==='doctor' ? 'موعد طبي ' : 'حجز ')+(bizOf(r.vendorId)?bizOf(r.vendorId).name:'')+' — '+(b.date||'')+' '+(b.startTime||'')+' — '+(b.bookingNumber||b.id||''))),
       date:b.date, start:startMin/60, startTime:(b.startTime||null), endTime:(b.endTime||null), to:(parseHHMM(b.endTime)!==undefined ? parseHHMM(b.endTime) : (startMin/60)+(b.hoursCount||1)), hours:b.hoursCount||1, slotMinutes:(slotMins || (b.hoursCount||1)*60), total:Number(b.totalPrice), amountDueOnline:w3BookingDueOnline(b),
@@ -26379,7 +26606,12 @@ function w3SyncOutingsPrices(bizId, date){
   }).catch(function(){});
 }
 function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDone, extra){
-  w3ResourceFor(biz.id, type).then(function(res){
+  /* حجز التأجير (أحمد 2026-12-09): مورد بعينه من extra.resourceId —
+     مش أول/آخر مورد تأجير للمكتب؛ المكتب عنده كذا عربية. */
+  var _resP = (extra && extra.resourceId)
+    ? (((typeof W3!=='undefined' && W3 && W3.resourcesById && W3.resourcesById[extra.resourceId]) ? Promise.resolve(W3.resourcesById[extra.resourceId]) : apiGet('/resources/'+encodeURIComponent(extra.resourceId))))
+    : w3ResourceFor(biz.id, type);
+  _resP.then(function(res){
     var visit = (type==='doctor' && extra && extra.visitReason) ? extra : null;
     if(type==='doctor'){
       var _dd = null; (S.doctors||[]).forEach(function(x){ if(x.biz===biz.id) _dd = x; });
@@ -26472,7 +26704,7 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
           : (_dep != null ? 'تأكيد الحجز — العربون '+egp(_dep) : 'تأكيد الحجز — '+egp(est));
         var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تأكيد الحجز' + (_rmode === 'cash_full' ? ' — كاش عند الحضور' : ' — دفع مسبق مباشر لصاحب النشاط') + '</h3>'
           + '<div class="kv"><span>النشاط</span><b>'+esc(biz.name)+'</b></div>'
-          + '<div class="kv"><span>الموعد</span><b>'+esc(date)+' — '+esc(startTime)+(hoursCount>1 ? ' ('+hoursCount+' ساعات)' : '')+'</b></div>'
+          + '<div class="kv"><span>الموعد</span><b>'+(type==='rental' ? 'يوم كامل ('+esc(date)+' — الاستلام '+esc(startTime)+')' : esc(date)+' — '+esc(startTime)+(hoursCount>1 ? ' ('+hoursCount+' ساعات)' : ''))+'</b></div>'
           + (visit ? '<div class="kv"><span>سبب الزيارة</span><b>'+(visit.visitReason==='followup' ? 'إعادة رقم '+visit.followupIndex : 'كشف جديد')+' — المريض: '+esc(visit.patientName||'')+'</b></div>' : '')
           + (visit ? '<div class="kv"><span>'+(visit.visitReason==='followup' ? 'سعر هذه الإعادة' : 'سعر الكشف')+'</span><b class="price" style="font-size:1.15rem">'+(Number(est)===0 ? 'مجانية (0 ج.م)' : egp(est))+'</b></div>' : '<div class="kv"><span>'+(type==='table' ? 'العربون (حسب المنصة)' : 'الإجمالي (حسب المنصة)')+'</span><b class="price" style="font-size:1.15rem">'+egp(est)+'</b></div>')
           + (_rmode === 'online_full' || _isTable ? _prepaidNote : _polNote)
@@ -26537,7 +26769,10 @@ function w3SubmitBooking(resourceId, date, startTime, hoursCount, mirrorKind, bi
       return;
     }
     if(e && e.status===409){
-      toast('هذه الفترة محجوزة بالفعل — اختر وقتًا آخر.', true);
+      /* تأجير السيارات (أحمد 2026-12-09): تعارض اليوم بييجي برسالة
+         الخادم نفسها («هذه السيارة محجوزة بالفعل في هذا اليوم») —
+         تُعرض هي بدل رسالة «الفترة» العامة. */
+      toast((e && e.message) || 'هذه الفترة محجوزة بالفعل — اختر وقتًا آخر.', true);
       if(ctx.onDone) ctx.onDone();
       closeModal(); render();
       return;

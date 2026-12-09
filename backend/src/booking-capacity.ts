@@ -42,7 +42,10 @@ export function isStaleAwaitingBooking(b: { status: string; createdAt?: Date | s
 // صاحب النشاط: أقصى عدد حجوزات متزامنة في كل نص ساعة / كل ساعة.
 // الملاعب دايمًا 1 (الحظر)؛ غيرها null = 1.
 export function resourceCapacity(r: BookableResource): { half: number; hour: number } {
-  if (r.type === 'field') return { half: 1, hour: 1 };
+  // الملعب: المنع الصلب (1 حجز بس في نفس الوقت — أحمد 2026-12-09
+  // «الملاعب فقط هي اللي ممنوع حجز مزدوج لنفس الوقت»). التأجير:
+  // عربية واحدة في اليوم (1/1) — الحجز بيوم كامل مش بالساعة.
+  if (r.type === 'field' || r.type === 'rental') return { half: 1, hour: 1 };
   const half = r.maxBookingsPerHalfHour ?? 1;
   const hour = r.maxBookingsPerHour ?? 1;
   return { half: Math.max(1, half), hour: Math.max(1, hour) };

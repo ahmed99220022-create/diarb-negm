@@ -50,7 +50,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
+import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
@@ -79,6 +79,10 @@ export class VendorDto {
   @IsOptional() @IsString() hours?: string;
   @IsOptional() @IsString() city?: string;
   @IsOptional() @IsString() area?: string;
+  /** قسم السيارات — النوع الفرعي (أحمد 2026-12-09): used (مستعملة)
+   *  / new (جديدة) / rental (تأجير) / workshop (ورش صيانة). للسيارات
+   *  بس؛ قيمة في قسم تاني مرفوضة، وسيارات بلا قيمة = 'used'. */
+  @IsOptional() @IsString() carsKind?: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
   @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'phone must be an Egyptian mobile (01 + 9 digits)' }) phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
@@ -166,6 +170,11 @@ export class VendorApproveDto {
    *  row — amountMonthly/planId with it is 400 — and booking
    *  sections must be 'subscription'). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
+  /** قسم السيارات — النوع الفرعي عند الاعتماد (أحمد 2026-12-09):
+   *  used / new / rental / workshop. للسيارات بس؛ قيمة غلط أو
+   *  في قسم تاني مرفوضة. بلا قيمة: يفضل النوع اللي في الطلب،
+   *  وسيارات بلا نوع أصلًا = 'used'. */
+  @IsOptional() @IsString() carsKind?: string;
   /** أحمد 2026-12-09 (قسم واحد لكل تاجر): `categoryIds` أُلغي —
    *  التاجر قسم واحد بس (categoryId). أي `categoryIds` غير فاضٍ
    *  يترفض 400 من approveVendorJoin — الحقل متساب في الـ DTO
@@ -906,7 +915,25 @@ export class CatalogService {
     // row id — the other vendor's panel would read 0 for orders placed
     // on this row. Reject the join request now, with the name to change.
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
-    const v = this.vendors.create({ ...dto, ownerId, paymentDetails });
+    // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): للسيارات بس،
+    // قيمة صحيحة من الأربعة (بلا قيمة = 'used')؛ في قسم تاني
+    // carsKind مرفوضة (نشاط واحد = قسم واحد = نوع واحد). القسم
+    // بيتجاب هنا عشان سلَجه — و404 للقسم المفقود أحسن من 500
+    // لاحقًا في loadSubscriptionContext (R55).
+    const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
+    if (!cat) throw new NotFoundException('Category not found');
+    let carsKind: string | null = null;
+    if (cat.slug === 'cars') {
+      if (dto.carsKind !== undefined && dto.carsKind !== null) {
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        carsKind = dto.carsKind;
+      } else {
+        carsKind = 'used';
+      }
+    } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
+      throw new BadRequestException('carsKind is only allowed for the cars section');
+    }
+    const v = this.vendors.create({ ...dto, ownerId, paymentDetails, carsKind });
     const saved = await this.vendors.save(v);
     // Owner must act: a join request lands in his bell with an action.
     // Fix round 18 (B-01, R-33 pattern): the notification carries the
@@ -945,12 +972,27 @@ export class CatalogService {
     if (!owner) throw new NotFoundException('Owner user not found');
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('Category not found');
+    // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): نفس قاعدة
+    // createVendor — للسيارات بس (بلا قيمة = 'used')؛ في قسم
+    // تاني مرفوضة.
+    let carsKind: string | null = null;
+    if (cat.slug === 'cars') {
+      if (dto.carsKind !== undefined && dto.carsKind !== null) {
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        carsKind = dto.carsKind;
+      } else {
+        carsKind = 'used';
+      }
+    } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
+      throw new BadRequestException('carsKind is only allowed for the cars section');
+    }
     const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, ...business } = dto as OwnerVendorDto & { ownerId: string };
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
     const saved = await this.vendors.save(this.vendors.create({
       ...business, ownerId: dto.ownerId, status: 'approved' as Vendor['status'],
+      carsKind,
       // R65 — the model rides on the created row (default
       // 'subscription' when omitted); a commission-only row gets NO
       // subscription terms below (ensureTermsForVendor skips it).
@@ -1141,14 +1183,16 @@ export class CatalogService {
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
-    // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع): تاجر في قسم
-    // بلا دفع مبيسجّلش بيانات دفع ولا سياسة دفع أصلًا — مفيش سياسة
-    // دفع لقسم بلا دفع (عقارات/وظائف/حكومية/مبوبة/أخبار/سيارات).
-    // العميل بيتواصل معاه مباشرة، وإيراد المنصة من التاجر ده
-    // اشتراكه/عمولته حسب تحديد المالك عند الموافقة.
+    // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع + تقسيم
+    // السيارات): تاجر في قسم بلا دفع مبيسجّلش بيانات دفع ولا سياسة
+    // دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع (عقارات/وظائف/
+    // حكومية/مبوبة/أخبار/سيارات). العميل بيتواصل معاه مباشرة،
+    // وإيراد المنصة من التاجر ده اشتراكه/عمولته حسب تحديد المالك
+    // عند الموافقة. **استثناء واحد: تأجير السيارات مدفوع** —
+    // حجز بسياسة دفع التاجر، فبيسجّل بيانات دفع وسياسة عادي.
     if (v.categoryId) {
       const _cat = await this.cats.findOne({ where: { id: v.categoryId } });
-      if (isNoPaymentCategorySlug(_cat?.slug)) {
+      if (isNoPaymentCategorySlug(_cat?.slug) && !(_cat?.slug === 'cars' && isRentalCarsKind(v.carsKind))) {
         throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
       }
     }
@@ -1241,6 +1285,7 @@ export class CatalogService {
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
     workingDays?: unknown; workingHours?: unknown;
     closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
+    carsKind?: unknown;
   }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
@@ -1354,6 +1399,30 @@ export class CatalogService {
         if (v.status === 'approved') await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
         v.categoryId = catId;
       }
+    }
+    /* قسم السيارات — النوع الفرعي (أحمد 2026-12-09): المالك بس
+     * (نفس قاعدة تغيير القسم فوق — التاجر مبيغيّرش نوع نشاطه
+     * بنفسه). قيمة غلط أو في قسم غير السيارات = 400. نقل قسم
+     * للسيارات بلا نوع = 'used'؛ نقل قسم من السيارات لغيرها
+     * بيمسح النوع (null). */
+    if ((b as { carsKind?: unknown }).carsKind !== undefined) {
+      const me = await this.users.findOne({ where: { id: u.id } });
+      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner can change a cars subtype');
+      const kind = asText('carsKind', (b as { carsKind?: unknown }).carsKind);
+      const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
+      if (kind === null) {
+        v.carsKind = null;
+      } else if (!isCarsKind(kind)) {
+        throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+      } else if (cat?.slug !== 'cars') {
+        throw new BadRequestException('carsKind is only allowed for the cars section');
+      } else {
+        v.carsKind = kind;
+      }
+    } else if (b.categoryId !== undefined) {
+      const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
+      if (cat?.slug === 'cars' && !v.carsKind) v.carsKind = 'used';
+      if (cat?.slug !== 'cars') v.carsKind = null;
     }
     const saved = await this.vendors.save(v);
     await this.audit.save(this.audit.create({
@@ -1675,6 +1744,24 @@ export class CatalogService {
         resourceId: id, details: { nameAr: v.nameAr, fromCategoryId: prevCategoryId, toCategoryId: dto.categoryId },
       }));
     }
+    // قسم السيارات — النوع الفرعي عند الاعتماد (أحمد 2026-12-09):
+    // قيمة غلط مرفوضة؛ في قسم غير السيارات مرفوضة؛ سيارات بلا
+    // نوع أصلًا = 'used'. بتتطبق قبل قلب الحالة عشان بوابة
+    // نموذج الإيراد تحت (تأجير السيارات بس بيقبل عمولة).
+    {
+      const finalCatId = dto.categoryId ?? v.categoryId;
+      const finalCat = changedCat ?? await this.cats.findOne({ where: { id: finalCatId } });
+      const finalSlug = (finalCat as any)?.slug as string | undefined;
+      if (dto.carsKind !== undefined && dto.carsKind !== null) {
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        if (finalSlug !== 'cars') throw new BadRequestException('carsKind is only allowed for the cars section');
+        v.carsKind = dto.carsKind;
+        await this.vendors.save(v);
+      } else if (finalSlug === 'cars' && !v.carsKind) {
+        v.carsKind = 'used';
+        await this.vendors.save(v);
+      }
+    }
     // R65 — validate the revenue model BEFORE the status flip, so a
     // contradictory approve (commission-only + subscription terms, or
     // commission on a booking section) 400s while the vendor is still
@@ -1693,7 +1780,11 @@ export class CatalogService {
         // as a uuid cast and 500.
         if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
         const cat = await this.cats.findOne({ where: { id: catId } });
-        if (!cat || !isOrderCategorySlug(cat.slug)) {
+        // قسم السيارات — التأجير بس بيقبل عمولة (حجوزات بتجمع فلوس
+        // بسياسة دفع التاجر)؛ مستعملة/جديدة/ورشة تواصل بس فعمولتها
+        // مستحيلة زي باقي أقسام الحجوزات/الإعلانات.
+        const effKind = cat?.slug === 'cars' ? (dto.carsKind ?? v.carsKind ?? null) : null;
+        if (!cat || !commissionCanAccrueForSection(cat.slug, effKind)) {
           throw new BadRequestException(
             `Revenue model «${dto.revenueModel}» needs an online product section — the «${cat?.nameAr ?? catId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
           );
@@ -1820,7 +1911,9 @@ export class CatalogService {
    *  stored 0 (indistinguishable from an owner-set 0). */
   async applyCommissionDefault(v: Vendor): Promise<number> {
     const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-    const percent = isOrderCategorySlug((cat as any)?.slug)
+    // قسم السيارات — التأجير بس بياخد النسبة العامة (حجوزات بتجمع
+    // فلوس)؛ مستعملة/جديدة/ورشة = 0 صريح.
+    const percent = commissionCanAccrueForSection((cat as any)?.slug, v.carsKind)
       ? await this.people.globalCommissionRate()
       : 0;
     // R35 fix — partial update ONLY, never a full-entity save: callers
@@ -1913,7 +2006,9 @@ export class CatalogService {
     }
     if (effectiveModel === 'commission' || effectiveModel === 'both') {
       const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-      if (!cat || !isOrderCategorySlug(cat.slug)) {
+      // قسم السيارات — التأجير بس بيقبل عمولة (حجوزات بتجمع فلوس
+      // بسياسة دفع التاجر)؛ مستعملة/جديدة/ورشة تواصل بس.
+      if (!cat || !commissionCanAccrueForSection(cat.slug, v.carsKind)) {
         throw new BadRequestException(
           `Revenue model «${effectiveModel}» needs an online product section — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so commission can never accrue here and the model must stay 'subscription'`,
         );
@@ -1938,7 +2033,9 @@ export class CatalogService {
       // the explicit «no commission» the owner approves).
       if (dto.commissionPercent > 0) {
         const cat = await this.cats.findOne({ where: { id: v.categoryId } });
-        if (!cat || !isOrderCategorySlug(cat.slug)) {
+        // قسم السيارات — التأجير بس بيقبل عمولة (حجوزات بتجمع
+        // فلوس بسياسة دفع التاجر)؛ مستعملة/جديدة/ورشة تواصل بس.
+        if (!cat || !commissionCanAccrueForSection(cat.slug, v.carsKind)) {
           throw new BadRequestException(
             `Commission only applies to online product sales — the «${cat?.nameAr ?? v.categoryId}» section takes bookings/listings, not orders, so a commission % above 0 can never accrue here`,
           );
@@ -2946,6 +3043,7 @@ export class VendorsController {
     lat?: unknown; lng?: unknown; categoryId?: unknown; imageUrl?: unknown;
     workingDays?: unknown; workingHours?: unknown;
     closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown;
+    carsKind?: unknown;
   }) {
     return this.svc.updateVendorProfile(id, u, b ?? {});
   }

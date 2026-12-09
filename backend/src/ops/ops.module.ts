@@ -22,7 +22,7 @@ import {
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
-  ESTATE_AD_TYPES, NewsItem,
+  ESTATE_AD_TYPES, CARS_SALE_AD_TYPES, NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
   RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
 import { PushModule, PushService } from '../push/push.module';
@@ -1009,6 +1009,36 @@ export class OpsService {
     }
     return false;
   }
+  /** إعلان بيع مجاني (أحمد 2026-12-09 — تقسيم السيارات): عقارات
+   *  (isEstateListing) + بيع سيارات مستعملة/جديدة — تواصل بس،
+   *  مجانية زي العقارات (معفية من باقة D-05) تحت اشتراك/عمولة
+   *  التاجر، بلا رسم لكل إعلان. القاعدة: بتاجر — نوع نشاطه
+   *  مستعملة/جديدة (وقسم الإعلان السيارات أو بلا قسم)؛ بلا
+   *  تاجر (إعلان مقيم) — نوع بيع سيارات أو قسم السيارات. تاجر
+   *  تأجير/ورشة أو قسم تاني = مش مجاني (D-05 عادي). */
+  private async isFreeListing(dto: { targetSectionId?: string | null; adType?: string | null; vendorId?: string | null }): Promise<boolean> {
+    if (await this.isEstateListing(dto)) return true;
+    const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+    if (dto.vendorId) {
+      const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
+      if (v && carsCat && v.categoryId === carsCat.id) {
+        // تاجر قسم سيارات فعلًا: نوعه هو اللي يقرر — مستعملة/جديدة
+        // مجانية (بلا نوع قديم = مستعملة)، تأجير/ورشة مش مجانية.
+        const kind = v.carsKind ?? 'used';
+        if (kind !== 'used' && kind !== 'new') return false;
+        return !dto.targetSectionId || dto.targetSectionId === carsCat.id;
+      }
+      // تاجر قسم تاني — منهم نشاط «الإعلانات المبوبة» المشترك اللي
+      // بتتسجّل تحته قوائم الأهالي بلا تاجر (carsKind null): نوعه مش
+      // سيارات أصلًا، فبنقع على إشارتي النوع/القسم تحت بدل ما نرجّع
+      // false على طول (كان بيكسّر اعتماد إعلانات المستعملة/الجديدة
+      // في reviewAd رغم إن إنشاءها اتعامل مجاني).
+      // صف التاجر مش موجود (اتمسح): نفس الوقوع تحت.
+    }
+    if (dto.adType && CARS_SALE_AD_TYPES.includes(dto.adType)) return true;
+    if (dto.targetSectionId && carsCat && dto.targetSectionId === carsCat.id) return true;
+    return false;
+  }
   /** S4 — per-method NORMALISED receipt-number uniqueness (replaces
    *  the R35 global check), same rule as
    *  CommerceService.assertReceiptNumberFree: the key is (method,
@@ -1173,23 +1203,25 @@ export class OpsService {
       }
     }    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر إعلان العقارات
     // اتشال — إعلان العقارات مفيهوش أي رسم لكل إعلان، وبينشر تحت نموذج
-    // اشتراك/عمولة التاجر العادي. الباقة هنا {سعر 0، مدة 30 يوم} للعقارات
-    // بس (بلا دفع عند الإنشاء)؛ غير العقارات ياخد باقة D-05 عادي.
+    // اشتراك/عمولة التاجر العادي. الباقة هنا {سعر 0، مدة 30 يوم} للإعلانات
+    // المجانية (عقارات + بيع سيارات مستعملة/جديدة — أحمد 2026-12-09)
+    // بس (بلا دفع عند الإنشاء)؛ غيرها ياخد باقة D-05 عادي.
     // D-80: بوابة D-05 (كل الإعلانات مدفوعة عند الإنشاء) تحت ما زالت
-    // تستثني العقارات — الإعفاء ده هو اللي بيخليها مجانية.
-    const _r35estate = await this.isEstateListing(dto);
+    // تستثني الإعلانات المجانية — الإعفاء ده هو اللي بيخليها مجانية.
+    const _r35estate = await this.isFreeListing(dto);
     // R35 F-Ads (D-05, BINDING): ALL non-estate ads are PAID while
     // creating — including community/classified listings. There are NO
     // free ads. Every ad carries a duration (package days) and a price
     // (the package price); the item's sale price is separate
     // (itemPrice). This overrides the old activeAds comment
-    // ("approval is the ONLY gate — payment is never a filter"): the
-    // spec wins. Estate listings are exempt from the payment
+    // ("approval is the ONLY gate — payment is never a filter"):
+    // the spec wins. Estate listings are exempt from the payment
     // enforcement below (D-80) — their D-01 receipt flow decides.
+    // (2026-12-09: بيع السيارات المستعملة/الجديدة معفي زي العقارات.)
     const pkg = _r35estate ? { price: 0, days: 30 } : await this.adPackage(dto.package);
     const serverPrice = pkg.price;
-    // العقارات: paid = 0 دايمًا — أي paidAmount مبعوت لإعلان عقارات
-    // يتجاهل (مفيش رسم لكل إعلان) فلا سطر دفتر ولا حالة دفع.
+    // الإعلانات المجانية: paid = 0 دايمًا — أي paidAmount مبعوت
+    // لإعلان مجاني يتجاهل (مفيش رسم لكل إعلان) فلا سطر دفتر ولا حالة دفع.
     const paid = _r35estate ? 0 : (dto.paidAmount != null ? Number(dto.paidAmount) : 0);
     let vendorId = dto.vendorId;
     let itemPrice: number | null = null;
@@ -1388,16 +1420,33 @@ export class OpsService {
     const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
     // D-05: unpaid ads never serve (legacy pre-R35 free rows included)
-    // — EXCEPT estate listings: أحمد 2026-12-09 («شيلها من الكود»)
+    // — EXCEPT free listings: أحمد 2026-12-09 («شيلها من الكود»)
     // إعلانات العقارات مجانية (تحت اشتراك/عمولة التاجر، بلا رسم لكل
     // إعلان)، فالاعتماد وحده هو بوابتها للظهور. بلا الاستثناء ده كان
     // الإعلان العقاري المعتمَد مخفي عن العموم للأبد (paidAmount null
     // وpaymentStatus 'unpaid'). غير العقارات يفضل على قاعدة D-05.
+    // (2026-12-09: بيع السيارات المستعملة/الجديدة مجاني زي العقارات —
+    // نوع نشاط التاجر مستعملة/جديدة، أو نوع بيع سيارات/قسم السيارات
+    // لإعلان مقيم بلا تاجر.)
     const realEstateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+    const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+    const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!))];
+    const adVendors = adVendorIds.length ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) }) : [];
+    const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
     const isEstateAd = (a: AdCampaign) =>
       (a.adType != null && ESTATE_AD_TYPES.includes(a.adType)) ||
       (realEstateCat != null && a.targetSectionId === realEstateCat.id);
-    const paidOnly = all.filter((a) => isEstateAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid'));
+    const isFreeAd = (a: AdCampaign): boolean => {
+      if (isEstateAd(a)) return true;
+      const v = a.vendorId ? adVendorById.get(a.vendorId) : undefined;
+      if (v) {
+        return (v.carsKind === 'used' || v.carsKind === 'new')
+          && (!a.targetSectionId || !carsCat || a.targetSectionId === carsCat.id);
+      }
+      return (a.adType != null && CARS_SALE_AD_TYPES.includes(a.adType))
+        || (carsCat != null && a.targetSectionId === carsCat.id);
+    };
+    const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid'));
     return paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
       const end = toDay(a.endsAt);
@@ -1498,13 +1547,13 @@ export class OpsService {
     const a = await this.ads.findOne({ where: { id } });
     if (!a) throw new NotFoundException('Ad not found');    // أحمد 2026-12-09 («شيلها من الكود»): رسم نشر العقارات اتشال —
     // مفيش بوابة رسم هنا بعد كده؛ اعتماد إعلان عقاري زي أي إعلان
-    // (المالك يعتمد/يرفض). Estate-ness is by type / section
-    // (isEstateListing) — an estate listing must not fall into the
-    // D-05 gate below.
-    const _r35isEstate = await this.isEstateListing(a);
+    // (المالك يعتمد/يرفض). الإعفاء بالنوع/القسم/التاجر
+    // (isFreeListing — عقارات + بيع سيارات مستعملة/جديدة) — إعلان
+    // مجاني لازم ميدخلش بوابة D-05 تحت.
+    const _r35isEstate = await this.isFreeListing(a);
     // R35 F-Ads (D-05/D2): payment is enforced BEFORE approval —
     // an unpaid ad (or one with no receipt) can never be approved
-    // into public visibility, even a legacy pre-R35 row. Estate
+    // into public visibility, even a legacy pre-R35 row. Free
     // listings are exempt (D-80) — their D-01 gate above decides.
     if (status === 'approved' && !_r35isEstate) {
       if (a.paidAmount == null || Number(a.paidAmount) <= 0 || !a.receiptNumber || a.paymentStatus === 'unpaid') {

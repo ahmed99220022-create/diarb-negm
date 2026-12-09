@@ -69,6 +69,7 @@ import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
   isOrderCategorySlug, isNoPaymentCategorySlug,
+  isRentalCarsKind, isNoPaymentCarsVendor,
 } from '../commission';
 // دوال سعة الحجوزات النقية (ملف منفصل — شوف booking-capacity.ts).
 import {
@@ -899,13 +900,13 @@ export class RejectReceiptDto {
 }
 export class CreateResourceDto {
   @IsString() categoryId!: string;
-  @IsString() type!: string; // field | table | doctor | hall | lesson | outings
+  @IsString() type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
   /** نوع مكان الألعاب (type='outings' بس): مفتاح معروف أو نص حر
    *  لنوع جديد (حتى 40 حرفًا)؛ غيرها 400. */
   @IsOptional() @IsString() subtype?: string | null;
   /** سعة الحجوزات (أحمد 2026-12-09): أقصى عدد حجوزات متزامنة
    *  في كل نص ساعة / كل ساعة. 1–50؛ null = الافتراضي 1.
-   *  الملاعب دايمًا 1 (الخادم بيفرضها). لازم تتسجل هنا عشان
+   *  الملاعب والتأجير دايمًا 1 (الخادم بيفرضها). لازم تتسجل هنا عشان
    *  الـ ValidationPipe ميمسحهاش في POST /resources/vendor/:vendorId
    *  قبل ما الخدمة تشوفها. */
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?: number | null;
@@ -7150,9 +7151,18 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
-    // أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع): تاجر في قسم
-    // بلا دفع مبيعملش مورد قابل للحجز (الحجز مدفوع).
-    if (isNoPaymentCategorySlug(await vendorCategorySlug(v, this.categories))) {
+    // أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع + تقسيم
+    // السيارات): تاجر في قسم بلا دفع مبيعملش مورد قابل للحجز
+    // (الحجز مدفوع). **استثناء واحد: تأجير السيارات** — التاجر
+    // بتاع التأجير بيعمل مورد تأجير ('rental') بس، وممنوع عليه
+    // أي نوع تاني؛ وتاجر سيارات غير تأجير مبيعملش مورد أصلًا.
+    // نوع 'rental' نفسه محجوز لتاجر تأجير سيارات بس.
+    const vendorSlug = await vendorCategorySlug(v, this.categories);
+    if (dto.type === 'rental') {
+      if (vendorSlug !== 'cars' || !isRentalCarsKind(v.carsKind)) {
+        throw new BadRequestException('مورد التأجير لتاجر تأجير سيارات بس');
+      }
+    } else if (isNoPaymentCategorySlug(vendorSlug)) {
       throw new BadRequestException('هذا القسم بلا حجز داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): المورد القابل للحجز في
@@ -7179,9 +7189,15 @@ export class CommerceService {
         ? validateOutingsSubtype(dto, false)
         : undefined;
     // سعة الحجوزات (أحمد 2026-12-09): 1–50؛ الملاعب دايمًا null
-    // (= 1 عبر resourceCapacity — المنع للملاعب بس).
-    const capHalf = dto.type === 'field' ? null : coerceBookingCapacity(dto.maxBookingsPerHalfHour, 'maxBookingsPerHalfHour');
-    const capHour = dto.type === 'field' ? null : coerceBookingCapacity(dto.maxBookingsPerHour, 'maxBookingsPerHour');
+    // (= 1 عبر resourceCapacity — المنع للملاعب بس)؛ التأجير
+    // دايمًا null برضه (= 1 حجز في اليوم — عربية واحدة).
+    const capHalf = dto.type === 'field' || dto.type === 'rental' ? null : coerceBookingCapacity(dto.maxBookingsPerHalfHour, 'maxBookingsPerHalfHour');
+    const capHour = dto.type === 'field' || dto.type === 'rental' ? null : coerceBookingCapacity(dto.maxBookingsPerHour, 'maxBookingsPerHour');
+    // تأجير السيارات (أحمد 2026-12-09): السعر اليومي إجباري
+    // (> 0) — هو اللي بيتحجز بيه اليوم كامل.
+    if (dto.type === 'rental' && !(Number(pricePerUnit) > 0)) {
+      throw new BadRequestException('سعر إيجار اليوم إجباري وأكبر من صفر');
+    }
     const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, subtype: outingsSubtype ?? null, maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour, ...doctor }));
     return presentResource(saved);
   }
@@ -7269,13 +7285,14 @@ export class CommerceService {
       );
     }
     // سعة الحجوزات (أحمد 2026-12-09): 1–50؛ null تمسح للافتراضي
-    // (1). الملاعب دايمًا null (= 1 عبر resourceCapacity) مهما اتبعت.
+    // (1). الملاعب دايمًا null (= 1 عبر resourceCapacity) مهما اتبعت؛
+    // التأجير زيها (عربية واحدة في اليوم).
     if ((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour !== undefined
       || (rest as Partial<CreateResourceDto>).maxBookingsPerHour !== undefined) {
-      (rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour = r.type === 'field'
+      (rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour = r.type === 'field' || r.type === 'rental'
         ? null
         : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour, 'maxBookingsPerHalfHour');
-      (rest as Partial<CreateResourceDto>).maxBookingsPerHour = r.type === 'field'
+      (rest as Partial<CreateResourceDto>).maxBookingsPerHour = r.type === 'field' || r.type === 'rental'
         ? null
         : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHour, 'maxBookingsPerHour');
     }
@@ -7452,6 +7469,12 @@ export class CommerceService {
       // يخالف السعة (capacityAllows) — للملاعب (سعة 1) ده نفس
       // التوسيع القديم؛ لغيرها الساعة تفضل متاحة لحد ما تتملي.
       bookedStartTimes: (() => {
+        // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
+        // كامل — أي حجز حي في اليوم ده بيقفل اليوم كله (كل الساعات
+        // الـ 24) في الواجهة، مش ساعة الاستلام بس.
+        if (r.type === 'rental' && liveBooked.length > 0) {
+          return Array.from({ length: 24 }, (_, h) => hhmmOf(h * 60));
+        }
         const out: string[] = [];
         for (let h = 0; h < 24; h++) {
           if (!capacityAllows(liveBooked, h * 60, h * 60 + 60, cap.half, cap.hour)) out.push(hhmmOf(h * 60));
@@ -8367,8 +8390,20 @@ export class CommerceService {
     // R35-HALLS (D-04): a hall is sold per day/night PERIOD, not per
     // hour — the matrix price is ONE period price, so hoursCount is
     // forced to 1 for halls (a client-sent 3 used to charge 3x the
-    // quoted period price).
-    const hours = r.type === 'hall' ? 1 : (dto.hoursCount ?? 1);
+    // quoted period price). Rental cars (أحمد 2026-12-09) are the
+    // same shape: ONE day at the daily rate, never hours — a
+    // client-sent hoursCount is ignored, and the vendor behind the
+    // resource MUST be a rental cars vendor (a stale/changed row
+    // must never take a rental booking).
+    if (r.type === 'rental') {
+      if (isNoPaymentCarsVendor(vendor)) {
+        throw new BadRequestException('مورد التأجير ده لتاجر تأجير سيارات بس — نوع نشاط التاجر اتغيّر');
+      }
+      if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
+        throw new BadRequestException('date is required as YYYY-MM-DD');
+      }
+    }
+    const hours = r.type === 'hall' || r.type === 'rental' ? 1 : (dto.hoursCount ?? 1);
     // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
     // offers 1–3 hours, and an unbounded count could book a whole day.
     if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
@@ -8508,6 +8543,18 @@ export class CommerceService {
     // the merge reconciles). totalPrice above is the per-hour matrix
     // sum; depositPaid stays 0 here until that diff lands.
 
+    // قرار منتج 3 — لقطة شروط عمولة التاجر وقت إنشاء الحجز (النسبة
+    // الفعالة + هل تستحق): تغيير النموذج/النسبة لاحقًا لا يرجّع على
+    // الحجوزات القديمة — كل حجز يفضل على لقطته (أحمد 2026-12-09 —
+    // تأجير السيارات باشتراك وعمولة).
+    const bkGlobalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+      ?? await this.config.findOne({ where: { key: 'commission_global' } });
+    const bkSnapRate = effectiveCommissionPercentForModel(
+      vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
+      vendor.commissionExplicit, parseGlobalCommissionRate(bkGlobalPctRow?.value),
+    );
+    const bkSnapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
+
     try {
       const created = await this.ds.transaction(async (tx) => {
         // R35-HALLS (D-03): a hall is sold per day/night period. Two
@@ -8551,7 +8598,17 @@ export class CommerceService {
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
-        if (r.type === 'field') {
+        if (r.type === 'rental') {
+          // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
+          // كامل — أي حجز حي (مؤكد أو في انتظار تأكيد الدفع، غير
+          // بايت) في نفس اليوم بيمنع حجز تاني لنفس العربية في نفس
+          // اليوم، بأي وقت استلام. القراءة دي تحت القفل الاستشاري
+          // (booking:<resource>:<date>) فحجزين متزامنين لنفس اليوم
+          // مبيعدّوش مع بعض.
+          if (live.some((b) => !isStaleAwaitingBooking(b))) {
+            throw new ConflictException('هذه السيارة محجوزة بالفعل في هذا اليوم — اختر يومًا آخر');
+          }
+        } else if (r.type === 'field') {
           for (const ex of live) {
             // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold
             // does not block the slot.
@@ -8638,6 +8695,11 @@ export class CommerceService {
           // عربون من نوعها — القاعة من المورد، والطاولة إجماليها هو
           // العربون). كله-كاش: الحجز مؤكد من إنشائه والدفع معلّق كاش
           // عند الحضور (pending_cod) — مفيش إيصال أونلاين أصلًا.
+          // لقطة عمولة التاجر وقت الحجز (أحمد 2026-12-09 — تأجير
+          // السيارات باشتراك وعمولة): نفس قرار منتج 3 بتاع الطلبات —
+          // تغيير النموذج/النسبة بعد الحجز مبيغيّرش عمولة الحجز ده.
+          commissionRateSnapshot: bkSnapRate,
+          commissionAccruesSnapshot: bkSnapAccrues,
           paymentMode: bkMode,
           balanceMethod: balanceMethodForMode(bkMode),
           vendorDepositAmount: isSplitPaymentMode(bkMode) && r.type !== 'hall' && r.type !== 'table'
@@ -8815,6 +8877,16 @@ export class CommerceService {
         }
       }
     }
+    // قرار منتج 3 — لقطة شروط عمولة التاجر وقت إنشاء حجز الخدمة
+    // (نفس createBooking): تغيير النموذج/النسبة لاحقًا لا يرجّع
+    // على الحجوزات القديمة.
+    const svcGlobalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+      ?? await this.config.findOne({ where: { key: 'commission_global' } });
+    const svcSnapRate = effectiveCommissionPercentForModel(
+      vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
+      vendor.commissionExplicit, parseGlobalCommissionRate(svcGlobalPctRow?.value),
+    );
+    const svcSnapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
     const row = {
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
@@ -8823,6 +8895,8 @@ export class CommerceService {
       // سياسة الدفع (لقطة — نفس createBooking): حجوزات الخدمة بلا
       // مورد، فعربون التاجر يسري عليها في التقسيم.
       paymentMode: svcMode,
+      commissionRateSnapshot: svcSnapRate,
+      commissionAccruesSnapshot: svcSnapAccrues,
       balanceMethod: balanceMethodForMode(svcMode),
       vendorDepositAmount: isSplitPaymentMode(svcMode) ? Number(vendor.depositAmount ?? 0) || null : null,
       status: (svcMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation') as 'confirmed' | 'awaiting_payment_confirmation',

@@ -80,6 +80,13 @@ export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'verified' | 'pai
 export const ESTATE_AD_TYPES: string[] = [
   'شقة للبيع', 'شقة للإيجار', 'أرض للبيع', 'محل للإيجار', 'مكتب إداري',
 ];
+/** قسم السيارات (أحمد 2026-12-09) — «النوع» بتاع إعلانات بيع
+ *  السيارات (مستعملة/جديدة): إعلان بيع سيارة مجاني زي العقارات
+ *  (معفي من باقة D-05) تحت اشتراك/عمولة التاجر — بلا رسم لكل
+ *  إعلان. التأجير والورشة مش إعلانات بيع أصلًا (حجز/تواصل). */
+export const CARS_SALE_AD_TYPES: string[] = [
+  'سيارات ومركبات', 'سيارات جديدة',
+];
 /** Fix round 14 (B4 — notes 36 + 12): the ONE ads section (merged
  *  «الإعلانات المبوبة», fix round 15 R-18 — it replaced the two legacy
  *  activities «إعلانات أهالي ديرب» + «سوق ديرب المستعمل») carries a
@@ -89,7 +96,7 @@ export const ESTATE_AD_TYPES: string[] = [
  *  type outside this list (400). */
 export const AD_TYPES: string[] = [
   'بيع', 'شراء', 'إيجار', 'خدمة', 'عرض عمل', 'مطلوب موظف',
-  'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'موبايلات',
+  'مفقودات', 'موجودات', 'مناسبة', 'سيارات ومركبات', 'سيارات جديدة', 'موبايلات',
   'أثاث مستعمل', 'أجهزة كهربائية', 'إلكترونيات', 'ملابس',
   'عقارات', 'أراضي', 'محلات', 'حيوانات', 'مستلزمات أطفال',
   'أدوات منزلية', 'كتب وتعليم', 'رياضة', 'صحة', 'إعلان عام', 'أخرى',
@@ -630,6 +637,13 @@ export class Vendor {
    *  today's behaviour for every existing vendor. Added by
    *  synchronize (default for all pre-existing rows). */
   @Column({ type: 'varchar', default: 'subscription' }) revenueModel!: 'subscription' | 'commission' | 'both';
+  /** قسم السيارات — النوع الفرعي للنشاط (أحمد 2026-12-09: السيارات
+   *  4 أنواع: مستعملة للبيع / جديدة للبيع / تأجير / ورش صيانة).
+   *  معنى بس لما تكون فئة التاجر هي السيارات؛ null = قديم/غير
+   *  محدد = يُعامل معاملة المستعملة (تواصل بس، بلا دفع) — آمن
+   *  للصفوف القديمة. التأجير بس هو اللي مدفوع (حجز بسياسة دفع
+   *  التاجر)؛ التلاتة التانيين تواصل بس تحت اشتراك التاجر. */
+  @Column({ type: 'varchar', nullable: true }) carsKind?: string | null;
   /** Real coordinates, collected later at REAL vendor registration.
    *  Ahmed 2026-11-25 21:50 («مش هادخل بطاقات خالص»): Google Maps is
    *  REJECTED entirely — no Maps key field/setting anywhere in this backend
@@ -1135,6 +1149,13 @@ export class Booking {
    *  (كاش عند الحضور) أو 'online' (أونلاين عند الحضور). NULL
    *  للكامل (مفيش باقي أصلًا) وللحجوزات القديمة. */
   @Column({ type: 'varchar', nullable: true }) balanceMethod?: 'cash_on_delivery' | 'online' | null;
+  /** لقطة عمولة التاجر وقت الحجز (أحمد 2026-12-09 — تأجير
+   *  السيارات باشتراك وعمولة): نفس قرار منتج 3 بتاع الطلبات —
+   *  حجز أُنشئ قبل تغيير النموذج/النسبة يفضل على لقطته (لا
+   *  رجعية). حجز قديم بلا لقطة (null) يُحسب بالشروط الحالية.
+   *  null = قبل الميزة أو بلا عمولة مستحقة. */
+  @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true }) commissionRateSnapshot?: number | null;
+  @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?: boolean | null;
   /** مبلغ العربون اللي اتحجز بيه (لقطة من التاجر وقت الإنشاء —
    *  للقاعة بييجي من المورد مش من هنا). NULL للكامل وللقاعة
    *  والطاولة وللحجوزات القديمة. */

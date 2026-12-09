@@ -176,7 +176,10 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
  *    قرار أحمد 2026-12-08: الملعب والكشف دفع كامل بس، فـ
  *    partially_paid مينفعش يطلع منهم أصلًا — السطر ده للقاعات
  *    والطاولات بس.
- *  - commission: صفر دائمًا — الحجوزات اشتراك فقط بلا عمولة. */
+ *  - commission: صفر لكل الحجوزات ما عدا تأجير السيارات (أحمد
+ *  2026-12-09 — باشتراك وعمولة): عمولته من لقطة الحجز (النسبة
+ *  الفعالة + هل تستحق)، بنفس قاعدة الطلبات — أونلاين عند البيع،
+ *  وكاش عند الإتمام ('completed'). باقي الحجوزات اشتراك فقط. */
 export interface BookingMoneyInput {
   status: string;
   paymentStatus: string;
@@ -199,9 +202,15 @@ export interface BookingMoneyInput {
   /** العربون الفعلي للحجز (لقطة التاجر أو عربون مورد القاعة) —
    *  لتقسيم المعلّق قبل دفع العربون: العربون أونلاين والباقي كاش. */
   depositAmount?: number | null;
+  /** لقطة شروط عمولة التاجر وقت الحجز (أحمد 2026-12-09 — تأجير
+   *  السيارات باشتراك وعمولة): النسبة الفعالة + هل تستحق. غيابهما
+   *  = 0/لا تستحق (سلوك قديم: كل الحجوزات بلا عمولة). */
+  commissionRate?: number | null;
+  commissionAccrues?: boolean | null;
 }
 
-// مال سطر حجز واحد: مدفوع/مورّد/معلّق/مسترد — الحجوزات اشتراك فقط بلا عمولة أبدًا.
+// مال سطر حجز واحد: مدفوع/مورّد/معلّق/مسترد — الحجوزات اشتراك فقط
+// بلا عمولة، ما عدا تأجير السيارات (أحمد 2026-12-09 — باشتراك وعمولة).
 // نفس تصحيح المرتجع السالب: paid هو المال المستلم فعلًا (paidAmount)
 // حتى للحجز المسترد — المرتجع يُخصم مرة واحدة عبر refunded.
 export function bookingMoney(b: BookingMoneyInput): LineMoney {
@@ -263,7 +272,17 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
     holdOnline = hold;
     holdCash = 0;
   }
-  return { paid, supplied, hold, refunded, commission: 0, gross: total, paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
+  // قرار منتج 2 (Subs F2) مطبق على الحجوزات زي الطلبات (أحمد
+  // 2026-12-09 — تأجير السيارات باشتراك وعمولة): عمولة الكاش
+  // تستحق عند الإتمام ('completed') لا عند الإنشاء — حجز كاش
+  // ملغي/لسه متنفذش لا عمولة عليه؛ والأونلاين عمولته كالطلبات
+  // الأونلاين (مباع + طريقة مباشرة). باقي الحجوزات (ملاعب/
+  // قاعات/دروس/...) اشتراك فقط بلا عمولة — لقطتها 0/لا تستحق.
+  const commission = sold && (b.commissionAccrues ?? false)
+    && (!cod ? isDirectPaymentMethod(b.paymentMethod) : b.status === 'completed')
+    ? round2((total * Number(b.commissionRate || 0)) / 100)
+    : 0;
+  return { paid, supplied, hold, refunded, commission, gross: total, paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }
 
 /** إجماليات التقرير من السطور + مبالغ الاشتراكات والإعلانات والتكاليف.
