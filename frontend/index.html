@@ -994,7 +994,7 @@ function defaultState(){
     tiers: {}, businesses: [], products: [], orders: ORDERS_SEED.slice(),
     subs: {}, vendorTrust: {}, tasks: TASKS_SEED.slice(), vendorTeams: {}, logs: [], cart: [], usersDemo: 1248, bookingsDemo: 86,
     /* ---- Phase 3 ---- */
-    settings: { tableDeposit: 50, deliveryCity: CITY_CONFIG.zones[0].fee, deliveryVillage: CITY_CONFIG.zones[1].fee, city: null, sounds: true, newsVisible: false, vendorVisibility: {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, team:true, ads:true}, loyalty: {visible:false, audience:'none', audienceIds:[], earnPer100:10, redeemRate:5, redeemMin:100}, adPackages: [{id:'wk', name:'أسبوعي', days:7, price:150}, {id:'mo', name:'شهري', days:30, price:500}] },
+    settings: { tableDeposit: 50, deliveryCity: CITY_CONFIG.zones[0].fee, deliveryVillage: CITY_CONFIG.zones[1].fee, city: null, sounds: true, newsVisible: false, vendorVisibility: {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, team:true, ads:true}, loyalty: {visible:false, audience:'none', audienceIds:[], earnPer100:10, redeemRate:5, redeemMin:100}, adPackages: [{id:'mo', name:'شهري', days:30, price:200}] },
     fields: { 'b-sports1': { dayPrice:150, nightPrice:200, nightFrom:18, openHour:8, closeHour:24, disabledSlots: [] },
       /* R35 fix (D-28) — academy pitch (vendor hours 16:00–22:00). */
       'b-sports2': { dayPrice:100, nightPrice:150, nightFrom:18, openHour:16, closeHour:22, disabledSlots: [] } },
@@ -6036,11 +6036,11 @@ function setOrderStatus(oid, st){
   toast('حُدّثت حالة الطلب إلى «'+(ORDER_LABELS[st]||st)+'» — تنعكس على طول في تتبع الطلب عند المستخدم.');
 }
 /* ---- لوحة صاحب النشاط: الإعلانات المدفوعة (طلب + متابعة) ---- */
-/* صاحب النشاط يختار باقة (أسبوعي/شهري) وقسمًا مستهدفًا ومنطقة مستهدفة واسم صورة تجريبي،
-   والسعر يُحسب من جدول باقات الإدارة. الطلب يذهب للمراجعة ولا يظهر قبل الاعتماد.
+/* صاحب النشاط يطلب إعلانًا بالباقة الواحدة (شهري — 30 يوم — 200 جنيه)
+   ويحدّد قسمًا مستهدفًا ومنطقة مستهدفة واسم صورة تجريبي، والسعر يُحسب
+   من جدول باقات الإدارة. الطلب يذهب للمراجعة ولا يظهر قبل الاعتماد.
    الدفع: لا يوجد دفع حقيقي في النموذج — السعر تجريبي ويُنسَّق مع الإدارة بعد الاعتماد. */
 function vendorAdsTab(b){
-  var pkgs = adPackages();
   /* إعلانات النشاط نفسه من قائمة نطاق المستخدم (GET /ads) لا من القائمة العامة */
   var mine = (S.adCampaignsAdmin||[]).filter(function(a){ return a.biz===b.id; });
   if(!mine.length) mine = (S.adCampaigns||[]).filter(function(a){ return a.biz===b.id; });
@@ -6049,9 +6049,7 @@ function vendorAdsTab(b){
     + '<p class="small muted" style="margin:0 0 12px">الباقة تحدد المدة والسعر مع بعض (من جدول باقات الإدارة). الصورة: اكتب اسم ملف بس (مثال: ad-banner-1.jpg) — لا يوجد رفع صور بعد.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="ar-title">عنوان الإعلان *</label><input id="ar-title" placeholder="مثال: خصم 20% على كل المشويات هذا الأسبوع" /></div>'
-    + '<div class="field"><label for="ar-pkg">الباقة (المدة + السعر)</label><select id="ar-pkg">'
-    + pkgs.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join('')
-    + '</select></div>'
+    + adPkgStaticHTML('ar')
     + '<div class="field"><label for="ar-cat">القسم المستهدف — قسم نشاطك بس</label><select id="ar-cat">'
     + '<option value="'+b.cat+'">'+esc(catOf(b.cat) ? catOf(b.cat).name : b.cat)+'</option>'
     + '</select></div>'
@@ -6093,6 +6091,7 @@ function submitAdRequest(){
   if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
+  if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
   var catEl = document.getElementById('ar-cat');
   var zoneEl = document.getElementById('ar-zone');
@@ -13545,13 +13544,21 @@ function adPackages(){
   /* R35 F-Ads (D9): the server package store (GET /ads/packages) is
      the truth once synced; the local defaults are only a fallback. */
   if(S.serverAdPackages && S.serverAdPackages.length) return S.serverAdPackages;
-  if(S.settings && S.settings.adPackages && S.settings.adPackages.length) return S.settings.adPackages;
-  return [{id:'wk', name:'أسبوعي', days:7, price:150}, {id:'mo', name:'شهري', days:30, price:500}];
+  if(S.settings && S.settings.adPackages && S.settings.adPackages.length === 1) return S.settings.adPackages;
+  return [{id:'mo', name:'شهري', days:30, price:200}];
 }
 function adPkgById(id){
   var f = null; adPackages().forEach(function(p){ if(p.id===id) f=p; }); return f;
 }
 function adPkgName(id){ var p = adPkgById(id); return p ? p.name : '—'; }
+/* أحمد 2026-12-09: باقة إعلانات واحدة بس (شهري — 30 يوم — 200 جنيه) —
+   مفيش اختيار أسبوعي/شهري تاني؛ النموذج يعرض الباقة الواحدة كنص ثابت
+   ويحتفظ بحقل مخفي بنفس الـid عشان كل قرّاء الـselect القديمة تشتغل. */
+function adPkgStaticHTML(pfx){
+  var p = adPackages()[0];
+  if(!p) return '';
+  return '<div class="field"><label>الباقة — مدة الإعلان وسعره *</label><div style="padding:8px 0"><b>'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</b></div><input type="hidden" id="'+pfx+'-pkg" value="'+p.id+'" /></div>';
+}
 /* الحملة حية = معتمدة ولم تنتهِ مدتها بعد */
 function adIsLive(a){
   if(!a || a.status!=='active') return false;
@@ -13598,7 +13605,7 @@ function adCountImp(a){
 function adminAds(){
   var pending = (S.adCampaigns||[]).filter(function(a){ return a.status==='pending'; });
   var pkgs = adPackages();
-  var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة (حسب قسم 14 من موجّه الصديق): باقات أسبوعية وشهرية، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». بنرات الرئيسية (bn1) وإعلانات المبوبة يبقيان في تبويبيهما ولا يُمسان هنا.</p>';
+  var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة (حسب قسم 14 من موجّه الصديق): باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». بنرات الرئيسية (bn1) وإعلانات المبوبة يبقيان في تبويبيهما ولا يُمسان هنا.</p>';
   /* فصل الإيراد: اشتراكات وعمولات مقابل إعلانات */
   h += '<div class="grid stat-grid">'
     + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر — نفس قاعدة لوحة المعلومات')
@@ -13607,7 +13614,7 @@ function adminAds(){
     + '</div>';
   h += '<div class="notice notice-gold">'+icon('info')+'<span><b>العمولة موجودة حسب نموذج كل نشاط.</b> نظام الإيراد: اشتراك شهري و/أو عمولة شراء أونلاين حسب ما تعتمده لكل نشاط (اشتراك بس / عمولة بس / الاتنين)، + الإعلانات المدفوعة الاختيارية — انظر تبويب «العمولات».</span></div>';
   /* جدول الباقات (مالك بس) */
-  h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">باقات الإعلانات (ج.م) <span class="demo-badge">يحددها مالك المنصة بس</span></h3>'
+  h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">باقة الإعلانات (ج.م) <span class="demo-badge">يحددها مالك المنصة بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">أي تعديل هنا ينطبق على الطلبات الجديدة بس — الحملات المعتمدة تحتفظ بسعرها ومدتها.</p>'
     + '<div class="form-grid">'
     + pkgs.map(function(p){
@@ -13691,16 +13698,16 @@ function adSubmitUnlock(){ window.__adSubmitting = false; }
    separately); the receipt is the verifiable evidence, same standard as
    order receipts. */
 function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>'; }
-function adPkgOpts(sel){ return adPackages().map(function(p){ return '<option value="'+p.id+'"'+(p.id===sel?' selected':'')+'>'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join(''); }
 function adPkgServerId(id){ return id==='mo' ? 'monthly' : 'weekly'; }
 function adPayFieldsHTML(pfx){
-  return '<div class="field"><label for="'+pfx+'-pkg">الباقة — مدة الإعلان وسعره *</label><select id="'+pfx+'-pkg">'+adPkgOpts('wk')+'</select></div>'
+  return adPkgStaticHTML(pfx)
     + '<div class="field"><label for="'+pfx+'-method">طريقة الدفع *</label><select id="'+pfx+'-method">'+adPayMethodOpts()+'</select></div>'
     + '<div class="field"><label for="'+pfx+'-receipt">رقم إيصال الدفع *</label><input id="'+pfx+'-receipt" placeholder="مثال: 123456" /></div>';
 }
 var AD_PAY_NOTE = 'الإعلان مدفوع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع (نقدي / محفظة / إنستاباي / حساب بنكي) إلى بيانات مالك المنصة، وأدخل رقم الإيصال — بلا إيصال لا يُرسل الإعلان، ولا يظهر للعموم إلا بعد اعتماد الإدارة.';
 function adPayRead(pfx){
   var pkg = adPkgById(((document.getElementById(pfx+'-pkg')||{}).value||''));
+  if(!pkg) pkg = adPackages()[0]; /* باقة قديمة (أسبوعي) من حالة محفوظة — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة الإعلان (المدة + السعر) الأول.', true); return null; }
   var method = ((document.getElementById(pfx+'-method')||{}).value||'').trim();
   var receipt = ((document.getElementById(pfx+'-receipt')||{}).value||'').trim();
@@ -15262,11 +15269,11 @@ function migratePhase8(){
 }
 /* ---- ترحيل الإعلانات المدفوعة: يضيف مخزن الحملات وجدول الباقات للحالات المحفوظة القديمة ---- */
 /* جدول الباقات الافتراضي (تجريبي) — يُنسخ هنا وفي defaultState؛ السعر يُحسب منه دائمًا. */
-var AD_PKG_DEFAULT = [{id:'wk', name:'أسبوعي', days:7, price:150}, {id:'mo', name:'شهري', days:30, price:500}];
+var AD_PKG_DEFAULT = [{id:'mo', name:'شهري', days:30, price:200}];
 function migrateAds(){
   if(!Array.isArray(S.adCampaigns)) S.adCampaigns = [];
   if(!S.settings) S.settings = {};
-  if(!S.settings.adPackages || !S.settings.adPackages.length) S.settings.adPackages = AD_PKG_DEFAULT.map(function(p){ return {id:p.id, name:p.name, days:p.days, price:p.price}; });
+  if(!S.settings.adPackages || S.settings.adPackages.length !== 1) S.settings.adPackages = AD_PKG_DEFAULT.map(function(p){ return {id:p.id, name:p.name, days:p.days, price:p.price}; });
   if(!S.settings.vendorVisibility) S.settings.vendorVisibility = {products:true, orders:true, bookings:true, payments:true, field:true, doctor:true, rx:true, jobs:true, svc:true, sub:true, paydetails:true, ads:true};
   if(S.settings.vendorVisibility.ads===undefined) S.settings.vendorVisibility.ads = true;
   S.adCampaigns.forEach(function(a){
@@ -21758,6 +21765,7 @@ function submitAdRequest(){
   if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
+  if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
   var catEl = document.getElementById('ar-cat');
   var zoneEl = document.getElementById('ar-zone');
@@ -21791,7 +21799,6 @@ function vendorRenewAd(id){
 /* أي مستخدم مسجل يقدر يعمل إعلان ممول — يدفع وهو بيعمله ويستنى موافقة المالك */
 function openCustomerAd(){
   if(!accountActive()){ openRegister('سجّل وفعّل حسابك الأول عشان تعمل إعلان ممول.'); return; }
-  var pkgs = adPackages();
   /* أحمد 2026-12-09 (قسم واحد لكل تاجر): الإعلان الممول يظهر في
      قسم نشاطك بس — القائمة مقفولة على قسمك (ولو ماعندكش نشاط بعد،
      القائمة الكاملة تظهر والإرسال هيطلب الانضمام الأول). */
@@ -21811,10 +21818,10 @@ function openCustomerAd(){
     : S.cats.filter(function(c){return c.id!=='news';}).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إعلان ممول جديد</h3>'
     + '<div class="notice notice-gold" style="margin-bottom:10px">'+icon('info')+'<span><b>الإعلان الممول مرتبط بنشاط معتمَد باسم حسابك</b> — إن ماعندكش نشاط معتمَد، انضم الأول من «أنا صاحب نشاط» في حسابك. الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>'
-    + '<p class="small muted" style="margin-top:0">إعلانك بيروح لمالك المنصة الأول للمراجعة، ومش بيظهر للناس غير بعد موافقته. كل مدة لها سعرها من الباقات دي:</p>'
+    + '<p class="small muted" style="margin-top:0">إعلانك بيروح لمالك المنصة الأول للمراجعة، ومش بيظهر للناس غير بعد موافقته. الباقة الواحدة (شهري — 30 يوم — 200 جنيه):</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="ca-title">عنوان الإعلان *</label><input id="ca-title" placeholder="مثال: افتتاح محل جديد في وسط البلد" /></div>'
-    + '<div class="field"><label for="ca-pkg">الباقة (المدة + السعر)</label><select id="ca-pkg">'+pkgs.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join('')+'</select></div>'
+    + adPkgStaticHTML('ca')
     + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان — قسم نشاطك بس</label><select id="ca-cat">'+_caCatOpts+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method">'+adPayMethodOpts()+'</select></div>'
@@ -21826,6 +21833,7 @@ function submitCustomerAd(){
   var title = ((document.getElementById('ca-title')||{}).value || '').trim();
   if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
   var pkg = adPkgById(((document.getElementById('ca-pkg')||{}).value || ''));
+  if(!pkg) pkg = adPackages()[0]; /* باقة قديمة (أسبوعي) من حالة محفوظة — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
   var a = {
     id:'ad'+Date.now(), biz:(cu && cu.onboardedBiz) || '', ownerName: cu ? cu.name : '',
@@ -31557,6 +31565,7 @@ submitAdRequest = function(){
   if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
+  if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
   var catEl = document.getElementById('ar-cat');
   var zoneEl = document.getElementById('ar-zone');
@@ -31635,6 +31644,7 @@ submitCustomerAd = function(){
   var title = ((document.getElementById('ca-title') || {}).value || '').trim();
   if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
   var pkg = adPkgById(((document.getElementById('ca-pkg') || {}).value || ''));
+  if(!pkg) pkg = adPackages()[0]; /* باقة قديمة (أسبوعي) من حالة محفوظة — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
   /* حسم معرّف النشاط كما في مسار الإعلان المجاني — كل المصادر بالترتيب
      قبل أي رفض: onboardedBiz، وبعدين S.meVendorId من /auth/me، وبعدين أول نشاط
@@ -31694,14 +31704,14 @@ adminAds = function(){
   var pending = (S.adCampaignsAdmin || []).filter(function(a){ return a.status === 'pending'; });
   var pkgs = adPackages();
   var rep = W4.adReport;
-  var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة: باقات أسبوعية وشهرية، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». كل إعلان يُدفع ثمنه عند إنشائه ولا يظهر قبل اعتماد المالك.</p>';
+  var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة: باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». كل إعلان يُدفع ثمنه عند إنشائه ولا يظهر قبل اعتماد المالك.</p>';
   h += '<div class="grid stat-grid">'
     + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر')
     + statCard('tag', 'إيرادات الإعلانات', rep ? egp(Number(rep.approvedCampaignsRevenue) || 0) : '…', 'مجموع أسعار الحملات المعتمدة الحية — قيد المراجعة والمرفوضة = صفر')
     + statCard('chart', 'مشاهدات / نقرات الإعلانات', rep ? (fmt(rep.totalImpressions || 0) + ' / ' + fmt(rep.totalClicks || 0)) : '…', 'من المنصة — كل المشاهدات والنقرات المسجلة')
     + '</div>';
   h += '<div class="notice notice-gold">' + icon('info') + '<span><b>نظام الإيراد المعتمد:</b> الاشتراك الشهري + الإعلانات المدفوعة الاختيارية + عمولة الشراء الأونلاين المعتمدة منك لكل نشاط — انظر تبويب «العمولات».</span></div>';
-  h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">باقات الإعلانات (ج.م) <span class="demo-badge">يحددها مالك المنصة بس</span></h3>'
+  h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">باقة الإعلانات (ج.م) <span class="demo-badge">يحددها مالك المنصة بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">أي تعديل هنا ينطبق على الطلبات الجديدة بس — الحملات المعتمدة تحتفظ بسعرها ومدتها.</p>'
     + '<div class="form-grid">'
     + pkgs.map(function(p){

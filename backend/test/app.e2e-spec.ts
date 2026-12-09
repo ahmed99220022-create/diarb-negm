@@ -187,8 +187,7 @@ describe('Round 11 — GET /public-settings + booking delete regressions', () =>
     expect(body.newsVisible).toBe(false);
     expect(body.city).toEqual({ nameAr: null, nameEn: null, slogan: null, governorate: null, coverage: null, mapCenter: null, zoneKeywords: null });
     expect(body.adPackages).toEqual([
-      { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
-      { id: 'mo', name: 'شهري', days: 30, price: 500 },
+      { id: 'mo', name: 'شهري', days: 30, price: 200 },
     ]);
     expect(body.policyTexts).toEqual({ fieldCancel: null, tableCancel: null, orderRefund: null });
     expect(body.vendorVisibility).toBeNull();  });

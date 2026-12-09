@@ -5,7 +5,7 @@
 // An estate listing now publishes under the vendor's ordinary
 // subscription/commission model: create with NO package payment and NO
 // receipt -> owner approves -> public. The fee routes are gone (404).
-// D-05 package fees (150/500) on NON-estate ads are untouched and are
+// D-05 package fee (200) on NON-estate ads is untouched and is
 // still enforced (negative control below). Viewing requests stay FREE.
 //
 // Runs against the live local API (like app.e2e-spec.ts): start it first
@@ -175,12 +175,12 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     // activity), so the one-section gate does not fire first and the
     // D-05 payment gate is what rejects it.
     const { status, body } = await req('POST', '/ads', poster, {
-      package: 'weekly', kind: 'listing',
-      titleAr: `إعلان مبوب بلا دفع R35 ${Date.now()}`, price: 150,
+      package: 'monthly', kind: 'listing',
+      titleAr: `إعلان مبوب بلا دفع R35 ${Date.now()}`, price: 200,
       targetSectionId: classifiedCat.id, adType: 'بيع', itemPrice: 5000,
     });
     expect(status).toBe(400);
-    expect(String(body.message || '')).toMatch(/150|receipt|إيصال|package price/i);
+    expect(String(body.message || '')).toMatch(/200|receipt|إيصال|package price/i);
   });
 
   it('viewing request stays FREE and working (no fee, no receipt)', async () => {

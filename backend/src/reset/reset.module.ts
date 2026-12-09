@@ -1481,10 +1481,10 @@ export class ResetService {
           // رقم الإيصال + الطريقة (الوصلات العقارية معفاة D-80).
           const isEstate = section.slug === 'real-estate';
           const ad = await this.ops.createAd(admin, {
-            kind: 'listing', package: 'weekly', titleAr: section.listing.titleAr,
-            price: 150, adType: section.listing.adType, area: 'الكل',
+            kind: 'listing', package: 'monthly', titleAr: section.listing.titleAr,
+            price: 200, adType: section.listing.adType, area: 'الكل',
             itemPrice: section.listing.itemPrice,
-            ...(isEstate ? {} : { paidAmount: 150, receiptNumber: receiptNo(), paymentMethod: 'vodafone_cash' }),
+            ...(isEstate ? {} : { paidAmount: 200, receiptNumber: receiptNo(), paymentMethod: 'vodafone_cash' }),
             ...(vendor ? { vendorId: vendor.id } : {}),
           } as never) as { id: string; titleAr: string };
           counts.ads++;

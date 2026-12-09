@@ -189,14 +189,14 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
 
   it('T8 — sponsored campaign targeting another section -> 400; own section -> 201', async () => {
     const wrong = await req('POST', '/ads', customer, {
-      vendorId: restVendor.id, package: 'weekly', titleAr: 'حملة في قسم غلط',
-      price: 150, paidAmount: 150, receiptNumber: 'OS-T8-WRONG-1', paymentMethod: 'instapay',
+      vendorId: restVendor.id, package: 'monthly', titleAr: 'حملة في قسم غلط',
+      price: 200, paidAmount: 200, receiptNumber: 'OS-T8-WRONG-1', paymentMethod: 'instapay',
       targetSectionId: cats['cars'],
     });
     expect(wrong.status).toBe(400);
     const right = await req('POST', '/ads', customer, {
-      vendorId: restVendor.id, package: 'weekly', titleAr: 'حملة في قسمه',
-      price: 150, paidAmount: 150, receiptNumber: 'OS-T8-RIGHT-1', paymentMethod: 'instapay',
+      vendorId: restVendor.id, package: 'monthly', titleAr: 'حملة في قسمه',
+      price: 200, paidAmount: 200, receiptNumber: 'OS-T8-RIGHT-1', paymentMethod: 'instapay',
       targetSectionId: cats['restaurants'],
     });
     expect([200, 201]).toContain(right.status);

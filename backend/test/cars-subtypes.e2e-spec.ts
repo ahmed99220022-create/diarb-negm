@@ -202,7 +202,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     expect((review.body as any).status).toBe('approved');
   });
 
-  it('C4 — a rental vendor car ad is NOT free: unpaid creation -> 400; paid creation -> 201 at 150, then approval passes', async () => {
+  it('C4 — a rental vendor car ad is NOT free: unpaid creation -> 400; paid creation -> 201 at 200, then approval passes', async () => {
     const rentalId = vendorsByName['مكتب النور لتأجير السيارات'].id;
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
@@ -220,15 +220,15 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     expect(unpaid.status).toBe(400);
     // بالدفع الكامل عند الإنشاء -> يمشي بسعر الباقة، والاعتماد يمشي.
     const ad = await req('POST', '/ads', carsOwner, {
-      package: 'weekly', titleAr: 'عربية للبيع من مكتب تأجير', price: 150, kind: 'listing',
+      package: 'monthly', titleAr: 'عربية للبيع من مكتب تأجير', price: 200, kind: 'listing',
       vendorId: rentalId, itemPrice: 300000, targetSectionId: carsCatId, adType: 'سيارات ومركبات',
       description: 'إعلان تجريبي — مكتب تأجير', contactPhone: '01000000010',
-      paidAmount: 150, receiptNumber: 'CARS-C4-RCPT', paymentMethod: 'instapay',
+      paidAmount: 200, receiptNumber: 'CARS-C4-RCPT', paymentMethod: 'instapay',
       idempotencyKey: 'cars-c4-rental-ad',
     });
     expect([200, 201]).toContain(ad.status);
-    expect(Number((ad.body as any).price)).toBe(150);
-    expect(Number((ad.body as any).paidAmount ?? 0)).toBe(150);
+    expect(Number((ad.body as any).price)).toBe(200);
+    expect(Number((ad.body as any).paidAmount ?? 0)).toBe(200);
     const review = await req('POST', `/ads/${(ad.body as any).id}/review`, owner, { status: 'approved' });
     expect([200, 201]).toContain(review.status);
     expect((review.body as any).status).toBe('approved');

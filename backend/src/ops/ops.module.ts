@@ -188,9 +188,10 @@ export class CreateAdDto {
    *  rejects a mismatch (400). Kept in the DTO so older callers'
    *  payloads still validate; the value is checked, never used. */
   @IsNumber() price!: number;
-  /** Amount the customer paid while creating the ad (the app's ad packages
-   *  are 150 EGP weekly / 500 EGP monthly). Recorded with the payment time;
-   *  the ad still stays hidden until the owner approves it. */
+  /** Amount the customer paid while creating the ad (the app's single
+   *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
+   *  with the payment time; the ad still stays hidden until the owner
+   *  approves it. */
   @IsOptional() @IsNumber() paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
@@ -999,9 +1000,10 @@ export class OpsService {
   // ملاحظة (أحمد 2026-12-09 «شيلها من الكود»): رسم نشر إعلان العقارات
   // (AppConfig `estate_listing_fee`) اتشال خالص من الكود — إعلانات
   // العقارات بتنشر تحت نموذج اشتراك/عمولة التاجر العادي، من غير أي رسم
-  // لكل إعلان. اللي فضل زي ما هو: باقات الإعلانات D-05 (150 أسبوعي /
-  // 500 شهري) للإعلانات غير العقارية، والحملات المموّلة (باقة + مدة +
-  // اعتماد المالك)، وبوابة الدفع D-05 في reviewAd (معفية منها العقارات).
+  // لكل إعلان. اللي فضل زي ما هو: باقة الإعلانات D-05 (200 جنيه شهري —
+  // باقة واحدة، أحمد 2026-12-09) للإعلانات غير العقارية، والحملات
+  // المموّلة (باقة + مدة + اعتماد المالك)، وبوابة الدفع D-05 في reviewAd
+  // (معفية منها العقارات).
   /** True iff this ad is a real-estate listing: its section is the
    *  real-estate category, or its type is one of the estate form's
    *  five types. */
@@ -1108,32 +1110,34 @@ export class OpsService {
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can confirm listing-fee receipts');
   }
   /** R35 F-Ads (D9): the server's ad-package store — AppConfig key
-   *  'ad_packages'. Defaults are weekly 150 / monthly 500 EGP. The
-   *  owner edits them from the admin panel (PUT /ads/packages); the
-   *  frontend reads them from GET /ads/packages on every sync, so an
+   *  'ad_packages'. Ahmed 2026-12-09 («رسوم باقة الاعلانات خليها
+   *  ٢٠٠ جنية»): ONE package only — monthly, 30 days, 200 EGP. The
+   *  owner edits the amount from the admin panel (PUT /ads/packages);
+   *  the frontend reads it from GET /ads/packages on every sync, so an
    *  edit survives reloads and constrains every new request.
    *  NOTE (coordination): F-Settings (r35-fix-settings) also touches
    *  package edits server-side only insofar as this store — this is
    *  the single store; keep changes here minimal and shared. */
   static readonly DEFAULT_AD_PACKAGES = [
-    { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
-    { id: 'mo', name: 'شهري', days: 30, price: 500 },
+    { id: 'mo', name: 'شهري', days: 30, price: 200 },
   ];
   async adPackages() {
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
     const v = row?.value as { packages?: unknown } | null | undefined;
     const pkgs = Array.isArray((v as any)?.packages) ? (v as any).packages : null;
-    if (pkgs && pkgs.length === 2 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
+    if (pkgs && pkgs.length === 1 && pkgs.every((x: any) => x && typeof x.id === 'string' && Number(x.days) >= 1 && Number(x.price) >= 0)) {
       return { packages: pkgs.map((x: any) => ({ id: String(x.id), name: String(x.name ?? x.id), days: Number(x.days), price: Number(x.price) })) };
     }
     return { packages: OpsService.DEFAULT_AD_PACKAGES.map((x) => ({ ...x })) };
   }
-  private async adPackage(pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+  private async adPackage(_pkg: 'weekly' | 'monthly'): Promise<{ price: number; days: number }> {
+    // Ahmed 2026-12-09: ONE package (monthly 200 EGP / 30 days) —
+    // whatever the caller sends ('weekly' or 'monthly', old clients
+    // included), it prices as the single package. No 150/500 fallback.
     const { packages } = await this.adPackages();
-    const id = pkg === 'weekly' ? 'wk' : 'mo';
-    const found = packages.find((x) => x.id === id);
+    const found = packages[0];
     if (found) return { price: Number(found.price), days: Number(found.days) };
-    return pkg === 'weekly' ? { price: 150, days: 7 } : { price: 500, days: 30 };
+    return { price: 200, days: 30 };
   }
   private async adPackagePrice(pkg: 'weekly' | 'monthly'): Promise<number> {
     return (await this.adPackage(pkg)).price;
@@ -1148,11 +1152,13 @@ export class OpsService {
     return { startsAt: start, endsAt: endsAt ?? dayStr(d)! };
   }
   async saveAdPackages(pkgs: { id: string; name: string; days: number; price: number }[]) {
-    if (!Array.isArray(pkgs) || pkgs.length !== 2) {
-      throw new BadRequestException('packages must be exactly the two packages (wk + mo)');
+    // Ahmed 2026-12-09: ONE package only ({id:'mo', days:30,
+    // price:200} by default) — the owner changes the AMOUNT later
+    // via this same endpoint; a two-package payload is rejected.
+    if (!Array.isArray(pkgs) || pkgs.length !== 1) {
+      throw new BadRequestException('packages must be exactly the one package (mo)');
     }
-    const ids = new Set(pkgs.map((x) => x.id));
-    if (!ids.has('wk') || !ids.has('mo')) throw new BadRequestException('packages must contain wk and mo');
+    if (pkgs[0].id !== 'mo') throw new BadRequestException('packages must contain the single package mo');
     for (const x of pkgs) {
       if (!x || !Number.isInteger(Number(x.days)) || Number(x.days) < 1 || Number(x.price) < 0 || Number.isNaN(Number(x.price))) {
         throw new BadRequestException('each package needs days >= 1 and price >= 0');
@@ -1160,7 +1166,7 @@ export class OpsService {
     }
     // R35 F-Ads: the name is display-only — default it when a caller
     // sends only id/days/price.
-    const clean = pkgs.map((x) => ({ id: x.id, name: (typeof x.name === 'string' && x.name.trim()) ? x.name.trim() : (x.id === 'wk' ? 'أسبوعي' : 'شهري'), days: Number(x.days), price: Number(x.price) }));
+    const clean = pkgs.map((x) => ({ id: x.id, name: (typeof x.name === 'string' && x.name.trim()) ? x.name.trim() : 'شهري', days: Number(x.days), price: Number(x.price) }));
     const row = await this.config.findOne({ where: { key: 'ad_packages' } });
     if (row) { row.value = { packages: clean }; await this.config.save(row); }
     else await this.config.save(this.config.create({ key: 'ad_packages', value: { packages: clean } }));
@@ -2842,14 +2848,14 @@ export class OpsCenterController {
 // What is deliberately NOT exposed here: loyalty (owner-only control,
 // hidden from users by design — read via /admin/config only) and the
 // global commission % (owner-only — read via /admin/config only).// Writes stay owner-only: POST /admin/config (admin.config).
-/** R35 (S12-D-05) — the spec default ad packages (weekly 150 EGP /
- *  monthly 500 EGP), used when the owner has not set packages yet.
+/** R35 (S12-D-05) — the spec default ad package (Ahmed 2026-12-09:
+ *  ONE package: monthly 200 EGP / 30 days), used when the owner has
+ *  not set a package yet.
  *  THE store F-Ads's D9 enforcement reads is the app_config key
  *  `ad_packages` ({packages: [{id, name, days, price}]}), written by
  *  the owner via POST /admin/config and read here + via /admin/config. */
 export const DEFAULT_AD_PACKAGES = [
-  { id: 'wk', name: 'أسبوعي', days: 7, price: 150 },
-  { id: 'mo', name: 'شهري', days: 30, price: 500 },
+  { id: 'mo', name: 'شهري', days: 30, price: 200 },
 ];
 @Controller('public-settings')
 export class PublicSettingsController {
@@ -2926,7 +2932,10 @@ export class PublicSettingsController {
         mapCenter,
         zoneKeywords,
       },
-      adPackages: pkgs.length ? pkgs : DEFAULT_AD_PACKAGES,
+      // Ahmed 2026-12-09: ONE ad package only — a stored row with
+      // anything but exactly one valid package falls back to the
+      // single default, same rule as OpsService.adPackages().
+      adPackages: pkgs.length === 1 ? pkgs : DEFAULT_AD_PACKAGES,
       policyTexts,
     };  }
 }

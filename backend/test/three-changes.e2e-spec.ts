@@ -272,8 +272,8 @@ describe('three changes (Ahmed 2026-12-09)', () => {
 
   it('T8 — ads: approved ad — guest sees contactPhone null, registered sees it', async () => {
     const created = await req('POST', '/ads', owner, {
-      vendorId: restVendor.id, package: 'weekly', titleAr: 'إعلان اختبار أرقام TC',
-      price: 150, paidAmount: 150, receiptNumber: 'TC-AD-001', paymentMethod: 'vodafone_cash',
+      vendorId: restVendor.id, package: 'monthly', titleAr: 'إعلان اختبار أرقام TC',
+      price: 200, paidAmount: 200, receiptNumber: 'TC-AD-001', paymentMethod: 'vodafone_cash',
       contactPhone: '01000000999', idempotencyKey: 'tc-ad-001',
     });
     expect([200, 201]).toContain(created.status);

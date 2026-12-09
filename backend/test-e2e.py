@@ -437,7 +437,7 @@ expect403("customer cannot open ops center", "GET", "/ops/center", customer)
 # ===== ADS & SPONSORSHIP (§14) =====
 s, _adbase = call("GET", "/ads/report", admin)
 _adbase = _adbase if s == 200 else {"totalImpressions": 0, "totalClicks": 0, "revenueAds": 0}
-s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "عرض الأسبوع — مطعم الشيف", "price": 150, "paidAmount": 150, "receiptNumber": "RC-377", "paymentMethod": "cash", "targetZone": "ديرب نجم"})
+s, ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "عرض الشهر — مطعم الشيف", "price": 200, "paidAmount": 200, "receiptNumber": "RC-377", "paymentMethod": "cash", "targetZone": "ديرب نجم"})
 check("vendor requests ad (pending review)", s in (200, 201) and ad.get("status") == "pending", ad)
 ad_id = ad["id"]
 s, active = call("GET", "/ads/active")
@@ -451,7 +451,7 @@ check("impression counted", s in (200, 201) and b.get("impressions") == 1, b)
 s, b = call("POST", f"/ads/{ad_id}/click")
 check("click counted", s in (200, 201) and b.get("clicks") == 1, b)
 s, rep = call("GET", "/ads/report", admin)
-check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 150, rep)
+check("ad report: impressions/clicks/revenue", s == 200 and rep.get("totalImpressions") == _adbase["totalImpressions"] + 1 and rep.get("totalClicks") == _adbase["totalClicks"] + 1 and float(rep.get("revenueAds")) == float(_adbase["revenueAds"]) + 200, rep)
 expect403("customer cannot request ad", "POST", "/ads", customer, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 1})
 
 # ===== UNIFIED «طلباتي وحجوزاتي» (§10) =====
@@ -786,8 +786,8 @@ if s == 400 and "already exists" in str(cour.get("message")):  # re-run: profile
 check("courier register with GPS ack -> pending", s in (200, 201) and cour.get("status") == "pending_approval" and cour.get("gpsAcknowledged") is True, cour)
 
 # paid ad: paid at creation, hidden until owner approval
-s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 500, "paidAmount": 500, "receiptNumber": "RC-654", "paymentMethod": "instapay"})
-check("ad created pending with payment recorded", s in (200, 201) and ad2.get("status") == "pending" and float(ad2.get("paidAmount")) == 500 and ad2.get("paidAt"), ad2)
+s, ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-654", "paymentMethod": "instapay"})
+check("ad created pending with payment recorded", s in (200, 201) and ad2.get("status") == "pending" and float(ad2.get("paidAmount")) == 200 and ad2.get("paidAt"), ad2)
 s, active = call("GET", "/ads/active")
 check("pending ad NOT in active ads", s == 200 and not any(a["id"] == ad2["id"] for a in active), len(active))
 s, b = call("POST", f"/ads/{ad2['id']}/review", admin, {"status": "approved"})
@@ -1139,10 +1139,10 @@ check("D-ADDR address delete works", s == 200 and b.get("deleted") is True, b)
 
 # D-ADS — R35 F-Ads (D-05): NO free ads exist any more. Approved PAID ad
 # is visible publicly (no dates, and with dates); unpaid creation is 400.
-s, _dads_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان بلا دفع — اختبار", "price": 150})
+s, _dads_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان بلا دفع — اختبار", "price": 200})
 check("D-ADS unpaid ad creation rejected (D-05: paid while creating)", s == 400, _dads_bad)
-s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-DADS", "paymentMethod": "cash"})
-check("D-ADS paid ad created pending (150 + receipt)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
+s, free_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-DADS", "paymentMethod": "cash"})
+check("D-ADS paid ad created pending (200 + receipt)", s in (200, 201) and free_ad.get("status") == "pending", free_ad)
 free_id = free_ad["id"]
 s, b = call("POST", f"/ads/{free_id}/review", admin, {"status": "approved"})
 check("D-ADS owner approves paid ad", s in (200, 201) and b.get("status") == "approved", b)
@@ -1150,8 +1150,8 @@ s, active = call("GET", "/ads/active")
 check("D-ADS approved PAID ad served publicly, marked sponsored", s == 200 and any(a["id"] == free_id and a.get("sponsored") is True for a in active), f"active={len(active)}")
 import datetime as _dt
 _today = _cairo_today().isoformat()
-_next = (_cairo_today() + _dt.timedelta(days=7)).isoformat()
-s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع بتواريخ — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-DADS2", "paymentMethod": "wallet", "startsAt": _today, "endsAt": _next})
+_next = (_cairo_today() + _dt.timedelta(days=30)).isoformat()
+s, dated_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع بتواريخ — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-DADS2", "paymentMethod": "wallet", "startsAt": _today, "endsAt": _next})
 check("D-ADS dated paid ad created", s in (200, 201) and dated_ad.get("status") == "pending", dated_ad)
 s, b = call("POST", f"/ads/{dated_ad['id']}/review", admin, {"status": "approved"})
 check("D-ADS dated paid ad approved", s in (200, 201) and b.get("status") == "approved", b)
@@ -1425,7 +1425,7 @@ check("R18 search with no match returns empty", s == 200 and subs["totals"]["cou
 expect403("R18 plain customer cannot list subscribers", "GET", "/subscriptions/admin/subscribers", mail_token)
 
 # R11 — owner hard-deletes an ad
-s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان حذف — اختبار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R11", "paymentMethod": "cash"})
+s, dad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان حذف — اختبار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R11", "paymentMethod": "cash"})
 check("R11 scratch ad created", s in (200, 201) and dad.get("id"), dad)
 expect403("R11 customer cannot delete an ad", "DELETE", f"/ads/{dad['id']}", mail_token)
 s, b = call("DELETE", f"/ads/{dad['id']}", admin)
@@ -2209,23 +2209,23 @@ check("G2 deleted employee record is gone", s == 404, _b)
 # --- G10: ads revenue sums real PAID amounts ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r0, _rp0 = float((_rep0 or {}).get("revenueAds", 0)), float((_rep0 or {}).get("revenuePaidTotal", 0))
-s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 150, "paidAmount": 150, "receiptNumber": "RC-G10-1", "paymentMethod": "cash"})
-check("G10 paid ad created (150)", s in (200, 201) and _ad1.get("id"), _ad1)
+s, _ad1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 مدفوع", "price": 200, "paidAmount": 200, "receiptNumber": "RC-G10-1", "paymentMethod": "cash"})
+check("G10 paid ad created (200)", s in (200, 201) and _ad1.get("id"), _ad1)
 s, _b = call("POST", f"/ads/{_ad1['id']}/review", admin, {"status": "approved"})
 check("G10 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _rep1 = call("GET", "/ads/report", admin)
-check("G10 revenueAds counts the approved paid campaign (+150)",
-      s == 200 and abs(float(_rep1.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep1.get("revenueAds"), _r0))
+check("G10 revenueAds counts the approved paid campaign (+200)",
+      s == 200 and abs(float(_rep1.get("revenueAds", 0)) - _r0 - 200) < 0.01, (_rep1.get("revenueAds"), _r0))
 # R35 F-Ads (D-05): price-0 / paid-mismatch ads are rejected at creation now
 s, _ad2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 سعر صفر", "price": 0, "paidAmount": 200})
 check("G10 price-0 ad rejected (D-05: price must be the package price)", s == 400, _ad2)
-s, _ad2b = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار G10 بلا إيصال", "price": 150, "paidAmount": 150})
+s, _ad2b = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 بلا إيصال", "price": 200, "paidAmount": 200})
 check("G10 paid ad without receipt rejected (D-05)", s == 400, _ad2b)
-s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 500, "paidAmount": 500, "receiptNumber": "RC-G10-3", "paymentMethod": "bank"})
+s, _ad3 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار G10 قيد المراجعة", "price": 200, "paidAmount": 200, "receiptNumber": "RC-G10-3", "paymentMethod": "bank"})
 s, _rep3 = call("GET", "/ads/report", admin)
 check("G10 pending paid ad adds to revenuePaidTotal but NOT to revenueAds",
-      s == 200 and abs(float(_rep3.get("revenuePaidTotal", 0)) - _rp0 - 650) < 0.01
-      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 150) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
+      s == 200 and abs(float(_rep3.get("revenuePaidTotal", 0)) - _rp0 - 400) < 0.01
+      and abs(float(_rep3.get("revenueAds", 0)) - _r0 - 200) < 0.01, (_rep3.get("revenueAds"), _rep3.get("revenuePaidTotal")))
 for _ad in (_ad1, _ad3):
     s, _b = call("DELETE", f"/ads/{_ad['id']}", admin)
 check("G10 test ads cleaned up", s == 200 and _b.get("deleted") is True, _b)
@@ -2294,9 +2294,9 @@ check("H6 requester promoted to vendor; /auth/me carries vendorId",
 s, _gv = call("GET", f"/vendors/{_h6_vid}", _h6_tok)
 check("H6 vendor read: ownerId + ownerName + active true",
       s == 200 and _gv.get("ownerId") == _h6_uid and _gv.get("ownerName") == _pad_name("صاحب نشاط اختبار H6") and _gv.get("active") is True, _gv)
-s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 500, "paidAmount": 500, "receiptNumber": "RC-H6", "paymentMethod": "cash"})
-check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 500)",
-      s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 500, _ad6)
+s, _ad6 = call("POST", "/ads", _h6_tok, {"vendorId": _h6_vid, "package": "monthly", "titleAr": "إعلان اختبار H6 مدفوع", "price": 200, "paidAmount": 200, "receiptNumber": "RC-H6", "paymentMethod": "cash"})
+check("H6 approved vendor creates a paid ad with his pre-promotion token (paidAmount 200)",
+      s in (200, 201) and _ad6.get("status") == "pending" and float(_ad6.get("paidAmount") or 0) == 200, _ad6)
 s, _off = call("PATCH", f"/vendors/{_h6_vid}/active", admin, {"active": False})
 check("H6 activation toggle OFF persists (suspended, active false)",
       s == 200 and _off.get("status") == "suspended" and _off.get("active") is False, _off)
@@ -2675,15 +2675,15 @@ check("N5 PATCH terms with amountMonthly=500 + planId=600 still applies 500",
 # re-check reversed it: ledger rows exist only while the campaign exists) ---
 s, _rep0 = call("GET", "/ads/report", admin)
 _r7_base = {k: float(_rep0.get(k) or 0) for k in ("revenuePaidTotal", "revenueAds", "approvedCampaignsRevenue", "paidCampaignsEver", "livePaidCampaigns", "paidCampaigns", "total")}
-s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R7", "paymentMethod": "cash"})
-check("N7 paid ad created pending (150 EGP)", s in (200, 201) and float(_ad7.get("paidAmount") or 0) == 150, _ad7)
+s, _ad7 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان مدفوع — اختبار ر7", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R7", "paymentMethod": "cash"})
+check("N7 paid ad created pending (200 EGP)", s in (200, 201) and float(_ad7.get("paidAmount") or 0) == 200, _ad7)
 _ad7_id = _ad7["id"]
 s, _b = call("POST", f"/ads/{_ad7_id}/review", admin, {"status": "approved"})
 check("N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _rep1 = call("GET", "/ads/report", admin)
-check("N7 report while live: ledger +150 AND live approved-campaign revenue +150",
-      s == 200 and float(_rep1.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 150
-      and float(_rep1.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"] + 150
+check("N7 report while live: ledger +200 AND live approved-campaign revenue +200",
+      s == 200 and float(_rep1.get("revenuePaidTotal") or 0) == _r7_base["revenuePaidTotal"] + 200
+      and float(_rep1.get("approvedCampaignsRevenue") or 0) == _r7_base["approvedCampaignsRevenue"] + 200
       and float(_rep1.get("livePaidCampaigns") or 0) == _r7_base["livePaidCampaigns"] + 1, _rep1)
 s, _b = call("DELETE", f"/ads/{_ad7_id}", admin)
 check("N7 paid ad deleted by owner", s == 200 and _b.get("deleted") is True, _b)
@@ -3125,22 +3125,22 @@ for _i in range(10):
 check("D5 burst of 10 vendor-list reads all return 200 (pool does not stall)", _burst_ok, "")
 
 # ================= FIX ROUND 9 — 2026-11-28 (N7 ad-ledger reversal + heal, D1 delete timings, booking customerName) =================
-# N7 (a) — create a paid ad (150) -> approve -> ledger +150/+1 -> delete -> ledger drops back
+# N7 (a) — create a paid ad (200) -> approve -> ledger +200/+1 -> delete -> ledger drops back
 s, _r9rep0 = call("GET", "/ads/report", admin)
 _r9p0 = float((_r9rep0 or {}).get("revenuePaidTotal", 0))
 _r9c0 = int((_r9rep0 or {}).get("paidCampaignsEver", 0))
-s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R9", "paymentMethod": "cash"})
-check("R9 N7 paid ad created (150)", s in (200, 201) and _r9ad.get("id"), _r9ad)
+s, _r9ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R9 مدفوع", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R9", "paymentMethod": "cash"})
+check("R9 N7 paid ad created (200)", s in (200, 201) and _r9ad.get("id"), _r9ad)
 s, _b = call("POST", f"/ads/{_r9ad['id']}/review", admin, {"status": "approved"})
 check("R9 N7 paid ad approved", s in (200, 201) and _b.get("status") == "approved", _b)
 s, _r9rep1 = call("GET", "/ads/report", admin)
-check("R9 N7 approved paid ad adds +150/+1 to the ledger",
-      s == 200 and abs(float(_r9rep1.get("revenuePaidTotal", 0)) - _r9p0 - 150) < 0.01
+check("R9 N7 approved paid ad adds +200/+1 to the ledger",
+      s == 200 and abs(float(_r9rep1.get("revenuePaidTotal", 0)) - _r9p0 - 200) < 0.01
       and int(_r9rep1.get("paidCampaignsEver", 0)) == _r9c0 + 1, _r9rep1)
 s, _b = call("DELETE", f"/ads/{_r9ad['id']}", admin)
 check("R9 N7 owner deletes the paid ad (ledger reversal reported)",
       s == 200 and _b.get("deleted") is True and _b.get("ledgerReversed") == 1
-      and abs(float(_b.get("reversedAmount", 0)) - 150) < 0.01, _b)
+      and abs(float(_b.get("reversedAmount", 0)) - 200) < 0.01, _b)
 s, _r9rep2 = call("GET", "/ads/report", admin)
 check("R9 N7 ledger totals drop back after delete (revenuePaidTotal / paidCampaignsEver)",
       s == 200 and abs(float(_r9rep2.get("revenuePaidTotal", 0)) - _r9p0) < 0.01
@@ -4354,8 +4354,8 @@ if _hall and _hall_vendor:
     check("R14 GET /ads/unified: one merged section (الإعلانات المبوبة)",
           s == 200 and _uni0.get("section") == "unified" and _uni0.get("sectionNameAr") == "الإعلانات المبوبة" and isinstance(_uni0.get("ads"), list), _uni0)
     s, _ad14 = call("POST", "/ads", vendor,
-                    {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R14 — بيع", "price": 150,
-                     "paidAmount": 150, "receiptNumber": "RC-R14", "paymentMethod": "cash",
+                    {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R14 — بيع", "price": 200,
+                     "paidAmount": 200, "receiptNumber": "RC-R14", "paymentMethod": "cash",
                      "adType": "بيع", "area": "بهنيا"})
     check("R14 ad created with النوع=بيع + area=بهنيا",
           s in (200, 201) and _ad14.get("adType") == "بيع" and _ad14.get("area") == "بهنيا", _ad14)
@@ -5530,7 +5530,7 @@ if _r15_hall:
 # ad: seed vendor creates an ad; the owner's bell must name submitter + business.
 s, _r15_me_v = call("GET", "/auth/me", vendor)
 _r15_vname = _r15_me_v.get("fullName")
-s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R15", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R15", "paymentMethod": "cash", "adType": "بيع", "area": "بهنيا"})
+s, _r15_ad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R15", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R15", "paymentMethod": "cash", "adType": "بيع", "area": "بهنيا"})
 check("R15 vendor ad created", s in (200, 201) and _r15_ad.get("id"), _r15_ad)
 if _r15_ad.get("id"):
     s, _r15_anotes = call("GET", "/notifications", admin)
@@ -9172,8 +9172,8 @@ check("R35 deleted news is gone for the second account", s == 200 and not any(n.
 # customer with NO business posts a paid listing; price/description/
 # contact/size/features survive to a second account after approval.
 _r35_tok, _r35_uid, _r35_mail = _mk_email_user("r35lst", "مقيم اختبار R35")
-s, _r35_lst = call("POST", "/ads", _r35_tok, {"package": "weekly", "titleAr": "شقة اختبار R35", "price": 150,
-    "paidAmount": 150, "receiptNumber": "RC-R35-LST", "paymentMethod": "cash", "kind": "listing",
+s, _r35_lst = call("POST", "/ads", _r35_tok, {"package": "monthly", "titleAr": "شقة اختبار R35", "price": 200,
+    "paidAmount": 200, "receiptNumber": "RC-R35-LST", "paymentMethod": "cash", "kind": "listing",
     "itemPrice": 75000, "description": "شقة 120م تشطيب سوبر لوكس", "contactPhone": "01012345678",
     "sizeSqm": 120, "features": "أسانسير، قريبة من الخدمات", "adType": "عقارات", "area": "بهنيا",
     "imageUrl": "data:image/png;base64,iVBORw0KGgo="})
@@ -9195,35 +9195,37 @@ check("R35 listing cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # Package enforcement + owner edit durability (S6-D9 / D-52)
 s, _r35_pkgs = call("GET", "/ads/packages", mail_token)
-check("R35 GET /ads/packages public (weekly 150 / monthly 500)", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 150 for p in (_r35_pkgs.get("packages") or [])), _r35_pkgs)
-s, _r35_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 500, "paidAmount": 500, "receiptNumber": "RC-X", "paymentMethod": "cash"})
-check("R35 weekly price 500 rejected (package price is 150)", s == 400, _r35_bad)
-s, _r35_set = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 200}, {"id": "mo", "days": 30, "price": 500}]})
-check("R35 owner changes weekly package price to 200", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 200 for p in (_r35_set.get("packages") or [])), _r35_set)
-s, _r35_old = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "x", "price": 150, "paidAmount": 150, "receiptNumber": "RC-X", "paymentMethod": "cash"})
-check("R35 old price 150 now rejected after owner edit", s == 400, _r35_old)
-s, _r35_new = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — سعر جديد", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-PKG", "paymentMethod": "cash"})
-check("R35 new price 200 accepted", s in (200, 201) and _r35_new.get("id"), _r35_new)
+check("R35 GET /ads/packages public (ONE package: monthly 200)", s == 200 and len(_r35_pkgs.get("packages") or []) == 1 and any(p.get("id") == "mo" and float(p.get("price")) == 200 for p in (_r35_pkgs.get("packages") or [])), _r35_pkgs)
+s, _r35_bad = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "x", "price": 150, "paidAmount": 150, "receiptNumber": "RC-X", "paymentMethod": "cash"})
+check("R35 monthly price 150 rejected (package price is 200)", s == 400, _r35_bad)
+s, _r35_set = call("PUT", "/ads/packages", admin, {"packages": [{"id": "mo", "days": 30, "price": 250}]})
+check("R35 owner changes the single package price to 250", s == 200 and len(_r35_set.get("packages") or []) == 1 and any(p.get("id") == "mo" and float(p.get("price")) == 250 for p in (_r35_set.get("packages") or [])), _r35_set)
+s, _r35_two = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 150}, {"id": "mo", "days": 30, "price": 200}]})
+check("R35 two packages rejected (one package only)", s == 400, _r35_two)
+s, _r35_old = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "x", "price": 200, "paidAmount": 200, "receiptNumber": "RC-X", "paymentMethod": "cash"})
+check("R35 old price 200 now rejected after owner edit", s == 400, _r35_old)
+s, _r35_new = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — سعر جديد", "price": 250, "paidAmount": 250, "receiptNumber": "RC-R35-PKG", "paymentMethod": "cash"})
+check("R35 new price 250 accepted", s in (200, 201) and _r35_new.get("id"), _r35_new)
 s, _b = call("DELETE", f"/ads/{_r35_new['id']}", admin)
 check("R35 package-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
-s, _r35_rst = call("PUT", "/ads/packages", admin, {"packages": [{"id": "wk", "days": 7, "price": 150}, {"id": "mo", "days": 30, "price": 500}]})
-check("R35 package prices restored (150/500)", s == 200 and any(p.get("id") == "wk" and float(p.get("price")) == 150 for p in (_r35_rst.get("packages") or [])), _r35_rst)
+s, _r35_rst = call("PUT", "/ads/packages", admin, {"packages": [{"id": "mo", "days": 30, "price": 200}]})
+check("R35 package price restored (200)", s == 200 and any(p.get("id") == "mo" and float(p.get("price")) == 200 for p in (_r35_rst.get("packages") or [])), _r35_rst)
 
 # Idempotency (R35-SCOPE): same key twice -> one campaign, one ledger row
 s, _r35_rep0 = call("GET", "/ads/report", admin)
 _r35_rp0 = float((_r35_rep0 or {}).get("revenuePaidTotal", 0))
 _r35_key = "adk-r35-" + str(int(time.time()))
-s, _r35_i1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
+s, _r35_i1 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
 check("R35 idempotent ad created once", s in (200, 201) and _r35_i1.get("id"), _r35_i1)
-s, _r35_i2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
+s, _r35_i2 = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — تكرار", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-IDEM", "paymentMethod": "cash", "idempotencyKey": _r35_key})
 check("R35 same idempotency key returns the SAME ad (no duplicate)", s in (200, 201) and _r35_i2.get("id") == _r35_i1.get("id"), _r35_i2)
 s, _r35_rep1 = call("GET", "/ads/report", admin)
-check("R35 duplicate submit wrote ONE ledger row (+150 only)", s == 200 and abs(float(_r35_rep1.get("revenuePaidTotal", 0)) - _r35_rp0 - 150) < 0.01, (_r35_rep1.get("revenuePaidTotal"), _r35_rp0))
+check("R35 duplicate submit wrote ONE ledger row (+200 only)", s == 200 and abs(float(_r35_rep1.get("revenuePaidTotal", 0)) - _r35_rp0 - 200) < 0.01, (_r35_rep1.get("revenuePaidTotal"), _r35_rp0))
 s, _b = call("DELETE", f"/ads/{_r35_i1['id']}", admin)
 check("R35 idempotency-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
 # reviewAd payment gate (D2/D-05): a legacy unpaid row cannot be approved
-s, _r35_g = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "weekly", "titleAr": "إعلان اختبار R35 — بوابة الاعتماد", "price": 150, "paidAmount": 150, "receiptNumber": "RC-R35-GATE", "paymentMethod": "cash"})
+s, _r35_g = call("POST", "/ads", vendor, {"vendorId": rest["id"], "package": "monthly", "titleAr": "إعلان اختبار R35 — بوابة الاعتماد", "price": 200, "paidAmount": 200, "receiptNumber": "RC-R35-GATE", "paymentMethod": "cash"})
 check("R35 gate-test ad created paid", s in (200, 201) and _r35_g.get("id"), _r35_g)
 psql(f"UPDATE ad_campaigns SET \"paidAmount\"=0, \"receiptNumber\"=NULL WHERE id='{_r35_g['id']}';")
 s, _r35_gb = call("POST", f"/ads/{_r35_g['id']}/review", admin, {"status": "approved"})
@@ -9264,8 +9266,8 @@ s, _r35_ca_off = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", admin, {"c
 check("R35 owner switches canAds off", s == 200 and _r35_ca_off.get("canAds") is False, _r35_ca_off)
 s, _r35_ca_me2 = call("GET", "/auth/me", _r35_ca_tok)
 check("R35 canAds false is visible to the user himself", s == 200 and _r35_ca_me2.get("canAds") is False, _r35_ca_me2)
-s, _r35_ca_blk = call("POST", "/ads", _r35_ca_tok, {"package": "weekly", "titleAr": "إعلان محظور", "price": 150,
-    "paidAmount": 150, "receiptNumber": "RC-R35-CA", "paymentMethod": "cash", "kind": "listing",
+s, _r35_ca_blk = call("POST", "/ads", _r35_ca_tok, {"package": "monthly", "titleAr": "إعلان محظور", "price": 200,
+    "paidAmount": 200, "receiptNumber": "RC-R35-CA", "paymentMethod": "cash", "kind": "listing",
     "itemPrice": 1000, "adType": "إعلان عام", "area": "ديرب نجم"})
 check("R35 user with canAds=false cannot post (403, server-enforced)", s == 403, _r35_ca_blk)
 expect403("R35 non-owner cannot toggle canAds", "PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", vendor, {"canAds": True})
@@ -9276,8 +9278,8 @@ s, _r35_ca_adm = call("PATCH", f"/admin/users/{_r35_adm_me['id']}/can-ads", admi
 check("R35 the owner account itself can never lose ads permission (403)", s == 403, _r35_ca_adm)
 s, _r35_ca_on = call("PATCH", f"/admin/users/{_r35_ca_uid}/can-ads", admin, {"canAds": True})
 check("R35 owner switches canAds back on", s == 200 and _r35_ca_on.get("canAds") is True, _r35_ca_on)
-s, _r35_ca_ad = call("POST", "/ads", _r35_ca_tok, {"package": "weekly", "titleAr": "إعلان اختبار R35 canAds", "price": 150,
-    "paidAmount": 150, "receiptNumber": "RC-R35-CA2", "paymentMethod": "cash", "kind": "listing",
+s, _r35_ca_ad = call("POST", "/ads", _r35_ca_tok, {"package": "monthly", "titleAr": "إعلان اختبار R35 canAds", "price": 200,
+    "paidAmount": 200, "receiptNumber": "RC-R35-CA2", "paymentMethod": "cash", "kind": "listing",
     "itemPrice": 1000, "adType": "إعلان عام", "area": "ديرب نجم"})
 check("R35 user with canAds=true posts again (201)", s in (200, 201) and _r35_ca_ad.get("id"), _r35_ca_ad)
 s, _b = call("DELETE", f"/ads/{_r35_ca_ad['id']}", admin)
@@ -9292,8 +9294,8 @@ _r35_rv_tok, _r35_rv_uid, _r35_rv_mail = _mk_email_user("r35rv", "معلن اخ�
 # ban advertiser 1's ads only, and must NOT touch ad3.
 _r35_rv2_tok, _r35_rv2_uid, _r35_rv2_mail = _mk_email_user("r35rv2", "معلن ثانٍ اختبار R35")
 def _r35_paid_listing(tok, title, rc):
-    s, ad = call("POST", "/ads", tok, {"package": "weekly", "titleAr": title, "price": 150,
-        "paidAmount": 150, "receiptNumber": rc, "paymentMethod": "cash", "kind": "listing",
+    s, ad = call("POST", "/ads", tok, {"package": "monthly", "titleAr": title, "price": 200,
+        "paidAmount": 200, "receiptNumber": rc, "paymentMethod": "cash", "kind": "listing",
         "itemPrice": 5000, "adType": "إعلان عام", "area": "ديرب نجم"})
     assert s in (200, 201), (title, s, ad)
     return ad
