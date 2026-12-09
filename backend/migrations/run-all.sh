@@ -34,6 +34,7 @@ FILES=(
   perf-report-indexes.sql
   r3-new-tables-rls.sql
   three-changes-booking-capacity.sql
+  remove-estate-listing-fee.sql
 )
 
 q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());" || exit 1

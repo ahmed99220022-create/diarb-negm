@@ -298,7 +298,9 @@ describe('finish-32 — ads / jobs / support', () => {
     expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(800);
     const ledger = await get('/finance/ledger', admin);
     expect(ledger.status).toBe(200);
-    const adRows = ((ledger.body as any).rows ?? (ledger.body as any[])).filter((r: any) => r.kind === 'ad');
+    // The ledger returns {items, total, truncated} (finance-reports
+    // paging slice) — the old `.rows` read was stale since that slice.
+    const adRows = (((ledger.body as any).items ?? (ledger.body as any).rows ?? (ledger.body as any[])) as any[]).filter((r: any) => r.kind === 'ad');
     expect(adRows.length).toBe(3);
     expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(800);
   });
@@ -339,15 +341,18 @@ describe('finish-32 — ads / jobs / support', () => {
     expect(restore.status).toBe(200);
   });
 
-  it('ADS-11: customer cannot create an ad for another vendor; estate fee endpoint answers', async () => {
+  it('ADS-11: customer cannot create an ad for another vendor; the estate fee endpoint is gone (removed 2026-12-09)', async () => {
     const r = await req('POST', '/ads', custA.token, {
       vendorId: rest.vendorId, package: 'weekly', titleAr: 'إعلان عميل على مطعم F32',
       price: 150, paidAmount: 150, receiptNumber: rcpt('STR'), paymentMethod: 'vodafone_cash',
     });
     expect(r.status).toBe(403);
-    const fee = await get('/ads/estate-listing-fee');
-    expect(fee.status).toBe(200);
-    expect(typeof Number((fee.body as any).fee)).toBe('number');
+    // The fee path is gone: a guest hits GET /ads/:id's auth guard
+    // (401 — no fee disclosed publicly); an authed caller gets 404.
+    const feeGuest = await get('/ads/estate-listing-fee');
+    expect(feeGuest.status).toBe(401);
+    const fee = await get('/ads/estate-listing-fee', admin);
+    expect(fee.status).toBe(404);
   });
 
   it('ADS-12: deleting a paid campaign reverses its ledger row (revenue drops back)', async () => {

@@ -314,15 +314,18 @@ describe('three changes (Ahmed 2026-12-09)', () => {
     expect(del.status).toBe(200);
   });
 
-  it('T10 — estate listing fee: public {fee} only; /payee needs a token', async () => {
+  it('T10 — estate listing fee REMOVED (Ahmed 2026-12-09 «شيلها من الكود»): fee path gone, no payee details leak anywhere', async () => {
+    // The literal path is gone: a guest hits GET /ads/:id's auth guard
+    // (401 — no fee is disclosed publicly anymore); an authed caller
+    // gets 404 (no ad with that id, no fee endpoint). The two-segment
+    // payee path matches no route at all (404 for everyone).
     const pub = await req('GET', '/ads/estate-listing-fee');
-    expect(pub.status).toBe(200);
-    expect(typeof (pub.body as any).fee).toBe('number');
-    expect(Object.prototype.hasOwnProperty.call(pub.body, 'payee')).toBe(false);
+    expect(pub.status).toBe(401);
+    const authedFee = await req('GET', '/ads/estate-listing-fee', owner);
+    expect(authedFee.status).toBe(404);
     const guestPayee = await req('GET', '/ads/estate-listing-fee/payee');
-    expect(guestPayee.status).toBe(401);
+    expect(guestPayee.status).toBe(404);
     const authedPayee = await req('GET', '/ads/estate-listing-fee/payee', owner);
-    expect(authedPayee.status).toBe(200);
-    expect(Object.prototype.hasOwnProperty.call(authedPayee.body, 'payee')).toBe(true);
+    expect(authedPayee.status).toBe(404);
   });
 });

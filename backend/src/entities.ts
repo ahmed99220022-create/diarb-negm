@@ -64,12 +64,13 @@ export type TaskStatus = 'open' | 'in_progress' | 'blocked' | 'done' | 'cancelle
 export type TaskSourceType = 'complaint' | 'order' | 'booking' | 'ops_issue';
 export type AdStatus = 'pending' | 'approved' | 'rejected' | 'stopped' | 'banned';
 export type AdPackage = 'weekly' | 'monthly';
-/** R35 (D-01) — real-estate PAID LISTING fee: the payment state of an
- *  ad campaign's listing fee. 'unpaid' = fee due and not yet evidenced;
- *  'receipt_submitted' = the poster sent a transfer receipt, waiting
- *  for the owner to confirm; 'paid' = the owner confirmed receipt.
- *  Non-estate ads and fee-free estate listings carry 'unpaid' with
- *  listingFee null/0 — no fee is due, so nothing is gated on it. */
+/** Ad payment state (D-05 campaigns): the payment state of a paid
+ *  campaign's package. 'unpaid' = package price due and not yet
+ *  evidenced; 'receipt_submitted' = the poster sent a transfer
+ *  receipt, waiting for the owner to confirm; 'verified' = the
+ *  owner confirmed the receipt; 'paid' = legacy value (kept for
+ *  existing rows). Estate listings are free (no per-ad fee) and
+ *  always carry 'unpaid' with no price due — nothing is gated on it. */
 export type AdPaymentStatus = 'unpaid' | 'receipt_submitted' | 'verified' | 'paid';
 /** R35 (D-01) — the «النوع» values the estate form offers. An ad is an
  *  estate listing iff its targetSectionId is the real-estate category
@@ -1941,16 +1942,18 @@ export class AdCampaign {
   @Column({ type: 'varchar', nullable: true }) area?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   /** R35 F-Ads (D2-D5, D15) — the LISTING's own fields, distinct from
-   *  the campaign package `price` above. A classified/estate/car
-   *  listing is a free ad (package price 0) whose ITEM price lives in
-   *  `itemPrice`; before R35 the frontend sent price: 0 and no
-   *  description/contact/size at all, so buyers and the approving
-   *  owner saw no price, no description, the vendor's phone instead
-   *  of the seller's, and size null. Since R35 (D-05) a listing pays
-   *  the package price while creating like every other ad — there
-   *  are no free ads. `kind` separates a market listing from a
-   *  sponsored campaign, so a paid campaign's package price can never
-   *  render as an item's sale price (D15). */
+   *  the campaign package `price` above. A classified/car listing
+   *  pays the package price while creating like every other ad
+   *  (D-05); an estate listing is free — it publishes under the
+   *  vendor's subscription/commission, with no per-ad fee (the
+   *  estate listing fee was removed 2026-12-09 per Ahmed «شيلها من
+   *  الكود»). The ITEM price lives in `itemPrice`; before R35 the
+   *  frontend sent price: 0 and no description/contact/size at all,
+   *  so buyers and the approving owner saw no price, no description,
+   *  the vendor's phone instead of the seller's, and size null.
+   *  `kind` separates a market listing from a sponsored campaign, so
+   *  a paid campaign's package price can never render as an item's
+   *  sale price (D15). */
   @Column({ type: 'varchar', default: 'campaign' }) kind!: 'campaign' | 'listing';
   @Column({ type: 'decimal', precision: 12, scale: 2, nullable: true }) itemPrice?: number | null;
   @Column({ type: 'text', nullable: true }) description?: string | null;
@@ -1971,34 +1974,14 @@ export class AdCampaign {
   @Column({ type: 'varchar', nullable: true }) receiptNumber?: string | null;
   @Column({ type: 'varchar', nullable: true }) paymentMethod?: string | null;
   @Column({ type: 'varchar', default: 'unpaid' }) paymentStatus!: AdPaymentStatus;
-  // R35 merge: one paymentStatus for both flows — F-Ads' creation
-  // receipt flow (unpaid -> receipt_submitted -> verified) and the
-  // estate listing-fee flow (unpaid -> receipt_submitted -> paid).
+  // One paymentStatus for the F-Ads creation receipt flow
+  // (unpaid -> receipt_submitted -> verified).
   /** R35 F-Ads (R35-SCOPE) — idempotency key for POST /ads. A retry
    *  or double-click re-sending the same key returns the original
    *  campaign instead of creating a duplicate campaign + duplicate
    *  ledger row. Unique (nulls exempt in Postgres). */
   @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @Column({ type: 'varchar', default: 'pending' }) status!: AdStatus;
-  /** R35 (D-01) — PAID LISTING fee for real-estate listings (the brief's
-   *  "real estate has payment but NO booking": the payment is a fee to
-   *  publish the listing, owner-settable via AppConfig key
-   *  `estate_listing_fee`, snapshot at creation so a later config
-   *  change never reprices a submitted listing. Null = not an estate
-   *  listing; 0 = estate listing with no fee set (free, as today).
-   *  The listing stays unpublished until the fee is paid AND the owner
-   *  approves it — reviewAd refuses to approve while listingFee > 0
-   *  and paymentStatus !== 'paid'. */
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) listingFee?: number | null;
-  /** R35 (D-01) — the listing-fee receipt, mirroring the order/booking
-   *  receipt pattern (receiptNumber — the single column above — +
-   *  method + amount on the record, plus a PaymentReceipt row with
-   *  kind='ad'). */
-  @Column({ type: 'varchar', nullable: true }) receiptMethod?: string | null;
-  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) receiptAmount?: number | null;
-  @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
-  @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
   /** Payment recorded at creation (Ahmed 2026-11-26: the customer pays
    *  while creating the ad; the ad appears ONLY after owner approval).
    *  No gateway is connected — this is the manual/direct payment record
