@@ -224,7 +224,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     const SEED_NAME: Record<string, string> = {
       education: 'مركز التفوق التعليمي',
       'home-services': 'أبو يوسف — كهرباء وصيانة',
-      events: 'قاعة ليالينا للأفراح',
+      events: 'استوديو النجم للتصوير', // NB: قاعة ليالينا has NO products (sells the hall resource, not products)
       transport: 'النور لنقل الأثاث',
       shops: 'العطور الملكية',
     };
