@@ -29777,9 +29777,9 @@ function mailDiagHTML(){
   var h = '<section id="mail-diag" class="card form-card" style="max-width:760px;margin-top:16px"><h3 style="margin:0 0 4px">تشخيص البريد <span class="demo-badge">للمالك بس</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">حالة نقل البريد الذي تُرسَل به أكواد التفعيل — الفحص لا يرسل أي بريد، ولا يعرض هنا أي سر أو توكن؛ النقل وحالته بس.</p>';
   if(typeof W4 !== 'undefined' && W4 && W4._mailDiagLoading && !d){
-    h += '<div class="empty">جاري فحص نقل البريد…</div>';
+    h += '<div class="empty">جارٍ فحص نقل البريد…</div>';
   } else if(typeof W4 !== 'undefined' && W4 && W4.mailDiagError){
-    h += '<div class="notice notice-red">'+icon('x')+'<span><b>ماقدرناش نفحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
+    h += '<div class="notice notice-red">'+icon('x')+'<span><b>تعذّر فحص نقل البريد.</b><br />لم يصل رد من المنصة — تحقق من الاتصال وبعدين أعد المحاولة.</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="w4LoadMailDiag()">إعادة المحاولة</button></div>';
   } else if(d){
     var transportAr = d.transport === 'gmail-api' ? 'Gmail API' : (d.transport === 'smtp' ? 'SMTP' : 'لا يوجد نقل مهيأ');
@@ -38668,7 +38668,7 @@ function w11SubmitDeliverJoin(){
       /* R35 (Fees D6): the w11 modal promises the request is NOT sent without
          location permission — the old code warned and posted anyway (with
          gpsAcknowledged: true). Return early: nothing is sent. */
-      var msg = 'الطلب ماتبعتش: إذن الموقع (GPS) مرفوض أو مش مفعّل — فعّل إذن الموقع من إعدادات المتصفح وابعت الطلب تاني؛ من غير الموقع مش هيشوفك صاحب النشاط كأقرب مسؤول توصيل ومش هتوصلك طلبات.';
+      var msg = 'لم يُرسَل طلبك: إذن الموقع (GPS) مرفوض أو غير مفعّل — فعّل إذن الموقع من إعدادات المتصفح ثم أعد إرسال الطلب؛ بدون الموقع لن يراك صاحب النشاط كأقرب مسؤول توصيل ولن تصلك طلبات.';
       if(errBox) errBox.innerHTML = '<div class="notice notice-red" style="margin-top:10px">' + icon('pin') + '<span>' + msg + '</span></div>';
       toast(msg, true);
       return;
