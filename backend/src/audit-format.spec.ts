@@ -12,6 +12,13 @@ describe('audit-format — Cairo timestamp (F12c)', () => {
     expect(formatCairoDateTime('2026-12-07T15:19:00.000Z'))
       .toBe('2026-12-07 17:19');
   });
+  it('follows Cairo DST: +03 in July, +02 in December', () => {
+    // Same 01:29 UTC instant — 04:29 in July (DST), 03:29 in December.
+    expect(formatCairoDateTime(new Date('2026-07-09T01:29:00.000Z')))
+      .toBe('2026-07-09 04:29');
+    expect(formatCairoDateTime(new Date('2026-12-09T01:29:00.000Z')))
+      .toBe('2026-12-09 03:29');
+  });
   it('midnight stays on the same Cairo day (no 24:00)', () => {
     expect(formatCairoDateTime(new Date('2026-12-07T22:00:00.000Z')))
       .toBe('2026-12-08 00:00');

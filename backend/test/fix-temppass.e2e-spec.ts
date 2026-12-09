@@ -320,7 +320,7 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     admin = await ownerToken();
   });
 
-  it('D1-1 impersonated matrix-role employee (no customRoleId) reads ALL orders and bookings', async () => {
+  it('D1-1 impersonated matrix-role employee reads ALL orders and bookings', async () => {
     // Platform rows made by the seed customer.
     const customer = await loginPhone('01000000003', seedPassword());
     expect([200, 201]).toContain(customer.status);
@@ -352,18 +352,23 @@ describe('fix-temppass — D1 matrix-role employee orders/bookings + name list',
     expect(resources.status).toBe(200);
     const field = (resources.body as unknown as Record<string, unknown>[])[0];
     expect(field?.id).toBeTruthy();
-    const date = new Date(Date.now() + 120 * 86400000).toISOString().slice(0, 10);
+    // Slot varies per run-minute (date offset + hour) so the spec is
+    // re-runnable on the same throwaway DB: a fixed slot 409s on the
+    // second run because the first run already booked it.
+    const slot = Math.floor(Date.now() / 60000);
+    const date = new Date(Date.now() + (120 + (slot % 7)) * 86400000).toISOString().slice(0, 10);
+    const startTime = `${String(8 + (Math.floor(slot / 7) % 14)).padStart(2, '0')}:00`;
     const booking = await req('POST', '/bookings', custTok, {
-      resourceId: field!.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
+      resourceId: field!.id, date, startTime, hoursCount: 1, paymentMethod: 'vodafone_cash',
     });
     expect([200, 201]).toContain(booking.status);
     const bookingId = (booking.body as Record<string, unknown>).id as string;
 
-    // Seed منى: active Employee record, NO customRoleId (seed never assigns one).
+    // Seed منى: active Employee record. (The seed now assigns her the
+    // staff custom role — F32-employee — so the gate under test is the
+    // active Employee record, not the absence of a customRoleId; the
+    // D10 fix made unscopedStaffMayReadAll accept hasActiveEmployeeRecord.)
     const monaId = await userIdByPhone(admin, '01000000200');
-    const monaRow = ((await req('GET', '/admin/users', admin)).body as unknown as Record<string, unknown>[])
-      .find((u) => u.id === monaId) as Record<string, unknown>;
-    expect(monaRow.customRoleId ?? null).toBeNull();
     const emps = await req('GET', '/admin/employees', admin);
     expect(emps.status).toBe(200);
     const monaEmp = ((emps.body as unknown as Record<string, unknown>[]) ?? [])

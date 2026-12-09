@@ -21,6 +21,10 @@
 //    WARNING only (Ahmed, explicit: «لو مختلف ميرفضش الطلب لكن يدي
 //    تنبيه للتاجر») — the payment and the order proceed normally and the
 //    vendor decides manually; the owner sees the warning too.
+//  - Part-B (بند 3): the same WARNING ONLY rule for the SENDER name —
+//    when the OCR-read sender on the receipt does not fuzzy-match the
+//    customer's account name, the vendor (and owner) get a warning and
+//    the order is NEVER rejected for the name alone.
 import { createHash } from 'crypto';
 import { lookup as dnsLookup } from 'dns';
 import { isIP } from 'net';
@@ -127,6 +131,46 @@ export function extractReceiptPayee(
     if (ipa) out.number = ipa[1];
   }
   return out.name || out.number ? out : null;
+}
+
+/** Part-B (بند 3) — Extract the SENDER (payer) from OCR text: the
+ *  name near a sender label. Mirrors extractReceiptPayee; the labels
+ *  cover the receipt layouts seen live (Vodafone Cash / InstaPay
+ *  screenshots: «من: …» / «المرسل: …» / «From: …» / «Sender: …»).
+ *  Returns null when nothing sender-like is found. */
+export function extractReceiptSender(
+  ocrText: string,
+): { name?: string } | null {
+  if (!ocrText || typeof ocrText !== 'string') return null;
+  const text = normalizeOcrDigits(ocrText);
+  const nameRe =
+    /(?:من|المرسل|اسم المرسل|إسم المرسل|from|sender|sent by|paid by)\s*[:#\-–—]?\s*([^\n,؛;]{2,60})/i;
+  const nm = nameRe.exec(text);
+  if (!nm) return null;
+  const name = nm[1].replace(/[\d:()[\]]+$/g, '').replace(/\s+/g, ' ').trim();
+  return name && name.length >= 2 ? { name } : null;
+}
+
+/** Part-B (بند 3) — Sender-vs-customer check (WARNING ONLY, never a
+ *  rejection — same standing rule as the payee mismatch: «لو مختلف
+ *  ميرفضش الطلب لكن يدي تنبيه للتاجر»). The OCR-read sender name is
+ *  fuzzy-matched against the customer's account name with the same
+ *  S4 helpers (token overlap / transliteration / Arabic↔Latin
+ *  initials). No sender found in the OCR text → no warning (the
+ *  receipt may be number-only); an empty customer name → no warning
+ *  either. Returns { mismatch, senderName } — senderName is the
+ *  OCR-read name, kept for display in the vendor warning. */
+export function checkReceiptSenderName(
+  customerName: string | null | undefined,
+  ocrText: string | null | undefined,
+): { mismatch: boolean; senderName: string | null } {
+  const sender = ocrText ? extractReceiptSender(ocrText) : null;
+  if (!sender?.name || !customerName || !customerName.trim()) {
+    return { mismatch: false, senderName: sender?.name ?? null };
+  }
+  return namesMatch(customerName, sender.name)
+    ? { mismatch: false, senderName: sender.name }
+    : { mismatch: true, senderName: sender.name };
 }
 
 // ---------------------------------------------------------------------------

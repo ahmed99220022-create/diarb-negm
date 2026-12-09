@@ -2278,6 +2278,17 @@ export class PaymentReceipt {
    *  mismatch reason (e.g. 'name_mismatch' / 'number_mismatch'). */
   @Column({ default: false }) payeeMismatch!: boolean;
   @Column({ type: 'varchar', nullable: true }) payeeMismatchDetail?: string | null;
+  /** Part-B (بند 3) — WARNING ONLY, same standing rule as the payee
+   *  mismatch: the OCR-read SENDER name on the receipt does not
+   *  fuzzy-match the customer's account name (namesMatch in
+   *  receipt-antifraud.ts: tokens / transliteration / Arabic↔Latin
+   *  initials). The order is NEVER rejected for the name alone; the
+   *  vendor (and owner) see the warning in the pending row and in the
+   *  receipt details. senderMismatchDetail holds the OCR-read sender
+   *  name as-is, so the reviewer sees WHAT was read. Added by
+   *  synchronize (house style, no SQL migration). */
+  @Column({ default: false }) senderMismatch!: boolean;
+  @Column({ type: 'varchar', nullable: true }) senderMismatchDetail?: string | null;
   /** S4b — when the owner was last notified about this receipt's
    *  1-hour escalation (guard: the daily task notifies once per
    *  receipt; a manual sweep re-notifies only when the guard is

@@ -66,12 +66,23 @@ describe('frontend RTL/i18n invariants (F32)', () => {
     expect(html).toContain('input[type="tel"],input[type="email"],input[type="url"]{direction:ltr}');
   });
 
-  it('uses Western digits + Cairo time for every displayed date/time', () => {
+  it('uses Western digits + real Cairo time (Africa/Cairo, DST) for every displayed date/time', () => {
     // No bare 'ar-EG' locale in a toLocale* call (Arabic-Indic digits +
     // device timezone); every such call pins ar-EG-u-nu-latn + Africa/Cairo.
     expect(code).not.toMatch(/toLocale\w*\([^)]*'ar-EG'/);
-    expect((code.match(/toLocale\w*\([^)]*'ar-EG-u-nu-latn'/g) || []).length).toBeGreaterThanOrEqual(7);
+    expect((code.match(/toLocale\w*\([^)]*'ar-EG-u-nu-latn'/g) || []).length).toBeGreaterThanOrEqual(4);
     expect(html).toContain("timeZone:'Africa/Cairo'");
+    // Correction 2026-12-09 (Part-B item 6): the clock is real
+    // Africa/Cairo (IANA, DST automatic), NOT a fixed +03 offset —
+    // Cairo is +02 in winter, and a fixed +03 would display one hour
+    // ahead of real Cairo time. No fixed-offset machinery remains.
+    expect(html).not.toContain('W3_PLATFORM_TZ_OFFSET_MS');
+    expect(html).not.toContain('w3ShiftPlus3');
+    // Every displayed time goes through w3FmtCairo / w3FmtCairoDate /
+    // w3FmtCairoTime (all Africa/Cairo now).
+    expect((code.match(/w3FmtCairo\(/g) || []).length).toBeGreaterThanOrEqual(30);
+    expect((code.match(/w3FmtCairoDate\(/g) || []).length).toBeGreaterThanOrEqual(10);
+    expect((code.match(/w3FmtCairoTime\(/g) || []).length).toBeGreaterThanOrEqual(3);
     expect(html).toContain('function dateISO(');
     expect(html).toContain('function cairoToday(');
   });

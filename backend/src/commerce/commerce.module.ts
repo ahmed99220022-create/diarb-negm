@@ -34,7 +34,7 @@ import {
   vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES,
 } from '../entities';
 import {
-  normalizeReceiptRef, extractReceiptPayee, namesMatch, sha256Hex,
+  normalizeReceiptRef, extractReceiptPayee, checkReceiptSenderName, namesMatch, sha256Hex,
   fetchReceiptPhotoBytes, escalationDeadline, isReceiptEscalated,
   RECEIPT_ESCALATION_HOURS, FAKE_RECEIPT_FLAG_STRIKES, FAKE_RECEIPT_LOCK_STRIKES,
   VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
@@ -2032,6 +2032,24 @@ export class CommerceService {
     return { receiptDeadlineAt: deadline, receiptEscalated: isReceiptEscalated(o.receiptSubmittedAt) || !!o.escalationNotifiedAt };
   }
 
+  /** Part-B (بند 3) — warning flags of the latest receipt row for an
+   *  order/booking, for the single-read payloads (the receipt detail
+   *  dialog reads GET /orders/:id or /bookings/:id, not the pending
+   *  queue). The list presenters do NOT call this (the pending queue
+   *  already carries the flags; no N+1). */
+  private async receiptWarningFlags(kind: 'order' | 'booking', id: string) {
+    const row = await this.receipts.findOne({
+      where: kind === 'order' ? { kind: 'order', orderId: id } : { kind: 'booking', bookingId: id },
+      order: { createdAt: 'DESC' },
+    });
+    return {
+      senderMismatch: row?.senderMismatch ?? false,
+      senderMismatchDetail: row?.senderMismatchDetail ?? null,
+      payeeMismatch: row?.payeeMismatch ?? false,
+      payeeMismatchDetail: row?.payeeMismatchDetail ?? null,
+    };
+  }
+
   private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null, vendor?: Vendor | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
@@ -2178,10 +2196,15 @@ export class CommerceService {
     const address = o.addressId ? await this.addresses.findOne({ where: { id: o.addressId } }) : null;
     const _mt = await this.vendorTitlesById(o.vendorId ? [o.vendorId] : []);
     const vendor = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
-    return this.presentOrder(o, customer ?? null, address, {
-      customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
-      merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
-    }, vendor ?? null);  }
+    return {
+      ...(await this.presentOrder(o, customer ?? null, address, {
+        customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
+        merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
+      }, vendor ?? null)),
+      // Part-B (بند 3): receipt warning flags for the detail dialog.
+      ...(await this.receiptWarningFlags('order', o.id)),
+    };
+  }
 
   // ---------------- ORDERS ----------------
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
@@ -4328,6 +4351,11 @@ export class CommerceService {
       ? await this.checkReceiptPayee(orderVendor, input.method, input)
       : { mismatch: false, detail: null, nameMissing: false };
     const customer = await this.users.findOne({ where: { id: user.id } });
+    // Part-B (بند 3) — sender-vs-customer check (WARNING ONLY, never
+    // a rejection): the OCR-read sender name on the receipt vs the
+    // customer's account name, fuzzy (S4 namesMatch). No sender in
+    // the OCR text → no warning.
+    const sender = checkReceiptSenderName(customer?.fullName, input.ocrText);
     await this.saveReceiptRow(this.receipts.create({
       // الطلب المفتوح «اطلب أي حاجة» كاش بس ومرفوض فوق (حارس
       // DIRECT_PAYMENT_METHODS)؛ وهنا الطلب له تاجر لزامًا.
@@ -4337,6 +4365,8 @@ export class CommerceService {
       receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash,
       crossMethodDuplicate, payeeMismatch: payee.mismatch,
       payeeMismatchDetail: payee.detail,
+      senderMismatch: sender.mismatch,
+      senderMismatchDetail: sender.senderName,
       amount: input.amount, status: 'pending',
     }));
     // R60: mirror the photo URL onto the order snapshot alongside the
@@ -4353,7 +4383,7 @@ export class CommerceService {
     await this.orders.save(o);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.receipt_submitted', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash, crossMethodDuplicate, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, amount: input.amount },
+      resourceId: o.id, details: { orderNumber: o.orderNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash, crossMethodDuplicate, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, senderMismatch: sender.mismatch, senderMismatchDetail: sender.senderName, amount: input.amount },
     }));
     const evidence = this.receiptEvidence(input);
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
@@ -4367,19 +4397,23 @@ export class CommerceService {
       const payeeAlert = payee.mismatch
         ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عندك — راجع الإيصال قبل ما تأكد'
         : '';
+      // Part-B (بند 3): sender mismatch — warning only, same rule.
+      const senderAlert = sender.mismatch
+        ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${sender.senderName}» مختلف عن اسم حساب العميل — راجع الإيصال قبل ما تأكد`
+        : '';
       const nameNudge = !payee.mismatch && payee.nameMissing
         ? ' — ملاحظة: كمّل اسم صاحب الحساب في بيانات الدفع عشان النظام يقدر يطابق اسم المستلم في الإيصالات'
         : '';
       await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${payeeAlert}${nameNudge}`,
+        `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) طلب ${o.orderNumber} بقيمة ${input.amount} جنيه ودفع ${evidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${payeeAlert}${senderAlert}${nameNudge}`,
         // F32 (notifs-matrix): the vendor's receipt notice MUST carry
         // amount + reference + method + customer name + phone in `data`
         // too, not just in the body — the bell / pending queue read data.
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' });
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, senderMismatch: sender.mismatch, senderMismatchDetail: sender.senderName, crossMethodDuplicate, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
-        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
-        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, method: input.method, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, crossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
+        `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${sender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${sender.senderName}» مختلف عن اسم حساب العميل` : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
+        { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, method: input.method, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, senderMismatch: sender.mismatch, senderMismatchDetail: sender.senderName, crossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
     }
     return this.presentOrderLoaded(o);
   }
@@ -4609,6 +4643,9 @@ export class CommerceService {
       : { mismatch: false, detail: null, nameMissing: false };
     const vendorId = await this.vendorIdForBooking(bk);
     const customer = await this.users.findOne({ where: { id: user.id } });
+    // Part-B (بند 3) — sender-vs-customer check (WARNING ONLY, never
+    // a rejection): same rule as orders — see submitOrderReceipt.
+    const bkSender = checkReceiptSenderName(customer?.fullName, input.ocrText);
     await this.saveReceiptRow(this.receipts.create({
       kind: 'booking', bookingId: bk.id, userId: user.id, vendorId: vendorId ?? '',
       method: input.method, receiptNumber: input.receiptNumber ?? null,
@@ -4616,6 +4653,8 @@ export class CommerceService {
       receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash: bkReceiptPhotoHash,
       crossMethodDuplicate: bkCrossMethodDuplicate, payeeMismatch: bkPayee.mismatch,
       payeeMismatchDetail: bkPayee.detail,
+      senderMismatch: bkSender.mismatch,
+      senderMismatchDetail: bkSender.senderName,
       amount: input.amount, status: 'pending',
     }));
     // R60: mirror the photo URL onto the booking snapshot; a resubmit
@@ -4630,7 +4669,7 @@ export class CommerceService {
     await this.bookings.save(bk);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.receipt_submitted', resourceType: 'booking',
-      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash: bkReceiptPhotoHash, crossMethodDuplicate: bkCrossMethodDuplicate, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, amount: input.amount },
+      resourceId: bk.id, details: { bookingNumber: bk.bookingNumber, method: input.method, receiptNumber: input.receiptNumber, receiptNumberNorm: normalizeReceiptRef(input.receiptNumber), receiptPhotoUrl: input.receiptPhotoUrl ?? null, receiptPhotoHash: bkReceiptPhotoHash, crossMethodDuplicate: bkCrossMethodDuplicate, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, senderMismatch: bkSender.mismatch, senderMismatchDetail: bkSender.senderName, amount: input.amount },
     }));
     const bkEvidence = this.receiptEvidence(input);
     if (vendorId) {
@@ -4640,18 +4679,22 @@ export class CommerceService {
         const bkPayeeAlert = bkPayee.mismatch
           ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة عندك — راجع الإيصال قبل ما تأكد'
           : '';
+        // Part-B (بند 3): sender mismatch — warning only, same rule.
+        const bkSenderAlert = bkSender.mismatch
+          ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${bkSender.senderName}» مختلف عن اسم حساب العميل — راجع الإيصال قبل ما تأكد`
+          : '';
         const bkNameNudge = !bkPayee.mismatch && bkPayee.nameMissing
           ? ' — ملاحظة: كمّل اسم صاحب الحساب في بيانات الدفع عشان النظام يقدر يطابق اسم المستلم في الإيصالات'
           : '';
         await this.notify(v.ownerId, 'payment', 'إيصال دفع جديد',
-          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkNameNudge}`,
+          `${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)} (${customer?.phone ?? ''}) حجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ودفع ${bkEvidence.phrase} من خلال ${this.paymentMethodAr(input.method)} — راجع الإيصال وأكّد الاستلام${bkPayeeAlert}${bkSenderAlert}${bkNameNudge}`,
           // F32 (notifs-matrix): same payload rule as orders — amount +
           // reference + method + customer name + phone in `data` too.
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, senderMismatch: bkSender.mismatch, senderMismatchDetail: bkSender.senderName, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
-          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
-          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, method: input.method, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
+          `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkSender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${bkSender.senderName}» مختلف عن اسم حساب العميل` : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
+          { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: input.receiptNumber, receiptPhotoUrl: input.receiptPhotoUrl ?? null, amount: input.amount, method: input.method, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, senderMismatch: bkSender.mismatch, senderMismatchDetail: bkSender.senderName, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' }, [v.ownerId]);
       }
     }
     return this.presentBookingLoaded(bk);
@@ -4799,31 +4842,44 @@ export class CommerceService {
    *  مقابل وسيط المنصة. تاجر قراراته ≥ 5 ومعدل رفضه > ضعف الوسيط
    *  يتحط في قائمة مراجعة المالك — بلا عقوبة تلقائية ولا وقف تلقائي،
    *  المالك هو اللي يراجع ويقرر. القرارات من سجل التدقيق (كل تأكيد/
-   *  رفض إيصال طلب سطر فيه) فالعدد تاريخي كامل لا آخر حالة فقط.
-   *  الوسيط 0 (محدش بيرفض) يعني أي معدل > 0 إشارة. */
+   *  رفض إيصال طلب أو حجز سطر فيه) فالعدد تاريخي كامل لا آخر حالة
+   *  فقط. الوسيط 0 (محدش بيرفض) يعني أي معدل > 0 إشارة.
+   *  Part-B D5: قرارات إيصالات الحجوزات (booking.receipt_*) كانت
+   *  مستبعدة — رفض إيصال حجز فعلي لم يظهر في القائمة أبدًا. */
   async receiptRejectReview(user: AuthedUser) {
     await this.assertOwner(user);
     const rows = await this.audit.find({
-      where: { action: In(['order.receipt_confirmed', 'order.receipt_rejected']) },
+      where: { action: In(['order.receipt_confirmed', 'order.receipt_rejected', 'booking.receipt_confirmed', 'booking.receipt_rejected']) },
       order: { createdAt: 'DESC' },
     });
-    const orderIds = [...new Set(rows.map((r) => r.resourceId).filter((x): x is string => !!x))];
+    const orderIds = [...new Set(rows.filter((r) => r.action.startsWith('order.')).map((r) => r.resourceId).filter((x): x is string => !!x))];
+    const bookingIds = [...new Set(rows.filter((r) => r.action.startsWith('booking.')).map((r) => r.resourceId).filter((x): x is string => !!x))];
     const orders = orderIds.length
       ? await this.orders.find({ where: orderIds.map((id) => ({ id })) })
       : [];
+    const bookings = bookingIds.length
+      ? await this.bookings.find({ where: bookingIds.map((id) => ({ id })) })
+      : [];
     const vendorByOrder = new Map(orders.map((o) => [o.id, o.vendorId]));
-    const vendorIds = [...new Set(orders.map((o) => o.vendorId).filter((x): x is string => !!x))];
+    const vendorByBooking = new Map<string, string>();
+    for (const b of bookings) {
+      const vid = await this.vendorIdForBooking(b);
+      if (vid) vendorByBooking.set(b.id, vid);
+    }
+    const vendorIds = [...new Set([...orders.map((o) => o.vendorId), ...vendorByBooking.values()].filter((x): x is string => !!x))];
     const vendors = vendorIds.length
       ? await this.vendors.find({ where: vendorIds.map((id) => ({ id })) })
       : [];
     const vendorById = new Map(vendors.map((v) => [v.id, v]));
     const stats = new Map<string, { decisions: number; rejected: number; confirmed: number }>();
     for (const r of rows) {
-      const vid = r.resourceId ? vendorByOrder.get(r.resourceId) : undefined;
+      const vid = r.resourceId
+        ? (r.action.startsWith('booking.') ? vendorByBooking.get(r.resourceId) : vendorByOrder.get(r.resourceId))
+        : undefined;
       if (!vid) continue;
       const st = stats.get(vid) ?? { decisions: 0, rejected: 0, confirmed: 0 };
       st.decisions += 1;
-      if (r.action === 'order.receipt_rejected') st.rejected += 1;
+      if (r.action === 'order.receipt_rejected' || r.action === 'booking.receipt_rejected') st.rejected += 1;
       else st.confirmed += 1;
       stats.set(vid, st);
     }
@@ -5067,6 +5123,12 @@ export class CommerceService {
         // (warning only — the vendor decides; see checkReceiptPayee).
         payeeMismatch: r.payeeMismatch ?? false,
         payeeMismatchDetail: r.payeeMismatchDetail ?? null,
+        // Part-B (بند 3) — sender warning: the OCR sender name on the
+        // receipt does not fuzzy-match the customer's account name
+        // (warning only — the order is never rejected for the name
+        // alone; senderMismatchDetail is the OCR-read sender name).
+        senderMismatch: r.senderMismatch ?? false,
+        senderMismatchDetail: r.senderMismatchDetail ?? null,
         // S4b — 1-hour vendor reply deadline (Ahmed: «ساعة مش ٢٤»):
         // the deadline is submittedAt + 1h; `receiptEscalated` is
         // true once the hour passed with the receipt still pending
@@ -8136,10 +8198,14 @@ export class CommerceService {
     // single read carries customerAddress too.
     const _mt = await this.vendorTitlesById([b.vendorId ?? r?.vendorId ?? ''].filter(Boolean));
     const bVendor = b.vendorId || r?.vendorId ? await this.vendors.findOne({ where: { id: b.vendorId ?? r?.vendorId ?? '' } }) : null;
-    return this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null), {
-      customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
-      merchantTitle: _mt.get(b.vendorId ?? r?.vendorId ?? '') ?? null,
-    }, bVendor ?? null);
+    return {
+      ...(await this.presentBooking(b, r, product ?? null, customer?.fullName ?? null, customer?.phone ?? null, defaultAddr?.phone ?? null, formatAddressAr(defaultAddr ?? null), {
+        customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
+        merchantTitle: _mt.get(b.vendorId ?? r?.vendorId ?? '') ?? null,
+      }, bVendor ?? null)),
+      // Part-B (بند 3): receipt warning flags for the detail dialog.
+      ...(await this.receiptWarningFlags('booking', b.id)),
+    };
   }
 
   /** Fix round 14 — follow-up state for one patient at one doctor.
