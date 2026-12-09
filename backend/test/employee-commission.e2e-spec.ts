@@ -110,6 +110,7 @@ async function freshEmployee(tag: string) {
 
 const R63_DETAILS = {
   bankAccount: 'EG001234567890123456789',
+  bankName: 'البنك الأهلي المصري',
   bankAccountName: 'محمد أحمد علي حسن',
   wallets: { vodafone: '01001234567', etisalat: '01111234567' },
   walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
@@ -138,6 +139,16 @@ async function makeVendor(owner: { id: string; token: string }, recruiterId: str
     paymentDetails: R63_DETAILS,
   });
   expect(pd.status).toBe(200);
+  // Audit R1-D: بوابة «ادفع الاشتراك الأول» (2026-12-09) — الموافقة
+  // وحدها لا تدفع؛ لازم إيصال أول اشتراك + «تم الاستلام» من المالك
+  // قبل أول نشر. السويت اتكتب 2026-12-08 قبل البوابة، فكان المنتج
+  // بيتنشئ بعد الموافقة مباشرة (400 «ادفع الاشتراك الأول»).
+  const sub = await req('POST', `/subscriptions/vendor/${vendorId}/submit-receipt`, owner.token, {
+    method: 'instapay', receiptNumber: `EMP-COMM-${tag}-${Date.now()}`, amount: 100,
+  });
+  expect([200, 201]).toContain(sub.status);
+  const conf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, {});
+  expect([200, 201]).toContain(conf.status);
   const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
     nameAr: `منتج عمولة ${tag}`, categoryId: rest.id, price: 100, stock: 100000,
   });
