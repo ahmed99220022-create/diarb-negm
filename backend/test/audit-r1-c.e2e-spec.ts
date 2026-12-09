@@ -136,7 +136,9 @@ describe('Audit R1 team C — sections 11-15', () => {
     const owner = await freshUser();
     const pending = await makePendingVendor(owner, cats[section].id, uniqName(`نشاط طلب ${section}`));
     const { status, body } = await approveVendor(pending.id, owner.id, {
-      amountMonthly: opts.amountMonthly ?? 0,
+      // A commission-only vendor takes NO subscription terms (approve 400s
+      // on amountMonthly) — omit the field entirely for that model.
+      ...(opts.revenueModel === 'commission' ? {} : { amountMonthly: opts.amountMonthly ?? 0 }),
       commissionPercent: opts.commissionPercent ?? 0,
       ...(opts.revenueModel ? { revenueModel: opts.revenueModel } : {}),
       categoryId: cats[section].id,
@@ -376,26 +378,85 @@ describe('Audit R1 team C — sections 11-15', () => {
     const rep = await reportLines();
     const line = (rep.lines as any[]).find((l: any) => l.kind === 'order' && l.no === after.body.orderNumber);
     expect(line).toBeTruthy();
-    expect(Number(line.amount ?? line.total)).toBe(Number(after.body.total));
+    // Report reconciliation (DB row: total=120, deliveryFee=15, cashOnDeliveryFee=15):
+    // itemsAmount == order total, paidOnline == order total; the line's
+    // headline `amount`/`gross` ADD the delivery fee (135) — the customer's
+    // total outlay (120 online + 15 cash fee to the courier).
+    expect(Number(line.itemsAmount)).toBe(Number(after.body.total));
     expect(Number(line.paidOnline ?? 0)).toBe(Number(after.body.total));
+    expect(Number(line.amount)).toBe(Number(after.body.total) + Number(after.body.deliveryFee ?? 15));
+    expect(Number(line.deliveryFee)).toBe(Number(after.body.deliveryFee ?? 15));
     expect(line.counterparty ?? line.customerName ?? '').toBeTruthy();
   });
 
-  it('C2 — education order (cash_on_delivery): create -> confirm-cash -> paid; report paidCash', async () => {
-    const { vendor, product } = await makeOrderingVendor('education', { amountMonthly: 0, price: 80 });
-    const order = await makeOrder(vendor.id, product.id, 'cash_on_delivery');
-    const c = await req('POST', `/orders/${order.id}/confirm-cash`, admin);
+  // DESIGN (verified in code + probes, run 4): education / home-services /
+  // transport do NOT sell through the cart — POST /orders on them is 400
+  // "هذا القسم بلا دفع داخل التطبيق". They sell through SERVICE BOOKINGS
+  // (POST /bookings/service). The 400 message is misleading copy (the
+  // section DOES take in-app payment — via booking), recorded as finding
+  // F-C2 in the report; the behaviour itself (cart closed, booking open)
+  // is the documented design (createOrder comment + ORDER_CATEGORY_SLUGS).
+  async function makeServiceBooking(vendorId: string, productId: string, paymentMethod = 'instapay', timeSlot = 'morning') {
+    const { status, body } = await req('POST', '/bookings/service', customer.token, {
+      vendorId, productId, date: datePlus(30), timeSlot, paymentMethod, notes: 'تدقيق جولة1',
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.id).toBeTruthy();
+    createdBookingIds.push(body.id as string);
+    return body;
+  }
+  async function payBooking(booking: any, method = 'instapay') {
+    const s = await req('POST', `/bookings/${booking.id}/receipt`, customer.token, {
+      method, receiptNumber: `AUD-C-BK-${Date.now()}-${nameSeq++}`, amount: Number(booking.totalPrice),
+    });
+    expect([200, 201]).toContain(s.status);
+    const c = await req('POST', `/bookings/${booking.id}/confirm-receipt`, admin, {});
     expect([200, 201]).toContain(c.status);
-    const after = await req('GET', `/orders/${order.id}`, admin);
+    return c.body;
+  }
+
+  it('C2 — education sells via SERVICE booking (lesson): create -> receipt -> confirm -> paid; report matches; cart order is 400', async () => {
+    const { vendor, product } = await makeOrderingVendor('education', { amountMonthly: 0, price: 80 });
+    const cart = await req('POST', '/orders', customer.token, {
+      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect(cart.status).toBe(400);
+    expect(String(cart.body.message ?? '')).toMatch(/بلا دفع داخل التطبيق/);
+    const bk = await makeServiceBooking(vendor.id, product.id, 'instapay', '15:00');
+    expect(Number(bk.totalPrice)).toBe(80);
+    await payBooking(bk, 'instapay');
+    const after = await req('GET', `/bookings/${bk.id}`, admin);
+    expect(after.body.status).toBe('confirmed');
     expect(after.body.paymentStatus).toBe('paid');
     const rep = await reportLines();
-    const line = (rep.lines as any[]).find((l: any) => l.kind === 'order' && l.no === after.body.orderNumber);
+    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
     expect(line).toBeTruthy();
-    expect(Number(line.paidCash ?? 0)).toBe(Number(after.body.total));
+    expect(Number(line.paidOnline ?? 0)).toBe(80);
+    expect(Number(line.amount)).toBe(80);
   });
 
-  it('C3 — home-services order: edit before vendor confirm works; cancel works; cancelled is terminal', async () => {
-    const { vendor, product, extras } = await makeOrderingVendor('home-services', { amountMonthly: 0, price: 200, extraProducts: 1 });
+  it('C3 — home-services service booking: pay -> paid + report; second same-day job allowed (no slot conflict); unpaid cancel works', async () => {
+    const { vendor, product } = await makeOrderingVendor('home-services', { amountMonthly: 0, price: 200 });
+    const bk = await makeServiceBooking(vendor.id, product.id, 'instapay');
+    await payBooking(bk, 'instapay');
+    const after = await req('GET', `/bookings/${bk.id}`, admin);
+    expect(after.body.paymentStatus).toBe('paid');
+    const rep = await reportLines();
+    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
+    expect(line).toBeTruthy();
+    expect(Number(line.paidOnline ?? 0)).toBe(200);
+    // A service vendor takes several jobs a day: same date + slot is fine.
+    const bk2 = await makeServiceBooking(vendor.id, product.id, 'instapay');
+    expect(bk2.id).toBeTruthy();
+    const cancelled = await req('POST', `/bookings/${bk2.id}/cancel`, customer.token, {});
+    expect([200, 201]).toContain(cancelled.status);
+    const after2 = await req('GET', `/bookings/${bk2.id}`, admin);
+    expect(after2.body.status).toBe('cancelled');
+  });
+
+  it('C3b — order edit before vendor confirm (shops COD): edit works; cancel works; edit after cancel 400', async () => {
+    const { vendor, product, extras } = await makeOrderingVendor('shops', { amountMonthly: 0, price: 200, extraProducts: 1 });
     const other = extras[0];
     const order = await makeOrder(vendor.id, product.id, 'cash_on_delivery');
     const edited = await req('POST', `/orders/${order.id}/edit`, customer.token, {
@@ -420,12 +481,17 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(status).toBe(400);
   });
 
-  it('C5 — transport order (delivery): create -> receipt -> confirm -> paid', async () => {
+  it('C5 — transport sells via SERVICE booking: create -> receipt -> confirm -> paid; report matches', async () => {
     const { vendor, product } = await makeOrderingVendor('transport', { amountMonthly: 0, price: 600 });
-    const order = await makeOrder(vendor.id, product.id, 'instapay');
-    await payOrder(order, 'instapay');
-    const after = await req('GET', `/orders/${order.id}`, admin);
+    const bk = await makeServiceBooking(vendor.id, product.id, 'instapay');
+    expect(Number(bk.totalPrice)).toBe(600);
+    await payBooking(bk, 'instapay');
+    const after = await req('GET', `/bookings/${bk.id}`, admin);
     expect(after.body.paymentStatus).toBe('paid');
+    const rep = await reportLines();
+    const line = (rep.lines as any[]).find((l: any) => l.kind === 'booking' && l.no === after.body.bookingNumber);
+    expect(line).toBeTruthy();
+    expect(Number(line.paidOnline ?? 0)).toBe(600);
   });
 
   it('C6 — seeded shops vendor is orderable with the method it DOES offer (cash_on_delivery)', async () => {
@@ -514,13 +580,19 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(row.status).toBe('pending');
   });
 
-  it('D4 — education lesson booking (seeded lesson resource): create works inside lesson hours', async () => {
+  it('D4 — education lesson booking (seeded lesson resource): prepaid only; instapay creates inside lesson hours', async () => {
     const res = await get('/resources?type=lesson', customer.token);
     expect(res.status).toBe(200);
     const lesson = (res.body as any[]).find((x: any) => x.nameAr === 'حصص مركز التفوق التعليمي');
     expect(lesson).toBeTruthy();
-    const { status, body } = await req('POST', '/bookings', customer.token, {
+    // Bookings are prepaid only: cash_on_site / cash_on_delivery -> 400.
+    const cash = await req('POST', '/bookings', customer.token, {
       resourceId: lesson.id, date: datePlus(48), startTime: '15:00', hoursCount: 1, paymentMethod: 'cash_on_site',
+    });
+    expect(cash.status).toBe(400);
+    expect(String(cash.body.message ?? '')).toMatch(/prepaid only/);
+    const { status, body } = await req('POST', '/bookings', customer.token, {
+      resourceId: lesson.id, date: datePlus(48), startTime: '15:00', hoursCount: 1, paymentMethod: 'instapay',
     });
     expect([200, 201]).toContain(status);
     createdBookingIds.push(body.id as string);
@@ -759,13 +831,13 @@ describe('Audit R1 team C — sections 11-15', () => {
       enabledPaymentMethods: BANK_ENABLED,
     });
     expect(noHolder.status).toBe(400);
-    expect(String(noHolder.body.message ?? '')).toMatch(/bank_transfer.*account-holder name/);
+    expect(String(noHolder.body.message ?? '')).toMatch(/bank_transfer.*اسم صاحب الحساب/);
     const noBankName = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
       paymentDetails: { bankAccount: BANK_NO, bankAccountName: HOLDER },
       enabledPaymentMethods: BANK_ENABLED,
     });
     expect(noBankName.status).toBe(400);
-    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*bank name/);
+    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*اسم البنك/);
     const ok = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
       paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER },
       enabledPaymentMethods: BANK_ENABLED,
