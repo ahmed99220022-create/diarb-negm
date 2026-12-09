@@ -85,20 +85,22 @@ describe('coerceBookingCapacity (أحمد 2026-12-09 — تحقق السعة)', 
 });
 
 describe('isNoPaymentCategorySlug (أحمد 2026-12-09 — أقسام بلا دفع)', () => {
-  it('the five no-payment sections are exactly real-estate/jobs/government/classifieds/news', () => {
+  it('the six no-payment sections are exactly real-estate/jobs/government/classifieds/news/cars', () => {
     expect([...NO_PAYMENT_CATEGORY_SLUGS].sort()).toEqual(
-      ['classifieds', 'government', 'jobs', 'news', 'real-estate'],
+      ['cars', 'classifieds', 'government', 'jobs', 'news', 'real-estate'],
     );
     for (const slug of NO_PAYMENT_CATEGORY_SLUGS) {
       expect(isNoPaymentCategorySlug(slug)).toBe(true);
       expect(isOrderCategorySlug(slug)).toBe(false);
     }
   });
-  it('payment sections are not no-payment (cars sale is not orderable either)', () => {
+  it('payment sections are not no-payment (cars is no-payment but not orderable either)', () => {
     for (const slug of ['sports', 'restaurants', 'doctors', 'education', 'home-services', 'transport', 'events', 'outings']) {
       expect(isNoPaymentCategorySlug(slug)).toBe(false);
     }
-    expect(isNoPaymentCategorySlug('cars')).toBe(false);
+    // أحمد 2026-12-09 «حتى الصيانة زيها برده»: قسم السيارات كله
+    // (بيع + صيانة) بلا دفع — لكنه برضه مش في أقسام الطلبات الست.
+    expect(isNoPaymentCategorySlug('cars')).toBe(true);
     expect(isOrderCategorySlug('cars')).toBe(false);
     expect(isNoPaymentCategorySlug(null)).toBe(false);
     expect(isNoPaymentCategorySlug(undefined)).toBe(false);

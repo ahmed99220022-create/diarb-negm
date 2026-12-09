@@ -7155,6 +7155,11 @@ export class CommerceService {
     if (isNoPaymentCategorySlug(await vendorCategorySlug(v, this.categories))) {
       throw new BadRequestException('هذا القسم بلا حجز داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
     }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): المورد القابل للحجز في
+    // قسم نشاطه بس.
+    if (dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المورد لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
+    }
     const { dayPricePerUnit, followupCount: _lcCount, followupPrices: _lcPrices, doctorSettings: _nestedSettings, ...rest } = dto as CreateResourceDto & { dayPricePerUnit?: number; doctorSettings?: Record<string, unknown> };
     // dayPricePerUnit is an alias for pricePerUnit (the day rate) — the
     // resource stores ONE day price, never two.
@@ -7192,6 +7197,10 @@ export class CommerceService {
     if (!r) throw new NotFoundException('Resource not found');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('Not your resource');
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل مورد لقسم تاني مرفوض.
+    if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
+    }
     if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('Price must be >= 0');
     if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null && dto.dayPricePerUnit < 0) {
       throw new BadRequestException('Day price must be >= 0');
@@ -8714,9 +8723,10 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no service bookings
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
-    // أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع): حجز خدمة لتاجر
-    // في قسم بلا دفع مرفوض (عقارات/وظائف/حكومية/مبوبة/أخبار).
-    // صيانة السيارات مش في القايمة — حجزها مدفوع مقصود.
+    // أحمد 2026-12-09 (3 تعديلات + تعديل الصيانة — أقسام بلا دفع):
+    // حجز خدمة لتاجر في قسم بلا دفع مرفوض (عقارات/وظائف/حكومية/
+    // مبوبة/أخبار/سيارات بيعًا وصيانةً — «حتى الصيانة زيها برده»).
+    // صيانة المنازل (home-services) مش في القايمة — حجزها مدفوع مقصود.
     if (isNoPaymentCategorySlug(await vendorCategorySlug(vendor, this.categories))) {
       throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
     }

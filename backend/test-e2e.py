@@ -1930,14 +1930,17 @@ check("W2 exactly ONE audit row for the heavy delete (no duplicate cascade ran)"
 # stock is readable afterwards). Orders are never cancelled here, so
 # stockRestored stays false and the restore must equal the ordered qty.
 s, _w2_seed_vendors = call("GET", "/vendors", admin)
-_w2_seed_vid = next((v["id"] for v in (_w2_seed_vendors or []) if v.get("ownerId") == vendor_id
+_w2_seed_vendor = next((v for v in (_w2_seed_vendors or []) if v.get("ownerId") == vendor_id
                     and ((v.get("paymentDetails") or {}).get("wallets") or {}).get("vodafone")), None)
-assert _w2_seed_vid, f"w2 seed vendor not found in {str(_w2_seed_vendors)[:200]}"
+assert _w2_seed_vendor, f"w2 seed vendor not found in {str(_w2_seed_vendors)[:200]}"
+_w2_seed_vid = _w2_seed_vendor["id"]
 # Dedicated high-stock product on the seed vendor (seed products only
 # carry stock 12–100 — too small for 25 x qty 2, and shared with other
 # checks). Created + deleted by this snippet; the seed vendor owns it.
+# أحمد 2026-12-09 (قسم واحد لكل تاجر): المنتج لازم يكون في قسم
+# نشاط التاجر — فئة التاجر نفسه، مش cats[1] العامة.
 s, _w2_seed_prod = call("POST", f"/vendors/{_w2_seed_vid}/products", vendor,
-                        {"nameAr": "منتج مخزون W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
+                        {"nameAr": "منتج مخزون W2", "categoryId": _w2_seed_vendor["categoryId"], "price": 50, "stock": 100000})
 assert s in (200, 201) and _w2_seed_prod.get("id"), f"w2 stock product -> {s} {_w2_seed_prod}"
 _w2_stock_tok, _w2_stock_uid, _w2_stock_mail = w2_mk_email_user("w2stock", "عميل مخزون W2")
 _w2_stock_before = _w2_seed_prod["stock"]
@@ -9147,21 +9150,22 @@ check("R35 approving an unpaid ad is refused (400, D-05 gate)", s == 400, _r35_g
 s, _b = call("DELETE", f"/ads/{_r35_g['id']}", admin)
 check("R35 gate-test ad cleaned up", s == 200 and _b.get("deleted") is True, _b)
 
-# N46: approve with categoryIds -> sibling vendor created in the 2nd section
+# N46 (أحمد 2026-12-09 — قسم واحد لكل تاجر): الاعتماد متعدد الأقسام
+# أُلغي — approve مع categoryIds (قسمين) يترفض 400، والتاجر يفضل
+# pending، ومفيش صف أخ في القسم التاني.
 _r35_n46_tok, _r35_n46_uid, _r35_n46_mail = _mk_email_user("r35n46", "صاحب نشاط اختبار R35 N46")
 _r35_cat1 = cats[1]["id"]
 _r35_cat2 = next(c["id"] for c in cats if c["id"] != _r35_cat1 and c.get("slug") not in ("news",))
 s, _r35_n46v = call("POST", "/vendors", _r35_n46_tok, {"nameAr": "نشاط اختبار R35 N46", "categoryId": _r35_cat1, "city": "ديرب نجم"})
 check("R35 N46 join request created pending", s in (200, 201) and _r35_n46v.get("status") == "pending", _r35_n46v)
-s, _r35_n46a = call("POST", f"/vendors/{_r35_n46v['id']}/approve", admin, {"ownerId": _r35_n46_uid, "amountMonthly": 100, "commissionPercent": 0, "categoryId": _r35_cat1, "categoryIds": [_r35_cat1, _r35_cat2]})  # R36 D-8: the 2nd section may be booking-only, commission must be 0
-check("R35 N46 approve with categoryIds returns extraVendorIds", s in (200, 201) and len(_r35_n46a.get("extraVendorIds") or []) == 1, _r35_n46a)
-_r35_xid = (_r35_n46a.get("extraVendorIds") or [None])[0]
-s, _r35_xv = call("GET", f"/vendors/{_r35_xid}", admin) if _r35_xid else (404, {})
-check("R35 N46 sibling vendor approved in the 2nd section", s == 200 and _r35_xv.get("status") == "approved" and _r35_xv.get("categoryId") == _r35_cat2, _r35_xv)
-for _vid in (_r35_n46v["id"], _r35_xid):
-    if _vid:
-        s, _b = call("DELETE", f"/vendors/{_vid}", admin)
-check("R35 N46 probe vendors cleaned up", s == 200 and _b.get("deleted") is True, _b)
+s, _r35_n46a = call("POST", f"/vendors/{_r35_n46v['id']}/approve", admin, {"ownerId": _r35_n46_uid, "amountMonthly": 100, "commissionPercent": 0, "categoryId": _r35_cat1, "categoryIds": [_r35_cat1, _r35_cat2]})
+check("R35 N46 approve with categoryIds (2 sections) -> 400 one-section", s == 400 and "قسم واحد" in str(_r35_n46a.get("message") or ""), _r35_n46a)
+s, _r35_n46v2 = call("GET", f"/vendors/{_r35_n46v['id']}", admin)
+check("R35 N46 vendor stays pending after refused multi-section approve", s == 200 and _r35_n46v2.get("status") == "pending", _r35_n46v2)
+s, _r35_n46all = call("GET", "/vendors", admin)
+check("R35 N46 no sibling vendor created in the 2nd section", s == 200 and len([v for v in (_r35_n46all or []) if v.get("nameAr") == "نشاط اختبار R35 N46"]) == 1, _r35_n46all)
+s, _b = call("DELETE", f"/vendors/{_r35_n46v['id']}", admin)
+check("R35 N46 probe vendor cleaned up", s == 200 and _b.get("deleted") is True, _b)
 s, _b = call("DELETE", f"/admin/users/{_r35_n46_uid}", admin)
 check("R35 N46 probe user cleaned up", s == 200 and _b.get("deleted") is True, _b)
 s, _b = call("DELETE", f"/admin/users/{_r35_uid}", admin)

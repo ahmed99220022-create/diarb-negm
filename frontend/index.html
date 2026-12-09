@@ -5187,6 +5187,12 @@ function r63PaySavedToast(f, onServer){
 }
 function vendorPayDetailsTab(b){
   vendorPayDetails(b.id);
+  /* أحمد 2026-12-09 (أقسام بلا دفع): تاجر في قسم بلا دفع مبيسجّلش
+     بيانات دفع ولا سياسة دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع. */
+  if(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1){
+    return '<section class="card form-card"><h3 style="margin:0 0 4px">بيانات الدفع الخاصة بي</h3>'
+      + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — العميل بيتواصل معاك مباشرة. مفيش بيانات دفع ولا سياسة دفع هنا؛ إيراد المنصة منك اشتراكك/عمولتك حسب تحديد المالك عند الموافقة.</span></div></section>';
+  }
   var enabled = r63EnabledForBiz(b);
   var dig = enabled.filter(function(m){ return m !== 'cash_on_delivery'; });
   var h = '<section class="card form-card"><h3 style="margin:0 0 4px">بيانات الدفع الخاصة بي <span class="demo-badge">تظهر للمستخدم بس في سياق الدفع لطلبك</span></h3>'
@@ -5923,7 +5929,7 @@ function vendorAdsTab(b){
   /* إعلانات النشاط نفسه من قائمة نطاق المستخدم (GET /ads) لا من القائمة العامة */
   var mine = (S.adCampaignsAdmin||[]).filter(function(a){ return a.biz===b.id; });
   if(!mine.length) mine = (S.adCampaigns||[]).filter(function(a){ return a.biz===b.id; });
-  var h = '<div class="notice notice-gold">'+icon('tag')+'<span><b>الإعلان المدفوع اختياري — يظهر موسومًا «إعلان»/«ممول» ولا يختلط بنتائج البحث أو قوائم الأنشطة.</b> اختر باقة وحدّد القسم والمنطقة المستهدفين، وأرسل طلبك للمراجعة. السعر أدناه هو سعر الباقة المعتمد من الإدارة — الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>';
+  var h = '<div class="notice notice-gold">'+icon('tag')+'<span><b>الإعلان المدفوع اختياري — يظهر موسومًا «إعلان»/«ممول» ولا يختلط بنتائج البحث أو قوائم الأنشطة.</b> اختر باقة وحدّد المنطقة المستهدفة — القسم هو قسم نشاطك — وأرسل طلبك للمراجعة. السعر أدناه هو سعر الباقة المعتمد من الإدارة — الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>';
   h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">طلب إعلان جديد</h3>'
     + '<p class="small muted" style="margin:0 0 12px">الباقة تحدد المدة والسعر مع بعض (من جدول باقات الإدارة). الصورة: اكتب اسم ملف بس (مثال: ad-banner-1.jpg) — لا يوجد رفع صور بعد.</p>'
     + '<div class="form-grid">'
@@ -5931,8 +5937,8 @@ function vendorAdsTab(b){
     + '<div class="field"><label for="ar-pkg">الباقة (المدة + السعر)</label><select id="ar-pkg">'
     + pkgs.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join('')
     + '</select></div>'
-    + '<div class="field"><label for="ar-cat">القسم المستهدف (يظهر الإعلان داخله)</label><select id="ar-cat">'
-    + S.cats.map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('')
+    + '<div class="field"><label for="ar-cat">القسم المستهدف — قسم نشاطك بس</label><select id="ar-cat">'
+    + '<option value="'+b.cat+'">'+esc(catOf(b.cat) ? catOf(b.cat).name : b.cat)+'</option>'
     + '</select></div>'
     + '<div class="field"><label for="ar-zone">المنطقة المستهدفة</label><select id="ar-zone">'
     + S.zones.map(function(z){ return '<option value="'+z.id+'">'+esc(z.name)+'</option>'; }).join('')
@@ -16996,7 +17002,7 @@ function renderJoinTab(){
   /* R29 (S1): استعادة مسودة الانضمام المحفوظة قبل بناء النموذج. */
   try{ jrApplyDraft(); }catch(e){}
   var jrSelCats = (JRS.cats && JRS.cats.length) ? JRS.cats.slice() : (JRS.cat ? [JRS.cat] : []);
-  var jrAllCount = (S.cats||[]).filter(function(c){ return c.id!=='news'; }).length;
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): القائمة اختيار واحد بس. */
   /* P6c: re-fetch server state on every visit (throttled inside) — an approval
      granted in another session must show without a reload. */
   try{ if(typeof w16RefreshJoinState === 'function') w16RefreshJoinState(); }catch(e){}
@@ -17058,10 +17064,10 @@ function renderJoinTab(){
       + '<p class="small muted" style="margin:6px 0 0">تقدر تعديل العنوان وبيانات النشاط الآن؛ يبقى الطلب قيد المراجعة حتى يعتمده مالك المنصة، وتضيف منتجاتك بعد الاعتماد.</p>';
   } else {
     h += (w15OwnBiz.length
-      ? '<p class="small" style="margin:0 0 10px"><b>طلب نشاط إضافي:</b> عندك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول. اختر أقسام النشاط الجديد (واحدًا أو أكثر — أو «الكل») وسيصل المالك طلب مستقل لكل قسم.</p>'
+      ? '<p class="small" style="margin:0 0 10px"><b>طلب نشاط إضافي:</b> عندك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول. اختر قسم النشاط الجديد — قسم واحد بس لكل تاجر.</p>'
       : '<p class="small muted" style="margin:0 0 10px">أرسل رسالتك لمالك المنصة: اكتب اسم نشاطك، واختر قسمه من الاختيارات، وحط رقم موبايلك للتواصل معك. وبعد التعاقد معك يفتح لك بنفسه صلاحية النشر على القسم الذي يحدده لك، فتكمل إعداد نشاطك (بيانات النشاط والمنتجات وطرق الدفع) وتنشر منتجاتك في قسمك. لا يوجد أي تحويل تلقائي ولا زر يفعّل البيع ذاتيًا.</p>')
       + '<div class="form-grid"><div class="field"><label for="jrs-biz">اسم نشاطك التجاري *</label><input id="jrs-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(JRS.biz||'')+'" oninput="JRS.biz=this.value; jrSaveDraft()" /></div>'
-      + '<div class="field"><label for="jrs-cat">أقسام نشاطك *</label><select id="jrs-cat" multiple size="6" onmousedown="return w15CatMouseDown(event, this)" onchange="w15AllToggle(this)"><option value="all"'+((jrSelCats.length && jrSelCats.length>=jrAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(jrSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
+      + '<div class="field"><label for="jrs-cat">قسم نشاطك *</label><select id="jrs-cat">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(jrSelCats[0]===c.id?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value; jrSaveDraft()" /></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()">'+esc(JRS.detail||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'sell\')">إرسال طلب الإعلان لمالك المنصة</button></div>';
@@ -17380,11 +17386,11 @@ function ownerGrantToggle(userId, kind){
       return;
     }
     var gsel = document.getElementById('gr-cat-' + userId);
-    var chosen = gsel ? w15SelectedCats(gsel) : [];
-    if(!chosen.length){ toast('اختر قسم النشر الأول', true); return; }
-    var uuids = chosen.map(function(c){ return (S.catUuid && S.catUuid[c]) || ''; }).filter(function(x){ return !!x; });
-    if(!uuids.length){ toast('ماقدرناش نحدّد أقسام النشر على المنصة — حاول مرة أخرى.', true); return; }
-    apiPost('/admin/users/' + userId + '/grant', {kind: 'sell', categoryIds: uuids}).then(function(){ done('فتح المالك صلاحية النشر لـ«' + uname + '» في أقسام: ' + chosen.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + ' — منح يدوي من المالك.'); }).catch(function(e){ w4Err(e); });
+    var chosen = gsel ? gsel.value : '';
+    if(!chosen){ toast('اختر قسم النشر الأول', true); return; }
+    var uuid = (S.catUuid && S.catUuid[chosen]) || '';
+    if(!uuid){ toast('ماقدرناش نحدّد قسم النشر على المنصة — حاول مرة أخرى.', true); return; }
+    apiPost('/admin/users/' + userId + '/grant', {kind: 'sell', categoryId: uuid}).then(function(){ done('فتح المالك صلاحية النشر لـ«' + uname + '» في قسم: ' + (catOf(chosen) ? catOf(chosen).name : chosen) + ' — منح يدوي من المالك.'); }).catch(function(e){ w4Err(e); });
     return;
   }
   if(hasDeliver){
@@ -18150,7 +18156,7 @@ function openAdvertise(){
   /* R29 (S1): استعادة مسودة نافذة الإعلان المحفوظة قبل بنائها. */
   try{ advApplyDraft(); }catch(e){}
   var advSelCats = (ADV.cats && ADV.cats.length) ? ADV.cats.slice() : [];
-  var advAllCount = (S.cats||[]).filter(function(c){ return c.id!=='news'; }).length;
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): القائمة اختيار واحد بس. */
   /* P10: من يملك نشاطًا يعمل يستطيع طلب نشاط إضافي — لا إغلاق بالرسالة القديمة */
   var w15HasBiz = !!cu && (((S.businesses || []).some(function(b){ return b.ownerId === cu.id; })) || !!(cu.onboardedBiz && bizOf(cu.onboardedBiz)));
   if(cu && cu.sellerGrant && !w15HasBiz){ startOnboarding(); return; }
@@ -18159,7 +18165,7 @@ function openAdvertise(){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>' + (w15HasBiz ? 'إضافة نشاط ثانٍ — أريد الإعلان عن نشاط آخر' : 'أنا صاحب نشاط — أريد الإعلان عن منتجاتي') + '</h3>'
     + (w15HasBiz ? '<p class="small" style="margin-top:0">عندك نشاط يعمل بالفعل — هذا طلب لنشاط إضافي باسمك نفسه، ويُعتمد من مالك المنصة مثله مثل الأول.</p>' : '<p class="small muted" style="margin-top:0">أرسل رسالتك لمالك المنصة باسم نشاطك وقسمه. بعد التعاقد معك يفتح لك المالك بنفسه <b>صلاحية النشر على القسم الذي يحدده لك</b>، فتنشر منتجاتك في قسمك.</p>')
     + '<div class="field"><label for="adv-biz">اسم نشاطك التجاري *</label><input id="adv-biz" placeholder="مثال: مطعم الأصالة" value="'+esc(ADV.biz||'')+'" oninput="ADV.biz=this.value; advSaveDraft()" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="adv-cat">أقسام نشاطك * (اختر واحدًا أو أكثر — أو «الكل»)</label><select id="adv-cat" multiple size="6" onmousedown="return w15CatMouseDown(event, this)" onchange="w15AllToggle(this)"><option value="all"'+((advSelCats.length && advSelCats.length>=advAllCount) ? ' selected' : '')+'>الكل</option>'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(advSelCats.indexOf(c.id)>-1?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field" style="margin-top:10px"><label for="adv-cat">قسم نشاطك *</label><select id="adv-cat">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(advSelCats[0]===c.id?' selected':'')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(ADV.phone || (cu ? (cu.phone||'') : ''))+'" oninput="ADV.phone=this.value; advSaveDraft()" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()">'+esc(ADV.msg||'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdvertise()">إرسال الرسالة لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -18188,20 +18194,23 @@ function ownerSellerCatChange(userId, catId){
   ownerSellerCatsChange(userId, catId ? [catId] : []);
 }
 function ownerSellerCatsChange(userId, catIds){
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): المنح قسم واحد بس —
+     التوقيع يستقبل مصفوفة للتوافق، ويُؤخذ أول عنصر فقط. */
   var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
   if(!u) return;
   var hasSell = (S.businesses || []).some(function(b){ return b.ownerId === userId && b.status === 'approved'; });
   if(!hasSell) return; /* لا منح قائم بعد — يبقى الاختيار في القائمة حتى يُضغط «فتح صلاحية النشر» */
-  if(!catIds || !catIds.length){ toast('اختر قسم النشر الأول', true); return; }
-  var uuids = catIds.map(function(c){ return (S.catUuid && S.catUuid[c]) || ''; }).filter(function(x){ return !!x; });
-  if(!uuids.length){ toast('ماقدرناش نحدّد أقسام النشر على المنصة — حاول مرة أخرى.', true); return; }
-  apiPost('/admin/users/' + userId + '/grant', {kind: 'sell', categoryIds: uuids}).then(function(){
-    try{ addLog('غيّر المالك أقسام نشر «' + (u.fullName || '') + '» إلى: ' + catIds.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + '.'); }catch(e){}
+  var catOne = Array.isArray(catIds) ? (catIds[0] || '') : (catIds || '');
+  if(!catOne){ toast('اختر قسم النشر الأول', true); return; }
+  var uuid = (S.catUuid && S.catUuid[catOne]) || '';
+  if(!uuid){ toast('ماقدرناش نحدّد قسم النشر على المنصة — حاول مرة أخرى.', true); return; }
+  apiPost('/admin/users/' + userId + '/grant', {kind: 'sell', categoryId: uuid}).then(function(){
+    try{ addLog('غيّر المالك قسم نشر «' + (u.fullName || '') + '» إلى: ' + (catOf(catOne) ? catOf(catOne).name : catOne) + '.'); }catch(e){}
     var ps = [];
     try{ ps.push(w4SyncUsers()); }catch(e){}
     try{ if(typeof refreshServerVendors === 'function') ps.push(refreshServerVendors()); }catch(e){}
     Promise.all(ps).then(function(){ try{ render(); }catch(e){} });
-    toast('بقىت أقسام نشر «' + (u.fullName || '') + '»: ' + catIds.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، '));
+    toast('بقى قسم نشر «' + (u.fullName || '') + '»: ' + (catOf(catOne) ? catOf(catOne).name : catOne));
   }).catch(function(e){ w4Err(e); });
 }
 </script>
@@ -18615,15 +18624,14 @@ var REV_MODEL_BOTH = 'both';
    revenue-model commission decision. (أحمد 2026-12-09: BUY_CATS
    اتصلحت — 'transport' اتشالت منها، بقت نفس الستة.) */
 var REV_BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
-/* أحمد 2026-12-09 (3 تعديلات — أقسام بلا دفع): الأقسام اللي فيها
-   دفع عميل داخل التطبيق هي الستة اللي فوق بس (ORDERABLE_CATS)؛
-   والأقسام بلا دفع (NO_PAY_CATS) العميل يتواصل فيها مع صاحب
-   النشاط مباشرة — مفيش «أضف للسلة» ولا «اطلب هذه الخدمة» ولا
-   اختيار طريقة دفع ولا عربون ولا إيصال. بيع السيارات بلا دفع
-   برضه (تواصل فقط زي العقارات) — بس صيانة السيارات دفع مقصود
-   عبر حجز الخدمة، فـ 'cars' مش في القايمتين دول. */
+/* أحمد 2026-12-09 (3 تعديلات + تعديل الصيانة — أقسام بلا دفع):
+   الأقسام اللي فيها دفع عميل داخل التطبيق هي الستة اللي فوق بس
+   (ORDERABLE_CATS)؛ والأقسام بلا دفع (NO_PAY_CATS) العميل يتواصل
+   فيها مع صاحب النشاط مباشرة — مفيش «أضف للسلة» ولا «اطلب هذه
+   الخدمة» ولا اختيار طريقة دفع ولا عربون ولا إيصال. السيارات
+   (بيع وصيانة) بلا دفع زي العقارات — «حتى الصيانة زيها برده». */
 var ORDERABLE_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
-var NO_PAY_CATS = ['estate','jobs','gov','classified','news'];
+var NO_PAY_CATS = ['estate','jobs','gov','classified','news','cars'];
 function revNormModel(m){
   var v = String(m || '').trim();
   if(v === 'commission' || v === 'both') return v;
@@ -18709,13 +18717,12 @@ function revReadModel(prefix, id){
   }catch(e){}
   return 'subscription';
 }
-/* اختيار قسم نشر (jr) يغيّر إلزام الحجز: كل الأقسام المختارة حجوزات →
+/* اختيار قسم النشر (jr) يغيّر إلزام الحجز: القسم حجوزات →
    اشتراك بس وتُقفل خيارات العمولة؛ وإلا تُفتح الخيارات كلها. */
 function revJrCatChanged(id){
   var sel = document.getElementById('jr-cat-' + id);
-  var cats = [];
-  if(sel){ for(var i = 0; i < sel.selectedOptions.length; i++){ if(sel.selectedOptions[i].value) cats.push(sel.selectedOptions[i].value); } }
-  if(cats.indexOf('all') > -1){ try{ cats = (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return c.id; }); }catch(e){} }
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): قسم واحد بس — لا «الكل». */
+  var cats = (sel && sel.value) ? [sel.value] : [];
   var allBooking = cats.length > 0 && cats.every(function(c){ return revIsBookingCat(c); });
   var box = document.getElementById('jr-model-box-' + id);
   if(box) box.setAttribute('data-booking', allBooking ? '1' : '0');
@@ -19292,9 +19299,10 @@ function w8RequestService(pid){
     goCat('homesvc');
     if(t){ var s = document.getElementById('hs-type'); if(s) s.value = t; }
   } else if(b.cat === 'cars'){
-    /* R35 (S3-D-S3-03): a car-maintenance service opens the date/time
-       picker and books like any other service (POST /bookings/service). */
-    openCarSvcBooking(pid);
+    /* أحمد 2026-12-09 (تعديل الصيانة): صيانة السيارات تواصل بس
+       زي البيع — مفيش حجز مدفوع. الزر نفسه مخفي من بطاقة المنتج
+       (NO_PAY_CATS)، ودي حماية تانية لو اتفتح من أي مسار تاني. */
+    toast('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط.', true); return;
   } else if(b.cat === 'mobiles'){
     /* R35 (D-27): a mobile-repair service opens the date/time picker
        and books like any other service — same pattern as cars. */
@@ -19332,16 +19340,16 @@ function confirmMobSvcBooking(pid){
 /* R35 (S3-D-S3-03): date/time picker for a car-maintenance service —
    same shape as the lesson picker (openEduBooking), then the shared
    prepaid service-booking flow (w8OpenServiceBooking). */
+/* أحمد 2026-12-09 (تعديل الصيانة): صيانة السيارات تواصل بس زي
+   البيع — مفيش حجز مدفوع. النافذة دي بقت رسالة تواصل بس (الزر
+   نفسه مخفي من بطاقة المنتج، وw8RequestService بيرفض قبله). */
 function openCarSvcBooking(pid){
   var p = (typeof prodOf === 'function') ? prodOf(pid) : null; if(!p) return;
   var b = (typeof bizOf === 'function') ? bizOf(p.biz) : null;
-  var times = ''; for(var hr=8; hr<=20; hr++) times += '<option value="'+hr+'">'+fmtHour(hr)+'</option>';
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حجز — '+esc(p.name)+'</h3>'
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+esc(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
-    + '<div class="form-grid"><div class="field"><label for="car-date">اليوم</label><input id="car-date" type="date" min="'+dateISO(0)+'" max="'+dateISO(30)+'" value="'+dateISO(1)+'" /></div>'
-    + '<div class="field"><label for="car-time">الوقت</label><select id="car-time">'+times+'</select></div></div>'
-    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>الحجز <b>مدفوع مقدّم</b> — الدفع مباشر لصاحب النشاط بإحدى الطرق الأربع، وهيتأكد الحجز أول ما يتأكد صاحب النشاط من استلام الدفع.</span></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="confirmCarSvcBooking(\''+p.id+'\')">متابعة لتأكيد الحجز والدفع</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — تواصل مباشرة مع صاحب النشاط (اتصال أو واتساب من صفحة النشاط) واتفق معاه على الموعد والسعر.</span></div>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal(); goBiz(\''+p.biz+'\')">تواصل مع صاحب النشاط</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function confirmCarSvcBooking(pid){
   if(guardCustomerAction('حجز خدمة صيانة سيارات')) return;
@@ -19371,10 +19379,10 @@ function prodCard(p, showBiz){
      which used to get no button at all and could never be booked. */
   var isGov = !!(b && b.cat==='gov');
   /* أحمد 2026-12-09 (أقسام بلا دفع): منتج في قسم بلا دفع (عقارات/
-     وظائف/حكومية/مبوبة/أخبار) أو في قسم حجز (ملاعب/أطباء/مناسبات/
-     خروجات/تعليم/خدمات/نقل) مبيتباعش من السلة — العميل يتواصل مع
-     صاحب النشاط مباشرة (والحجز من ويدجت الحجز). بيع السيارات برضه
-     تواصل فقط؛ صيانة السيارات (خدمة) تفضل بزرار «اطلب هذه الخدمة». */
+     وظائف/حكومية/مبوبة/أخبار/سيارات بيعًا وصيانةً) أو في قسم حجز
+     (ملاعب/أطباء/مناسبات/خروجات/تعليم/خدمات/نقل) مبيتباعش من السلة
+     — العميل يتواصل مع صاحب النشاط مباشرة (والحجز من ويدجت
+     الحجز). بيع السيارات وصيانة السيارات تواصل فقط زي العقارات. */
   var isNoPay = !!(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1);
   var isOrderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
   var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط مباشرة — هذا القسم بلا دفع داخل التطبيق</span>';
@@ -21644,13 +21652,30 @@ function vendorRenewAd(id){
 function openCustomerAd(){
   if(!accountActive()){ openRegister('سجّل وفعّل حسابك الأول عشان تعمل إعلان ممول.'); return; }
   var pkgs = adPackages();
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): الإعلان الممول يظهر في
+     قسم نشاطك بس — القائمة مقفولة على قسمك (ولو ماعندكش نشاط بعد،
+     القائمة الكاملة تظهر والإرسال هيطلب الانضمام الأول). */
+  var _caBizCat = '';
+  try{
+    var _cu0 = currentCustomer();
+    var _bizId0 = (_cu0 && _cu0.onboardedBiz) || '';
+    if(!_bizId0 && typeof S !== 'undefined' && S.meVendorId) _bizId0 = S.meVendorId;
+    if(!_bizId0 && S.account && S.account.customerId){
+      var _own0 = (S.businesses || []).filter(function(b){ return b && b.ownerId === S.account.customerId && (b.status === 'approved' || b.active); })[0];
+      if(_own0) _bizId0 = _own0.id;
+    }
+    if(_bizId0 && typeof bizOf === 'function'){ var _b0 = bizOf(_bizId0); if(_b0) _caBizCat = _b0.cat || ''; }
+  }catch(e){}
+  var _caCatOpts = _caBizCat
+    ? '<option value="' + _caBizCat + '">' + esc(catOf(_caBizCat) ? catOf(_caBizCat).name : _caBizCat) + '</option>'
+    : S.cats.filter(function(c){return c.id!=='news';}).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('');
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إعلان ممول جديد</h3>'
     + '<div class="notice notice-gold" style="margin-bottom:10px">'+icon('info')+'<span><b>الإعلان الممول مرتبط بنشاط معتمَد باسم حسابك</b> — إن ماعندكش نشاط معتمَد، انضم الأول من «أنا صاحب نشاط» في حسابك. الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>'
     + '<p class="small muted" style="margin-top:0">إعلانك بيروح لمالك المنصة الأول للمراجعة، ومش بيظهر للناس غير بعد موافقته. كل مدة لها سعرها من الباقات دي:</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="ca-title">عنوان الإعلان *</label><input id="ca-title" placeholder="مثال: افتتاح محل جديد في وسط البلد" /></div>'
     + '<div class="field"><label for="ca-pkg">الباقة (المدة + السعر)</label><select id="ca-pkg">'+pkgs.map(function(p){ return '<option value="'+p.id+'">'+esc(p.name)+' — '+p.days+' أيام — '+egp(p.price)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان</label><select id="ca-cat">'+S.cats.filter(function(c){return c.id!=='news';}).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+'</option>'; }).join('')+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان — قسم نشاطك بس</label><select id="ca-cat">'+_caCatOpts+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method">'+adPayMethodOpts()+'</select></div>'
     + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
@@ -22990,51 +23015,33 @@ submitAdvertise = function(){
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var bizName = v('adv-biz'), phone = v('adv-phone'), msg = v('adv-msg');
   if(!bizName){ toast('اكتب اسم نشاطك التجاري.', true); return; }
-  /* P10: أقسام متعددة من القائمة — طلب مستقل لكل قسم مختار */
-  var cats = w15SelectedCats(document.getElementById('adv-cat'));
-  if(!cats.length){ toast('اختر قسمًا واحدًا على الأقل — أو «الكل»', true); return; }
-  /* استبعاد الأقسام التي يملك فيها المستخدم نشاطًا معتمدًا بالفعل — «الكل»
-     لا ينشئ طلبًا مكررًا لقسم مملوك */
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): قسم واحد بس — طلب واحد
+     لنشاط واحد في قسم واحد. */
+  var catOne = (document.getElementById('adv-cat') || {}).value || '';
+  if(!catOne){ toast('اختر قسم نشاطك.', true); return; }
+  /* استبعاد القسم الذي يملك فيه المستخدم نشاطًا معتمدًا بالفعل. */
   var ownedCatsAdv = (typeof w15OwnedCats === 'function') ? w15OwnedCats() : [];
-  var skippedOwnedAdv = cats.filter(function(c){ return ownedCatsAdv.indexOf(c) > -1; });
-  cats = cats.filter(function(c){ return ownedCatsAdv.indexOf(c) === -1; });
-  if(!cats.length){ toast('عندك نشاط معتمد بالفعل في ' + skippedOwnedAdv.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + ' — اختر قسمًا جديدًا.', true); return; }
+  if(ownedCatsAdv.indexOf(catOne) > -1){ toast('عندك نشاط معتمد بالفعل في ' + (catOf(catOne) ? catOf(catOne).name : catOne) + ' — اختر قسمًا جديدًا.', true); return; }
   if(!/^01[0-9]{9}$/.test(phone)){ toast('حط رقم موبايل صحيح للتواصل: يبدأ بـ 01 ومكوّن من 11 رقمًا.', true); return; }
   var pendCats = {};
   myJoinRequests().filter(function(r){ return r.type === 'sell' && r.status === 'pending'; }).forEach(function(r){ if(r.cat) pendCats[r.cat] = 1; });
-  cats = cats.filter(function(c){ return !pendCats[c]; });
-  if(!cats.length){ closeModal(); toast('طلبك مُرسل بالفعل وقيد مراجعة مالك المنصة — هتظهر النتيجة في حسابك.', true); return; }
-  var createdCats = [], failedCats = [];
-  var chain = Promise.resolve();
-  cats.forEach(function(catOne){
-    chain = chain.then(function(){
-      var catUuid = (S.catUuid && S.catUuid[catOne]) || '';
-      if(!catUuid){ failedCats.push(catOne); return; }
-      var catName = catOf(catOne) ? catOf(catOne).name : catOne;
-      var detail = 'أنا صاحب نشاط «' + bizName + '» (' + catName + ') وعاوز أعلن عن منتجاتي على المنصة عشان أقدر أنزّل منتجاتي في قسمي.' + (msg ? ' رسالتي: ' + msg : '');
-      return dnCreatePost('/vendors', {nameAr: bizName, categoryId: catUuid, description: detail, hours: '', city: cityName(), area: '', phone: phone, paymentDetails: {}}).then(function(vv){
-        if(vv && vv.id) upsertBizFromServer(vv);
-        createdCats.push(catOne);
-      }).catch(function(){ failedCats.push(catOne); });
-    });
-  });
-  chain.then(function(){
-    if(!createdCats.length){ toast('ماقدرناش نبعت الرسالة — حاول مرة أخرى.', true); return; }
+  if(pendCats[catOne]){ closeModal(); toast('طلبك مُرسل بالفعل وقيد مراجعة مالك المنصة — هتظهر النتيجة في حسابك.', true); return; }
+  var catUuid = (S.catUuid && S.catUuid[catOne]) || '';
+  if(!catUuid){ toast('ماقدرناش نبعت الرسالة — حاول مرة أخرى.', true); return; }
+  var catName = catOf(catOne) ? catOf(catOne).name : catOne;
+  var detail = 'أنا صاحب نشاط «' + bizName + '» (' + catName + ') وعاوز أعلن عن منتجاتي على المنصة عشان أقدر أنزّل منتجاتي في قسمي.' + (msg ? ' رسالتي: ' + msg : '');
+  dnCreatePost('/vendors', {nameAr: bizName, categoryId: catUuid, description: detail, hours: '', city: cityName(), area: '', phone: phone, paymentDetails: {}}).then(function(vv){
+    if(vv && vv.id) upsertBizFromServer(vv);
     /* R29 (S1): نجح إرسال الرسالة — تُمسح مسودة شاشة الإعلان. */
     try{ advClearDraft(); }catch(e){}
     cu.phone = phone;
-    var catNames = createdCats.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ');
-    addLog('أرسل «' + cu.name + '» رسالة لمالك المنصة: صاحب نشاط «' + bizName + '» — أقسام «' + catNames + '» — يريد الإعلان ونشر منتجاته في قسمه، بانتظار التعاقد وقرار المالك.');
-    ownerInbox('«' + cu.name + '» بعت لك رسالة: صاحب نشاط «' + bizName + '» عاوز يعلن وينشر منتجاته في أقسام «' + catNames + '» — موبايل: ' + phone + ' — محتاج قرارك: الاعتماد وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الرسالة واعتماد الاشتراك والعمولة');
+    addLog('أرسل «' + cu.name + '» رسالة لمالك المنصة: صاحب نشاط «' + bizName + '» — قسم «' + catName + '» — يريد الإعلان ونشر منتجاته في قسمه، بانتظار التعاقد وقرار المالك.');
+    ownerInbox('«' + cu.name + '» بعت لك رسالة: صاحب نشاط «' + bizName + '» عاوز يعلن وينشر منتجاته في قسم «' + catName + '» — موبايل: ' + phone + ' — محتاج قرارك: الاعتماد وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الرسالة واعتماد الاشتراك والعمولة');
     refreshServerJoinRequests(false);
     closeModal();
-    if(failedCats.length){
-      toast('وصلت رسالتك لمالك المنصة لأقسام: ' + catNames + ' — وماقدرناش نبعت أقسام: ' + failedCats.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + ' (الطلبات التي اتعملت ستبقى كما هي).', true);
-    } else {
-      toast('وصلت رسالتك إلى مالك المنصة — بعد التعاقد معك سيفتح لك صلاحية النشر على قسمك.');
-    }
+    toast('وصلت رسالتك إلى مالك المنصة — بعد التعاقد معك سيفتح لك صلاحية النشر على قسمك.');
     render();
-  });
+  }).catch(function(){ toast('ماقدرناش نبعت الرسالة — حاول مرة أخرى.', true); });
 };
 /* ---------- ٣) قائمة موافقات المالك من الخادم (نفس واجهة الاعتماد بخطوتيها) ---------- */
 /* قيم نموذج الاعتماد المكتوبة (قسم النشر/الاشتراك/العمولة) تُحفظ عند كل إدخال
@@ -23072,14 +23079,13 @@ function jrFormInput(id){
   var s = document.getElementById('jr-sub-' + id);
   var c = document.getElementById('jr-comm-' + id);
   var k = document.getElementById('jr-cat-' + id);
-  /* R35 F-Ads (N46): the publish-section selector is multi-select —
-     collect ALL chosen sections (incl. «الكل») as an array. */
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): القائمة اختيار واحد بس. */
   var cats = [];
-  if(k){ for(var i = 0; i < k.selectedOptions.length; i++){ if(k.selectedOptions[i].value) cats.push(k.selectedOptions[i].value); } }
+  if(k && k.value) cats = [k.value];
   var _rm = null;
   try{ var _rmEl = document.querySelector('input[name="jr-model-' + id + '"]:checked'); if(_rmEl) _rm = _rmEl.value; }catch(e){}
   var rc = document.getElementById('jr-recruiter-' + id);
-  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, model: _rm || undefined, cat: cats.length ? cats : (k ? k.value : undefined), cats: cats, recruiter: rc ? rc.value : undefined};
+  JR_FORM[id] = {sub: s ? s.value : undefined, comm: c ? c.value : undefined, model: _rm || undefined, cat: cats.length ? cats[0] : (k ? k.value : undefined), cats: cats, recruiter: rc ? rc.value : undefined};
 }
 adminJoinRequests = function(){
   if(guardOwnerOnly('اعتماد طلبات الانضمام')) return '<div class="empty">هذا القسم خاص بمالك المنصة بس.</div>';
@@ -23098,7 +23104,7 @@ adminJoinRequests = function(){
     var jrSaved = JR_FORM[r.id] || null;
     var jrSubVal = (jrSaved && jrSaved.sub !== undefined) ? jrSaved.sub : defSub;
     var jrCommVal = (jrSaved && jrSaved.comm !== undefined) ? jrSaved.comm : (globalCommRate()===null?'':globalCommRate());
-    var jrCatVal = (jrSaved && jrSaved.cats) ? jrSaved.cats : ((jrSaved && jrSaved.cat) ? (Array.isArray(jrSaved.cat) ? jrSaved.cat : [jrSaved.cat]) : (r.cat ? [r.cat] : [])); /* R35 F-Ads (N46): array of sections, never a single 'food' default */
+    var jrCatVal = (jrSaved && jrSaved.cat) ? (Array.isArray(jrSaved.cat) ? (jrSaved.cat[0] || '') : jrSaved.cat) : ((jrSaved && jrSaved.cats && jrSaved.cats.length) ? jrSaved.cats[0] : (r.cat || '')); /* أحمد 2026-12-09 (قسم واحد لكل تاجر): قيمة واحدة، مش مصفوفة */
     /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — الجالب
        المختار يُستعاد من JR_FORM بعد أي إعادة رسم. */
     var jrRecVal = (jrSaved && jrSaved.recruiter !== undefined && jrSaved.recruiter !== null) ? jrSaved.recruiter : (r.recruiterId || '');    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
@@ -23110,7 +23116,7 @@ adminJoinRequests = function(){
       + (r.detail ? '<span class="small muted">' + esc(r.detail) + '</span><br />' : '')
       + '<span class="small muted">' + esc(r.time || '') + '</span></div>'
       + (r.status === 'pending' ? '<div class="row-actions">'
-        + (r.type === 'sell' ? '<label class="small" style="font-weight:800">أقسام النشر عند القبول (اختر واحدًا أو أكثر — أو «الكل») <select multiple size="6" id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\');revJrCatChanged(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + '<option value="all"' + (jrCatVal.indexOf('all') > -1 ? ' selected' : '') + '>الكل — كل الأقسام</option>' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal.indexOf(c.id) > -1 ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>' + revModelChoiceHTML('jr', r.id, jrCurModel, revIsBookingCat(r.cat))
+        + (r.type === 'sell' ? '<label class="small" style="font-weight:800">قسم النشر عند القبول <select id="jr-cat-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\');revJrCatChanged(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">' + (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return '<option value="' + c.id + '"' + (jrCatVal === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select></label>' + revModelChoiceHTML('jr', r.id, jrCurModel, revIsBookingCat(r.cat))
           + '<span id="jr-sub-wrap-' + r.id + '"' + ((jrCurModel === 'subscription' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">قيمة الاشتراك الشهري (ج.م) — قرار المالك <input id="jr-sub-' + r.id + '" type="number" min="0" step="10" value="' + jrSubVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:110px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
           + '<span id="jr-comm-wrap-' + r.id + '"' + ((jrCurModel === 'commission' || jrCurModel === 'both') ? '' : ' style="display:none"') + '><label class="small" style="font-weight:800">عمولة الشراء الأونلاين (%) — قرار المالك <input id="jr-comm-' + r.id + '" type="number" min="0" max="100" step="0.5" value="' + jrCommVal + '" oninput="jrFormInput(\'' + r.id + '\')" style="width:90px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
           + '<label class="small" style="font-weight:800">الموظف اللي جاب التاجر <select id="jr-recruiter-' + r.id + '" onchange="jrFormInput(\'' + r.id + '\')" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)"><option value="">مباشر / مفيش موظف</option>' + empCommRecruiterOptions(jrRecVal) + '</select></label>' : '')
@@ -23130,15 +23136,12 @@ approveJoinRequest = function(id){
   var subEl = document.getElementById('jr-sub-' + id);
   var commEl = document.getElementById('jr-comm-' + id);
   var catEl = document.getElementById('jr-cat-' + id);
-  /* R35 F-Ads (N46): multi-select — collect ALL chosen sections; «الكل»
-     expands to every section except news. P31 rule kept: no default
-     ever — with no choice the approval stops. */
-  var chosenCats = [];
-  if(catEl){ for(var ci = 0; ci < catEl.selectedOptions.length; ci++){ var cv = catEl.selectedOptions[ci].value; if(cv) chosenCats.push(cv); } }
-  if(!chosenCats.length && typeof JR_FORM !== 'undefined' && JR_FORM[id]){ var jc = JR_FORM[id].cats || JR_FORM[id].cat; if(Array.isArray(jc)) chosenCats = jc.slice(); else if(jc) chosenCats = [jc]; }
-  if(chosenCats.indexOf('all') > -1){ chosenCats = (S.cats || []).filter(function(c){ return c.id !== 'news'; }).map(function(c){ return c.id; }); }
-  if(!chosenCats.length){ toast('اختر قسم النشر عند القبول الأول (أو «الكل» لكل الأقسام).', true); return; }
-  var chosenCat = chosenCats[0];
+  /* أحمد 2026-12-09 (قسم واحد لكل تاجر): قسم واحد بس. P31 rule
+     kept: no default ever — with no choice the approval stops. */
+  var chosenCat = catEl ? catEl.value : '';
+  if(!chosenCat && typeof JR_FORM !== 'undefined' && JR_FORM[id]){ var jc = JR_FORM[id].cat || ((JR_FORM[id].cats || [])[0]); if(jc) chosenCat = jc; }
+  if(!chosenCat){ toast('اختر قسم النشر عند القبول الأول.', true); return; }
+  var chosenCats = [chosenCat];
   var subAmt = subEl ? parseFloat(subEl.value) : NaN;
   var commRate = commEl ? parseFloat(commEl.value) : NaN;
   var jrModel = revReadModel('jr', id);
@@ -23146,7 +23149,7 @@ approveJoinRequest = function(id){
   if(!jrPayload.ok && jrPayload.error === 'sub'){ toast('حدّد قيمة الاشتراك الشهري لهذا النشاط الأول (صفر مسموح — بس لازم ييجي منك).', true); return; }
   if(!jrPayload.ok && jrPayload.error === 'comm'){ toast('حدّد نسبة عمولة الشراء الأونلاين الأول (من 0 إلى 100 — ولو صفر لازم تعتمدها بنفسك).', true); return; }
   jrModel = jrPayload.model; subAmt = jrPayload.body.amountMonthly; commRate = jrPayload.body.commissionPercent;
-  var grantCatName = chosenCats.map(function(cc){ return catOf(cc) ? catOf(cc).name : cc; }).join('، '); /* R35 F-Ads (N46): all granted sections */
+  var grantCatName = chosenCats.map(function(cc){ return catOf(cc) ? catOf(cc).name : cc; }).join('، '); /* أحمد 2026-12-09: قسم واحد بس */
   /* R30 (T3): اسم قسم النشر المعتمد يُقرأ في رسالة نجاح خطوة التحقق
      اللاحقة أيضًا — يُعلن هنا (نطاق الدالة كلها) بدل إعلانه داخل رد POST
      وحده، حيث كان الوصول إليه من خطوة التحقق يرمي ReferenceError ويحوّل
@@ -23163,7 +23166,7 @@ approveJoinRequest = function(id){
   var plan = null;
   /* REV-F1-W1: بلا بحث عن باقة لنموذج عمولة بس — لا باقة ولا مبلغ هناك. */
   try{ if(jrModel !== 'commission' && typeof w4PlanForCategory === 'function') plan = w4PlanForCategory(chosenCat, {amount: subAmt}); }catch(e){}
-  var approveBody = {ownerId: ownerId, revenueModel: jrModel, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat, categoryIds: chosenCats.map(function(cc){ return (S.catUuid && S.catUuid[cc]) || cc; })};
+  var approveBody = {ownerId: ownerId, revenueModel: jrModel, commissionPercent: commRate, categoryId: (S.catUuid && S.catUuid[chosenCat]) || chosenCat};
   /* REV-F1-W1: عمولة بس لا تحمل amountMonthly أبدًا — حتى 0 يرفضه
      الخادم (400). يُضاف بس لنموذج فيه اشتراك. */
   if(jrModel !== 'commission') approveBody.amountMonthly = subAmt;

@@ -74,7 +74,8 @@ export class GrantDto {
   @IsString() @IsIn(['sell', 'deliver']) kind!: 'sell' | 'deliver';
   /** Publishing sections for a 'sell' grant (category UUIDs). Required
    *  for 'sell'; ignored for 'deliver'. `categoryId` (singular) is
-   *  accepted as a one-element alias. */
+   *  accepted as a one-element alias. أحمد 2026-12-09 (قسم واحد لكل
+   *  تاجر): المنح قسم واحد بس — أكتر من قسم يترفض 400. */
   @IsOptional() @IsArray() categoryIds?: string[];
   @IsOptional() @IsString() categoryId?: string;
 }
@@ -460,13 +461,14 @@ export class AdminService {
    *  the approval paths already do — and the user's EFFECTIVE
    *  permissions change with it (the role promotion the approval
    *  performs), verifiable on GET /auth/permissions:
-   *  - 'sell': every requested section approves the user's business
-   *    in that section (an existing pending row is approved in
-   *    place; when the user has NO business in that section the
+   *  - 'sell': the requested (single) section approves the user's
+   *    business in that section (an existing pending row is approved
+   *    in place; when the user has NO business in that section the
    *    owner creates one for him, named after him — the grants tab
    *    lists ALL users, most with no join request). Approving
    *    promotes customer -> vendor (products.create/update/delete,
-   *    vendors.update_own for his business only).
+   *    vendors.update_own for his business only). أحمد 2026-12-09
+   *    (قسم واحد لكل تاجر): المنح قسم واحد بس.
    *  - 'deliver': the user's courier record is approved (an existing
    *    pending/rejected row, or a fresh one the owner creates when
    *    none exists — with no vehicle yet; the vehicle/coverage are
@@ -509,6 +511,10 @@ export class AdminService {
     const categoryIds = this.grantCategoryIds(dto);
     if (!categoryIds.length) {
       throw new BadRequestException('اختر قسم النشر أولًا — a publishing section is required for a sell grant');
+    }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): المنح قسم واحد بس.
+    if (categoryIds.length > 1) {
+      throw new BadRequestException('التاجر قسم واحد بس — اختر قسم نشر واحد للمنح');
     }
     const vendorsRepo = this.ds.getRepository(Vendor);
     const catsRepo = this.ds.getRepository(Category);

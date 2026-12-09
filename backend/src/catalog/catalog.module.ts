@@ -50,7 +50,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
+import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isRevenueModel, REVENUE_MODELS } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
@@ -166,12 +166,11 @@ export class VendorApproveDto {
    *  row — amountMonthly/planId with it is 400 — and booking
    *  sections must be 'subscription'). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
-  /** R35 F-Ads (N46): the owner may approve a vendor for SEVERAL
-   *  publishing sections at once (2-3 activities). `categoryIds`
-   *  lists them; when present it wins over the single `categoryId`.
-   *  The service approves the vendor in the first section and
-   *  creates/approves a sibling vendor row (same owner + name) for
-   *  each further section, so each activity has its own terms. */
+  /** أحمد 2026-12-09 (قسم واحد لكل تاجر): `categoryIds` أُلغي —
+   *  التاجر قسم واحد بس (categoryId). أي `categoryIds` غير فاضٍ
+   *  يترفض 400 من approveVendorJoin — الحقل متساب في الـ DTO
+   *  عشان الرفض يبقى صريح بدل ما الـ whitelist يمسحه في صمت
+   *  (كان N46: اعتماد متعدد الأقسام مع صفوف إخوة siblings). */
   @IsOptional() @IsArray() categoryIds?: string[];
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
    *  الموظف اللي جاب التاجر (Employee.id)؛ غيابه = «مباشر». */
@@ -879,13 +878,14 @@ export class CatalogService {
     // the product vanished on reload (approved-only GET /products).
     // Return the existing row (any status — pending or approved) instead
     // of inserting a duplicate; the controller maps the __deduped marker
-    // to HTTP 200 and strips it before responding. A merchant may still
-    // hold vendors in DIFFERENT categories (two activities) — and the
-    // suite (and the product) legitimately hold several same-owner+category
-    // vendors with DIFFERENT names, so only the same
-    // (ownerId, categoryId, nameAr) dedups: the sheet duplicate always
-    // carries the same business name as the join-request vendor. No second
-    // owner notification:
+    // to HTTP 200 and strips it before responding. أحمد 2026-12-09
+    // (قسم واحد لكل تاجر): التاجر قسم واحد بس — صفوف الإخوة (نفس
+    // المالك في أقسام مختلفة) اتلغت للجديد؛ الصفوف القديمة متتلمسش
+    // (لا حذف بيانات)، والاعتماد والمنح الجديدان يرفضوا أي قسم
+    // تاني 400. والتاجر نفسه يقدر يطلب نشاطًا تانيًا باسم مختلف —
+    // كل نشاط صف مستقل بقسمه. نفس (ownerId, categoryId, nameAr)
+    // هو اللي يعمل dedup: المكرر من الشيت بيحمل نفس اسم النشاط.
+    // No second owner notification:
     // the original row already notified the owner.
     // NOTE: no DB unique index was added — the vendors table has no
     // deleted/soft-delete column for a partial index to condition on,
@@ -1141,6 +1141,17 @@ export class CatalogService {
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
+    // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع): تاجر في قسم
+    // بلا دفع مبيسجّلش بيانات دفع ولا سياسة دفع أصلًا — مفيش سياسة
+    // دفع لقسم بلا دفع (عقارات/وظائف/حكومية/مبوبة/أخبار/سيارات).
+    // العميل بيتواصل معاه مباشرة، وإيراد المنصة من التاجر ده
+    // اشتراكه/عمولته حسب تحديد المالك عند الموافقة.
+    if (v.categoryId) {
+      const _cat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (isNoPaymentCategorySlug(_cat?.slug)) {
+        throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+      }
+    }
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24): القرار للتاجر —
     // المالك يشوفها بس، مبيغيرهاش. لو المالك بعت حقول السياسة
     // بنفسه يترفض بوضوح بدل ما تتسجّل من وراه.
@@ -1625,6 +1636,12 @@ export class CatalogService {
     if (v.status !== 'pending') {
       throw new ConflictException(`Vendor join request is already ${v.status}`);
     }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا اعتماد متعدد الأقسام
+    // — التاجر قسم واحد بس، وصفوف الإخوة (siblings) من N46 اتلغت.
+    // أي categoryIds غير فاضٍ يترفض 400 صراحةً (مش يُمسح في صمت).
+    if (dto.categoryIds && dto.categoryIds.length) {
+      throw new BadRequestException('التاجر قسم واحد بس — اختر قسم نشر واحد عند القبول');
+    }
     // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
     // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
     // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
@@ -1670,7 +1687,7 @@ export class CatalogService {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
     }
     if (dto.revenueModel === 'commission' || dto.revenueModel === 'both') {
-      const checkCats = [dto.categoryId ?? v.categoryId, ...((dto.categoryIds ?? []).map((c) => String(c)).filter(Boolean))];
+      const checkCats = [dto.categoryId ?? v.categoryId];
       for (const catId of [...new Set(checkCats)]) {
         // R55: a non-UUID category id must 404, never reach Postgres
         // as a uuid cast and 500.
@@ -1738,37 +1755,8 @@ export class CatalogService {
         plan: sub ? await this.plans.findOne({ where: { id: sub.planId } }) : null,
       };
     }
-    // R35 F-Ads (N46): extra publishing sections — one approved
-    // vendor row per section (same owner + name), each with the same
-    // owner-set terms when the owner typed them. A single categoryId
-    // (or none) behaves exactly as before.
-    const extraVendorIds: string[] = [];
-    const extraCats = (dto.categoryIds ?? []).map((c) => String(c)).filter(Boolean);
-    if (extraCats.length) {
-      const effectiveFirst = v.categoryId;
-      for (const catId of [...new Set(extraCats)]) {
-        if (catId === effectiveFirst) continue;
-        const cat = await this.cats.findOne({ where: { id: catId } });
-        if (!cat) throw new NotFoundException(`Category not found: ${catId}`);
-        const existing = await this.vendors.findOne({ where: { ownerId: vendor.ownerId, categoryId: catId, nameAr: v.nameAr } });
-        if (existing) {
-          if (existing.status !== 'approved') await this.setVendorStatus(existing.id, 'approved', admin.id, undefined, undefined, { skipEnrich: true });
-          extraVendorIds.push(existing.id);
-          continue;
-        }
-        const created = await this.createVendorByOwner(admin, {
-          ownerId: vendor.ownerId, nameAr: v.nameAr, categoryId: catId,
-          phone: v.phone ?? undefined, city: v.city ?? 'ديرب نجم',
-          // عمولة الموظف على التجار اللي جابهم — الجالب المختار عند
-          // الاعتماد يسري على كل الأقسام الإضافية لنفس التاجر.
-          recruitedByEmployeeId: v.recruitedByEmployeeId ?? undefined,
-        } as any);
-        if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.revenueModel !== undefined) {
-          await this.setVendorTerms(created.id, { commissionPercent: dto.commissionPercent, amountMonthly: dto.amountMonthly, planId: dto.planId, revenueModel: dto.revenueModel }, admin, { skipEnrich: true });
-        }
-        extraVendorIds.push(created.id);
-      }
-    }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا أقسام إضافية — بلوك
+    // N46 (صف أخ sibling لكل قسم إضافي) اتلغى؛ الاعتماد قسم واحد بس.
     const owner = await this.users.findOne({ where: { id: vendor.ownerId } });
     // Fix round 7, N5 — `vendor` above was enriched BEFORE the terms
     // were applied (setVendorStatus runs first, so it still carried the
@@ -1786,7 +1774,6 @@ export class CatalogService {
       subscription: terms.subscription,
       plan: terms.plan,
       approved: true,
-      extraVendorIds,
     };
   }
 
@@ -2296,6 +2283,10 @@ export class CatalogService {
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
+    if (dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
+    }
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
     return this.products.save(this.products.create({
       ...rest, vendorId, sizes: normalizeSizes(sizes),
@@ -2384,6 +2375,10 @@ export class CatalogService {
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل منتج لقسم تاني مرفوض.
+    if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
+      throw new BadRequestException('المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
+    }
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
     Object.assign(p, rest);
     // An explicit sizes value (array, comma text, or null) replaces

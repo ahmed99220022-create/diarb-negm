@@ -13,8 +13,9 @@
 //       effective capacity fields
 //   T4  no-payment sections: cars-sale order -> 400; a restaurant
 //       order -> 201 (control — payment sections keep working)
-//   T5  service bookings: cars maintenance -> 201; estate service
-//       (product created as the estate vendor) -> 400
+//   T5  service bookings: cars maintenance -> 400 (contact-only,
+//       like cars sale + real estate); estate service (product
+//       created as the estate vendor) -> 400
 //   T6  an estate vendor cannot create a bookable resource -> 400
 //   T7  guest phones: /vendors + /vendors/:id hide phone (null +
 //       phoneVisible false); /vendors?q=<phone> matches nothing for
@@ -205,30 +206,16 @@ describe('three changes (Ahmed 2026-12-09)', () => {
     expect((rest.body as any).id).toBeTruthy();
   });
 
-  it('T5 — cars maintenance service booking -> 201; estate service -> 400', async () => {
-    // مركز الأمان بلا بيانات دفع في البذرة (كاش بس) — وحجز الخدمة
-    // مدفوع مقدمًا، فصاحب النشاط يضيف إنستا باي الأول (نفس نمط
-    // setPolicy في outings-games)، ويرجعها فاضية بعد الاختبار.
-    const setDetails = await req('PATCH', `/vendors/${carMaintVendor.id}/payment-details`, estateOwner, {
-      paymentDetails: { instapay: 'aman@instapay', instapayName: 'مركز الأمان' },
-      enabledPaymentMethods: ['instapay'],
-      paymentMode: 'online_full',
-      depositAmount: null,
-    });
-    expect([200, 201]).toContain(setDetails.status);
+  it('T5 — cars maintenance service booking -> 400; estate service -> 400', async () => {
+    // صيانة السيارات تواصل بس زي البيع (أحمد 2026-12-09 «حتى الصيانة
+    // زيها برده») — حجز خدمة صيانة سيارات مدفوع مرفوض، وبلا إعداد
+    // دفع أصلًا (بيانات الدفع نفسها مرفوضة لتاجر قسم بلا دفع).
     const maint = await req('POST', '/bookings/service', customer, {
       vendorId: carMaintVendor.id, productId: maintService.id,
       date: '2027-05-20', timeSlot: 'morning', paymentMethod: 'instapay',
     });
-    expect([200, 201]).toContain(maint.status);
-    expect((maint.body as any).id).toBeTruthy();
-    createdBookingIds.push((maint.body as any).id as string);
-    await req('PATCH', `/vendors/${carMaintVendor.id}/payment-details`, estateOwner, {
-      paymentDetails: {},
-      enabledPaymentMethods: null,
-      paymentMode: null,
-      depositAmount: null,
-    });
+    expect(maint.status).toBe(400);
+    expect(String((maint.body as any).message || '')).toContain('بلا دفع');
     // منتج خدمة للعقارات (التاجر نفسه ينشئه) — الحجز عليه مرفوض
     // عشان القسم بلا دفع.
     const prod = await req('POST', `/vendors/${estateVendor.id}/products`, estateOwner, {

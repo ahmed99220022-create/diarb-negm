@@ -1269,6 +1269,16 @@ export class OpsService {
       if (!vendorId) throw new BadRequestException('vendorId is required for a sponsored campaign');
       await this.vendorOrAdmin(vendorId, user);
     }
+    // أحمد 2026-12-09 (قسم واحد لكل تاجر): حملة التاجر الممولة تظهر
+    // في قسمه بس — لا تستهدف قسمًا آخر. إعلانات القوائم (listings)
+    // مستثناة: قسمها قسم الفورم نفسه، والتاجر فيها نسبة عرضية (أو
+    // النشاط المدمج «الإعلانات المبوبة» للسكان).
+    if (kind === 'campaign' && dto.targetSectionId) {
+      const _av = await this.vendors.findOne({ where: { id: vendorId } });
+      if (_av && _av.categoryId !== dto.targetSectionId) {
+        throw new BadRequestException('الحملة الممولة تظهر في قسم نشاطك بس — التاجر قسم واحد');
+      }
+    }
     // D-05, enforced for BOTH kinds — EXCEPT estate listings (D-80):
     // the ad price IS the package price (no free ads), the customer
     // pays it while creating, and the payment is receipt-backed — a
