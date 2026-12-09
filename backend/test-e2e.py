@@ -220,6 +220,13 @@ check("visa order rejected 400 UNSUPPORTED_PAYMENT_METHOD", s == 400 and "UNSUPP
 
 # --- vendor confirms receipt -> confirmed + delivery task in pool ---
 # R15 (R-30): the receipt goes first; confirm-payment is receipt-gated.
+# Courier card (Ahmed 2026-12-08 §5): picked_up is refused before the
+# order's ready time (readyAt = confirm + vendor prepMinutes, seed 30).
+# The jest w1-audit 1.25 flow sets prepMinutes=0 for the courier checks
+# and restores 30 after — same treatment here, or every picked_up below
+# 400s «الطلب ليس جاهزًا بعد» and the courier stays busy forever.
+s, b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 0})
+assert s in (200, 201), f"prep 0 -> {s} {b}"
 s, b = pay_order(order, vendor, customer)
 check("vendor confirms payment -> confirmed", s in (200, 201) and b.get("status") == "confirmed" and b.get("paymentStatus") == "paid", b.get("status"))
 s, pool = call("GET", "/deliveries/pool", courier)
@@ -230,11 +237,18 @@ delivery = next(d for d in pool if d["orderId"] == oid)
 s, b = call("POST", f"/deliveries/{delivery['id']}/accept", courier)
 check("courier accepts delivery", s in (200, 201) and b.get("status") == "accepted", b)
 s, b = call("PATCH", f"/deliveries/{delivery['id']}/status", courier, {"status": "picked_up"})
-check("picked_up", s == 200 and b.get("status") == "picked_up", b.get("status"))
+check("picked_up", s == 200 and b.get("status") == "picked_up", b)
 s, b = call("PATCH", f"/deliveries/{delivery['id']}/status", courier, {"status": "on_way"})
-check("on_way", s == 200 and b.get("status") == "on_way", b.get("status"))
+check("on_way", s == 200 and b.get("status") == "on_way", b)
+# Courier card §5: «تم التسليم» only requests handover (200 +
+# handoverPending) — the customer confirms with the delivery code.
 s, b = call("PATCH", f"/deliveries/{delivery['id']}/status", courier, {"status": "delivered"})
-check("delivered", s == 200 and b.get("status") == "delivered", b.get("status"))
+check("delivered requests handover, not completed yet", s == 200 and b.get("handoverPending") is True and b.get("status") == "on_way", b)
+s, track = call("GET", "/deliveries/my-orders", customer)
+t0 = next(x for x in track if x["orderId"] == oid)
+check("delivery code issued to customer", t0.get("deliveryCodeSet") is True and t0.get("deliveryCode"), t0)
+s, b = call("POST", f"/deliveries/{delivery['id']}/confirm-code", customer, {"code": str(t0["deliveryCode"])})
+check("delivered", s in (200, 201) and b.get("status") == "delivered", b)
 s, b = call("GET", f"/orders/{oid}", customer)
 check("order status delivered after courier delivery", b.get("status") == "delivered", b.get("status"))
 
@@ -506,11 +520,24 @@ check("busy courier cannot accept overlapping task -> 409", s == 409, b)
 for st in ("picked_up", "on_way", "delivered"):
     s, b = call("PATCH", f"/deliveries/{d4['id']}/status", courier, {"status": st})
     assert s == 200, f"deliver {st} -> {s} {b}"
+# «تم التسليم» only requests handover (§5) — confirm with the code so
+# the courier is free for the second task below.
+s, track = call("GET", "/deliveries/my-orders", customer)
+t4 = next(x for x in track if x["orderId"] == o4["id"])
+s, b = call("POST", f"/deliveries/{d4['id']}/confirm-code", customer, {"code": str(t4["deliveryCode"])})
+assert s in (200, 201) and b.get("status") == "delivered", f"confirm-code d4 -> {s} {b}"
 s, b = call("POST", f"/deliveries/{d5['id']}/accept", courier)
 check("courier free again accepts second task", s in (200, 201) and b.get("status") == "accepted", b)
 for st in ("picked_up", "on_way", "delivered"):
     s, b = call("PATCH", f"/deliveries/{d5['id']}/status", courier, {"status": st})
     assert s == 200, f"deliver {st} -> {s} {b}"
+s, track = call("GET", "/deliveries/my-orders", customer)
+t5 = next(x for x in track if x["orderId"] == o5["id"])
+s, b = call("POST", f"/deliveries/{d5['id']}/confirm-code", customer, {"code": str(t5["deliveryCode"])})
+assert s in (200, 201) and b.get("status") == "delivered", f"confirm-code d5 -> {s} {b}"
+# Courier card §5: prep back to the seed default (see prep-0 note above).
+s, b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 30, "pickupWindowMinutes": 30})
+assert s in (200, 201), f"prep restore -> {s} {b}"
 
 # ===== DOUBLE-BOOKING: doctor slot =====
 s, b = call("POST", "/bookings", customer, {
@@ -2066,6 +2093,10 @@ s, _me_c = call("GET", "/couriers/me", _g7_token)
 check("G7 courier sees himself approved", s == 200 and _me_c.get("status") == "approved", _me_c)
 s, _g7_order = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": p1["id"], "quantity": 1}], "addressId": addr["id"], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})  # R15 (R-06): seed customer still holds the 120 refund balance — opt out so this order starts awaiting, not auto-confirmed
 check("G7 order created for courier accept flow", s in (200, 201) and _g7_order.get("id"), _g7_order)
+# Courier card §5: readyAt = confirm + prep 30 — set prep 0 for this
+# flow (same treatment as the first courier flow above), restore after.
+s, _b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 0})
+assert s in (200, 201), f"G7 prep 0 -> {s} {_b}"
 s, _b = pay_order(_g7_order, vendor, customer)
 check("G7 vendor confirms the order", s in (200, 201) and _b.get("status") == "confirmed", _b)
 s, _gpool = call("GET", "/deliveries/pool", _g7_token)
@@ -2081,9 +2112,19 @@ _g7_task = next((d for d in _gpool if d["orderId"] == _g7_order["id"]), None) if
 check("G7 approved courier sees the task in the pool", s == 200 and _g7_task is not None, _gpool)
 s, _b = call("POST", f"/deliveries/{_g7_task['id']}/accept", _g7_token)
 check("G7 courier accepts the task", s in (200, 201) and _b.get("status") == "accepted", _b)
-for _st in ("picked_up", "on_way", "delivered"):
+for _st in ("picked_up", "on_way"):
     s, _b = call("PATCH", f"/deliveries/{_g7_task['id']}/status", _g7_token, {"status": _st})
-check("G7 courier delivers the task", s == 200 and _b.get("status") == "delivered", _b)
+    assert s == 200, f"G7 {_st} -> {s} {_b}"
+# Courier card §5: «تم التسليم» only requests handover — the customer
+# confirms with the delivery code.
+s, _b = call("PATCH", f"/deliveries/{_g7_task['id']}/status", _g7_token, {"status": "delivered"})
+check("G7 delivered requests handover, not completed yet", s == 200 and _b.get("handoverPending") is True and _b.get("status") == "on_way", _b)
+s, _track = call("GET", "/deliveries/my-orders", customer)
+_t0 = next(x for x in _track if x["orderId"] == _g7_order["id"])
+s, _b = call("POST", f"/deliveries/{_g7_task['id']}/confirm-code", customer, {"code": str(_t0["deliveryCode"])})
+check("G7 courier delivers the task", s in (200, 201) and _b.get("status") == "delivered", _b)
+s, _b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 30, "pickupWindowMinutes": 30})
+assert s in (200, 201), f"G7 prep restore -> {s} {_b}"
 # Rejected couriers can register again; a pending duplicate still 400s.
 _G7B_MAIL = f"g7courierb{int(time.time())}@example.com"
 s, _greg2 = call("POST", "/auth/register-email", body={"fullName": "مندوب اختبار عام جي سبعة باء", "email": _G7B_MAIL, "password": "secret123", "phone": _r61_phone()})
@@ -5040,6 +5081,12 @@ s, _r14_n2 = call("POST", "/orders", customer, {"vendorId": _r14_nearB_vid, "ite
 check("R14 near-group orders at creation: total 100 merchant money, anchor cash fee 15, joiner 0 (B-R12)",
       s in (200, 201) and float(_r14_n1.get("total")) == 100 and float(_r14_n1.get("cashOnDeliveryFee")) == 15
       and float(_r14_n2.get("total")) == 100 and float(_r14_n2.get("cashOnDeliveryFee")) == 0, (_r14_n1, _r14_n2))
+# Courier card §5: readyAt = confirm + prep 30 — set prep 0 on both
+# near vendors BEFORE confirming, so the group job can be picked up
+# at once (test-only vendors; no later readyAt dependency, no restore).
+for _tok, _vid in ((_r14_nearA_tok, _r14_nearA_vid), (_r14_nearB_tok, _r14_nearB_vid)):
+    s, _b = call("PATCH", f"/vendors/{_vid}/prep", _tok, {"prepMinutes": 0})
+    assert s in (200, 201), f"R14 prep 0 -> {s} {_b}"
 s, _r14_n1c = pay_order(_r14_n1, admin, customer)
 s, _r14_n2c = pay_order(_r14_n2, admin, customer)
 check("R14 near-group orders confirmed", s in (200, 201) and _r14_n1c.get("status") == "confirmed" and _r14_n2c.get("status") == "confirmed", (_r14_n1c, _r14_n2c))
@@ -5054,8 +5101,17 @@ _r14_gjob = _r14_gjobs[0] if _r14_gjobs else {}
 if _r14_gjob:
     s, _r14_acc = call("POST", f"/deliveries/{_r14_gjob['id']}/accept", _r14_c_tok)
     check("R14 tuk-tuk courier accepts the shared group job", s in (200, 201) and _r14_acc.get("status") == "accepted", _r14_acc)
+    # Courier card §4/§5: stages in strict order; «تم التسليم» only
+    # requests handover — the customer confirms the delivery code.
+    for _st in ("picked_up", "on_way"):
+        s, _r14_st = call("PATCH", f"/deliveries/{_r14_gjob['id']}/status", _r14_c_tok, {"status": _st})
+        assert s == 200, f"R14 group {_st} -> {s} {_r14_st}"
     s, _r14_del = call("PATCH", f"/deliveries/{_r14_gjob['id']}/status", _r14_c_tok, {"status": "delivered"})
-    check("R14 group job delivered", s == 200 and _r14_del.get("status") == "delivered", _r14_del)
+    check("R14 group job delivered requests handover", s == 200 and _r14_del.get("handoverPending") is True, _r14_del)
+    s, _r14_tr = call("GET", "/deliveries/my-orders", customer)
+    _r14_t0 = next(x for x in _r14_tr if x["orderId"] == _r14_n1["id"])
+    s, _r14_del = call("POST", f"/deliveries/{_r14_gjob['id']}/confirm-code", customer, {"code": str(_r14_t0["deliveryCode"])})
+    check("R14 group job delivered", s in (200, 201) and _r14_del.get("status") == "delivered", _r14_del)
     s, _r14_n1d = call("GET", f"/orders/{_r14_n1['id']}", customer)
     s, _r14_n2d = call("GET", f"/orders/{_r14_n2['id']}", customer)
     check("R14 delivering the group job delivers BOTH orders",
@@ -8918,6 +8974,24 @@ if _r35_rounds:
 # ================= FIX ROUND 35 — COURIER (S10-D1/D2/D3/D6/D7/D8, S9-D6/D7/D8) =================
 # Refuse notifies vendor+owner, refuser is excluded from pool + re-offer,
 # pool hides jobs offered to others, full address rides to courier/vendor.
+def _r35_finish(did, ctok, cust_tok, oid, label):
+    # Courier card §4/§5: stages in strict order; picked_up needs the
+    # order ready (prep 0 is set on the seed restaurant for this block);
+    # «تم التسليم» only requests handover — the customer confirms the code.
+    for _st in ("picked_up", "on_way"):
+        s, _b = call("PATCH", f"/deliveries/{did}/status", ctok, {"status": _st})
+        assert s == 200, f"{label} {_st} -> {s} {_b}"
+    s, _b = call("PATCH", f"/deliveries/{did}/status", ctok, {"status": "delivered"})
+    assert s == 200 and _b.get("handoverPending") is True, f"{label} delivered -> {s} {_b}"
+    s, _tr = call("GET", "/deliveries/my-orders", cust_tok)
+    _t = next(x for x in _tr if x["orderId"] == oid)
+    s, _b = call("POST", f"/deliveries/{did}/confirm-code", cust_tok, {"code": str(_t["deliveryCode"])})
+    assert s in (200, 201) and _b.get("status") == "delivered", f"{label} confirm-code -> {s} {_b}"
+
+# Courier card §5: readyAt = confirm + prep 30 — set prep 0 on the seed
+# restaurant for this whole courier block, restore 30 after it.
+s, _b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 0})
+assert s in (200, 201), f"R35 prep 0 -> {s} {_b}"
 _r35c_tok, _r35c_uid, _ = _mk_email_user("r35ccust", "عميل اختبار R35")
 s, _r35c_addr = call("POST", "/addresses", _r35c_tok, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 9", "building": "7", "floor": "3", "apartment": "12", "phone": "01000000099", "isDefault": True})
 check("R35 courier: full address created (building/floor/apt/phone)", s in (200, 201) and _r35c_addr.get("building") == "7" and _r35c_addr.get("apartment") == "12", _r35c_addr)
@@ -8983,9 +9057,7 @@ if _r35c_job:
     s, _r35c_anotes2 = call("GET", "/notifications", admin)
     _r35c_an2 = next((n for n in _r35c_anotes2 if n.get("type") == "delivery" and (n.get("data") or {}).get("deliveryId") == _r35c_did and "قَبِل" in (n.get("titleAr") or "")), None)
     check("R35 D-58: owner is notified of the acceptance", _r35c_an2 is not None, _r35c_an2)
-    for _st in ("picked_up", "on_way", "delivered"):
-        s, _b = call("PATCH", f"/deliveries/{_r35c_did}/status", _r35c_btok, {"status": _st})
-        assert s == 200, f"R35 deliver {_st} -> {s} {_b}"
+    _r35_finish(_r35c_did, _r35c_btok, _r35c_tok, _r35c_order["id"], "R35 deliver")
     check("R35: re-offered job delivered by B", True)
 # R35 D-S3-08: no false free-delivery promise on سوبر ماركت الخير.
 s, _r35c_vendors = call("GET", "/vendors")
@@ -9308,9 +9380,7 @@ _r35o2, _r35d2 = _r35_paid_order()
 psql(f"UPDATE couriers SET availability='busy', \"availabilitySource\"='delivery' WHERE id='{_r35a_id}'")
 s, _r35acc = call("POST", f"/deliveries/{_r35d2['id']}/accept", _r35a_tok)
 check("R35 stale-busy courier accepts (D3)", s in (200, 201) and _r35acc.get("status") == "accepted", _r35acc)
-for _st in ("picked_up", "on_way", "delivered"):
-    s, _b = call("PATCH", f"/deliveries/{_r35d2['id']}/status", _r35a_tok, {"status": _st})
-    assert s == 200, f"R35 deliver {_st} -> {s} {_b}"
+_r35_finish(_r35d2["id"], _r35a_tok, customer, _r35o2["id"], "R35 deliver")
 
 # --- D5: no-location accept is visible on the delivery row (R15 preserved: accept proceeds) ---
 _r35o3, _r35d3 = _r35_paid_order()
@@ -9321,9 +9391,7 @@ _r35d2_row = next((d for d in _r35vd2 if d["id"] == _r35d2["id"]), None)
 _r35d3_row = next((d for d in _r35vd2 if d["id"] == _r35d3["id"]), None)
 check("R35 delivery row flags fresh location when courier shares it (D5)", s == 200 and _r35d2_row is not None and _r35d2_row.get("courierHasFreshLocation") is True, (_r35d2_row or {}).get("courierHasFreshLocation"))
 check("R35 delivery row flags NO live location for the location-less accept (D5)", s == 200 and _r35d3_row is not None and _r35d3_row.get("courierHasFreshLocation") is False and _r35d3_row.get("courierHasLocation") is False, (_r35d3_row or {}))
-for _st in ("picked_up", "on_way", "delivered"):
-    s, _b = call("PATCH", f"/deliveries/{_r35d3['id']}/status", _r35b_tok, {"status": _st})
-    assert s == 200, f"R35 deliver B {_st} -> {s} {_b}"
+_r35_finish(_r35d3["id"], _r35b_tok, customer, _r35o3["id"], "R35 deliver B")
 
 # --- S5-D6: customer tracking sees the courier's LIVE position (GET /deliveries/my-orders) ---
 _r35o4, _r35d4 = _r35_paid_order()
@@ -9342,9 +9410,7 @@ s, _r35asg3 = call("POST", f"/deliveries/{_r35d4['id']}/assign", vendor, {"couri
 check("R35 assign to an already-accepted delivery rejected (D-38 sequential)", s == 400, _r35asg3)
 s, _r35acc5 = call("POST", f"/deliveries/{_r35d4['id']}/accept", _r35b_tok)
 check("R35 second courier cannot accept an accepted delivery (D-38 sequential)", s == 409, _r35acc5)
-for _st in ("picked_up", "on_way", "delivered"):
-    s, _b = call("PATCH", f"/deliveries/{_r35d4['id']}/status", _r35a_tok, {"status": _st})
-    assert s == 200, f"R35 deliver 4 {_st} -> {s} {_b}"
+_r35_finish(_r35d4["id"], _r35a_tok, customer, _r35o4["id"], "R35 deliver 4")
 # Location-less accept: the tracking row honestly carries null coords.
 _r35o5, _r35d5 = _r35_paid_order()
 s, _r35acc6 = call("POST", f"/deliveries/{_r35d5['id']}/accept", _r35b_tok)
@@ -9355,9 +9421,10 @@ check("R35 tracking row is honestly null when the courier shares no position (S5
 # Scoping: a user with no orders sees no deliveries.
 s, _r35myo3 = call("GET", "/deliveries/my-orders", _r35a_tok)
 check("R35 my-orders scoped to the caller's own orders", s == 200 and _r35myo3 == [], f"rows={len(_r35myo3)}")
-for _st in ("picked_up", "on_way", "delivered"):
-    s, _b = call("PATCH", f"/deliveries/{_r35d5['id']}/status", _r35b_tok, {"status": _st})
-    assert s == 200, f"R35 deliver 5 {_st} -> {s} {_b}"
+_r35_finish(_r35d5["id"], _r35b_tok, customer, _r35o5["id"], "R35 deliver 5")
+# Restore the seed restaurant's prep (courier block done).
+s, _b = call("PATCH", f"/vendors/{rest['id']}/prep", vendor, {"prepMinutes": 30, "pickupWindowMinutes": 30})
+assert s in (200, 201), f"R35 prep restore -> {s} {_b}"
 
 # --- GET /couriers/me/location empty state (never 404s) ---
 s, _r35ml = call("GET", "/couriers/me/location", _r35b_tok)
@@ -9491,10 +9558,19 @@ check("R35 D11 customer cancels a >24h service booking on the server (full refun
 s, _r35_bk_v = call("GET", "/bookings", hsv_owner)
 check("R35 D11 vendor sees the cancelled service booking (no longer live)",
       s == 200 and any(b.get("id") == _r35_bk_far["id"] and b.get("status") == "cancelled" for b in _r35_bk_v), len(_r35_bk_v) if isinstance(_r35_bk_v, list) else _r35_bk_v)
-_r35_tomorrow = (_cairo_today() + datetime.timedelta(days=1)).isoformat()
+# The near booking must land <24h from now at ANY run hour: today
+# evening (19:00) when run before noon, else tomorrow morning (09:00).
+# (Booking «tomorrow morning» at 03:00 Cairo is 30h away — the server
+# correctly applies the full-refund rule, so the old fixed date flaked.)
+_r35_now_cairo = datetime.datetime.now(_CAIRO_TZ)
+if _r35_now_cairo.hour < 12:
+    _r35_near_date, _r35_near_slot = _cairo_today().isoformat(), "evening"
+else:
+    _r35_near_date, _r35_near_slot = (_cairo_today() + datetime.timedelta(days=1)).isoformat(), "morning"
+_r35_tomorrow = _r35_near_date
 s, _r35_bk_near = call("POST", "/bookings/service", customer, {
-    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_tomorrow,
-    "timeSlot": "morning", "paymentMethod": "vodafone_cash"})
+    "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_near_date,
+    "timeSlot": _r35_near_slot, "paymentMethod": "vodafone_cash"})
 assert s in (200, 201), f"R35 near service booking -> {s} {_r35_bk_near}"
 s, _r35_mp2 = call("POST", f"/bookings/{_r35_bk_near['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
 assert s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", f"R35 mark-paid 2 -> {s} {_r35_mp2}"
@@ -9822,13 +9898,16 @@ check("R35 cancel-test receipt submitted", s in (200, 201), _b)
 s, _b = call("POST", f"/bookings/{_r35cxid}/confirm-receipt", doctor, {})
 check("R35 doctor confirms receipt — booking confirmed + paid",
       s in (200, 201) and _b.get("status") == "confirmed" and _b.get("paymentStatus") == "paid", _b)
-s, _r35cxed = call("POST", f"/bookings/{_r35cxid}/cancel", doctor, {})
+s, _r35cxed = call("POST", f"/bookings/{_r35cxid}/cancel", doctor, {"reason": "ظرف طارئ عند الطبيب — إلغاء من لوحة الطبيب"})
 check("R35/D3 doctor cancels from his panel (server-side)",
       s in (200, 201) and _r35cxed.get("status") == "cancelled", _r35cxed)
 s, _r35crefs = call("GET", "/refunds/mine", customer)
 _r35crr = next((r for r in (_r35crefs if isinstance(_r35crefs, list) else []) if r.get("bookingId") == _r35cxid), None)
+# Refund loop (c1d8b31): a vendor/owner/employee cancel AUTO-APPROVES
+# the refund to the wallet at once — the request is 'approved', not
+# 'pending' (same change as w1-audit 1.14 for orders).
 check("R35/D3 doctor cancel creates a full refund request (150, >24h rule)",
-      s == 200 and _r35crr is not None and _r35crr.get("status") == "pending" and float(_r35crr.get("amount") or 0) == 150, _r35crr)
+      s == 200 and _r35crr is not None and _r35crr.get("status") == "approved" and float(_r35crr.get("amount") or 0) == 150, _r35crr)
 s, _r35rebook = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "15:00", "paymentMethod": "instapay", "patientName": _R35_PAT4, "visitReason": "new"})
 check("R35/D3 cancelled slot is free again (rebook 15:00 succeeds)",
       s in (200, 201) and _r35rebook.get("id"), _r35rebook)
@@ -11192,6 +11271,7 @@ s, _s4_pd = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok
         "walletNames": {"vodafone": "محمد أحمد علي حسن", "etisalat": "محمد أحمد علي حسن"},
         "instapay": "chef@instapay", "instapayName": "محمد أحمد علي حسن",
         "bankAccount": "EG001234567890123456789", "bankAccountName": "محمد أحمد علي حسن",
+        "bankName": "البنك الأهلي المصري",
     },
     "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
 })
@@ -11331,6 +11411,7 @@ s, _b = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok, {
         "walletNames": {"vodafone": "محمد أحمد علي حسن", "etisalat": "محمد أحمد علي حسن"},
         "instapay": "chef@instapay", "instapayName": "محمد أحمد علي حسن",
         "bankAccount": "EG001234567890123456789", "bankAccountName": "محمد أحمد علي حسن",
+        "bankName": "البنك الأهلي المصري",
     },
     "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
 })

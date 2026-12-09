@@ -195,6 +195,11 @@ describe('Finish-line — notifications audit', () => {
     const admin = await ownerToken();
     const courier = await courierToken();
     const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
+    // Courier card (Ahmed 2026-12-08 §5): picked_up is refused before
+    // the ready time (seed prep 30 min) — same prep-0 treatment as the
+    // jest w1-audit 1.25 flow; restored at the end of this test.
+    const prep0 = await req('PATCH', `/vendors/${vendor.id}/prep`, vTok, { prepMinutes: 0 });
+    expect([200, 201]).toContain(prep0.status);
     const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
     expect([200, 201]).toContain(acc.status);
     const pool = await req('GET', '/deliveries/pool', admin);
@@ -217,12 +222,28 @@ describe('Finish-line — notifications audit', () => {
     expect(cAccept).toBeTruthy();
     expect(cAccept.data.senderName).toBeTruthy();
     expect(cAccept.bodyAr).toContain('في طريقه إليك');
-    // Courier marks delivered: customer + vendor + owner.
+    // Courier stages picked_up -> on_way in order (§5, no skipping),
+    // then «تم التسليم» only requests handover — the customer confirms
+    // with the delivery code before anyone hears «تم التوصيل».
+    for (const st of ['picked_up', 'on_way']) {
+      const r = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: st });
+      expect(r.status).toBe(200);
+    }
     const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: 'delivered' });
     expect([200, 201]).toContain(del.status);
+    expect(del.body.handoverPending).toBe(true);
+    const track = await req('GET', '/deliveries/my-orders', customer);
+    const t0 = (track.body as any[]).find((x) => x.orderId === order.id);
+    expect(t0?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer, { code: String(t0.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('delivered');
+    // Delivered: customer + vendor + owner all hear it.
     expect(findNote(await bell(customer), 'orderId', order.id, 'تم توصيل طلبك')).toBeTruthy();
     expect(findNote(await bell(vTok), 'orderId', order.id, 'تم توصيل الطلب')).toBeTruthy();
     expect(findNote(await bell(admin), 'orderId', order.id, 'تم توصيل طلب')).toBeTruthy();
+    const back = await req('PATCH', `/vendors/${vendor.id}/prep`, vTok, { prepMinutes: 30, pickupWindowMinutes: 30 });
+    expect([200, 201]).toContain(back.status);
   });
 
   it('(d) order cancelled by the customer: vendor + owner hear the cancel itself, not just the refund bell', async () => {

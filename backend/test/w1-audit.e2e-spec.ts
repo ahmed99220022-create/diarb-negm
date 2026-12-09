@@ -436,7 +436,7 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
 });
 
 describe('W1 1.14 vendor refuses a paid order', () => {
-  it('full refund incl. fee rule, pending admin review; approval credits the wallet', async () => {
+  it('full refund incl. fee rule, auto-approved on vendor refusal (refund loop); wallet credited at once', async () => {
     const { restaurant, meal } = await seedFixtures();
     const c = await freshCustomer();
     const vToken = await loginAs('01000000001');
@@ -450,8 +450,15 @@ describe('W1 1.14 vendor refuses a paid order', () => {
     expect(mine).toBeTruthy();
     expect(Number(mine.amount)).toBe(120);
     expect(mine.rule).toBe('vendor_refused_full');
-    expect(mine.status).toBe('pending');
-    await req('POST', `/refunds/${mine.id}/approve`, owner, {});
+    // Refund loop (c1d8b31): a vendor/owner/employee cancel auto-approves
+    // the refund to the wallet at once — no pending admin review.
+    expect(mine.status).toBe('approved');
+    const w0 = await get('/wallet/mine', c.token);
+    expect(Number(w0.body.totalBalance)).toBe(120);
+    // Approving an already-approved request is idempotent (200, no
+    // second credit).
+    const appr = await req('POST', `/refunds/${mine.id}/approve`, owner, {});
+    expect([200, 201]).toContain(appr.status);
     const w = await get('/wallet/mine', c.token);
     expect(Number(w.body.totalBalance)).toBe(120);
   });

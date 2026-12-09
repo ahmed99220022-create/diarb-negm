@@ -287,11 +287,14 @@ describe('fix-r2-finance (D9 + ledgers + F9)', () => {
     expect(pays.status).toBe(200);
     const ledger = await get('/finance/ledger', owner);
     expect(ledger.status).toBe(200);
-    const ledgerIds = new Set((ledger.body as any[]).map((r) => r.id));
+    // Ledger paging (8c8e39a): the response is {items,total,truncated},
+    // not a bare array — the finance page reads .items the same way.
+    const rows = (Array.isArray(ledger.body) ? ledger.body : ledger.body.items) as any[];
+    const ledgerIds = new Set(rows.map((r) => r.id));
     for (const p of pays.body as any[]) {
       expect(ledgerIds.has(p.id)).toBe(true);
     }
-    const subRow = (ledger.body as any[]).find((r) => r.id === subPaymentId);
+    const subRow = rows.find((r) => r.id === subPaymentId);
     expect(subRow).toBeTruthy();
     expect(subRow.kind).toBe('subscription');
     expect(Number(subRow.amount)).toBeGreaterThanOrEqual(1);
