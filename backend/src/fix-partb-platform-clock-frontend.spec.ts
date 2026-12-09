@@ -1,18 +1,20 @@
-// Part-B item 6 — one platform clock: fixed +03 everywhere.
+// Part-B item 6 — CORRECTION: real Africa/Cairo clock (IANA, DST).
 //
-// Live check 2026-12-09 04:36 +03: a receipt sent 04:29 showed
-// «اتبعت: 03:29». Root cause: every display formatter used Intl
-// with timeZone 'Africa/Cairo' — and Egypt in December is EET,
-// UTC+2 (DST ends in October), so the display ran one hour behind
-// the +03 wall clock the check (and the owner, in Kuwait) uses.
-// The stored instants were always correct UTC; only the display was
-// off. Fix: a single fixed +03 offset (no DST) in w3FmtCairo /
-// w3FmtCairoDate / w3FmtCairoTime, and every scattered display site
-// (nowStr, nextDueStr, weekly nextRunAt, w5CairoToday, «آخر تحديث»,
-// courier last-location, mail-diag time, order-chat time, courier
-// ready clock w3ClockOf, w4Today, UTC date-only slices) routes
-// through it. Booking wall-clock interpretation (cairoOffsetMsAt)
-// uses the same fixed +03, so «فاتت» agrees with the displayed
+// The first fix (commit 72b6ba2) read the live check wrong and pinned
+// a fixed +03 offset. Live check 2026-12-09 04:36 +03: a receipt sent
+// 04:29 showed «اتبعت: 03:29» — but the inspector's wall clock was
+// +03 (Kuwait) while the app is for Diarb Negm, Egypt, and Egypt in
+// December is EET, UTC+2 (DST ends in October). So 03:29 WAS the
+// correct Cairo time, and the fixed +03 would have displayed one hour
+// AHEAD of real Cairo time all winter. The stored instants were always
+// correct UTC; only the display was misjudged.
+// Correction: w3FmtCairo / w3FmtCairoDate / w3FmtCairoTime format with
+// Intl timeZone 'Africa/Cairo' (DST automatic), and every scattered
+// display site (nowStr, nextDueStr, weekly nextRunAt, w5CairoToday,
+// «آخر تحديث», courier last-location, mail-diag time, order-chat time,
+// courier ready clock w3ClockOf, w4Today) routes through them.
+// Booking wall-clock interpretation (cairoOffsetMsAt) uses the real
+// Cairo offset for that day, so «فاتت» agrees with the displayed
 // clock. The 1-hour receipt deadline is an absolute instant
 // (submittedAt + 1h) and is displayed on the same clock.
 // Deliberately NOT changed: server «today» bucketing (dayStr, SQL
@@ -32,7 +34,7 @@ function slice(from: string, to: string): string {
   return HTML.slice(a, b);
 }
 
-const TIME_SRC = slice('var W3_PLATFORM_TZ_OFFSET_MS', '/* الحالة الافتراضية: كل البيانات التجريبية');
+const TIME_SRC = slice('function w3FmtCairo(', '/* الحالة الافتراضية: كل البيانات التجريبية');
 
 function makeCtx() {
   const ctx = vm.createContext({ console });
@@ -44,24 +46,24 @@ function makeCtx() {
   };
 }
 
-describe('Part-B item 6 — fixed +03 platform clock', () => {
-  it('the live case: 01:29 UTC (04:29 +03) displays 04:29, not 03:29', () => {
+describe('Part-B item 6 — real Africa/Cairo clock (correction)', () => {
+  it('the live case: 01:29 UTC in December displays 03:29 — that IS correct Cairo time (+02)', () => {
     const api = makeCtx();
-    expect(api.w3FmtCairo('2026-12-09T01:29:00.000Z')).toBe('2026-12-09 04:29');
+    expect(api.w3FmtCairo('2026-12-09T01:29:00.000Z')).toBe('2026-12-09 03:29');
     expect(api.w3FmtCairoDate('2026-12-09T01:29:00.000Z')).toBe('2026-12-09');
-    expect(api.w3FmtCairoTime('2026-12-09T01:29:00.000Z')).toBe('04:29');
+    expect(api.w3FmtCairoTime('2026-12-09T01:29:00.000Z')).toBe('03:29');
   });
 
-  it('rolls the day forward across midnight +03', () => {
+  it('midnight Cairo: 22:00 UTC in December is 00:00 the next Cairo day', () => {
     const api = makeCtx();
-    expect(api.w3FmtCairo('2026-12-09T21:30:00.000Z')).toBe('2026-12-10 00:30');
-    expect(api.w3FmtCairoDate('2026-12-09T21:30:00.000Z')).toBe('2026-12-10');
+    expect(api.w3FmtCairo('2026-12-09T22:00:00.000Z')).toBe('2026-12-10 00:00');
+    expect(api.w3FmtCairoDate('2026-12-09T22:00:00.000Z')).toBe('2026-12-10');
   });
 
-  it('is a fixed offset, not Cairo DST: July (+03 in Cairo) and December (+02 in Cairo) agree', () => {
+  it('follows Cairo DST: July (+03) and December (+02) do NOT agree', () => {
     const api = makeCtx();
     expect(api.w3FmtCairo('2026-07-09T01:29:00.000Z')).toBe('2026-07-09 04:29');
-    expect(api.w3FmtCairo('2026-12-09T01:29:00.000Z')).toBe('2026-12-09 04:29');
+    expect(api.w3FmtCairo('2026-12-09T01:29:00.000Z')).toBe('2026-12-09 03:29');
   });
 
   it('empty/invalid values fall back to the old slice behaviour', () => {
@@ -73,19 +75,21 @@ describe('Part-B item 6 — fixed +03 platform clock', () => {
     expect(api.w3FmtCairoTime('')).toBe('');
   });
 
-  it('source pins: no display formatter still uses Africa/Cairo; the stragglers route through the shared clock', () => {
+  it('source pins: no fixed +03 machinery; the clock is IANA Africa/Cairo', () => {
+    // No fixed-offset variable, no fixed-shift helper, no fixed return.
+    expect(HTML).not.toContain('W3_PLATFORM_TZ_OFFSET_MS');
+    expect(HTML).not.toContain('w3ShiftPlus3');
+    expect(HTML).not.toContain('return 3 * 3600 * 1000;');
+    // The shared clock functions format with real Cairo.
+    expect(HTML).toContain("timeZone:'Africa/Cairo'");
     // Display code: w3FmtCairo family + the Arabic-format sites use
-    // the +03 shift with timeZone:'UTC'. (cairoToday/cairoDayStr are
-    // day-bucketing business logic matching the server rule — out of
-    // scope; w46Tz deliberately reports the browser zone.)
-    const displayZones = (HTML.match(/timeZone:'Africa\/Cairo'/g) || []).length;
-    expect(displayZones).toBe(2); // cairoToday + cairoDayStr only
-    expect(HTML).toContain('function w3ClockOf(v){\n  /* Part-B (بند 6)');
+    // Africa/Cairo. (cairoToday/cairoDayStr are day-bucketing
+    // business logic matching the server rule; w46Tz deliberately
+    // reports the browser zone.)
+    expect(HTML).toContain('function w3ClockOf(v){');
     expect(HTML).toContain('return w3FmtCairoTime(v);');
-    expect(HTML).toContain("function w4Today(){ /* Part-B (بند 6)");
     expect(HTML).toContain('return w3FmtCairoDate(new Date());');
-    expect(HTML).toContain('function cairoOffsetMsAt(utcMs){\n  /* Part-B (بند 6)');
-    expect(HTML).toContain('return 3 * 3600 * 1000;');
+    expect(HTML).toContain("timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'");
     // The receipt «اتبعت» rows and the deadline pill all use the helper.
     expect(HTML).toContain("w3FmtCairo(r.submittedAt)");
     expect(HTML).toContain("w3FmtCairo(r.receiptDeadlineAt)");

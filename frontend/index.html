@@ -842,54 +842,61 @@ function cairoToday(offsetDays){
     return y+'-'+m+'-'+d;
   }catch(e){ return dateISO(offsetDays); }
 }
-/* Part-B (بند 6) — ساعة المنصة الموحّدة: +03 ثابتة.
-   فحص اللايف 2026-12-09 رأى «اتبعت: 03:29» لإيصال اتبعت 04:29
-   بتوقيت +03: العرض كان Intl بتوقيت Africa/Cairo، ومصر في ديسمبر
-   +02 (التوقيت الصيفي بينتهي في أكتوبر) فساعة العرض كانت متأخرة
-   ساعة عن ساعة حائط المستخدم (+03). من الآن ساعة العرض ثابتة
-   +03 في كل الأماكن — إزاحة ثابتة 3 ساعات عن UTC بلا DST، مش
-   منطقة IANA. أي تنسيق وقت للعرض يمر من هنا (w3FmtCairo /
-   w3FmtCairoDate / w3FmtCairoTime) أو من إزاحة w3ShiftPlus3 مع
-   timeZone:'UTC'. حسابات «اليوم» في الخادم (dayStr والتقارير)
+/* تصحيح بند 6 (Part-B) 2026-12-09: العرض بتوقيت القاهرة الحقيقي
+   Africa/Cairo (IANA، DST تلقائي) — مش +03 ثابتة. فحص اللايف رأى
+   «اتبعت: 03:29» لإيصال اتبعت 04:29 بتوقيت +03 (ساعة حائط الفاحص
+   في الكويت) فسجّلها «متأخرة ساعة»؛ لكن 03:29 كانت ساعة القاهرة
+   الصحيحة في ديسمبر (+02، الصيفي بينتهي في أكتوبر). التطبيق لديرب
+   نجم في مصر وكل مواعيده بتوقيت مصر. الإزاحة الثابتة +03 كانت
+   هتعرض وقت متقدم ساعة عن القاهرة الحقيقية في الشتا، فاتلغت.
+   أي تنسيق وقت للعرض يمر من هنا (w3FmtCairo / w3FmtCairoDate /
+   w3FmtCairoTime). حسابات «اليوم» في الخادم (dayStr والتقارير)
    منطق أعمال مش عرض — فضلت زي ما هي. */
-var W3_PLATFORM_TZ_OFFSET_MS = 3 * 3600 * 1000;
-/* أزِح لحظة 3 ساعات وقدّمها كتاريخ تُقرأ حقوله UTC — فحقول UTC
-   للمنزاح هي ساعة حائط +03. ترجع null للقيم الفارغة/غير الصالحة. */
-function w3ShiftPlus3(iso){
-  if(!iso) return null;
-  var d = new Date(iso);
-  if(isNaN(d.getTime())) return null;
-  return new Date(d.getTime() + W3_PLATFORM_TZ_OFFSET_MS);
-}
-function w3Pad2(n){ return (n < 10 ? '0' : '') + n; }
-/* R16 (R-17): عرض أي وقت قادم من الخادم بتوقيت المنصة (+03) دائمًا.
-   الخادم يرسل ISO UTC (timestamptz). الشكل المعروض يبقى
-   «YYYY-MM-DD HH:mm» كما كان — يتغير التوقيت بس. القيم الفارغة أو
-   غير الصالحة تعود إلى السلوك القديم (قصّ السلسلة) بدل أن تنكسر الصفحة. */
+/* R16 (R-17): عرض أي وقت قادم من الخادم بتوقيت القاهرة دائمًا. الخادم
+   يرسل ISO UTC (timestamptz)، وقصّ السلسلة كان يعرض توقيت UTC كما هو
+   (04:46 بدل 06:46 بتوقيت القاهرة). الشكل المعروض يبقى «YYYY-MM-DD HH:mm»
+   كما كان — يتغير التوقيت بس. القيم الفارغة أو غير الصالحة تعود إلى
+   السلوك القديم (قصّ السلسلة) بدل أن تنكسر الصفحة. */
 function w3FmtCairo(iso){
   if(!iso) return '';
-  var d = w3ShiftPlus3(iso);
-  if(!d) return String(iso).slice(0,16).replace('T',' ');
-  return d.getUTCFullYear()+'-'+w3Pad2(d.getUTCMonth()+1)+'-'+w3Pad2(d.getUTCDate())+' '+w3Pad2(d.getUTCHours())+':'+w3Pad2(d.getUTCMinutes());
+  try{
+    var d = new Date(iso);
+    if(isNaN(d.getTime())) return String(iso).slice(0,16).replace('T',' ');
+    var p = new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(d);
+    var y='', m='', dd='', hh='', mm='';
+    p.forEach(function(x){ if(x.type==='year') y=x.value; if(x.type==='month') m=x.value; if(x.type==='day') dd=x.value; if(x.type==='hour') hh=x.value; if(x.type==='minute') mm=x.value; });
+    if(hh==='24') hh='00';
+    return y+'-'+m+'-'+dd+' '+hh+':'+mm;
+  }catch(e){ return String(iso).slice(0,16).replace('T',' '); }
 }
-/* R16 (R-17): تاريخ وحده بتوقيت المنصة (+03) («YYYY-MM-DD»).
-   سلاسل التاريخ الجاهزة (طولها 10) تمر كما هي؛ طوابع ISO الكاملة
-   تُحوَّل إلى تاريخ +03. */
+/* R16 (R-17): تاريخ وحده بتوقيت القاهرة («YYYY-MM-DD»). سلاسل التاريخ
+   الجاهزة (طولها 10) تمر كما هي؛ طوابع ISO الكاملة تُحوَّل إلى تاريخ القاهرة. */
 function w3FmtCairoDate(iso){
   if(!iso) return '';
   var s = String(iso);
   if(/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  var d = w3ShiftPlus3(s);
-  if(!d) return s.slice(0,10);
-  return d.getUTCFullYear()+'-'+w3Pad2(d.getUTCMonth()+1)+'-'+w3Pad2(d.getUTCDate());
+  try{
+    var d = new Date(s);
+    if(isNaN(d.getTime())) return s.slice(0,10);
+    var p = new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);
+    var y='', m='', dd='';
+    p.forEach(function(x){ if(x.type==='year') y=x.value; if(x.type==='month') m=x.value; if(x.type==='day') dd=x.value; });
+    return y+'-'+m+'-'+dd;
+  }catch(e){ return s.slice(0,10); }
 }
-/* Part-B (بند 6): وقت وحده بتوقيت المنصة (+03) («HH:mm» 24 ساعة) —
-   لشريط «آخر تحديث» وتشخيص البريد وأي عرض وقت بلا تاريخ. */
+/* وقت وحده بتوقيت القاهرة («HH:mm» 24 ساعة) — لشريط «آخر تحديث»
+   وتشخيص البريد وأي عرض وقت بلا تاريخ. نفس قاعدة IANA. */
 function w3FmtCairoTime(iso){
   if(!iso) return '';
-  var d = w3ShiftPlus3(iso);
-  if(!d) return '';
-  return w3Pad2(d.getUTCHours())+':'+w3Pad2(d.getUTCMinutes());
+  try{
+    var d = new Date(iso);
+    if(isNaN(d.getTime())) return '';
+    var p = new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Cairo',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(d);
+    var hh='', mm='';
+    p.forEach(function(x){ if(x.type==='hour') hh=x.value; if(x.type==='minute') mm=x.value; });
+    if(hh==='24') hh='00';
+    return hh+':'+mm;
+  }catch(e){ return ''; }
 }
 /* الحالة الافتراضية: كل البيانات التجريبية عند أول فتح — الأقسام والأنشطة والمنتجات والطلبات والحجوزات والاشتراكات والإعدادات. تُحفظ بعدها في localStorage. */
 /* بيانات الدفع الافتراضية لكل نشاط (تعريف مبكر: يُستدعى من defaultState عند أول تحميل قبل تعريف باقي الدوال). */
@@ -1109,9 +1116,7 @@ function defaultState(){
   return st;
 }
 function nowStr(){
-  /* Part-B (بند 6): «الآن» على ساعة المنصة +03 — التاريخ المنزاح
-     يُنسَّق بمنطقة UTC فتطلع ساعة حائط +03 بالشكل العربي نفسه. */
-  try{ return new Date(new Date().getTime() + W3_PLATFORM_TZ_OFFSET_MS).toLocaleString('ar-EG-u-nu-latn',{timeZone:'UTC',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
+  try{ return new Date().toLocaleString('ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}); }catch(e){ return new Date().toLocaleString(); }
 }
 var LS_KEY = 'diarbNegmPhase2_v1';
 var S = null;
@@ -2089,8 +2094,7 @@ function actAsBarHTML(){
 /* F32 (RTL/i18n) — قاعدة الأرقام والتواريخ في كل الواجهة: أرقام غربية
    (0-9) في كل مكان — المبالغ عبر fmt/en-US، والتواريخ المعروضة
    بالعربي عبر 'ar-EG-u-nu-latn' (أسماء شهور عربية بأرقام غربية) —
-   وكل وقت معروض على ساعة المنصة الموحّدة +03 ثابتة، لا توقيت الجهاز
-   ولا Africa/Cairo (اللي بتبقى +02 في الشتاء — Part-B بند 6). لا تستخدم
+   وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function ltr(x){ return '<bdi dir="ltr">'+esc(x)+'</bdi>'; }
@@ -2126,8 +2130,7 @@ function prodOf(id){ for(var i=0;i<S.products.length;i++) if(S.products[i].id===
 function bizCount(catId){ return S.businesses.filter(function(b){return b.cat===catId && b.active;}).length; }
 function nextDueStr(){
   var d = new Date(); var due = new Date(d.getFullYear(), d.getMonth()+1, 1);
-  /* Part-B (بند 6): التاريخ المنزاح +03 يُنسَّق بمنطقة UTC. */
-  try{ return new Date(due.getTime() + W3_PLATFORM_TZ_OFFSET_MS).toLocaleDateString('ar-EG-u-nu-latn',{timeZone:'UTC',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
+  try{ return due.toLocaleDateString('ar-EG-u-nu-latn',{timeZone:'Africa/Cairo',day:'numeric',month:'long',year:'numeric'}); }catch(e){ return due.toDateString(); }
 }
 function subPill(st){
   if(st==='paid') return '<span class="pill pill-paid">مدفوع</span>';
@@ -2263,15 +2266,19 @@ function bookingConflict(bizId, date, start, hours, ignoreId){
 }
 function slotBooked(bizId, date, h){ return !!bookingConflict(bizId, date, h, 1, null); }
 function bookingDateTime(date, hour){
-/* F32 (RTL/i18n): ساعة الحجز ساعة حائط على ساعة المنصة الموحّدة
-   +03 — البناء بـ new Date(y, m, d, h) كان يفسّرها بتوقيت الجهاز
-   (في الكويت مثلًا تفرق ساعة شتاءً)، فيُحسب «فاتت» لموعد لم يفت أو
-   العكس. تُحسب اللحظة من الإزاحة الثابتة +03 (cairoOffsetMsAt). */
+/* F32 (RTL/i18n): ساعة الحجز ساعة حائط بتوقيت القاهرة — البناء بـ
+   new Date(y, m, d, h) كان يفسّرها بتوقيت الجهاز (في الكويت مثلًا
+   تفرق ساعة شتاءً)، فيُحسب «فاتت» لموعد لم يفت أو العكس. تُحسب
+   اللحظة من إزاحة القاهرة في ذلك اليوم؛ حدّها الوحيد ساعة منتصف
+   الليل في يومي تغيير التوقيت الصيفي (ساعة غير موجودة/مكررة). */
 function cairoOffsetMsAt(utcMs){
-  /* Part-B (بند 6): إزاحة ثابتة +03 — كانت تُحسب من Africa/Cairo
-     (+02 شتاءً) فكانت ساعة الحجز تُفسَّر ساعة متأخرة عن ساعة
-     العرض +03. بلا DST فمفيش حدّ منتصف الليل أصلًا. */
-  return 3 * 3600 * 1000;
+  try{
+    var p = new Intl.DateTimeFormat('en-US',{timeZone:'Africa/Cairo',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).formatToParts(new Date(utcMs));
+    var o={}; p.forEach(function(x){ o[x.type]=x.value; });
+    if(o.hour==='24') o.hour='00';
+    var asUTC = Date.UTC(+o.year, +o.month-1, +o.day, +o.hour, +o.minute, +o.second);
+    return asUTC - utcMs;
+  }catch(e){ return 0; }
 }
   var p = date.split('-');
   var guess = Date.UTC(+p[0], +p[1]-1, +p[2], hour, 0, 0);
@@ -3712,7 +3719,7 @@ function recBasketsTabHTML(){
   } else {
     h += subs.map(function(s){
       var next = '';
-      try{ next = new Date(new Date(s.nextRunAt).getTime() + W3_PLATFORM_TZ_OFFSET_MS).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'UTC',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
+      try{ next = new Date(s.nextRunAt).toLocaleDateString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo',weekday: 'long', day: 'numeric', month: 'long'}); }catch(e){ next = ''; }
       var cancelBtn = s.status === 'active'
         ? (REC_CANCEL_ARMED === s.id
           ? '<button class="btn btn-danger btn-sm" onclick="recCancelSub(\'' + s.id + '\', true)">اضغط تاني للتأكيد — الإلغاء يوقف المسودات الجاية على طول</button>'
@@ -8906,7 +8913,7 @@ function routeSchematicHTML(t){
    المحفوظة في ORDER_CHAT بدل إعادة الجلب. */
 var ORDER_CHAT = {}; // orderId -> {loading, data, error, footKey}
 function orderChatTime(iso){
-  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(new Date(iso).getTime() + 3*3600*1000).toLocaleString('ar-EG-u-nu-latn', {timeZone:'UTC'})); }catch(e){ return ''; }
+  try{ return (typeof w3FmtCairo==='function' ? w3FmtCairo(iso) : new Date(iso).toLocaleString('ar-EG-u-nu-latn', {timeZone:'Africa/Cairo'})); }catch(e){ return ''; }
 }
 function orderChatFootHTML(orderId, d){
   var st = ORDER_CHAT[orderId] || {};
@@ -16316,12 +16323,10 @@ function inProgressCardHTML(){
    (whose usage, over what window); «عروض موسمية» — no seasonal-offer
    data source exists. ---------- */
 /* Cairo date (YYYY-MM-DD) for «upcoming» comparisons — the server pins
-   TZ=Africa/Cairo; w3FmtCairoDate on the fixed +03 platform clock is
-   the display-side equivalent. (Part-B بند 6: was toLocaleDateString
-   Africa/Cairo — +02 in winter, a day behind at the 00:00–01:00
-   boundary.) */
+   TZ=Africa/Cairo; toLocaleDateString with that zone is the honest
+   equivalent in the browser. */
 function w5CairoToday(){
-  try{ return w3FmtCairoDate(new Date()); }catch(e){ return new Date().toISOString().slice(0,10); }
+  try{ return new Date().toLocaleDateString('en-CA', {timeZone:'Africa/Cairo'}); }catch(e){ return new Date().toISOString().slice(0,10); }
 }
 /* «طلباتي الحالية» — in-progress product/pharmacy orders of the signed-in
    customer (same source as the «طلباتي وحجوزاتي» tab). */
@@ -26683,9 +26688,9 @@ renderCourier = function(){
    للبطاقة — «جاهز بعد X دقيقة / الساعة HH:MM»، و«جاهز الآن» بعد
    انقضاء الوقت. w3ClockOf صياغة ساعة بس لنافذة الاستلام. */
 function w3ClockOf(v){
-  /* Part-B (بند 6): ساعة حائط على ساعة المنصة +03 — كانت
-     getHours/getMinutes بتوقيت الجهاز (في الكويت +03 تفرق ساعة
-     عن القاهرة شتاءً، وعلى جهاز UTC تفرق ساعتين). */
+  /* ساعة حائط بتوقيت القاهرة (IANA) — كانت getHours/getMinutes
+     بتوقيت الجهاز (في الكويت +03 تفرق ساعة عن القاهرة شتاءً، وعلى
+     جهاز UTC تفرق ساعتين). */
   return w3FmtCairoTime(v);
 }
 function w3ReadyLabel(d){
@@ -27490,7 +27495,7 @@ function w4Err(e){
   }catch(_){}
 }
 function w4LogErr(tag, e){ try{ if(window.console) console.warn('[W4] ' + tag, e); }catch(_){} }
-function w4Today(){ /* Part-B (بند 6): «اليوم» على ساعة المنصة +03 — كان dateISO(0) بتوقيت الجهاز، فيسبق/يتأخر يوم حول منتصف الليل. */ try{ return w3FmtCairoDate(new Date()); }catch(e){ try{ return dateISO(0); }catch(e2){ var d = new Date(); return d.toISOString().slice(0, 10); } } }
+function w4Today(){ /* «اليوم» بتوقيت القاهرة (IANA) — كان dateISO(0) بتوقيت الجهاز، فيسبق/يتأخر يوم حول منتصف الليل. */ try{ return w3FmtCairoDate(new Date()); }catch(e){ try{ return dateISO(0); }catch(e2){ var d = new Date(); return d.toISOString().slice(0, 10); } } }
 function w4AddDays(iso, n){ var d = new Date((iso || w4Today()) + 'T12:00:00'); d.setDate(d.getDate() + (n || 0)); return d.toISOString().slice(0, 10); }
 function w4ShortDate(s){ if(!s) return '—'; s = String(s); if(s.length <= 10) return s; return w3FmtCairoDate(s); }
 /* R46 (grace-date): the owner's browser IANA zone, sent with a

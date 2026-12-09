@@ -3,31 +3,52 @@
 // role-permissions.ts: وحدة الاختبارات لا تستورد ‎@nestjs/typeorm).
 //
 // القاعدة الزمنية: كل الأوقات المخزنة لحظات UTC (timestamptz +
-// now() من قاعدة البيانات)، والعرض على ساعة المنصة الموحّدة +03
-// ثابتة (Part-B بند 6). قبل كده كان العرض Africa/Cairo — ومصر في
-// الشتاء +02، فالتدقيق الحي (leg 5 part C) رأى أوقات السجل متأخرة
-// ساعة عن ساعة الحائط: إدخالات 17:22/17:19 بينما الساق كان يعمل
-// 18:18–18:25 بتوقيت +03 (الكويت). اللحظات المخزنة صحيحة؛ والثغرة
-// كانت في العرض بس. من الآن يعيد الخادم مع كل صف سلسلة
-// `createdAtCairo` منسقة server-side على +03 ثابتة، فلا يعتمد
-// العرض على منطقة المتصفح أبدًا.
+// now() من قاعدة البيانات)، والعرض بتوقيت القاهرة دائمًا. التدقيق
+// الحي (leg 5 part C) رأى أوقات السجل متأخرة ساعة عن ساعة الحائط:
+// الأرقام نفسها تثبت السبب — إدخالات 17:22/17:19 بينما الساق كان
+// يعمل 18:18–18:25 بتوقيت +03 (الكويت)؛ أي أن العرض كان بتوقيت
+// القاهرة (+02) وساعة حائط المدقق كانت +03. اللحظات المخزنة
+// صحيحة؛ والثغرة أن العرض كان يعتمد على Intl في المتصفح. من الآن
+// يعيد الخادم مع كل صف سلسلة `createdAtCairo` منسقة server-side
+// بتوقيت Africa/Cairo، فلا يعتمد العرض على منطقة المتصفح أبدًا.
+//
+// تصحيح 2026-12-09: بند 6 في Part-B «وحّد» العرض على +03 ثابتة
+// لأن الفاحص كان على ساعة حائط +03 (الكويت)؛ ده كان غلط — التطبيق
+// لديرب نجم في مصر وكل مواعيده بتوقيت مصر الحقيقي (القاهرة +02
+// شتاءً و+03 صيفًا مع DST التلقائي)، و+03 الثابتة كانت هتعرض وقت
+// متقدم ساعة عن القاهرة الحقيقية في الشتا. رجعنا لـ Africa/Cairo.
 
 /** اسم إجراء تسجيل الدخول — ثابت ومستقر: أي تغيير فيه يكسر قراءة
  *  وكيل المالية GET /finance/approvals لصفوف الاعتماد. */
 export const LOGIN_AUDIT_ACTION = 'user.login';
 
-/** نسّق لحظة على شكل «YYYY-MM-DD HH:mm» بتوقيت المنصة الموحّد
- *  (+03 ثابتة — Part-B بند 6) — نفس خوارزمية w3FmtCairo في الواجهة
- *  (إزاحة ثابتة 3 ساعات عن UTC بلا DST)، حتى يتطابق العرضان
- *  حرفيًا. قيمة فارغة أو غير صالحة تعود إلى قصّ السلسلة كما كان. */
+/** نسّق لحظة على شكل «YYYY-MM-DD HH:mm» بتوقيت القاهرة — نفس
+ *  خوارزمية w3FmtCairo في الواجهة (بما فيها إصلاح ساعة '24' عند
+ *  منتصف الليل)، حتى يتطابق العرضان حرفيًا. قيمة فارغة أو غير
+ *  صالحة تعود إلى قصّ السلسلة كما كان. */
 export function formatCairoDateTime(input: Date | string | null | undefined): string {
   if (!input) return '';
   const s = input instanceof Date ? input.toISOString() : String(input);
   const d = new Date(s);
   if (Number.isNaN(d.getTime())) return s.slice(0, 16).replace('T', ' ');
-  const p = new Date(d.getTime() + 3 * 3600 * 1000);
-  const pad = (n: number) => (n < 10 ? '0' : '') + n;
-  return `${p.getUTCFullYear()}-${pad(p.getUTCMonth() + 1)}-${pad(p.getUTCDate())} ${pad(p.getUTCHours())}:${pad(p.getUTCMinutes())}`;
+  try {
+    const p = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit',
+      day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(d);
+    let y = '', m = '', dd = '', hh = '', mm = '';
+    for (const x of p) {
+      if (x.type === 'year') y = x.value;
+      else if (x.type === 'month') m = x.value;
+      else if (x.type === 'day') dd = x.value;
+      else if (x.type === 'hour') hh = x.value;
+      else if (x.type === 'minute') mm = x.value;
+    }
+    if (hh === '24') hh = '00';
+    return `${y}-${m}-${dd} ${hh}:${mm}`;
+  } catch {
+    return s.slice(0, 16).replace('T', ' ');
+  }
 }
 
 /** الاسم المعروض لدور الفاعل في سجل التدقيق — الأولوية نفسها في
