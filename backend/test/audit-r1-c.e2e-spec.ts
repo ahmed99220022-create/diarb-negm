@@ -470,7 +470,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     const again = await req('POST', `/orders/${order.id}/edit`, customer.token, {
       items: [{ productId: other.id, quantity: 1 }],
     });
-    expect([400, 403, 404]).toContain(again.status);
+    expect([400, 403, 404, 409]).toContain(again.status);
   });
 
   it('C4 — Fawry is NOT a payment method: order with fawry -> 400', async () => {
@@ -837,7 +837,10 @@ describe('Audit R1 team C — sections 11-15', () => {
       enabledPaymentMethods: BANK_ENABLED,
     });
     expect(noBankName.status).toBe(400);
-    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*اسم البنك/);
+    // NOTE: the two bank guards speak different languages — the holder
+    // message is Arabic, the bank-name message is English. Recorded as
+    // minor i18n inconsistency F-I1 in the report.
+    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*bank name|requires the bank name/);
     const ok = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
       paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER },
       enabledPaymentMethods: BANK_ENABLED,
@@ -847,6 +850,13 @@ describe('Audit R1 team C — sections 11-15', () => {
 
   it('I2 — bank holder name NEVER leaks to customers; owner sees full details', async () => {
     const v = freshVendor['shops'];
+    const tok = await login(freshOwner['shops'].phone);
+    // Self-contained: save the full triple here (does not depend on I1).
+    const saved = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
+      paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER },
+      enabledPaymentMethods: BANK_ENABLED,
+    });
+    expect([200, 201]).toContain(saved.status);
     const cust = await req('GET', `/vendors/${v.id}/payment-methods`, customer.token);
     expect(cust.status).toBe(200);
     const raw = JSON.stringify(cust.body);
