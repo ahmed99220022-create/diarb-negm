@@ -190,4 +190,25 @@ describe('WhatsappService', () => {
     const after: any = await svc.checkConnection(owner);
     expect(after.connected).toBe(true);
   });
+
+  it('عودة الـ Embedded Signup: كود صحيح 200 بصفحة خطوات بلا كود', () => {
+    const p = svc.embeddedSignupReturnPage({ code: 'CODE-SECRET-123', state: 'whatsapp-activation' });
+    expect(p.status).toBe(200);
+    expect(p.html).toContain('تم استلام رمز التفعيل');
+    expect(p.html).toContain('WHATSAPP_ACCESS_TOKEN');
+    expect(p.html).toContain('diarbnegm_update');
+    expect(p.html).not.toContain('CODE-SECRET-123');
+  });
+
+  it('عودة الـ Embedded Signup: حالة غلط أو بلا كود 403', () => {
+    expect(svc.embeddedSignupReturnPage({ code: 'x', state: 'nope' }).status).toBe(403);
+    expect(svc.embeddedSignupReturnPage({ state: 'whatsapp-activation' }).status).toBe(403);
+    expect(svc.embeddedSignupReturnPage({}).status).toBe(403);
+  });
+
+  it('عودة الـ Embedded Signup: إلغاء من Meta 200 برسالة إعادة محاولة', () => {
+    const p = svc.embeddedSignupReturnPage({ error: 'access_denied', state: 'whatsapp-activation' });
+    expect(p.status).toBe(200);
+    expect(p.html).toContain('أُلغيت');
+  });
 });

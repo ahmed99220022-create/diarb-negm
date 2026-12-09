@@ -56,4 +56,19 @@ describe('WhatsApp toggle — frontend pins', () => {
   it('الحالة تُجلب من الخادم مرة واحدة عند فتح الإعدادات', () => {
     expect(HTML).toContain("apiGet('/admin/whatsapp/status')");
   });
+
+  it('«اكتب الرقم واضغط تفعيل»: زر التفعيل يحفظ الرقم من الحقل أولًا', () => {
+    expect(HTML).toContain('«اكتب الرقم واضغط تفعيل»');
+    expect(HTML).toContain('الرقم من الحقل يتحفظ أولًا لو اتغيّر');
+    expect(HTML).toContain('الرقم بيتحفظ تلقائيًا مع الضغطة');
+  });
+
+  it('بيانات الربط في Meta ظاهرة: webhook + توكن التحقق + رابط التفعيل', () => {
+    expect(HTML).toContain('بيانات الربط في Meta');
+    expect(HTML).toContain('توكن التحقق');
+    expect(HTML).toContain('فتح صفحة التفعيل في Meta');
+    expect(HTML).toContain('onclick="waOpenActivation()"');
+    expect(HTML).toContain('onclick="waCopyWebhook()"');
+    expect(HTML).toContain('onclick="waCopyVerifyToken()"');
+  });
 });
