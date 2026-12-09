@@ -6312,7 +6312,12 @@ function adminSettings(){
     + '<div class="form-grid"><div class="field"><label for="wa-number">رقم الإرسال (واتساب بيزنس)</label><input id="wa-number" type="text" inputmode="tel" value="'+esc(__waNum)+'" /></div></div>'
     + '<div class="form-actions" style="gap:8px"><button class="btn btn-green" id="wa-btn-enable" onclick="waEnable()">تفعيل</button><button class="btn" id="wa-btn-disable" onclick="waDisable()">عدم تفعيل</button><button class="btn" onclick="waSaveNumber()">حفظ الرقم</button>'+((__wa && !__wa.connected) ? '<button class="btn" onclick="waCheckConnection()">تحقق من الربط</button>' : '')+'</div>'
     + (__waCheck ? '<div style="margin-top:12px"><b class="small">جاهزية التفعيل:</b>'+__waCheck+'</div>' : '')
-    + '<p class="small muted" style="margin:10px 0 0">أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
+    + ((__wa && !__wa.connected && __wa.webhookUrl) ? '<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><b class="small">بيانات الربط في Meta (تلصق مرة واحدة في WhatsApp Manager):</b>'
+      + '<div class="small" style="margin-top:6px">رابط الـ webhook: <code dir="ltr">'+esc(__wa.webhookUrl)+'</code> <button class="btn btn-ghost btn-sm" onclick="waCopyWebhook()">نسخ</button></div>'
+      + (__wa.verifyToken ? '<div class="small" style="margin-top:4px">توكن التحقق: <code dir="ltr">'+esc(__wa.verifyToken)+'</code> <button class="btn btn-ghost btn-sm" onclick="waCopyVerifyToken()">نسخ</button></div>' : '')
+      + (__wa.activationUrl ? '<div style="margin-top:8px"><button class="btn" onclick="waOpenActivation()">فتح صفحة التفعيل في Meta</button></div>' : '')
+      + '</div>' : '')
+    + '<p class="small muted" style="margin:10px 0 0">اكتب الرقم واضغط «تفعيل» — الرقم بيتحفظ تلقائيًا مع الضغطة. أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
   return h;
 }
 /* R35 (S12-D-02): the local city form is gone — the single
@@ -6342,23 +6347,43 @@ function waRefreshStatus(){
   if(typeof apiGet !== 'function') return;
   apiGet('/admin/whatsapp/status').then(function(st){ if(typeof W4 !== 'undefined' && W4) W4.waStatus = st; try{ render(); }catch(e){} }).catch(function(){ toast('ماقدرناش نحمّل حالة واتساب.', true); });
 }
+/* «اكتب الرقم واضغط تفعيل»: الرقم من الحقل يتحفظ أولًا لو اتغيّر،
+   وبعدها تتم ضغطة التفعيل — ضغطة واحدة تكفي، بلا زر «حفظ الرقم»
+   منفصل قبلها. */
 function waEnable(){
   if(guardOwnerOnly('تفعيل تنبيهات واتساب')) return;
   if(window.__waBusy) return; window.__waBusy = true;
-  apiPost('/admin/whatsapp/enable', {}).then(function(res){
-    window.__waBusy = false;
-    if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
-    if(res && res.needsConnection && res.activationUrl){
-      window.open(res.activationUrl, '_blank');
-      toast('الربط مع Meta لسه متعملش — اتفتحت صفحة التفعيل جاهزة على التأكيد. بعد ما تخلص الربط اضغط «تحقق من الربط» وبعدها «تفعيل».');
-    } else {
-      toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
-    }
-    try{ render(); }catch(e){}
-  }).catch(function(){
-    window.__waBusy = false;
-    toast('ماقدرناش نتفعيل واتساب — حاول تاني.', true);
-  });
+  var el = document.getElementById('wa-number');
+  var num = el ? String(el.value || '').replace(/[^0-9+]/g, '') : '';
+  var saved = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.senderNumber) ? String(W4.waStatus.senderNumber) : '';
+  function doEnable(){
+    apiPost('/admin/whatsapp/enable', {}).then(function(res){
+      window.__waBusy = false;
+      if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+      if(res && res.needsConnection && res.activationUrl){
+        window.open(res.activationUrl, '_blank');
+        toast('الربط مع Meta لسه متعملش — اتفتحت صفحة التفعيل جاهزة على التأكيد. بعد ما تخلص الربط اضغط «تحقق من الربط» وبعدها «تفعيل».');
+      } else {
+        toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
+      }
+      try{ render(); }catch(e){}
+    }).catch(function(){
+      window.__waBusy = false;
+      toast('ماقدرناش نتفعيل واتساب — حاول تاني.', true);
+    });
+  }
+  if(num && num !== saved){
+    if(!/^01[0-9]{9}$/.test(num)){ window.__waBusy = false; toast('أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01) قبل التفعيل.', true); return; }
+    apiPost('/admin/whatsapp/sender-number', {number: num}).then(function(res){
+      if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+      doEnable();
+    }).catch(function(){
+      window.__waBusy = false;
+      toast('ماقدرناش نحفظ الرقم — حاول تاني.', true);
+    });
+  } else {
+    doEnable();
+  }
 }
 function waDisable(){
   if(guardOwnerOnly('عدم تفعيل تنبيهات واتساب')) return;
@@ -6397,6 +6422,23 @@ function waCheckConnection(){
     else toast('الربط لسه متعملش — كمّل صفحة التفعيل الأول.', true);
     try{ render(); }catch(e){}
   }).catch(function(){ toast('ماقدرناش نتحقق من الربط.', true); });
+}
+/* بيانات الربط في Meta: نسخ رابط الـ webhook وتوكن التحقق، وفتح
+   صفحة التفعيل — كلها من الحالة المحفوظة، بلا تمرير قيم في HTML. */
+function waOpenActivation(){
+  var u = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.activationUrl) ? W4.waStatus.activationUrl : '';
+  if(!u){ toast('مفيش صفحة تفعيل متاحة دلوقتي.', true); return; }
+  window.open(u, '_blank');
+}
+function waCopyWebhook(){
+  var u = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.webhookUrl) ? W4.waStatus.webhookUrl : '';
+  if(!u) return;
+  if(typeof copyText === 'function') copyText(u); else toast(u, false);
+}
+function waCopyVerifyToken(){
+  var t = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.verifyToken) ? W4.waStatus.verifyToken : '';
+  if(!t) return;
+  if(typeof copyText === 'function') copyText(t); else toast(t, false);
 }
 function adminDash(){
   /* D-12: إعادة إطلاق أي مزامنة عالقة (عدّادات «…») — بحد أقصى مرة كل 15 ثانية لكل مصدر */
