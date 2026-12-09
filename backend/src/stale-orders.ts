@@ -17,6 +17,17 @@
 // طبيعتها، مش تأخر. إيصال مرفوض يُعاد للمتأخر (العميل لسه مدفعش)،
 // أما إيصال معلّق بانتظار التاجر فتصعيد الساعة (S4) هو اللي يتابعه،
 // مش التذكير ده.)
+//
+// أحمد 2026-12-09 — «من غير ما يتنفذ ولا يتلغي»: المتأخر بلا تنفيذ
+// وبلا إلغاء، صراحةً. الحارس أدناه يكتب الاستبعاد بالاسم
+// (delivered/completed + cancelled/refunded) حتى لو كانت الحالتان
+// المسموحتان تستبعدانهما ضمنًا — عشان مفيش حالة تنفيذ/إلغاء تفلت
+// لو اتغيّر مسار الحالات. وثُبت من الكود: التسليم (completeDelivery
+// + مسار التاجر «تم التسليم») يقلب حالة الطلب إلى delivered مهما
+// كانت حالة الدفع — فطلب اتسلّم ولسه باقي عليه مبلغ في دفع بالتقسيم
+// ميدخلش في المتأخر أبدًا. ولا توجد حالة طلب «pending» قبل التنفيذ
+// (pending دي حالات إيصال/عرض جزئي مش طلب) — فالقايمة المسموحة
+// كاملة: awaiting_payment_confirmation بس.
 
 /** ساعات الانتظار قبل أن يُعدّ الطلب متأخرًا (يوم كامل). */
 export const STALE_ORDER_HOURS = 24;
@@ -33,6 +44,14 @@ export type StaleOrderRow = {
 
 /** هل هذا الطلب «متأخر بدون دفع» في لحظة معينة؟ */
 export function isStaleOrderRow(row: StaleOrderRow, now: Date = new Date()): boolean {
+  // أحمد 2026-12-09 — «من غير ما يتنفذ ولا يتلغي»: استبعاد صريح
+  // للمنفَّذ (delivered/completed) والملغي/المسترد (cancelled/
+  // refunded) بالاسم — حتى لو الحالتان المسموحتان أدناه تستبعدانهم
+  // ضمنًا. 'completed'/'refunded' كحالة طلب لا تقعان اليوم في الكود
+  // (الأولى للحجوزات، والتانية حالة دفع مش حالة طلب) لكن الحارس
+  // يكتبهما دفاعًا عشان القاعدة تفضل صح لو ظهرتا.
+  if (['delivered', 'completed'].includes(row.status)) return false;
+  if (['cancelled', 'refunded'].includes(row.status)) return false;
   if (row.status !== 'awaiting_payment_confirmation') return false;
   if (row.paymentStatus !== 'awaiting_payment_confirmation') return false;
   // إيصال معلّق بانتظار تأكيد التاجر = دفع جارٍ، مش غياب دفع.

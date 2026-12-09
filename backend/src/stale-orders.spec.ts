@@ -44,6 +44,21 @@ describe('stale orders — isStaleOrderRow', () => {
     expect(isStaleOrderRow(row({ status: 'cancelled' }), NOW)).toBe(false);
     expect(isStaleOrderRow(row({ status: 'delivered', paymentStatus: 'paid' }), NOW)).toBe(false);
   });
+
+  it('a delivered order with an unpaid balance is never stale (split payment — executed, even though payment still awaits)', () => {
+    // Ahmed 2026-12-09 — «من غير ما يتنفذ»: التسليم يقلب حالة الطلب
+    // إلى delivered مهما كانت حالة الدفع، فطلب اتسلّم ولسه باقي عليه
+    // مبلغ في دفع بالتقسيم ميدخلش في المتأخر أبدًا.
+    expect(isStaleOrderRow(row({ status: 'delivered', paymentStatus: 'awaiting_payment_confirmation' }), NOW)).toBe(false);
+  });
+
+  it('completed / refunded statuses are never stale (explicit guard — not executed, not cancelled)', () => {
+    // Ahmed 2026-12-09 — «من غير ما يتنفذ ولا يتلغي»: الحارس صريح
+    // بالاسم. 'completed'/'refunded' كحالة طلب لا تقعان اليوم في
+    // الكود لكن القاعدة تكتبهما دفاعًا.
+    expect(isStaleOrderRow(row({ status: 'completed' }), NOW)).toBe(false);
+    expect(isStaleOrderRow(row({ status: 'refunded' }), NOW)).toBe(false);
+  });
   it('an order already being prepared is not stale', () => {
     expect(isStaleOrderRow(row({ status: 'preparing' }), NOW)).toBe(false);
   });

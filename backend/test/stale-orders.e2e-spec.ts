@@ -131,6 +131,25 @@ async function backdateReminder(orderId: string, hours: number) {
   }
 }
 
+// Ahmed 2026-12-09 — محاكاة حالة الدفع بالتقسيم: طلب اتسلّم (اتنفذ)
+// ولسه باقي عليه مبلغ (paymentStatus يفضل بانتظار التأكيد).
+async function setOrderStatus(orderId: string, status: string) {
+  const { Client } = await import('pg') as typeof import('pg');
+  const client = new Client({
+    host: process.env.E2E_DB_HOST || '127.0.0.1',
+    port: Number(process.env.E2E_DB_PORT || '5531'),
+    user: process.env.E2E_DB_USER || 'diarbnegm',
+    database: process.env.E2E_DB_NAME || 'diarbnegm_staleorders',
+  });
+  await client.connect();
+  try {
+    const r = await client.query('UPDATE orders SET status = $1 WHERE id = $2', [status, orderId]);
+    expect(r.rowCount).toBe(1);
+  } finally {
+    await client.end();
+  }
+}
+
 async function sweep(admin: string) {
   const { status, body } = await req('POST', '/orders/admin/run-stale-order-sweep', admin, {});
   expect([200, 201]).toContain(status);
@@ -258,6 +277,32 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     const row = (rows as any[]).find((r: any) => r.action === 'order.stale_cancelled' && r.resourceId === orderA.id);
     expect(row).toBeTruthy();
     expect(row.details?.reason).toBe('العميل مش بيرد والطلب مش مهم للتاجر');
+
+    // Ahmed 2026-12-09 — الإلغاء يلغي الطلب كامل، ويتكتب جنبه مين
+    // اللي لغاه والسبب ايه: تفاصيل الطلب تحمل cancelledBy/Name
+    // والسبب، و«طلباتي» تحمل نفس المعلومة في cancel.by.
+    const got = await req('GET', `/orders/${orderA.id}`, admin);
+    expect(got.status).toBe(200);
+    expect(got.body.cancelledBy).toBe(staff.id);
+    expect(got.body.cancelledByName).toBe('R11 test user عام');
+    expect(got.body.cancelReason).toBe('العميل مش بيرد والطلب مش مهم للتاجر');
+    expect(got.body.cancelledAt).toBeTruthy();
+    const mine = await req('GET', '/my-orders', customer.token);
+    expect(mine.status).toBe(200);
+    const mineRow = (mine.body as any[]).find((o: any) => o.id === orderA.id);
+    expect(mineRow).toBeTruthy();
+    expect(mineRow.cancel?.by).toBe('R11 test user عام');
+    expect(mineRow.cancel?.reason).toBe('العميل مش بيرد والطلب مش مهم للتاجر');
+  });
+
+  it('a delivered order with an unpaid balance is never stale (executed — Ahmed: not executed, not cancelled)', async () => {
+    const o = await makeOrder(customer.token, restaurant.vendor.id, restaurant.product.id, 'instapay');
+    await backdateOrder(o.id, 2);
+    await setOrderStatus(o.id, 'delivered');
+    const out = await sweep(admin);
+    expect(out.reminded).toBe(0);
+    const list = await staleList(admin);
+    expect((list.body as any[]).map((x: any) => x.id)).not.toContain(o.id);
   });
 
   it('COD and pending-receipt orders are never stale; a fresh order is never reminded', async () => {

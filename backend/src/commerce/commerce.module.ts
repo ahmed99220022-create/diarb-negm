@@ -2033,7 +2033,18 @@ export class CommerceService {
     return { receiptDeadlineAt: deadline, receiptEscalated: isReceiptEscalated(o.receiptSubmittedAt) || !!o.escalationNotifiedAt };
   }
 
-  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null, vendor?: Vendor | null) {
+  /** Ahmed 2026-12-09 — «مين اللي لغاه»: اسم مين اللي لغى طلبًا،
+   *  للعرض جنب الطلب مع سبب الإلغاء. المالك يظهر «المالك»، غيره
+   *  باسمه الكامل. */
+  private async cancelledByLabel(userId: string | null | undefined): Promise<string | null> {
+    if (!userId) return null;
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u) return null;
+    if (u.role === 'admin') return 'المالك';
+    return u.fullName ?? null;
+  }
+
+  private presentOrder(o: Order, customer?: { fullName?: string; phone?: string | null; gender?: string | null } | null, address?: Address | null, titles?: { customerTitle?: string | null; merchantTitle?: string | null } | null, vendor?: Vendor | null, cancelledByName?: string | null) {
     const fee = Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0);
     const walletCredit = Number((o as Order).walletCreditApplied ?? 0);
     // R35 (D-56/D3) + R36 (Decision 9): the vendor sees the FULL
@@ -2147,6 +2158,12 @@ export class CommerceService {
         walletCreditApplied: Number((o as Order).walletCreditApplied ?? 0),
         items: (o as Order).items ?? null,
       }),
+      /** Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: الإلغاء
+       *  يلغي الطلب كاملًا، ويُعرض جنب الطلب مين اللي لغاه
+       *  (cancelledByName — يحلّه المُحمِّل غير المتزامن: presentOrders
+       *  دفعة واحدة، presentOrderLoaded لوحده) والسبب (cancelReason)
+       *  ووقته (cancelledAt — يركب مع ...o أعلاه). null لغير الملغي. */
+      cancelledByName: cancelledByName ?? null,
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -2167,12 +2184,16 @@ export class CommerceService {
     const vIds = [...new Set(list.map((o) => o.vendorId).filter((x): x is string => !!x))];
     const vs = vIds.length ? await this.vendors.find({ where: vIds.map((id) => ({ id })) }) : [];
     const vById = new Map(vs.map((v) => [v.id, v]));
+    // Ahmed 2026-12-09 — «مين اللي لغاه»: أسماء الملغين دفعة واحدة.
+    const cIds = [...new Set(list.filter((o) => o.cancelledBy).map((o) => o.cancelledBy as string))];
+    const cancellers = cIds.length ? await this.users.find({ where: cIds.map((id) => ({ id })) }) : [];
+    const cById = new Map(cancellers.map((u) => [u.id, u.role === 'admin' ? 'المالك' : (u.fullName ?? null)]));
     return list.map((o) => {
       const _cu = byId.get(o.userId) ?? null;
       return this.presentOrder(o, _cu, o.addressId ? aById.get(o.addressId) ?? null : null, {
         customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
         merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
-      }, vById.get(o.vendorId ?? '') ?? null);
+      }, vById.get(o.vendorId ?? '') ?? null, o.cancelledBy ? (cById.get(o.cancelledBy) ?? null) : null);
     });  }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
@@ -2182,7 +2203,7 @@ export class CommerceService {
     return this.presentOrder(o, customer ?? null, address, {
       customerTitle: customer ? titledCustomerName(normalizeGender(customer.gender), customer.fullName) : null,
       merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
-    }, vendor ?? null);  }
+    }, vendor ?? null, await this.cancelledByLabel(o.cancelledBy));  }
 
   // ---------------- ORDERS ----------------
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
@@ -3569,6 +3590,10 @@ export class CommerceService {
     o.status = 'cancelled';
     o.cancelReason = opts.vendorRefused ? 'vendor_refused' : (reason ?? undefined);
     o.cancelledAt = new Date();
+    // Ahmed 2026-12-09 — «يتكتب جنبه مين اللي لغاه»: مين اللي لغى
+    // الطلب كاملًا (الإلغاء هنا يلغي الطلب كله دائمًا — مش جزئي)،
+    // يُعرض جنب الطلب مع السبب (cancelledByName في presentOrder).
+    o.cancelledBy = user.id;
     await this.orders.save(o);
     // Fix round 21 (Z3): cancelling returns the reserved stock — BOTH
     // paths reserve it at placement (paid orders and COD orders alike),
@@ -3802,6 +3827,9 @@ export class CommerceService {
       o.status = 'cancelled';
       o.cancelReason = reason ?? 'Refunded';
       o.cancelledAt = new Date();
+      // Ahmed 2026-12-09 — «مين اللي لغاه» يُسجَّل هنا أيضًا (المالك
+      // منفّذ الاسترداد) عشان يظهر جنب الطلب مع السبب.
+      o.cancelledBy = user.id;
     }
     await this.orders.save(o);
     // Fix round 21 (Z3): a direct admin refund that cancels a
