@@ -1048,6 +1048,15 @@ function defaultState(){
       {id:'ad2', label:'الشغل', gov:CITY_CONFIG.governorate, city:CITY_CONFIG.nameAr, district:'صفط زريق', street:'الشارع الرئيسي', building:'3', floor:'1', apt:'1', text:'الشارع الرئيسي، عمارة 3، الدور 1، شقة 1 — صفط زريق، ' + CITY_CONFIG.nameAr, phone:'0100 000 3001', zone:'z-near', isDefault:false}
     ],
     favCats: [],
+    /* F32 DISCOVERY — favorites, same mechanism as favCats (star +
+       «first on home» + my-favorites list), extended to vendors +
+       products and persisted server-side (GET /favorites refills
+       these at boot for a signed-in customer; guests keep the
+       session-only arrays, exactly like favCats today). stockWatch =
+       product ids with an active «notify me» (GET /stock-watch/mine). */
+    favVendors: [],
+    favProducts: [],
+    stockWatch: [],
     recentSearches: [],
     currentCustomerId: 'cu1',
     /* حساب الجهاز الحالي: guest = لم يسجّل بعد، pending = بانتظار كود التفعيل، active = مسجّل ومفعّل بالكود */
@@ -1420,7 +1429,10 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       depositAmount: (v.depositAmount == null ? null : (parseFloat(v.depositAmount) || 0)),
       /* بيانات الدفع الحقيقية لا تأتي إلا من الخادم (للمالك/الإدارة بس) — لا تُشتق محلي أبدًا */
       paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : {},
-      reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))    };
+      reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng)),
+      /* F32 DISCOVERY — nearest-first annotations; null at boot (no
+         near-sort requested yet — refreshServerVendors fills them). */
+      distanceKm: null, inMyZone: null    };
     /* حقول اشتراك الدفتر من الخادم (نفس W11_SUB_FIELDS) — subscriptionStanding
        هو مصدر تسمية الاشتراك الوحيد لأي نشاط خادم */
     ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount', 'firstSubscriptionPaid', 'firstListingBlocked', 'firstListingAllowed', 'subscriptionPaidUntil'].forEach(function(k){ if(v[k] !== undefined) biz[k] = v[k]; });
@@ -1600,6 +1612,10 @@ function fetchServerPerms(){
   }).catch(function(){ if(S && S.serverPerms === null) S.serverPerms = []; }).then(function(){
     /* المرحلة 2: بعد أي دخول/تفعيل تُزامَن طلبات الانضمام ونشاط المستخدم من الخادم */
     try{ if(typeof refreshServerJoinRequests === 'function' && typeof accountActive === 'function' && accountActive()) refreshServerJoinRequests(false); }catch(e){}
+    /* F32 DISCOVERY — refill the signed-in customer's favorites +
+       stock-watch mirrors from the server (pins survive reinstall /
+       another device; guests keep the session-only arrays). */
+    try{ if(typeof accountActive === 'function' && accountActive()){ if(typeof refreshMyFavorites === 'function') refreshMyFavorites(); if(typeof refreshMyStockWatch === 'function') refreshMyStockWatch(); } }catch(e){}
     /* العناوين المحفوظة تُجلب من الخادم بعد كل دخول حتى تبقى بين الجلسات */
     try{ if(typeof loadServerAddresses === 'function' && typeof accountActive === 'function' && accountActive()) loadServerAddresses(); }catch(e){}
     /* إعادة رسم بعد اكتمال الصلاحيات: اللوحات كانت تعرض حالة تحميل قبلها */
@@ -2737,6 +2753,24 @@ function openNowBadgeHTML(b){
   if(cs.closed) return ' <span class="pill pill-late">مغلق دلوقتي</span>';
   return ' <span class="pill pill-done">فاتح الآن</span>';
 }
+/* F32 DISCOVERY — distance label from the server's distanceKm.
+   Straight-line (as-the-crow-flies) from the vendor's REGISTERED
+   coordinates — rounded with «~», never a road distance, never
+   invented: a vendor without coordinates gets no distance at all
+   (the «الموقع غير محدد» case stays silent here; the zone fallback
+   shows «في منطقتك» instead). */
+function fmtDistance(km){
+  if(km==null || isNaN(Number(km))) return '';
+  var n = Number(km);
+  if(n < 1) return 'على بُعد ~'+Math.max(1, Math.round(n*1000))+' م';
+  return 'على بُعد ~'+(Math.round(n*10)/10)+' كم';
+}
+function bizDistanceLabelHTML(b){
+  if(!b) return '';
+  if(b.distanceKm!=null && !isNaN(Number(b.distanceKm))) return '<span>'+icon('pin')+esc(fmtDistance(b.distanceKm))+'</span>';
+  if(b.inMyZone) return '<span>'+icon('pin')+'في منطقتك</span>';
+  return '';
+}
 function bizCard(b){
   var c = catOf(b.cat);
   /* Final-audit W6 (D-W4-2) — the professional title before the
@@ -2746,13 +2780,19 @@ function bizCard(b){
      Gender is never inferred — w4VendorTitleLabel only uses the
      server title or a recorded gender. */
   var _t = (typeof w4VendorTitleLabel === 'function') ? w4VendorTitleLabel(b) : '';
-  return '<article class="card biz-card" style="cursor:pointer" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
+  /* F32 DISCOVERY — pin/star toggle, same look as the category star:
+     gold ★ when pinned. The article's own onclick already ignores
+     clicks on buttons, so the star never opens the business page. */
+  var _fav = (S.favVendors||[]).indexOf(b.id)>-1;
+  var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavVendor(\''+b.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
+  return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
+    + _star
     + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
     + '<div class="biz-body">'
-    + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span></div>'
+    + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span>'+bizDistanceLabelHTML(b)+'</div>'
     /* قسم الخروجات والألعاب (2026-12-09): سعر الساعة على البطاقة نفسها
        (نهاري/ليلي) — بطاقات باقي الأقسام مبتتغيرش. */
     + ((S.outings && S.outings[b.id]) ? '<div class="biz-meta"><span>'+icon('games')+'سعر الساعة: '+((S.outings[b.id].dayPrice!=null && Number(S.outings[b.id].dayPrice)>0) ? egp(S.outings[b.id].dayPrice) : '…')+' نهاري / '+((S.outings[b.id].nightPrice!=null && Number(S.outings[b.id].nightPrice)>0) ? egp(S.outings[b.id].nightPrice) : '…')+' ليلي — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</span></div>' : '')
@@ -3704,6 +3744,7 @@ function setMineFilter(type, status){
 }
 /* صفحة «حسابي»: طلباتي وحجوزاتي، مدفوعاتي، التتبع، محفظتي، عناويني، تقديماتي، مركز المساعدة — وتبويب النقاط يظهر بس إن فعّله المالك. */
 function renderMine(){
+  if(mineTab==='favorites'){ try{ if(typeof refreshMyFavorites==='function') refreshMyFavorites(); }catch(e){} return mineHead() + renderFavoritesTab(); }
   if(mineTab==='loyalty' && !loyaltyVisibleForCustomer()) mineTab = 'orders';
   if(mineTab==='reports') return mineHead() + wfinMyReportHTML('customer', 'تقاريري — طلباتي وحجوزاتي: المباعة والمؤكدة، والبانتظار، والمستردة');
   if(mineTab==='payments') return mineHead() + renderPaymentsTab();
@@ -3891,6 +3932,7 @@ function mineHead(){
     + '<div class="panel-head"><h1>حسابي — طلباتي وحجوزاتي ومدفوعاتي</h1></div>'
     + '<div class="tabs">'
     + '<button class="tab-btn'+(mineTab==='orders'?' active':'')+'" onclick="mineTab=\'orders\';render();if(typeof w4ReloadMyOrdersForView===\'function\') w4ReloadMyOrdersForView();">طلباتي وحجوزاتي</button>'
+    + '<button class="tab-btn'+(mineTab==='favorites'?' active':'')+'" onclick="mineTab=\'favorites\';render()">مفضلتي ★</button>'
     + '<button class="tab-btn'+(mineTab==='reports'?' active':'')+'" onclick="mineTab=\'reports\';render()">تقاريري</button>'
     + '<button class="tab-btn'+(mineTab==='payments'?' active':'')+'" onclick="mineTab=\'payments\';render();if(typeof w8ReloadMyPaymentsForView===\'function\') w8ReloadMyPaymentsForView();">مدفوعاتي ('+(W8_MY_PAYMENTS ? (w9MergedMyPayments().length + ((W4.refundsMine||[]).length)) : '…')+')</button>'
     + '<button class="tab-btn'+(mineTab==='tracking'?' active':'')+'" onclick="mineTab=\'tracking\';render();if(typeof w8RefreshAndRender===\'function\') w8RefreshAndRender(\'mine\');">تتبع طلبي</button>'
@@ -16442,6 +16484,11 @@ function migratePhase7(){
   });
   if(S.seq && S.seq.cur===undefined) S.seq.cur = 10;
   if(!Array.isArray(S.favCats)) S.favCats = [];
+  /* F32 DISCOVERY — same guard for the vendor/product favorite +
+     stock-watch arrays (old saved states predate them). */
+  if(!Array.isArray(S.favVendors)) S.favVendors = [];
+  if(!Array.isArray(S.favProducts)) S.favProducts = [];
+  if(!Array.isArray(S.stockWatch)) S.stockWatch = [];
   if(!Array.isArray(S.recentSearches)) S.recentSearches = [];
   if(!S.currentCustomerId) S.currentCustomerId = 'cu1';
   (S.couriers||[]).forEach(function(c){
@@ -16955,6 +17002,105 @@ function favCatsHTML(){
   var h = '<div class="sec-head"><h2>أقسامك المفضلة ★</h2><span class="line"></span></div><div class="grid cat-grid">';
   favs.forEach(function(c){ h += catCardHTML(c); });
   return h + '</div>';
+}
+/* ---- F32 DISCOVERY: vendor + product favorites (pin/star) ----
+   The SAME mechanism as toggleFavCat/favCatsHTML above: a star toggle,
+   the pinned item shows first (home section below + first inside its
+   category / product list), and «مفضلتي» lists them. The only
+   difference is persistence: a signed-in customer's pins live on the
+   server (POST/DELETE /favorites, refilled at boot by
+   refreshMyFavorites), so they survive reinstall / another device.
+   A guest pins session-only, exactly like favCats today. */
+function toggleFavVendor(id){
+  if(!S.favVendors) S.favVendors = [];
+  var adding = S.favVendors.indexOf(id)<0;
+  function apply(){
+    if(adding){ if(S.favVendors.indexOf(id)<0) S.favVendors.push(id); }
+    else { var j=S.favVendors.indexOf(id); if(j>-1) S.favVendors.splice(j,1); }
+    saveState(); render();
+    var b = bizOf(id);
+    toast(adding ? 'أُضيف «'+(b?b.name:'')+'» إلى مفضلتك — يظهر أولًا في الرئيسية وفي قسمه.' : 'أُزيل «'+(b?b.name:'')+'» من مفضلتك.');
+  }
+  if(typeof accountActive==='function' && accountActive()){
+    var p = adding ? apiPost('/favorites', {targetType:'vendor', targetId:id}) : apiDelete('/favorites/vendor/'+encodeURIComponent(id));
+    p.then(apply).catch(function(){ toast('تعذّر حفظ المفضلة — حاول مرة أخرى.', true); });
+  } else { apply(); }
+}
+function toggleFavProduct(id){
+  if(!S.favProducts) S.favProducts = [];
+  var adding = S.favProducts.indexOf(id)<0;
+  function apply(){
+    if(adding){ if(S.favProducts.indexOf(id)<0) S.favProducts.push(id); }
+    else { var j=S.favProducts.indexOf(id); if(j>-1) S.favProducts.splice(j,1); }
+    saveState(); render();
+    var p = prodOf(id);
+    toast(adding ? 'أُضيف «'+(p?p.name:'')+'» إلى منتجاتك المفضلة — يظهر أولًا.' : 'أُزيل «'+(p?p.name:'')+'» من منتجاتك المفضلة.');
+  }
+  if(typeof accountActive==='function' && accountActive()){
+    var q = adding ? apiPost('/favorites', {targetType:'product', targetId:id}) : apiDelete('/favorites/product/'+encodeURIComponent(id));
+    q.then(apply).catch(function(){ toast('تعذّر حفظ المفضلة — حاول مرة أخرى.', true); });
+  } else { apply(); }
+}
+function favVendorsHTML(){
+  var favs = (S.favVendors||[]).map(function(id){ return bizOf(id); }).filter(function(b){ return b && b.active; });
+  if(!favs.length) return '';
+  var h = '<div class="sec-head"><h2>أنشطتك المفضلة ★</h2><span class="line"></span></div><div class="grid biz-grid">';
+  favs.forEach(function(b){ h += bizCard(withColor(b)); });
+  return h + '</div>';
+}
+function favProductsHTML(){
+  var favs = (S.favProducts||[]).map(function(id){ return prodOf(id); }).filter(function(p){ return p && prodVisible(p); });
+  if(!favs.length) return '';
+  var h = '<div class="sec-head"><h2>منتجاتك المفضلة ★</h2><span class="line"></span></div><div class="grid prod-grid">';
+  favs.forEach(function(p){ h += prodCard(p, true); });
+  return h + '</div>';
+}
+/* «مفضلتي» في حسابي: the signed-in customer's pinned vendors +
+   products (refreshed from the server on open, so an unpin from
+   another device shows up). */
+function renderFavoritesTab(){
+  var h = '<div class="sec-head"><h2>مفضلتي ★</h2><span class="line"></span><p>الأنشطة والمنتجات اللي ثبّتها بالنجمة — تظهر أولًا في الرئيسية وفي أقسامها.</p></div>';
+  var favBiz = (S.favVendors||[]).map(function(id){ return bizOf(id); }).filter(function(b){ return b && b.active; });
+  var favProds = (S.favProducts||[]).map(function(id){ return prodOf(id); }).filter(function(p){ return p && prodVisible(p); });
+  if(!favBiz.length && !favProds.length){
+    return h + '<div class="empty">لسه ماعندكش حاجة مفضلة — دوس على ★ في أي نشاط أو منتج عشان يظهر هنا ويظهر أولًا.</div>';
+  }
+  if(favBiz.length){ h += '<h3>الأنشطة</h3><div class="grid biz-grid">'; favBiz.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
+  if(favProds.length){ h += '<h3>المنتجات</h3><div class="grid prod-grid">'; favProds.forEach(function(p){ h += prodCard(p, true); }); h += '</div>'; }
+  return h;
+}
+/* Refill the local favorite / stock-watch mirrors from the server
+   (signed-in only; silent — a failure leaves the session arrays). */
+function refreshMyFavorites(){
+  if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
+  return apiGet('/favorites').then(function(r){
+    S.favVendors = (r.vendors||[]).map(function(v){ return v.id; });
+    S.favProducts = (r.products||[]).map(function(p){ return p.id; });
+    saveState();
+  }).catch(function(){});
+}
+function refreshMyStockWatch(){
+  if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
+  return apiGet('/stock-watch/mine').then(function(r){
+    S.stockWatch = (r.productIds||[]).slice();
+    saveState();
+  }).catch(function(){});
+}
+/* ---- F32 DISCOVERY: back-in-stock «notify me» (bell toggle) ----
+   Shown on an out-of-stock product card. Requires sign-in (the
+   notification is tied to the account, and the bell + push go to it).
+   The server notifies once per restock event — repeated restocks
+   without a new out-of-stock period never spam. */
+function toggleStockWatch(id){
+  if(!(typeof accountActive==='function' && accountActive())){ toast('سجّل الدخول أولًا ليصلك إشعار عند توفر المنتج.', true); return; }
+  if(!S.stockWatch) S.stockWatch = [];
+  var watching = S.stockWatch.indexOf(id)>-1;
+  var p = watching ? apiDelete('/products/'+encodeURIComponent(id)+'/notify-me') : apiPost('/products/'+encodeURIComponent(id)+'/notify-me', {});
+  p.then(function(){
+    if(watching){ var j=S.stockWatch.indexOf(id); if(j>-1) S.stockWatch.splice(j,1); toast('ألغينا تنبيه التوفر لهذا المنتج.'); }
+    else { S.stockWatch.push(id); toast('تمام — هنبعت لك إشعار أول ما المنتج يرجع متوفر.'); }
+    saveState(); render();
+  }).catch(function(err){ toast((err && err.message) || 'تعذّر حفظ التنبيه — حاول مرة أخرى.', true); });
 }
 function inProgressCardHTML(){
   /* لافتة «طلبك الجاري» لحساب مسجّل دخوله بس، وبفحص userId وقت العرض نفسه —
@@ -19814,6 +19960,10 @@ function renderHome(){
   h += (typeof adsHomeHTML==='function' ? adsHomeHTML() : '');
   h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات '+((S.settings && S.settings.newsVisible) ? 'ظاهر الآن' : 'مخفي دلوقتي')+' بقرار من مالك المنصة</p></div>';
   h += (typeof favCatsHTML==='function' ? favCatsHTML() : '');
+  /* F32 DISCOVERY — pinned vendors + products first on the home view,
+     same placement as the favorite categories above. */
+  h += (typeof favVendorsHTML==='function' ? favVendorsHTML() : '');
+  h += (typeof favProductsHTML==='function' ? favProductsHTML() : '');
   if(!enabledCats.length){ h += window.__bootDone ? '<div class="empty">جميع الأقسام معطّلة دلوقتي من لوحة الإدارة.</div>' : '<div class="empty">جاري تحميل الأقسام من المنصة…</div>'; }
   else{
     h += '<div class="grid cat-grid">';
@@ -19980,6 +20130,16 @@ function prodCard(p, showBiz){
   var isOrderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
   var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط مباشرة — هذا القسم بلا دفع داخل التطبيق</span>';
   var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? (isNoPay ? noPayHtml : '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>') : (!isOrderable ? noPayHtml : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>')));  var extraBtns = '';
+  /* F32 DISCOVERY — pin/star (same mechanism as the vendor/category
+     stars) + «notify me» on an out-of-stock product: one bell tap
+     subscribes the account; the server notifies once per restock. */
+  var _pfav = (S.favProducts||[]).indexOf(p.id)>-1;
+  var _pstar = '<button title="'+(_pfav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavProduct(\''+p.id+'\')" style="border:0;background:transparent;font-size:1.25rem;cursor:pointer;color:'+(_pfav?'#c19a3f':'var(--line)')+';padding:0 2px;vertical-align:middle">'+(_pfav?'★':'☆')+'</button>';
+  var _watching = (S.stockWatch||[]).indexOf(p.id)>-1;
+  var _notifyHtml = '';
+  if(!isGov && !isSvc && isOrderable && p.stock<=0){
+    _notifyHtml = '<div style="margin-top:8px"><button class="btn '+(_watching?'btn-green':'btn-soft')+' btn-sm" onclick="toggleStockWatch(\''+p.id+'\')">🔔 '+(_watching?'سيصلك إشعار عند التوفر ✓ — إلغاء التنبيه':'نبّهني عند التوفر')+'</button></div>';
+  }
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp && !isGov){
     var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x))) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
@@ -19987,7 +20147,7 @@ function prodCard(p, showBiz){
   }
   return '<article class="card prod-card">'
     + '<div class="prod-img" style="background:linear-gradient(140deg,'+(p.color||'#11603f')+','+shade(p.color||'#11603f')+')">'+off+imgHtml+'</div>'
-    + '<div class="prod-body"><b>'+esc(p.name)+'</b>'
+    + '<div class="prod-body"><b>'+esc(p.name)+'</b> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+esc(b.name)+'</span>' : '')
     + '<p>'+esc(p.desc)+'</p>'
     + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+p.id+'">المقاس</label><select id="size-'+p.id+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+s+'">'+s+'</option>'; }).join('')+'</select></div>' : '')
@@ -19995,6 +20155,7 @@ function prodCard(p, showBiz){
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
     + '<span style="flex:1"></span>'+stockHtml+'</div>'
     + (extraBtns ? '<div style="display:flex;gap:7px;flex-wrap:wrap">'+extraBtns+'</div>' : '')
+    + _notifyHtml
     + ((isSvc || isGov) ? '' : '<span class="small muted">المخزون المتاح: '+p.stock+'</span>')
     + '</div></article>';
 }
@@ -20089,10 +20250,11 @@ function renderBizPage(){
      + '<div><b style="font-size:1.3rem">'+esc(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
      + trustBadgeRowHTML(b.id)
      + '<div style="padding:16px 18px">'
-     + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span><span>'+icon('clock')+esc(b.hours)+'</span></div>'
+     + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span>'+bizDistanceLabelHTML(b)+'<span>'+icon('clock')+esc(b.hours)+'</span></div>'
      + '<p style="margin:10px 0 0;color:var(--ink-2)">'+esc(b.desc)+'</p>'
      + '<div class="form-actions" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + locationLinkHTML(b)
      + (function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<button class="btn btn-soft btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>' : ''; })()
+     + '<button class="btn '+(((S.favVendors||[]).indexOf(b.id)>-1)?'btn-gold':'btn-soft')+' btn-sm" onclick="toggleFavVendor(\''+b.id+'\')">'+(((S.favVendors||[]).indexOf(b.id)>-1)?'★ في مفضلتك — إزالة':'☆ ثبّت النشاط في مفضلتي')+'</button>'
      + '</div>'
      + (b.active ? '' : '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة (بسبب تأخر الاشتراك) — ماينفعش الطلب منه دلوقتي.</span></div>')
      /* إعادة الجدولة (2026-12-09): التاجر المقفول — تنبيه واضح وزرار
@@ -20119,7 +20281,80 @@ function renderBizPage(){
   h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b) : '');
   return h;
 }
-/* ---------- صفحة القسم: نموذج تعامل واضح، والأطباء بحجزهم في الأول ---------- */
+/* ---------- F32 DISCOVERY: «الأقرب ليك أولًا» (nearest-first) ----
+   NEAR_SORT is session-only (like mapZoneFilter): the customer opts
+   in per visit. GPS mode shares the browser location once (the
+   server sorts by haversine distance from the vendor's REGISTERED
+   lat/lng — a straight-line estimate, shown with «~», never a road
+   distance and never invented for vendors without coordinates).
+   ZONE FALLBACK (documented): when GPS is unavailable or denied,
+   the list falls back to zone ordering — the customer's zone/area
+   as a proxy, same-zone vendors first — and the UI SAYS SO («الموقع
+   غير متاح — مرتّبة حسب منطقتك»), instead of silently pretending
+   the order is distance-based. The zone picker stays available in
+   both modes so the customer can always choose their zone by hand.
+   The server applies the same sort (?sort=nearest&lat&lng / &area)
+   so the annotations (distanceKm / inMyZone) arrive on the rows;
+   the client re-sorts the local mirror the same way. */
+var NEAR_SORT = {mode:'default', lat:null, lng:null, area:null};
+function nearZoneSelectHTML(){
+  var areas = [];
+  (S.businesses||[]).forEach(function(b){ if(b && b.active && b.area && areas.indexOf(b.area)<0) areas.push(b.area); });
+  var cur = (NEAR_SORT && NEAR_SORT.area) || '';
+  var h = '<select id="nearZoneSel" onchange="applyNearZone(this.value)" aria-label="اختر منطقتك" style="padding:8px;border:1px solid var(--line);border-radius:8px;max-width:220px"><option value="">— اختر منطقتك —</option>';
+  areas.forEach(function(a){ h += '<option value="'+esc(a)+'"'+(a===cur?' selected':'')+'>'+esc(a)+'</option>'; });
+  return h + '</select>';
+}
+function nearSortControlHTML(){
+  var mode = (NEAR_SORT && NEAR_SORT.mode) || 'default';
+  var h = '<section class="card form-card" style="margin-bottom:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">';
+  if(mode==='default'){
+    h += '<button class="btn btn-green btn-sm" onclick="applyNearSortGPS()">'+icon('pin')+' الأقرب ليك أولًا</button>';
+    h += '<span class="small muted">رتّب الأنشطة حسب المسافة من مكانك — أو اختر منطقتك:</span>';
+    h += nearZoneSelectHTML();
+  } else if(mode==='gps'){
+    h += '<span class="small"><b>مرتّبة بالأقرب ليك أولًا</b> — حسب موقعك الحالي (مسافة تقريبية بخط مستقيم من موقع النشاط المسجل).</span>';
+    h += '<button class="btn btn-ghost btn-sm" onclick="clearNearSort()">إلغاء الترتيب</button>';
+    h += nearZoneSelectHTML();
+  } else {
+    h += '<span class="small"><b>الموقع غير متاح — مرتّبة حسب منطقتك «'+esc(NEAR_SORT.area||'')+'»</b> (الأنشطة في منطقتك أولًا).</span>';
+    h += '<button class="btn btn-ghost btn-sm" onclick="clearNearSort()">إلغاء الترتيب</button>';
+    h += nearZoneSelectHTML();
+  }
+  return h + '</div></section>';
+}
+function applyNearSortGPS(){
+  if(!navigator.geolocation){ applyNearZoneFallback('المتصفح ده لا يدعم تحديد الموقع — اختر منطقتك من القائمة.'); return; }
+  navigator.geolocation.getCurrentPosition(function(pos){
+    NEAR_SORT = {mode:'gps', lat: pos.coords.latitude, lng: pos.coords.longitude, area:null};
+    refreshServerVendors().then(function(){ render(); });
+    toast('مرتّبة بالأقرب ليك أولًا — حسب موقعك الحالي.');
+  }, function(){
+    applyNearZoneFallback('تعذّر تحديد موقعك — مرتّبة حسب منطقتك بدلًا من ذلك.');
+  }, {timeout: 8000});
+}
+function applyNearZoneFallback(msg){
+  toast(msg, true);
+  var area = '';
+  try{
+    var addrs = S.addresses||[];
+    for(var i=0;i<addrs.length;i++){ if(addrs[i] && addrs[i].isDefault && addrs[i].area){ area = addrs[i].area; break; } }
+    if(!area && addrs.length && addrs[0].area) area = addrs[0].area;
+    if(!area && addrs.length && addrs[0].district) area = addrs[0].district;
+  }catch(e){}
+  if(area){ applyNearZone(area); }
+  else { NEAR_SORT = {mode:'default', lat:null, lng:null, area:null}; render(); }
+}
+function applyNearZone(area){
+  if(!area){ clearNearSort(); return; }
+  NEAR_SORT = {mode:'zone', lat:null, lng:null, area: area};
+  refreshServerVendors().then(function(){ render(); });
+}
+function clearNearSort(){
+  NEAR_SORT = {mode:'default', lat:null, lng:null, area:null};
+  refreshServerVendors().then(function(){ render(); });
+}
+/* صفحة القسم: نموذج تعامل واضح، والأطباء بحجزهم في الأول */
 function renderCatPage(){
   var c = catOf(view.cat);
   if(!c) return '<div class="empty">القسم غير موجود.</div>';
@@ -20140,6 +20375,23 @@ function renderCatPage(){
   if(c.id==='cars' && CARS_KIND_FILTER){
     list = list.filter(function(b){ return carsKindOf(b)===CARS_KIND_FILTER; });
   }
+  /* F32 DISCOVERY — favorites first, then the active near-sort (GPS
+     distance, else zone), mirroring the server's ?favoritesFirst=1 +
+     ?sort=nearest on the same list. */
+  list.sort(function(a,b){
+    var fa = (S.favVendors||[]).indexOf(a.id)>-1 ? 0 : 1;
+    var fb = (S.favVendors||[]).indexOf(b.id)>-1 ? 0 : 1;
+    if(fa!==fb) return fa-fb;
+    if(NEAR_SORT && NEAR_SORT.mode==='gps'){
+      var da = (a.distanceKm==null ? Infinity : Number(a.distanceKm)), db = (b.distanceKm==null ? Infinity : Number(b.distanceKm));
+      if(da!==db) return da-db;
+    }
+    if(NEAR_SORT && NEAR_SORT.mode==='zone'){
+      var za = a.inMyZone?0:1, zb = b.inMyZone?0:1;
+      if(za!==zb) return za-zb;
+    }
+    return 0;
+  });
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+esc(c.name)+'</span></nav>';
   /* R46 (owner-options S9): owner preview banner + way back to the
      panel. The extras banner (w46ReadOnlyExtras) sits further down
@@ -20153,6 +20405,7 @@ function renderCatPage(){
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
+  h += (typeof nearSortControlHTML==='function' ? nearSortControlHTML() : '');
   if(list.length){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){ h += bizCard(withColor(b)); });
@@ -23373,7 +23626,12 @@ function srvVendorToBiz(v){
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))  ,
     /* Zone-to-zone (2026-12-08): اكتمال موقع النشاط + رابط الاتجاهات من الخادم — لوحة المالك ولوحة النشاط وصفحة النشاط تقرأها من هنا. */
     locationComplete: (typeof v.locationComplete === 'boolean') ? v.locationComplete : !!((v.area || '').trim() && v.lat != null && v.lng != null),
-    directionsUrl: v.directionsUrl || null };}
+    directionsUrl: v.directionsUrl || null,
+    /* F32 DISCOVERY — nearest-first annotations (distanceKm/inMyZone);
+       a null from the server preserves the mirror's last-known value. */
+    distanceKm: (v.distanceKm == null ? (((bizOf(v.id) || {}).distanceKm) ?? null) : Number(v.distanceKm)),
+    inMyZone: (v.inMyZone == null ? (((bizOf(v.id) || {}).inMyZone) ?? null) : !!v.inMyZone) };
+}
 /* R35 (D-MOB-1): مفتاح مقارنة مشتق من اسم المنتج — منتجا تاجرين
    مختلفين بالاسم نفسه (بعد توحيد الحروف/التشكيل) يشتركان في المفتاح
    فتظهر لهما المقارنة؛ مبقاش الاعتماد على مفتاح تجريبي ثابت
@@ -23431,7 +23689,18 @@ function upsertBizFromServer(v){
   return b;
 }
 function refreshServerVendors(){
-  return apiGet('/vendors?withSubs=1').then(function(list){
+  /* F32 DISCOVERY — when a near-sort is active, the refresh re-fetches
+     with the same sort so distanceKm / inMyZone annotations arrive on
+     the mirror rows (the category page re-sorts from them). */
+  var qs = '/vendors?withSubs=1';
+  try{
+    if(typeof NEAR_SORT!=='undefined' && NEAR_SORT && NEAR_SORT.mode==='gps' && NEAR_SORT.lat!=null && NEAR_SORT.lng!=null){
+      qs += '&sort=nearest&lat='+encodeURIComponent(NEAR_SORT.lat)+'&lng='+encodeURIComponent(NEAR_SORT.lng);
+    } else if(typeof NEAR_SORT!=='undefined' && NEAR_SORT && NEAR_SORT.mode==='zone' && NEAR_SORT.area){
+      qs += '&sort=nearest&area='+encodeURIComponent(NEAR_SORT.area);
+    }
+  }catch(e){}
+  return apiGet(qs).then(function(list){
     /* تقليم المرآة: احذف من S.businesses كل نشاط ليس في القائمة المُعادة من الخادم،
        وبعدين أضف/حدّث الباقي — حتى لا يعود صف محذوف من تحديث لاحق */
     if(Array.isArray(list)){

@@ -340,6 +340,92 @@ export function maxPairwiseKm(points: MerchantPoint[]): number | null {
   return max;
 }
 
+/** F32 DISCOVERY — nearest-first sorting (pure, unit-tested).
+ *
+ *  GPS MODE (customer shares a location): distance in km from the
+ *  customer point, or null when the vendor registered no coordinates.
+ *  A null distance is NEVER invented — the vendor sorts last and the
+ *  UI says «الموقع غير محدد», never a made-up kilometre figure.
+ *  ZONE MODE (no GPS — the documented fallback): the customer picks
+ *  their zone/area as a proxy; vendors in the SAME delivery zone
+ *  (keyword-mapped, the same rule as merchantsAreNear) come first,
+ *  then the same normalised base area, then the rest. The UI must say
+ *  the list is zone-ordered because GPS was unavailable — see the
+ *  frontend's near-sort control + the F32 discovery report.
+ *
+ *  Ordering inside each group is createdAt DESC (the list's standing
+ *  order), so the sort is stable and never reorders equal rows. */
+export function vendorDistanceKm(
+  lat: number, lng: number, v: MerchantPoint,
+): number | null {
+  // R53 lesson: Postgres decimal columns read back as STRINGS
+  // ("30.7515") — numCoord coerces them, or the sort would treat
+  // every vendor as coordinate-less.
+  const vLat = numCoord(v.lat);
+  const vLng = numCoord(v.lng);
+  if (vLat === null || vLng === null) return null;
+  return haversineKm(lat, lng, vLat, vLng);
+}
+
+/** Zone-order rank for the no-GPS fallback: 0 = same delivery zone as
+ *  the customer's area, 1 = same normalised base area, 2 = rest.
+ *  No area on either side ranks 2 (cannot be proven near). */
+export function zoneRank(
+  customerArea: string | null | undefined,
+  vendorArea: string | null | undefined,
+  keywords: Record<string, string[]> = AREA_ZONE_KEYWORDS,
+): number {
+  if (!customerArea || !vendorArea) return 2;
+  const zc = areaZoneId(customerArea, keywords);
+  const zv = areaZoneId(vendorArea, keywords);
+  if (zc && zv && zc === zv) return 0;
+  const bc = normalizeArea(customerArea);
+  const bv = normalizeArea(vendorArea);
+  if (bc && bv && bc === bv) return 1;
+  return 2;
+}
+
+export interface NearestSortRow extends MerchantPoint {
+  createdAt: string | Date;
+}
+
+/** Sort vendor rows nearest-first. Returns the rows in order, each
+ *  annotated with distanceKm (GPS mode only; null otherwise / no
+ *  coords) and inMyZone (zone mode only; null in GPS mode). The
+ *  input order is preserved inside each group (stable sort). */
+export function sortVendorsNearest<T extends NearestSortRow>(
+  rows: T[],
+  opts: { lat?: number | null; lng?: number | null; area?: string | null },
+): Array<T & { distanceKm: number | null; inMyZone: boolean | null }> {
+  const createdMs = (r: T): number => {
+    const t = new Date(r.createdAt as string).getTime();
+    return Number.isFinite(t) ? t : 0;
+  };
+  if (typeof opts.lat === 'number' && typeof opts.lng === 'number'
+    && Number.isFinite(opts.lat) && Number.isFinite(opts.lng)) {
+    const annotated = rows.map((r, i) => ({
+      row: r, i,
+      distanceKm: vendorDistanceKm(opts.lat as number, opts.lng as number, r),
+    }));
+    annotated.sort((a, b) => {
+      if (a.distanceKm === null && b.distanceKm === null) return createdMs(b.row) - createdMs(a.row) || a.i - b.i;
+      if (a.distanceKm === null) return 1;
+      if (b.distanceKm === null) return -1;
+      if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
+      return createdMs(b.row) - createdMs(a.row) || a.i - b.i;
+    });
+    return annotated.map(({ row, distanceKm }) => ({ ...row, distanceKm, inMyZone: null }));
+  }
+  if (opts.area) {
+    const annotated = rows.map((r, i) => ({
+      row: r, i, rank: zoneRank(opts.area ?? null, r.area),
+    }));
+    annotated.sort((a, b) => (a.rank - b.rank) || (createdMs(b.row) - createdMs(a.row)) || (a.i - b.i));
+    return annotated.map(({ row, rank }) => ({ ...row, distanceKm: null, inMyZone: rank === 0 }));
+  }
+  return rows.map((r) => ({ ...r, distanceKm: null, inMyZone: null }));
+}
+
 /** Fresh-location window (minutes) — shared with the available-couriers
  *  list (F17): a courier whose position was reported inside the window
  *  is «fresh»; older is «stale». */

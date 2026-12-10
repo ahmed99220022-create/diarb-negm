@@ -65,6 +65,7 @@ import { PushModule, PushService } from '../push/push.module';
 // كل طرف يتنبّه بكل ما يخصه؛ القناة مغلقة افتراضيًا وبوابة الإرسال
 // best-effort مثل الـ push تمامًا.
 import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
+import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
 // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 // Fix round 2 (D7) — server-side coupons: discount validated +
@@ -1112,6 +1113,9 @@ export class CommerceService {
     // Fix round 2 (D7) — server-side coupons (discount validated +
     // computed at order creation).
     private coupons: CouponsService,
+    // F32 DISCOVERY — back-in-stock: order sell-out arms the stockout
+    // event; cancel/hard-delete stock restore is a restock event.
+    private stockWatch: StockWatchService,
   ) {}
 
   /** Fix round 2 (D9c) — صفوف التدقيق التي تكتبها مسارات التأكيد
@@ -2691,6 +2695,11 @@ export class CommerceService {
         }
         if (p.stock < it.quantity) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
         p.stock -= it.quantity;
+        // F32 DISCOVERY — a sell-out by purchase arms the stockout
+        // event (lastStockoutAt) so the next restock notifies the
+        // product's «notify me» watchers. Stock was >0 here (the
+        // check above), so hitting 0 is always a fresh sell-out.
+        if (p.stock === 0) p.lastStockoutAt = new Date();
         await tx.save(p);
         const total = Number(p.price) * it.quantity;
         subtotal += total;
@@ -3801,7 +3810,15 @@ export class CommerceService {
     const items = await this.orderItems.find({ where: { orderId: o.id } });
     for (const it of items) {
       const p = await this.products.findOne({ where: { id: it.productId } });
-      if (p) { p.stock += it.quantity; await this.products.save(p); }
+      if (p) {
+        const oldStock = p.stock;
+        p.stock += it.quantity;
+        await this.products.save(p);
+        // F32 DISCOVERY — returning reserved stock is a restock: the
+        // watchers of a sold-out product get their one notification
+        // (once per stockout event). Best-effort, never breaks cancel.
+        try { await this.stockWatch.noteStockChange(p.id, oldStock, p.isAvailable); } catch { /* best effort */ }
+      }
     }
     o.stockRestored = true;
     await this.orders.save(o);
@@ -3975,6 +3992,11 @@ export class CommerceService {
     const orderNumber = o.orderNumber;
     const vendorId = o.vendorId;
     let courierId: string | null = null;
+    // F32 DISCOVERY — products whose reserved stock this delete
+    // returns (collected inside the transaction, notified after it
+    // commits — a notification must never fire for a rolled-back
+    // restore).
+    const restocked: Array<{ id: string; oldStock: number; available: boolean }> = [];
     await this.ds.transaction(async (tx) => {
       // Fix round 21 (Z3): restore the reserved stock ONLY if the
       // cancel path has not already returned it — a cancelled order
@@ -3985,7 +4007,10 @@ export class CommerceService {
         const items = await tx.find(OrderItem, { where: { orderId } });
         for (const it of items) {
           const p = await tx.findOne(Product, { where: { id: it.productId } });
-          if (p) { p.stock += it.quantity; await tx.save(p); }
+          if (p) {
+            restocked.push({ id: p.id, oldStock: p.stock, available: p.isAvailable });
+            p.stock += it.quantity; await tx.save(p);
+          }
         }
       }
       const d = await tx.findOne(Delivery, { where: { orderId } });
@@ -4040,6 +4065,12 @@ export class CommerceService {
     // Must run outside the transaction — inside it the delivery row is
     // still visible to the non-transactional repository.
     if (courierId) await this.freeCourierIfIdle(courierId);
+    // F32 DISCOVERY — the stock this delete returned is a restock:
+    // watchers of a sold-out product get their one notification.
+    // Post-commit only (see `restocked` above); best-effort.
+    for (const r of restocked) {
+      try { await this.stockWatch.noteStockChange(r.id, r.oldStock, r.available); } catch { /* best effort */ }
+    }
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.deleted', resourceType: 'order',
       resourceId: orderId, details: { orderNumber, vendorId },
@@ -12544,7 +12575,7 @@ export class WalletController {
 }
 
 @Module({
-  imports: [PeopleModule, PushModule, WhatsappModule, UploadsModule, CouponsModule, TypeOrmModule.forFeature([
+  imports: [PeopleModule, PushModule, WhatsappModule, UploadsModule, CouponsModule, StockWatchModule, TypeOrmModule.forFeature([
     Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking, Delivery,
     Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification, AppConfig,
     PaymentConfirmation, PaymentReceipt, RefundRequest, WalletLedgerEntry, AuditLog, User, HallPricing, ViewingHours, ViewingRequest, Category,
