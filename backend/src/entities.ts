@@ -2619,6 +2619,37 @@ export class PaymentReceipt {
 // complaints/help (the support-ticket flow is untouched).
 // ---------------------------------------------------------------------------
 
+/** R4-D409 — cross-type payment-reference claim. The S4 rule (one
+ *  reference per payment method, across order/booking/subscription/
+ *  commission/ad) spans three tables, so no per-table partial unique
+ *  index can backstop it. Every reference-bearing submit inserts a
+ *  claim row per canonical method ('wallet' claims the three cash
+ *  wallets, 'bank' claims 'bank_transfer' — see payment-reference.ts)
+ *  immediately before its receipt/ad row; unique (method,
+ *  receiptNumberNorm) makes exactly one submitter win, in any
+ *  process. The claim stays with its submitter: after a rejection
+ *  the same submitter may re-submit the number, nobody else ever
+ *  may (the S4 rejected-row rule). Created by synchronize; RLS is
+ *  enforced at boot for every entity table (src/rls.ts) and recorded
+ *  in migrations/r4-payment-reference-claims-rls.sql. */
+@Entity('payment_reference_claims')
+@Index('IDX_payment_reference_claims_method_norm', ['method', 'receiptNumberNorm'], { unique: true })
+@Index(['ownerId'])
+export class PaymentReferenceClaim {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** Canonical method: vodafone_cash | etisalat_cash | orange_cash |
+   *  instapay | bank_transfer | cash | cash_on_site | … */
+  @Column({ type: 'varchar' }) method!: string;
+  @Column({ type: 'varchar' }) receiptNumberNorm!: string;
+  /** The submitter who holds the claim (customer / vendor owner /
+   *  advertiser user id). */
+  @Column() ownerId!: string;
+  /** order | booking | subscription | commission | ad */
+  @Column({ type: 'varchar' }) kind!: string;
+  @Column({ type: 'varchar', nullable: true }) recordId?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 /** One hall's pricing matrix (note 22). One row per hall resource
  *  (resourceId unique). The owner sets: a day-party price vs a night
  *  wedding price, seasonal prices (winter ≠ summer ≠ spring ≠
@@ -3428,7 +3459,7 @@ export const ALL_ENTITIES = [
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   EmployeeCommissionRate, EmployeeCommissionPayment,
   Job, JobApplication, SeekerProfile,
-  PaymentReceipt,
+  PaymentReceipt, PaymentReferenceClaim,
   Coupon,
   RefundRequest, WalletLedgerEntry,
   HallPricing, ViewingHours, ViewingRequest, ServiceRequest,

@@ -22,6 +22,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
+import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
@@ -4474,6 +4475,20 @@ export class PeopleService {
    *  الدفع + «تم الاستلام». أثناء التجربة الموافقة بتتسجل
    *  والتجربة تكمل لنهايتها. */
   async agreeVendorTerms(user: AuthedUser, vendorId: string) {
+    // R4-D410 — موافقة الشروط انتقال مرة واحدة: تسلسل داخل العملية
+    // على مفتاح النشاط (نفس مفتاح تغيير الرسوم/منح التجربة حتى لا
+    // تتقاطع كتابة الشروط المعلقة) + قفل advisory عبر العمليات
+    // محتفظ به طوال الانتقال وإشعاراته. الفائز وحده يغيّر الحالة
+    // ويُشعر؛ المتزامن الخاسر 409 عربي، والتكرار التسلسلي بعد
+    // اكتمال الموافقة idempotent بلا إشعار جديد (العقد القائم).
+    return runReceiptSerialized([`vendor-terms:${vendorId}`], (contended) =>
+      this.ds.transaction(async (mgr) => {
+        await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+          [`vendor-terms:${vendorId}`]);
+        return this.agreeVendorTermsLocked(contended, user, vendorId);
+      }));
+  }
+  private async agreeVendorTermsLocked(contended: boolean, user: AuthedUser, vendorId: string) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -4481,8 +4496,19 @@ export class PeopleService {
     v = await this.applyDueActivationTransition(v);
     const p = normalizePendingTerms(v.pendingTerms);
     if (!p) throw new ConflictException('مفيش شروط معلّقة مستنية موافقتك');
-    if (p.agreedAt && v.activationState !== 'trial') {
-      return this.vendorActivationView(v.id, user);
+    if (p.agreedAt) {
+      // R4-D410 — الموافقة اتسجلت خلاص (بما فيها أثناء التجربة،
+      // اللي كانت بتعيد الإشعار في كل ضغطة): المتزامن الخاسر 409
+      // عربي، والتكرار التسلسلي idempotent بنفس شكل رد الفائز
+      // وبلا إشعار أو تغيير إضافي.
+      if (contended) {
+        throw new ConflictException('وافقت على الشروط خلاص — الموافقة بتتسجل مرة واحدة بس');
+      }
+      const view = await this.vendorActivationView(v.id, user);
+      if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
+        return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(), needsPayment: true };
+      }
+      return view;
     }
     const today = dayStr(new Date())!;
     p.agreedAt = new Date().toISOString();
@@ -4547,6 +4573,10 @@ export class PeopleService {
    *  لتاجر معلّق أو واقف — تدخّل المالك المشروع بدل سماح النشر
    *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
   async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
+    return runReceiptSerialized([`vendor-terms:${vendorId}`],
+      () => this.grantVendorTrialLocked(admin, vendorId, dto));
+  }
+  private async grantVendorTrialLocked(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
     await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -4593,6 +4623,12 @@ export class PeopleService {
    *  اللي ما يكملش لحد تاريخ التنفيذ نشاطه يقف مؤقتًا (مش يتمسح)
    *  لحد ما يكمل، والمالك يقدر يتدخل (تجربة/تفعيل يدوي). */
   async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
+    amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
+  }) {
+    return runReceiptSerialized([`vendor-terms:${vendorId}`],
+      () => this.changeVendorFeesLocked(admin, vendorId, dto));
+  }
+  private async changeVendorFeesLocked(admin: AuthedUser, vendorId: string, dto: {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
   }) {
     await this.assertOwner(admin, 'subscriptions.manage', 'vendors.manage');
@@ -5531,7 +5567,7 @@ export class PeopleService {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
     const rows = await this.subReceipts.find({ where: { receiptNumberNorm: norm } });
-    const clash = rows.find((r) => r.method === method && r.status !== 'rejected'
+    const clash = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status !== 'rejected'
       && !(r.kind === kind && r.vendorId === vendorId));
     if (clash) {
       throw new ConflictException({
@@ -5539,7 +5575,7 @@ export class PeopleService {
         message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected'
+    const rejectedSameMethod = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status === 'rejected'
       && !(r.kind === kind && r.vendorId === vendorId));
     if (rejectedSameMethod && rejectedSameMethod.submittedBy !== submittedBy) {
       throw new ConflictException({
@@ -5547,26 +5583,14 @@ export class PeopleService {
         message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    // Cross-table: the same number proving a customer payment.
-    const compatible = (m: string) =>
-      method === 'wallet' ? ['vodafone_cash', 'etisalat_cash', 'orange_cash'].includes(m)
-        : method === 'instapay' ? m === 'instapay'
-        : method === 'bank_transfer' ? m === 'bank_transfer' : false;
-    const customerRows = await this.paymentReceipts.find({ where: { receiptNumberNorm: norm } });
-    const customerClash = customerRows.find((r) => compatible(r.method) && r.status !== 'rejected');
-    if (customerClash) {
-      throw new ConflictException({
-        error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
-      });
-    }
-    const customerRejected = customerRows.find((r) => compatible(r.method) && r.status === 'rejected');
-    if (customerRejected && customerRejected.userId !== submittedBy) {
-      throw new ConflictException({
-        error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
-      });
-    }
+    // R4-D409 — cross-table: the same number must not already prove
+    // a customer payment (order/booking) OR a paid ad. Compatibility
+    // (wallet↔cash wallets, bank↔bank_transfer) lives in
+    // payment-reference.ts and is symmetric with the other surfaces.
+    await assertPaymentReferenceFree(this.ds.manager, {
+      method, receiptNumber, submitterId: submittedBy,
+      tables: ['payment', 'ad'],
+    });
   }
 
   /** دفع المستحقات (أحمد 2026-12-08): تدقيق صورة إيصال المستحقات
@@ -5667,7 +5691,7 @@ export class PeopleService {
     // R3 F1a (D126) — serialised per vendor+kind and per reference.
     const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
     const keys = [`sub-submit:${vendorId}:subscription`];
-    if (norm && dto?.method) keys.push(`receipt-ref:${dto.method}:${norm}`);
+    if (norm) keys.push(receiptRefLockKey(norm));
     return runReceiptSerialized(keys,
       () => this.submitSubscriptionReceiptLocked(user, vendorId, dto));
   }
@@ -5721,12 +5745,20 @@ export class PeopleService {
     // submitter only; cross-table check against customer receipts).
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
-    const saved = await this.saveSubReceiptRow(this.subReceipts.create({
+    const subRefClaim = receiptNumber
+      ? await claimPaymentReference(this.ds.manager, {
+          method, receiptNumber, ownerId: user.id, kind: 'subscription', recordId: vendorId,
+        })
+      : null;
+    let saved;
+    try {
+    saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: (s as any)?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
     }));
+    } catch (e) { await subRefClaim?.release(); throw e; }
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
@@ -5749,7 +5781,7 @@ export class PeopleService {
   async submitCommissionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
     const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
     const keys = [`sub-submit:${vendorId}:commission`];
-    if (norm && dto?.method) keys.push(`receipt-ref:${dto.method}:${norm}`);
+    if (norm) keys.push(receiptRefLockKey(norm));
     return runReceiptSerialized(keys,
       () => this.submitCommissionReceiptLocked(user, vendorId, dto));
   }
@@ -5790,12 +5822,20 @@ export class PeopleService {
     // S4 — same uniqueness rule as the subscription path.
     if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
-    const saved = await this.saveSubReceiptRow(this.subReceipts.create({
+    const commRefClaim = receiptNumber
+      ? await claimPaymentReference(this.ds.manager, {
+          method, receiptNumber, ownerId: user.id, kind: 'commission', recordId: vendorId,
+        })
+      : null;
+    let saved;
+    try {
+    saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: null, kind: 'commission', amount, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
     }));
+    } catch (e) { await commRefClaim?.release(); throw e; }
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).

@@ -62,6 +62,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
+import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
 /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
  *  منطق الإغلاق على مستوى التاجر (دوام/إجازات) من open-now. */
@@ -4808,7 +4809,7 @@ export class CommerceService {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
     const rows = await this.receipts.find({ where: { receiptNumberNorm: norm } });
-    const sameMethodLive = rows.find((r) => r.method === method && r.status !== 'rejected'
+    const sameMethodLive = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status !== 'rejected'
       && ((kind === 'order' && r.orderId !== recordId)
         || (kind === 'booking' && r.bookingId !== recordId)
         || (kind === 'ad' && r.adId !== recordId)));
@@ -4820,7 +4821,7 @@ export class CommerceService {
     }
     // A rejected row under the same method frees the number ONLY for
     // the customer who owned that rejected submission.
-    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected'
+    const rejectedSameMethod = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status === 'rejected'
       && ((kind === 'order' && r.orderId !== recordId)
         || (kind === 'booking' && r.bookingId !== recordId)
         || (kind === 'ad' && r.adId !== recordId)));
@@ -4832,11 +4833,19 @@ export class CommerceService {
     }
     // Soft warning: the number already lives under a DIFFERENT
     // method (live or rejected — the reviewer should still see it).
-    const crossMethod = rows.some((r) => r.method !== method
+    const crossMethod = rows.some((r) => !paymentMethodsCompatible(method, r.method)
       && ((kind === 'order' && r.orderId !== recordId)
         || (kind === 'booking' && r.bookingId !== recordId)
         || (kind === 'ad' && r.adId !== recordId)));
-    return { crossMethod };
+    // R4-D409 — the same reference must not already evidence a
+    // subscription/commission payment or a paid ad either (this
+    // direction was missing: subscription-first then order was
+    // accepted twice). Soft cross-method warning merges in.
+    const cross = await assertPaymentReferenceFree(this.ds.manager, {
+      method, receiptNumber, submitterId: customerId,
+      tables: ['subscription', 'ad'],
+    });
+    return { crossMethod: crossMethod || cross.crossMethod };
   }
 
   // S4 — receipt-IMAGE dedup: the SHA-256 of the uploaded receipt
@@ -5060,7 +5069,7 @@ export class CommerceService {
     // R3 F1a (D116) — serialised per order AND per (method, reference).
     const norm = typeof b?.receiptNumber === 'string' ? normalizeReceiptRef(b.receiptNumber) : null;
     const keys = [`order:${orderId}`];
-    if (norm && typeof b?.method === 'string') keys.push(`receipt-ref:${b.method}:${norm}`);
+    if (norm) keys.push(receiptRefLockKey(norm));
     return runReceiptSerialized(keys,
       (contended) => this.submitOrderReceiptLocked(contended, orderId, user, b));
   }
@@ -5152,6 +5161,14 @@ export class CommerceService {
     // customer's account name, fuzzy (S4 namesMatch). No sender in
     // the OCR text → no warning.
     const sender = checkReceiptSenderName(customer?.fullName, input.ocrText);
+    // R4-D409 — atomic cross-type claim immediately before the row.
+    const orderRefClaim = input.receiptNumber
+      ? await claimPaymentReference(this.ds.manager, {
+          method: input.method, receiptNumber: input.receiptNumber,
+          ownerId: user.id, kind: 'order', recordId: o.id,
+        })
+      : null;
+    try {
     await this.saveReceiptRow(this.receipts.create({
       // الطلب المفتوح «اطلب أي حاجة» كاش بس ومرفوض فوق (حارس
       // DIRECT_PAYMENT_METHODS)؛ وهنا الطلب له تاجر لزامًا.
@@ -5165,6 +5182,7 @@ export class CommerceService {
       senderMismatchDetail: sender.senderName,
       amount: input.amount, status: 'pending',
     }));
+    } catch (e) { await orderRefClaim?.release(); throw e; }
     // R60: mirror the photo URL onto the order snapshot alongside the
     // number. A resubmit after a rejection OVERWRITES both fields —
     // a photo the vendor rejected is never left attached (`?? null`
@@ -5373,7 +5391,7 @@ export class CommerceService {
   async submitBookingReceipt(bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
     const norm = typeof b?.receiptNumber === 'string' ? normalizeReceiptRef(b.receiptNumber) : null;
     const keys = [`booking:${bookingId}`];
-    if (norm && typeof b?.method === 'string') keys.push(`receipt-ref:${b.method}:${norm}`);
+    if (norm) keys.push(receiptRefLockKey(norm));
     return runReceiptSerialized(keys,
       (contended) => this.submitBookingReceiptLocked(contended, bookingId, user, b));
   }
@@ -5454,6 +5472,13 @@ export class CommerceService {
     // Part-B (بند 3) — sender-vs-customer check (WARNING ONLY, never
     // a rejection): same rule as orders — see submitOrderReceipt.
     const bkSender = checkReceiptSenderName(customer?.fullName, input.ocrText);
+    const bookingRefClaim = input.receiptNumber
+      ? await claimPaymentReference(this.ds.manager, {
+          method: input.method, receiptNumber: input.receiptNumber,
+          ownerId: user.id, kind: 'booking', recordId: bk.id,
+        })
+      : null;
+    try {
     await this.saveReceiptRow(this.receipts.create({
       kind: 'booking', bookingId: bk.id, userId: user.id, vendorId: vendorId ?? '',
       method: input.method, receiptNumber: input.receiptNumber ?? null,
@@ -5465,6 +5490,7 @@ export class CommerceService {
       senderMismatchDetail: bkSender.senderName,
       amount: input.amount, status: 'pending',
     }));
+    } catch (e) { await bookingRefClaim?.release(); throw e; }
     // R60: mirror the photo URL onto the booking snapshot; a resubmit
     // after a rejection overwrites it (`?? null` clears a rejected photo).
     bk.receiptNumber = input.receiptNumber ?? null;
@@ -10793,7 +10819,10 @@ export class CommerceService {
    *  pending receipt keeps it (no duplicate row). Amount, when
    *  given, must equal the booking total. */
   async markBookingPaid(bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
-    return runReceiptSerialized([`booking:${bookingId}`],
+    const norm = typeof b?.receiptNumber === 'string' ? normalizeReceiptRef(b.receiptNumber) : null;
+    const keys = [`booking:${bookingId}`];
+    if (norm) keys.push(receiptRefLockKey(norm));
+    return runReceiptSerialized(keys,
       (contended) => this.markBookingPaidLocked(contended, bookingId, user, b));
   }
   private async markBookingPaidLocked(contended: boolean, bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
@@ -10864,11 +10893,17 @@ export class CommerceService {
       // number for the SAME customer only); the soft cross-method
       // warning rides on the row like the receipt endpoint's.
       const { crossMethod } = await this.assertReceiptNumberFree('booking', bk.id, receiptNumber, bk.paymentMethod, bk.userId);
+      const markPaidRefClaim = await claimPaymentReference(this.ds.manager, {
+        method: bk.paymentMethod, receiptNumber,
+        ownerId: bk.userId, kind: 'booking', recordId: bk.id,
+      });
+      try {
       await this.saveReceiptRow(this.receipts.create({
         kind: 'booking', bookingId: bk.id, userId: bk.userId, vendorId: vendorId ?? '',
         method: bk.paymentMethod, receiptNumber, receiptNumberNorm: normalizeReceiptRef(receiptNumber),
         crossMethodDuplicate: crossMethod, amount: declaredAmount, status: 'pending',
       }));
+      } catch (e) { await markPaidRefClaim.release(); throw e; }
       bk.receiptNumber = receiptNumber;
       bk.receiptMethod = bk.paymentMethod;
       bk.receiptAmount = declaredAmount;

@@ -25,9 +25,12 @@
 //    the documented idempotent contract (order/booking confirm
 //    replay returns as-is, same-number receipt re-submit returns
 //    the pending receipt, subscription re-confirm stays 409).
-//    Reference-keyed submits also take a `receipt-ref:<method>:
-//    <norm>` key so the same reference racing across DIFFERENT
-//    records (the S4 anti-fraud rule) serialises too.
+//    Reference-keyed submits also take a `receipt-ref:<norm>` key
+//    (R4-D409: method deliberately NOT in the key — codes differ per
+//    surface, 'wallet' vs 'vodafone_cash') so the same reference
+//    racing across DIFFERENT records AND types (order/booking/
+//    subscription/ad, the S4 anti-fraud rule) serialises too. The
+//    cross-table check + DB claim live in payment-reference.ts.
 //
 // 2. Conditional DB claims at each transition (UPDATE … WHERE the
 //    pre-state still holds, affected-row check) in the callers —
