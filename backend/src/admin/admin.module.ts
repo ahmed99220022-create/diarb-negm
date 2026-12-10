@@ -29,7 +29,7 @@ import {
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
@@ -730,12 +730,13 @@ export class AdminService {
           .orWhere(`${norm('u.phone')} ILIKE ${normLike}`, { q: like });
         if (ownerIds.length) b.orWhere('u.id IN (:...ownerIds)', { ownerIds });
       }));
-    if (fromDay) qb.andWhere('u.createdAt >= :from', { from: `${fromDay}T00:00:00.000Z` });
+    // R4-D426: حدود يوم القاهرة لا UTC — تسجيل 00:30 قاهرة ينتمي
+    // ليومه القاهري في نافذة البحث (كان يُنسب لليوم السابق).
+    if (fromDay) qb.andWhere('u.createdAt >= :from', { from: cairoDayStartInstant(fromDay) });
     // W3 audit (note 47): `to` is inclusive — compare against the start
-    // of the following day (UTC) instead of the day itself.
+    // of the following Cairo day instead of the day itself.
     if (toDay) {
-      const [y, m, d] = toDay.split('-').map(Number);
-      qb.andWhere('u.createdAt < :to', { to: new Date(Date.UTC(y, m - 1, d + 1)).toISOString() });
+      qb.andWhere('u.createdAt < :to', { to: cairoDayStartInstant(addCalendarDays(toDay, 1)) });
     }
     // F32 (search-export): pagination — the old hard `.limit(50)` cut
     // every search at 50 rows with no way to see the rest and no signal
@@ -2548,7 +2549,7 @@ export class AdminService {
     const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0, lessons: 0 }, refunds: 0 });
     const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
     const winTodayStr = dayStr(new Date()) ?? '';
-    const winWeekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
+    const winWeekStartDay = addCalendarDays(winTodayStr, -6); // R4-D426: أسبوع تقويمي عبر DST
     const bucket = (day: string | null | undefined, fn: (w: WindowAgg) => void) => {
       if (!day) return;
       const d = day.slice(0, 10);
@@ -2596,7 +2597,7 @@ export class AdminService {
       return true;
     };
     const todayStr = dayStr(new Date()) ?? '';
-    const weekStartDay = dayStr(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000)) ?? '';
+    const weekStartDay = addCalendarDays(todayStr, -6); // R4-D426: أسبوع تقويمي عبر DST
     const acc = {
       today: { revenue: 0, orders: 0, bookings: 0 },
       week: { revenue: 0, orders: 0, bookings: 0 },

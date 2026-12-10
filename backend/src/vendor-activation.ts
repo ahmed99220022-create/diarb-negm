@@ -58,6 +58,7 @@ export function activationPowersOn(
   trialEndsAt: string | null | undefined,
   today: string,
   vendorStatus?: string | null,
+  pendingTerms?: PendingTerms | null,
 ): boolean {
   // R3-D133: حالة النشاط نفسها جزء من الحقيقة — الموقوف (تعليق
   // يوم 8 أو يدوي) والمرفوض صلاحياتهما مقفولة مهما كانت حالة
@@ -68,6 +69,19 @@ export function activationPowersOn(
   // التفعيل بس) لمواقع لا تحمل صف التاجر.
   if (vendorStatus === 'suspended' || vendorStatus === 'rejected') return false;
   const s = state ?? 'active';
+  // R4-D424 — رسوم جديدة جه تاريخ تنفيذها ولسه ما اكتملتش
+  // (موافقة/دفع): الصلاحيات والظهور العام يقفوا من منتصف ليل
+  // تاريخ التنفيذ نفسه، زي التجربة المنتهية بالضبط — قبل كده
+  // «active» كانت بترجع true دايمًا فالنشاط يفضل ظاهر للجمهور
+  // لحد سويب المهمة اليومية (حتى ~24 ساعة). القرار نفسه قرار
+  // الانتقال الكسول (dueActivationTransition) فمفيش تعريفين:
+  // المكتمل (وافق ودفع) يفضل شغال لحد ما الانتقال يطبّق الرسوم،
+  // والمستقبلي لسه ما جاش تاريخه يفضل شغال بالقديم. من غير
+  // pendingTerms (مواقع قديمة لا تحملها) السلوك كما كان.
+  if ((s === 'active' || s === 'trial') && pendingTerms
+    && dueActivationTransition({ state: s, trialEndsAt, pendingTerms, today }) === 'fee_change_pause') {
+    return false;
+  }
   if (s === 'active') return true;
   if (s === 'trial') return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
   return false;

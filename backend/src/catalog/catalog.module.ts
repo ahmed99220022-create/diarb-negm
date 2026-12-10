@@ -43,7 +43,7 @@ import {
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
@@ -571,7 +571,10 @@ async function enrichVendor(
     closedStatus: vendorClosedStatus(v, new Date()),
     // تدفق التفعيل (2026-12-10): نشط = معتمَد وصلاحياته شغالة
     // (مفعّل أو في تجربة) — المعلّق/الواقف مش نشط.
-    active: v.status === 'approved' && activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(new Date())!),
+    // R4-D424: pendingTerms تمر هنا عشان رسوم سارية غير مكتملة
+    // تخفي النشاط من الجمهور عند منتصف ليل تاريخ التنفيذ، من
+    // غير انتظار سويب المهمة اليومية أو انتقال كسول في الكتالوج.
+    active: v.status === 'approved' && activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(new Date())!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
     activationState: (v as Vendor).activationState ?? 'active',
     trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
     trialDays: (v as Vendor).trialDays ?? null,
@@ -2460,7 +2463,9 @@ export class CatalogService {
     }
     if (plan) {
       const now = new Date();
-      const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
+      // R4-D425: addCalendarMonth المثبتة على آخر يوم — setMonth
+      // الخام كان بيعدي 31 يناير لـ3 مارس (تغطية زائدة).
+      const endsAtNew = addCalendarMonth(now, 1);
       // F2 — ONE current subscription row per vendor: if the vendor
       // already has a subscription, its plan is updated IN PLACE instead
       // of inserting a second row with a second plan price. Two rows
@@ -2475,14 +2480,14 @@ export class CatalogService {
         existing.status = 'active';
         existing.graceUntil = null;
         if (existing.endsAt < dayStr(now)!) {
-          existing.endsAt = dayStr(ends)!;
+          existing.endsAt = endsAtNew;
         }
         sub = await this.subs.save(existing);
       } else {
         // Fix round 34 (R34) — see the opts comment above: when the
         // approve path skipped the G1 row, create with G1's dates.
         let startsAt = dayStr(now)!;
-        let endsAt = dayStr(ends)!;
+        let endsAt = endsAtNew;
         if (opts?.useVendorCreatedAtForNewSub) {
           const start = new Date(v.createdAt);
           startsAt = dayStr(start)!;
@@ -2496,11 +2501,15 @@ export class CatalogService {
           // The period rolls forward from the EFFECTIVE startsAt (so
           // a clamped seed vendor's endsAt rolls from 2026-12-01,
           // not from the November creation date).
-          const rolled = new Date(startsAt + 'T00:00:00'); rolled.setMonth(rolled.getMonth() + 1);
-          const today = new Date();
+          // R4-D425: تدوير مثبّت على آخر يوم كل خطوة (31 يناير
+          // -> 28 فبراير -> 28 مارس)، لا تجاوز setMonth الخام.
+          let rolled = addCalendarMonth(startsAt, 1);
+          const todayStr = dayStr(new Date())!;
           let guard = 0;
-          while (rolled < today && guard++ < 120) rolled.setMonth(rolled.getMonth() + 1);
-          endsAt = dayStr(rolled)!;
+          // (<= تحفظ حد الكود القديم: rolled عند منتصف ليل اليوم
+          // كان < الآن فيتدوّر شهرًا كمان.)
+          while (rolled <= todayStr && guard++ < 120) rolled = addCalendarMonth(rolled, 1);
+          endsAt = rolled;
         }
         sub = await this.subs.save(this.subs.create({
           vendorId: v.id, planId: plan.id,

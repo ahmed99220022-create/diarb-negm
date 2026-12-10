@@ -28,22 +28,38 @@
 // The job is idempotent (suspend + reminder both dedupe) and never
 // throws to its caller: a failed step is collected in the report.
 // It does NOT run automatically at import time — main.ts starts it
-// after listen (boot run + every 24h), and the owner can trigger it
+// after listen (boot run + Cairo-midnight ticks, R4-D422), and the
+// owner can trigger it
 // from POST /subscriptions/admin/run-daily-job.
 import { Injectable, Inject, forwardRef } from '@nestjs/common';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { PeopleService } from './people.module';
 import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
 import { dayStr } from '../common';
+import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 
 export type DailyTask = () => Promise<unknown>;
+/** R4-D422 — حد التأخر الموثق للانتقالات اليومية: التشغيل
+ *  المجدول عند منتصف ليل القاهرة التالي (+5 ثوانٍ حاجز عشان
+ *  اليوم يكون قلب فعلًا)، ولو الإقلاع حصل بعد حد انتقال
+ *  (تشغيلة الإقلاع suspend:false حفاظًا على R43) فتشغيلة
+ *  تعويض واحدة بعد ساعة واحدة على الأكثر بالإيقاف مفعّلًا —
+ *  لا إيقاف فوري عند الإقلاع، ولا انتظار ~24 ساعة. */
+export const DAILY_MIDNIGHT_BUFFER_MS = 5000;
+export const DAILY_BOOT_CATCHUP_MS = 60 * 60 * 1000;
+/** تأخير التشغيل المجدول التالي من لحظة ما: منتصف ليل القاهرة
+ *  التالي، أو حد التعويض بعد الإقلاع أيهما أقرب. */
+export function nextDailyRunDelayMs(now: Date, bootCatchUp: boolean): number {
+  const toMidnight = msUntilNextCairoMidnight(now) + DAILY_MIDNIGHT_BUFFER_MS;
+  return bootCatchUp ? Math.min(toMidnight, DAILY_BOOT_CATCHUP_MS) : toMidnight;
+}
 export type DailyJobReport = {
   date: string;
   startedAt: string;
   finishedAt: string;
   /** R43 — false on the boot run: a deploy/restart must never
    *  mass-suspend the storefront. Suspension happens only on the
-   *  scheduled 24h run and the manual owner trigger. */
+   *  scheduled midnight run and the manual owner trigger. */
   suspendEnabled: boolean;
   graceExpired: { vendorId: string; businessName: string }[];
   suspended: { vendorId: string; businessName: string; reason: string }[];
@@ -65,7 +81,7 @@ export type DailyJobReport = {
   /** كشف العمولة الشهري (أحمد 2026-12-09): نتيجة تسوية أول الشهر
    *  (تُملأ في أول يوم من الشهر فقط) + سويب تذكيرات/تصعيد تأخير
    *  العمولة اليومي (الحالة ج من مصفوفة الدفع). */
-  commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number } | null;
+  commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number; alreadySettled?: boolean } | null;
   commissionReminders?: { date: string; reminded: number; escalated: number; skipped: number } | null;
   /** تدفق التفعيل (2026-12-10): انتقالات تجربة/رسوم مستحقة اليوم. */
   activationTransitions?: number;
@@ -75,7 +91,7 @@ export type DailyJobReport = {
 
 @Injectable()
 export class SubscriptionSchedulerService {
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
   private currentRun: Promise<DailyJobReport> | null = null;
   private tasks = new Map<string, DailyTask>();
   /** G2 (fix-s4-n1) — short-cadence tasks: the 1-hour receipt
@@ -128,22 +144,21 @@ export class SubscriptionSchedulerService {
    *  R43 — the boot run NEVER suspends (suspend: false): a deploy or
    *  restart must not mass-suspend the storefront. It still expires
    *  graces, sends due reminders and runs the registered daily tasks,
-   *  so the first suspension can only happen on a scheduled 24h run
+   *  so the first suspension can only happen on a scheduled run
+   *  (Cairo midnight, or the bounded 1h post-boot catch-up tick)
    *  (or the manual owner trigger), after the vendor has been
    *  reminded. */
-  // ابدأ المهمة اليومية: تشغيل عند الإقلاع (بلا إيقاف) ثم كل 24 ساعة.
+  // ابدأ المهمة اليومية: تشغيل عند الإقلاع (بلا إيقاف) ثم عند منتصف ليل القاهرة.
   start() {
     if (this.timer) return;
     this.runDailyJob(new Date(), { suspend: false }).catch((e: unknown) => {
       console.error('[daily-job] boot run failed:', e instanceof Error ? e.message : String(e));
     });
-    this.timer = setInterval(() => {
-      this.runDailyJob().catch((e: unknown) => {
-        console.error('[daily-job] run failed:', e instanceof Error ? e.message : String(e));
-      });
-    }, 24 * 60 * 60 * 1000);
-    // Don't keep the process alive for the timer alone in tests.
-    if (typeof (this.timer as any)?.unref === 'function') (this.timer as any).unref();
+    // R4-D422: لا boot+24h بعد دلوقتي — سلسلة setTimeout يعاد
+    // حسابها كل مرة لمنتصف ليل القاهرة التالي (صح عبر DST:
+    // يوم 23/25 ساعة)، مع تشغيلة تعويض واحدة بعد الإقلاع بساعة
+    // على الأكثر (suspend مفعّل) لو منتصف الليل أبعد من كده.
+    this.scheduleNextDaily(true);
     // G2 — interval tasks: one immediate run at boot, then their own
     // cadence. A failed run is logged, never fatal, and never stops
     // the timer (the next tick retries).
@@ -161,9 +176,23 @@ export class SubscriptionSchedulerService {
       this.intervalTimers.set(name, t);
     }
   }
+  private scheduleNextDaily(bootCatchUp: boolean) {
+    const delay = nextDailyRunDelayMs(new Date(), bootCatchUp);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      // أعد الجدولة قبل التشغيل عشان فشل/بطء تشغيلة ما يزحزحش
+      // منتصف الليل اللي بعده ولا يوقف السلسلة.
+      this.scheduleNextDaily(false);
+      this.runDailyJob().catch((e: unknown) => {
+        console.error('[daily-job] run failed:', e instanceof Error ? e.message : String(e));
+      });
+    }, delay);
+    // Don't keep the process alive for the timer alone in tests.
+    if (typeof (this.timer as any)?.unref === 'function') (this.timer as any).unref();
+  }
   // أوقف المؤقّت اليومي (للاختبارات والإغلاق النظيف).
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     for (const t of this.intervalTimers.values()) clearInterval(t);
     this.intervalTimers.clear();
@@ -172,7 +201,7 @@ export class SubscriptionSchedulerService {
   /** One full daily run. Concurrent callers share the in-flight run.
    *  `opts.suspend` (default true) gates the suspension step only:
    *  the boot run passes false. The manual owner trigger
-   *  (POST /subscriptions/admin/run-daily-job) and the 24h timer use
+   *  (POST /subscriptions/admin/run-daily-job) and the midnight timer use
    *  the default, so a deliberate run still suspends per the rule. */
   async runDailyJob(now = new Date(), opts: { suspend?: boolean } = {}): Promise<DailyJobReport> {
     if (this.currentRun) return this.currentRun;
@@ -180,7 +209,7 @@ export class SubscriptionSchedulerService {
     const startedAt = new Date().toISOString();
     const today = dayStr(now)!;
     const dayOfMonth = now.getDate();
-    const dueSoonUntil = dayStr(new Date(now.getTime() + 7 * 86400000))!;
+    const dueSoonUntil = addCalendarDays(today, 7); // R4-D426: أيام تقويمية لا 7×86400000 عبر DST
     const report: DailyJobReport = {
       date: today, startedAt, finishedAt: startedAt,
       suspendEnabled,
@@ -291,12 +320,13 @@ export class SubscriptionSchedulerService {
       // (الحالة ج) يعمل كل يوم. أي فشل هنا يُسجَّل ولا يوقف باقي
       // المهمة أبدًا.
       try {
-        if (dayOfMonth === 1) {
-          const s = await this.people.runMonthlyCommissionSettlement();
-          report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting };
-        } else {
-          report.commissionSettlement = null;
-        }
+        // R4-D423: التسوية ما عادتش مشروطة بيوم 1 — أي تشغيل
+        // يومي يسوّي الفترة السابقة لو لسه ما اتسوّتش (تعويض
+        // فوات يوم 1). البوابة (علامة آخر فترة + فحص
+        // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
+        // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
+        const s = await this.people.runMonthlyCommissionSettlement();
+        report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting, alreadySettled: (s as any).alreadySettled ?? false };
       } catch (e: unknown) {
         console.error('[daily-job] commission-settlement failed:', e instanceof Error ? e.message : String(e));
         report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));

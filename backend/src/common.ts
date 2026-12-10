@@ -217,7 +217,7 @@ export function dayEnd(s: string): Date {
  *  The implementations live in ./calendar (dependency-free, so the
  *  pure subscription math can import them under jest); re-exported
  *  here so existing callers keep importing from '../common'. */
-export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz, addCalendarMonth } from './calendar';
+export { monthKey, monthBoundsOf, endOfCalendarMonth, endOfCalendarMonthShifted, shiftMonthKey, dayStrInTz, addCalendarMonth, addCalendarDays, calendarDayDiff, cairoDayStr, cairoDayStartInstant, nextCairoMidnight, msUntilNextCairoMidnight } from './calendar';
 
 /** R64 (D0) — الحسابات المحمية من الحذف نهائيًا (تعليم صريح من أحمد،
  *  2026-12-06): حسابات أحمد نفسه، لا يجوز للمالك نفسه حذفها — لا

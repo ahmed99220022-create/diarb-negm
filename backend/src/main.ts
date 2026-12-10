@@ -589,7 +589,8 @@ async function bootstrap() {
   // logs and the owner can trigger it from the panel instead).
   // R43 — the boot run never suspends (start() passes suspend:
   // false): a deploy/restart must not mass-suspend the storefront;
-  // suspension happens only on the scheduled 24h run or the manual
+  // suspension happens only on a scheduled run (Cairo midnight, or
+  // the bounded 1h post-boot catch-up — R4-D422) or the manual
   // owner trigger, after the reminder week the spec requires.
   try {
     const sched = app.get(SubscriptionSchedulerService);
@@ -598,6 +599,12 @@ async function bootstrap() {
     // run already includes it. Idempotent; safe to run daily.
     const commerce = app.get(CommerceService);
     sched.registerDailyTask('expire-stale-bookings', () => commerce.expireStaleAwaitingBookings());
+    // R4-D422: نفس الإلغاء كمهمة فاصلة كل 15 دقيقة — مهلة الحجز
+    // 24 ساعة مدة حقيقية لا يوم تقويمي، فالقلب الدائم والإشعار
+    // يقعان خلال 15 دقيقة من انتهائها، لا 24-48 ساعة مع التيك
+    // اليومي. المطالبة UPDATE واحدة فالتكرار آمن (لا إشعار ثانٍ)،
+    // والتسجيل اليومي يفضل عشان تقرير المهمة اليومية كما كان.
+    sched.registerIntervalTask('expire-stale-bookings-interval', () => commerce.expireStaleAwaitingBookings(), 15 * 60 * 1000);
     // S4b — the 1-hour vendor reply deadline: the sweep escalates
     // every still-pending receipt older than an hour (owner
     // notification once per receipt + audit row). G2 (fix-s4-n1): it
@@ -620,7 +627,7 @@ async function bootstrap() {
     const recurring = app.get(RecurringService);
     sched.registerIntervalTask('generate-recurring-drafts', () => recurring.sweep(), 15 * 60 * 1000);
     sched.start();
-    console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
+    console.log('[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)');
   } catch (e) {
     console.error('[daily-job] scheduler failed to start:', (e as Error).message);
   }

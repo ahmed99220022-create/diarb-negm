@@ -11,6 +11,7 @@
 // فالحر (companyId = null) عمره ما يدخل كشف شركة.
 
 import { round2 } from '../money';
+import { cairoDayStr } from '../calendar';
 
 export interface CourierStatementDeliveryInput {
   deliveryId: string;
@@ -77,7 +78,9 @@ export function computeCourierStatement(
   for (const d of deliveries) {
     const at = d.deliveredAt instanceof Date ? d.deliveredAt : new Date(d.deliveredAt);
     if (isNaN(at.getTime())) continue;
-    const day = at.toISOString().slice(0, 10);
+    // R4-D426: يوم القاهرة لا UTC — توصيلة 00:30 قاهرة تنتمي
+    // ليومها القاهري في فلترة from/to، لا لليوم السابق.
+    const day = cairoDayStr(at)!;
     if (from && day < from) continue;
     if (to && day > to) continue;
     rows.push({

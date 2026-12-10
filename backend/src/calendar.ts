@@ -62,6 +62,84 @@ export function addCalendarMonth(d: Date | string, n = 1): string {
   const lastDay = new Date(yy, mm + 1, 0).getDate();
   return dateKey(new Date(yy, mm, Math.min(day, lastDay)));
 }
+/** R4-D426 — calendar-day arithmetic on 'YYYY-MM-DD' strings.
+ *  Date-only math goes through UTC midnights of the DATE ITSELF, so
+ *  a Cairo DST week (167h/169h between local midnights) can never
+ *  shift the result by a day the way `now + n*86400000` + local
+ *  getters does near midnight, and a 7-calendar-day difference is
+ *  exactly 7 even when it spans the autumn fall-back (169h). */
+export function addCalendarDays(day: string, n: number): string {
+  const [y, m, d] = day.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + n));
+  const p = (x: number) => String(x).padStart(2, '0');
+  return `${dt.getUTCFullYear()}-${p(dt.getUTCMonth() + 1)}-${p(dt.getUTCDate())}`;
+}
+/** Whole calendar days from `fromDay` to `toDay` (negative if
+ *  toDay is earlier). Both 'YYYY-MM-DD'. DST-proof: see above. */
+export function calendarDayDiff(fromDay: string, toDay: string): number {
+  const parse = (s: string) => {
+    const [y, m, d] = s.slice(0, 10).split('-').map(Number);
+    return Date.UTC(y, m - 1, d);
+  };
+  return Math.round((parse(toDay) - parse(fromDay)) / 86400000);
+}
+/** R4-D426 — the Cairo calendar day of an instant, via Intl with an
+ *  explicit zone: correct even if the process TZ pinning (main.ts)
+ *  is missing (scripts/tests — TZ-08), unlike local getters, and
+ *  never the UTC day (00:30 Cairo is still «yesterday» in UTC). */
+export function cairoDayStr(d: Date | string | null | undefined): string | null {
+  return dayStrInTz(d, 'Africa/Cairo');
+}
+
+const cairoPartsFmt = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+function cairoWallParts(instant: Date): { y: number; m: number; d: number; hh: number; mm: number; ss: number } {
+  const parts = Object.fromEntries(
+    cairoPartsFmt.formatToParts(instant).map((p) => [p.type, Number(p.value)]),
+  );
+  return { y: parts.year, m: parts.month, d: parts.day, hh: parts.hour % 24, mm: parts.minute, ss: parts.second };
+}
+/** Instant at which Cairo wall-clock midnight STARTS `day`
+ *  ('YYYY-MM-DD'). On the spring-forward day midnight does not
+ *  exist (00:00 jumps to 01:00) — the first instant of that Cairo
+ *  day is returned. Intl offset iteration, no manual offset table,
+ *  so it follows Egypt's DST rules wherever the process runs. */
+export function cairoDayStartInstant(day: string): Date {
+  const [y, m, d] = day.slice(0, 10).split('-').map(Number);
+  const wallAsUtc = Date.UTC(y, m - 1, d);
+  let candidate = wallAsUtc;
+  const seen: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const p = cairoWallParts(new Date(candidate));
+    const offset = Date.UTC(p.y, p.m - 1, p.d, p.hh, p.mm, p.ss) - Math.floor(candidate / 1000) * 1000;
+    const next = wallAsUtc - offset;
+    if (next === candidate) return new Date(candidate);
+    seen.push(next);
+    candidate = next;
+  }
+  // Oscillation = nonexistent wall time (spring-forward midnight):
+  // the later candidate is the first instant of the target day.
+  return new Date(Math.max(...seen));
+}
+/** R4-D422 — the next Cairo midnight strictly after `now`, and the
+ *  delay until it. The daily job aligns to this instead of
+ *  boot+24h, so day-boundary transitions (suspension, trial/fee
+ *  expiry, commission statement) fire at the boundary they are
+ *  due, in both DST directions (23h/25h days included). */
+export function nextCairoMidnight(now: Date): Date {
+  const today = cairoDayStr(now)!;
+  let start = cairoDayStartInstant(addCalendarDays(today, 1));
+  if (start.getTime() <= now.getTime()) {
+    start = cairoDayStartInstant(addCalendarDays(today, 2));
+  }
+  return start;
+}
+export function msUntilNextCairoMidnight(now: Date): number {
+  return Math.max(0, nextCairoMidnight(now).getTime() - now.getTime());
+}
+
 /** R46 (grace-date) — the calendar day of an instant in a NAMED IANA
  *  timezone (e.g. the acting owner's browser TZ, 'Asia/Kuwait').
  *  dayStr() in common.ts reads the SERVER-local calendar (Africa/Cairo,
