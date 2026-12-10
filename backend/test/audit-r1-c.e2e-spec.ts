@@ -838,10 +838,9 @@ describe('Audit R1 team C — sections 11-15', () => {
       enabledPaymentMethods: BANK_ENABLED,
     });
     expect(noBankName.status).toBe(400);
-    // NOTE: the two bank guards speak different languages — the holder
-    // message is Arabic, the bank-name message is English. Recorded as
-    // minor i18n inconsistency F-I1 in the report.
-    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*bank name|requires the bank name/);
+    // F-I1 (audit-decisions-6, merged): رسالتا حارس البنك عربي متسق —
+    // رسالة اسم البنك صارت عربي مثل رسالة اسم صاحب الحساب.
+    expect(String(noBankName.body.message ?? '')).toMatch(/bank_transfer.*تحتاج اسم البنك/);
     const ok = await req('PATCH', `/vendors/${v.id}/payment-details`, tok, {
       paymentDetails: { bankAccount: BANK_NO, bankName: BANK_NAME, bankAccountName: HOLDER },
       enabledPaymentMethods: BANK_ENABLED,
