@@ -18,7 +18,7 @@ import { CommerceService, CreateResourceDto, UpdateResourceDto } from './commerc
 import {
   OpsService, UpdateTeamMemberDto, UpdateTaskDto, UpdateDepartmentDto, UpdateEmployeeDto,
 } from './ops/ops.module';
-import { UpdatePlanDto } from './people/people.module';
+import { PeopleService, UpdatePlanDto } from './people/people.module';
 import { SettlementsService, CreateSettlementDto } from './settlements/settlements.module';
 
 // The exact global pipe from main.ts.
@@ -183,6 +183,81 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
     expect(Number(table.pricePerUnit)).toBe(0);
     await expect(s.createResource(UUID, adminUser,
       { categoryId: UUID, type: 'table', nameAr: 'طاولة', pricePerUnit: -1 })).rejects.toThrow(ARABIC);
+  });
+
+  // Delta (review §6.1/§6.2, coordinator decision): price UPDATE
+  // aligns with create — > 0 except table/lesson >= 0; table
+  // deposit 0 explicitly accepted (free table booking, no change).
+  it('updateResource: zero price Arabic 400 for field/doctor (flat, day alias, nested); table/lesson zero ok', async () => {
+    const mk = (type: string) => {
+      const r: any = {
+        id: UUID, vendorId: UUID, categoryId: UUID, type, nameAr: 'مورد',
+        pricePerUnit: type === 'table' || type === 'lesson' ? 0 : 100,
+        depositAmount: 50, followUpCount: null, followUpPrices: null,
+        workingHours: type === 'doctor' ? { from: '09:00', to: '17:00', slotMinutes: 60 } : null,
+      };
+      const s = svc<any>(CommerceService, {
+        resources: { findOne: async () => r, save: async (x: any) => x },
+        vendors: { findOne: async () => ({ id: UUID, ownerId: UUID, categoryId: UUID }) },
+      });
+      return { r, s };
+    };
+    // field: every price spelling of 0 is rejected, stored price untouched
+    const f = mk('field');
+    await expect(f.s.updateResource(UUID, adminUser, { pricePerUnit: 0 })).rejects.toThrow(ARABIC);
+    await expect(f.s.updateResource(UUID, adminUser, { dayPricePerUnit: 0 })).rejects.toThrow(ARABIC);
+    await expect(f.s.updateResource(UUID, adminUser, { pricePerUnit: -1 })).rejects.toThrow(ARABIC);
+    expect(f.r.pricePerUnit).toBe(100);
+    // night/deposit stay >= 0 as on create (0 = no night rate / no deposit)
+    const night0 = await f.s.updateResource(UUID, adminUser, { nightPricePerUnit: 0, depositAmount: 0 });
+    expect(Number(night0.nightPricePerUnit)).toBe(0);
+    expect(Number(night0.depositAmount)).toBe(0);
+    // doctor: nested consultationPrice 0 cannot slip past the flat guard
+    const d = mk('doctor');
+    await expect(d.s.updateResource(UUID, adminUser,
+      { doctorSettings: { consultationPrice: 0 } })).rejects.toThrow(ARABIC);
+    await expect(d.s.updateResource(UUID, adminUser, { pricePerUnit: 0 })).rejects.toThrow(ARABIC);
+    const dOk = await d.s.updateResource(UUID, adminUser,
+      { doctorSettings: { consultationPrice: 200 } });
+    expect(Number(dOk.pricePerUnit)).toBe(200);
+    // table: price 0 + deposit 0 explicitly accepted; negative still 400
+    const t = mk('table');
+    const tOk = await t.s.updateResource(UUID, adminUser, { pricePerUnit: 0, depositAmount: 0 });
+    expect(Number(tOk.pricePerUnit)).toBe(0);
+    expect(Number(tOk.depositAmount)).toBe(0);
+    await expect(t.s.updateResource(UUID, adminUser, { pricePerUnit: -1 })).rejects.toThrow(ARABIC);
+    await expect(t.s.updateResource(UUID, adminUser, { depositAmount: -1 })).rejects.toThrow(ARABIC);
+    // lesson: price 0 accepted (schedule source; lesson product carries price)
+    const l = mk('lesson');
+    const lOk = await l.s.updateResource(UUID, adminUser, { dayPricePerUnit: 0 });
+    expect(Number(lOk.pricePerUnit)).toBe(0);
+    await expect(l.s.updateResource(UUID, adminUser, { pricePerUnit: -1 })).rejects.toThrow(ARABIC);
+    // unrelated PATCH (no price field) on a 0-price table row still works
+    const tName = await t.s.updateResource(UUID, adminUser, { nameAr: 'طاولة جديدة' });
+    expect(tName.nameAr).toBe('طاولة جديدة');
+  });
+
+  // Delta (review §6.3): createPlan service-layer negative guard.
+  it('createPlan: negative priceMonthly Arabic 400 before save; zero/positive ok', async () => {
+    let saves = 0;
+    const s = svc<any>(PeopleService, {
+      assertOwner: async () => undefined,
+      plans: {
+        find: async () => [],
+        create: (d: any) => d,
+        save: async (r: any) => { saves += 1; return r; },
+      },
+    });
+    await expect(s.createPlan({ nameAr: 'باقة', priceMonthly: -5 }, adminUser))
+      .rejects.toThrow(ARABIC);
+    await expect(s.createPlan({ nameAr: 'باقة', priceMonthly: NaN }, adminUser))
+      .rejects.toThrow(ARABIC);
+    expect(saves).toBe(0);
+    const free = await s.createPlan({ nameAr: 'باقة مجانية', priceMonthly: 0 }, adminUser);
+    expect(free.priceMonthly).toBe(0);
+    const paid = await s.createPlan({ nameAr: 'باقة مدفوعة', priceMonthly: 300 }, adminUser);
+    expect(paid.priceMonthly).toBe(300);
+    expect(saves).toBe(2);
   });
 
   it('settlement create: negative sales/refunds Arabic 400', async () => {

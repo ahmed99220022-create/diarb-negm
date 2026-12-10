@@ -11,7 +11,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
-import { pickAllowed } from '../update-whitelist';
+import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
@@ -2606,6 +2606,10 @@ export class PeopleService {
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
   async createPlan(dto: PlanDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
+    // R4-D461 delta (review §6.3): service-layer negative guard, not
+    // DTO-only — a direct caller must not store a negative plan price
+    // (0 stays legit: a free plan). Arabic 400, before any save.
+    assertMoneyNotNegative(dto.priceMonthly, 'سعر الباقة الشهري');
     // Finish-line DATA — no new duplicate package names (see
     // assertPlanNameFree): the same name at a different price used
     // to be creatable from the owner panel with no check at all.

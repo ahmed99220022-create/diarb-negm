@@ -37392,11 +37392,14 @@ function w6SaveResPrice(resId){
   var day = parseFloat((document.getElementById('rp-day-' + resId) || {}).value);
   var night = parseFloat((document.getElementById('rp-night-' + resId) || {}).value);
   var from = parseInt((document.getElementById('rp-from-' + resId) || {}).value, 10);
-  if(isNaN(day) || day < 0){ toast('أدخل سعر نهاريًا صحيح.', true); return; }
+  var _r0 = null; (W6.resList||[]).forEach(function(x){ if(x.id===resId) _r0 = x; });
+  /* R4-D461 delta: سعر المورد عند التعديل أكبر من صفر زي الإنشاء،
+     عدا الطاولة/الدرس (سعرهم صفر والعربون/سعر الحصة هو الحقيقي). */
+  var _zeroOk = _r0 && (_r0.type === 'table' || _r0.type === 'lesson');
+  if(isNaN(day) || day < 0 || (day === 0 && !_zeroOk)){ toast('أدخل سعرًا نهاريًا صحيحًا أكبر من صفر.', true); return; }
   if(isNaN(night) || night < 0){ toast('أدخل سعر ليليًا صحيح.', true); return; }
   if(isNaN(from) || from < 0 || from > 23){ toast('أدخل ساعة بداية ليل صحيحة (0–23).', true); return; }
   var _patch = {dayPricePerUnit: day, nightPricePerUnit: night, nightFromHour: from};
-  var _r0 = null; (W6.resList||[]).forEach(function(x){ if(x.id===resId) _r0 = x; });
   if(_r0 && _r0.type==='doctor'){
     var _fc = parseInt(((document.getElementById('rp-fucount-' + resId))||{}).value, 10); if(isNaN(_fc) || _fc<0) _fc = 0; if(_fc>10) _fc = 10;
     var _fp = String(((document.getElementById('rp-fuprices-' + resId))||{}).value || '').split(',').map(function(s){ return Number(String(s).trim()); }).filter(function(n){ return !isNaN(n) && n>=0; });
@@ -43579,7 +43582,13 @@ function w45SaveDoctor(id){
   if(!name){ toast('اسم الطبيب مطلوب.', true); return; }
   var priceRaw = gv('w45-d-price');
   var payload = {nameAr: name, isActive: !!(document.getElementById('w45-d-active') || {}).checked};
-  if(priceRaw !== '') payload.pricePerUnit = parseFloat(priceRaw) || 0;
+  /* R4-D461 delta: سعر الكشف عند التعديل أكبر من صفر زي الإنشاء —
+     صفر/سالب/غير رقمي مرفوض هنا قبل ما يتبعت (الخادم يرفضه برضه). */
+  if(priceRaw !== ''){
+    var _price = parseFloat(priceRaw);
+    if(isNaN(_price) || _price <= 0){ toast('أدخل سعر كشف صحيحًا أكبر من صفر.', true); return; }
+    payload.pricePerUnit = _price;
+  }
   apiPatch('/resources/' + id, payload).then(function(){
     closeModal(); toast('تم حفظ تعديل الطبيب.'); __w45.loaded.all = false; w45OwnerOpsLoad();
   }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نحفظ تعديل الطبيب.') : ((e && e.message) || 'ماقدرناش نحفظ تعديل الطبيب.')), true); });

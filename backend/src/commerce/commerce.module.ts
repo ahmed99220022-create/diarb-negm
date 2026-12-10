@@ -1010,7 +1010,9 @@ export class CreateResourceDto {
  *  Partial<CreateResourceDto> = bypassed the pipe into
  *  Object.assign(r, rest) — vendorId/id/type were writable).
  *  type/vendorId/id are deliberately NOT here; categoryId stays so
- *  the one-section guard can 400 a move. */
+ *  the one-section guard can 400 a move. Price @Min(0) here because
+ *  the DTO cannot see the stored type: the service enforces > 0 on
+ *  price update except table/lesson (>= 0), aligning with create. */
 export class UpdateResourceDto {
   @IsOptional() @IsString() categoryId?: string;
   @IsOptional() @IsString() subtype?: string | null;
@@ -8389,9 +8391,22 @@ export class CommerceService {
       throw new BadRequestException('المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
     }
     // R4-D461: negative money on update too, Arabic 400 (deposit was
-    // unchecked even here).
-    if (dto.pricePerUnit !== undefined) assertMoneyNotNegative(dto.pricePerUnit, 'سعر المورد');
-    if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null) assertMoneyNotNegative(dto.dayPricePerUnit, 'سعر المورد');
+    // unchecked even here). Delta (coordinator decision, review §6.1):
+    // a price UPDATE aligns with CREATE — pricePerUnit/dayPricePerUnit
+    // must be > 0, except table/lesson whose established model is
+    // price 0 (deposit / lesson-product price is the real charge), so
+    // those stay >= 0. Night price and deposit stay >= 0 exactly as on
+    // create; a table deposit of 0 is explicitly accepted (free table
+    // booking is the merchant's choice — review §6.2, no change).
+    // Only fields actually being written are checked: an unrelated
+    // PATCH on a legacy 0-price row is not rejected.
+    const zeroPriceOk = r.type === 'table' || r.type === 'lesson';
+    const assertResourcePrice = (value: unknown) => {
+      if (zeroPriceOk) assertMoneyNotNegative(value, 'سعر المورد');
+      else assertMoneyPositive(value, 'سعر المورد');
+    };
+    if (dto.pricePerUnit !== undefined) assertResourcePrice(dto.pricePerUnit);
+    if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null) assertResourcePrice(dto.dayPricePerUnit);
     if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null) assertMoneyNotNegative(dto.nightPricePerUnit, 'سعر الليل');
     if (dto.depositAmount !== undefined) assertMoneyNotNegative(dto.depositAmount, 'مبلغ العربون');
     // F1 root cause (live, 2026-11-28): the price-edit UI sends
@@ -8414,9 +8429,11 @@ export class CommerceService {
     // is a 400, never silently dropped.
     const nestedPrice = _nestedSettings?.consultationPrice;
     if (nestedPrice !== undefined) {
-      if (typeof nestedPrice !== 'number' || !Number.isFinite(nestedPrice) || nestedPrice < 0) {
-        throw new BadRequestException('سعر الكشف لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ');
-      }
+      // Same delta rule as the flat price fields: > 0 (table/lesson
+      // >= 0) — a nested consultationPrice of 0 must not slip a zero
+      // price past the flat-field guard.
+      if (zeroPriceOk) assertMoneyNotNegative(nestedPrice, 'سعر الكشف');
+      else assertMoneyPositive(nestedPrice, 'سعر الكشف');
       if (dto.pricePerUnit === undefined && dayPricePerUnit === undefined) {
         (rest as Partial<CreateResourceDto>).pricePerUnit = nestedPrice;
       }

@@ -34,7 +34,7 @@ export function pickAllowed<T extends object>(
  *  NaN, a string that slipped past a DTO — is an Arabic 400 naming
  *  the field, never a stored negative amount. Callers skip
  *  undefined/null (field not being written) themselves. */
-export function assertMoneyNotNegative(value: unknown, labelAr: string): void {
+export function assertMoneyNotNegative(value: unknown, labelAr: string): asserts value is number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     throw new BadRequestException(`${labelAr} لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر`);
   }
@@ -42,7 +42,7 @@ export function assertMoneyNotNegative(value: unknown, labelAr: string): void {
 
 /** R4-D461: a price that must be strictly positive (Ahmed's rule:
  *  a price is never zero/negative where a real price is required). */
-export function assertMoneyPositive(value: unknown, labelAr: string): void {
+export function assertMoneyPositive(value: unknown, labelAr: string): asserts value is number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new BadRequestException(`${labelAr} لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ`);
   }
