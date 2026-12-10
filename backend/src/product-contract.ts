@@ -8,8 +8,10 @@
 //   - الصورة ليست إلزامية إدخالًا: بلا صورة يُقبل ويُعيَّن افتراضي داخلي
 //     مناسب للاسم/الوصف/القسم/النوع؛ لا منتج يظهر بلا صورة أبدًا،
 //     وصاحب الصورة يحتفظ بها.
-//   - imageUrl المُدخلة لازم رابط http(s) كامل — javascript:/data:/
-//     أي مخطط آخر مرفوض (R1-D402). الافتراضي الداخلي وحده data: SVG
+//   - imageUrl المُدخلة لازم رابط https كامل — http: وjavascript:/
+//     data:/أي مخطط آخر مرفوض (R1-D402 + R3-D302: العقد المعلن في
+//     رسالة الرفض https فقط، فلا محتوى مختلط على صفحة https).
+//     الافتراضي الداخلي وحده data: SVG
 //     مولّد خادميًا (بلا روابط خارجية هشة وبلا صور أشخاص)، وإذا رجع
 //     من الواجهة عند التعديل يُعامل كـ«بلا صورة» ويُعاد توليده — لا
 //     يُخزَّن أبدًا كما أرسله العميل.
@@ -50,14 +52,16 @@ export function isDefaultProductImage(v: unknown): boolean {
     && v.includes(DEFAULT_PRODUCT_IMAGE_MARKER);
 }
 
-/** رابط صورة آمن للإدخال: http(s) كامل بلا مسافات، ≤2000 حرف. */
+/** رابط صورة آمن للإدخال والعرض: https كامل بلا مسافات، ≤2000 حرف.
+ *  http مرفوض إدخالًا (R3-D302) ولا يُخدم من صف قديم — presentProductImage
+ *  تستبدله بالافتراضي، وتعديل المنتج القديم لا ينحبس به. */
 export function isSafeProductImageUrl(v: unknown): boolean {
   if (typeof v !== 'string') return false;
   const s = v.trim();
   if (!s || s.length > 2000 || /\s/.test(s)) return false;
   try {
     const u = new URL(s);
-    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname;
+    return u.protocol === 'https:' && !!u.hostname;
   } catch {
     return false;
   }

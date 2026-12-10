@@ -23,9 +23,14 @@ import { inflateRawSync } from 'zlib';
 import {
   PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, QuantityType, MAX_QUANTITY,
 } from '../product-quantity';
+import { isSafeProductImageUrl } from '../product-contract';
 
 export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const PRODUCT_IMPORT_MAX_ROWS = 500;
+/** R3-D303 — رسالة حجم الملف الواحدة لكل المسارات (فلتر multer في
+ *  catalog.module + فحص الخدمة): عربية وتذكر الحدين صراحة. */
+export const PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR =
+  'الملف كبير أوي — الحد الأقصى 2 ميجابايت (2MB) و500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني — مفيش أي منتج اتضاف.';
 
 /** عناوين أعمدة القالب بالترتيب — العقد اللي التاجر بيملاه. */
 export const PRODUCT_IMPORT_HEADERS = [
@@ -477,10 +482,24 @@ export function validateProductImport(
   if (headerIdx < 0) throw new ProductImportFileError(
     'الملف فاضي — مفيهوش أي صفوف. نزّل القالب واملا منتجاتك في ورقة «المنتجات».');
   const colOf = new Map<Field, number>();
+  const headerOf = new Map<Field, string>();
+  const duplicateHeaders: string[] = [];
   grid[headerIdx].forEach((h, i) => {
     const field = HEADER_ALIASES[normalizeHeader(h)];
-    if (field && !colOf.has(field)) colOf.set(field, i);
+    if (!field) return;
+    if (colOf.has(field)) {
+      // R3-D304: عمود معروف مكرر (نفس العنوان أو مرادفه، زي «السعر»
+      // مرتين أو «السعر» و«price») كان يكسب الأول بصمت — سعر غلط
+      // ممكن يدخل بلا أي إشارة. الرفض الكلي قبل أي صف هو العقد.
+      const label = String(h ?? '').trim() || headerOf.get(field) || '';
+      if (label && !duplicateHeaders.includes(label)) duplicateHeaders.push(label);
+      return;
+    }
+    colOf.set(field, i);
+    headerOf.set(field, String(h ?? '').trim());
   });
+  if (duplicateHeaders.length) throw new ProductImportFileError(
+    `عمود «${duplicateHeaders.join('» و«')}» مكرر في الصف الأول — كل عمود يظهر مرة واحدة بس. احذف العمود المكرر من الملف وحاول تاني — مفيش أي منتج اتضاف.`);
   if (!colOf.has('nameAr') || !colOf.has('price')) {
     throw new ProductImportFileError(
       'ماقدرناش نلاقي عمودي «اسم المنتج» و«السعر» في الصف الأول — متغيّرش أسماء أعمدة القالب، أو نزّل القالب من هنا واملاه.');
@@ -565,9 +584,12 @@ export function validateProductImport(
     }
 
     const imageUrl = cell(cells, 'imageUrl');
-    if (imageUrl && !/^https?:\/\/\S+$/.test(imageUrl)) {
+    // R3-D302: نفس مدقق عقد المنتج (https فقط) — لا regex منفصل
+    // يسمح بـ http في مسار ويرفضه في آخر.
+    if (imageUrl.length > 2000) errs.push('رابط الصورة طويل أوي.');
+    else if (imageUrl && !isSafeProductImageUrl(imageUrl)) {
       errs.push('رابط الصورة لازم يكون رابط إنترنت كامل يبدأ بـ https:// — أو سيبه فاضي وهنحط صورة افتراضية مناسبة.');
-    } else if (imageUrl.length > 2000) errs.push('رابط الصورة طويل أوي.');
+    }
 
     const sizesRaw = cell(cells, 'sizes');
     const sizes = sizesRaw

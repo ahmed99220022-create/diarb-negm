@@ -52,6 +52,11 @@ import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayStr } from '../common';
+import {
+  orderIdempotencyFingerprint, openRequestIdempotencyFingerprint,
+  legacyOrderMatchesContent, legacyOpenRequestMatchesContent,
+  IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR,
+} from '../order-idempotency';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
@@ -2396,6 +2401,8 @@ export class CommerceService {
     const fullAddress = this.formatDeliveryAddress(address ?? null) ?? null;
     return {
       ...o,
+      // R3-D503: بصمة محتوى idempotency داخلية — لا تخرج في أي قراءة.
+      idempotencyFingerprint: undefined,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
       vendorPaymentDetail: this.normalizeStoredPaymentDetail((o as any).vendorPaymentDetail),
@@ -2588,14 +2595,38 @@ export class CommerceService {
     }
     return key;
   }
-  /** R2-OBS-DOUBLE-SUBMIT — طلب سابق بنفس مفتاح نية الشراء لنفس
-   *  العميل، إن وجد. إعادة استخدام المفتاح لنشاط مختلف ليست
-   *  إعادة إرسال بل خطأ عميل: 409 عربي صريح ولا طلب جديد. */
-  private async priorOrderByIdempotencyKey(userId: string, key: string, vendorId: string | null) {
+  /** R3-D503 — نفس المفتاح بمحتوى مختلف ليس إعادة إرسال: 409
+   *  عربي صريح يطلب محاولة جديدة، بدل رجوع الأصلي بصمت. البصمة
+   *  المحفوظة وقت الإنشاء هي الحكم؛ طلب قديم بلا بصمة تُقارن
+   *  حقوله المخزنة عبر legacyMatch. */
+  private async assertIdempotencyContent(
+    prior: Order, fingerprint: string,
+    legacyMatch: (prior: Order) => Promise<boolean>,
+  ) {
+    if (prior.idempotencyFingerprint) {
+      if (prior.idempotencyFingerprint !== fingerprint) {
+        throw new ConflictException(IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR);
+      }
+      return;
+    }
+    if (!(await legacyMatch(prior))) {
+      throw new ConflictException(IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR);
+    }
+  }
+  /** R2-OBS-DOUBLE-SUBMIT + R3-D503 — طلب سابق بنفس مفتاح نية
+   *  الشراء لنفس العميل، إن وجد. إعادة استخدام المفتاح لنشاط
+   *  مختلف أو بمحتوى مختلف ليست إعادة إرسال بل خطأ عميل: 409
+   *  عربي صريح ولا طلب جديد ولا خصم مخزون ثانٍ. */
+  private async priorOrderByIdempotencyKey(
+    userId: string, key: string, vendorId: string | null,
+    fingerprint: string,
+    legacyMatch: (prior: Order) => Promise<boolean>,
+  ) {
     const prior = await this.orders.findOne({ where: { userId, idempotencyKey: key } });
     if (prior && (prior.vendorId ?? null) !== vendorId) {
       throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
     }
+    if (prior) await this.assertIdempotencyContent(prior, fingerprint, legacyMatch);
     return prior;
   }
 
@@ -2617,8 +2648,12 @@ export class CommerceService {
     // يتحول نجاح سابق لخطأ لأن المحل قفل بعدها. الفحص الحاسم
     // ضد التزامن داخل معاملة الإنشاء تحت قفل استشاري (تحت).
     const idemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
-    if (idemKey) {
-      const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, vendor.id);
+    const idemFingerprint = idemKey ? orderIdempotencyFingerprint(dto) : null;
+    const legacyOrderMatch = async (prior: Order) => legacyOrderMatchesContent(
+      prior, await this.orderItems.find({ where: { orderId: prior.id } }), dto);
+    if (idemKey && idemFingerprint) {
+      const prior = await this.priorOrderByIdempotencyKey(
+        user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -2865,6 +2900,11 @@ export class CommerceService {
           if ((prior.vendorId ?? null) !== vendor.id) {
             throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
           }
+          // R3-D503 داخل القفل نفسه: متزامن بمحتوى مختلف = 409،
+          // لا رجوع صامت لطلب الفائز ولا خصم مخزون ثانٍ.
+          await this.assertIdempotencyContent(prior, idemFingerprint!, async (p) =>
+            legacyOrderMatchesContent(
+              p, await tx.find(OrderItem, { where: { orderId: p.id } }), dto));
           return { order: prior, replayed: true };
         }
       }
@@ -2978,6 +3018,7 @@ export class CommerceService {
         total: coupon ? subtotal - computeCouponDiscount(coupon, subtotal) : subtotal,
         deliveryGroupId: groupId,
         idempotencyKey: idemKey,
+        idempotencyFingerprint: idemFingerprint,
         notes: dto.notes, place: effectivePlace,
         rxImageDataUrl,        items,
       });
@@ -3008,8 +3049,9 @@ export class CommerceService {
       // bypasses the advisory lock — replay the winner's order
       // instead of surfacing a 500. The loser's transaction (stock
       // included) has already rolled back.
-      if (idemKey && e?.code === '23505') {
-        const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, vendor.id);
+      if (idemKey && idemFingerprint && e?.code === '23505') {
+        const prior = await this.priorOrderByIdempotencyKey(
+          user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
         if (prior) return { order: prior, replayed: true };
       }
       throw e;
@@ -3076,8 +3118,13 @@ export class CommerceService {
     // الشراء المفتوحة ترجع الطلب الأصلي؛ الفحص الحاسم تحت قفل
     // استشاري داخل معاملة الإنشاء.
     const idemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
-    if (idemKey) {
-      const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, null);
+    const idemFingerprint = idemKey
+      ? openRequestIdempotencyFingerprint(dto) : null;
+    const legacyOpenMatch = async (prior: Order) =>
+      legacyOpenRequestMatchesContent(prior, dto);
+    if (idemKey && idemFingerprint) {
+      const prior = await this.priorOrderByIdempotencyKey(
+        user.id, idemKey, null, idemFingerprint, legacyOpenMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
     const requestText = typeof dto.requestText === 'string' ? dto.requestText.trim() : '';
@@ -3127,6 +3174,8 @@ export class CommerceService {
           if ((prior.vendorId ?? null) !== null) {
             throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
           }
+          await this.assertIdempotencyContent(
+            prior, idemFingerprint!, legacyOpenMatch);
           return { order: prior, replayed: true };
         }
       }
@@ -3144,6 +3193,7 @@ export class CommerceService {
         walletCreditApplied: 0,
         place: effectivePlace,
         idempotencyKey: idemKey,
+        idempotencyFingerprint: idemFingerprint,
         isOpenRequest: true,
         openRequestText: requestText,
         shopName,
@@ -3170,8 +3220,9 @@ export class CommerceService {
       }));
       return { order: o, replayed: false };
     }).catch(async (e: any) => {
-      if (idemKey && e?.code === '23505') {
-        const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, null);
+      if (idemKey && idemFingerprint && e?.code === '23505') {
+        const prior = await this.priorOrderByIdempotencyKey(
+          user.id, idemKey, null, idemFingerprint, legacyOpenMatch);
         if (prior) return { order: prior, replayed: true };
       }
       throw e;
@@ -3502,7 +3553,7 @@ export class CommerceService {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'payment_confirmation', idempotencyKey } });
       if (prior) {
-        if (prior.orderId !== orderId) throw new ConflictException('Idempotency key already used for another order');
+        if (prior.orderId !== orderId) throw new ConflictException('مفتاح عدم التكرار ده اتستخدم قبل كده لطلب تاني — ابدأ عملية جديدة.');
         return this.getOrder(orderId, user); // replay: same result, no side effects
       }
     }
@@ -3513,19 +3564,19 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can confirm receipt');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
     if (actorKind !== 'admin') await this.people.assertVendorActivated(v.id);
     if (o.status !== 'awaiting_payment_confirmation') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
+      throw new BadRequestException('الطلب ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الطلب.');
     }
     // Fix round 15 (R-30) — no receipt, no confirm: the vendor may
     // only confirm a payment the customer actually evidenced with a
     // submitted receipt (number + method + amount).
     if (o.receiptStatus !== 'pending') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-      throw new BadRequestException('No pending receipt for this order — the customer must submit a payment receipt first (POST /orders/:id/receipt)');
+      throw new BadRequestException('مفيش إيصال معلّق للطلب ده — العميل لازم يبعت إيصال الدفع الأول.');
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
     // Fix round 8 (D3/N8) — stamp the payment date for /payments/mine.
@@ -4448,7 +4499,7 @@ export class CommerceService {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'refund', idempotencyKey } });
       if (prior) {
-        if (prior.orderId !== orderId) throw new ConflictException('Idempotency key already used for another order');
+        if (prior.orderId !== orderId) throw new ConflictException('مفتاح عدم التكرار ده اتستخدم قبل كده لطلب تاني — ابدأ عملية جديدة.');
         return this.getOrder(orderId, user);
       }
     }
@@ -4476,8 +4527,8 @@ export class CommerceService {
         // بحوزة المندوب/التاجر) والكلي يصير refunded.
         if (!orderMoneyCollected(o)) {
           throw new BadRequestException(o.paymentStatus === 'pending_cod'
-            ? 'طلب الدفع عند الاستلام لسه ما اتسلّمش — مفيش مبلغ اتحصّل عشان يتسترد'
-            : 'الطلب ده لسه ما اتدفعش — الاسترداد للطلبات المدفوعة أو المسلّمة كاش بس');
+            ? 'الطلب ده مفيهوش مبلغ محصّل يتسترد — طلب الدفع عند الاستلام لسه ما اتسلّمش، والاسترداد بعد تحصيل الدفع بس.'
+            : 'الطلب ده مفيهوش مبلغ محصّل يتسترد — الاسترداد للطلبات المدفوعة أو المسلّمة كاش بس.');
         }
         const collectedPaymentStatus = o.paymentStatus;
         const total = round2(Number(o.total));
@@ -4488,7 +4539,7 @@ export class CommerceService {
         const remaining = round2(total - priorApproved);
         refundAmount = round2(amount ?? remaining);
         if (!(refundAmount > 0) || refundAmount > remaining) {
-          throw new BadRequestException('Refund amount must be > 0 and <= remaining refundable total');
+          throw new BadRequestException(`مبلغ الاسترداد لازم يكون أكبر من صفر وما يزيدش عن الباقي القابل للاسترداد (${remaining} جنيه) — راجع المبلغ وحاول تاني.`);
         }
         cumulative = round2(priorApproved + refundAmount);
         partial = cumulative < total;
@@ -4990,15 +5041,15 @@ export class CommerceService {
     assertSupportedMethod(input.method);
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
-    if (o.userId !== user.id) throw new ForbiddenException('Only the customer who placed the order can submit its receipt');
-    if (o.status === 'cancelled') throw new BadRequestException('Order is cancelled');
-    if (o.paymentStatus === 'paid') throw new BadRequestException('Order is already paid');
-    if (!o.paymentMethod) throw new BadRequestException('No payment method chosen for this order yet');
+    if (o.userId !== user.id) throw new ForbiddenException('صاحب الطلب بس هو اللي يقدر يبعت إيصال دفعه.');
+    if (o.status === 'cancelled') throw new BadRequestException('الطلب ده ملغي — مفيش إيصال يتبعت له.');
+    if (o.paymentStatus === 'paid') throw new BadRequestException('الطلب ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
+    if (!o.paymentMethod) throw new BadRequestException('لسه ما اخترتش طريقة دفع للطلب ده — اختر طريقة الدفع الأول.');
     if (!DIRECT_PAYMENT_METHODS.includes(o.paymentMethod)) {
-      throw new BadRequestException('Cash on delivery has no receipt — pay the courier on delivery');
+      throw new BadRequestException('الدفع عند الاستلام مفيهوش إيصال — ادفع كاش للمندوب عند التسليم.');
     }
     if (input.method !== o.paymentMethod) {
-      throw new BadRequestException(`Receipt method must match the order payment method (${o.paymentMethod})`);
+      throw new BadRequestException(`طريقة دفع الإيصال لازم تطابق طريقة دفع الطلب (${this.paymentMethodAr(o.paymentMethod)}) — راجع الطريقة وحاول تاني.`);
     }
     // S4b — a customer whose online payment is locked (3 fake-receipt
     // strikes) pays cash only; the server refuses any direct-method
@@ -5021,7 +5072,7 @@ export class CommerceService {
     }
     const expected = this.onlinePayableForOrder(o);
     if (Math.abs(input.amount - expected) > 0.005) {
-      throw new BadRequestException(`Receipt amount must equal the online payable total (${expected} EGP) — the delivery fee (${Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)} EGP) is cash on delivery`);
+      throw new BadRequestException(`مبلغ الإيصال لازم يساوي المبلغ المستحق أونلاين بالظبط (${expected} جنيه) — رسوم التوصيل (${Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0)} جنيه) كاش عند التسليم ومش من مبلغ التحويل.`);
     }
     const pending = await this.receipts.findOne({ where: { kind: 'order', orderId, status: 'pending' } });
     if (pending) {
@@ -5044,7 +5095,7 @@ export class CommerceService {
         if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.receiptAlreadySubmitted);
         return this.presentOrderLoaded(o);
       }
-      throw new ConflictException('في إيصال معلّق بانتظار تأكيد التاجر على الطلب ده — استنى القرار عليه الأول');
+      throw new ConflictException('فيه إيصال مستني تأكيد صاحب النشاط للطلب ده بالفعل — استنى رده قبل ما تبعت إيصال تاني.');
     }
     // S4 — the number must not already evidence another order or
     // booking (pending or confirmed) under the SAME method; a
@@ -5302,11 +5353,11 @@ export class CommerceService {
     assertSupportedMethod(input.method);
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
     if (!bk) throw new NotFoundException('Booking not found');
-    if (bk.userId !== user.id) throw new ForbiddenException('Only the customer who made the booking can submit its receipt');
-    if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
-    if (bk.paymentStatus === 'paid') throw new BadRequestException('Booking is already paid');
+    if (bk.userId !== user.id) throw new ForbiddenException('صاحب الحجز بس هو اللي يقدر يبعت إيصال دفعه.');
+    if (bk.status === 'cancelled') throw new BadRequestException('الحجز ده ملغي — مفيش إيصال يتبعت له.');
+    if (bk.paymentStatus === 'paid') throw new BadRequestException('الحجز ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
     if (input.method !== bk.paymentMethod) {
-      throw new BadRequestException(`Receipt method must match the booking payment method (${bk.paymentMethod})`);
+      throw new BadRequestException(`طريقة دفع الإيصال لازم تطابق طريقة دفع الحجز (${this.paymentMethodAr(bk.paymentMethod)}) — راجع الطريقة وحاول تاني.`);
     }
     // S4b — online-pay lock (3 fake-receipt strikes): cash only.
     const bkSubmitter = await this.users.findOne({ where: { id: user.id } });
@@ -5330,16 +5381,16 @@ export class CommerceService {
     // front). Anything else keeps the exact-amount rule.
     const bkResource = bk.resourceId ? await this.resources.findOne({ where: { id: bk.resourceId } }) : null;
     const staged = this.stagedReceiptExpectation(bk, bkResource, bkVendor);
-    if (!staged) throw new BadRequestException('Booking is already paid in full');
+    if (!staged) throw new BadRequestException('الحجز ده مدفوع بالكامل بالفعل — مفيش مبلغ تاني يتدفع.');
     const expected = staged.expected;
     const alsoOk = staged.alsoAccepts != null && Math.abs(input.amount - staged.alsoAccepts) <= 0.005;
     if (Math.abs(input.amount - expected) > 0.005 && !alsoOk) {
       throw new BadRequestException(
         staged.stage === 'deposit'
-          ? `Deposit receipt amount must equal the hall deposit (${expected} EGP) or the full booking total (${staged.alsoAccepts} EGP)`
+          ? `مبلغ إيصال العربون لازم يساوي عربون القاعة (${expected} جنيه) أو إجمالي الحجز بالكامل (${staged.alsoAccepts} جنيه)`
           : staged.stage === 'balance'
-            ? `Balance receipt amount must equal the remaining balance (${expected} EGP)`
-            : `Receipt amount must equal the booking total (${expected} EGP)`,
+            ? `مبلغ إيصال الباقي لازم يساوي الرصيد المتبقي (${expected} جنيه)`
+            : `مبلغ الإيصال لازم يساوي إجمالي الحجز (${expected} جنيه)`,
       );
     }
     const pending = await this.receipts.findOne({ where: { kind: 'booking', bookingId, status: 'pending' } });
@@ -5354,7 +5405,7 @@ export class CommerceService {
         if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.receiptAlreadySubmitted);
         return this.presentBookingLoaded(bk);
       }
-      throw new ConflictException('في إيصال معلّق بانتظار تأكيد التاجر على الحجز ده — استنى القرار عليه الأول');
+      throw new ConflictException('فيه إيصال مستني تأكيد صاحب النشاط للحجز ده بالفعل — استنى رده قبل ما تبعت إيصال تاني.');
     }
     // S4 — per-method normalised uniqueness (rejected frees the number
     // for the SAME customer only) + soft cross-method warning + photo
@@ -5461,7 +5512,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can confirm receipt');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
     if (o.paymentStatus === 'paid' && o.receiptStatus === 'confirmed') {
       // R3 F1a — concurrent duplicate confirm: Arabic 409. A
@@ -5485,14 +5536,14 @@ export class CommerceService {
     // that is still awaiting still heals to confirmed.
     if (o.status !== 'awaiting_payment_confirmation') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
+      throw new BadRequestException('الطلب ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الطلب.');
     }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
     if (o.receiptStatus !== 'pending') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-      throw new BadRequestException('No pending receipt for this order');
+      throw new BadRequestException('مفيش إيصال معلّق للطلب ده.');
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
     if (!o.paidAt) o.paidAt = new Date();
@@ -5546,7 +5597,7 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can reject a receipt');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يرفض الإيصال.');
     }
     // R38 — a receipt may only be rejected while the order is still
     // awaiting payment confirmation: rejecting on a cancelled (or
@@ -5556,11 +5607,11 @@ export class CommerceService {
     // flow. Mirrors confirmPayment (:1929).
     if (o.status !== 'awaiting_payment_confirmation') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-      throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
+      throw new BadRequestException('الطلب ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الطلب.');
     }
     if (o.receiptStatus !== 'pending') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
-      throw new BadRequestException('No pending receipt for this order');
+      throw new BadRequestException('مفيش إيصال معلّق للطلب ده.');
     }
     o.receiptStatus = 'rejected';
     o.paymentStatus = 'awaiting_payment_confirmation';
@@ -5686,7 +5737,7 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can confirm receipt');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
     if (b.paymentStatus === 'paid' && b.receiptStatus === 'confirmed') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
@@ -5718,14 +5769,14 @@ export class CommerceService {
       || (b.status === 'confirmed' && (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid'));
     if (!bkConfirmable) {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException(`Booking is ${b.status}`);
+      throw new BadRequestException('الحجز ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الحجز.');
     }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
     if (b.receiptStatus !== 'pending') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException('No pending receipt for this booking');
+      throw new BadRequestException('مفيش إيصال معلّق للحجز ده.');
     }
     // R35-HALLS (D-02): staged deposit — the confirmed receipt moves
     // paidAmount/depositPaid and the booking confirms on the deposit.
@@ -5781,7 +5832,7 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can reject a receipt');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يرفض الإيصال.');
     }
     // R38 — same gate shape as confirmBookingReceipt's refined gate
     // (R38 Side finding C): awaiting, or confirmed-but-still-owed —
@@ -5799,11 +5850,11 @@ export class CommerceService {
       (b.status === 'confirmed' &&
         (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid')))) {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException(`Booking is ${b.status}`);
+      throw new BadRequestException('الحجز ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الحجز.');
     }
     if (b.receiptStatus !== 'pending') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException('No pending receipt for this booking');
+      throw new BadRequestException('مفيش إيصال معلّق للحجز ده.');
     }
     b.receiptStatus = 'rejected';
     b.paymentStatus = 'awaiting_payment_confirmation';
@@ -6247,12 +6298,12 @@ export class CommerceService {
     // Owner-only: a vendor must never resolve a dispute about his
     // own receipts.
     const caller = await this.users.findOne({ where: { id: user.id } });
-    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can resolve a payment dispute');
+    if (!caller || caller.role !== 'admin') throw new ForbiddenException('مالك المنصة بس هو اللي يقدر يحسم اعتراض الدفع.');
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('Ticket not found');
-    if (ticket.type !== 'payment') throw new BadRequestException('This ticket is not a payment dispute');
+    if (ticket.type !== 'payment') throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
     if (ticket.status !== 'new' && ticket.status !== 'under_review' && ticket.status !== 'in_progress' && ticket.status !== 'waiting_customer') {
-      throw new BadRequestException('This dispute is already closed');
+      throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
     }
     const receipt = await this.receipts.findOne({
       where: ticket.orderId
@@ -7082,7 +7133,7 @@ export class CommerceService {
       return this.presentRefunds(list);
     }
     const ids = await this.readableVendorIds(user, 'refunds.view');
-    if (!ids.length) throw new ForbiddenException('Not a vendor');
+    if (!ids.length) throw new ForbiddenException('الحساب ده مش حساب نشاط — مفيش استردادات نشاط تتعرض له.');
     const list = await this.refunds.find({
       where: ids.map((id) => ({
         vendorId: id,
@@ -7104,7 +7155,7 @@ export class CommerceService {
     if (await this.employeeMayReadVendor(user, r.vendorId, 'refunds.view')) {
       return this.presentRefund(r);
     }
-    throw new ForbiddenException('Not your refund request');
+    throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
   }
 
   /** Customer submits a refund request for a cancelled/paid order or
@@ -7119,10 +7170,10 @@ export class CommerceService {
    *  Duplicate live requests are a 409. */
   async requestRefund(user: AuthedUser, dto: CreateRefundDto) {
     if (!dto.orderId && !dto.bookingId) {
-      throw new BadRequestException('orderId or bookingId is required');
+      throw new BadRequestException('حدد الطلب أو الحجز اللي عاوز تسترد فلوسه الأول.');
     }
     if (dto.orderId && dto.bookingId) {
-      throw new BadRequestException('Exactly one of orderId, bookingId');
+      throw new BadRequestException('اختر طلبًا واحدًا أو حجزًا واحدًا بس لطلب الاسترداد.');
     }
     if (dto.orderId) {
       // R55: a non-UUID orderId must 404, never reach Postgres as a uuid cast and 500.
@@ -7135,16 +7186,16 @@ export class CommerceService {
         throw new BadRequestException('الطلب المفتوح كاش عند التسليم — مفيش مبلغ أونلاين يتسترد');
       }
       if (user.role !== 'admin' && o.userId !== user.id) {
-        throw new ForbiddenException('Not your order');
+        throw new ForbiddenException('الطلب ده مش طلبك — الاسترداد لصاحب الطلب بس.');
       }
       const live = await this.refunds.findOne({
         where: { orderId: o.id }, order: { createdAt: 'DESC' },
       });
       if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
-        throw new ConflictException('A refund request already exists for this order');
+        throw new ConflictException('فيه طلب استرداد قائم على الطلب ده بالفعل — استنى حسمه قبل ما تطلب استرداد تاني.');
       }
       if (o.status === 'delivered' && !dto.defective) {
-        throw new BadRequestException('Delivered orders can only be refunded for a defective product (replacement)');
+        throw new BadRequestException('الطلب المسلَّم استرداده لمنتج معيب بس (استبدال) — اكتب سبب العيب في طلب الاسترداد.');
       }
       if (o.status === 'delivered' || o.status === 'cancelled') {
         // Already terminal: compute from the stored state (a delivered
@@ -7203,15 +7254,15 @@ export class CommerceService {
     const b = await this.bookings.findOne({ where: { id: dto.bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     if (user.role !== 'admin' && b.userId !== user.id) {
-      throw new ForbiddenException('Not your booking');
+      throw new ForbiddenException('الحجز ده مش حجزك — الاسترداد لصاحب الحجز بس.');
     }
     const vendorId = await this.vendorIdForBooking(b);
-    if (!vendorId) throw new BadRequestException('Booking has no business');
+    if (!vendorId) throw new BadRequestException('الحجز ده مش مربوط بنشاط — راجع الإدارة لاسترداده.');
     const live = await this.refunds.findOne({
       where: { bookingId: b.id }, order: { createdAt: 'DESC' },
     });
     if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
-      throw new ConflictException('A refund request already exists for this booking');
+      throw new ConflictException('فيه طلب استرداد قائم على الحجز ده بالفعل — استنى حسمه قبل ما تطلب استرداد تاني.');
     }
     if (b.status === 'completed') {
       // A completed booking is never re-cancelled: price it from the
@@ -7283,9 +7334,9 @@ export class CommerceService {
           return this.presentRefund(cur);
         }
         if (cur.status === 'cash_pending_admin') {
-          throw new BadRequestException('Cash proof is pending — use approve-cash');
+          throw new BadRequestException('إثبات الدفع النقدي مستني الاعتماد — اعتمده من مسار اعتماد الكاش.');
         }
-        throw new BadRequestException('Refund request was rejected');
+        throw new BadRequestException('طلب الاسترداد ده اترفض قبل كده — مفيش اعتماد بعده.');
       }
       r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
       // G4 (fix-s4-n1) — ENFORCE the pin before money moves: the pin
@@ -7357,7 +7408,7 @@ export class CommerceService {
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
     if (r.status !== 'pending') {
-      throw new BadRequestException(`Refund request is ${r.status}, not pending`);
+      throw new BadRequestException('طلب الاسترداد ده مش معلّق دلوقتي — اتحسم قبل كده.');
     }
     r.status = 'rejected';
     r.rejectReason = reason ?? r.ruleLabelAr ?? 'رفضته الإدارة';
@@ -7391,19 +7442,19 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can submit cash proof');
+    const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يرفع إثبات الدفع النقدي للاسترداد.');
     if (r.status !== 'approved') {
-      throw new BadRequestException(`Refund request is ${r.status} — cash proof needs an approved request`);
+      throw new BadRequestException('إثبات الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
     }
     // R35 (refunds D4) — defence in depth behind the DTO's
     // @IsNotEmpty(): a blank proof must never reach the ledger —
     // the old code stored whatever arrived and approveCashPayout
     // then zeroed the wallet with zero evidence on file.
     if (typeof dto.proofImageUrl !== 'string' || !dto.proofImageUrl.trim()) {
-      throw new BadRequestException('proofImageUrl is required — attach the cash-payout photo');
+      throw new BadRequestException('صورة إثبات الدفع النقدي إجبارية — ارفق صورة التسليم النقدي.');
     }
     if (Number(r.amount) <= 0) {
-      throw new BadRequestException('This request has no money amount to pay in cash');
+      throw new BadRequestException('طلب الاسترداد ده مفيهوش مبلغ يتدفع كاش.');
     }
     r.status = 'cash_pending_admin';
     r.proofImageUrl = dto.proofImageUrl;
@@ -7439,9 +7490,9 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can hold a refund for cash payout');
+    const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يحجز الاسترداد للدفع النقدي.');
     if (r.status !== 'approved') {
-      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can be held for cash payout`);
+      throw new BadRequestException('حجز الاسترداد للدفع النقدي لطلب معتمد بس — الطلب ده لسه مش معتمد.');
     }
     if (r.cashHold) return this.presentRefund(r);
     r.cashHold = true;
@@ -7467,9 +7518,9 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can release a cash hold');
+    const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يفك حجز الدفع النقدي.');
     if (r.status !== 'approved') {
-      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can have its hold released`);
+      throw new BadRequestException('فك حجز الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
     }
     if (!r.cashHold) return this.presentRefund(r);
     r.cashHold = false;
@@ -7516,12 +7567,12 @@ export class CommerceService {
         await qr.rollbackTransaction();
         if (!cur) throw new NotFoundException('Refund request not found');
         if (cur.status === 'settled_cash') return this.presentRefund(cur);
-        throw new BadRequestException(`Refund request is ${cur.status} — no cash proof pending`);
+        throw new BadRequestException('مفيش إثبات دفع نقدي معلّق على طلب الاسترداد ده.');
       }
       r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
       remaining = await this.remainingForRequest(r.id, qr.manager);
       if (remaining <= 0) {
-        throw new BadRequestException('Nothing left to pay out on this request');
+        throw new BadRequestException('مفيش مبلغ متبقي يتدفع على طلب الاسترداد ده.');
       }
       const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
       await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
@@ -7582,12 +7633,12 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can submit payout proof');
+    const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يرفع إثبات دفع الاسترداد.');
     if (r.status !== 'approved') {
-      throw new BadRequestException(`Refund request is ${r.status} — payout proof needs an approved request`);
+      throw new BadRequestException('إثبات دفع الاسترداد لطلب معتمد بس — الطلب ده لسه مش معتمد.');
     }
     if (Number(r.amount) <= 0) {
-      throw new BadRequestException('This request has no money amount to pay out');
+      throw new BadRequestException('طلب الاسترداد ده مفيهوش مبلغ يتدفع.');
     }
     const receiptNumber = (dto.receiptNumber ?? '').trim() || null;
     const proofImageUrl = (dto.proofImageUrl ?? '').trim() || null;
@@ -7687,21 +7738,21 @@ export class CommerceService {
         const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
         await qr.rollbackTransaction();
         if (!cur) throw new NotFoundException('Refund request not found');
-        if (cur.userId !== user.id) throw new ForbiddenException('Not your refund request');
+        if (cur.userId !== user.id) throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
         if (cur.status === 'settled_customer') return this.presentRefund(cur);
         if (cur.status !== 'approved') {
-          throw new BadRequestException(`Refund request is ${cur.status} — nothing to confirm`);
+          throw new BadRequestException('مفيش حاجة تتأكد على طلب الاسترداد ده دلوقتي.');
         }
         throw new BadRequestException('التاجر لسه مأرفقش إثبات التحويل — استنى إثبات الدفع الأول');
       }
       r = (await qr.manager.findOne(RefundRequest, { where: { id } }))!;
       if (r.userId !== user.id) {
         await qr.rollbackTransaction();
-        throw new ForbiddenException('Not your refund request');
+        throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
       }
       remaining = await this.remainingForRequest(r.id, qr.manager);
       if (remaining <= 0) {
-        throw new BadRequestException('Nothing left to settle on this request');
+        throw new BadRequestException('مفيش مبلغ متبقي يتسوى على طلب الاسترداد ده.');
       }
       const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
       await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
@@ -7744,14 +7795,14 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    if (r.userId !== user.id) throw new ForbiddenException('Not your refund request');
+    if (r.userId !== user.id) throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
     if (r.status !== 'approved') {
-      throw new BadRequestException(`Refund request is ${r.status} — only an approved request can be disputed`);
+      throw new BadRequestException('الاعتراض على طلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
     }
     if (r.disputeTicketId) {
       const existing = await this.tickets.findOne({ where: { id: r.disputeTicketId } });
       if (existing && ['new', 'under_review', 'in_progress', 'waiting_customer'].includes(existing.status)) {
-        throw new ConflictException('A dispute is already open for this refund');
+        throw new ConflictException('فيه اعتراض مفتوح على الاسترداد ده بالفعل — استنى حسمه.');
       }
     }
     const customer = await this.users.findOne({ where: { id: user.id } });
@@ -7804,17 +7855,17 @@ export class CommerceService {
    *  يبقى على الصف للتاريخ (لا يُمسح). */
   async resolveRefundDispute(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
     const caller = await this.users.findOne({ where: { id: user.id } });
-    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can resolve a refund dispute');
+    if (!caller || caller.role !== 'admin') throw new ForbiddenException('مالك المنصة بس هو اللي يقدر يحسم اعتراض الاسترداد.');
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
     if (!ticket) throw new NotFoundException('Ticket not found');
-    if (ticket.type !== 'payment') throw new BadRequestException('This ticket is not a payment dispute');
+    if (ticket.type !== 'payment') throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
     if (!['new', 'under_review', 'in_progress', 'waiting_customer'].includes(ticket.status)) {
-      throw new BadRequestException('This dispute is already closed');
+      throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
     }
     const r = await this.refunds.findOne({ where: { disputeTicketId: ticket.id } });
-    if (!r) throw new BadRequestException('This ticket is not a refund dispute');
+    if (!r) throw new BadRequestException('التذكرة دي مش اعتراض استرداد.');
     if (r.status !== 'disputed') {
-      throw new BadRequestException(`Refund request is ${r.status} — the dispute is already resolved`);
+      throw new BadRequestException('اعتراض الاسترداد ده اتحسم قبل كده.');
     }
     const _rdMn = await this.merchantNameOf(r.vendorId);
     if (upheld) {
@@ -7854,11 +7905,11 @@ export class CommerceService {
         .execute();
       if ((claimed.affected ?? 0) === 0) {
         await qr.rollbackTransaction();
-        throw new BadRequestException('Refund request is no longer disputed');
+        throw new BadRequestException('طلب الاسترداد ده مش معترض عليه دلوقتي.');
       }
       remaining = await this.remainingForRequest(r.id, qr.manager);
       if (remaining <= 0) {
-        throw new BadRequestException('Nothing left to settle on this request');
+        throw new BadRequestException('مفيش مبلغ متبقي يتسوى على طلب الاسترداد ده.');
       }
       const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
       await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
@@ -10719,7 +10770,7 @@ export class CommerceService {
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
     if (!bk) throw new NotFoundException('Booking not found');
     if (bk.userId !== user.id && user.role !== 'admin') {
-      throw new ForbiddenException('Only the booking owner can mark it paid');
+      throw new ForbiddenException('صاحب الحجز بس هو اللي يقدر يعلّم حجزه مدفوعًا ويرفع إيصاله.');
     }
     const vendorId = await this.vendorIdForBooking(bk);
     // R35 fix (S9-D12, P2) — the customer DECLARING a transfer is not
@@ -10735,12 +10786,12 @@ export class CommerceService {
     if (bk.paymentStatus === 'receipt_submitted' && bk.receiptStatus === 'pending') {
       const rn = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
       if (rn && rn !== bk.receiptNumber) {
-        throw new ConflictException('في إيصال معلّق بانتظار تأكيد التاجر على الحجز ده — استنى القرار عليه الأول');
+        throw new ConflictException('فيه إيصال مستني تأكيد صاحب النشاط للحجز ده بالفعل — استنى رده قبل ما تبعت إيصال تاني.');
       }
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.receiptAlreadySubmitted);
       return this.presentBookingLoaded(bk);
     }
-    if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
+    if (bk.status === 'cancelled') throw new BadRequestException('الحجز ده ملغي — مفيش إيصال يتبعت له.');
     // R35-HALLS (D-02): staged deposit — the declared amount is the
     // DEPOSIT (or the remaining balance), not the full total; and a
     // hall booking already CONFIRMED on its deposit still accepts a
@@ -10753,11 +10804,11 @@ export class CommerceService {
     const mpStaged = this.stagedReceiptExpectation(bk, mpResource, mpVendor);
     if (!mpStaged) return this.presentBookingLoaded(bk);
     if (bk.status !== 'awaiting_payment_confirmation' && !(bk.status === 'confirmed' && mpStaged.stage !== 'full')) {
-      throw new BadRequestException(`Booking is ${bk.status}`);
+      throw new BadRequestException('الحجز ده مش بانتظار الدفع دلوقتي — راجع حالة الحجز.');
     }
     const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
     if (!receiptNumber || receiptNumber.length > 64) {
-      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا) — submit your transfer receipt number');
+      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا) — اكتب رقم إيصال التحويل.');
     }
     const mpExpected = mpStaged.expected;
     let declaredAmount = mpExpected;
@@ -10765,7 +10816,7 @@ export class CommerceService {
       const mpAlsoOk = typeof b.amount === 'number' && mpStaged.alsoAccepts != null && Math.abs(b.amount - mpStaged.alsoAccepts) <= 0.005;
       if (typeof b.amount !== 'number' || !Number.isFinite(b.amount)
         || (Math.abs(b.amount - mpExpected) > 0.005 && !mpAlsoOk)) {
-        throw new BadRequestException(`Receipt amount must equal the amount due now (${mpExpected} EGP)`);
+        throw new BadRequestException(`مبلغ الإيصال لازم يساوي المستحق دلوقتي بالظبط (${mpExpected} جنيه).`);
       }
       declaredAmount = b.amount;
     }
@@ -10833,16 +10884,16 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can confirm receipt');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
     if (b.status !== 'awaiting_payment_confirmation') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException(`Booking is ${b.status}`);
+      throw new BadRequestException('الحجز ده مش بانتظار تأكيد الدفع دلوقتي — راجع حالة الحجز.');
     }
     // Fix round 15 (R-30) — no receipt, no confirm.
     if (b.receiptStatus !== 'pending') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException('No pending receipt for this booking — the customer must submit a payment receipt first (POST /bookings/:id/receipt)');
+      throw new BadRequestException('مفيش إيصال معلّق للحجز ده — العميل لازم يبعت إيصال الدفع الأول.');
     }
     // R35-HALLS (D-02): same staged-deposit tail as confirm-receipt
     // (this endpoint is its alias) — a deposit confirmation confirms
@@ -10914,22 +10965,22 @@ export class CommerceService {
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
-      throw new ForbiddenException('Only the vendor can confirm cash payment');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الكاش.');
     }
     if (b.status === 'cancelled') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-      throw new BadRequestException('Booking is cancelled');
+      throw new BadRequestException('الحجز ده ملغي — مفيش إيصال يتبعت له.');
     }
     if (b.paymentStatus === 'paid') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
-      throw new BadRequestException('Booking is already paid');
+      throw new BadRequestException('الحجز ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
     }
     const mode = this.bookingPaymentMode(b, v);
     const total = Number(b.totalPrice);
     const paidSoFar = Number(b.paidAmount ?? 0);
     if (mode === 'cash_full') {
       if (b.paymentStatus !== 'pending_cod') {
-        throw new BadRequestException(`Booking is ${b.paymentStatus} — cash confirmation needs a cash booking`);
+        throw new BadRequestException('تأكيد الكاش لحجز كاش بس — الحجز ده مش مستني دفع كاش.');
       }
       b.paidAmount = total;
       b.paidCashAmount = total;
@@ -11216,7 +11267,7 @@ export class CommerceService {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'refund', idempotencyKey } });
       if (prior) {
-        if (prior.orderId !== bookingId) throw new ConflictException('Idempotency key already used for another booking');
+        if (prior.orderId !== bookingId) throw new ConflictException('مفتاح عدم التكرار ده اتستخدم قبل كده لحجز تاني — ابدأ عملية جديدة.');
         return this.presentBookingLoaded((await this.bookings.findOne({ where: { id: bookingId } }))!);
       }
     }
@@ -11238,7 +11289,7 @@ export class CommerceService {
         if (!locked) throw new NotFoundException('Booking not found');
         b = locked;
         if (b.paymentStatus !== 'paid') {
-          throw new BadRequestException(`Booking payment is ${b.paymentStatus} — only paid bookings can be refunded`);
+          throw new BadRequestException('الحجز ده مفيهوش مبلغ محصّل يتسترد — الاسترداد بعد تحصيل الدفع بس.');
         }
         // السقف هو المحصّل فعلًا (paidAmount) لا إجمالي الحجز.
         const collected = round2(Number(b.paidAmount ?? 0) > 0
@@ -11250,7 +11301,7 @@ export class CommerceService {
         const remaining = round2(collected - priorApproved);
         refundAmount = round2(amount ?? remaining);
         if (!(refundAmount > 0) || refundAmount > remaining) {
-          throw new BadRequestException('Refund amount must be > 0 and <= remaining refundable collected total');
+          throw new BadRequestException(`مبلغ الاسترداد لازم يكون أكبر من صفر وما يزيدش عن الباقي القابل للاسترداد من المحصّل فعلًا (${remaining} جنيه) — راجع المبلغ وحاول تاني.`);
         }
         cumulative = round2(priorApproved + refundAmount);
         partial = cumulative < collected;
@@ -11401,7 +11452,7 @@ export class CommerceService {
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
     if (['pending', 'cash_pending_admin', 'disputed'].includes(r.status)) {
-      throw new ConflictException('Cannot delete this refund request: it is still unsettled — approve, reject or settle it first');
+      throw new ConflictException('مينفعش حذف طلب الاسترداد ده وهو لسه ما اتسوّاش — اعتمده أو ارفضه أو سوّيه الأول.');
     }
     await this.refunds.remove(r);
     const actor = await this.users.findOne({ where: { id: user.id } });

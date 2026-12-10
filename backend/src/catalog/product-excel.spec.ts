@@ -12,7 +12,8 @@ import {
   validateProductImport, parseArNumber,
   PRODUCT_IMPORT_HEADERS, ProductImportFileError,
 } from './product-excel';
-import { CatalogService } from './catalog.module';
+import { CatalogService, ProductImportMulterFilter } from './catalog.module';
+import { PayloadTooLargeException } from '@nestjs/common';
 
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
@@ -267,7 +268,7 @@ describe('خدمة الاستيراد', () => {
       .rejects.toMatchObject({ status: 400 });
     const big = { buffer: Buffer.alloc(3), originalname: 'p.csv', size: 3 * 1024 * 1024 };
     await expect(svc.importProducts(VENDOR_ID, 'owner-1', big, false))
-      .rejects.toThrow(/٢ ميجا/);
+      .rejects.toThrow(/2 ميجابايت \(2MB\) و500 منتج/);
   });
   it('القالب للمالك يرجع xlsx، وللغريب 403', async () => {
     const { svc } = makeService();
@@ -290,5 +291,62 @@ describe('واجهة الاستيراد في index.html', () => {
     expect(html).toContain('/products/import');
     expect(html).toContain('prodImportResultHTML');
     expect(html).not.toContain('pf-import-dup'); // دفعات متكررة مسموحة — لا خانة تكرار
+  });
+});
+
+describe('R3-D303/D304 — حجم الملف والعمود المكرر', () => {
+  it('D304: «السعر» مرتين (10 ثم 999) يرفض الملف كله ويسمي العمود — لا صف يدخل', async () => {
+    const grid = [
+      ['اسم المنتج', 'السعر', 'السعر', 'الوصف'],
+      ['كفتة', '10', '999', 'كفتة على الفحم'],
+    ];
+    expect(() => validateProductImport(grid, CTX)).toThrow(/عمود «السعر» مكرر/);
+    expect(() => validateProductImport(grid, CTX)).toThrow(/مفيش أي منتج اتضاف/);
+    // مرادف لنفس الحقل تكرار أيضًا («السعر» + price).
+    expect(() => validateProductImport(
+      [['اسم المنتج', 'السعر', 'price', 'الوصف'], ['كفتة', '10', '999', 'وصف']], CTX),
+    ).toThrow(/مكرر/);
+    // عبر الخدمة: الرفض قبل الكتابة — صفر صف محفوظ.
+    const { svc, saved } = makeService();
+    const csv = 'اسم المنتج,السعر,السعر,الوصف\nكفتة,10,999,كفتة على الفحم';
+    await expect(svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false))
+      .rejects.toThrow(/عمود «السعر» مكرر/);
+    expect(saved).toEqual([]);
+    // أعمدة زائدة غير معروفة (حتى مكررة) لا ترفض الملف — تُتجاهل كما قبل.
+    const ok = validateProductImport(
+      [['اسم المنتج', 'السعر', 'الوصف', 'ملاحظة', 'ملاحظة'],
+       ['كفتة', '10', 'وصف', 'أ', 'ب']], CTX);
+    expect(ok.valid).toHaveLength(1);
+    expect(ok.valid[0].data.price).toBe(10);
+  });
+  it('D303: فلتر multer يحوّل 413 الإنجليزي لرفض عربي يذكر 2MB و500', async () => {
+    const run = (exception: unknown) => {
+      let status = 0; let body: any = null;
+      const res = {
+        status: (s: number) => { status = s; return res; },
+        json: (b: any) => { body = b; return res; },
+      };
+      const host: any = { switchToHttp: () => ({ getResponse: () => res }) };
+      new ProductImportMulterFilter().catch(exception, host);
+      return { status, body };
+    };
+    // الشكل الفعلي من Nest: PayloadTooLargeException بلا code.
+    for (const ex of [
+      new PayloadTooLargeException('File too large'),
+      Object.assign(new Error('File too large'), { code: 'LIMIT_FILE_SIZE' }),
+    ]) {
+      const { status, body } = run(ex);
+      expect(status).toBe(400);
+      expect(body.code).toBe('import-file-too-large');
+      expect(body.message).toMatch(/2 ميجابايت \(2MB\)/);
+      expect(body.message).toMatch(/500 منتج/);
+      expect(body.message).not.toMatch(/File too large/);
+    }
+    // فحص الخدمة نفسه (دفاع ثانٍ) بنفس الرسالة.
+    const { svc, saved } = makeService();
+    const big = { buffer: Buffer.alloc(3), originalname: 'p.csv', size: 3 * 1024 * 1024 };
+    await expect(svc.importProducts(VENDOR_ID, 'owner-1', big, false))
+      .rejects.toThrow(/2 ميجابايت \(2MB\) و500 منتج/);
+    expect(saved).toEqual([]);
   });
 });
