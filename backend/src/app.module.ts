@@ -20,6 +20,8 @@ import { ReviewsModule } from './reviews/reviews.module';
 import { TryAlsoModule } from './try-also';
 import { PushModule } from './push/push.module';
 import { WhatsappModule } from './whatsapp/whatsapp.module';
+import { FavoritesModule } from './favorites/favorites.module';
+import { StockWatchModule } from './stock-watch/stock-watch.module';
 import { UploadsModule } from './uploads/uploads.module';
 import { FinanceModule } from './finance/finance.module';
 import { HostingModule } from './hosting/hosting.module';
@@ -137,6 +139,8 @@ export class HealthController {
     TryAlsoModule,
     PushModule,
     WhatsappModule,
+    FavoritesModule,
+    StockWatchModule,
     UploadsModule,
     FinanceModule,
     HostingModule,
