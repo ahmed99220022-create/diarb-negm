@@ -59,7 +59,7 @@ import {
 } from '../order-idempotency';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
-import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
+import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
 /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
@@ -1549,6 +1549,7 @@ export class CommerceService {
         } catch { /* sender stays unset; frontend fallback applies */ }
       }
     }
+    await stampNotificationEventKey(this.ds, type, d);
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
     // R60 (D3) — every bell row ALSO gets a best-effort web push, so
     // the vendor/customer is pinged outside the app. Failure isolation
@@ -1580,17 +1581,11 @@ export class CommerceService {
     // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
     // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
     try {
-      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
-      const _key = mirrorEventKey(type, titleAr, d);
-      for (const _ownerId of _owners) {
-        if (_key) {
-          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
-          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
-        }
-        await this.notify(_ownerId, type, titleAr,
-          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
-      }
+      // R4-D454: الحساب والكتم مركزيان في company-notify (دور
+      // المستلم + نطاق النشاط + هوية الحدث لا العنوان).
+      await dispatchWorkMirror(this.ds, this.notifications,
+        (uid, t, title, body, data) => this.notify(uid, t, title, body, data),
+        userId, type, titleAr, bodyAr, d);
     } catch { /* best-effort — الأصلي وصل خلاص */ }
   }
 

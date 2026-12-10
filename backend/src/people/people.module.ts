@@ -30,7 +30,7 @@ import {
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
   feeEffectiveDateError, mergeFeeChangeTerms,
 } from '../vendor-activation';
-import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
+import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
@@ -6633,6 +6633,7 @@ export class PeopleService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
+    await stampNotificationEventKey(this.ds, type, d);
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
@@ -6654,17 +6655,11 @@ export class PeopleService {
     // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
     // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
     try {
-      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
-      const _key = mirrorEventKey(type, titleAr, d);
-      for (const _ownerId of _owners) {
-        if (_key) {
-          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
-          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
-        }
-        await this.notify(_ownerId, type, titleAr,
-          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
-      }
+      // R4-D454: الحساب والكتم مركزيان في company-notify (دور
+      // المستلم + نطاق النشاط + هوية الحدث لا العنوان).
+      await dispatchWorkMirror(this.ds, this.notifications,
+        (uid, t, title, body, data) => this.notify(uid, t, title, body, data),
+        userId, type, titleAr, bodyAr, d);
     } catch { /* best-effort — الأصلي وصل خلاص */ }
   }
   /** فكرة 1 — تسويات/عمولة: نسخة إشعار التاجر لموظفينه النشطين

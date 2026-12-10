@@ -32,12 +32,14 @@ describe('إشعارات الشغل المزدوجة', () => {
       expect(WORK_NOTIFICATION_TYPES.has(t)).toBe(false);
     }
   });
-  it('مفتاح الحدث يفرّق أحداث نفس المهمة ويطابق نفس البث', () => {
-    const a = mirrorEventKey('delivery', 'مهمة توصيل جديدة متاحة', { deliveryId: 'd1' });
-    const b = mirrorEventKey('delivery', 'مهمة توصيل جديدة متاحة', { deliveryId: 'd1' });
-    const c = mirrorEventKey('delivery', 'تم قبول الطلب', { deliveryId: 'd1' });
+  it('مفتاح الحدث هوية كيان+مرحلة لا عنوان: نفس المرحلة يطابق ولو اختلف العنوان/النوع', () => {
+    // R4-D454: «طلب جديد» للصاحب و«تم استلام طلبك» للعميل حدث واحد.
+    const a = mirrorEventKey('order', { orderId: 'o1' }, 'awaiting_payment_confirmation/pending_cod');
+    const b = mirrorEventKey('order', { orderId: 'o1' }, 'awaiting_payment_confirmation/pending_cod');
+    const c = mirrorEventKey('delivery', { deliveryId: 'd1' }, 'pending');
+    const d = mirrorEventKey('delivery', { deliveryId: 'd1' }, 'accepted');
     expect(a).toBe(b);
-    expect(a).not.toBe(c);
-    expect(mirrorEventKey('team', 'x', {})).toBeNull();
+    expect(c).not.toBe(d); // مرحلة تانية لنفس الكيان حدث مختلف
+    expect(mirrorEventKey('team', {})).toBeNull();
   });
 });
