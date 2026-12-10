@@ -11508,11 +11508,13 @@ export class CommerceService {
       // الإشعار بعد المعاملة كان يُرسل ثانية — نجاحان وإشعاران.
       // تغيير الإسناد المقصود له مساره الصريح: reassign للإدارة
       // بعد القبول، ورفض المندوب يعيد المهمة للمجمّع قبل القبول.)
-      if (row.courierId) {
+      if (row.status === 'pending' && row.courierId) {
         throw new ConflictException(row.courierId === courierId
           ? 'المهمة مسندة بالفعل إلى هذا المندوب'
           : 'المهمة مسندة بالفعل إلى مندوب آخر — لا يمكن إسنادها مرة أخرى');
       }
+      // مهمة مقبولة/قيد التنفيذ: قفل القبول كما هو (400) — تغييرها
+      // للإدارة فقط عبر reassign الصريح، لا عبر assign.
       if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
       if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
       // Effective availability, in-transaction (same rule as
@@ -11846,11 +11848,16 @@ export class CommerceService {
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('Delivery not found');
     if (d0.status !== 'accepted') {
-      throw new BadRequestException(d0.status === 'pending'
-        ? 'المهمة لم تُقبل بعد — استخدم الإسناد العادي'
-        : 'لا يمكن إعادة إسناد مهمة قيد التنفيذ — تواصل مع المندوب الحالي');
+      // R3-D113: pending هنا تعارض حالة (409) لا طلب مشوّه — وهي
+      // أيضًا حالة خاسر سباق إعادة إسناد متزامنة (الفائز أعادها
+      // pending معروضة على مندوب جديد)، فيأخذ 409 عربيًا واضحًا
+      // بدل 400. قيد التنفيذ تبقى 400 كما هي.
+      if (d0.status === 'pending') {
+        throw new ConflictException('المهمة لم تُقبل بعد أو أُعيد إسنادها بالفعل — حدّث الصفحة وحاول مرة أخرى');
+      }
+      throw new BadRequestException('لا يمكن إعادة إسناد مهمة قيد التنفيذ — تواصل مع المندوب الحالي');
     }
-    if (d0.courierId === courierId) throw new BadRequestException('Courier already assigned to this delivery');
+    if (d0.courierId === courierId) throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
     const oldCourierId = d0.courierId;
     const result = await this.ds.transaction(async (tx) => {
       // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
