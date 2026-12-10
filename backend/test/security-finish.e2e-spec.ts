@@ -501,7 +501,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
     expect((await req('POST', `/subscriptions/${fakeId}/record-payment`, owner, { method: 'cash' })).status).toBe(404);
     expect((await req('POST', `/subscriptions/receipts/${fakeId}/confirm`, owner)).status).toBe(404);
     expect((await req('POST', `/subscriptions/receipts/${fakeId}/reject`, owner, { reason: 'probe' })).status).toBe(404);
-    expect((await req('POST', '/subscriptions/admin/due-sweep', owner, { force: false })).status).toBe(200);
+    expect((await req('POST', '/subscriptions/admin/due-sweep', owner, { force: false })).status).toBe(201); // Nest POST default
   });
 
   it('finance report is scoped, never cross-tenant: vendor/customer see only their own rows', async () => {
