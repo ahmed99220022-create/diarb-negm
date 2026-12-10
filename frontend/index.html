@@ -43019,19 +43019,27 @@ function w45InjectOpsCancel(kind, id){
 }
 
 /* --- F2: owner product edit / delete (DELETE /products/:id, admin bypass) --- */
+/* R4-D605: مقاسات الأزياء إلزامية في تعديل المالك أيضًا (نفس قاعدة
+   مسار التاجر pf-sizes: قسم النشاط fashion) — وباقي الأقسام اختيارية
+   فلا تُحظر منتجات بلا مقاسات أصلًا. p.cat احتياط لو غاب النشاط. */
+function w45ProductSizesRequired(p){
+  var b = (p && typeof bizOf === 'function') ? bizOf(p.biz) : null;
+  return !!((b && b.cat === 'fashion') || (p && p.cat === 'fashion'));
+}
 function w45EditProduct(pid){
   if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('تعديل المنتجات')) return;
   var p = null;
   (S.products || []).forEach(function(x){ if(x.id === pid) p = x; });
   if(!p){ toast('المنتج غير موجود.', true); return; }
   var isUuid = /^[0-9a-f-]{36}$/i.test(pid);
+  var sizesReq = w45ProductSizesRequired(p);
   openModal('<div class="modal-head"><h3>تعديل المنتج «' + esc(p.name || '') + '»</h3></div>'
     + '<div class="field"><label for="w45-p-name">اسم المنتج</label><input id="w45-p-name" value="' + esc(p.name || '') + '" /></div>'
     + '<div class="field"><label for="w45-p-desc">الوصف *</label><textarea id="w45-p-desc" required rows="2">' + esc(p.desc || '') + '</textarea></div>'
     + '<div class="field"><label for="w45-p-price">السعر (ج.م) *</label><input id="w45-p-price" type="number" step="any" inputmode="decimal" value="' + (p.price != null ? p.price : '') + '" /></div>'
     + '<div class="field"><label for="w45-p-quantity-type">نوع الكمية</label><select id="w45-p-quantity-type"><option value="limited"' + (p.quantityType==='open' ? '' : ' selected') + '>كمية محدودة — مخزون ينقص مع البيع</option><option value="open"' + (p.quantityType==='open' ? ' selected' : '') + '>كمية مفتوحة — بلا حد</option></select></div>'
     + '<div class="field"><label for="w45-p-stock">المخزون (للكمية المحدودة بس)</label><input id="w45-p-stock" type="number" min="0" step="1" value="' + (p.stock != null ? p.stock : '') + '" /></div>'
-    + '<div class="field"><label for="w45-p-sizes">المقاسات المتاحة (للملابس والعبايات — افصل بفاصلة)</label><input id="w45-p-sizes" value="' + esc(Array.isArray(p.sizes) ? p.sizes.join('، ') : (p.sizes || '')) + '" placeholder="مثال: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
+    + '<div class="field"><label for="w45-p-sizes">المقاسات المتاحة' + (sizesReq ? ' *' : '') + ' (للملابس والعبايات — افصل بفاصلة)</label><input id="w45-p-sizes"' + (sizesReq ? ' required' : '') + ' value="' + esc(Array.isArray(p.sizes) ? p.sizes.join('، ') : (p.sizes || '')) + '" placeholder="مثال: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
     + '<label class="check"><input type="checkbox" id="w45-p-avail" ' + (p.active === false ? '' : 'checked') + ' /> متاح للبيع</label>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w45SaveProduct(\'' + pid + '\', ' + (isUuid ? 'true' : 'false') + ')">حفظ على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -43045,6 +43053,8 @@ function w45SaveProduct(pid, isUuid){
   var price = parseFloat(gv('w45-p-price'));
   if(!(price > 0)){ toast('سعر المنتج لازم يكون أكبر من صفر.', true); return; }
   if(!gv('w45-p-desc')){ toast('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.', true); return; }
+  /* R4-D605: نفس رفض D603 — رسالة عربية وتركيز على حقل المقاسات. */
+  if(w45ProductSizesRequired(p) && !parseSizesList(gv('w45-p-sizes')).length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); var _w45Sizes = document.getElementById('w45-p-sizes'); if(_w45Sizes) _w45Sizes.focus(); return; }
   var stockRaw = gv('w45-p-stock');
   var payload = {nameAr: name, description: gv('w45-p-desc'), price: isNaN(price) ? 0 : price, sizes: gv('w45-p-sizes'), quantityType: (gv('w45-p-quantity-type')==='open' ? 'open' : 'limited'), isAvailable: !!(document.getElementById('w45-p-avail') || {}).checked};
   if(stockRaw !== '') payload.stock = parseInt(stockRaw, 10) || 0;

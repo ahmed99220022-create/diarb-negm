@@ -1,8 +1,9 @@
-// جولة 4 — عيوب سهولة R4-D601..D604 (فحص واجهة ثابت + سلوك مستخرج):
+// جولة 4 — عيوب سهولة R4-D601..D605 (فحص واجهة ثابت + سلوك مستخرج):
 // D601 خانات منح منتجات منفصلة ترسل المختار فقط وتعرض الحالي بدقة؛
 // D602 «خدمة» تخفي/تعطّل حقول المنتج وتعود مع «منتج»؛
 // D603 مقاسات الأزياء إلزامية بعلامة * وتركيز عند الرفض؛
-// D604 كتلة سكربت Excel داخل body بإغلاق واحد وكتل 40/40.
+// D604 كتلة سكربت Excel داخل body بإغلاق واحد وكتل 40/40؛
+// D605 مقاسات w45-p-sizes (تعديل المالك) إلزامية للأزياء فقط كـ D603.
 // بلا DB/HTTP — يقرأ frontend/index.html فقط.
 import * as fs from 'fs';
 import * as path from 'path';
@@ -172,6 +173,92 @@ describe('R4-D603 — مقاسات الأزياء إلزامية بعلامة و
     expect(html).toContain('منتجات الأزياء تحتاج مقاسات');
     expect(html).toContain(
       "var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus();");
+  });
+});
+
+
+describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلزامية للأزياء فقط', () => {
+  // استخراج الدوال الفعلية وتشغيلها كما هي (لا نسخ منطق).
+  const helperSrc = extract(
+    /function w45ProductSizesRequired\(p\)\{[\s\S]*?\n\}/);
+  const parseSrc = extract(/function parseSizesList\(raw\)\{[\s\S]*?\n\}/);
+  const editSrc = extract(
+    /function w45EditProduct\(pid\)\{[\s\S]*?\n\}\nfunction w45SaveProduct/)
+    .replace(/\nfunction w45SaveProduct$/, '');
+  const saveSrc = extract(
+    /function w45SaveProduct\(pid, isUuid\)\{[\s\S]*?\n\}\nfunction w45AskDeleteProduct/)
+    .replace(/\nfunction w45AskDeleteProduct$/, '');
+  const bizOf = (id: string) =>
+    ({ fashionBiz: { id, cat: 'fashion' }, foodBiz: { id, cat: 'food' } } as any)[id] || null;
+  const esc = (x: any) => String(x == null ? '' : x);
+
+  function renderEdit(p: any): string {
+    let modal = '';
+    const run = new Function('S', 'bizOf', 'esc', 'guardOwnerOnly',
+      'openModal', 'toast',
+      `${helperSrc}\n${editSrc}\nreturn w45EditProduct;`);
+    run({ products: [p] }, bizOf, esc, () => false,
+      (h: string) => { modal = h; }, () => undefined)(p.id);
+    return modal;
+  }
+  function runSave(p: any, sizes: string) {
+    const els: Record<string, any> = {};
+    const mk = (id: string, value: string) => (els[id] = {
+      id, value, checked: true, focused: false,
+      focus() { this.focused = true; },
+    });
+    mk('w45-p-name', p.name); mk('w45-p-desc', 'وصف');
+    mk('w45-p-price', '100'); mk('w45-p-stock', '5');
+    mk('w45-p-sizes', sizes); mk('w45-p-quantity-type', 'limited');
+    mk('w45-p-avail', '');
+    const toasts: string[] = [];
+    let closed = false;
+    const document = { getElementById: (id: string) => els[id] || null };
+    const run = new Function('S', 'bizOf', 'document', 'toast',
+      'saveState', 'closeModal', 'render',
+      `${parseSrc}\n${helperSrc}\n${saveSrc}\nreturn w45SaveProduct;`);
+    run({ products: [p] }, bizOf, document,
+      (m: string) => toasts.push(m), () => undefined,
+      () => { closed = true; }, () => undefined)(p.id, false);
+    return { els, toasts, closed: () => closed };
+  }
+
+  it('الإلزامية لقسم الأزياء فقط (نشاط أو قسم منتج)، لا لغيره', () => {
+    const req = new Function('bizOf',
+      `${helperSrc}\nreturn w45ProductSizesRequired;`)(bizOf);
+    expect(req({ biz: 'fashionBiz', cat: 'fashion' })).toBe(true);
+    expect(req({ biz: 'missing', cat: 'fashion' })).toBe(true);
+    expect(req({ biz: 'foodBiz', cat: 'food' })).toBe(false);
+    expect(req({ biz: 'missing', cat: '' })).toBe(false);
+    expect(req(null)).toBe(false);
+  });
+  it('الأزياء: التسمية تحمل * والحقل required — غيرها بلا علامة', () => {
+    const fashion = renderEdit(
+      { id: 'p1', biz: 'fashionBiz', cat: 'fashion', name: 'عباية', desc: 'د', price: 100, stock: 5, sizes: [] });
+    expect(fashion).toContain(
+      '<label for="w45-p-sizes">المقاسات المتاحة * (للملابس والعبايات — افصل بفاصلة)</label>');
+    expect(fashion).toContain('<input id="w45-p-sizes" required value=');
+    const food = renderEdit(
+      { id: 'p2', biz: 'foodBiz', cat: 'food', name: 'كفتة', desc: 'د', price: 100, stock: 5, sizes: [] });
+    expect(food).toContain(
+      '<label for="w45-p-sizes">المقاسات المتاحة (للملابس والعبايات — افصل بفاصلة)</label>');
+    expect(food).not.toContain('<input id="w45-p-sizes" required');
+  });
+  it('حفظ أزياء بلا مقاسات: رفض عربي وتركيز ولا إغلاق — وبمقاسات يمر', () => {
+    const p = { id: 'p1', biz: 'fashionBiz', cat: 'fashion', name: 'عباية', sizes: [] as string[] };
+    const bad = runSave({ ...p }, '  ، ');
+    expect(bad.toasts.join(' ')).toContain('منتجات الأزياء تحتاج مقاسات');
+    expect(bad.els['w45-p-sizes'].focused).toBe(true);
+    expect(bad.closed()).toBe(false);
+    const ok = runSave({ ...p }, '52، 54');
+    expect(ok.closed()).toBe(true);
+    expect(ok.toasts.join(' ')).toContain('تم حفظ تعديل المنتج');
+  });
+  it('حفظ غير الأزياء بلا مقاسات يمر كما كان (لا سلوك جديد)', () => {
+    const r = runSave(
+      { id: 'p2', biz: 'foodBiz', cat: 'food', name: 'كفتة', sizes: [] }, '');
+    expect(r.closed()).toBe(true);
+    expect(r.toasts.join(' ')).not.toContain('تحتاج مقاسات');
   });
 });
 
