@@ -43,6 +43,7 @@ import {
 } from '../receipt-antifraud';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, REFUND_RULE_LABELS, hoursUntil,
+  cairoAppointmentInstant,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails, VendorPaymentMode } from '../entities';
@@ -5788,7 +5789,11 @@ export class CommerceService {
    *  rule. Unpaid bookings refund 0 ('not_paid'). */
   private async bookingRefundComputation(b: Booking): Promise<RefundComputation> {
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
-    const appointmentAt = `${b.date}T${b.startTime}:00`;
+    // F32-bookings — the appointment is Cairo wall time (date +
+    // startTime): resolve it in Africa/Cairo, NEVER via the naive ISO
+    // string (which parses as UTC and inflates hours-until by 2h in
+    // winter / 3h in summer, flipping refunds across the 24h/48h bands).
+    const appointmentAt = cairoAppointmentInstant(b.date, b.startTime);
     const paidAmount = Number(b.paidAmount ?? 0) > 0
       ? Number(b.paidAmount)
       : (b.paymentStatus === 'paid' ? Number(b.totalPrice)
@@ -9507,12 +9512,19 @@ export class CommerceService {
       ? await this.resources.find({ where: vIds.map((id) => ({ vendorId: id })) })
       : [];
     const ids = res.map((r) => r.id);
+    // F32-bookings — orphan leg: a booking whose resource was deleted
+    // (vendorId NULL on a legacy row) still names its vendor through
+    // its product, so the vendor's list must include it.
+    const prodIds = vIds.length
+      ? (await this.products.find({ where: vIds.map((id) => ({ vendorId: id })) })).map((p) => p.id)
+      : [];
     // Fix round 8 — service bookings have no resource: the vendor sees
     // them through the booking's vendorId (his own businesses), not
     // through a resource id.
     const where: Record<string, unknown>[] = [
       ...ids.map((id) => ({ resourceId: id })),
       ...vIds.map((id) => ({ vendorId: id })),
+      ...(prodIds.length ? [{ productId: In(prodIds) }] : []),
       { userId: user.id },
     ];
     return this.presentBookings(await this.bookings.find({ where, order: { createdAt: 'DESC' }, take, skip }));
@@ -9562,13 +9574,19 @@ export class CommerceService {
     }
     // Resource bookings carry vendorId NULL — their vendor is the
     // resource's vendor. Both legs are paid-only, same as listMyPayments.
+    // F32-bookings — orphan leg: a paid booking whose resource was
+    // deleted (vendorId NULL on a legacy row) still names its vendor
+    // through its product.
     const vendorResources = await this.resources.find({ where: { vendorId } });
     const resIds = vendorResources.map((r) => r.id);
+    const vendorProducts = await this.products.find({ where: { vendorId } });
+    const prodIds = vendorProducts.map((p) => p.id);
     const [bookings, orders] = await Promise.all([
       this.bookings.find({
         where: [
           { vendorId, paymentStatus: 'paid' },
           ...(resIds.length ? [{ resourceId: In(resIds), paymentStatus: 'paid' as const }] : []),
+          ...(prodIds.length ? [{ productId: In(prodIds), paymentStatus: 'paid' as const }] : []),
         ],
         order: { createdAt: 'DESC' },
       }),
@@ -9694,12 +9712,21 @@ export class CommerceService {
 
   /** Fix round 8 (service bookings) — the booked vendor of ANY booking:
    *  the row's vendorId when set (service bookings), else the resource's
-   *  vendor (resource bookings). Null when neither resolves. */
+   *  vendor (resource bookings). Null when neither resolves.
+   *  F32-bookings — orphan fallback: the resource is gone (deleted
+   *  after its bookings were cancelled) but a booked product survives
+   *  (field-hour product, service product) and names its vendor. */
   private async vendorIdForBooking(b: Booking): Promise<string | null> {
     if (b.vendorId) return b.vendorId;
-    if (!b.resourceId) return null;
-    const r = await this.resources.findOne({ where: { id: b.resourceId } });
-    return r?.vendorId ?? null;
+    if (b.resourceId) {
+      const r = await this.resources.findOne({ where: { id: b.resourceId } });
+      if (r?.vendorId) return r.vendorId;
+    }
+    if (b.productId) {
+      const p = await this.products.findOne({ where: { id: b.productId } });
+      if (p?.vendorId) return p.vendorId;
+    }
+    return null;
   }
 
   // ---------------- EMERGENCY RESCHEDULE (Ahmed 2026-12-09) ----------------
@@ -10319,6 +10346,25 @@ export class CommerceService {
     b.status = 'cancelled';
     await this.bookings.save(b);
     let refundRequest: RefundRequest | null = null;
+    // F32-bookings — a PAID booking whose business cannot be resolved
+    // (legacy row: vendorId NULL and its resource deleted, no product
+    // to fall back on) used to cancel with refund.status 'rejected'
+    // and NO request: the money silently vanished. The refund still
+    // cannot be auto-credited — the refunds wallet is per-business —
+    // so the cancel now says so explicitly (status
+    // 'needs_manual_review' + the computed amount) and raises an
+    // audit row + owner notice for manual settlement.
+    let refundUnresolvable = false;
+    if (b.paymentStatus === 'paid' && !vendorId && comp.amount > 0) {
+      refundUnresolvable = true;
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'booking.refund_unresolvable', resourceType: 'booking',
+        resourceId: b.id, details: { bookingNumber: b.bookingNumber, amount: comp.amount, rule: comp.rule },
+      }));
+      await this.notifyAdmins('refund', 'استرداد حجز بلا نشاط — يحتاج تسوية يدوية',
+        `أُلغي الحجز المدفوع ${b.bookingNumber} بقيمة ${comp.amount} جنيه (${comp.ruleLabelAr}) ولا يمكن تحديد نشاطه تلقائيًا — سوِّ الاسترداد يدويًا للعميل.`,
+        { bookingId: b.id, actionKind: 'refund_review' }, []);
+    }
     if (vendorId) {
       // Refund loop — إلغاء التاجر/المالك/الموظف يعتمد الاسترداد فورًا
       // (المبلغ المدفوع فعلًا بس — المحرك يحسب من paidAmount للمدفوع
@@ -10358,7 +10404,8 @@ export class CommerceService {
         hoursUntilAppointment: comp.hoursUntilAppointment,
         refundRequestId: refundRequest?.id ?? null,
         requestNumber: refundRequest?.requestNumber ?? null,
-        status: refundRequest?.status ?? (b.paymentStatus === 'paid' ? 'rejected' : 'not_paid'),
+        status: refundRequest?.status
+          ?? (refundUnresolvable ? 'needs_manual_review' : (b.paymentStatus === 'paid' ? 'rejected' : 'not_paid')),
         request: refundRequest ? await this.presentRefund(refundRequest) : null,
       },
     };

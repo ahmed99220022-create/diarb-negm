@@ -2,7 +2,7 @@
 // Pure functions — no Nest, no DB, no HTTP.
 import {
   computeBookingRefund, computeOrderRefund, hoursUntil, round2,
-  REFUND_POLICY, parseHallDepositBands,
+  REFUND_POLICY, parseHallDepositBands, cairoAppointmentInstant,
 } from './refund-rules';
 
 const now = new Date('2026-11-29T12:00:00Z');
@@ -233,6 +233,46 @@ describe('refund rules — helpers', () => {
     expect(hoursUntil(at(30), now)).toBeCloseTo(30, 6);
     expect(hoursUntil(null, now)).toBeNull();
     expect(hoursUntil('not-a-date', now)).toBeNull();
+  });
+  // F32-bookings — the appointment is Cairo wall time: the naive ISO
+  // string `${date}T${startTime}:00` parses as UTC and used to inflate
+  // hours-until by the Cairo offset (2h winter / 3h summer).
+  it('cairoAppointmentInstant resolves winter wall time at UTC+2', () => {
+    // 2026-12-09 09:00 Cairo (winter, UTC+2) = 07:00 UTC.
+    expect(cairoAppointmentInstant('2026-12-09', '09:00').toISOString()).toBe('2026-12-09T07:00:00.000Z');
+  });
+  it('cairoAppointmentInstant resolves summer wall time at UTC+3', () => {
+    // 2026-07-09 09:00 Cairo (summer DST, UTC+3) = 06:00 UTC.
+    expect(cairoAppointmentInstant('2026-07-09', '09:00').toISOString()).toBe('2026-07-09T06:00:00.000Z');
+  });
+  it('D11 boundary: tomorrow 09:00 cancelled at 09:30 Cairo today is 23.5h away — NO refund', () => {
+    // now = 2026-12-08 09:30 Cairo = 07:30 UTC; appointment 2026-12-09
+    // 09:00 Cairo = 07:00 UTC next day -> 23.5h. The old naive-ISO
+    // parse read 25.5h and refunded in full.
+    const nowCairo = new Date('2026-12-08T07:30:00Z');
+    const appt = cairoAppointmentInstant('2026-12-09', '09:00');
+    expect(hoursUntil(appt, nowCairo)).toBeCloseTo(23.5, 6);
+    const r = computeBookingRefund({ paidAmount: 200, resourceType: null, appointmentAt: appt, now: nowCairo });
+    expect(r.amount).toBe(0);
+    expect(r.rule).toBe('booking_none_24h');
+  });
+  it('D11 boundary: tomorrow 09:00 cancelled at 08:30 Cairo today is 24.5h away — FULL refund', () => {
+    const nowCairo = new Date('2026-12-08T06:30:00Z');
+    const appt = cairoAppointmentInstant('2026-12-09', '09:00');
+    expect(hoursUntil(appt, nowCairo)).toBeCloseTo(24.5, 6);
+    const r = computeBookingRefund({ paidAmount: 200, resourceType: null, appointmentAt: appt, now: nowCairo });
+    expect(r.amount).toBe(200);
+    expect(r.rule).toBe('booking_full_24h');
+  });
+  it('field band: a booking truly 47h away refunds 50%, not 100%', () => {
+    // now = 2026-12-08 10:00 Cairo = 08:00 UTC; appointment 2026-12-10
+    // 09:00 Cairo = 07:00 UTC -> 47h. The old parse read 49h (full).
+    const nowCairo = new Date('2026-12-08T08:00:00Z');
+    const appt = cairoAppointmentInstant('2026-12-10', '09:00');
+    expect(hoursUntil(appt, nowCairo)).toBeCloseTo(47, 6);
+    const r = computeBookingRefund({ paidAmount: 300, resourceType: 'field', appointmentAt: appt, now: nowCairo });
+    expect(r.amount).toBe(150);
+    expect(r.rule).toBe('field_half_48_24h');
   });
   it('policy text uses Ahmed’s corrected wording (صاحب النشاط)', () => {
     const refused = REFUND_POLICY.find((p) => p.scope === 'orders_vendor_refused');
