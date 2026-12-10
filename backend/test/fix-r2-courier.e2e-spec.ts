@@ -238,7 +238,7 @@ describe('Fix round 2 — D3 courier vehicle/coverage save round-trip', () => {
       vehicleType: 'spaceship',
     });
     expect(status).toBe(400);
-    expect(JSON.stringify(body)).toMatch(/vehicleType/i);
+    expect(JSON.stringify(body)).toMatch(/نوع المركبة غير مدعوم — اختر واحدًا من:/);
   }, 30000);
 });
 

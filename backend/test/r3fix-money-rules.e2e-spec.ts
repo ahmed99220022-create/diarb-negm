@@ -381,6 +381,6 @@ describe('R3-F2 money/business rules', () => {
       categoryId: vendor.catId, price: 10, stock: 1,
     });
     expect(prod.status).toBe(400);
-    expect(JSON.stringify(prod.body)).toContain('suspended');
+    expect(JSON.stringify(prod.body)).toContain('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
   }, 60000);
 });

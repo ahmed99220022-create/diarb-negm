@@ -257,7 +257,7 @@ describe('خدمة الاستيراد', () => {
       vendor: { id: VENDOR_ID, ownerId: 'owner-1', categoryId: 'cat-1', status: 'suspended' },
     });
     await expect(susp.svc.importProducts(VENDOR_ID, 'owner-1', FILE(GOOD), false))
-      .rejects.toThrow(/suspended/);
+      .rejects.toThrow(/النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي/);
     const gate = makeService({ activationError: new Error('ادفع الاشتراك الأول') });
     await expect(gate.svc.importProducts(VENDOR_ID, 'owner-1', FILE(GOOD), false))
       .rejects.toThrow(/الاشتراك/);
