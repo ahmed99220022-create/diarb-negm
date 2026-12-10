@@ -5438,8 +5438,9 @@ export class CommerceService {
    *  stamps the guard, and writes an audit row. The customer sees
    *  the same deadline on his order/booking (presentOrder /
    *  presentBooking carry receiptDeadlineAt + receiptEscalated).
-   *  Called by the daily task `escalate-stale-receipts` (main.ts)
-   *  and by the owner-only manual sweep POST
+   *  Called by the 15-minute interval task `escalate-stale-receipts`
+   *  (main.ts, G2 fix-s4-n1 — NOT the daily job: the deadline is 1
+   *  hour, so the sweep must run well inside the hour)
    *  /payments/admin/escalate-stale-receipts (the e2e test uses the
    *  sweep with a 0-hour threshold to prove the escalation without
    *  waiting an hour). Returns how many receipts were escalated. */

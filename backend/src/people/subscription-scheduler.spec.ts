@@ -13,6 +13,22 @@ import { RECEIPT_ESCALATION_HOURS, RECEIPT_ESCALATION_SWEEP_MINUTES } from '../r
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** S4-SIM (2026-12-08) — wait until a condition holds (or time out):
+ *  the old fixed `sleep(180)` + `>= 3` assumed a quiet event loop,
+ *  but under a loaded VM the 50 ms ticks slip and the test flakes
+ *  (observed: 2 calls in 180 ms while the suite took 135 s). The
+ *  intent is "the timer keeps firing", not "it fires 3 times in
+ *  exactly 180 ms" — polling with a generous deadline keeps the
+ *  intent and kills the flake. */
+async function waitFor(fn: () => boolean, timeoutMs = 5000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fn()) return true;
+    await sleep(25);
+  }
+  return fn();
+}
+
 describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
   it('the sweep cadence is inside the 1-hour deadline', () => {
     expect(RECEIPT_ESCALATION_HOURS).toBe(1);
@@ -27,9 +43,9 @@ describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
     let calls = 0;
     svc.registerIntervalTask('t', async () => { calls++; }, 50);
     svc.start();
-    await sleep(180);
-    // Boot run + at least two ticks.
-    expect(calls).toBeGreaterThanOrEqual(3);
+    // Boot run + at least two ticks (wait-for, not a fixed sleep —
+    // a loaded event loop slips the 50 ms ticks).
+    expect(await waitFor(() => calls >= 3)).toBe(true);
     svc.stop();
     const frozen = calls;
     await sleep(120);
@@ -42,8 +58,7 @@ describe('SubscriptionSchedulerService — interval tasks (G2)', () => {
     svc.registerIntervalTask('boom', async () => { calls++; throw new Error('boom'); }, 50);
     const err = jest.spyOn(console, 'error').mockImplementation(() => undefined);
     svc.start();
-    await sleep(180);
-    expect(calls).toBeGreaterThanOrEqual(3);
+    expect(await waitFor(() => calls >= 3)).toBe(true);
     expect(err).toHaveBeenCalled();
     err.mockRestore();
     svc.stop();
