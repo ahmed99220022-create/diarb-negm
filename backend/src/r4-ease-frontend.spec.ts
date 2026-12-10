@@ -51,7 +51,7 @@ function memberCodes(m: any): string[] {
 }
 
 describe('R4-D601 — منح صلاحيات المنتجات خانات منفصلة', () => {
-  it('ثلاث خانات إضافة/تعديل/حذف ولا خانة manageProducts واحدة', () => {
+  it('ثلاث خانات إضافة/تعديل/مسح ولا خانة manageProducts واحدة', () => {
     const keys = teamPerms.map((p) => p.key);
     expect(keys).toContain('createProducts');
     expect(keys).toContain('updateProducts');
@@ -60,7 +60,7 @@ describe('R4-D601 — منح صلاحيات المنتجات خانات منفص
     const labels = teamPerms.map((p) => p.label);
     expect(labels).toContain('إضافة منتجات');
     expect(labels).toContain('تعديل المنتجات');
-    expect(labels).toContain('حذف المنتجات');
+    expect(labels).toContain('مسح المنتجات');
     // باقي الصلاحيات كما هي بلا كسر
     for (const k of ['viewOrders', 'updateOrderStatus', 'viewBookings',
       'manageBookings', 'viewPayments', 'confirmReceipts']) {

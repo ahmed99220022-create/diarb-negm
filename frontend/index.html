@@ -5144,7 +5144,7 @@ var TEAM_PERMS = [
   {key:'updateOrderStatus', label:'تحديث حالة الطلب'},
   {key:'createProducts', label:'إضافة منتجات'},
   {key:'updateProducts', label:'تعديل المنتجات'},
-  {key:'deleteProducts', label:'حذف المنتجات'},
+  {key:'deleteProducts', label:'مسح المنتجات'},
   {key:'viewBookings', label:'عرض الحجوزات'},
   {key:'manageBookings', label:'إدارة الحجوزات (إلغاء/إعادة جدولة)'},
   {key:'viewPayments', label:'عرض المدفوعات والتسويات'},
@@ -5397,7 +5397,7 @@ function vendorStaffBarHTML(){
 function vendorTeamTab(b){
   var team = teamOf(b.id);
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">فريقي — موظفو نشاطي بصلاحيات محددة <span class="demo-badge">للمالك بس</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص وكلمة مرور مؤقتة تمنحها له أنت. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/حذف المنتجات (كل واحدة لوحدها)، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
+    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص وكلمة مرور مؤقتة تمنحها له أنت. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/مسح المنتجات (كل واحدة لوحدها)، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="tm-customer">اختيار مستخدم موجود (ابحث بالاسم أو الهاتف)</label><select id="tm-customer"><option value="">— اختر مستخدمًا —</option>'
     + (S.customers||[]).filter(function(c){ return c.status==='active'; }).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
