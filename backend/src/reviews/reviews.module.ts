@@ -29,6 +29,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { isOrderReviewComplete, isReviewPromptEligible } from '../review-prompt';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -42,6 +43,12 @@ export class CreateReviewDto {
    *  يتبعت؛ الاتنين معًا مرفوض. */
   @IsOptional() @IsString() vendorId?: string;
   @IsOptional() @IsString() orderId?: string;
+  /** F32 delivery (restored) — automatic rating prompt: the delivered
+   *  order the prompt was shown for, sent WITH vendorId. Distinct
+   *  from orderId above, which since «اطلب أي حاجة» means a courier
+   *  review for an open request. Validated per-order and stamped on
+   *  the order (reviewSubmittedAt) so the prompt shows once. */
+  @IsOptional() @IsString() promptOrderId?: string;
   @IsInt() @Min(1) @Max(5) stars!: number;
   @IsOptional() @IsString() @MaxLength(1000) comment?: string;
 }
@@ -231,6 +238,32 @@ export class ReviewsService {
     };
   }
 
+  /** F32 delivery (restored) — automatic rating prompt state for one
+   *  of the caller's orders: eligible only when the order is
+   *  delivered, not yet reviewed from its prompt, and reviews are
+   *  not disabled for the account. Another customer's order (or an
+   *  open request, which rates the courier instead) is never
+   *  eligible and leaks nothing beyond that. */
+  async reviewPromptForOrder(userId: string, orderId: string) {
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    const order = await this.orders.findOne({ where: { id: orderId } });
+    if (!order || order.userId !== userId || order.isOpenRequest || !order.vendorId) {
+      throw new NotFoundException('Order not found');
+    }
+    const user = await this.users.findOne({ where: { id: userId } });
+    const vendor = await this.vendors.findOne({ where: { id: order.vendorId } });
+    const existing = await this.reviews.findOne({ where: { userId, vendorId: order.vendorId } });
+    return {
+      orderId: order.id,
+      vendorId: order.vendorId,
+      vendorName: vendor?.nameAr ?? null,
+      eligible: isReviewPromptEligible(order, user?.canReview),
+      alreadyReviewedForOrder: !!order.reviewSubmittedAt,
+      completed: isOrderReviewComplete(order),
+      currentStars: existing?.stars ?? null,
+    };
+  }
+
   async listReviews(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
@@ -297,6 +330,24 @@ export class ReviewsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    // F32 delivery (restored) — prompt submit: the order must be the
+    // caller's, for THIS vendor, delivered, and not already reviewed
+    // from its prompt (one prompt per order; a later order prompts
+    // again and updates the same Review row below).
+    let promptOrder: Order | null = null;
+    if (dto.promptOrderId) {
+      if (!UUID_RE.test(dto.promptOrderId)) throw new NotFoundException('Order not found');
+      promptOrder = await this.orders.findOne({ where: { id: dto.promptOrderId } });
+      if (!promptOrder || promptOrder.userId !== userId || promptOrder.vendorId !== dto.vendorId) {
+        throw new NotFoundException('Order not found');
+      }
+      if (!isOrderReviewComplete(promptOrder)) {
+        throw new BadRequestException({ code: 'ORDER_NOT_DELIVERED', message: 'Review prompt requires a delivered order' });
+      }
+      if (promptOrder.reviewSubmittedAt) {
+        throw new BadRequestException({ code: 'ALREADY_REVIEWED_FOR_ORDER', message: 'This order was already reviewed from its prompt' });
+      }
+    }
     if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
@@ -317,6 +368,10 @@ export class ReviewsService {
       }));
       created = true;
     }
+    if (promptOrder) {
+      promptOrder.reviewSubmittedAt = new Date();
+      await this.orders.save(promptOrder);
+    }
     const rating = await this.recomputeVendorRating(dto.vendorId);
     // F32 (notifs-matrix): a NEW review is an event for the vendor —
     // tell him who rated him and how many stars (edits stay silent).
@@ -328,6 +383,7 @@ export class ReviewsService {
     return {
       created,
       review: presentReview(review, user.fullName),
+      reviewedOrderId: promptOrder ? promptOrder.id : null,
       ...rating,
     };
   }
@@ -346,6 +402,16 @@ export class ReviewsController {
     if (!vendorId || typeof vendorId !== 'string')
       throw new BadRequestException('vendorId query parameter is required');
     return this.svc.listReviews(vendorId);
+  }
+
+  /** F32 delivery (restored) — automatic rating prompt state for a
+   *  delivered order (customer-only; see reviewPromptForOrder). */
+  @UseGuards(JwtAuthGuard)
+  @Get('prompt')
+  prompt(@Query('orderId') orderId: string, @CurrentUser() u: AuthedUser) {
+    if (!orderId || typeof orderId !== 'string')
+      throw new BadRequestException('orderId query parameter is required');
+    return this.svc.reviewPromptForOrder(u.id, orderId);
   }
 
   /** One review per customer per vendor (update, not duplicate).

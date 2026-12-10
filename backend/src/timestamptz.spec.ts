@@ -75,7 +75,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // + 4 for the restored F32 discovery slice (Favorite.createdAt,
     // StockWatcher.lastNotifiedStockoutAt/createdAt,
     // Product.lastStockoutAt) = 180.
-    expect(timestamptz).toBe(180);
+    // + 1 for the restored F32 delivery rating prompt
+    // (Order.reviewSubmittedAt) = 181.
+    expect(timestamptz).toBe(181);
     await ds.destroy().catch(() => undefined);
   });
 });

@@ -4391,6 +4391,7 @@ function renderMineOrders(){
         + payLineOrder(o)
         + trackSteps(o.status)
         + (o.isOpenRequest && o.status==='delivered' ? '<br /><button class="btn btn-gold btn-sm" onclick="openCourierReview(\''+o.id+'\')">قيّم المندوب</button>' : '')
+        + (!o.isOpenRequest && o.status==='delivered' && o.serverId ? '<br /><button class="btn btn-gold btn-sm" onclick="openOrderReviewPrompt(\''+o.id+'\')">★ قيّم النشاط</button>' : '')
         + '</div></div>';
     });
     h += '</div>';
@@ -27056,6 +27057,46 @@ function openCourierReview(localId){
     + '</span></div>'
     + '<div class="field"><label for="oa-rev-comment">تعليقك</label><textarea id="oa-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitCourierReview(\''+o.id+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+}
+/* F32 delivery (restored) — automatic rating prompt after receipt:
+   a delivered (non-open) order shows «★ قيّم النشاط»; opening it asks
+   the server (GET /reviews/prompt) whether this order may still be
+   reviewed from its prompt (once per order — reviewSubmittedAt), then
+   submits vendorId + promptOrderId. The courier prompt above stays
+   the open-request path (orderId). */
+var RP_REVSTARS = 5;
+function paintRpRevStars(){
+  var z = document.getElementById('rp-rev-stars'); if(!z) return;
+  z.querySelectorAll('button').forEach(function(btn, i){ btn.className = (i < RP_REVSTARS) ? 'on' : ''; });
+}
+function openOrderReviewPrompt(localId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId){ toast('الطلب مش موجود.', true); return; }
+  apiGet('/reviews/prompt?orderId='+encodeURIComponent(o.serverId)).then(function(pr){
+    if(!pr || !pr.eligible){
+      toast(pr && pr.alreadyReviewedForOrder ? 'قيّمت النشاط عن الطلب ده قبل كده — شكرًا لك!' : 'التقييم مش متاح عن الطلب ده دلوقتي.', true);
+      return;
+    }
+    RP_REVSTARS = pr.currentStars || 5;
+    openModal('<h3>قيّم النشاط</h3>'
+      + '<p class="muted">وصل طلبك من «'+esc(pr.vendorName || (bizOf(o.biz)||{}).name || '')+'» — قيّم تجربتك بالنجوم.</p>'
+      + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rp-rev-stars">'
+      + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=RP_REVSTARS?'on':'')+'" onclick="RP_REVSTARS='+n+';paintRpRevStars()" aria-label="'+n+' نجوم">★</button>'; }).join('')
+      + '</span></div>'
+      + '<div class="field"><label for="rp-rev-comment">تعليقك (اختياري)</label><textarea id="rp-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="submitOrderReviewPrompt(\''+o.id+'\',\''+pr.vendorId+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نفتح التقييم.', true); });
+}
+function submitOrderReviewPrompt(localId, vendorId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId) return;
+  var commentEl = document.getElementById('rp-rev-comment');
+  var comment = commentEl ? commentEl.value.trim() : '';
+  var stars = Math.min(5, Math.max(1, RP_REVSTARS||5));
+  apiPost('/reviews', {vendorId: vendorId, promptOrderId: o.serverId, stars: stars, comment: comment}).then(function(){
+    closeModal(); toast('شكرًا — اتنشر تقييمك للنشاط.');
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش ننشر التقييم.', true); });
 }
 function submitCourierReview(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
