@@ -574,6 +574,10 @@ async function enrichVendor(
       ...(moneyVisible ? {
         commissionPercent: Number(v.commissionPercent),
         subscriptionAmount: plan ? Number(plan.priceMonthly) : null,
+        // علم صريح يفرّق «لا صف اشتراك أصلًا» (أنشطة الدليل الحكومي/
+        // الأخبار) عن «المبلغ لسه بيتحمّل»: بلا العلم كانت الواجهة
+        // تعرض «اشتراك …/شهر» وحقلًا فاضيًا للأبد لنشاط بلا اشتراك.
+        hasSubscription: !!sub,
       } : {}),
       // R63 — the vendor's own full read carries the explicit
       // enabled list (null = legacy derive mode) so the vendor tab /
