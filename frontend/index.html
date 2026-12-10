@@ -38799,6 +38799,7 @@ function w8OpenCompanyForm(id){
     + '<option value="both"' + (m === 'both' ? ' selected' : '') + '>اشتراك + عمولة</option></select></div>'
     + '<div class="form-grid"><div class="field" id="w8-dc-sub-wrap"><label for="w8-dc-sub">الاشتراك الشهري (ج.م)</label><input id="w8-dc-sub" type="number" min="0" step="1" value="' + (c ? (c.subscriptionAmountMonthly || 0) : 0) + '" /></div>'
     + '<div class="field" id="w8-dc-com-wrap"><label for="w8-dc-com">نسبة العمولة % من أجرة التوصيل</label><input id="w8-dc-com" type="number" min="0" max="100" step="0.5" value="' + (c ? (c.commissionPercent || 0) : 0) + '" /></div></div>'
+    + (c && c.vendorId ? '<p class="small muted">الشركة دي مرتبطة بنشاط نقل معتمد — اشتراكها هو اشتراك النشاط نفسه (خلي اشتراك الشركة صفر)، وهنا تتظبط عمولة أجرة التوصيل بس.</p>' : '')
     + '<p class="small muted">تغيير النموذج أو المبالغ يسري من تاريخ التغيير لقدام — الشهور والطلبات القديمة تحتفظ بشروطها، ولا رجعية.</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="w8SaveCompany(' + (c ? ("'" + c.id + "'") : 'null') + ')">حفظ الشركة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
   w8CompanyModelToggle();

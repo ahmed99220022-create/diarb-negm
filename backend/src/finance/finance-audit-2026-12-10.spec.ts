@@ -121,9 +121,9 @@ describe('العمولة المستحقة — لقطة/عامة/تأجير (تد
       { id: 'o2', vendorId: 'vf', status: 'delivered', paymentMethod: 'instapay', paymentStatus: 'paid', total: 1000, subtotal: 1000, cashOnDeliveryFee: 0, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
     ];
     const bookings = [
-      { id: 'b1', vendorId: 'vd', status: 'completed', paymentMethod: 'instapay', paymentStatus: 'paid', totalPrice: 1000, paidAmount: 1000, paidOnlineAmount: 1000, paidCashAmount: 0, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
-      { id: 'b2', vendorId: 'vd', status: 'completed', paymentMethod: 'cash_on_delivery', paymentStatus: 'paid', totalPrice: 600, paidAmount: 600, paidOnlineAmount: 0, paidCashAmount: 600, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
-      { id: 'b3', vendorId: 'vd', status: 'confirmed', paymentMethod: 'instapay', paymentStatus: 'partially_paid', totalPrice: 900, paidAmount: 300, paidOnlineAmount: 300, paidCashAmount: 0, balanceMethod: 'cash_on_delivery', commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+      { id: 'b1', vendorId: 'vd', resourceType: 'rental', status: 'completed', paymentMethod: 'instapay', paymentStatus: 'paid', totalPrice: 1000, paidAmount: 1000, paidOnlineAmount: 1000, paidCashAmount: 0, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+      { id: 'b2', vendorId: 'vd', resourceType: 'rental', status: 'completed', paymentMethod: 'cash_on_delivery', paymentStatus: 'paid', totalPrice: 600, paidAmount: 600, paidOnlineAmount: 0, paidCashAmount: 600, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+      { id: 'b3', vendorId: 'vd', resourceType: 'rental', status: 'confirmed', paymentMethod: 'instapay', paymentStatus: 'partially_paid', totalPrice: 900, paidAmount: 300, paidOnlineAmount: 300, paidCashAmount: 0, balanceMethod: 'cash_on_delivery', commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
     ];
     const svc = peopleSvc({
       users: { find: jest.fn(async () => [{ id: 'u1', fullName: 'صاحب' }]) },

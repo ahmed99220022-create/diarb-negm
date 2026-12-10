@@ -2245,7 +2245,10 @@ export class AdminService {
     const refundJoinSql = (idExpr: string) => `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
     // عمولة الحجز (تأجير السيارات): مباع + محصّل صافي (paidAmount −
     // مسترد) + أونلاين مباشر أو كاش مكتمل — نفس bookingMoney.
-    const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100 ELSE 0 END`;
+    // R1-D203/D301: عمولة الحجز لتأجير السيارات بس (نوع المورد
+    // rental) — لقطة قديمة true على غيره لا تستحق. وعمولة الطلب
+    // لأقسام البيع الستة بس (oc.slug في استعلام الطلبات).
+    const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100 ELSE 0 END`;
     const [unfTotal, unfSections, unfOrders] = await Promise.all([
       this.ds.query(`SELECT COUNT(*)::int AS total FROM bookings WHERE status <> 'cancelled'`) as Promise<{ total: number }[]>,
       this.ds.query(
@@ -2278,9 +2281,10 @@ export class AdminService {
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
-                COALESCE(SUM(CASE WHEN (${orderAccruesSql}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN (${collectedOrderTotalSql}) * (${orderPctSql}) / 100 ELSE 0 END) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
+                COALESCE(SUM(CASE WHEN oc.slug IN ('restaurants','fashion','mobiles','pharmacies','supermarkets','shops') AND (${orderAccruesSql}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN (${collectedOrderTotalSql}) * (${orderPctSql}) / 100 ELSE 0 END) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
                 COALESCE(SUM(CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END), 0)::float AS refunds
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+         LEFT JOIN categories oc ON oc.id::text = v."categoryId"
          ${refundJoinSql('"orderId" = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}

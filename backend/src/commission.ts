@@ -175,3 +175,37 @@ export function parseGlobalCommissionRate(value: unknown): number {
   const p = Number((value as any)?.percent);
   return Number.isFinite(p) ? Math.min(100, Math.max(0, p)) : DEFAULT_GLOBAL_COMMISSION_RATE;
 }
+
+/** R1-D203/D301 — بوابة استحقاق العمولة على المعاملة نفسها (العقد
+ *  القائم): العمولة تستحق فقط على (1) طلبات أونلاين من أقسام
+ *  البيع الستة، و(2) حجوزات تأجير السيارات (مورد نوعه 'rental').
+ *  أي حجز آخر (طبيب/ملعب/قاعة/طاولة/درس/خروجات/خدمة منزلية أو
+ *  غيرها — حجوزات الخدمة بلا مورد ليست تأجيرًا أبدًا) يستحق 0
+ *  مهما كان نموذج التاجر أو نسبته المضبوطة: النسبة محفوظة كشرط
+ *  مالك، لكنها لا تُنتج مالًا خارج العقد. البوابة تُطبَّق في
+ *  اللقطة وقت الإنشاء وفي كل قراءة (تقارير/مستحقات/كشوف) حتى
+ *  الحجوزات القديمة بلقطة خاطئة true لا تُطالب بعمولة لم تستحق
+ *  أصلًا — بلا إعادة كتابة أي صف تاريخي أو كشف أو دفعة. */
+/** True when a booking can accrue commission: car-rental only. */
+export function bookingCommissionEligible(resourceType?: string | null): boolean {
+  return resourceType === 'rental';
+}
+
+/** لقطة عمولة معاملة واحدة: النسبة الفعالة + هل تستحق، بعد بوابة
+ *  الاستحقاق. معاملة غير مستحقة → { rate: 0, accrues: false }
+ *  حتى لا تظهر نسبة مضللة على سطر لا عمولة عليه. */
+export function commissionSnapshotFor(args: {
+  eligible: boolean;
+  model: RevenueModel | string | null | undefined;
+  storedPercent: number | null | undefined;
+  commissionExplicit: boolean | null | undefined;
+  globalPct: number;
+}): { rate: number; accrues: boolean } {
+  if (!args.eligible || !commissionAccrues(args.model)) return { rate: 0, accrues: false };
+  return {
+    rate: effectiveCommissionPercentForModel(
+      args.model, args.storedPercent, args.commissionExplicit, args.globalPct,
+    ),
+    accrues: true,
+  };
+}

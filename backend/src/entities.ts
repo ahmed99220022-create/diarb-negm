@@ -1396,8 +1396,11 @@ export class DeliveryCompany {
    *  سجّلها مالك المنصة بالطريق القديم (بلا حساب/نشاط) — تفضل شغالة
    *  زي ما هي. محاسبة الشركة المربوطة بنشاط هي محاسبة التاجر نفسه
    *  (اشتراك/عمولة النشاط) — مفيش فاتورة شركة تانية فوقها، عشان
-   *  كده revenueModel بتاعها يفضل NULL (غير قابلة للفوترة لوحدها)
-   *  وتعديل شروطها من مسار المالك مرفوض. Added by synchronize. */
+   *  كده revenueModel بتاعها يفضل NULL لحد ما المالك يضبطه.
+   *  R1-D302: فوترة الشركة المرتبطة = عمولة أجرة التوصيل بس
+   *  (نموذج/نسبة الشركة)، واشتراكها الشهري صفر دائمًا لأن
+   *  اشتراكها هو اشتراك النشاط — بلا فوترة مزدوجة. Added by
+   *  synchronize. */
   @Column({ type: 'uuid', nullable: true }) vendorId?: string | null;
   @Column({ type: 'uuid', nullable: true }) ownerUserId?: string | null;
   /** Company name — unique, the same name couriers see in the

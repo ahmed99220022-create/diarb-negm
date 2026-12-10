@@ -16,7 +16,7 @@ import {
   SubscriptionPaymentReceipt, AppConfig,
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  CommissionStatement, VendorTeamMember, VendorTeamInvitation,
+  CommissionStatement, VendorTeamMember, VendorTeamInvitation, BookableResource,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
@@ -34,7 +34,7 @@ import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTer
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
-import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel } from '../commission';
+import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
 import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -927,14 +927,16 @@ export class PeopleService {
     if (!isRevenueModel(newModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
     if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
     if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('commissionPercent must be 0-100');
-    // فكرة 2: شركة مربوطة بنشاط تاجر محاسبتها هي محاسبة النشاط
-    // (اشتراك/عمولة التاجر) — شروط فوترة شركة منفصلة فوقها تبقى
-    // فوترة مزدوجة على نفس الشغل، فمرفوضة. بيانات التواصل/التفعيل
-    // لسه قابلة للتعديل.
-    if (c.vendorId && (dto.revenueModel !== undefined
-      || dto.subscriptionAmountMonthly !== undefined
-      || dto.commissionPercent !== undefined)) {
-      throw new BadRequestException('الشركة دي مربوطة بنشاط تاجر — محاسبتها من شروط النشاط نفسه، مفيش فوترة شركة منفصلة');
+    // R1-D302 — عقد فوترة الشركة المرتبطة بنشاط نقل معتمد: مساران
+    // منفصلان بلا ازدواج. (1) شروط النشاط كما اتفق عند الاعتماد:
+    // اشتراك النشاط (وعمولته إن وجدت تستحق على معاملات مستحقة
+    // بس — النقل ليس منها، R1-D301). (2) عمولة أجرة التوصيل:
+    // شروط الشركة هنا (نموذج فيه عمولة + نسبة %) تستحق على أجرة
+    // كل توصيلة منفذة لمناديبها وتُسوّى بدفعات الشركة. الاشتراك
+    // الشهري للشركة المرتبطة ممنوع (>0 مرفوض) حتى لا يُدفع اشتراك
+    // مرتين على نفس الشغل — اشتراكها هو اشتراك النشاط.
+    if (c.vendorId && newAmount > 0) {
+      throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها هو اشتراك النشاط نفسه، فاشتراك الشركة لازم يبقى صفر؛ هنا تتظبط عمولة أجرة التوصيل بس');
     }
     const termsChanged = newModel !== c.revenueModel
       || newAmount !== Number(c.subscriptionAmountMonthly)
@@ -993,10 +995,14 @@ export class PeopleService {
   /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
    *  الدفعات. `from`/`to` بصيغة YYYY-MM-DD تضيّق النطاق. المالك فقط. */
   async getDeliveryCompanyBilling(companyId: string, admin: AuthedUser, from: string | null, to: string | null) {
-    await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('Delivery company not found');
+    // R1-D302: كشف الشركة لمالك المنصة ولصاحب الشركة المرتبطة
+    // نفسه (قراءة بس — ضبط الشروط وتسجيل الدفعات للمالك وحده).
+    if (c.ownerUserId !== admin.id) {
+      await this.assertOwner(admin, 'subscriptions.manage');
+    }
     if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
       throw new BadRequestException('from/to must be YYYY-MM-DD');
     }
@@ -1020,7 +1026,7 @@ export class PeopleService {
       : [];
     const orderNoById = new Map(orders.map((o: any) => [o.id, o.orderNumber ?? null]));
     const payments = await this.companyPayments.find({ where: { companyId }, order: { paidAt: 'ASC' } });
-    return computeCompanyBilling({
+    const billing = computeCompanyBilling({
       companyId: c.id, createdAt: c.createdAt,
       revenueModel: c.revenueModel ?? null,
       subscriptionAmountMonthly: Number(c.subscriptionAmountMonthly),
@@ -1042,6 +1048,7 @@ export class PeopleService {
       })),
       from, to,
     });
+    return { ...billing, vendorId: c.vendorId ?? null, linkedToActivity: !!c.vendorId };
   }
   /** المالك يسجّل دفعة استلمها من شركة (نفس طرق الدفع الأربع).
    *  شركة بلا نموذج محاسبة (أو بمبالغ صفر) لا تُحاسَب — 400.
@@ -1057,6 +1064,12 @@ export class PeopleService {
     }
     if (dto.kind !== 'subscription' && dto.kind !== 'commission') {
       throw new BadRequestException('kind must be subscription or commission');
+    }
+    // R1-D302: شركة مرتبطة اشتراكها من اشتراك النشاط — دفعة اشتراك
+    // شركة مرفوضة ما لم يوجد مستحق اشتراك تاريخي (شركة مستقلة
+    // اتبنّاها نشاط بعد ما تراكم عليها اشتراك؛ تسويته مسموحة).
+    if (c.vendorId && dto.kind === 'subscription' && billing.subscription.totalDue <= 0) {
+      throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس');
     }
     const amount = Number(dto.amount);
     if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('amount must be > 0');
@@ -1118,6 +1131,28 @@ export class PeopleService {
       if (byName) {
         byName.vendorId = vendor.id;
         byName.ownerUserId = vendor.ownerId;
+        // R1-D302: شركة مستقلة اتبنّاها نشاط — اشتراك الشركة يقف
+        // من لحظة الربط (اشتراكها بقى اشتراك النشاط، بلا ازدواج)،
+        // ونسبة عمولة الأجرة تفضل كما هي. للأمام بس: الشهور
+        // القديمة تحتفظ بسعرها في سجل الشروط، والمستحق التاريخي
+        // يفضل قابلًا للتسوية.
+        if (Number(byName.subscriptionAmountMonthly) > 0
+          && subscriptionAccrues(byName.revenueModel)) {
+          const now = new Date();
+          const history = await this.companyRateHistory.find({
+            where: { companyId: byName.id }, order: { validFrom: 'DESC' },
+          });
+          const open = history.find((h) => !h.validTo);
+          if (open) { open.validTo = now; await this.companyRateHistory.save(open); }
+          await this.companyRateHistory.save(this.companyRateHistory.create({
+            companyId: byName.id, revenueModel: 'commission',
+            subscriptionAmountMonthly: 0,
+            commissionPercent: Number(byName.commissionPercent),
+            validFrom: now, validTo: null,
+          }));
+          byName.revenueModel = 'commission';
+          byName.subscriptionAmountMonthly = 0;
+        }
         row = await this.companies.save(byName);
       } else {
         row = await this.companies.save(this.companies.create({
@@ -3118,8 +3153,19 @@ export class PeopleService {
       return {
         rate: effectiveCommissionPercentForModel(model, Number(v?.commissionPercent ?? 0), v?.commissionExplicit, globalCommissionPercent),
         accrues: commissionAccrues(model),
+        // R1-D203/D301: بوابة الاستحقاق — طلبات الأقسام الستة بس.
+        orderEligible: isOrderCategorySlug(v ? catSlugs.get(v.categoryId) ?? null : null),
       };
     };
+    // نوع مورد الحجوزات القديمة بلا لقطة resourceType (تأجير أم لا).
+    const bookingResIds = [...new Set((bookingRows as Booking[])
+      .filter((b) => !b.resourceType && b.resourceId).map((b) => b.resourceId as string))];
+    const bookingResTypeById = new Map<string, string>();
+    if (bookingResIds.length) {
+      const resRows = await this.vendors.manager.getRepository(BookableResource)
+        .find({ where: bookingResIds.map((id) => ({ id })) }).catch(() => [] as BookableResource[]);
+      for (const r of resRows as BookableResource[]) bookingResTypeById.set(r.id, r.type);
+    }
     const addAccrued = (vid: string | null | undefined, amount: number) => {
       if (!vid || !amount) return;
       commissionAccruedByVendor.set(vid, round2((commissionAccruedByVendor.get(vid) ?? 0) + amount));
@@ -3135,14 +3181,21 @@ export class PeopleService {
         cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
         approvedRefundAmount: refundEntry?.amount ?? 0,
         paidTotal: refundEntry?.originalTotal ?? undefined,
-        commissionRate: o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : t.rate,
-        commissionAccrues: o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : t.accrues,
+        commissionRate: t.orderEligible
+          ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : t.rate) : 0,
+        commissionAccrues: t.orderEligible
+          && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : t.accrues),
       });
       addAccrued(o.vendorId, m.commission);
     }
     for (const b of bookingRows as Booking[]) {
       if (!b.vendorId) continue;
       const t = termsOf(b.vendorId);
+      // R1-D203/D301: عمولة الحجز لتأجير السيارات بس — لقطة قديمة
+      // true على طبيب/ملعب/خدمة لا تُنتج مستحقًا (بلا إعادة كتابة).
+      const bEligible = bookingCommissionEligible(
+        b.resourceType ?? (b.resourceId ? bookingResTypeById.get(b.resourceId) : null),
+      );
       const m = bookingMoney({
         status: b.status, paymentStatus: b.paymentStatus,
         totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
@@ -3151,8 +3204,10 @@ export class PeopleService {
         balanceMethod: b.balanceMethod ?? null,
         paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
         paidCashAmount: Number(b.paidCashAmount ?? 0),
-        commissionRate: b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : t.rate,
-        commissionAccrues: b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : t.accrues,
+        commissionRate: bEligible
+          ? (b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : t.rate) : 0,
+        commissionAccrues: bEligible
+          && (b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : t.accrues),
       });
       addAccrued(b.vendorId, m.commission);
     }
@@ -3880,14 +3935,26 @@ export class PeopleService {
       if ((o.paymentMethod === 'cash_on_delivery' || o.paymentMethod === 'cash_on_site') && o.status === 'delivered') return Number(o.total ?? 0);
       return 0;
     };
+    // R1-D301: تفصيلة الطلبات بنفس بوابة الاستحقاق ولقطة كل طلب —
+    // قسم غير مستحق عمولته 0 في التفصيلة كما في المستحق الكلي.
+    const detailCat = v.categoryId
+      ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
+      : null;
+    const orderEligible = isOrderCategorySlug((detailCat as Category | null)?.slug ?? null);
     const orderRows = orders
       .filter((o) => o.status !== 'cancelled')
-      .map((o) => ({
-        orderId: o.id,
-        orderNumber: o.orderNumber,
-        total: Number(o.total ?? 0),
-        commission: Math.round(collectedOf(o) * pct) / 100,
-      }));
+      .map((o) => {
+        const oRate = o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : pct;
+        const oAccrues = o.commissionAccruesSnapshot != null
+          ? !!o.commissionAccruesSnapshot : commissionAccrues(model);
+        return {
+          orderId: o.id,
+          orderNumber: o.orderNumber,
+          total: Number(o.total ?? 0),
+          commission: orderEligible && oAccrues
+            ? Math.round(collectedOf(o) * oRate) / 100 : 0,
+        };
+      });
     return {
       vendorId: v.id,
       businessName: v.nameAr,
