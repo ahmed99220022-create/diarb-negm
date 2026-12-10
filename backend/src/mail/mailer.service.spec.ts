@@ -16,7 +16,11 @@
  *     sandboxed-container condition), the FIXED send still delivers.
  *  3. Under that SAME stubbed condition, a plain nodemailer
  *     transport with the hostname (the BASE behaviour) fails to
- *     connect — the base defect, reproduced.
+ *     connect — the base defect, reproduced. The BASE test also
+ *     pins nodemailer's getaddrinfo fallback (dns.lookup) to an
+ *     IPv6-only answer for a non-resolvable `.invalid` host:
+ *     without that pin the outcome depends on the machine (see
+ *     the BASE test — D455, first real CircleCI run).
  *
  * No real credentials are used anywhere: the stub accepts any AUTH.
  */
@@ -108,6 +112,29 @@ class SmtpStub {
   }
 }
 
+/**
+ * Simulate the sandboxed container: nodemailer's own raw-DNS
+ * Resolver queries (resolve4/resolve6) are refused. Returns a
+ * restore function. Shared by the FIXED and BASE tests so both
+ * really run under the same blocked-DNS condition.
+ */
+function blockNodemailerRawDns(): () => void {
+  const orig4 = dns.Resolver.prototype.resolve4;
+  const orig6 = dns.Resolver.prototype.resolve6;
+  const refuse = (cb: (err: Error) => void) =>
+    cb(Object.assign(new Error('query refused'), { code: 'ECONNREFUSED' }));
+  dns.Resolver.prototype.resolve4 = function (_h: string, cb: (err: Error) => void) {
+    refuse(cb);
+  } as typeof orig4;
+  dns.Resolver.prototype.resolve6 = function (_h: string, cb: (err: Error) => void) {
+    refuse(cb);
+  } as typeof orig6;
+  return () => {
+    dns.Resolver.prototype.resolve4 = orig4;
+    dns.Resolver.prototype.resolve6 = orig6;
+  };
+}
+
 describe('MailerService (R49 IPv4)', () => {
   const OLD_ENV = { ...process.env };
   let stub: SmtpStub;
@@ -156,16 +183,7 @@ describe('MailerService (R49 IPv4)', () => {
   it('sends via the IPv4 stub when nodemailer raw DNS is blocked', async () => {
     // Simulate the sandboxed container: nodemailer's own
     // dns.Resolver queries fail. The fix must not depend on them.
-    const orig4 = dns.Resolver.prototype.resolve4;
-    const orig6 = dns.Resolver.prototype.resolve6;
-    const refuse = (cb: (err: Error) => void) =>
-      cb(Object.assign(new Error('query refused'), { code: 'ECONNREFUSED' }));
-    dns.Resolver.prototype.resolve4 = function (_h: string, cb: (err: Error) => void) {
-      refuse(cb);
-    } as typeof orig4;
-    dns.Resolver.prototype.resolve6 = function (_h: string, cb: (err: Error) => void) {
-      refuse(cb);
-    } as typeof orig6;
+    const restoreRawDns = blockNodemailerRawDns();
     try {
       const svc = new MailerService();
       const code = '123456';
@@ -175,8 +193,7 @@ describe('MailerService (R49 IPv4)', () => {
       expect(stub.messages[0]).toContain(code);
       expect(stub.messages[0]).toContain('r49-test@example.test');
     } finally {
-      dns.Resolver.prototype.resolve4 = orig4;
-      dns.Resolver.prototype.resolve6 = orig6;
+      restoreRawDns();
     }
   });
 
@@ -415,24 +432,49 @@ describe('MailerService (R50 Gmail API)', () => {
 
   it('BASE behaviour fails under the same blocked-DNS condition', async () => {
     // The old code: plain nodemailer transport with the hostname.
-    // With the Resolver blocked it falls back to dns.lookup and
-    // takes the FIRST address — ::1 on this VM — where nothing
-    // listens (or a gateway IP that drops raw TCP). Either way the
-    // send must fail: that is the live failure, reproduced.
-    const orig4 = dns.Resolver.prototype.resolve4;
-    const orig6 = dns.Resolver.prototype.resolve6;
-    const refuse = (cb: (err: Error) => void) =>
-      cb(Object.assign(new Error('query refused'), { code: 'ECONNREFUSED' }));
-    dns.Resolver.prototype.resolve4 = function (_h: string, cb: (err: Error) => void) {
-      refuse(cb);
-    } as typeof orig4;
-    dns.Resolver.prototype.resolve6 = function (_h: string, cb: (err: Error) => void) {
-      refuse(cb);
-    } as typeof orig6;
+    // With the Resolver blocked, nodemailer 6.10.1 falls back to
+    // dns.lookup(host, { all: true }), drops address families the
+    // machine has no external interface for, and connects to the
+    // FIRST remaining address. That made this test environment-
+    // dependent (D455, first real CircleCI run, pipeline #5):
+    // with host 'localhost' this VM's lookup returns ::1 first and
+    // an external IPv6 interface exists, so the base transport
+    // dialled ::1 (nothing listening) and failed as intended; on
+    // CircleCI (no external IPv6) ::1 was filtered out, 127.0.0.1
+    // was dialled, the stub answered 250 OK, and the test failed.
+    //
+    // Pin the whole live condition instead of inheriting it from
+    // the machine: raw DNS refused (same helper as the FIXED
+    // test) AND getaddrinfo answering IPv6-only (::1, where the
+    // IPv4-only stub does not listen) for a `.invalid` host that
+    // can never resolve for real. Every branch then fails
+    // deterministically: IPv6-capable machines dial ::1 and are
+    // refused; IPv4-only machines filter ::1 out and fall back
+    // to the unresolvable hostname. A unique host also keeps
+    // nodemailer's 5-minute DNS cache out of the picture.
+    const restoreRawDns = blockNodemailerRawDns();
+    // Stub the REAL dns module exports: assigning to the
+    // `import * as dns` namespace copy would not reach nodemailer.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const dnsModule = require('dns') as typeof dns;
+    const origLookup = dnsModule.lookup;
+    dnsModule.lookup = ((
+      _host: string,
+      options: dns.LookupOptions | ((err: Error | null, address: string, family: number) => void),
+      cb?: (err: Error | null, address: string | dns.LookupAddress[], family?: number) => void,
+    ) => {
+      if (typeof options === 'function') {
+        options(null, '::1', 6);
+      } else if (options?.all) {
+        cb?.(null, [{ address: '::1', family: 6 }]);
+      } else {
+        cb?.(null, '::1', 6);
+      }
+    }) as typeof origLookup;
     try {
       const before = stub.messages.length;
       const transport = nodemailer.createTransport({
-        host: 'localhost',
+        host: 'smtp-blocked-dns.invalid',
         port: stub.port,
         secure: false,
         auth: { user: 'u', pass: 'p' },
@@ -440,12 +482,12 @@ describe('MailerService (R50 Gmail API)', () => {
       });
       await expect(
         transport.sendMail({ from: 'a@b.c', to: 'c@d.e', subject: 't', text: 'hi' }),
-      ).rejects.toThrow();
+      ).rejects.toThrow(/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/);
       expect(stub.messages.length).toBe(before);
       transport.close();
     } finally {
-      dns.Resolver.prototype.resolve4 = orig4;
-      dns.Resolver.prototype.resolve6 = orig6;
+      dnsModule.lookup = origLookup;
+      restoreRawDns();
     }
   }, 15000);
 
