@@ -94,7 +94,10 @@ describe('R4-D422 — التيك اليومي عند منتصف ليل القا�
 describe('R4-D423 — تعويض كشف العمولة إن فات يوم 1', () => {
   it('يوم 1: الفترة السابقة مستحقة', () => {
     expect(commissionSettlementDuePeriod('2027-01-01', '2026-11')).toBe('2026-12');
-    expect(commissionSettlementDuePeriod('2027-01-01', null)).toBe('2026-12');
+  });
+  it('بلا علامة (أول نشر): لا تعويض تلقائي — الخدمة تهيّئ العلامة وتتخطى', () => {
+    expect(commissionSettlementDuePeriod('2027-01-01', null)).toBeNull();
+    expect(commissionSettlementDuePeriod('2027-01-15', undefined)).toBeNull();
   });
   it('فات يوم 1 (العملية وقفت): يوم 2 وأي يوم بعده يعوّض الفترة نفسها', () => {
     expect(commissionSettlementDuePeriod('2027-01-02', '2026-11')).toBe('2026-12');

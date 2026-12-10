@@ -81,7 +81,7 @@ export type DailyJobReport = {
   /** كشف العمولة الشهري (أحمد 2026-12-09): نتيجة تسوية أول الشهر
    *  (تُملأ في أول يوم من الشهر فقط) + سويب تذكيرات/تصعيد تأخير
    *  العمولة اليومي (الحالة ج من مصفوفة الدفع). */
-  commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number; alreadySettled?: boolean } | null;
+  commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number; alreadySettled?: boolean; markerInitialized?: boolean } | null;
   commissionReminders?: { date: string; reminded: number; escalated: number; skipped: number } | null;
   /** تدفق التفعيل (2026-12-10): انتقالات تجربة/رسوم مستحقة اليوم. */
   activationTransitions?: number;
@@ -326,7 +326,7 @@ export class SubscriptionSchedulerService {
         // (vendorId, period) الفريد) جوه الخدمة، فالتشغيل
         // اليومي المتكرر بعد التسوية لا يكرر كشفًا ولا إشعارًا.
         const s = await this.people.runMonthlyCommissionSettlement();
-        report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting, alreadySettled: (s as any).alreadySettled ?? false };
+        report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting, alreadySettled: (s as any).alreadySettled ?? false, markerInitialized: (s as any).markerInitialized ?? false };
       } catch (e: unknown) {
         console.error('[daily-job] commission-settlement failed:', e instanceof Error ? e.message : String(e));
         report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));

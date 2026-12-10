@@ -5220,24 +5220,35 @@ export class PeopleService {
   }
 
   /** R4-D423 — تقدّم علامة آخر فترة مسوّاة (لا ترجع لورا أبدًا:
-   *  تشغيل يدوي لفترة أقدم لا يلغي تسوية فترة أحدث). أفضل جهد:
-   *  فشل كتابة العلامة لا يفشل التسوية نفسها — الفحص الفريد
-   *  (vendorId, period) يفضل حارس التكرار. */
+   *  تشغيل يدوي لفترة أقدم لا يلغي تسوية فترة أحدث). فشل الكتابة
+   *  لا يُبتلع: بيرمي، فالتشغيل يبان فاشلًا في تقرير المهمة
+   *  اليومية (أو للمالك في الزر اليدوي) والتشغيل اللي بعده
+   *  يعيد المرور بأمان — الموجود يُتخطى بالفحص الفريد
+   *  (vendorId, period) والعلامة تُكتب عند الاكتمال. الاستثناء
+   *  الوحيد: سباق تشغيلين متزامنين على إنشاء صف العلامة (قيد
+   *  key الفريد) — لو الفائز كتب فترة >= المطلوبة فده نجاح. */
   private async markCommissionPeriodSettled(period: string): Promise<void> {
+    const row = await this.config.findOne({
+      where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
+    });
+    const cur = (row?.value as { period?: unknown } | null)?.period;
+    if (typeof cur === 'string' && cur >= period) return;
     try {
-      const row = await this.config.findOne({
-        where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
-      });
-      const cur = (row?.value as { period?: unknown } | null)?.period;
-      if (typeof cur === 'string' && cur >= period) return;
-      if (row) { row.value = { period }; await this.config.save(row); }
+      // نسخة لا تعديل الصف نفسه: لو الحفظ فشل، إعادة القراءة في
+      // catch لازم تشوف القيمة القديمة لا المعدّلة في الذاكرة.
+      if (row) { await this.config.save({ ...row, value: { period } }); }
       else {
         await this.config.save(this.config.create({
           key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY, value: { period },
         }));
       }
     } catch (e) {
-      console.error('[commission-settlement] marker write failed:', e instanceof Error ? e.message : String(e));
+      const fresh = await this.config.findOne({
+        where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
+      }).catch(() => null);
+      const freshPeriod = (fresh?.value as { period?: unknown } | null)?.period;
+      if (typeof freshPeriod === 'string' && freshPeriod >= period) return;
+      throw e;
     }
   }
 
@@ -5246,35 +5257,49 @@ export class PeopleService {
    *  التاجر والشهر يُتخطى (إعادة التشغيل آمنة). عمولة 0 = سكوت
    *  (لا كشف ولا إشعار). تُستدعى من المهمة اليومية كل يوم
    *  (R4-D423: بلا فترة صريحة تسوّي الفترة السابقة إن لم تُسوَّ
-   *  بعد — تعويض فوات يوم 1 — وإلا ترجع alreadySettled بلا أي
-   *  أثر) ومن زر المالك اليدوي (فترة صريحة = تشغيل مقصود دايمًا). */
+   *  بعد — تعويض فوات يوم 1 واستئناف فشل منتصف التسوية — وإلا
+   *  ترجع alreadySettled بلا أي أثر) ومن زر المالك اليدوي (فترة
+   *  صريحة = تشغيل مقصود دايمًا، حتى قبل تهيئة العلامة). */
   async runMonthlyCommissionSettlement(periodYm?: string, actorId?: string | null) {
     const explicitPeriod = !!(periodYm && /^\d{4}-\d{2}$/.test(periodYm));
     const period = explicitPeriod
       ? periodYm!
       : shiftMonthKey(monthKey(new Date()), -1);
     if (!explicitPeriod) {
+      // قراءة العلامة لو فشلت ترمي (لا تتحول لـ«مفيش علامة»):
+      // اعتبار فشل قراءة عابر تهيئةً كان هيعلّم الفترة مسوّاة
+      // ويضيّع تسوية مستحقة. المهمة اليومية تسجل الخطأ وتعوّض
+      // التشغيل اللي بعده.
       const markerRow = await this.config.findOne({
         where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
-      }).catch(() => null);
+      });
       const lastSettled = (markerRow?.value as { period?: unknown } | null)?.period;
-      const due = commissionSettlementDuePeriod(
-        dayStr(new Date())!,
-        typeof lastSettled === 'string' ? lastSettled : null,
-      );
+      if (typeof lastSettled !== 'string' || !lastSettled) {
+        // أول تشغيل قبل العلامة (نشر منتصف الشهر، أو علامة
+        // تالفة): هيّئ العلامة = الفترة السابقة واتخطى التعويض
+        // المرة دي — سواء وُجدت كشوف للفترة (تسوية يوم 1 بالكود
+        // القديم، قد تكون جزئية ولا يمكن تمييزها) أو لا. المستحق
+        // التراكمي لحظتها قد يشمل كسب الشهر الحالي غير المستحق
+        // بعد؛ كشفه موسومًا بالفترة السابقة يوسم فترة خاطئة
+        // ويبدأ ساعة تذكير/تصعيد الـ7 أيام قبل الاستحقاق. اللي
+        // يضيع تعويض شهر النشر بس (سلوك الكود القديم) وزر
+        // المالك اليدوي بفترة صريحة موجود له. من الشهر اللي
+        // بعده العلامة موجودة فالتعويض/الاستئناف يشتغل طبيعي.
+        await this.markCommissionPeriodSettled(period);
+        return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true, markerInitialized: true };
+      }
+      const due = commissionSettlementDuePeriod(dayStr(new Date())!, lastSettled);
       if (!due) {
         return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true };
       }
-      // نشر قبل العلامة: كشوف موجودة للفترة معناها تسوية يوم 1
-      // حصلت خلاص بالكود القديم — علّم واسكت، بدل إعادة تشغيل
-      // قد توسّم أرباح الشهر الحالي بفترة الشهر اللي فات لتاجر
-      // كان صفره وقتها. (الفحص الفريد كان هيمنع التكرار للمكشوف
-      // أصلًا؛ العلامة تمنع الوسم الخاطئ لغير المكشوف.)
-      const anyExisting = await this.commissionStatements.findOne({ where: { period } });
-      if (anyExisting) {
-        await this.markCommissionPeriodSettled(period);
-        return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true };
-      }
+      // علامة أقدم من الفترة السابقة = تسوية مستحقة لم تكتمل
+      // (فات يوم 1، أو فشل/انهيار منتصف حلقة تشغيل سابق بعد
+      // كشف تاجر أو أكثر وقبل كتابة العلامة): كمّل الحلقة
+      // كلها — لا اختصار «أي كشف موجود = الفترة مسوّاة» (كان
+      // بيعلّم ويسكت فباقي التجار ما ياخدوش كشف الفترة أبدًا).
+      // الموجود يُتخطى بالفحص الفريد (vendorId, period) جوه
+      // معاملة القفل الاستشاري، والعلامة تُكتب بعد اكتمال
+      // الحلقة بس (أسفل).
     }
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
@@ -5345,11 +5370,13 @@ export class PeopleService {
         { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
       notified++;
     }
-    // R4-D423: علّم الفترة مسوّاة بعد اكتمال التشغيل (حتى لو
+    // R4-D423: علّم الفترة مسوّاة بعد اكتمال الحلقة بس (حتى لو
     // الكل صفر — الصفر سكوت، والتعويض ما يعيدش المحاولة كل يوم
     // فيوسّم أرباح الشهر الحالي بالفترة السابقة). فشل قبل هنا
-    // يسيب العلامة قديمة فالتشغيل اليومي اللي بعده يعوّض،
-    // والموجود يُتخطى بالفحص الفريد.
+    // (أو في كتابة العلامة نفسها، وهي لا تُبتلع) يسيب العلامة
+    // قديمة فالتشغيل اليومي اللي بعده يستأنف الحلقة كلها:
+    // الموجود يُتخطى بالفحص الفريد (vendorId, period) والباقي
+    // يُكشَف، بلا ازدواج.
     // تشغيل يدوي لفترة الشهر الحالي/المستقبل لا يقدّم العلامة:
     // تعويض الفترة السابقة يفضل مستحقًا لتشغيله هو.
     if (period <= shiftMonthKey(monthKey(new Date()), -1)) {
