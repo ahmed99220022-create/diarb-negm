@@ -1521,6 +1521,17 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     };
   });
   S = st;
+  /* سباق الإقلاع: أول مزامنة إعلانات (+1200ms) قد تسبق اكتمال الإقلاع
+     البطيء، فتملأ S.adCampaignsAdmin وترفع W4.adsSynced، وبعدين يستبدل
+     الإقلاع S بحالة هيكلية قائمتها الإدارية فارغة — فيقرأ عدّاد
+     «إدارة الإعلانات المدفوعة» صفرًا كاذبًا حتى المزامنة الدورية
+     التالية (تذبذب 2 ← 0 ← 2 عبر إعادة التحميل). القائمة الخام
+     W4.ads تنجو من الاستبدال، فأعد تحويلها إلى الحالة الجديدة. */
+  try{
+    if(typeof W4 !== 'undefined' && W4 && W4.adsSynced && Array.isArray(W4.ads) && typeof w4MapAd === 'function'){
+      S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ return null; } }).filter(Boolean);
+    }
+  }catch(e){}
 }
 /* تطبيق بيانات الحساب من رد الخادم (me / login / verify) على الجلسة المحلية —
    بلا أي كلمة مرور: الهوية والدور بس، وسجلّ مستخدم داخل الذاكرة لتعمل به بقية الشاشات. */
@@ -13990,6 +14001,22 @@ function adRevenue(){
     return s + ((a.status==='active' || a.status==='stopped') ? (a.price||0) : 0);
   }, 0);
 }
+/* إيرادات الاشتراكات لبطاقة «إدارة الإعلانات المدفوعة» — من المصدر
+   القانوني نفسه الذي تقرأه صفحة «القسم المالي» (GET /finance/report
+   totals.subscription عبر wfinState('owner'))، لا حساب محلي ثانٍ.
+   كانت الدالة مستدعاة في adminAds بلا أي تعريف في الملف كله، فكل فتح
+   للتبويب كان يسقط بـ ReferenceError ويعرض «ماقدرناش نعرض هذه
+   الصفحة». قبل وصول التقرير تُرجع null فيعرض المستدعي «…» (لا صفر
+   كاذب أبدًا)، وتُطلق التحميل مرة واحدة بنفس نمط adminFinance. */
+function subRevenue(){
+  try{
+    if(typeof wfinState !== 'function') return null;
+    var st = wfinState('owner');
+    if(!st.data && !st.loading && !st.err && typeof wfinLoad === 'function') wfinLoad('owner');
+    if(st.data && st.data.totals && st.data.totals.subscription != null) return Number(st.data.totals.subscription) || 0;
+  }catch(e){}
+  return null;
+}
 function adCtr(a){
   if(!a.impressions) return 0;
   return Math.round((a.clicks||0) / a.impressions * 100);
@@ -14024,10 +14051,11 @@ function adminAds(){
   var pkgs = adPackages();
   var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة (حسب قسم 14 من موجّه الصديق): باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». بنرات الرئيسية (bn1) وإعلانات المبوبة يبقيان في تبويبيهما ولا يُمسان هنا.</p>';
   /* فصل الإيراد: اشتراكات وعمولات مقابل إعلانات */
+  var subRev = subRevenue();
   h += '<div class="grid stat-grid">'
-    + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر — نفس قاعدة لوحة المعلومات')
+    + statCard('wallet', 'إيرادات الاشتراكات', subRev == null ? '…' : egp(subRev), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر — نفس قاعدة لوحة المعلومات')
     + statCard('tag', 'إيرادات الإعلانات', egp(adRevenue()), 'مجموع أسعار الحملات المعتمدة (نشطة أو موقوفة) — قيد المراجعة والمرفوضة = صفر')
-    + statCard('chart', 'إجمالي الإيراد', egp(subRevenue()+adRevenue()), 'اشتراكات + عمولات (حسب نموذج كل نشاط) + إعلانات')
+    + statCard('chart', 'إجمالي الإيراد', subRev == null ? '…' : egp(subRev+adRevenue()), 'اشتراكات + عمولات (حسب نموذج كل نشاط) + إعلانات')
     + '</div>';
   h += '<div class="notice notice-gold">'+icon('info')+'<span><b>العمولة موجودة حسب نموذج كل نشاط.</b> نظام الإيراد: اشتراك شهري و/أو عمولة شراء أونلاين حسب ما تعتمده لكل نشاط (اشتراك بس / عمولة بس / الاتنين)، + الإعلانات المدفوعة الاختيارية — انظر تبويب «العمولات».</span></div>';
   /* جدول الباقات (مالك بس) */
@@ -20865,6 +20893,10 @@ function doLogout(){
          (صفر كاذبًا أو رقم الجلسة السابقة) بدل «…»، ومنع إعادة إطلاق
          المزامنة D-12 التي تشترط !lastTicketSync للدخول التالي. */
       W4.lastTicketSync = 0; W4._tickKick = 0;
+      /* نفس فئة R56 للإعلانات: الخروج يُصفّر القائمة الإدارية أعلاه،
+         فلو بقي adsSynced مرفوعًا من الجلسة السابقة قرأ عدّاد القائمة
+         «0 قيد المراجعة» كذبًا بعد الدخول التالي حتى أول مزامنة. */
+      W4.adsSynced = false;
       W4.reports = null; W4.employees = []; W4.roles = []; W4.departments = []; W4.departmentsLoaded = false; W4.audit = null; W4.ops = null;
       W4.myOrders = []; W4.myOrdersLoaded = false; W4.orders = []; W4.bookings = [];
       W4.badges = {}; W4.team = {}; W4.teamLoaded = {}; W4.plans = []; W4.plansById = {}; W4.lastSync = 0;
@@ -29674,12 +29706,18 @@ function w4SyncAds(){
   try{ apiGet('/ads/packages').then(function(r){ if(r && r.packages && r.packages.length){ S.serverAdPackages = r.packages; if(S.settings) S.settings.adPackages = r.packages; } }).catch(function(){}); }catch(e){}
   if(!w4IsAuthed()) return Promise.resolve();
   return apiGet('/ads').then(function(list){
-    W4.ads = Array.isArray(list) ? list : [];
-    W4.adsSynced = true;
+    /* رد غير مصفوفة = مزامنة فاشلة، لا قائمة فارغة: لا نُصفّر القائمة
+       الحالية ولا نرفع علم «تمت المزامنة»، وإلا قرأ عدّاد القائمة
+       «0 قيد المراجعة» كذبًا حتى المزامنة التالية (تذبذب 2 ← 0 ← 2). */
+    if(!Array.isArray(list)) return W4.ads || [];
+    W4.ads = list;
     /* قائمتان منفصلتان دائمًا: نتيجة GET /ads (نطاق المستخدم) تذهب للقائمة
        الإدارية بس — لا تحل أبدًا محل القائمة العامة، فذلك كان يُخفي إعلانات
-       الآخرين المعتمدة عن الجمهور */
-    try{ S.adCampaignsAdmin = W4.ads.map(function(a){ return w4MapAd(a); }).filter(Boolean); }catch(e){}
+       الآخرين المعتمدة عن الجمهور. التحويل صفًا صفًا: صف تالف واحد لا
+       يُسقط القائمة كلها، وعلم المزامنة يُرفع بعد نجاح التحويل بس —
+       رفعه قبله كان يترك العدّاد على قائمة فارغة إن سقط التحويل. */
+    S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ return null; } }).filter(Boolean);
+    W4.adsSynced = true;
     return W4.ads;
   }).catch(function(e){ w4LogErr('ads', e); return []; }).then(function(){
     /* R35 F-Ads (D14/N36): the public list is built from GET
@@ -32800,8 +32838,9 @@ adminAds = function(){
   var pkgs = adPackages();
   var rep = W4.adReport;
   var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة: باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». كل إعلان يُدفع ثمنه عند إنشائه ولا يظهر قبل اعتماد المالك.</p>';
+  var subRev = subRevenue();
   h += '<div class="grid stat-grid">'
-    + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر')
+    + statCard('wallet', 'إيرادات الاشتراكات', subRev == null ? '…' : egp(subRev), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر')
     + statCard('tag', 'إيرادات الإعلانات', rep ? egp(Number(rep.approvedCampaignsRevenue) || 0) : '…', 'مجموع أسعار الحملات المعتمدة الحية — قيد المراجعة والمرفوضة = صفر')
     + statCard('chart', 'مشاهدات / نقرات الإعلانات', rep ? (fmt(rep.totalImpressions || 0) + ' / ' + fmt(rep.totalClicks || 0)) : '…', 'من المنصة — كل المشاهدات والنقرات المسجلة')
     + '</div>';
@@ -42883,7 +42922,7 @@ function wfinRerender(view){
        (stats) وقسم «العمولات والمتابعة» (comm) يعرضان أرقامًا من الرد
        نفسه (متابعة المبيعات من byProduct)، فإعادة العرض عند اكتمال
        التحميل واجبة في الحالتين وإلا بقيت «جاري تحميل…» للأبد. */
-    if(view === 'owner' && typeof adminTab !== 'undefined' && (adminTab === 'stats' || adminTab === 'comm')) render();
+    if(view === 'owner' && typeof adminTab !== 'undefined' && (adminTab === 'stats' || adminTab === 'comm' || adminTab === 'adscamp')) render();
     else if(view === 'budget' && typeof adminTab !== 'undefined' && adminTab === 'budget') render();
     else if((view === 'customer' || view === 'vendor' || view === 'courier') && typeof render === 'function') render();
   }catch(e){}
