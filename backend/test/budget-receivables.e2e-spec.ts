@@ -2,10 +2,9 @@
 //
 // Real HTTP against $API_BASE (default http://localhost:3000).
 // The local API must be running with a seeded DB (SEED=true), exactly
-// like fix-r2-finance.e2e-spec.ts, AND with
-// ~/workspace/diarb-negm-test/finish-32-2026-12-08/budget-receivables/sim-merge.sql
-// applied after boot (merge simulation: sibling-branch tables/columns
-// for employee commissions + salary/rent categories — see REPORT §2).
+// like fix-r2-finance.e2e-spec.ts.
+// (عمولة الموظف والراتب المجدول يُزرعان في beforeAll بالـ APIs
+// الحقيقية — كانا يأتيان من sim-merge.sql قبل دمج الفروع.)
 // Every test builds its own fresh customer/orders/booking, so it is
 // safe to run alongside the other e2e specs (fresh DB per run).
 //
@@ -153,6 +152,30 @@ describe('budget-receivables (ليه وعليه)', () => {
     courier = { ...courierUser, courierId: reg.body.id as string };
 
     // (أ) طلب مدفوع يبقى مباعًا — أساس عمولة الموظف (120 × 2%).
+    // عمولة موظف + راتب مجدول: كانا يأتيان من sim-merge.sql خارجي
+    // قبل دمج الفروع الشقيقة؛ دلوقتي يُزرعان بالـ APIs الحقيقية
+    // (موظف بنسبة 2% جالب للمطعم + مصروف رواتب 5000 بعد 5 أيام).
+    const emp = await req('POST', '/admin/employees/with-user', owner, {
+      phone: `011${Math.floor(10000000 + Math.random() * 89999999)}`,
+      fullName: 'موظف مستحقات اختبار', jobTitle: 'موظف مبيعات',
+    });
+    expect([200, 201]).toContain(emp.status);
+    const empId = emp.body.employee.id as string;
+    expect(empId).toBeTruthy();
+    const rate = await req('PATCH', `/admin/employees/${empId}/commission-rate`, owner, { ratePercent: 2 });
+    expect([200, 201]).toContain(rate.status);
+    const rec = await req('PATCH', `/admin/vendors/${restaurant.vendor.id}/recruiter`, owner, { employeeId: empId });
+    expect([200, 201]).toContain(rec.status);
+    const cats = await get('/finance/expense-categories', owner);
+    expect(cats.status).toBe(200);
+    const salCat = (cats.body as any[]).find((c) => c.name === 'رواتب الموظفين');
+    expect(salCat).toBeTruthy();
+    const salDate = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+    const sal = await req('POST', '/finance/expenses', owner, {
+      date: salDate, label: 'رواتب مجدولة اختبار مستحقات', amount: 5000, categoryId: salCat.id,
+    });
+    expect([200, 201]).toContain(sal.status);
+
     await makePaidOrder(customer.token, vTok, restaurant.vendor.id, restaurant.product.id, 'A');
 
     // (ب) طلب COD: تأكيد التاجر → مهمة توصيل → المندوب يقبل → يسلّم.
@@ -162,7 +185,7 @@ describe('budget-receivables (ليه وعليه)', () => {
     // COD بلا إيصال: التاجر يقبل الطلب بـ PATCH status=confirmed
     // (confirm-payment مسار الأونلاين ويشترط إيصالًا معلّقًا) —
     // القبول يضع الطلب في مجمع التوصيل، ويبقى pending_cod.
-    const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, { status: 'confirmed' });
+    const codConf = await req('PATCH', `/orders/${cod.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
     expect([200, 201]).toContain(codConf.status);
     expect(codConf.body.paymentStatus).toBe('pending_cod');
     expect(codConf.body.status).toBe('confirmed');
@@ -172,7 +195,17 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect(job).toBeTruthy();
     const acc = await req('POST', `/deliveries/${job.id}/accept`, courier.token, {});
     expect([200, 201]).toContain(acc.status);
-    const del = await req('PATCH', `/deliveries/${job.id}/status`, courier.token, { status: 'delivered' });
+    // مراحل بطاقة المهمة (أحمد 2026-12-08): قبول ← استلام ← على
+    // الطريق ← «تم التسليم» تطلب كود العميل، والتأكيد بالكود يُتمّ
+    // التسليم (القفز المباشر لـ delivered صار 400 — توقع هارنس قديم).
+    for (const stage of ['picked_up', 'on_way', 'delivered']) {
+      const st = await req('PATCH', `/deliveries/${job.id}/status`, courier.token, { status: stage });
+      expect([200, 201]).toContain(st.status);
+    }
+    const mine = await get('/deliveries/my-orders', customer.token);
+    const code = String((mine.body as any[]).find((d) => d.id === job.id)?.deliveryCode);
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const del = await req('POST', `/deliveries/${job.id}/confirm-code`, customer.token, { code });
     expect([200, 201]).toContain(del.status);
     expect(del.body.status).toBe('delivered');
 
@@ -256,7 +289,7 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect(comm).toBeTruthy();
     expect(Number(comm.amount)).toBeCloseTo(4.8, 2);
     expect(comm.creditorName).toBeTruthy();
-    // راتب مجدول (محاكاة الدمج): 5000 بعد 5 أيام.
+    // راتب مجدول: 5000 بعد 5 أيام.
     const sal = d.dueFromUs.items.find((i: any) => i.kind === 'salary_rent');
     expect(sal).toBeTruthy();
     expect(Number(sal.amount)).toBe(5000);
@@ -273,7 +306,7 @@ describe('budget-receivables (ليه وعليه)', () => {
     expect(Number(d.totals.net)).toBeCloseTo(Number(d.totals.dueToUs) - Number(d.totals.dueFromUs), 2);
     expect(d.totals.countToUs).toBe(d.dueToUs.items.length);
     expect(d.totals.countFromUs).toBe(d.dueFromUs.items.length);
-    // محاكاة الدمج مطبقة: بلا فجوات، وملاحظتا التنسيق موجودتان.
+    // النموذجان مدمجان: بلا فجوات، وملاحظتا التنسيق موجودتان.
     expect(d.gaps).toEqual([]);
     expect(d.notes.map((n: any) => n.code).sort()).toEqual(['installment_model', 'refund_loop']);
   });
@@ -373,9 +406,13 @@ describe('budget-receivables (ليه وعليه)', () => {
     const r = await get('/finance/report', owner);
     expect(r.status).toBe(200);
     const t = r.body.totals;
+    // عمولة الموظفين مصروف قائمة دخل (قرار أحمد 2026-12-08 23:09)
+    // — المعادلة تشملها بعد دمج نموذج الإحالة.
+    expect(Number(t.employeeCommission)).toBeCloseTo(4.8, 2);
     expect(Number(t.profit)).toBeCloseTo(
       Number(t.paid) + Number(t.subscription) + Number(t.adRevenue)
-      - Number(t.commission) - Number(t.refunded) - Number(t.costs),
+      - Number(t.commission) - Number(t.refunded) - Number(t.costs)
+      - Number(t.employeeCommission ?? 0),
       2,
     );
   });

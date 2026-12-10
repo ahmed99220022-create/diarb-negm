@@ -3627,6 +3627,8 @@ export class FinanceController {
     return this.svc.setBudget(u, dto);
   }
 
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
   @Post('recurring-rules')
   createRecurringRule(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateRecurringRuleDto) {
     return this.svc.createRecurringRule(u, dto);
@@ -3639,6 +3641,8 @@ export class FinanceController {
     return this.svc.updateBudget(u, id, dto);
   }
 
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
   @Patch('recurring-rules/:id')
   updateRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string, @Body(new ValidationPipe({ whitelist: true })) dto: UpdateRecurringRuleDto) {
     return this.svc.updateRecurringRule(u, id, dto);
@@ -3651,6 +3655,8 @@ export class FinanceController {
     return this.svc.deleteBudget(u, id);
   }
 
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
   @Delete('recurring-rules/:id')
   deleteRecurringRule(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
     return this.svc.deleteRecurringRule(u, id);
@@ -3663,6 +3669,8 @@ export class FinanceController {
     return this.svc.copyBudgets(u, dto);
   }
 
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions('budget.manage')
   @Post('recurring-expenses/generate')
   generateRecurringExpenses(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: GenerateRecurringExpensesDto) {
     return this.svc.generateRecurringExpenses(u, dto);
