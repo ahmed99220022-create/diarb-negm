@@ -6320,7 +6320,7 @@ function vendorProducts(b){
   if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card"><div class="notice notice-red">نشاطك موقوف دلوقتي — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; }
   else if(ep ? !_canUpdateProd : !_canCreateProd){ h += '<section class="card form-card"><div class="notice notice-gold">ماعندكش صلاحية '+(ep?'تعديل':'إضافة')+' المنتجات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div></section>'; } else {
   h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل المنتج / الخدمة':'إضافة منتج أو خدمة جديدة')+'</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري. ارفع صورة من جهازك (كاميرا أو معرض أو ملفات) وهتظهر معاينتها قبل الحفظ — وإن لم ترفع صورة هنحط صورة افتراضية مناسبة للمنتج تلقائيًا، فمفيش منتج بيظهر بلا صورة. اختر «خدمة قابلة للحجز» لو العنصر حصة أو صيانة أو خدمة منزلية، و«منتج للبيع» لو بيتباع من السلة.</p>'
+    + '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري. ارفع صورة من جهازك (كاميرا أو معرض أو ملفات) وهتظهر معاينتها قبل الحفظ — وإن لم ترفع صورة هنحط صورة افتراضية مناسبة للمنتج لوحدنا، فمفيش منتج بيظهر بلا صورة. اختر «خدمة قابلة للحجز» لو العنصر حصة أو صيانة أو خدمة منزلية، و«منتج للبيع» لو بيتباع من السلة.</p>'
     + '<form onsubmit="saveProduct(event)">'
     + '<div class="form-grid">'
     + '<div class="field"><label for="pf-name">اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
