@@ -280,7 +280,7 @@ describe('fix-finance-reports-complete', () => {
     const items = (l.body as any).items as any[];
     const commRow = items.find((r) => r.id === commissionPaymentId);
     expect(commRow).toBeTruthy();
-    expect(commRow.kind).toBe('subscription');
+    expect(commRow.kind).toBe('commission');
     expect(String(commRow.label)).toMatch(/عمولة مسددة/);
     expect(Number(commRow.amount)).toBe(commissionPaidAmount);
   });
