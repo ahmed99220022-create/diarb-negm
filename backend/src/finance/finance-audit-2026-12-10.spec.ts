@@ -21,7 +21,7 @@ function financeSvc(over: Record<string, unknown>) {
     receipts: empty, orders: empty, bookings: empty, subPayments: empty,
     vendors: empty, adPayments: empty, ads: empty, refunds: empty,
     deliveries: empty, costs: empty, expenseCats: empty,
-    companyPayments: empty, companies: empty,
+    companyPayments: empty, companies: empty, couriers: empty,
     ...over,
   });
   return svc;

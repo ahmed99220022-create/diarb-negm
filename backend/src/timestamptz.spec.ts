@@ -77,7 +77,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // Product.lastStockoutAt) = 180.
     // + 1 for the restored F32 delivery rating prompt
     // (Order.reviewSubmittedAt) = 181.
-    expect(timestamptz).toBe(181);
+    // + 3 for VendorTeamInvitation.respondedAt/createdAt/updatedAt
+    // (idea1 vendor employees, 2026-12-10) = 184.
+    expect(timestamptz).toBe(184);
     await ds.destroy().catch(() => undefined);
   });
 });
