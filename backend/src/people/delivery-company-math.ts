@@ -14,6 +14,9 @@
 //   بوجود دفعة تغطيه (periodStart في ذلك الشهر).
 import { monthKey, monthBoundsOf, shiftMonthKey } from '../calendar';
 import { subscriptionAccrues, commissionAccrues } from '../commission';
+import { round2, commissionOf } from '../money';
+
+export { round2 };
 
 export type CompanyRateRow = {
   revenueModel: string | null;
@@ -41,10 +44,7 @@ export type CompanyPaymentRow = {
   periodEnd?: string | null;
 };
 
-// قرّب لجنيهين عشريين — نفس round2 في finance-buckets.
-export function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
+// التقريب العشري الموحّد في ../money.ts (R2-D102).
 
 /** هل الشركة قابلة للمحاسبة؟ نموذج موجود + مبلغ/نسبة أكبر من صفر
  *  في الجانب الذي يشمله النموذج. شركة 0 جنيه (اشتراك 0 أو عمولة 0%)
@@ -257,7 +257,7 @@ export function computeCompanyBilling(args: {
     const rate = commissionPercentAtDate(
       args.history, args.revenueModel, args.commissionPercent, d.deliveredAt,
     );
-    const commission = round2(Number(d.fee) * rate / 100);
+    const commission = commissionOf(Number(d.fee), rate);
     orders.push({
       deliveryId: d.id, orderId: d.orderId, orderNumber: d.orderNumber ?? null,
       courierId: d.courierId, courierName: d.courierName ?? null,

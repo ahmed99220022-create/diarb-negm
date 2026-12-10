@@ -15,6 +15,8 @@
 //    سعر الباقة الشهري الحالي). لا مصروفات قادمة مسجلة في النظام
 //    اليوم — انظر CASHFLOW_GAPS.
 
+import { round2 } from '../money';
+
 /** صف دفتر واحد — الحقول التي يحتاجها التجميع فقط. */
 export interface CashflowLedgerRow {
   date: string; // YYYY-MM-DD
@@ -83,9 +85,7 @@ export const CASHFLOW_GAPS: string[] = [
   'المتوقع يشمل الاشتراكات فقط: العمولات المستحقة على الطلبات غير مدرجة لأنها تتراكم مع البيع نفسه لا بتاريخ استحقاق ثابت.',
 ];
 
-function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
+// التقريب العشري الموحّد في ../money.ts (R2-D102).
 
 /** يوميات YYYY-MM-DD بين from وto (شاملًا الطرفين). */
 export function daysBetween(from: string, to: string): string[] {

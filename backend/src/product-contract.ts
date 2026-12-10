@@ -15,6 +15,8 @@
 //     يُخزَّن أبدًا كما أرسله العميل.
 // وحدة نقية بلا Nest/DB حتى تغطيها اختبارات وحدة مباشرة.
 
+import { round2 } from './money';
+
 export interface ProductContractInput {
   nameAr?: unknown;
   price?: unknown;
@@ -38,7 +40,8 @@ const MAX_PRICE = 99999999.99; // حد عمود decimal(10,2)
 
 /** تقريب لقرشين — نفس ما سيخزّنه العمود، فلا يمر سعر 0.001 فيُخزَّن 0.00. */
 export function roundPrice(v: number): number {
-  return Math.round(v * 100) / 100;
+  // نفس تقريب العمود العشري (R2-D102): النصف لأعلى كما في SQL.
+  return round2(v);
 }
 
 export function isDefaultProductImage(v: unknown): boolean {

@@ -18,6 +18,10 @@
 //    غير المدموج؛ خطاف الدمج في computeTotals أدناه).
 
 /** حُزم التقرير: مباع / معلّق / مسترد / ملغي. */
+import { round2, commissionOf } from '../money';
+
+export { round2, commissionOf };
+
 export type FinanceBucket = 'sold' | 'pending' | 'refunded' | 'cancelled';
 
 /** حالات الطلب المباعة (وصلت للتوريد أو اكتملت). */
@@ -117,10 +121,9 @@ export interface LineMoney {
   netSales: number;
 }
 
-// تقريب مبلغ لجنيهين عشريين — كل أموال التقارير تمر من هنا حتى لا تختلف الإجماليات بالقروش.
-export function round2(n: number): number {
-  return Math.round((Number(n) || 0) * 100) / 100;
-}
+// التقريب العشري الموحّد (R2-D102) في ../money.ts: النصف لأعلى
+// بعيدًا عن الصفر = ROUND(numeric,2) في PostgreSQL، والعمولة
+// تُقرَّب لكل سطر ثم تُجمع — 10.05 × 10% = 1.01 في كل سطح.
 
 // مال سطر طلب واحد: مدفوع/مورّد/معلّق/مسترد + عمولته — من حالته وطريقة دفعه.
 // تصحيح المرتجع السالب (2026-12-08 — رصيد التاجر = مبيعاته): paid هو
@@ -165,7 +168,7 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   const collected = Math.max(0, round2(paid - refunded));
   const commission = sold && o.commissionAccrues
     && (!cod ? isDirectPaymentMethod(o.paymentMethod) : o.status === 'delivered')
-    ? round2((collected * Number(o.commissionRate || 0)) / 100)
+    ? commissionOf(collected, Number(o.commissionRate || 0))
     : 0;
   return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }
@@ -302,7 +305,7 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
   const collected = Math.max(0, round2(paidForCommission - refunded));
   const commission = sold && (b.commissionAccrues ?? false)
     && (!cod ? isDirectPaymentMethod(b.paymentMethod) : b.status === 'completed')
-    ? round2((collected * Number(b.commissionRate || 0)) / 100)
+    ? commissionOf(collected, Number(b.commissionRate || 0))
     : 0;
   return { paid, supplied, hold, refunded, commission, gross: total, paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }

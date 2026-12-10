@@ -1253,7 +1253,7 @@ export class PeopleService {
         teamMemberId: teamByUser.get(c.userId)?.id ?? null,
         permissions: teamByUser.get(c.userId)?.permissions ?? [],
         deliveredCount: stats.get(c.id)?.count ?? 0,
-        deliveredFees: Math.round((stats.get(c.id)?.fees ?? 0) * 100) / 100,
+        deliveredFees: round2(stats.get(c.id)?.fees ?? 0),
       })),
     };
   }
@@ -3123,14 +3123,14 @@ export class PeopleService {
       // Refund loop — النزاع مال معلّق لسه مدين به التاجر، فيُحسب
       // مع المعلّق حتى يُحسم.
       if (r.status !== 'approved' && r.status !== 'cash_pending_admin' && r.status !== 'disputed') continue;
-      const remaining = Math.max(0, Math.round(
+      const remaining = Math.max(0, round2(
         walletEntries.filter((e) => e.refundRequestId === r.id)
-          .reduce((s, e) => s + Number(e.amount), 0) * 100,
-      ) / 100);
+          .reduce((s, e) => s + Number(e.amount), 0),
+      ));
       if (remaining <= 0) continue;
       const agg = pendingRefundsByVendor.get(r.vendorId) ?? { count: 0, total: 0 };
       agg.count += 1;
-      agg.total = Math.round((agg.total + remaining) * 100) / 100;
+      agg.total = round2(agg.total + remaining);
       pendingRefundsByVendor.set(r.vendorId, agg);
     }
     const globalCommissionPercent = parseGlobalCommissionRate((globalCfg as AppConfig | null)?.value);
@@ -3414,7 +3414,7 @@ export class PeopleService {
       commissionAccrued: commAccrues ? (ctx.commissionAccruedByVendor.get(v.id) ?? 0) : 0,
       commissionPaid: totalCommissionLifetime,
       commissionOwed: commAccrues
-        ? Math.max(0, Math.round(((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime) * 100) / 100)
+        ? Math.max(0, round2((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime))
         : 0,
       paidThisMonth: subPayments
         .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
@@ -3926,34 +3926,51 @@ export class PeopleService {
     const orders = await this.vendors.manager.getRepository(Order).find({
       where: { vendorId }, order: { createdAt: 'ASC' },
     });
-    // audit-decisions-6 — عمولة كل طلب على المحصّل منه بس (نفس
-    // قاعدة التجميع أعلاه): المدفوع بإجماليه، وCOD المسلَّم
-    // بإجماليه، وغير المدفوع صفر — فالطلبات غير المدفوعة تظهر
-    // بعمولة صفر بدل عمولة على الإجمالي.
-    const collectedOf = (o: Order): number => {
-      if (o.paymentStatus === 'refunded') return 0;
-      if (o.paymentStatus === 'paid') return Number(o.total ?? 0);
-      if ((o.paymentMethod === 'cash_on_delivery' || o.paymentMethod === 'cash_on_site') && o.status === 'delivered') return Number(o.total ?? 0);
-      return 0;
-    };
-    // R1-D301: تفصيلة الطلبات بنفس بوابة الاستحقاق ولقطة كل طلب —
-    // قسم غير مستحق عمولته 0 في التفصيلة كما في المستحق الكلي.
+    // R2-D101/D102 — تفصيلة كل طلب بنفس orderMoney حرفيًا كما
+    // التجميع أعلاه: العمولة على المحصّل الصافي (مدفوع − استرداد
+    // معتمد، فالجزئي 50 من 200 عمولته على 150) للمباع فقط،
+    // ومقرَّبة عشريًا للقرش (10.05 × 10% = 1.01) — لا نسخة
+    // محلية تتجاهل الاسترداد أو تنحرف بقرش عن المستحق الكلي.
     const detailCat = v.categoryId
       ? await this.vendors.manager.getRepository(Category).findOne({ where: { id: v.categoryId } }).catch(() => null)
       : null;
     const orderEligible = isOrderCategorySlug((detailCat as Category | null)?.slug ?? null);
+    const refundReqs = await this.refunds.find({ where: { vendorId } });
+    const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
+    const refundByOrder = new Map<string, { amount: number; originalTotal: number | null }>();
+    for (const r of refundReqs) {
+      if (!APPROVED.includes(r.status) || !r.orderId) continue;
+      const prev = refundByOrder.get(r.orderId);
+      refundByOrder.set(r.orderId, {
+        amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
+        originalTotal: prev?.originalTotal != null ? prev.originalTotal
+          : (r.originalTotal != null ? Number(r.originalTotal) : null),
+      });
+    }
+    const effectivePct = effectiveCommissionPercentForModel(
+      model, Number(v.commissionPercent ?? 0), v.commissionExplicit, ctx.globalCommissionPercent,
+    );
     const orderRows = orders
       .filter((o) => o.status !== 'cancelled')
       .map((o) => {
-        const oRate = o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : pct;
-        const oAccrues = o.commissionAccruesSnapshot != null
-          ? !!o.commissionAccruesSnapshot : commissionAccrues(model);
+        const refundEntry = refundByOrder.get(o.id);
+        const m = orderMoney({
+          status: o.status, paymentMethod: o.paymentMethod ?? null,
+          paymentStatus: o.paymentStatus, total: Number(o.total ?? 0),
+          subtotal: Number(o.subtotal ?? o.total ?? 0),
+          cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+          approvedRefundAmount: refundEntry?.amount ?? 0,
+          paidTotal: refundEntry?.originalTotal ?? undefined,
+          commissionRate: orderEligible
+            ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : effectivePct) : 0,
+          commissionAccrues: orderEligible
+            && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : commissionAccrues(model)),
+        });
         return {
           orderId: o.id,
           orderNumber: o.orderNumber,
           total: Number(o.total ?? 0),
-          commission: orderEligible && oAccrues
-            ? Math.round(collectedOf(o) * oRate) / 100 : 0,
+          commission: m.commission,
         };
       });
     return {
@@ -5031,18 +5048,18 @@ export class PeopleService {
       where: { vendorId, status: In(['pending', 'partial']) },
       order: { createdAt: 'ASC' },
     });
-    let remaining = Math.round(amount * 100) / 100;
+    let remaining = round2(amount);
     const applied: { statementId: string; applied: number; status: string }[] = [];
     for (const st of open) {
       if (remaining <= 0.009) break;
-      const due = Math.round((Number(st.amount) - Number(st.paidAmount)) * 100) / 100;
+      const due = round2(Number(st.amount) - Number(st.paidAmount));
       if (due <= 0.009) continue;
       const take = Math.min(due, remaining);
-      st.paidAmount = Math.round((Number(st.paidAmount) + take) * 100) / 100;
+      st.paidAmount = round2(Number(st.paidAmount) + take);
       st.status = st.paidAmount + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
       await this.commissionStatements.save(st);
-      applied.push({ statementId: st.id, applied: Math.round(take * 100) / 100, status: st.status });
-      remaining = Math.round((remaining - take) * 100) / 100;
+      applied.push({ statementId: st.id, applied: round2(take), status: st.status });
+      remaining = round2(remaining - take);
     }
     return applied;
   }
@@ -5065,7 +5082,7 @@ export class PeopleService {
       const row = rows[i] as any;
       if (!row || !commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) continue;
       if (v.status === 'pending' || v.status === 'rejected') continue;
-      const owedTotal = Math.round(Number(row.commissionOwed ?? 0) * 100) / 100;
+      const owedTotal = round2(Number(row.commissionOwed ?? 0));
       // تدقيق التقارير المالية (2026-12-10): الكشف الجديد بالمبلغ
       // غير المُكشَّف بعد بس — المستحق الكلي ناقص متبقي الكشوف
       // المفتوحة. قبل كده كل شهر كان بيكشف الرصيد كله من جديد،
@@ -5073,9 +5090,9 @@ export class PeopleService {
       const openSt = await this.commissionStatements.find({
         where: { vendorId: v.id, status: In(['pending', 'partial']) },
       });
-      const alreadyStatemented = Math.round(openSt.reduce(
-        (a, st) => a + Math.max(0, Number(st.amount) - Number(st.paidAmount)), 0) * 100) / 100;
-      const owed = Math.round((owedTotal - alreadyStatemented) * 100) / 100;
+      const alreadyStatemented = round2(openSt.reduce(
+        (a, st) => a + Math.max(0, Number(st.amount) - Number(st.paidAmount)), 0));
+      const owed = round2(owedTotal - alreadyStatemented);
       // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
       if (owed <= 0) { skippedZero++; continue; }
       const existing = await this.commissionStatements.findOne({ where: { vendorId: v.id, period } });
@@ -5175,7 +5192,7 @@ export class PeopleService {
     const escalatedStatements: string[] = [];
     const startOfDay = new Date(today + 'T00:00:00');
     for (const st of open) {
-      const remaining = Math.round((Number(st.amount) - Number(st.paidAmount)) * 100) / 100;
+      const remaining = round2(Number(st.amount) - Number(st.paidAmount));
       if (remaining <= 0.009) { skipped++; continue; }
       const v = await this.vendors.findOne({ where: { id: st.vendorId } });
       if (!v) { skipped++; continue; }
@@ -5672,7 +5689,7 @@ export class PeopleService {
           action: 'commission.receipt_already_settled', resourceType: 'subscription_payment_receipt',
           resourceId: r.id, resourceName: v?.nameAr ?? null, details: {
             vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null,
-            settledVia: 'commission.cash_paid', paidSinceSubmit: Math.round(paidSinceSubmit * 100) / 100,
+            settledVia: 'commission.cash_paid', paidSinceSubmit: round2(paidSinceSubmit),
           },
         }));
         // F32: via notify() — adds sender + best-effort push.

@@ -32,6 +32,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
+import { round2 } from '../money';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -2241,14 +2242,19 @@ export class AdminService {
     // دفاعًا (المرتجع لا عمولة عليه أصلًا؛ وصفوفه ملغاة عادةً).
     // المحصّل الصافي: المستلم الأصلي (لقطة الجزئي) ناقص الاسترداد
     // المعتمد — نفس orderMoney. rf = مجمع الاستردادات المعتمدة.
-    const collectedOrderTotalSql = `GREATEST(0, (CASE WHEN o."paymentStatus" = 'refunded' THEN 0 WHEN o."paymentStatus" = 'paid' THEN COALESCE(rf.orig, o.total) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
+    // R2-D101: المسترد جزئيًا (paymentStatus يبقى 'paid' الآن،
+    // وقديمًا 'refunded' مع حالة مسلَّمة) محصّله الصافي =
+    // المستلم الأصلي − المعتمد، والكلي يصفّر بنفس المعادلة.
+    const collectedOrderTotalSql = `GREATEST(0, (CASE WHEN o."paymentStatus" IN ('paid', 'refunded') THEN COALESCE(rf.orig, o.total) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
     const refundJoinSql = (idExpr: string) => `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
+    // R2-D102: ROUND لكل سطر قبل الجمع (10.05×10%=1.01) — نفس
+    // commissionOf في money.ts، فلا قرش يختلف بين API وSQL وCSV.
     // عمولة الحجز (تأجير السيارات): مباع + محصّل صافي (paidAmount −
     // مسترد) + أونلاين مباشر أو كاش مكتمل — نفس bookingMoney.
     // R1-D203/D301: عمولة الحجز لتأجير السيارات بس (نوع المورد
     // rental) — لقطة قديمة true على غيره لا تستحق. وعمولة الطلب
     // لأقسام البيع الستة بس (oc.slug في استعلام الطلبات).
-    const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100 ELSE 0 END`;
+    const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN ROUND(GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100, 2) ELSE 0 END`;
     const [unfTotal, unfSections, unfOrders] = await Promise.all([
       this.ds.query(`SELECT COUNT(*)::int AS total FROM bookings WHERE status <> 'cancelled'`) as Promise<{ total: number }[]>,
       this.ds.query(
@@ -2281,8 +2287,8 @@ export class AdminService {
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
-                COALESCE(SUM(CASE WHEN oc.slug IN ('restaurants','fashion','mobiles','pharmacies','supermarkets','shops') AND (${orderAccruesSql}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN (${collectedOrderTotalSql}) * (${orderPctSql}) / 100 ELSE 0 END) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
-                COALESCE(SUM(CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END), 0)::float AS refunds
+                COALESCE(SUM(CASE WHEN oc.slug IN ('restaurants','fashion','mobiles','pharmacies','supermarkets','shops') AND (${orderAccruesSql}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN ROUND((${collectedOrderTotalSql}) * (${orderPctSql}) / 100, 2) ELSE 0 END) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
+                COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
          LEFT JOIN categories oc ON oc.id::text = v."categoryId"
          ${refundJoinSql('"orderId" = o.id::text')}
@@ -2308,9 +2314,10 @@ export class AdminService {
       this.ds.query(
         `SELECT ${orderDay}::text AS d,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
-                COALESCE(SUM(CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END), 0)::float AS refunds,
+                COALESCE(SUM(COALESCE(rf.amt, CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END)), 0)::float AS refunds,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled' AND v."categoryId" = $7::text)::int AS rx
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+         ${refundJoinSql('"orderId" = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}
          GROUP BY d ORDER BY d`,
@@ -2517,6 +2524,13 @@ export class AdminService {
     }
     const byVendorArr = [...rows.values()].sort((a, b) =>
       (a.vendorName + a.categoryName).localeCompare(b.vendorName + b.categoryName, 'ar'));
+    // R2-D102: مجاميع المال للقرش — جمع float لقروش مقرَّبة لا
+    // يطبع 15.000000001 في JSON/CSV.
+    for (const r of byVendorArr) {
+      r.revenue = round2(r.revenue); r.commissions = round2(r.commissions);
+      r.refunds = round2(r.refunds); r.refundsOwed = round2(r.refundsOwed);
+      r.pendingOwed = round2(r.pendingOwed);
+    }
     // R35 (D-3) — `totals` is the exact sum of the byVendor rows.
     const totals = byVendorArr.reduce((t, r) => ({
       bookings: t.bookings + r.bookings, orders: t.orders + r.orders,
@@ -2524,6 +2538,9 @@ export class AdminService {
       refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
       pendingOwed: t.pendingOwed + r.pendingOwed,
     }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0 });
+    totals.revenue = round2(totals.revenue); totals.commissions = round2(totals.commissions);
+    totals.refunds = round2(totals.refunds); totals.refundsOwed = round2(totals.refundsOwed);
+    totals.pendingOwed = round2(totals.pendingOwed);
     // Fix round 23 (X2) / fix round 24 (Y1) — windowed aggregates over
     // the SAME filtered rows as `rows` above, bucketed by CREATION day
     // (dayStr(createdAt), Africa/Cairo) for both orders and bookings.
@@ -2557,6 +2574,7 @@ export class AdminService {
         else if (b.rtype === 'lesson') w.sections.lessons += b.bookings;
       });
     }
+    for (const w of [windows.today, windows.week, windows.all]) w.refunds = round2(w.refunds);
     return {
       total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
   }
@@ -2672,7 +2690,12 @@ export class AdminService {
       });
       for (const v of candidates) ensureVendor(v.id);
     }
-    for (const row of byVendor.values()) row.netDue = row.revenue - row.refundsOwed;
+    for (const row of byVendor.values()) {
+      row.revenue = round2(row.revenue); row.commissions = round2(row.commissions);
+      row.refunds = round2(row.refunds); row.refundsOwed = round2(row.refundsOwed);
+      row.pendingOwed = round2(row.pendingOwed);
+      row.netDue = round2(row.revenue - row.refundsOwed);
+    }
     const byVendorArr = [...byVendor.values()].sort((a, b) =>
       (a.vendorName + a.categoryName).localeCompare(b.vendorName + b.categoryName, 'ar'));
     // R35 (D-3) — `totals` is the exact sum of the byVendor rows.
@@ -2683,6 +2706,9 @@ export class AdminService {
       pendingOwed: t.pendingOwed + r.pendingOwed,
       netDue: t.netDue + r.netDue,
     }), { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 });
+    totals.revenue = round2(totals.revenue); totals.commissions = round2(totals.commissions);
+    totals.refunds = round2(totals.refunds); totals.refundsOwed = round2(totals.refundsOwed);
+    totals.pendingOwed = round2(totals.pendingOwed); totals.netDue = round2(totals.netDue);
     // R65 — the same sums broken down per revenue model.
     const byModel: Record<string, { vendorCount: number; revenue: number; orders: number; bookings: number; commissions: number; refunds: number; refundsOwed: number; pendingOwed: number; netDue: number }> = {
       subscription: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 },

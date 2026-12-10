@@ -45,6 +45,7 @@
 // - تسوية تاجر بانتظار الصرف: Settlement بحالة 'review' وصافٍ > 0
 //   (إضافة موثقة: سجل قائم على main، والمنصة مدينة به للتاجر).
 import { round2, isSoldOrderStatus } from './finance-buckets';
+import { commissionOf } from '../money';
 import { unpaidMonths, priceAtMonth } from '../people/subscription-math';
 import { subscriptionAccrues } from '../commission';
 
@@ -361,7 +362,7 @@ export function employeeCommissionDue(input: EmployeeCommissionDueInput): Receiv
     const v = touch(o.vendorId);
     const total = round2(Number(o.total) || 0);
     v.executedTotal = round2(v.executedTotal + total);
-    v.commission = round2(v.commission + (total * rate) / 100);
+    v.commission = round2(v.commission + commissionOf(total, rate));
   }
   for (const r of input.refunds) {
     const day = dayKey(r.at);
@@ -371,7 +372,7 @@ export function employeeCommissionDue(input: EmployeeCommissionDueInput): Receiv
     const v = touch(r.vendorId);
     const amount = round2(Number(r.amount) || 0);
     v.refundedTotal = round2(v.refundedTotal + amount);
-    v.commission = round2(v.commission - (amount * rate) / 100);
+    v.commission = round2(v.commission - commissionOf(amount, rate));
   }
   const vendors = [...perVendor.entries()]
     .map(([vendorId, v]) => ({
