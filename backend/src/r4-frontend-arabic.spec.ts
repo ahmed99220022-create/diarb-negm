@@ -291,12 +291,26 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
 
   it('تغطية إجراءات التدقيق: كل أكواد الباكند الفعلية عربية', () => {
     // استخراج الأكواد الفعلية من الباكند كما تُكتب في سجل التدقيق:
-    // action: 'x.y' + مساعدات log/audit + ternary + vendor.${status}
+    // action: 'x.y' + مساعدات log/audit + ternary + تعدادات القوالب
+    // الديناميكية الستة كاملة (D451 دلتا2): كل قالب action: `...`
+    // في الباكند يجب أن يكون واحدًا منها (حارس أسفل)، وقيمه
+    // القابلة للوصول من التحقق/الاتحادات/DTO مزروعة هنا كلها:
+    // vendor.${status} اتحاد VendorStatus، user.${status} تحقق
+    // setUserStatus (active/suspended/banned)، canReview/canAds
+    // allow/deny، report.${dto.action} ‏@IsIn، courier.${status}
+    // اتحاد CourierStatus شاملًا pending_approval الكامنة.
     const root = path.join(__dirname);
     const codes = new Set<string>([
       'vendor.pending', 'vendor.approved', 'vendor.rejected',
       'vendor.suspended', 'user.login',
+      'user.active', 'user.suspended', 'user.banned',
+      'user.canReview.allow', 'user.canReview.deny',
+      'user.canAds.allow', 'user.canAds.deny',
+      'report.ban', 'report.disable', 'report.dismiss',
+      'courier.pending_approval', 'courier.approved',
+      'courier.rejected', 'courier.suspended',
     ]);
+    const templates = new Set<string>();
     const walk = (dir: string) => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, e.name);
@@ -315,12 +329,29 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
               if (m[2]) codes.add(m[2]);
             }
           }
+          // أي قالب تدقيق ديناميكي جديد بلا تعداد مزروع يفشل هنا
+          const tre = /action:\s*`([^`]+)`/g;
+          let tm: RegExpExecArray | null;
+          while ((tm = tre.exec(src))) templates.add(tm[1]);
         }
       }
     };
     walk(root);
-    // عند كتابة D451: 203 أكواد (المراجعة عدّت 142 بنمط أضيق)
-    expect(codes.size).toBeGreaterThanOrEqual(200);
+    // القوالب الديناميكية الستة المعروفة فقط — قالب سابع يعني
+    // تعدادًا جديدًا يجب زرعه أعلاه وتسميته قبل أن يمر الاختبار
+    expect([...templates].sort()).toEqual([
+      'courier.${status}',
+      'report.${dto.action}',
+      'user.${status}',
+      'user.canAds.${canAds ? \'allow\' : \'deny\'}',
+      'user.canReview.${canReview ? \'allow\' : \'deny\'}',
+      'vendor.${status}',
+    ]);
+    // D451 دلتا2: 217 كودًا محروسًا (216 قابلًا للوصول +
+    // courier.pending_approval الكامنة) — الاستخراج الحرفي وحده
+    // كان 203، و14 كود قالب لم تكن فيه (9 بلا تسمية + user.suspended
+    // وcourier.approved/rejected/suspended بتسمية لكن بلا حارس)
+    expect(codes.size).toBeGreaterThanOrEqual(217);
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);
@@ -339,6 +370,25 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       .toBe('حجز مبلغ كاش — استرداد');
     expect(fns.actionLabelAr('vendor_team.invitation_sent'))
       .toBe('إرسال دعوة — فريق النشاط');
+    // أكواد القوالب الديناميكية التي سقطت generic في مراجعة دلتا D451
+    expect(fns.actionLabelAr('user.active')).toBe('تفعيل الحساب — مستخدم');
+    expect(fns.actionLabelAr('user.banned')).toBe('حظر الحساب — مستخدم');
+    expect(fns.actionLabelAr('user.canReview.allow'))
+      .toBe('السماح بالتقييمات — مستخدم');
+    expect(fns.actionLabelAr('user.canReview.deny'))
+      .toBe('منع التقييمات — مستخدم');
+    expect(fns.actionLabelAr('user.canAds.allow'))
+      .toBe('السماح بنشر الإعلانات — مستخدم');
+    expect(fns.actionLabelAr('user.canAds.deny'))
+      .toBe('منع نشر الإعلانات — مستخدم');
+    expect(fns.actionLabelAr('report.ban'))
+      .toBe('حظر الإعلان المُبلَّغ عنه — بلاغ');
+    expect(fns.actionLabelAr('report.disable'))
+      .toBe('تعطيل النشاط المُبلَّغ عنه — بلاغ');
+    expect(fns.actionLabelAr('report.dismiss'))
+      .toBe('تجاهل البلاغ دون إجراء — بلاغ');
+    expect(fns.actionLabelAr('courier.pending_approval'))
+      .toBe('بانتظار الاعتماد — مسؤول توصيل');
     // المجهول وحده يبقى generic آمنًا بلا كود خام
     expect(fns.actionLabelAr('future.thing')).toBe('إجراء مسجل');
     expect(fns.statusLabelAr('receipt_submitted')).toBe('تم إرسال الإيصال');
