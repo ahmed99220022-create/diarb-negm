@@ -133,11 +133,17 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     expect(company.vendorId).toBe(companyVendor.id);
     expect(company.ownerUserId).toBe(companyOwner.id);
     expect(company.revenueModel ?? null).toBeNull();
-    // فوترة شركة منفصلة فوق محاسبة النشاط = مزدوجة، مرفوضة.
+    // R1-D302: الشركة المرتبطة تُفوتر بعمولة أجرة التوصيل بشروط
+    // الشركة (ضبطها مسموح)، واشتراكها الشهري صفر دائمًا لأن
+    // اشتراكها هو اشتراك النشاط — ضبط اشتراك >0 مرفوض.
     const dbl = await req('PATCH', `/admin/delivery-companies/${company.id}`, admin, {
       revenueModel: 'commission', commissionPercent: 10,
     });
-    expect(dbl.status).toBe(400);
+    expect([200, 201]).toContain(dbl.status);
+    const subDbl = await req('PATCH', `/admin/delivery-companies/${company.id}`, admin, {
+      revenueModel: 'subscription', amountMonthly: 100,
+    });
+    expect(subDbl.status).toBe(400);
     const view = await req('GET', `/vendors/${companyVendor.id}/delivery-company`, companyOwner.token);
     expect(view.status).toBe(200);
     expect(view.body.company.id).toBe(company.id);
@@ -295,11 +301,11 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     expect(st.body.totals.deliveredCount).toBe(1);
     expect(st.body.totals.feesEarned).toBeCloseTo(fee, 2);
     expect(st.body.totals.cashHeldOwed).toBeCloseTo(Number(order.total), 2);
-    // كشف الشركة المربوطة: غير قابلة للفوترة لوحدها، وتوصيلة الحر
-    // مش فيها أصلًا.
+    // R1-D302: كشف الشركة المرتبطة قابل للفوترة بعمولة الأجرة،
+    // وتوصيلة الحر مش فيها أصلًا.
     const billing = await req('GET', `/admin/delivery-companies/${company.id}/billing`, admin);
     expect(billing.status).toBe(200);
-    expect(billing.body.billable).toBe(false);
+    expect(billing.body.billable).toBe(true);
     const orderLines = billing.body.commission?.orders ?? [];
     expect(orderLines.some((l: any) => l.courierId === join.body.id)).toBe(false);
     // تقرير المالك: الحر في قسمه المنفصل بأرقام كشفه، وشغل الشركة
