@@ -94,13 +94,13 @@ jobs:
         run: node --check frontend/sw.js
 
   e2e:
-    name: Jest e2e shard ${{ matrix.shard }}/4
+    name: Jest e2e shard ${{ matrix.shard }}/16
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     services:
       postgres:
         image: postgres:16
@@ -142,7 +142,7 @@ jobs:
             echo "skipping shard ${{ matrix.shard }} (single-suite mode)"
             exit 0
           fi
-          bash .github/ci/run-e2e.sh ${{ matrix.shard }} 4
+          bash .github/ci/run-e2e.sh ${{ matrix.shard }} 16
       - name: Upload e2e logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -151,6 +151,33 @@ jobs:
           path: /tmp/dn-ci-logs
           retention-days: 7
           if-no-files-found: ignore
+
+  # Sequential aggregator (not a test job): verifies the 16 shards together
+  # covered every suite exactly once (security-finish once/last) and sums
+  # the per-suite TSV rows. 18 jobs run in parallel on push (unit +
+  # frontend + 16 e2e), 19 with Python FULL; with this summary the
+  # workflow total is 20 jobs max. 16 shards = max useful parallelism
+  # measured on run 48644989120 (per-shard setup 32-48s; slowest suite
+  # recurring-orders 156.6s floors any shard containing it).
+  summary:
+    name: E2e summary (coverage + totals)
+    needs: [e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download e2e shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-logs-shard*
+          path: summary-input
+          merge-multiple: true
+      - name: Verify coverage and aggregate results
+        env:
+          ONLY_SUITE: ${{ inputs.only_e2e_suite }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: bash .github/ci/run-summary.sh summary-input 16
 
   python-full:
     name: Python FULL (test-e2e.py)

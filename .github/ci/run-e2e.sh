@@ -6,6 +6,15 @@
 # Usage: run-e2e.sh <shard_index> <shard_count>
 # ONLY_SUITE=<name> runs a single suite (debugging / targeted re-check).
 # Adapted from the round-4 regression harness run-e2e.sh.
+# Also writes, into $LOG_DIR (uploaded as the shard artifact):
+#   assigned-shard<SHARD>.txt — suites assigned to this shard, run order
+#   results-shard<SHARD>.tsv  — one row per suite:
+#     suite<TAB>exit<TAB>passed<TAB>failed<TAB>total<TAB>seconds
+#     total = passed+failed (executed tests; Jest "skipped" stays in the
+#     raw Tests: line in e2e-summary-shard<SHARD>.txt, not in the TSV).
+#     BOOT-FAIL / no-Tests-line rows: exit!=0 with zero counts.
+# The summary job verifies these with verify_shards.py (union complete,
+# no duplicates/drops, security-finish once/last, one row per suite).
 set -u
 SHARD="${1:-0}"
 SHARDS="${2:-1}"
@@ -32,6 +41,10 @@ HASH="$(node -e "require('bcrypt').hash(process.env.LEGACY_PASSWORD,10).then(h=>
 
 ALL="$(ls test/*.e2e-spec.ts | xargs -n1 basename | sed 's/\.e2e-spec\.ts$//' | grep -v '^security-finish$' | sort)"
 if [ -n "${ONLY_SUITE:-}" ]; then
+  if [ ! -f "test/$ONLY_SUITE.e2e-spec.ts" ]; then
+    echo "ONLY_SUITE=$ONLY_SUITE: test/$ONLY_SUITE.e2e-spec.ts does not exist" >&2
+    exit 1
+  fi
   SUITES="$ONLY_SUITE"
 else
   SUITES=""
@@ -43,6 +56,13 @@ else
   if [ "$SHARD" -eq $((SHARDS - 1)) ]; then SUITES="$SUITES security-finish"; fi
 fi
 echo "shard $SHARD/$SHARDS suites:$SUITES"
+# Assigned list in run order (full mode; in ONLY_SUITE mode this shard's
+# single suite — the summary job treats that run as partial, not a gate).
+printf '%s\n' $SUITES > "$LOG_DIR/assigned-shard$SHARD.txt"
+RESULTS="$LOG_DIR/results-shard$SHARD.tsv"
+printf 'suite\texit\tpassed\tfailed\ttotal\tseconds\n' > "$RESULTS"
+# Seconds between two `date +%s.%N` stamps, plain ASCII decimal.
+elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
 
 "$SCRIPT_DIR/stack.sh" start-storage
 SUMMARY="$LOG_DIR/e2e-summary-shard$SHARD.txt"
@@ -51,8 +71,10 @@ FAILED=""
 PASSED=0
 for s in $SUITES; do
   echo "=== $s $(date -u +%H:%M:%S) UTC"
+  t0="$(date +%s.%N)"
   if ! "$SCRIPT_DIR/stack.sh" fresh "$E2E_DB_NAME" > "$LOG_DIR/$s.boot.log" 2>&1; then
     echo "$s BOOT-FAIL" | tee -a "$SUMMARY"
+    printf '%s\t1\t0\t0\t0\t%s\n' "$s" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
     tail -n 20 "$LOG_DIR/$s.boot.log"
     FAILED="$FAILED $s(boot)"
     continue
@@ -67,7 +89,17 @@ for s in $SUITES; do
   if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" start-storage; fi
   line="$(grep -E '^Tests:' "$LOG_DIR/$s.log" | tail -1)"
   echo "$s exit=$code $line" | tee -a "$SUMMARY"
-  if [ $code -ne 0 ]; then
+  t_passed="$(printf '%s' "$line" | grep -oE '[0-9]+ passed' | grep -oE '^[0-9]+' || true)"
+  t_failed="$(printf '%s' "$line" | grep -oE '[0-9]+ failed' | grep -oE '^[0-9]+' || true)"
+  t_passed="${t_passed:-0}"; t_failed="${t_failed:-0}"
+  t_total=$((t_passed + t_failed))
+  row_exit="$code"
+  # A zero-count row is only sound as a failure (verify_shards.py rejects
+  # exit=0/total=0): Jest crashed without a Tests: line, or ran nothing.
+  if [ "$t_total" -eq 0 ] && [ "$row_exit" -eq 0 ]; then row_exit=1; fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$row_exit" "$t_passed" "$t_failed" \
+    "$t_total" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
+  if [ $code -ne 0 ] || [ "$row_exit" -ne 0 ]; then
     FAILED="$FAILED $s"
     tail -n 40 "$LOG_DIR/$s.log"
   else
