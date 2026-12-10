@@ -7770,7 +7770,7 @@ function setMonthsActive(bizId, months){
   saveState(); render();
   toast('تم تحديث مدة نشاط «'+b.name+'» إلى '+m+' شهر.');
 }
-/* R4-D427: رفع مستند التوثيق غير متاح حاليًا — بصدق، بلا نجاح كاذب.
+/* R4-D427: رفع مستند التوثيق غير متاح دلوقتي — بصدق، بلا نجاح كاذب.
    العقد الحالي لا يدعم رفعًا آمنًا: POST /uploads/photo يقبل صورًا فقط
    (jpeg/png/webp ≤5MB) ويضعها في دلو Supabase عام (public) برابط عام،
    ومستندات التوثيق (بطاقة/سجل تجاري) حسّاسة لا يجوز وضعها برابط عام؛
@@ -7835,7 +7835,7 @@ function vendorTrustBoxHTML(b){
     + '<div class="kv"><span>شارتك الحالية</span><b>'+esc(def.label)+'</b></div>'
     + '<div class="kv"><span>الهاتف موثَّق</span><b>'+(t.criteria.phoneVerified ? 'نعم ✓' : 'لا — اطلب من الإدارة توثيقه بعد التحقق')+'</b></div>'
     + '<div class="kv"><span>بيانات النشاط مكتملة</span><b>'+(trustDocsComplete(b) ? 'نعم ✓' : 'لا — أكمل الوصف وساعات العمل وطريقة دفع على طول واحدة على الأقل')+'</b></div>'
-    + '<div class="kv"><span>المستندات معتمَدة</span><b>'+(t.criteria.docsApproved ? 'نعم ✓' : (pendingDocs ? pendingDocs+' مستند قيد المراجعة' : 'لا — رفع المستندات غير متاح حاليًا'))+'</b></div>'
+    + '<div class="kv"><span>المستندات معتمَدة</span><b>'+(t.criteria.docsApproved ? 'نعم ✓' : (pendingDocs ? pendingDocs+' مستند قيد المراجعة' : 'لا — رفع المستندات غير متاح دلوقتي'))+'</b></div>'
     + '<div class="kv"><span>شكاوى مفتوحة على نشاطك</span><b>'+trustOpenComplaints(b.id)+'</b></div>'
     + '<div class="kv"><span>مدة النشاط</span><b>'+(t.criteria.monthsActive||0)+' شهر</b></div>'
     + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span><b>رفع مستندات التوثيق غير متاح دلوقتي</b> — مش مطلوب منك تبعت أي مستند (بطاقة أو سجل تجاري) من هنا، ومفيش حاجة هتتبعت للإدارة من الصفحة دي. أول ما تتوفر طريقة رفع آمنة هنعلن عنها هنا.</span></div>';
