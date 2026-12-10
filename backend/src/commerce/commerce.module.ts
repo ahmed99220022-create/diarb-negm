@@ -3986,6 +3986,17 @@ export class CommerceService {
    *  - إشعار (جرس + push عبر notify) لصاحب النشاط بكل تعديل، وسجل
    *    تدقيق 'order.edited' + سطر في سجل حالة الطلب. */
   async editOrder(orderId: string, user: AuthedUser, dto: EditOrderDto) {
+    // R3-D131 — serialised on the SAME per-order key as receipt
+    // submit/confirm/reject/cancel: an edit racing a receipt
+    // decision can no longer pass its guard on a pre-decision read
+    // and then write a new total (or stale status columns) over a
+    // confirmed receipt. One consistent outcome: edit-first (the
+    // receipt then submits against the edited total) or
+    // receipt-first (the edit re-reads the decided state and 409s).
+    return runReceiptSerialized([`order:${orderId}`],
+      () => this.editOrderLocked(orderId, user, dto));
+  }
+  private async editOrderLocked(orderId: string, user: AuthedUser, dto: EditOrderDto) {
     // R3-D201: نفس حد الكمية الموحّد في تعديل الطلب.
     for (const it of dto.items ?? []) {
       if (!quantityWithinLimit(it.quantity)) {
@@ -4025,7 +4036,6 @@ export class CommerceService {
       seen.add(k);
     }
     const oldSubtotal = Number(o.subtotal);
-    const oldTotal = Number(o.total);
     const oldLines = oldItems.map((i) => ({ productId: i.productId, name: i.nameSnapshot, quantity: i.quantity, size: i.size ?? null }));
     // رسوم التوصيل تُعاد حسابها من مكان الطلب (طلبات غير مجمّعة فقط —
     // المجموعة رسومها ملك المجموعة، انظر أدناه).
@@ -4034,8 +4044,28 @@ export class CommerceService {
     const updated = await this.ds.transaction(async (tx) => {
       // الكيانات داخل المعاملة تُحمَّل من مديرها نفسه — لا كيانات
       // محمّلة خارجها — حتى لا يرفض TypeORM الحفظ/الحذف.
-      const orderInTx = await tx.findOneOrFail(Order, { where: { id: o.id } });
+      // R3-D131 — lock the order row and re-run the edit guard on
+      // the LOCKED fresh state before any mutation (multi-instance
+      // backstop to the in-process serialisation above): a receipt
+      // submitted/confirmed after the pre-check above blocks the
+      // edit with the same Arabic 409 instead of being overwritten.
+      const orderInTx = await tx.findOneOrFail(Order, {
+        where: { id: o.id }, lock: { mode: 'pessimistic_write' },
+      });
+      const freshBlock = orderEditBlockReason({
+        status: orderInTx.status, paymentStatus: orderInTx.paymentStatus,
+        receiptStatus: orderInTx.receiptStatus ?? null,
+        walletCreditApplied: Number(orderInTx.walletCreditApplied ?? 0),
+      });
+      if (freshBlock) throw new ConflictException(freshBlock.message);
+      if (orderInTx.userId !== user.id) {
+        throw new ForbiddenException('Only the customer who placed the order can edit it');
+      }
+      const lockedOldTotal = Number(orderInTx.total);
       const oldInTx = await tx.find(OrderItem, { where: { orderId: o.id } });
+      if (!oldInTx.length) {
+        throw new BadRequestException('طلبات الروشتة بلا أصناف يحدد سعرها الصيدلي — لا يمكن تعديل أصنافها هنا');
+      }
       const oldByKey = new Map(oldInTx.map((i) => [keyOf(i.productId, i.size), i]));
       // تحقق أولًا من كل البنود الجديدة (منتج من نفس التاجر + مقاس
       // صحيح + مخزون كافٍ للزيادة) قبل أي تغيير في المخزون.
@@ -4096,12 +4126,12 @@ export class CommerceService {
       // الجديد؛ لو لم يعد صالحًا (انتهى/تعطّل بعد الإنشاء) يُحفَظ
       // الخصم الممنوح أصلًا م capped بالـ subtotal الجديد.
       let discount = 0;
-      if (o.couponCode) {
+      if (orderInTx.couponCode) {
         try {
-          const { discount: d } = await this.coupons.resolveForOrder(o.couponCode, subtotal, v.id);
+          const { discount: d } = await this.coupons.resolveForOrder(orderInTx.couponCode, subtotal, v.id);
           discount = d;
         } catch {
-          discount = Math.min(Number(o.discount ?? 0), subtotal);
+          discount = Math.min(Number(orderInTx.discount ?? 0), subtotal);
         }
       }
       orderInTx.subtotal = subtotal;
@@ -4113,10 +4143,10 @@ export class CommerceService {
       }
       await tx.save(orderInTx);
       await tx.save(tx.create(OrderStatusHistory, {
-        orderId: o.id, status: o.status, changedBy: user.id,
-        note: `العميل عدّل الطلب — الإجمالي من ${oldTotal} إلى ${Number(orderInTx.total)} جنيه`,
+        orderId: o.id, status: orderInTx.status, changedBy: user.id,
+        note: `العميل عدّل الطلب — الإجمالي من ${lockedOldTotal} إلى ${Number(orderInTx.total)} جنيه`,
       }));
-      return { order: orderInTx, subtotal, discount };
+      return { order: orderInTx, subtotal, discount, oldTotal: lockedOldTotal };
     });
     // طلبات المجموعة: أرجل رسوم المجموعة تُعاد حسابها بعد التعديل.
     if (o.deliveryGroupId) await this.repriceGroupLegs(updated.order);
@@ -4126,14 +4156,14 @@ export class CommerceService {
       resourceId: o.id, resourceName: o.orderNumber,
       details: {
         orderNumber: o.orderNumber, oldSubtotal, newSubtotal: updated.subtotal,
-        oldTotal, newTotal: Number(updated.order.total),
+        oldTotal: updated.oldTotal, newTotal: Number(updated.order.total),
         oldItems: oldLines,
         newItems: dto.items.map((i) => ({ productId: i.productId, quantity: i.quantity, size: (i.size ?? '').trim() || null })),
       },
     }));
     const customerName = await this.customerNameOf(o.userId);
     await this.notify(v.ownerId, 'order', 'تم تعديل الطلب',
-      `عدّل العميل «${customerName ?? 'صاحب الطلب'}» الطلب ${o.orderNumber} — الإجمالي الجديد ${Number(updated.order.total)} جنيه (كان ${oldTotal})`,
+      `عدّل العميل «${customerName ?? 'صاحب الطلب'}» الطلب ${o.orderNumber} — الإجمالي الجديد ${Number(updated.order.total)} جنيه (كان ${updated.oldTotal})`,
       { orderId: o.id, customerId: o.userId, customerName, merchantName: v.nameAr, vendorId: v.id, actionKind: 'order_edited' });
     await this.notifyAdmins('order', 'تم تعديل طلب',
       `عدّل العميل «${customerName ?? ''}» الطلب ${o.orderNumber} — الإجمالي الجديد ${Number(updated.order.total)} جنيه — النشاط: «${v.nameAr}»`,

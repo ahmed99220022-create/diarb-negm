@@ -29,6 +29,8 @@ import { PushModule, PushService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
+import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
+import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
@@ -1107,10 +1109,11 @@ export class OpsService {
    *  for the SAME customer only; the same number under a DIFFERENT
    *  method does not reject — it returns { crossMethod: true } and
    *  the row carries the soft warning flag for the owner. */
-  private async assertAdReceiptNumberFree(adId: string, receiptNumber: string, method: PaymentMethod, customerId: string): Promise<{ crossMethod: boolean }> {
+  private async assertAdReceiptNumberFree(adId: string, receiptNumber: string, method: PaymentMethod, customerId: string, mgr?: EntityManager): Promise<{ crossMethod: boolean }> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return { crossMethod: false };
-    const rows = await this.adReceipts.find({ where: { receiptNumberNorm: norm } });
+    const rows = await (mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts)
+      .find({ where: { receiptNumberNorm: norm } });
     const clash = rows.find((r) => r.method === method && r.status !== 'rejected' && r.adId !== adId);
     if (clash) {
       throw new ConflictException({
@@ -1137,10 +1140,10 @@ export class OpsService {
    *  (non-rejected) row under the same method clashes; a rejected
    *  row frees the number for ITS owner only; another method never
    *  clashes. */
-  private async assertAdCampaignReceiptFree(receiptNumber: string, method: PaymentMethod, userId: string): Promise<void> {
+  private async assertAdCampaignReceiptFree(receiptNumber: string, method: PaymentMethod, userId: string, mgr?: EntityManager): Promise<void> {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
-    const rows = await this.ads.find({
+    const rows = await (mgr ? mgr.getRepository(AdCampaign) : this.ads).find({
       select: { id: true, receiptNumber: true, paymentMethod: true, status: true, createdById: true },
     });
     const same = rows.filter(
@@ -1371,11 +1374,31 @@ export class OpsService {
     // table is checked too (assertAdCampaignReceiptFree). A deleted
     // campaign is gone from the table, so its number is free again; a
     // rejected campaign frees its number for ITS owner only.
-    if (paid > 0 && dto.receiptNumber?.trim() && dto.paymentMethod?.trim()) {
-      await this.assertAdReceiptNumberFree('', dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
-      await this.assertAdCampaignReceiptFree(dto.receiptNumber.trim(), dto.paymentMethod.trim() as PaymentMethod, user.id);
-    }
-    const ad = await this.ads.save(this.ads.create({
+    // R3-D130 — the duplicate-reference check + insert used to be
+    // check-then-act with NO index on the normalised reference:
+    // two concurrent paid-ad creates with the same transfer
+    // reference both passed the check and both inserted (one
+    // transfer paying for two campaigns). Same two-layer pattern
+    // as F1a/F1b: (1) in-process serialisation on the shared
+    // `receipt-ref:<method>:<norm>` key (the same key order/booking
+    // receipt submits take, so an ad create also serialises
+    // against those), (2) a pg advisory xact lock inside the
+    // create transaction (multi-instance backstop) with the
+    // checks re-run on the transaction manager before the insert
+    // and the ledger row — one winner, every loser the same
+    // Arabic 409, never a 500. The idempotency replay is re-checked
+    // inside the lock so a concurrent retry with the same key
+    // still returns the original campaign instead of a duplicate
+    // 409.
+    const paidReceipt = paid > 0 && !!dto.receiptNumber?.trim() && !!dto.paymentMethod?.trim();
+    const createLocked = async (mgr?: EntityManager): Promise<{ ad: AdCampaign; isNew: boolean }> => {
+      if (paidReceipt) {
+        await this.assertAdReceiptNumberFree('', dto.receiptNumber!.trim(), dto.paymentMethod!.trim() as PaymentMethod, user.id, mgr);
+        await this.assertAdCampaignReceiptFree(dto.receiptNumber!.trim(), dto.paymentMethod!.trim() as PaymentMethod, user.id, mgr);
+      }
+      const adsRepo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
+      let replayed = false;
+      const ad = await adsRepo.save(adsRepo.create({
       vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
       imageUrl: dto.imageUrl, targetSectionId: dto.targetSectionId,
       targetZone: dto.targetZone, price: serverPrice,
@@ -1393,31 +1416,78 @@ export class OpsService {
       idempotencyKey: dto.idempotencyKey?.trim() || null,
       // Paid at creation (the customer pays while creating the ad).
       paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
-    })).catch(async (e: any) => {
-      // Unique-key race: two concurrent posts with the same key —
-      // return the winner instead of a 500.
-      if (dto.idempotencyKey && (e?.code === '23505' || /duplicate key/i.test(String(e?.message ?? '')))) {
-        const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
-        if (prior) return prior;
+      })).catch(async (e: any) => {
+        // Unique-key race: two concurrent posts with the same key —
+        // return the winner instead of a 500.
+        if (e?.code === '23505' || /duplicate key/i.test(String(e?.message ?? ''))) {
+          if (dto.idempotencyKey) {
+            const prior = await (mgr ? mgr.getRepository(AdCampaign) : this.ads)
+              .findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+            if (prior) { replayed = true; return prior; }
+          }
+          // R3-D130 — any other unique clash on a receipt-backed
+          // create is the duplicate-reference rule: Arabic 409,
+          // never a bare 500.
+          if (paidReceipt) {
+            throw new ConflictException({
+              error: 'DUPLICATE_RECEIPT_NUMBER',
+              message: RECEIPT_CONFLICT_AR.duplicateReference,
+            });
+          }
+        }
+        throw e;
+      });
+      // Fix round 7, N7 — the payment is REAL money received at creation,
+      // so it goes to the ads ledger (ad_payments) at once — R35 F-Ads
+      // (D8): ONLY when receipt-backed (paidAmount > 0 + receiptNumber).
+      // An unverified claim never reaches the ledger (createAd already
+      // 400s on paid-without-receipt above). Inside the same
+      // transaction as the insert (R3-D130) so a losing racer can
+      // never leave a ledger row behind.
+      const isNew = !replayed;
+      if (isNew && paid > 0 && dto.receiptNumber?.trim()) {
+        const payRepo = mgr ? mgr.getRepository(AdPayment) : this.adPayments;
+        await payRepo.save(payRepo.create({
+          adId: ad.id, vendorId: vendorId!,
+          amount: paid, paidAt: new Date(), source: 'live',
+        }));
       }
-      throw e;
-    });    // Fix round 7, N7 — the payment is REAL money received at creation,
-    // so it goes to the ads ledger (ad_payments) at once — R35 F-Ads
-    // (D8): ONLY when receipt-backed (paidAmount > 0 + receiptNumber).
-    // An unverified claim never reaches the ledger (createAd already
-    // 400s on paid-without-receipt above).
-    if (paid > 0 && dto.receiptNumber?.trim()) {
-      await this.adPayments.save(this.adPayments.create({
-        adId: ad.id, vendorId: vendorId!,
-        amount: paid, paidAt: new Date(), source: 'live',
-      }));
+      return { ad, isNew };
+    };
+    let created: { ad: AdCampaign; isNew: boolean };
+    if (!paidReceipt) {
+      created = await createLocked();
+    } else {
+      const method = dto.paymentMethod!.trim();
+      const norm = normalizeReceiptRef(dto.receiptNumber!.trim());
+      created = await runReceiptSerialized([`receipt-ref:${method}:${norm}`], async () => {
+        // Idempotent replay re-check INSIDE the lock (R3-D130): a
+        // concurrent retry with the same key returns the original
+        // campaign — it must not fall into the duplicate-reference
+        // 409 against its own first attempt.
+        if (dto.idempotencyKey) {
+          const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+          if (prior) {
+            if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('Idempotency key belongs to another user');
+            return { ad: prior, isNew: false };
+          }
+        }
+        return this.ds.transaction(async (mgr) => {
+          await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+            [`ad-receipt-ref:${method}:${norm}`]);
+          return createLocked(mgr);
+        });
+      });
     }
-    // Owner must act: a new ad lands in his bell with an action.
-    // Fix round 15 (B-03): the notification names the submitter and
-    // the business in the body AND in `data` (same pattern as B6).
-    const _r15submitter = await this.users.findOne({ where: { id: user.id } });
-    const _r15adv = await this.vendors.findOne({ where: { id: vendorId } });
-    await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} ج.م` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
+    const ad = created.ad;
+    if (created.isNew) {
+      // Owner must act: a new ad lands in his bell with an action.
+      // Fix round 15 (B-03): the notification names the submitter and
+      // the business in the body AND in `data` (same pattern as B6).
+      const _r15submitter = await this.users.findOne({ where: { id: user.id } });
+      const _r15adv = await this.vendors.findOne({ where: { id: vendorId } });
+      await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} ج.م` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
+    }
     return ad;
   }
 

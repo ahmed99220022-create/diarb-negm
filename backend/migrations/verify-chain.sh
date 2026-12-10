@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 9 files and skips them on the second run.
+#     run-all.sh records all 18 files and skips them on the second run.
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
 #     (incl. degenerate ' - . ' / '   ' -> NULL, Arabic-Indic digits,
@@ -56,6 +56,15 @@ FILES=(
   perf-report-indexes.sql
   r3-new-tables-rls.sql
   r4-delivery-fee-matrix-rls.sql
+  three-changes-booking-capacity.sql
+  remove-estate-listing-fee.sql
+  cars-subtypes.sql
+  pay-first-first-listing-allowed.sql
+  commission-statements.sql
+  r2fix-order-idempotency.sql
+  r3fix-order-idempotency-fingerprint.sql
+  r3fix-commission-statement-last-reminded.sql
+  r3fix-settlement-unique.sql
 )
 
 # ---------------------------------------------------------------- test 1: empty DB
@@ -66,11 +75,11 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records all 9, then skips all 9.
+# run-all.sh on the empty DB records all 18, then skips all 18.
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 9 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 18 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 9 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 18 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 
 # ---------------------------------------------------------------- test 2: fixture DB
@@ -95,9 +104,12 @@ CREATE TABLE subscription_payment_receipts (
   status varchar DEFAULT 'pending', "createdAt" timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), role varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
-CREATE TABLE vendors (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
-CREATE TABLE orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "orderNumber" varchar, "receiptStatus" varchar, "paymentStatus" varchar, "vendorId" varchar, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
-CREATE TABLE bookings (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "bookingNumber" varchar, "receiptStatus" varchar, "paymentStatus" varchar, "vendorId" varchar, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
+CREATE TABLE categories (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), slug varchar);
+CREATE TABLE vendors (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "nameAr" varchar, "categoryId" uuid);
+CREATE TABLE orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "orderNumber" varchar, "receiptStatus" varchar, "paymentStatus" varchar, "vendorId" varchar, "userId" uuid, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
+CREATE TABLE bookable_resources (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), type varchar);
+CREATE TABLE bookings (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "bookingNumber" varchar, "receiptStatus" varchar, "paymentStatus" varchar, "vendorId" varchar, "resourceId" uuid, date varchar, "startTime" varchar, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
+CREATE TABLE settlements (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "vendorId" uuid, period varchar);
 CREATE TABLE refund_requests (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE addresses (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE audit_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "actorId" uuid, action varchar, "resourceType" varchar, "resourceId" varchar, details jsonb, "createdAt" timestamptz NOT NULL DEFAULT now());
@@ -157,6 +169,12 @@ check "coupons DIARB10 seeded" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT 
 check "users.tokenVersion column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='tokenVersion';")"
 check "orders.deliveryPhone column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='deliveryPhone';")"
 check "addresses.zoneId column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='addresses' AND column_name='zoneId';")"
+check "orders.idempotencyKey column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='idempotencyKey';")"
+check "orders.idempotencyFingerprint column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='idempotencyFingerprint';")"
+check "commission_statements.lastRemindedOn column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='commission_statements' AND column_name='lastRemindedOn';")"
+check "commission_statements RLS enabled" t "$(psql -d mig_verify_fixture -t -A -c "SELECT relrowsecurity FROM pg_class WHERE relname='commission_statements';")"
+check "settlements unique index created (no dups in fixture)" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM pg_indexes WHERE indexname='UQ_settlements_vendor_period';")"
+check "vendors.carsKind + firstListingAllowed columns exist" 2 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='vendors' AND column_name IN ('carsKind','firstListingAllowed');")"
 check "perf indexes created (expect 15)" 15 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 'IDX_perf_%';")"
 # Idempotent re-run: second full pass exits 0 and changes nothing.
 for f in "${FILES[@]}"; do

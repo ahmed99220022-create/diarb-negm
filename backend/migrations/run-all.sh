@@ -41,6 +41,8 @@ FILES=(
   commission-statements.sql
   r2fix-order-idempotency.sql
   r3fix-order-idempotency-fingerprint.sql
+  r3fix-commission-statement-last-reminded.sql
+  r3fix-settlement-unique.sql
 )
 
 q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());" || exit 1

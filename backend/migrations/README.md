@@ -24,6 +24,15 @@ later file before an earlier one.
 | 7 | `perf-report-indexes.sql` | Report/list hot-path indexes (CONCURRENTLY) | Finish-line perf |
 | 8 | `r3-new-tables-rls.sql` | RLS على الجداول الـ 16 الجديدة في الجولة (بلا سياسات، بلا FORCE) — يُنفذ بعد أول بوت ينشئ الجداول | Round 3 (2026-12-09) |
 | 9 | `r4-delivery-fee-matrix-rls.sql` | RLS على جدول `delivery_fee_matrix` الجديد (مصفوفة رسوم المناطق) — سجل/backstop فقط؛ البوت نفسه يفرض الـ RLS على كل الجداول من `src/rls.ts` | Round 4 (2026-12-09) |
+| 10 | `three-changes-booking-capacity.sql` | `bookable_resources.maxBookingsPerHalfHour/PerHour` + `bookings.resourceType` (+backfill) + partial unique double-booking index for fields only | 2026-12-09 |
+| 11 | `remove-estate-listing-fee.sql` | Drops the removed estate listing-fee columns + its two `app_config` keys | 2026-12-09 |
+| 12 | `cars-subtypes.sql` | `vendors.carsKind` (+seed backfill) + booking commission snapshot columns | 2026-12-09 |
+| 13 | `pay-first-first-listing-allowed.sql` | `vendors.firstListingAllowed` | 2026-12-09 |
+| 14 | `commission-statements.sql` | `commission_statements` table (unique vendor+period) + RLS in the same file | 2026-12-09 |
+| 15 | `r2fix-order-idempotency.sql` | `orders.idempotencyKey` + unique (user, key) index | Round 2 fix |
+| 16 | `r3fix-order-idempotency-fingerprint.sql` | `orders.idempotencyFingerprint` varchar(64) (R3-D503 content fingerprint; column only, orders already has RLS) | Round 3 fix F3 |
+| 17 | `r3fix-commission-statement-last-reminded.sql` | `commission_statements.lastRemindedOn` varchar(10) (R3-D129 daily reminder claim; column only) | Round 3 fix F1a |
+| 18 | `r3fix-settlement-unique.sql` | Unique `UQ_settlements_vendor_period` on `settlements(vendorId, period)` — created ONLY when no legacy duplicates exist; duplicates print a WARNING and skip (never a silent delete; resolve by hand, re-run). Advisory lock in code is the primary guard (R3-D120) | Round 3 fix F1b |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).

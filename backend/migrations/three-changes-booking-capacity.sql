@@ -23,6 +23,9 @@
 -- لا جداول جديدة — فلا RLS جديد مطلوب هنا.
 -- ============================================================================
 
+-- EMPTY-DB SAFE (R3 merge sync): guarded on bookable_resources, bookings existing.
+SELECT to_regclass('public.bookable_resources') IS NOT NULL AND to_regclass('public.bookings') IS NOT NULL AS has_booking_capacity_tables \gset
+\if :has_booking_capacity_tables
 ALTER TABLE bookable_resources
   ADD COLUMN IF NOT EXISTS "maxBookingsPerHalfHour" integer,
   ADD COLUMN IF NOT EXISTS "maxBookingsPerHour" integer;
@@ -59,3 +62,4 @@ CREATE UNIQUE INDEX IF NOT EXISTS "IDX_4735c8dbeb58f57f2331a2011e"
   ON bookings ("resourceId", "date", "startTime")
   WHERE "status" IN ('confirmed', 'awaiting_payment_confirmation')
     AND "resourceType" = 'field';
+\endif

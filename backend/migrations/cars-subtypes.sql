@@ -18,6 +18,9 @@
 -- لا جداول جديدة — فلا RLS جديد مطلوب هنا.
 -- ============================================================================
 
+-- EMPTY-DB SAFE (R3 merge sync): guarded on vendors, bookings, categories existing.
+SELECT to_regclass('public.vendors') IS NOT NULL AND to_regclass('public.bookings') IS NOT NULL AND to_regclass('public.categories') IS NOT NULL AS has_cars_tables \gset
+\if :has_cars_tables
 ALTER TABLE vendors
   ADD COLUMN IF NOT EXISTS "carsKind" varchar;
 
@@ -36,3 +39,4 @@ FROM categories c
 WHERE v."categoryId" = c.id
   AND c.slug = 'cars'
   AND v."carsKind" IS NULL;
+\endif
