@@ -186,7 +186,9 @@ async function earnings(token: string) {
 }
 
 async function confirmCod(orderId: string, token: string) {
-  const conf = await req('PATCH', `/orders/${orderId}/status`, token, { status: 'confirmed' });
+  // بطاقة مهمة المندوب: تجهيز فوري (prepMinutes 0) فالاستلام
+  // (picked_up) مسموح مباشرة — قبل وقت الجاهزية بيترفض 400.
+  const conf = await req('PATCH', `/orders/${orderId}/status`, token, { status: 'confirmed', prepMinutes: 0 });
   expect([200, 201]).toContain(conf.status);
   expect(conf.body.status).toBe('confirmed');
   return conf.body;
@@ -494,9 +496,20 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
       const ord = await req('GET', `/orders/${order.id}`, admin);
       expect(ord.body.status).not.toBe('delivered');
     }
+    // «تم التسليم» طلب تسليم فقط: المهمة لسه on_way والطلب مش
+    // delivered والمندوب لسه مشغول — كود العميل (OTP) هو التأكيد.
     const done = await req('PATCH', `/deliveries/${task.id}/status`, courier.token, { status: 'delivered' });
     expect([200, 201]).toContain(done.status);
-    expect(done.body.status).toBe('delivered');
+    expect(done.body.handoverPending).toBe(true);
+    expect(done.body.status).toBe('on_way');
+    const ordPending = await req('GET', `/orders/${order.id}`, admin);
+    expect(ordPending.body.status).not.toBe('delivered');
+    const mine0 = await req('GET', '/deliveries/my-orders', customer.token);
+    const myD = (mine0.body as any[]).find((d) => d.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('delivered');
     const ord = await req('GET', `/orders/${order.id}`, admin);
     expect(ord.body.status).toBe('delivered');
     const me = await req('GET', '/couriers/me', courier.token);
@@ -531,8 +544,18 @@ describe('F32 courier-deep — accept (assign-only) + lifecycle + earnings', () 
     expect(held.lines[0].bucket).toBe('pending');
     expect(Number(held.totals.paid)).toBe(0);
     expect(Number(held.totals.hold)).toBe(15);
-    // Delivered: paid = fee, hold = 0, line bucket sold.
-    await req('PATCH', `/deliveries/${task.id}/status`, courier.token, { status: 'delivered' });
+    // Delivered (مراحل بالترتيب + كود العميل): paid = fee, hold = 0,
+    // line bucket sold.
+    for (const st of ['picked_up', 'on_way', 'delivered']) {
+      const step = await req('PATCH', `/deliveries/${task.id}/status`, courier.token, { status: st });
+      expect([200, 201]).toContain(step.status);
+    }
+    const mine = await req('GET', '/deliveries/my-orders', customer.token);
+    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('delivered');
     const paid = await earnings(courier.token);
     expect(paid.lines.length).toBe(1);
     expect(paid.lines[0].bucket).toBe('sold');

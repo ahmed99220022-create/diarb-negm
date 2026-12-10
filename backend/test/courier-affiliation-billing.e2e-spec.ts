@@ -146,14 +146,18 @@ async function makeOrder(token: string, vendorId: string, productId: string) {
   expect(body.id).toBeTruthy();
   return body;
 }
-/** Full loop: order → vendor confirms → task → assign → accept → delivered.
+/** Full loop: order → vendor confirms → task → assign → accept →
+ *  picked_up → on_way → delivered (handover request) → customer OTP
+ *  confirm. بطاقة مهمة المندوب (2026-12-08): المراحل بالترتيب بلا
+ *  تخطي، والاستلام ممنوع قبل وقت الجاهزية (prepMinutes 0 هنا)،
+ *  و«تم التسليم» لا تُتم التسليم — كود العميل هو التأكيد.
  *  Returns the delivered task (with its fee). */
 async function deliverOne(admin: string, courierToken: string, courierId: string) {
   const { vendor, product } = await seededRestaurant();
   const customer = await freshCustomer('زبون-توصيل');
   const vTok = await seedLogin('01000000001');
   const order = await makeOrder(customer.token, vendor.id, product.id);
-  const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+  const conf = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
   expect([200, 201]).toContain(conf.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
@@ -165,8 +169,22 @@ async function deliverOne(admin: string, courierToken: string, courierId: string
   expect([200, 201]).toContain(asg.status);
   const ok = await req('POST', `/deliveries/${task.id}/accept`, courierToken);
   expect([200, 201]).toContain(ok.status);
+  for (const st of ['picked_up', 'on_way']) {
+    const step = await req('PATCH', `/deliveries/${task.id}/status`, courierToken, { status: st });
+    expect([200, 201]).toContain(step.status);
+    expect(step.body.status).toBe(st);
+  }
   const del = await req('PATCH', `/deliveries/${task.id}/status`, courierToken, { status: 'delivered' });
   expect([200, 201]).toContain(del.status);
+  // «تم التسليم» طلب تسليم فقط — المهمة لسه on_way لحد كود العميل.
+  expect(del.body.handoverPending).toBe(true);
+  expect(del.body.status).toBe('on_way');
+  const mine = await req('GET', '/deliveries/my-orders', customer.token);
+  const myD = ((mine.body as unknown) as any[]).find((d) => d.id === task.id);
+  expect(myD?.deliveryCodeSet).toBe(true);
+  const conf2 = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: String(myD.deliveryCode) });
+  expect([200, 201]).toContain(conf2.status);
+  expect(conf2.body.status).toBe('delivered');
   return { task, fee, order };
 }
 function monthStart(): string {
