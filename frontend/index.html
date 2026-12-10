@@ -31566,6 +31566,15 @@ function w4ChangeFees(vendorId){
     if(isNaN(comm) || comm < 0 || comm > 100){ toast('نسبة العمولة لازم تكون من 0 لـ100 (أو سيبها فاضية تفضل كما هي).', true); return; }
     body.commissionPercent = comm;
   }
+  /* R4-D501: الحقلان فاضيين معًا = مفيش تغيير — ما نبعتش
+     {effectiveDate} لوحده فيخلق الخادم شروطًا معلقة بنفس القيم
+     وينبّه التاجر بالموافقة/الدفع وإلا الوقف. الخادم يرفض برضه
+     القيم المطابقة للحالية (الحقول مملوءة بها أصلًا). */
+  if(body.amountMonthly === undefined && body.commissionPercent === undefined){
+    toast('مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي', true);
+    if(amtEl) amtEl.focus(); else if(commEl) commEl.focus();
+    return;
+  }
   var eff = dateEl ? dateEl.value : '';
   if(!eff){ toast('اختار تاريخ تنفيذ الرسوم الجديدة.', true); return; }
   body.effectiveDate = eff;

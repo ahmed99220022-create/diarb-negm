@@ -152,6 +152,41 @@ export function termsDetailsAr(t: { amountMonthly: number; commissionPercent: nu
  *  المكوّن غير المستحق فيه (اشتراك فقط = عمولة 0 والعكس) كما قبل.
  *  القيم المرسلة الفاسدة (NaN/نص) تمر كما هي للتحقق عند المستدعي
  *  فترفض عربيًا ولا تتحول صامتًا لصفر. */
+/** R4-D501 — تغيير رسوم بلا تغيير فعلي مرفوض عربيًا بلا أي أثر:
+ *  لا مكوّن مرسل (الحقلان فاضيين في الواجهة فيُرسل التاريخ فقط)،
+ *  أو القيم بعد الدمج مطابقة للأساس (الشروط المعلّقة القائمة إن
+ *  وجدت وإلا الفعالة) ونموذج الإيراد كما هو. قبل كده كان الخادم
+ *  يخلق pendingTerms بنفس القيم وينبّه التاجر بالموافقة/الدفع
+ *  وإلا الوقف عند التاريخ رغم إن المالك ما غيّرش حاجة، وكان
+ *  يعيد تصفير agreedAt لشروط معلقة وافق عليها التاجر خلاص.
+ *  تغيير النموذج وحده تغيير حقيقي لو غيّر القيم المستحقة فعلًا
+ *  (تصفير غير المستحق)؛ لو القيم صفر/صفر في النموذجين فهو
+ *  لا-تغيير برضه. الأساس يُطبَّع بنموذجه الحالي قبل المقارنة
+ *  (ملخص الاشتراك قد يحمل مبلغ باقة لنموذج عمولة-فقط لا يستحق).
+ *  null = تغيير حقيقي يمر كما كان (مكوّن واحد، 0 صريح يصفّر
+ *  مكوّنًا غير صفري، تاريخ سريان). */
+export function feeChangeNoopError(input: {
+  base: { amountMonthly: number; commissionPercent: number };
+  baseSubscriptionAccrues: boolean;
+  baseCommissionAccrues: boolean;
+  merged: { amountMonthly: number; commissionPercent: number };
+}): string | null {
+  const baseAmount = input.baseSubscriptionAccrues
+    ? Number(input.base.amountMonthly ?? 0) : 0;
+  const baseCommission = input.baseCommissionAccrues
+    ? Number(input.base.commissionPercent ?? 0) : 0;
+  const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9;
+  const sameValues = same(Number(input.merged.amountMonthly), baseAmount)
+    && same(Number(input.merged.commissionPercent), baseCommission);
+  // القيم المستحقة هي هي — سواء النموذج كما هو أو مختلفًا بقيم
+  // صفر/صفر: لا شروط جديدة ولا إشعار ولا وقف على لا شيء. تغيير
+  // النموذج وحده له مساره المنفصل؛ هنا لازم قيمة تتغير فعلًا.
+  if (sameValues) {
+    return 'مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي';
+  }
+  return null;
+}
+
 export function mergeFeeChangeTerms(input: {
   base: { amountMonthly: number; commissionPercent: number };
   dto: { amountMonthly?: number | null; commissionPercent?: number | null };

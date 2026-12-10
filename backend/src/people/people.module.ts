@@ -28,7 +28,7 @@ import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOw
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
-  feeEffectiveDateError, mergeFeeChangeTerms,
+  feeEffectiveDateError, mergeFeeChangeTerms, feeChangeNoopError,
 } from '../vendor-activation';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
@@ -4615,13 +4615,14 @@ export class PeopleService {
     // شاملة الافتراضي العام). التصفير بإرسال 0 صراحة بس.
     const pendingBase = normalizePendingTerms(v.pendingTerms);
     const summaryBase: any = pendingBase ? null : await this.subscriptionSummary(v, null, null);
+    const baseTerms = pendingBase
+      ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
+      : {
+        amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
+        commissionPercent: Number(summaryBase?.commissionPercent ?? v.commissionPercent ?? 0),
+      };
     const { amountMonthly, commissionPercent } = mergeFeeChangeTerms({
-      base: pendingBase
-        ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
-        : {
-          amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
-          commissionPercent: Number(summaryBase?.commissionPercent ?? v.commissionPercent ?? 0),
-        },
+      base: baseTerms,
       dto,
       subscriptionAccrues: subscriptionAccrues(revenueModel),
       commissionAccrues: commissionAccrues(revenueModel),
@@ -4630,6 +4631,17 @@ export class PeopleService {
     if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     }
+    // R4-D501: لا مكوّن مرسل أو القيم مطابقة للمعلقة/الفعالة =
+    // رفض عربي بلا أي أثر — لا pendingTerms جديدة (ولا تصفير
+    // agreedAt لمعلقة قائمة) ولا إشعار ولا وقف عند التاريخ.
+    const baseRevenueModel = pendingBase?.revenueModel ?? v.revenueModel ?? 'subscription';
+    const noopError = feeChangeNoopError({
+      base: baseTerms,
+      baseSubscriptionAccrues: subscriptionAccrues(baseRevenueModel),
+      baseCommissionAccrues: commissionAccrues(baseRevenueModel),
+      merged: { amountMonthly, commissionPercent },
+    });
+    if (noopError) throw new BadRequestException(noopError);
     const p: PendingTerms = {
       kind: 'fee_change', amountMonthly, commissionPercent, revenueModel,
       effectiveDate, agreedAt: null, paidConfirmedAt: null,
