@@ -31516,13 +31516,25 @@ function w4ChangeFees(vendorId){
   var amtEl = document.getElementById('w4-sub-amt-' + vendorId);
   var commEl = document.getElementById('w4-sub-comm-' + vendorId);
   var dateEl = document.getElementById('w4-fee-date-' + vendorId);
-  var amt = amtEl ? parseFloat(amtEl.value) : NaN;
-  var comm = commEl ? parseFloat(commEl.value) : 0;
+  /* R3-D202: عقد جديد — المكوّن الغائب/الفاضي لا يُرسل فيفضل
+     كما هو عند الخادم؛ التصفير بكتابة 0 صراحة. قبل كده غياب
+     حقل العمولة (أقسام الحجوزات) كان يبعت 0 فيصفّرها صامتًا،
+     وغياب مبلغ الاشتراك كان يحجب تغيير عمولة-فقط أصلًا. */
+  var body = {};
+  if(amtEl && String(amtEl.value).trim() !== ''){
+    var amt = parseFloat(amtEl.value);
+    if(isNaN(amt) || amt < 0){ toast('قيمة الاشتراك لازم تكون صفر أو أكتر (أو سيبها فاضية تفضل كما هي).', true); return; }
+    body.amountMonthly = amt;
+  }
+  if(commEl && String(commEl.value).trim() !== ''){
+    var comm = parseFloat(commEl.value);
+    if(isNaN(comm) || comm < 0 || comm > 100){ toast('نسبة العمولة لازم تكون من 0 لـ100 (أو سيبها فاضية تفضل كما هي).', true); return; }
+    body.commissionPercent = comm;
+  }
   var eff = dateEl ? dateEl.value : '';
-  if(isNaN(amt) || amt < 0){ toast('اكتب قيمة الاشتراك الجديدة الأول (صفر مسموح).', true); return; }
-  if(isNaN(comm) || comm < 0 || comm > 100){ toast('اكتب نسبة العمولة الجديدة (من 0 لـ100).', true); return; }
   if(!eff){ toast('اختار تاريخ تنفيذ الرسوم الجديدة.', true); return; }
-  apiPost('/subscriptions/vendor/' + vendorId + '/change-fees', {amountMonthly: amt, commissionPercent: comm, effectiveDate: eff}).then(function(){
+  body.effectiveDate = eff;
+  apiPost('/subscriptions/vendor/' + vendorId + '/change-fees', body).then(function(){
     toast('اتبعتت الرسوم الجديدة للتاجر — هيوصله إشعار بالتفاصيل وتاريخ التنفيذ، ويضغط «موافق» ويكمل الدفع لو فيه اشتراك.');
     return refreshServerVendors();
   }).then(function(){

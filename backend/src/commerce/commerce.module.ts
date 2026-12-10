@@ -8679,12 +8679,15 @@ export class CommerceService {
         throw new BadRequestException('Resource not found for this vendor');
       }
     }
-    if (!dto.date || !/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+    if (!isRealDateStr(dto.date)) {
+      throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
       throw new BadRequestException('startTime is required as HH:MM');
     }
+    // R3-D401: المعاينة/المقابلة مسار حجز — الماضي مرفوض عربيًا.
+    const vwPastErr = bookingPastError(dto.date, dto.startTime, cairoTodayStr(), cairoNowMinutes());
+    if (vwPastErr) throw new BadRequestException(vwPastErr);
     const purpose = dto.purpose ?? 'viewing';
     const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
     const slotMinutes = hours?.slotMinutes ?? 60;
@@ -8867,8 +8870,13 @@ export class CommerceService {
     }
     const newDate = dto.date ?? vr.date;
     const newStart = dto.startTime ?? vr.startTime;
-    if (dto.date !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date)))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+    if (dto.date !== undefined && !isRealDateStr(dto.date)) {
+      throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+    }
+    // R3-D401: نقل المعاينة للماضي مرفوض عربيًا كإنشائها.
+    if (dto.date !== undefined || dto.startTime !== undefined) {
+      const vrPastErr = bookingPastError(newDate, newStart, cairoTodayStr(), cairoNowMinutes());
+      if (vrPastErr) throw new BadRequestException(vrPastErr);
     }
     if (dto.startTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
       throw new BadRequestException('startTime is required as HH:MM');
