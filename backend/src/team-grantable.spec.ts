@@ -10,7 +10,7 @@ describe('validateTeamPermissions', () => {
       .toEqual(['orders.view', 'deliveries.accept', 'vendor_team.manage']);
   });
   it('admin-only مرفوضة', () => {
-    for (const p of ['refunds.execute', 'admin.reports', 'couriers.approve', 'vendors.approve', '*', 'deliveries.delete']) {
+    for (const p of ['refunds.execute', 'admin.reports', 'couriers.approve', 'vendors.approve', '*', 'deliveries.delete', 'coupons.manage']) {
       expect(() => validateTeamPermissions([p])).toThrow();
       expect(TEAM_GRANTABLE_PERMISSIONS.has(p)).toBe(false);
     }

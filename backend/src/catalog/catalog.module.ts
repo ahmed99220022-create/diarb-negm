@@ -59,7 +59,7 @@ import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
-import { healMergedAdsActivity } from '../seed';
+import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
 import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
 import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity, PRODUCT_NAME_MAX, PRODUCT_DESCRIPTION_MAX } from '../product-quantity';
@@ -999,6 +999,22 @@ export class CatalogService {
     }
   }
 
+  /** R1-D202 — قسم الإعلانات المبوبة نشاط مدموج واحد فقط
+   *  («الإعلانات المبوبة» مملوك للإدارة) + معلنون أهالي ينشرون
+   *  إعلاناتهم تحته (kind='listing') بلا نشاط منفصل لكل معلن.
+   *  أي نشاط مبوبة آخر لا يُنشأ/يُعتمد/يُنقل إليه القسم. النشاطات
+   *  القديمة المعتمدة أصلًا لا تُحذف ولا تُدمج صامتًا (بياناتها
+   *  وإعلاناتها واشتراكاتها سليمة) — الحارس يمنع الجديد وإعادة
+   *  تفعيل الموقوف منها فقط، ودمج القديم قرار مالك موثق. */
+  private async assertClassifiedsSingleActivity(categoryId: string, nameAr: string): Promise<void> {
+    if ((nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME) return;
+    const cat = await this.cats.findOne({ where: { id: categoryId } });
+    if (cat?.slug !== 'classifieds') return;
+    throw new ConflictException(
+      'قسم الإعلانات المبوبة نشاط واحد مدمج «الإعلانات المبوبة» — المعلن من الأهالي ينشر إعلانه تحته مباشرة ولا يحتاج نشاطًا منفصلًا في هذا القسم.',
+    );
+  }
+
   async createVendor(ownerId: string, dto: VendorDto) {
     // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid
     // cast and 500 — the crash is downstream in the subscription-summary
@@ -1076,6 +1092,7 @@ export class CatalogService {
     // لاحقًا في loadSubscriptionContext (R55).
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('Category not found');
+    await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
@@ -1140,6 +1157,7 @@ export class CatalogService {
       throw new BadRequestException('carsKind is only allowed for the cars section');
     }
     const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, activationMode, trialDays, recruitedByEmployeeId: _rec, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
@@ -1541,6 +1559,14 @@ export class CatalogService {
       // duplicate approval. (A pending row renamed this way is caught
       // at its approval flip instead.)
       if (v.status === 'approved' && name !== v.nameAr) {
+        // R1-D202: إعادة تسمية النشاط المدمج بعيدًا عن اسمه تكسر
+        // مسار إعلانات الأهالي (يُبحث عنه بالاسم) — ممنوعة.
+        if ((v.nameAr ?? '').trim() === MERGED_ADS_ACTIVITY_NAME) {
+          const curCat = await this.cats.findOne({ where: { id: v.categoryId } });
+          if (curCat?.slug === 'classifieds') {
+            throw new ConflictException('اسم النشاط المدمج «الإعلانات المبوبة» ثابت — إعلانات الأهالي تُنشر تحته بهذا الاسم.');
+          }
+        }
         await this.assertNoApprovedNameTwin(v.categoryId, name, id);
       }
       v.nameAr = name;
@@ -1629,7 +1655,10 @@ export class CatalogService {
         if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
         const cat = await this.ds.getRepository(Category).findOne({ where: { id: catId } });
         if (!cat) throw new NotFoundException('Category not found');
-        if (v.status === 'approved') await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
+        if (v.status === 'approved') {
+          await this.assertClassifiedsSingleActivity(catId, v.nameAr);
+          await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
+        }
         v.categoryId = catId;
       }
     }
@@ -1843,6 +1872,12 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
     const prevStatus = v.status;
+    // R1-D202: اعتماد جديد/إعادة تفعيل لنشاط مبوبة غير المدمج
+    // مرفوض قبل أي نقل قسم/مالك — المعلّق يفضل معلّقًا بلا تغيير.
+    // المعتمد أصلًا (قديم) لا يُكسر بإعادة اعتماد صورية.
+    if (status === 'approved' && prevStatus !== 'approved') {
+      await this.assertClassifiedsSingleActivity(categoryId ?? v.categoryId, v.nameAr);
+    }
     // Fix round 15 (R-31a): the owner's publishing-section choice may
     // ride along with the status call (the two-step approve flow is
     // PATCH status + PATCH terms). Apply it FIRST so the G1 auto-terms
@@ -2010,6 +2045,8 @@ export class CatalogService {
     if (dto.categoryIds && dto.categoryIds.length) {
       throw new BadRequestException('التاجر قسم واحد بس — اختر قسم نشر واحد عند القبول');
     }
+    // R1-D202: قبل أي تعديل (جالب/قسم) — اعتماد مبوبة غير المدمج مرفوض.
+    await this.assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr);
     // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
     // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
     // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
@@ -2307,6 +2344,7 @@ export class CatalogService {
       if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('Category not found');
+      if (v.status === 'approved') await this.assertClassifiedsSingleActivity(dto.categoryId, v.nameAr);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
       categoryChanged = true;
