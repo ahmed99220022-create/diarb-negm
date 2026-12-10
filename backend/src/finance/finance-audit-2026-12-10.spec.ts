@@ -154,7 +154,7 @@ describe('كشف العمولة الشهري — لا تكرار (تدقيق 202
     const statements: any[] = [];
     let owed = 610;
     const commissionStatements = {
-      find: jest.fn(async () => statements.filter((s) => s.status === 'pending' || s.status === 'partial')),
+      find: jest.fn(async (_q?: any) => statements.filter((s) => s.status === 'pending' || s.status === 'partial')),
       findOne: jest.fn(async ({ where }: any) => statements.find((s) => s.vendorId === where.vendorId && s.period === where.period) ?? null),
       create: (x: any) => ({ id: `st-${statements.length + 1}`, paidAmount: 0, status: 'pending', ...x }),
       save: jest.fn(async (x: any) => { statements.push(x); return x; }),
