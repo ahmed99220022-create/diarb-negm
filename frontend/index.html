@@ -6289,21 +6289,21 @@ function vendorProducts(b){
   /* R18: الحظر للموقوف بس — النشاط «قيد الانتظار» (active=false وحالته
      pending) ليس موقوفًا، والخادم نفسه يقبل إنشاء منتجاته، فلا يُخفى عنه النموذج. */
   if(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending'))){ h += '<section class="card form-card"><div class="notice notice-red">نشاطك موقوف دلوقتي — إضافة المنتجات وتعديلها متوقفة حتى يعيد مالك المنصة تفعيله.</div></section>'; } else {
-  h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل منتج':'إضافة منتج جديد')+'</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">ارفع صورة المنتج من جهازك (كاميرا أو معرض أو ملفات) وهتظهر معاينتها قبل الحفظ — وإن لم ترفع صورة يظهر لون وأيقونة القسم لوحده في واجهة التصفح. الصور المرفوعة تُحفظ مع المنتج على المنصة وتظهر لكل المستخدمين.</p>'
+  h += '<section class="card form-card"><h3 style="margin:0 0 4px">'+(ep?'تعديل المنتج / الخدمة':'إضافة منتج أو خدمة جديدة')+'</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">الحقول اللي جنبها * إلزامية، والباقي اختياري. ارفع صورة من جهازك (كاميرا أو معرض أو ملفات) وهتظهر معاينتها قبل الحفظ — وإن لم ترفع صورة يظهر لون وأيقونة القسم لوحده في واجهة التصفح. اختر «خدمة قابلة للحجز» لو العنصر حصة أو صيانة أو خدمة منزلية، و«منتج للبيع» لو بيتباع من السلة.</p>'
     + '<form onsubmit="saveProduct(event)">'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="pf-name">اسم المنتج *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
+    + '<div class="field"><label for="pf-name">اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
     + '<div class="field"><label for="pf-price">السعر (ج.م) *</label><input id="pf-price" required type="number" min="1" step="any" value="'+(ep?ep.price:'')+'" placeholder="100" /></div>'
     + '<div class="field"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+(ep&&ep.oldPrice?ep.oldPrice:'')+'" placeholder="بدون خصم" /></div>'
-    + '<div class="field"><label for="pf-stock">المخزون *</label><input id="pf-stock" required type="number" min="0" step="1" value="'+(ep?ep.stock:'10')+'" /></div>'
-    + '<div class="field"><label for="pf-kind">نوع العنصر *</label><select id="pf-kind"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'
+    + '<div class="field"><label for="pf-stock">المخزون / عدد المتاح *</label><input id="pf-stock" required type="number" min="0" step="1" inputmode="numeric" value="'+(ep?ep.stock:'10')+'" /><span class="small muted">للخدمة: عدد الحصص أو الأماكن المتاحة للحجز.</span></div>'
+    + '<div class="field"><label for="pf-kind">نوع العنصر *</label><select id="pf-kind"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'
     + '<div class="field"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+((!ep || !ep.unit || ep.unit==='piece')?' selected':'')+'>قطعة</option><option value="kilo"'+((ep && ep.unit==='kilo')?' selected':'')+'>كيلو</option><option value="liter"'+((ep && ep.unit==='liter')?' selected':'')+'>لتر</option><option value="pack"'+((ep && ep.unit==='pack')?' selected':'')+'>عبوة</option></select></div>'
-    + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'    + '<div class="field"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
+    + '<div class="field"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
-    + '<div class="field" style="margin-top:12px"><label for="pf-desc">الوصف</label><textarea id="pf-desc" rows="2" placeholder="وصف قصير يظهر للمستخدم">'+esc(ep?ep.desc:'')+'</textarea></div>'
+    + '<div class="field" style="margin-top:12px"><label for="pf-desc">الوصف (اختياري)</label><textarea id="pf-desc" rows="2" placeholder="وصف قصير يظهر للمستخدم">'+esc(ep?ep.desc:'')+'</textarea></div>'
     + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : '')+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
-    + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج')+'</button>'
+    + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
   }
@@ -6491,20 +6491,20 @@ function vendorAdsTab(b){
   if(!mine.length) mine = (S.adCampaigns||[]).filter(function(a){ return a.biz===b.id; });
   var h = '<div class="notice notice-gold">'+icon('tag')+'<span><b>الإعلان المدفوع اختياري — يظهر موسومًا «إعلان»/«ممول» ولا يختلط بنتائج البحث أو قوائم الأنشطة.</b> اختر باقة وحدّد المنطقة المستهدفة — القسم هو قسم نشاطك — وأرسل طلبك للمراجعة. السعر أدناه هو سعر الباقة المعتمد من الإدارة — الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>';
   h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">طلب إعلان جديد</h3>'
-    + '<p class="small muted" style="margin:0 0 12px">الباقة تحدد المدة والسعر مع بعض (من جدول باقات الإدارة). الصورة: اكتب اسم ملف بس (مثال: ad-banner-1.jpg) — لا يوجد رفع صور بعد.</p>'
+    + '<p class="small muted" style="margin:0 0 12px">الباقة تحدد المدة والسعر مع بعض (من جدول باقات الإدارة). الحقول اللي جنبها * إلزامية. صورة الإعلان اختيارية وتُرفع من جهازك زي صورة المنتج بالظبط.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="ar-title">عنوان الإعلان *</label><input id="ar-title" placeholder="مثال: خصم 20% على كل المشويات هذا الأسبوع" /></div>'
     + adPkgStaticHTML('ar')
     + '<div class="field"><label for="ar-cat">القسم المستهدف — قسم نشاطك بس</label><select id="ar-cat">'
     + '<option value="'+b.cat+'">'+esc(catOf(b.cat) ? catOf(b.cat).name : b.cat)+'</option>'
     + '</select></div>'
-    + '<div class="field"><label for="ar-zone">المنطقة المستهدفة</label><select id="ar-zone">'
+    + '<div class="field"><label for="ar-zone">نطاق المنطقة (زون)</label><select id="ar-zone">'
     + S.zones.map(function(z){ return '<option value="'+z.id+'">'+esc(z.name)+'</option>'; }).join('')
     + '</select></div>'
     + '<div class="field" style="grid-column:1/-1"><label for="ar-text">نص الإعلان</label><textarea id="ar-text" rows="2" placeholder="سطر أو سطران يصفان العرض…"></textarea></div>'
-    + '<div class="field"><label for="ar-img">اسم صورة الإعلان</label><input id="ar-img" placeholder="مثال: ad-banner-1.jpg" /></div>'
+    + '<div class="field" style="grid-column:1/-1"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ar-ad', '') : '')+'</div>'
     + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ar-area">المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ar-area">القرية / المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ar-method">طريقة الدفع *</label><select id="ar-method">'+adPayMethodOpts()+'</select></div>'
     + '<div class="field"><label for="ar-receipt">رقم إيصال الدفع *</label><input id="ar-receipt" placeholder="مثال: 123456" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="submitAdRequest()">إرسال الإعلان للمراجعة</button></div></section>';
@@ -6533,7 +6533,7 @@ function submitAdRequest(){
   if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
   var titleEl = document.getElementById('ar-title');
   var title = titleEl ? titleEl.value.trim() : '';
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
+  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); if(titleEl) titleEl.focus(); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
   if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
@@ -12464,7 +12464,7 @@ function listingsExtraHTML(kind){
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" type="number" min="1" placeholder="1000" /></div>'
     + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')
     + '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>'
-    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" type="tel" inputmode="tel" placeholder="01xxxxxxxxx" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitListing(\''+kind+'\')">'+icon('plus')+' إرسال الإعلان للمراجعة</button></div></section>';
   h += '<div class="sec-head"><h2>إعلاناتي في هذا القسم</h2><span class="line"></span><p>'+mine.length+' إعلان</p></div>';
@@ -12493,7 +12493,10 @@ function submitListing(kind){
   var area = document.getElementById('lst-area-'+kind).value.trim() || 'ديرب نجم';
   var contact = document.getElementById('lst-contact-'+kind).value.trim();
   var desc = document.getElementById('lst-desc-'+kind).value.trim();
-  if(!title || !(price>0) || !contact){ toast('أكمل عنوان الإعلان والسعر ورقم التواصل.', true); return; }
+  /* Phase-A UX: رسالة لكل حقل + تركيز عليه، وفحص رقم التواصل قبل الإرسال. */
+  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); document.getElementById('lst-title-'+kind).focus(); return; }
+  if(!(price>0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); document.getElementById('lst-price-'+kind).focus(); return; }
+  if(!/^0[0-9]{9,10}$/.test(contact.replace(/[\s-]/g,''))){ toast('اكتب رقم تواصل صحيح يبدأ بصفر (مثال: 01xxxxxxxxx) — ده الرقم اللي المهتمين هيكلموك عليه.', true); document.getElementById('lst-contact-'+kind).focus(); return; }
   var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', contact:contact, status:'pending', owner:((S.account&&S.account.name)||'أنت'), mine:true, color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
   S.listings.unshift(l);
   addLog('نشر مستخدم إعلان جديد ('+(kind==='estate'?'عقارات':'مبوبة')+'): «'+title+'» — بانتظار مراجعة الإدارة.');
@@ -14262,8 +14265,8 @@ function adPayRead(pfx){
   if(!pkg){ toast('اختر باقة الإعلان (المدة + السعر) الأول.', true); return null; }
   var method = ((document.getElementById(pfx+'-method')||{}).value||'').trim();
   var receipt = ((document.getElementById(pfx+'-receipt')||{}).value||'').trim();
-  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); return null; }
-  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); return null; }
+  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); var _mEl = document.getElementById(pfx+'-method'); if(_mEl) _mEl.focus(); return null; }
+  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); var _rEl = document.getElementById(pfx+'-receipt'); if(_rEl) _rEl.focus(); return null; }
   var start = (typeof w4Today==='function') ? w4Today() : new Date().toISOString().slice(0, 10);
   var end = (typeof w4AddDays==='function') ? w4AddDays(start, pkg.days) : start;
   return {pkg: pkg, method: method, receipt: receipt, startsAt: start, endsAt: end};
@@ -18832,7 +18835,7 @@ function renderOnboarding(){
       + '<div class="field"><label for="obp-kind">نوع العنصر</label><select id="obp-kind"><option value="product"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='product' ? ' selected' : '')+'>منتج للبيع</option><option value="service"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='service' ? ' selected' : '')+'>خدمة قابلة للحجز</option></select></div>'
       + '</div>'
       + '<div class="field" style="margin-top:12px"><label for="obp-desc">وصف المنتج</label><textarea id="obp-desc" rows="2">'+esc(OB.draftProd.desc)+'</textarea></div>'
-      + '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة (لأقسام الملابس والعبايات بس)</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
+      + ((OB.d && OB.d.cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="obp-sizes">المقاسات المتاحة *</label><input id="obp-sizes" value="'+esc(OB.draftProd.sizes)+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /><span class="small muted">منتجات الملابس والعبايات لازم لها مقاسات — أو اكتب «مقاس واحد».</span></div>' : '')
       + '<div class="field" style="margin-top:12px"><label>صورة المنتج</label>'+imgUploadHTML('obp', '')+'</div>'
       + '<div class="form-actions"><button class="btn btn-soft" onclick="obAddProduct()">'+icon('plus')+' أضف هذا المنتج</button></div>';
     if(OB.products.length){
@@ -18873,7 +18876,10 @@ function obToStep2(){
 function obAddProduct(){
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
   var name = v('obp-name'), price = parseFloat(v('obp-price')), stock = parseInt(v('obp-stock'), 10);
-  if(!name || !(price > 0)){ toast('أدخل اسم المنتج وسعر صحيح.', true); return; }
+  if(!name){ toast('اكتب اسم المنتج أو الخدمة الأول.', true); var _obN = document.getElementById('obp-name'); if(_obN) _obN.focus(); return; }
+  if(!(price > 0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); var _obP = document.getElementById('obp-price'); if(_obP) _obP.focus(); return; }
+  /* Phase-A UX: نفس قاعدة لوحة التاجر — أزياء بلا مقاسات تُرفض هنا بدري بدل ما تعدي من الإعداد وتترفض بعدين في اللوحة. */
+  if(OB.d && OB.d.cat==='fashion' && !parseSizesList(v('obp-sizes')).length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد».', true); var _obS = document.getElementById('obp-sizes'); if(_obS) _obS.focus(); return; }
   /* R35 (S4-D08/D14): the kind rides with the draft product — a service
      section defaults to 'service', so a course / home service / car
      service added here is bookable from day one. */
@@ -22811,7 +22817,8 @@ function openCustomerAd(){
     + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان — قسم نشاطك بس</label><select id="ca-cat">'+_caCatOpts+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method">'+adPayMethodOpts()+'</select></div>'
-    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
+    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
+    + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ca-ad', '') : '')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCustomerAd()">إنشاء الإعلان وإرساله للمراجعة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitCustomerAd(){
@@ -23470,7 +23477,7 @@ function listingsExtraHTML(kind){
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
     + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" type="number" min="1" placeholder="1000" /></div>'
-    + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')    + (isEst ? '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>' : '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>')    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" placeholder="01xxxxxxxxx" /></div>'
+    + (isEst ? '<div class="field"><label for="lst-size-'+kind+'">المساحة (م²)</label><input id="lst-size-'+kind+'" type="number" min="1" placeholder="100" /></div>' : '')    + (isEst ? '<div class="field"><label for="lst-area-'+kind+'">المنطقة</label><input id="lst-area-'+kind+'" placeholder="وسط البلد" value="وسط البلد" /></div>' : '<div class="field"><label for="lst-area-'+kind+'">المنطقة المستهدفة</label><select id="lst-area-'+kind+'">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>')    + '<div class="field"><label for="lst-contact-'+kind+'">رقم التواصل *</label><input id="lst-contact-'+kind+'" type="tel" inputmode="tel" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="lst-feat-'+kind+'">المميزات</label><input id="lst-feat-'+kind+'" placeholder="مثال: تشطيب سوبر لوكس، أسانسير، قريبة من الخدمات" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="lst-desc-'+kind+'">الوصف</label><textarea id="lst-desc-'+kind+'" rows="2" placeholder="تفاصيل الإعلان…"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('lst-'+kind, '') : '')+'</div>'
@@ -23523,7 +23530,10 @@ function submitListing(kind){
   var desc = document.getElementById('lst-desc-'+kind).value.trim();
   var featEl = document.getElementById('lst-feat-'+kind);
   var features = featEl ? featEl.value.trim() : '';
-  if(!title || !(price>0) || !contact){ toast('أكمل عنوان الإعلان والسعر ورقم التواصل.', true); return; }
+  /* Phase-A UX: رسالة لكل حقل + تركيز عليه، وفحص رقم التواصل قبل الإرسال. */
+  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); document.getElementById('lst-title-'+kind).focus(); return; }
+  if(!(price>0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); document.getElementById('lst-price-'+kind).focus(); return; }
+  if(!/^0[0-9]{9,10}$/.test(contact.replace(/[\s-]/g,''))){ toast('اكتب رقم تواصل صحيح يبدأ بصفر (مثال: 01xxxxxxxxx) — ده الرقم اللي المهتمين هيكلموك عليه.', true); document.getElementById('lst-contact-'+kind).focus(); return; }
   /* الإعلان يمر عبر الخادم: يُرسل POST /ads — والحفظ المحلي وحده لا يكفي
      ولا يُنشئ إعلان. R35 F-Ads (D-05): الإعلان مدفوع عند الإنشاء — باقة
      + طريقة دفع + رقم إيصال؛ بلا إيصال لا يُرسل. إعلان العقارات معفي
@@ -23578,7 +23588,10 @@ function submitListing(kind){
       var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, img: (adBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', paymentStatus: (ad && ad.paymentStatus) || 'unpaid', receiptNumber: '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};      S.listings.unshift(l);
       addLog('نشر مستخدم إعلانًا جديدًا ('+(kind==='estate'?'عقارات':'مبوبة')+'): «'+title+'» — اتبعت إلى المنصة وبانتظار مراجعة الإدارة.');
       ownerInbox('إعلان جديد بانتظار مراجعتك: «'+title+'» ('+(kind==='estate'?'عقارات':'مبوبة')+' — '+egp(price)+') من «'+l.owner+'» — مش هيظهر للناس غير بعد اعتمادك.', 'adsreview', 'مراجعة الإعلان واعتماده');
-      saveState(); render();      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
+      /* Phase-A UX: مسح مسودات نموذج الإعلان بعد النجاح وإلا رجع الإعلان المُرسَل (برقم إيصال الدفع) في النموذج. */
+      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['lst-title-'+kind,'lst-type-'+kind,'lst-price-'+kind,'lst-size-'+kind,'lst-area-'+kind,'lst-contact-'+kind,'lst-feat-'+kind,'lst-desc-'+kind,'lst-'+kind+'-pkg','lst-'+kind+'-method','lst-'+kind+'-receipt']);
+      if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['lst-'+kind];
+      saveState(); render();      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة. هتلاقيه تحت في «إعلاناتي في هذا القسم» بحالته.');
     }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'ماقدرناش نبعت الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
     }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('ماقدرناش نرفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول تاني.'), true); });    return;
   }
@@ -24563,7 +24576,13 @@ saveProduct = function(ev){
   /* R35 (D-27): نوع المنتج — خدمة تُحجز من صفحة القسم (صيانة موبايلات
      مثلًا) بدل منتج مادي يُشترى من السلة. */
   var kind = ((document.getElementById('pf-kind')||{}).value === 'service') ? 'service' : 'product';
-  var unitVal = ((document.getElementById('pf-unit')||{}).value || 'piece');  if(!name || !(price > 0)){ toast('أدخل اسم المنتج وسعرًا صحيحًا.', true); return; }
+  var unitVal = ((document.getElementById('pf-unit')||{}).value || 'piece');
+  /* Phase-A UX: رسالة لكل حقل ناقص مع نقل التركيز ليه، بدل رسالة
+     مجمعة؛ والسعر قبل الخصم الأصغر/المساوي كان بيُسقَط بصمت. */
+  if(!name){ toast('اكتب اسم المنتج أو الخدمة الأول.', true); document.getElementById('pf-name').focus(); return; }
+  if(!(price > 0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); document.getElementById('pf-price').focus(); return; }
+  if(oldRaw !== '' && !(oldPrice > price)){ toast('السعر قبل الخصم لازم يكون أكبر من السعر الحالي — عدّله أو سيبه فاضي لو مفيش خصم.', true); document.getElementById('pf-old').focus(); return; }
+  if(isNaN(stock) || stock < 0){ toast('اكتب المخزون / عدد المتاح رقمًا صحيحًا صفر أو أكثر (صفر يعني غير متاح دلوقتي).', true); document.getElementById('pf-stock').focus(); return; }
   var b = bizOf(VENDOR_BIZ);
   if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
   /* لا يُدار إلا نشاط الحساب الحالي نفسه: أي نشاط لا يملكه المستخدم يُوقف هنا
@@ -24594,6 +24613,8 @@ saveProduct = function(ev){
       var p = prodOf(pid);
       if(p){ p.name = name; p.price = price; p.oldPrice = (oldPrice && oldPrice > price) ? oldPrice : null; p.stock = isNaN(stock) ? 0 : stock; p.img = img; p.color = color; p.desc = desc; p.sizes = sizesArr; p.kind = payload.kind; p.unit = unitVal; }
       addLog('عدّل صاحب نشاط «' + b.name + '» منتجه «' + name + '» — حُفظ التعديل على المنصة.');      editingProd = null;
+      /* Phase-A UX: مسح مسودات النموذج بعد النجاح وإلا أعاد الرسم حقن قيم العنصر المحفوظ في نموذج الإضافة الفارغ. */
+      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['pf-name','pf-price','pf-old','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes']);
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
       refreshServerProducts(b.id).then(function(){ render(); });
       toast('تم حفظ تعديلات المنتج.');
@@ -24602,8 +24623,9 @@ saveProduct = function(ev){
     dnCreatePost('/vendors/' + b.id + '/products', payload).then(function(sp){
       if(sp && sp.id){ var lp = srvProductToLocal(sp); lp.img = img || lp.img; lp.color = color; lp.sizes = sizesArr; lp.kind = kind; lp.unit = unitVal; var exLp = prodOf(lp.id); if(exLp){ exLp.sizes = sizesArr; exLp.unit = unitVal; } else S.products.unshift(lp); }
       addLog('أضاف صاحب نشاط «' + b.name + '» منتجًا جديدًا «' + name + '» — حُفظ على المنصة ويظهر في صفحة نشاطه وقسمه والبحث.');      if(typeof IMG_TMP !== 'undefined') delete IMG_TMP.pf;
+      if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['pf-name','pf-price','pf-old','pf-stock','pf-kind','pf-unit','pf-color','pf-desc','pf-sizes']);
       refreshServerProducts(b.id).then(function(){ render(); });
-      toast('تمت إضافة المنتج — يظهر الآن في صفحة نشاطك وقسمه والبحث.');
+      toast('تمت الإضافة — يظهر الآن في صفحة نشاطك وقسمه والبحث. النموذج فاضي دلوقتي لو عاوز تضيف عنصر تاني.');
     }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نإضافة المنتج — حاول مرة أخرى.'), true); }).then(__doneSaving, __doneSaving);
   }
   }).catch(function(err){
@@ -32990,7 +33012,7 @@ submitAdRequest = function(){
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
   var catEl = document.getElementById('ar-cat');
   var zoneEl = document.getElementById('ar-zone');
-  var imgEl = document.getElementById('ar-img');
+  var textEl = document.getElementById('ar-text');
   /* R35 F-Ads (D1/D7/D-05): the W8 override used to post paidAmount with
      NO payment step and toast «تم دفع…» for money never received. The
      ad is now paid while creating: method + receipt number are
@@ -33002,8 +33024,8 @@ submitAdRequest = function(){
   var receiptEl = document.getElementById('ar-receipt');
   var method = methodEl ? methodEl.value.trim() : '';
   var receipt = receiptEl ? receiptEl.value.trim() : '';
-  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); return; }
-  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); return; }
+  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); if(methodEl) methodEl.focus(); return; }
+  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); if(receiptEl) receiptEl.focus(); return; }
   if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جاري إرسال إعلانك — انتظر لحظة.', true); return; }
   var catLocal = catEl ? catEl.value : b.cat;
   var body = {
@@ -33016,6 +33038,8 @@ submitAdRequest = function(){
     paymentMethod: method,
     startsAt: w4Today(),
     endsAt: w4AddDays(w4Today(), pkg.days),
+    /* Phase-A UX: نص الإعلان كان بيُكتب في النموذج ولا يُرسل أبدًا. */
+    description: textEl ? textEl.value.trim() : '',
     idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
   };
   var catUuid = w4LocalToUuid(catLocal);
@@ -33023,13 +33047,19 @@ submitAdRequest = function(){
   if(zoneEl && zoneEl.value) body.targetZone = zoneEl.value;
   if(typeEl && typeEl.value) body.adType = typeEl.value;
   if(areaEl && areaEl.value && areaEl.value !== 'الكل') body.area = areaEl.value;
-  if(imgEl && imgEl.value.trim()) body.imageUrl = imgEl.value.trim();  dnCreatePost('/ads', body).then(function(){
+  /* Phase-A UX: صورة حقيقية مرفوعة من الجهاز (نفس آلية صور المنتجات)
+     بدل اسم ملف نصي كان بيُرسل كرابط صورة مكسور. */
+  resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ar-ad', '') : '', 'ad').then(function(upUrl){
+  if(upUrl) body.imageUrl = upUrl;
+  dnCreatePost('/ads', body).then(function(){
+    if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['ar-ad'];
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
     /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج الإعلان وإلا أعاد أول
        رسم لاحق حقن الإعلان المُرسَل (ومنها رقم الإيصال) في النموذج. */
     if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['ar-title', 'ar-pkg', 'ar-text', 'ar-img', 'ar-cat', 'ar-zone', 'ar-type', 'ar-area', 'ar-method', 'ar-receipt']);
     toast('اتبعت الإعلان للمراجعة مع إيصال الدفع «'+receipt+'» — لن يظهر قبل اعتماد المالك.');    w8RefreshAndRender('ads');
   }).catch(function(e){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); w4Err(e); });
+  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('ماقدرناش نرفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول تاني.'), true); });
 };
 vendorRenewAd = function(id){
   /* R35 F-Ads (D-05/D1): a renewal is a NEW payment — the old
@@ -33040,7 +33070,7 @@ vendorRenewAd = function(id){
   if(!old) (S.adCampaigns || []).forEach(function(x){ if(x.id === id) old = x; });
   if(!old){ toast('ماقدرناش نلاقي الإعلان.', true); return; }  try{ vendorTab = 'ads'; render(); }catch(e){}
   var set = function(elId, v){ var el = document.getElementById(elId); if(el && v !== undefined && v !== null && v !== '') el.value = v; };
-  set('ar-title', old.title); set('ar-pkg', old.pkgId); set('ar-text', old.text); set('ar-img', old.img);
+  set('ar-title', old.title); set('ar-pkg', old.pkgId); set('ar-text', old.text); /* Phase-A UX: الصورة تُرفع من جديد من الجهاز — مفيش حقل اسم ملف يتعّبى. */
   try{ var cEl = document.getElementById('ar-cat'); if(cEl && old.cat) cEl.value = old.cat; }catch(e){}
   try{ var zEl = document.getElementById('ar-zone'); if(zEl && old.zone) zEl.value = old.zone; }catch(e){}
   try{ var rEl = document.getElementById('ar-receipt'); if(rEl) rEl.value = ''; }catch(e){}
@@ -33058,12 +33088,12 @@ vendorRenewAd = function(id){
       });
     }
   }catch(e){}
-  toast('عُبّئ نموذج الإعلان من «'+old.title+'» — أدخل طريقة الدفع ورقم إيصال الدفع الجديد وبعدين أرسل الطلب؛ التجديد دفعة جديدة.');};
+  toast('عُبّئ نموذج الإعلان من «'+old.title+'» — ارفع صورة الإعلان من جهازك لو عاوزها، وأدخل طريقة الدفع ورقم إيصال الدفع الجديد وبعدين أرسل الطلب؛ التجديد دفعة جديدة.');};
 submitCustomerAd = function(){
   var cu = null;
   try{ cu = currentCustomer(); }catch(e){}
   var title = ((document.getElementById('ca-title') || {}).value || '').trim();
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
+  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); var _caT = document.getElementById('ca-title'); if(_caT) _caT.focus(); return; }
   var pkg = adPkgById(((document.getElementById('ca-pkg') || {}).value || ''));
   if(!pkg) pkg = adPackages()[0]; /* باقة قديمة (أسبوعي) من حالة محفوظة — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
@@ -33089,8 +33119,8 @@ submitCustomerAd = function(){
      and the server gates approval on payment. */
   var method = ((document.getElementById('ca-method') || {}).value || '').trim();
   var receipt = ((document.getElementById('ca-receipt') || {}).value || '').trim();
-  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); return; }
-  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); return; }
+  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); var _caM = document.getElementById('ca-method'); if(_caM) _caM.focus(); return; }
+  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); var _caR = document.getElementById('ca-receipt'); if(_caR) _caR.focus(); return; }
   if(typeof adSubmitLock === 'function' && adSubmitLock()){ toast('جاري إرسال إعلانك — انتظر لحظة.', true); return; }
   var catLocal = ((document.getElementById('ca-cat') || {}).value || 'classified');
   var typeVal = ((document.getElementById('ca-type') || {}).value || '').trim();
@@ -33104,13 +33134,18 @@ submitCustomerAd = function(){
     paymentMethod: method,
     startsAt: w4Today(),
     endsAt: w4AddDays(w4Today(), pkg.days),
+    /* Phase-A UX: نص الإعلان كان بيُكتب ولا يُرسل. */
+    description: ((document.getElementById('ca-text') || {}).value || '').trim(),
     idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   var zoneEl = document.getElementById('ca-zone');
   if(zoneEl && zoneEl.value && zoneEl.value !== 'الكل'){ body.targetZone = zoneEl.value; body.area = zoneEl.value; }  if(typeVal) body.adType = typeVal;
+  resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ca-ad', '') : '', 'ad').then(function(upUrl){
+  if(upUrl) body.imageUrl = upUrl;
   dnCreatePost('/ads', body).then(function(){
+    if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['ca-ad'];
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    closeModal();
     /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج إعلان العميل وإلا أعاد
        أول رسم لاحق حقن الإعلان المُرسَل (ومنها رقم الإيصال) فيه عند
@@ -33119,6 +33154,7 @@ submitCustomerAd = function(){
     toast('اتبعت إعلانك «'+title+'» للمراجعة مع إيصال الدفع «'+receipt+'» — لن يظهر قبل اعتماد المالك.');
     w8RefreshAndRender('ads');
   }).catch(function(e){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); w4Err(e); });
+  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('ماقدرناش نرفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول تاني.'), true); });
 };
 adminAds = function(){
   /* إدارة الحملات من قائمة نطاق المستخدم (GET /ads) لا من القائمة العامة */
