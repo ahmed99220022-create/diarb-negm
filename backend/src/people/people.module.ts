@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, LessThan, IsNull } from 'typeorm';
+import { Repository, DataSource, In, IsNull, Brackets } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import {
@@ -5107,7 +5107,7 @@ export class PeopleService {
     return { deleted: ids.length, deletedVendors: orphanV.length, deletedTickets: orphanT.length, deletedOrders: orphanO.length, deletedBookings: orphanB.length };
   }
 
-  async listNotifications(user: AuthedUser, q: { limit?: string; before?: string } = {}) {
+  async listNotifications(user: AuthedUser, q: { limit?: string; before?: string; beforeId?: string; qtext?: string } = {}) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     const isOwner = dbUser?.role === 'admin';
     // Fix round 14, B6 (note 39) — the owner's bell never self-cleaned:
@@ -5121,6 +5121,13 @@ export class PeopleService {
     // [1, 100]) and `before` (ISO-8601; rows with createdAt < before,
     // still DESC). The response stays a plain array; the frontend
     // infers "more pages" as returned.length === limit.
+    // F32 (search-export) — restored after a later merge dropped it:
+    // (1) the (createdAt, id) keyset cursor (createdAt < before, OR
+    // createdAt = before AND id < beforeId, ordered createdAt DESC,
+    // id DESC) so rows sharing the boundary timestamp are never
+    // skipped between pages; (2) `q` searches title/body server-side
+    // (Arabic-normalised like searchUsers) instead of filtering only
+    // the rows already loaded in the bell.
     let limit = parseInt(q.limit ?? '', 10);
     if (!Number.isFinite(limit)) limit = 50;
     limit = Math.min(100, Math.max(1, limit));
@@ -5130,10 +5137,29 @@ export class PeopleService {
       if (Number.isNaN(d.getTime())) throw new BadRequestException('before must be an ISO-8601 timestamp');
       before = d;
     }
-    const rows = await this.notifications.find({
-      where: before ? { userId: user.id, createdAt: LessThan(before) } : { userId: user.id },
-      order: { createdAt: 'DESC' }, take: limit,
-    });
+    const term = (q.qtext ?? '').trim();
+    const qb = this.notifications.createQueryBuilder('n')
+      .where('n.userId = :uid', { uid: user.id });
+    if (term) {
+      const like = `%${term}%`;
+      const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
+      const normLike = `translate(:nq,'أإآةى','ااهي')`;
+      qb.andWhere(new Brackets((b) => {
+        b.where(`${norm('n.titleAr')} ILIKE ${normLike}`, { nq: like })
+          .orWhere(`${norm('n.bodyAr')} ILIKE ${normLike}`, { nq: like });
+      }));
+    }
+    if (before) {
+      if (q.beforeId && UUID_RE.test(q.beforeId)) {
+        qb.andWhere(new Brackets((b) => {
+          b.where('n.createdAt < :before', { before })
+            .orWhere('(n.createdAt = :before AND n.id < :beforeId)', { before, beforeId: q.beforeId });
+        }));
+      } else {
+        qb.andWhere('n.createdAt < :before', { before });
+      }
+    }
+    const rows = await qb.orderBy('n.createdAt', 'DESC').addOrderBy('n.id', 'DESC').take(limit).getMany();
     if (isOwner) return rows;
     // R35 (item 29): the recipient's OWN actions survive the strip —
     // viewing, receipts, orders, bookings and deliveries are the
@@ -5650,9 +5676,12 @@ export class JoinRequestsController {
 export class NotificationsController {
   constructor(private svc: PeopleService) {}
   /** Fix round 18 (B-04) — pagination: ?limit= (default 50, clamped
-   *  [1, 100]) and ?before= (ISO-8601; older rows). Plain array still. */
-  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('before') before?: string) {
-    return this.svc.listNotifications(u, { limit, before });
+   *  [1, 100]) and ?before= (ISO-8601; older rows). Plain array still.
+   *  F32 (search-export): ?beforeId= completes the (createdAt, id)
+   *  keyset so equal-timestamp rows are never skipped between pages;
+   *  ?q= searches title/body server-side. */
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('before') before?: string, @Query('beforeId') beforeId?: string, @Query('q') q?: string) {
+    return this.svc.listNotifications(u, { limit, before, beforeId, qtext: q });
   }
   @Get('unread-count') unread(@CurrentUser() u: AuthedUser) { return this.svc.unreadCount(u.id); }
   /** R35 (S11-D-09) — POST /notifications/read-all (registered before

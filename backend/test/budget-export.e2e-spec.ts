@@ -425,7 +425,13 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     expect(head).toBeTruthy();
     const led = await get('/finance/ledger', owner);
     expect(led.status).toBe(200);
-    const items = led.body as any[];
+    // الدفتر مصفّح: الرد {items,total,truncated} لا مصفوفة (سقف
+    // الصفحة 500 — نفس سقف التصدير، فصفوف CSV = items نفسها).
+    const items = (led.body as any).items as any[];
+    expect(Array.isArray(items)).toBe(true);
+    expect((led.body as any).total).toBeGreaterThanOrEqual(items.length);
+    expect(items.length).toBe(Math.min((led.body as any).total, 500));
+    expect((led.body as any).truncated).toBe((led.body as any).total > items.length);
     // صفوف البيانات = صفوف JSON نفسها (نفس السقف 500).
     const dataRows = rows.filter((r) => r.length >= 8 && r[0] !== 'التاريخ' && !r[0].startsWith('إجمالي') && !r[0].startsWith('الصافي'));
     expect(dataRows.length).toBe(items.length);

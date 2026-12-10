@@ -12,7 +12,8 @@
 //    Arabic-normalised q.
 //  - GET /admin/users/search: limit/offset paging over a common prefix,
 //    Arabic normalisation (احمد finds أحمد).
-//  - GET /finance/ledger: limit/offset paging, array shape.
+//  - GET /finance/ledger: limit/offset paging, {items,total,truncated}
+//    shape (paginated ledger — no longer a bare array).
 //  - GET /notifications: keyset paging (before/beforeId), server q.
 //  - GET /finance/approvals: limit/offset paging.
 // The >200-row audit / >500-row ledger scale cases cannot be built
@@ -205,15 +206,21 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
     }
   });
 
-  it('ledger pages with limit/offset, array shape, no dupes', async () => {
+  it('ledger pages with limit/offset, {items,total,truncated} shape, no dupes', async () => {
     const seen = new Set<string>();
     const all: any[] = [];
     let offset = 0;
+    let total = -1;
     for (;;) {
       const r = await get(`/finance/ledger?limit=2&offset=${offset}`, owner);
       expect(r.status).toBe(200);
-      expect(Array.isArray(r.body)).toBe(true);
-      const rows = r.body as any[];
+      // الدفتر مصفّح: {items,total,truncated} — total ثابت عبر
+      // الصفحات وtruncated صادقة (فيه باقي بعد الصفحة دي ولا لا).
+      expect(Array.isArray((r.body as any).items)).toBe(true);
+      if (total === -1) total = (r.body as any).total;
+      expect((r.body as any).total).toBe(total);
+      const rows = (r.body as any).items as any[];
+      expect((r.body as any).truncated).toBe(offset + rows.length < total);
       for (const row of rows) {
         expect(seen.has(row.id)).toBe(false);
         seen.add(row.id);
@@ -223,6 +230,8 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
       if (rows.length < 2) break;
       expect(offset).toBeLessThan(5000); // runaway guard
     }
+    // الصفحات غطّت الدفتر كله بالظبط: لا نقص ولا تكرار.
+    expect(all.length).toBe(total);
     expect(all.filter((r) => String(r.label || '').includes(COST_TAG)).length).toBe(3);
   });
 
