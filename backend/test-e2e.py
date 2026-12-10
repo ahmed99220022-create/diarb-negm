@@ -5359,10 +5359,18 @@ check("R18 GET /ads/unified names the single merged section «الإعلانات
 # R-18 legacy case: two old-named rows present -> the next list read heals
 # them into the single merged activity (boot does the same heal).
 _r15_tok, _r15_uid, _r15_mail = _mk_email_user("r15ads", "صاحب إعلانات R15")
-s, _r15_leg1 = call("POST", "/vendors/owner", admin, {"nameAr": "سوق ديرب المستعمل", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100, "lat": 30.751545, "lng": 31.457491})
-check("R18 legacy row 1 (old name) created for the heal check", s in (200, 201) and _r15_leg1.get("id"), _r15_leg1)
-s, _r15_leg2 = call("POST", "/vendors/owner", admin, {"nameAr": "إعلانات أهالي ديرب", "categoryId": _r15_cls["id"], "city": "ديرب نجم", "area": "أونلاين", "ownerId": _r15_uid, "amountMonthly": 100, "lat": 30.751545, "lng": 31.457491})
-check("R18 legacy row 2 (old name) created for the heal check", s in (200, 201) and _r15_leg2.get("id"), _r15_leg2)
+# R1-D202: a second classifieds activity can no longer be created via
+# the API (409) — legacy rows are simulated by cloning the merged row
+# in SQL with the old names, exactly like pre-guard production data.
+_r15_merged_id = _r15_cls_vendors[0]["id"]
+_r15_cols = 'id, "ownerId", "nameAr", "nameEn", "categoryId", description, "imageUrl", hours, "workingDays", "workingHours", "closedFrom", "closedUntil", "closedReason", city, area, phone, status, "manuallySuspended", "firstListingAllowed", "activationState", "trialEndsAt", "trialDays", "pendingTerms", "termsAgreedAt", "prepMinutes", "pickupWindowMinutes", "commissionPercent", "commissionExplicit", "revenueModel", "carsKind", lat, lng, "paymentDetails", "enabledPaymentMethods", "wrongfulRejectStrikes", "recruitedByEmployeeId", "paymentMode", "depositAmount", "ratingAvg", "ratingCount", "createdAt", "updatedAt"'
+def _r15_legacy_row(old_name):
+    sel = _r15_cols.replace('id, "ownerId", "nameAr",', f"gen_random_uuid(), '{_r15_uid}', '{old_name}',", 1)
+    return {"id": psql(f"INSERT INTO vendors ({_r15_cols}) SELECT {sel} FROM vendors WHERE id='{_r15_merged_id}' RETURNING id")}
+_r15_leg1 = _r15_legacy_row("سوق ديرب المستعمل")
+check("R18 legacy row 1 (old name) seeded for the heal check", bool(_r15_leg1.get("id")), _r15_leg1)
+_r15_leg2 = _r15_legacy_row("إعلانات أهالي ديرب")
+check("R18 legacy row 2 (old name) seeded for the heal check", bool(_r15_leg2.get("id")), _r15_leg2)
 s, _r15_healed = call("GET", f"/vendors?categoryId={_r15_cls['id']}", admin)
 check("R18 legacy two-activity rows heal to exactly ONE merged activity on list read",
       s == 200 and len(_r15_healed) == 1 and _r15_healed[0].get("nameAr") == "الإعلانات المبوبة",
