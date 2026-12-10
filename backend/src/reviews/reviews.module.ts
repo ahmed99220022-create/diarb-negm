@@ -41,14 +41,14 @@ export class CreateReviewDto {
   /** تقييم تاجر (المسار الأصلي) — أو تقييم مندوب عن طلب «اطلب أي
    *  حاجة» مفتوح عبر orderId (بلا vendorId). واحد من الاتنين لازم
    *  يتبعت؛ الاتنين معًا مرفوض. */
-  @IsOptional() @IsString() vendorId?: string;
-  @IsOptional() @IsString() orderId?: string;
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string;
+  @IsOptional() @IsString() @MaxLength(128) orderId?: string;
   /** F32 delivery (restored) — automatic rating prompt: the delivered
    *  order the prompt was shown for, sent WITH vendorId. Distinct
    *  from orderId above, which since «اطلب أي حاجة» means a courier
    *  review for an open request. Validated per-order and stamped on
    *  the order (reviewSubmittedAt) so the prompt shows once. */
-  @IsOptional() @IsString() promptOrderId?: string;
+  @IsOptional() @IsString() @MaxLength(128) promptOrderId?: string;
   @IsInt() @Min(1) @Max(5) stars!: number;
   @IsOptional() @IsString() @MaxLength(1000) comment?: string;
 }

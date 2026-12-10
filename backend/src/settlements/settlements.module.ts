@@ -17,11 +17,12 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, MinLength } from 'class-validator';
+import { IsString, IsOptional, IsNumber, MinLength, Max, MaxLength } from 'class-validator';
 import { Settlement, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { assertMoneyCap } from '../input-limits';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -30,11 +31,11 @@ import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../r
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateSettlementDto {
-  @IsString() vendorId!: string;
-  @IsString() @MinLength(1) period!: string;
-  @IsOptional() @IsNumber() sales?: number;
-  @IsOptional() @IsNumber() refundsAmt?: number;
-  @IsOptional() @IsNumber() net?: number;
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsString() @MinLength(1) @MaxLength(64) period!: string;
+  @IsOptional() @IsNumber() @Max(99999999.99) sales?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) refundsAmt?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) net?: number;
 }
 
 function presentSettlement(s: Settlement) {
@@ -73,6 +74,10 @@ export class SettlementsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // R4-D462: decimal(10,2) ceilings — overflow was a 500 at save.
+    assertMoneyCap(dto.sales ?? 0, 'المبيعات');
+    assertMoneyCap(dto.refundsAmt ?? 0, 'الاستردادات');
+    assertMoneyCap(dto.net ?? 0, 'الصافي');
     const net = dto.net ?? 0;
     if (!(net > 0)) throw new BadRequestException('Settlement net must be greater than zero');
     const period = dto.period.trim();

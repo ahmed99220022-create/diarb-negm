@@ -12,8 +12,9 @@ import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not, QueryFailedError, Brackets } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min, ArrayMaxSize, Max, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
+import { assertMoneyCap, assertNumericCap, clampOffset, isRealDateStr } from '../input-limits';
 import {
   RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
@@ -59,7 +60,7 @@ import { inflightUserDeletes, resetFlight } from '../single-flight';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class RoleDto {
-  @IsString() name!: string;
+  @IsString() @MaxLength(255) name!: string;
   /** Fix round 15 follow-up (B15-6) — the permission list, in EITHER
    *  shape: an array of codes (`['orders.view', ...]`, what the
    *  server stores) or the frontend editor's map
@@ -67,7 +68,7 @@ export class RoleDto {
    *  sends — see rolePermissionsFromMap). Validated + normalised in
    *  the service, never trusted raw. */
   @IsOptional() permissions?: unknown;
-  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
 }
 export class GrantDto {
   /** 'sell' = sell on the platform (approved business in a publishing
@@ -77,22 +78,22 @@ export class GrantDto {
    *  for 'sell'; ignored for 'deliver'. `categoryId` (singular) is
    *  accepted as a one-element alias. أحمد 2026-12-09 (قسم واحد لكل
    *  تاجر): المنح قسم واحد بس — أكتر من قسم يترفض 400. */
-  @IsOptional() @IsArray() categoryIds?: string[];
-  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) categoryIds?: string[];
+  @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
 }
 export class AssignRoleDto {
-  @IsOptional() @IsString() customRoleId?: string | null;
-  @IsOptional() @IsString() scopeVendorId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) customRoleId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) scopeVendorId?: string | null;
 }
 export class DeliveryFeeDto {
-  @IsString() placeName!: string;
-  @IsString() placeType!: string;
-  @IsNumber() fee!: number;
+  @IsString() @MaxLength(255) placeName!: string;
+  @IsString() @MaxLength(255) placeType!: string;
+  @IsNumber() @Max(99999999.99) fee!: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
   /** R35 (F-D6): explicit zone link for tier rows (e.g. 'z-far'). */
-  @IsOptional() @IsString() zoneId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) zoneId?: string | null;
   /** R35 (F-D7): expected delivery time in minutes for this place. */
-  @IsOptional() @IsNumber() etaMin?: number | null;
+  @IsOptional() @IsNumber() @Max(10080) etaMin?: number | null;
 }
 /** Zone-to-zone delivery fee matrix (2026-12-08 — Ahmed: «مفيش من
  *  منطقة لمنطقة»): one cell = the price of one trip from an origin
@@ -102,12 +103,12 @@ export class DeliveryFeeDto {
 export class DeliveryFeeMatrixDto {
   @IsIn(DELIVERY_ZONE_IDS) originZoneId!: string;
   @IsIn(DELIVERY_ZONE_IDS) destinationZoneId!: string;
-  @IsNumber() @Min(0) fee!: number;
+  @IsNumber() @Min(0) @Max(99999999.99) fee!: number;
 }
 export class ConfigDto {
-  @IsString() key!: string;
+  @IsString() @MaxLength(128) key!: string;
   @IsObject() value!: unknown;
-  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
 }
 /** R64 (D25–D27) — جسم POST /admin/reset: الوضع إجباري بلا
  *  افتراضي (demo يمسح حسب D16 ثم يبذر؛ factory يمسح كل شيء إلا
@@ -117,8 +118,8 @@ export class ConfigDto {
 export class ResetDto {
   @IsIn(['demo', 'factory']) mode!: 'demo' | 'factory';
   @IsString() @IsNotEmpty() password!: string;
-  @IsOptional() @IsArray() @IsString({ each: true }) keepIds?: string[];
-  @IsString() @IsNotEmpty() requestId!: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(64, { each: true }) @ArrayMaxSize(50000) keepIds?: string[];
+  @IsString() @IsNotEmpty() @MaxLength(128) requestId!: string;
 }
 
 // Fix round 22 (W2) — server-side in-flight delete registry. The
@@ -702,7 +703,7 @@ export class AdminService {
   async searchUsers(admin: AuthedUser, q: string, from?: string, to?: string, opts: { limit?: string; offset?: string } = {}) {
     // R35 (S7-D8): owner-only, like listUsers.
     await this.assertOwner(admin, 'admin.users');
-    const term = (q ?? '').trim();
+    const term = (q ?? '').trim().slice(0, 200); // R4-D463: search-term ceiling (LIKE cost)
     if (term.length < 2) return [];
     const like = `%${term}%`;
     // F32 (search-export): Arabic spelling tolerance — أ/إ/آ→ا، ة→ه،
@@ -720,9 +721,9 @@ export class AdminService {
     // inclusive both ends). The date filter ANDs with the whole text
     // match, so it narrows instead of widening it — the text OR-group
     // is bracketed first, then the range applies.
-    const dayRe = /^\d{4}-\d{2}-\d{2}$/;
-    const fromDay = typeof from === 'string' && dayRe.test(from) ? from : null;
-    const toDay = typeof to === 'string' && dayRe.test(to) ? to : null;
+    // R4-D464: impossible days are ignored as a filter, never rolled.
+    const fromDay = typeof from === 'string' && isRealDateStr(from) ? from : null;
+    const toDay = typeof to === 'string' && isRealDateStr(to) ? to : null;
     const qb = this.users.createQueryBuilder('u')
       .where(new Brackets((b) => {
         b.where(`${norm('u.fullName')} ILIKE ${normLike}`, { q: like })
@@ -744,8 +745,7 @@ export class AdminService {
     let limit = parseInt(opts.limit ?? '', 10);
     if (!Number.isFinite(limit)) limit = 50;
     limit = Math.min(100, Math.max(1, limit));
-    let offset = parseInt(opts.offset ?? '', 10);
-    if (!Number.isFinite(offset) || offset < 0) offset = 0;
+    const offset = clampOffset(opts.offset); // R4-D463
     const list = await qb.orderBy('u.createdAt', 'DESC').limit(limit).offset(offset).getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
@@ -1577,6 +1577,8 @@ export class AdminService {
    *  instead of exploding on the unique index (the owner edits one
    *  village's price by posting the same name again). */
   async createFee(dto: DeliveryFeeDto, admin: AuthedUser) {
+    assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462 decimal(10,2) ceiling
+    if (dto.etaMin != null) assertNumericCap(dto.etaMin, 10080, 'وقت التوصيل المتوقع');
     // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
     // other admin.* setter (the route guard alone is not the check).
     await this.assertOwner(admin, 'admin.delivery_fees');
@@ -1690,6 +1692,7 @@ export class AdminService {
     if (typeof dto.fee !== 'number' || !Number.isFinite(dto.fee) || dto.fee < 0) {
       throw new BadRequestException('fee must be a number >= 0');
     }
+    assertMoneyCap(dto.fee, 'رسم التوصيل'); // R4-D462
     const repo = this.matrixRepo();
     const existing = await repo.findOne({ where: { originZoneId: dto.originZoneId, destinationZoneId: dto.destinationZoneId } });
     const saved = existing

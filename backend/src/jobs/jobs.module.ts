@@ -26,37 +26,37 @@ import { JOBS_R8 } from '../round8-seed-data';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateJobDto {
-  @IsString() vendorId!: string;
-  @IsString() title!: string;
-  @IsOptional() @IsString() companyName?: string;
-  @IsOptional() @IsString() location?: string;
-  @IsOptional() @IsString() type?: string;
-  @IsOptional() @IsString() salaryText?: string;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() specialization?: string;
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsString() @MaxLength(255) title!: string;
+  @IsOptional() @IsString() @MaxLength(255) companyName?: string;
+  @IsOptional() @IsString() @MaxLength(255) location?: string;
+  @IsOptional() @IsString() @MaxLength(255) type?: string;
+  @IsOptional() @IsString() @MaxLength(255) salaryText?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(255) specialization?: string;
 }
 export class ApplyJobDto {
-  @IsString() name!: string;
-  @IsString() phone!: string;
-  @IsOptional() @IsString() notes?: string;
+  @IsString() @MaxLength(255) name!: string;
+  @IsString() @MaxLength(32) phone!: string;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** R35 (S4-D03/D-55): the CV filename the applicant attached… */
-  @IsOptional() @IsString() cv?: string;
+  @IsOptional() @IsString() @MaxLength(1000000) cv?: string;
   /** …and the CV FILE itself as a data URL (text column — the file
    *  content, not just its name; capped at 2 MB by the frontend,
    *  3,000,000 chars here as the backstop). */
   @IsOptional() @IsString() @MaxLength(3000000) cvData?: string;
-  @IsOptional() @IsString() summary?: string;
+  @IsOptional() @IsString() @MaxLength(5000) summary?: string;
 }
 /** R35 (S4-D04): vendor edit of his own job — every field optional,
  *  at least the title/salary the form always sends. */
 export class UpdateJobDto {
-  @IsOptional() @IsString() title?: string;
-  @IsOptional() @IsString() companyName?: string;
-  @IsOptional() @IsString() location?: string;
-  @IsOptional() @IsString() type?: string;
-  @IsOptional() @IsString() salaryText?: string;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() specialization?: string;
+  @IsOptional() @IsString() @MaxLength(255) title?: string;
+  @IsOptional() @IsString() @MaxLength(255) companyName?: string;
+  @IsOptional() @IsString() @MaxLength(255) location?: string;
+  @IsOptional() @IsString() @MaxLength(255) type?: string;
+  @IsOptional() @IsString() @MaxLength(255) salaryText?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(255) specialization?: string;
 }
 /** R35 (S4-D02): the employer sets an application's review status. */
 export class UpdateApplicationDto {
@@ -71,14 +71,14 @@ export class UpdateApplicationDto {
  *  stored and returned. `note` is the frontend's field name; the
  *  column stays `notes` (both names are returned). */
 export class CreateSeekerDto {
-  @IsString() name!: string;
-  @IsOptional() @IsString() title?: string;
-  @IsOptional() @IsString() specialization?: string;
-  @IsOptional() @IsString() experience?: string;
-  @IsOptional() @IsString() phone?: string;
-  @IsOptional() @IsString() area?: string;
-  @IsOptional() @IsString() note?: string;
-  @IsOptional() @IsString() notes?: string;
+  @IsString() @MaxLength(255) name!: string;
+  @IsOptional() @IsString() @MaxLength(255) title?: string;
+  @IsOptional() @IsString() @MaxLength(255) specialization?: string;
+  @IsOptional() @IsString() @MaxLength(5000) experience?: string;
+  @IsOptional() @IsString() @MaxLength(32) phone?: string;
+  @IsOptional() @IsString() @MaxLength(255) area?: string;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
 }
 
 // شكل الوظيفة كما تُرسل للواجهة (بلا حقول داخلية).

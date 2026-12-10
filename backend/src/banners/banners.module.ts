@@ -13,7 +13,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, MinLength } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, MinLength, Max, MaxLength } from 'class-validator';
 import { Banner, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -26,10 +26,10 @@ import { PermissionsGuard, RequirePermissions } from '../rbac';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CreateBannerDto {
-  @IsString() @MinLength(1) title!: string;
-  @IsString() @MinLength(1) text!: string;
-  @IsOptional() @IsString() color?: string;
-  @IsOptional() @IsNumber() sortOrder?: number;
+  @IsString() @MinLength(1) @MaxLength(255) title!: string;
+  @IsString() @MinLength(1) @MaxLength(2000) text!: string;
+  @IsOptional() @IsString() @MaxLength(32) color?: string;
+  @IsOptional() @IsNumber() @Max(1000000) sortOrder?: number;
 }
 
 function presentBanner(b: Banner) {

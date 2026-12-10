@@ -20,11 +20,12 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, QueryFailedError, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, IsIn, MinLength, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, IsIn, MinLength, MaxLength, Max } from 'class-validator';
 import { Coupon, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { assertMoneyCap, isRealDateStr } from '../input-limits';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -60,23 +61,23 @@ export function computeCouponDiscount(
 export class CreateCouponDto {
   @IsString() @MinLength(1) @MaxLength(32) code!: string;
   @IsIn(['pct', 'fixed']) type!: 'pct' | 'fixed';
-  @IsNumber() value!: number;
+  @IsNumber() @Max(99999999.99) value!: number;
   @IsOptional() @IsString() @MaxLength(200) description?: string;
   /** Optional scope: a vendor UUID — the coupon then applies to that
    *  vendor's orders only. Null/omitted = platform-wide. */
-  @IsOptional() @IsString() vendorId?: string;
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string;
   /** Optional expiry (ISO date/datetime). Null/omitted = never expires. */
-  @IsOptional() @IsString() expiresAt?: string;
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string;
   @IsOptional() @IsBoolean() active?: boolean;
 }
 
 export class UpdateCouponDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(32) code?: string;
   @IsOptional() @IsIn(['pct', 'fixed']) type?: 'pct' | 'fixed';
-  @IsOptional() @IsNumber() value?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) value?: number;
   @IsOptional() @IsString() @MaxLength(200) description?: string;
-  @IsOptional() @IsString() vendorId?: string | null;
-  @IsOptional() @IsString() expiresAt?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string | null;
+  @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;
   @IsOptional() @IsBoolean() active?: boolean;
 }
 
@@ -152,11 +153,21 @@ export class CouponsService {
     if (type === 'pct' && value > 100) {
       throw new BadRequestException('النسبة المئوية لا تتجاوز 100%');
     }
+    // R4-D462: a fixed coupon above decimal(10,2) overflowed at save
+    // (500) — named Arabic 400 instead.
+    if (type === 'fixed') assertMoneyCap(value, 'قيمة الكوبون');
   }
 
   private parseExpiry(expiresAt?: string | null): Date | null | undefined {
     if (expiresAt === undefined) return undefined;
     if (expiresAt === null || expiresAt === '') return null;
+    // R4-D464: `new Date('2026-02-30')` silently rolls to Mar 2 —
+    // an impossible calendar day in the date part is a 400, never a
+    // shifted expiry.
+    const dayPart = expiresAt.trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(dayPart) && !isRealDateStr(dayPart)) {
+      throw new BadRequestException('تاريخ انتهاء الصلاحية غير صحيح — اكتب تاريخًا حقيقيًا');
+    }
     const d = new Date(expiresAt);
     if (Number.isNaN(d.getTime())) throw new BadRequestException('تاريخ انتهاء الصلاحية غير صحيح');
     return d;

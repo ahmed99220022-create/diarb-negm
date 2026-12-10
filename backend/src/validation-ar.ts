@@ -84,6 +84,39 @@ const FIELD_AR: Record<string, string> = {
   isDefault: 'الافتراضي',
   isAvailable: 'متاح',
   sizes: 'المقاسات',
+  // R4-D462/D463: labels for the newly capped fields, so a cap
+  // rejection names the field in Arabic, never its English key.
+  amountMonthly: 'الاشتراك الشهري',
+  subscriptionAmountMonthly: 'الاشتراك الشهري',
+  priceMonthly: 'الاشتراك الشهري',
+  commissionPercent: 'نسبة العمولة',
+  trialDays: 'أيام التجربة',
+  fee: 'الرسم',
+  sales: 'المبيعات',
+  refundsAmt: 'الاستردادات',
+  net: 'الصافي',
+  value: 'القيمة',
+  period: 'الفترة',
+  sortOrder: 'الترتيب',
+  etaMin: 'وقت التوصيل المتوقع',
+  coverageAreas: 'مناطق التغطية',
+  permissions: 'الصلاحيات',
+  packages: 'الباقات',
+  daysOff: 'أيام الإجازة',
+  workingDays: 'أيام العمل',
+  followUpPrices: 'أسعار المتابعة',
+  disabledSlots: 'المواعيد المعطلة',
+  categoryIds: 'الأقسام',
+  keepIds: 'قائمة الاستثناء',
+  sizeSqm: 'المساحة',
+  paidAmount: 'المبلغ المدفوع',
+  itemPrice: 'سعر المنتج',
+  depositAmount: 'العربون',
+  pricePerUnit: 'السعر',
+  hoursCount: 'عدد الساعات',
+  slotMinutes: 'مدة الموعد',
+  timeHour: 'الساعة',
+  followUpCount: 'عدد المتابعات',
 };
 
 function labelOf(property: string): string {
@@ -93,7 +126,10 @@ function labelOf(property: string): string {
 
 /** First integer in a default English message («… 6 characters» → 6). */
 function firstNumber(text: string): string | null {
-  const m = text.match(/(\d+)/);
+  // D502 expansion (R4): keep the SIGN and the FRACTION — the old
+  // integer-only match turned @Min(0.01) into «0 أو أكثر» and
+  // @Min(-90) into «90 أو أكثر», both wrong numbers shown to users.
+  const m = text.match(/(-?\d+(?:\.\d+)?)/);
   return m ? m[1] : null;
 }
 
@@ -141,7 +177,7 @@ function translateOne(property: string, constraint: string, rawMsg: string): str
     case 'arrayMinSize':
       return `«${L}» يجب أن يحتوي على عنصر واحد على الأقل`;
     case 'arrayMaxSize':
-      return `«${L}» فيه عناصر أكثر من المسموح`;
+      return n ? `«${L}» فيه عناصر أكثر من المسموح — الحد الأقصى ${n} عنصر` : `«${L}» فيه عناصر أكثر من المسموح`;
     case 'matches':
       return `صيغة «${L}» غير صحيحة`;
     case 'isPositive':

@@ -28,7 +28,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString } from 'class-validator';
+import { IsString, MaxLength } from 'class-validator';
 import { randomBytes } from 'crypto';
 import type { Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
@@ -67,7 +67,7 @@ export const WHATSAPP_DEFAULT_SETTINGS: WhatsappSettings = {
 };
 
 export class SenderNumberDto {
-  @IsString() number!: string;
+  @IsString() @MaxLength(32) number!: string;
 }
 
 @Injectable()

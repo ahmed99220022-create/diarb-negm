@@ -52,8 +52,8 @@ export type PushSenderFn = (
 ) => Promise<webpush.SendResult>;
 
 export class PushKeysDto {
-  @IsString() @MinLength(10) p256dh!: string;
-  @IsString() @MinLength(10) auth!: string;
+  @IsString() @MinLength(10) @MaxLength(1000) p256dh!: string;
+  @IsString() @MinLength(10) @MaxLength(1000) auth!: string;
 }
 
 export class SubscribeDto {

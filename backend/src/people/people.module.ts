@@ -9,8 +9,9 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn, ArrayMaxSize, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
+import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
@@ -51,15 +52,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  *  delivered or priced. Empty strings are rejected, not just missing
  *  values. */
 export class AddressDto {
-  @IsOptional() @IsString() label?: string;
-  @IsOptional() @IsString() governorate?: string;
-  @IsOptional() @IsString() city?: string;
-  @IsOptional() @IsString() area?: string;
-  @IsString() @IsNotEmpty() street!: string;
-  @IsOptional() @IsString() building?: string;
-  @IsOptional() @IsString() floor?: string;
-  @IsOptional() @IsString() apartment?: string;
-  @IsString() @IsNotEmpty() phone!: string;
+  @IsOptional() @IsString() @MaxLength(255) label?: string;
+  @IsOptional() @IsString() @MaxLength(255) governorate?: string;
+  @IsOptional() @IsString() @MaxLength(255) city?: string;
+  @IsOptional() @IsString() @MaxLength(255) area?: string;
+  @IsString() @IsNotEmpty() @MaxLength(500) street!: string;
+  @IsOptional() @IsString() @MaxLength(255) building?: string;
+  @IsOptional() @IsString() @MaxLength(255) floor?: string;
+  @IsOptional() @IsString() @MaxLength(255) apartment?: string;
+  @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
   /** Fix round 2 (D6) — the zone/place the customer chose in the
    *  address form (built from the LIVE fee table). `placeName` is the
@@ -67,8 +68,8 @@ export class AddressDto {
    *  z-far / z-hamlet). Both optional; the service resolves them
    *  against the live fee table (see resolveAddressPlace) and stores
    *  the resolved pair — never a stale/hardcoded tier. */
-  @IsOptional() @IsString() zoneId?: string;
-  @IsOptional() @IsString() placeName?: string;
+  @IsOptional() @IsString() @MaxLength(128) zoneId?: string;
+  @IsOptional() @IsString() @MaxLength(255) placeName?: string;
 }
 /** R35 (D-56/D9) — PATCH /addresses/:id. Every field optional (a patch
  *  touches only what it sends), but any street/phone it DOES send must
@@ -77,21 +78,21 @@ export class AddressDto {
  *  is stripped before the service ever sees it, so an address can no
  *  longer be reassigned to another user. */
 export class UpdateAddressDto {
-  @IsOptional() @IsString() @IsNotEmpty() label?: string;
-  @IsOptional() @IsString() @IsNotEmpty() governorate?: string;
-  @IsOptional() @IsString() @IsNotEmpty() city?: string;
-  @IsOptional() @IsString() @IsNotEmpty() area?: string;
-  @IsOptional() @IsString() @IsNotEmpty() street?: string;
-  @IsOptional() @IsString() @IsNotEmpty() building?: string;
-  @IsOptional() @IsString() @IsNotEmpty() floor?: string;
-  @IsOptional() @IsString() @IsNotEmpty() apartment?: string;
-  @IsOptional() @IsString() @IsNotEmpty() phone?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) label?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) governorate?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) city?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) area?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(500) street?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) building?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) floor?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) apartment?: string;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(32) phone?: string;
   @IsOptional() @IsBoolean() isDefault?: boolean;
   /** Fix round 2 (D6) — same chosen zone/place as AddressDto; an
    *  empty string clears the stored place (falls back to the zone /
    *  keyword derivation). */
-  @IsOptional() @IsString() zoneId?: string;
-  @IsOptional() @IsString() placeName?: string;
+  @IsOptional() @IsString() @MaxLength(128) zoneId?: string;
+  @IsOptional() @IsString() @MaxLength(255) placeName?: string;
 }
 /** Fix round 14 (note 10) — delivery vehicles. Tuk-tuk joins motorcycle /
  *  bicycle / car / on foot. Stored values are the codes; the frontend
@@ -150,17 +151,17 @@ export function courierProfileIncomplete(c: {
   return !c.vehicleType || !(c.coverageAreas ?? []).length;
 }
 export class CourierRegisterDto {
-  @IsOptional() @IsString() vehicleType?: string;
-  @IsOptional() @IsString() licenseNo?: string;
-  @IsOptional() @IsArray() coverageAreas?: string[];
+  @IsOptional() @IsString() @MaxLength(255) vehicleType?: string;
+  @IsOptional() @IsString() @MaxLength(64) licenseNo?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(50) coverageAreas?: string[];
   /** Delivery company the courier belongs to (F16). Optional; null/empty
    *  = freelance («حر»). Visible attribute only — couriers stay pooled. */
-  @IsOptional() @IsString() company?: string;
+  @IsOptional() @IsString() @MaxLength(255) company?: string;
   /** Registered delivery company picked from the dropdown (courier-
    *  affiliation billing, 2026-12-08): the id of a company the owner
    *  registered, or null = freelance («حر»). Wins over `company` when
    *  both are sent; an unknown id is a 400. */
-  @IsOptional() @IsString() companyId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) companyId?: string | null;
   /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
    *  all times so the merchant sees the nearest courier. Registration is
    *  rejected when this is missing or false. */
@@ -170,13 +171,13 @@ export class CourierJoinRequestDto {
   /** Minimal join-request payload from the «عايز توصّل طلبات؟» form (fix
    *  round 4, G7): the form has no vehicle/coverage fields — only an
    *  optional detail note. All fields optional except the GPS ack. */
-  @IsOptional() @IsString() vehicleType?: string;
-  @IsOptional() @IsString() licenseNo?: string;
-  @IsOptional() @IsArray() coverageAreas?: string[];
-  @IsOptional() @IsString() company?: string;
+  @IsOptional() @IsString() @MaxLength(255) vehicleType?: string;
+  @IsOptional() @IsString() @MaxLength(64) licenseNo?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(50) coverageAreas?: string[];
+  @IsOptional() @IsString() @MaxLength(255) company?: string;
   /** Registered delivery company id (see CourierRegisterDto). */
-  @IsOptional() @IsString() companyId?: string | null;
-  @IsOptional() @IsString() detail?: string;
+  @IsOptional() @IsString() @MaxLength(128) companyId?: string | null;
+  @IsOptional() @IsString() @MaxLength(1000) detail?: string;
   /** Mandatory (Ahmed 2026-11-26): the courier must keep location ON at
    *  all times. The join form shows the GPS warning; the request is
    *  rejected without the acknowledgement — same rule as register. */
@@ -185,29 +186,29 @@ export class CourierJoinRequestDto {
 export class CourierUpdateDto {
   /** Owner sets/changes the courier's company (F16). Empty string or
    *  null clears it → freelance («حر»). */
-  @IsOptional() @IsString() company?: string | null;
+  @IsOptional() @IsString() @MaxLength(255) company?: string | null;
   /** Registered delivery company id (see CourierRegisterDto) — wins
    *  over `company` when both are sent. */
-  @IsOptional() @IsString() companyId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) companyId?: string | null;
   /** Fix round 14 (note 10): the owner may also correct the vehicle
    *  (tuk-tuk included) and the coverage-area list. */
-  @IsOptional() @IsString() vehicleType?: string;
-  @IsOptional() @IsArray() coverageAreas?: string[];
+  @IsOptional() @IsString() @MaxLength(255) vehicleType?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(50) coverageAreas?: string[];
 }
 /** Fix round 14 (note 10): the courier updates his OWN profile —
  *  vehicle (tuk-tuk included), the villages/hamlets/cities he covers,
  *  and his company affiliation. Only his own record (userId from JWT). */
 export class CourierSelfUpdateDto {
-  @IsOptional() @IsString() vehicleType?: string;
-  @IsOptional() @IsArray() coverageAreas?: string[];
+  @IsOptional() @IsString() @MaxLength(255) vehicleType?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(50) coverageAreas?: string[];
   /** فكرة 2: مندوب أنشأته شركته يقرّ GPS بنفسه من تعديل ملفه —
    *  الإقرار شخصي، الشركة ما تقرّش نيابة عنه. true بس اللي تتسجل؛
    *  false ما تلغيش إقرار قائم. */
   @IsOptional() @IsBoolean() gpsAcknowledged?: boolean;
-  @IsOptional() @IsString() company?: string | null;
+  @IsOptional() @IsString() @MaxLength(255) company?: string | null;
   /** Registered delivery company id (see CourierRegisterDto) — wins
    *  over `company` when both are sent. */
-  @IsOptional() @IsString() companyId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) companyId?: string | null;
 }
 /** Delivery-company registration (owner only, 2026-12-08): a company
  *  is created by the OWNER — couriers only pick from the registered
@@ -215,24 +216,24 @@ export class CourierSelfUpdateDto {
  *  like a vendor's); amounts default to 0 — a 0-EGP company is
  *  registered but not billable until the owner sets real terms. */
 export class DeliveryCompanyCreateDto {
-  @IsString() @IsNotEmpty() name!: string;
-  @IsOptional() @IsString() phone?: string;
-  @IsOptional() @IsString() email?: string;
-  @IsOptional() @IsString() address?: string;
+  @IsString() @IsNotEmpty() @MaxLength(255) name!: string;
+  @IsOptional() @IsString() @MaxLength(32) phone?: string;
+  @IsOptional() @IsString() @MaxLength(254) email?: string;
+  @IsOptional() @IsString() @MaxLength(1000) address?: string;
   @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel!: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber() @Min(0) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
 }
 /** Owner edits a delivery company: contact fields any time; terms
  *  (model/amounts) through the same call — a terms change closes the
  *  open rate-history row and opens a new one (forward-only). */
 export class DeliveryCompanyUpdateDto {
-  @IsOptional() @IsString() @IsNotEmpty() name?: string;
-  @IsOptional() @IsString() phone?: string | null;
-  @IsOptional() @IsString() email?: string | null;
-  @IsOptional() @IsString() address?: string | null;
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(255) name?: string;
+  @IsOptional() @IsString() @MaxLength(32) phone?: string | null;
+  @IsOptional() @IsString() @MaxLength(254) email?: string | null;
+  @IsOptional() @IsString() @MaxLength(1000) address?: string | null;
   @IsOptional() @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel?: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber() @Min(0) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -242,9 +243,9 @@ export class DeliveryCompanyUpdateDto {
  *  again is a 409. */
 export class DeliveryCompanyPaymentDto {
   @IsString() @IsIn(['subscription', 'commission']) kind!: 'subscription' | 'commission';
-  @IsNumber() @Min(0.01) amount!: number;
+  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
   @IsString() @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer']) method!: string;
-  @IsOptional() @IsString() periodStart?: string;
+  @IsOptional() @IsString() @MaxLength(64) periodStart?: string;
 }
 /** فكرة 2 (أحمد 2026-12-10) — الشركة (تاجر النقل والتوصيل) تضيف
  *  مندوبها بنفسها: العميل المسجّل عادي يُعرَّف بـuserId أو برقم
@@ -252,26 +253,26 @@ export class DeliveryCompanyPaymentDto {
 export class CompanyAddCourierDto {
   /** الاسم الكامل + رقم الموبايل معًا بالظبط (أحمد 2026-12-10):
    *  الاتنين إجباري والمطابقة للاتنين معًا — مفيش بحث بواحد لوحده. */
-  @IsString() @IsNotEmpty() name!: string;
-  @IsString() @IsNotEmpty() phone!: string;
-  @IsOptional() @IsArray() permissions?: string[];
+  @IsString() @IsNotEmpty() @MaxLength(255) name!: string;
+  @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
 }
 /** دعوة فريق نشاط عامة (كل التجار): اسم كامل + موبايل بالظبط، دور،
  *  وصلاحيات جانب التاجر المعروضة مع الدعوة. */
 export class TeamInvitationDto {
-  @IsString() @IsNotEmpty() name!: string;
-  @IsString() @IsNotEmpty() phone!: string;
-  @IsOptional() @IsString() role?: string;
-  @IsOptional() @IsArray() permissions?: string[];
+  @IsString() @IsNotEmpty() @MaxLength(255) name!: string;
+  @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
+  @IsOptional() @IsString() @MaxLength(255) role?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
   @IsNumber() @Min(-180) @Max(180) lng!: number;
 }
 export class PlanDto {
-  @IsString() nameAr!: string;
-  @IsOptional() @IsString() categoryId?: string;
-  @IsNumber() priceMonthly!: number;
+  @IsString() @MaxLength(255) nameAr!: string;
+  @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
+  @IsNumber() @Max(99999999.99) priceMonthly!: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 
@@ -285,13 +286,13 @@ export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank
  *  (must equal the plan price exactly) and, for non-cash methods, the
  *  transfer receipt number. Cash has no receipt number. */
 export class SubmitSubscriptionReceiptDto {
-  @IsString() method!: string;
-  @IsNumber() amount!: number;
-  @IsOptional() @IsString() receiptNumber?: string;
+  @IsString() @MaxLength(255) method!: string;
+  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
   /** دفع المستحقات (أحمد 2026-12-08): صورة الإيصال — بديل لرقم
    *  الإيصال (واحد من الاتنين يكفي لغير الكاش). رابط عام مرفوع عبر
    *  POST /uploads/photo (kind 'receipt'). */
-  @IsOptional() @IsString() receiptPhotoUrl?: string;
+  @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
   // R65 reconciliation: the frontend's vendor commission card posts its
   // receipts to this same endpoint with kind 'commission' — without
   // this field the whitelist silently dropped it and every commission
@@ -304,8 +305,8 @@ export class SubmitSubscriptionReceiptDto {
  *  (he received it: cash in hand, or a transfer he verified himself).
  *  Mirrors markCommissionCashPaid. */
 export class RecordSubscriptionPaymentDto {
-  @IsOptional() @IsString() method?: string;
-  @IsOptional() @IsString() receiptNumber?: string;
+  @IsOptional() @IsString() @MaxLength(255) method?: string;
+  @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
 }
 
 /** R35 (D-1) — Ahmed's registered payment details, shown to a merchant
@@ -314,9 +315,9 @@ export class RecordSubscriptionPaymentDto {
  *  dropped on save, never stored. Seeded empty — Ahmed fills it in
  *  from the owner panel; no value is ever invented. */
 export class OwnerPaymentDetailsDto {
-  @IsOptional() @IsString() bankAccount?: string;
-  @IsOptional() @IsString() bankName?: string;
-  @IsOptional() @IsString() instapay?: string;
+  @IsOptional() @IsString() @MaxLength(64) bankAccount?: string;
+  @IsOptional() @IsString() @MaxLength(255) bankName?: string;
+  @IsOptional() @IsString() @MaxLength(128) instapay?: string;
   @IsOptional() wallets?: { vodafone?: string; etisalat?: string; orange?: string };
 }
 
@@ -866,6 +867,7 @@ export class PeopleService {
     const amount = Number(dto.subscriptionAmountMonthly ?? 0);
     const rate = Number(dto.commissionPercent ?? 0);
     if (!Number.isFinite(amount) || amount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
+    assertMoneyCap(amount, 'الاشتراك الشهري'); // R4-D462
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new BadRequestException('commissionPercent must be 0-100');
     const all = await this.companies.find();
     if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
@@ -928,6 +930,7 @@ export class PeopleService {
     const newRate = dto.commissionPercent !== undefined ? Number(dto.commissionPercent) : Number(c.commissionPercent);
     if (!isRevenueModel(newModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
     if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
+    assertMoneyCap(newAmount, 'الاشتراك الشهري'); // R4-D462
     if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('commissionPercent must be 0-100');
     // R1-D302 — عقد فوترة الشركة المرتبطة بنشاط نقل معتمد: مساران
     // منفصلان بلا ازدواج. (1) شروط النشاط كما اتفق عند الاعتماد:
@@ -2192,6 +2195,7 @@ export class PeopleService {
    *  therefore named «باقة <category> — <amount> جنيه»; only a
    *  recreation at exactly the tier amount keeps the plain tier name. */
   async planForCategoryAmount(categoryId: string, amount: number): Promise<SubscriptionPlan> {
+    assertMoneyCap(amount, 'الاشتراك الشهري'); // R4-D462: never mint a plan above decimal(10,2)
     const catRepo = this.vendors.manager.getRepository(Category);
     const cat = await catRepo.findOne({ where: { id: categoryId } }).catch(() => null);
     const slug = (cat as any)?.slug as string | undefined;
@@ -2596,6 +2600,7 @@ export class PeopleService {
   // R35 (D-65) — plan creation is a money setter (a plan price re-prices
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
   async createPlan(dto: PlanDto, admin: AuthedUser) {
+    assertMoneyCap(dto.priceMonthly, 'الاشتراك الشهري'); // R4-D462
     await this.assertOwner(admin, 'subscriptions.manage');
     // Finish-line DATA — no new duplicate package names (see
     // assertPlanNameFree): the same name at a different price used
@@ -3727,9 +3732,16 @@ export class PeopleService {
     // full sweep per hour per process; best-effort, never blocks the
     // read itself).
     this.kickDueSubscriptionSweep();
+    // R4-D464: an impossible YYYY-MM-DD (2026-02-30) must not roll
+    // silently to Mar 2 in the range filter.
+    for (const d of [opts.from, opts.to]) {
+      if (d && /^\d{4}-\d{2}-\d{2}$/.test(d) && !isRealDateStr(d)) {
+        throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+      }
+    }
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? dayEnd(opts.to) : null;
-    const q = (opts.q || '').trim().toLowerCase();
+    const q = (opts.q || '').trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — ONE batched summary load for the whole list
     // (was one subscriptionSummary call = ~5 queries PER vendor).
@@ -4394,6 +4406,9 @@ export class PeopleService {
   async beginVendorActivation(vendorId: string, terms: {
     amountMonthly: number; commissionPercent: number; revenueModel: string;
   }, opts: { mode?: string; trialDays?: number; actorId?: string } = {}) {
+    // R4-D462: amountMonthly is stored in pendingTerms jsonb and only
+    // exploded at activation — cap it BEFORE it is ever stored.
+    assertMoneyCap(terms.amountMonthly, 'الاشتراك الشهري');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     const today = dayStr(new Date())!;
@@ -4627,6 +4642,7 @@ export class PeopleService {
       commissionAccrues: commissionAccrues(revenueModel),
     });
     if (!Number.isFinite(amountMonthly) || amountMonthly < 0) throw new BadRequestException('قيمة الاشتراك لازم تكون رقم صفر أو أكتر');
+    assertMoneyCap(amountMonthly, 'الاشتراك الشهري'); // R4-D462 deferred-overflow guard
     if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     }
@@ -6189,7 +6205,7 @@ export class PeopleService {
     if (!s) throw new NotFoundException('Subscription not found');
     if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
     if (!Number.isInteger(days) || days < 1 || days > 60) {
-      throw new BadRequestException('days must be an integer between 1 and 60');
+      throw new BadRequestException('عدد أيام التمديد لازم يكون رقم صحيح من 1 لـ60');
     }
     const base = s.graceUntil ? new Date(s.graceUntil) : new Date(s.endsAt);
     base.setDate(base.getDate() + days);
@@ -7336,7 +7352,10 @@ export class SubscriptionsController {
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/extend-grace') extend(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('days') days: number) {
-    return this.svc.extendGrace(id, u, Number(days) || 7);
+    // R4-D463: omitted days keep the 7-day default; a PROVIDED
+    // invalid value reaches the service and is rejected, never
+    // silently converted to 7.
+    return this.svc.extendGrace(id, u, days === undefined || days === null ? 7 : Number(days));
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post('vendor/:vendorId/suspend') suspend(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
