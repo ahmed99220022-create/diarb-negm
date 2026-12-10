@@ -1,0 +1,332 @@
+# CircleCI heavy suites — mirror of .github/workflows/ci.yml (GitHub Actions).
+#
+# Prepared WITHOUT a CircleCI account: no deploy, no contexts, no real
+# secrets (every value below is a fake CI-only value, same as the GitHub
+# workflow). Triggers are deliberately narrow, same policy as GitHub
+# Actions: only pushes to the ci-circleci-prep branch run anything.
+# Widening to main pushes is a later coordinator decision (edit the
+# branch filters below after this lands on main).
+#
+# DEPENDENCY: the frontend / e2e / python-full jobs reuse the shared
+# harness scripts in .github/ci/ (run-e2e.sh, stack.sh, fake-storage.py,
+# check-frontend-blocks.py) instead of copying their logic here, so the
+# two CI systems cannot diverge. Those scripts live on the
+# ci-github-actions branch and are NOT in f9e604e (the base of this
+# branch), so merge ci-github-actions into main BEFORE (or together
+# with) this branch; until then those jobs fail fast with a clear
+# message (see the "Require shared CI harness" step). The unit job does
+# not need the scripts.
+#
+# Each job runs on its own separate executor (CircleCI gives every job
+# a fresh container); the e2e matrix expands to 4 parallel shard jobs,
+# each with its own Postgres 16 sidecar. Default pipeline = 6 parallel
+# jobs: unit + frontend + e2e shards 0-3. Python FULL is a 7th job in
+# its own workflow, only when explicitly requested (see parameters).
+
+version: 2.1
+
+parameters:
+  run-python-full:
+    type: boolean
+    default: false
+    description: >-
+      Also run Python FULL (backend/test-e2e.py). Off by default; set to
+      true only when triggering the pipeline manually (CircleCI UI/API).
+  allow-python-full-after-cairo-day-7:
+    type: boolean
+    default: false
+    description: >-
+      Override the Cairo-day guard for Python FULL. On Cairo day >= 8
+      Python FULL is expected to fail at R14 (seeded vendors suspended
+      by the daily-job rule) — known pre-existing behavior, not a CI
+      defect — so the job refuses to run then unless this is true.
+  only-e2e-suite:
+    type: string
+    default: ""
+    description: >-
+      Run only this one Jest e2e suite (e.g. app, security-finish) in
+      shard 0; the other shards exit immediately. Empty = all suites,
+      sharded.
+
+executors:
+  node:
+    docker:
+      - image: cimg/node:24
+        environment: &fake-env
+          # Fake CI-only values. Never put real credentials here.
+          OWNER_PASSWORD: ci-fake-owner-password
+          SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+          JWT_SECRET: ci-fake-jwt-secret-not-real
+          DB_PASSWORD: ci-fake-pg-password
+          PGPASSWORD: ci-fake-pg-password
+          LEGACY_EMAIL: legacy-ci@example.com
+          LEGACY_PASSWORD: ci-fake-legacy-password
+          SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+          VAPID_SUBJECT: "mailto:ci@example.com"
+          API_PORT: "3000"
+          FAKE_STORAGE_PORT: "3865"
+          DB_HOST: 127.0.0.1
+          DB_PORT: "5432"
+          DB_USER: diarbnegm
+          CI_LOG_DIR: /tmp/dn-ci-logs
+    resource_class: medium
+  node-postgres:
+    docker:
+      - image: cimg/node:24
+        environment: *fake-env
+      # Secondary container: reachable from the primary at 127.0.0.1:5432
+      # (CircleCI docker executor shares one network namespace), which is
+      # exactly what .github/ci/stack.sh and run-e2e.sh expect.
+      - image: postgres:16
+        environment:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+    resource_class: medium
+
+commands:
+  ensure-tools:
+    parameters:
+      check:
+        type: string
+        default: "python3 curl"
+      packages:
+        type: string
+        default: "python3 curl tzdata"
+    steps:
+      - run:
+          name: Ensure tools (<< parameters.check >>)
+          command: |
+            missing=0
+            for b in << parameters.check >>; do
+              command -v "$b" >/dev/null 2>&1 || missing=1
+            done
+            if [ "$missing" = "1" ]; then
+              if command -v sudo >/dev/null 2>&1; then
+                sudo apt-get update -qq
+                sudo apt-get install -y -qq << parameters.packages >>
+              else
+                apt-get update -qq
+                apt-get install -y -qq << parameters.packages >>
+              fi
+            fi
+            for b in << parameters.check >>; do command -v "$b"; done
+            python3 -c "from zoneinfo import ZoneInfo; print(ZoneInfo('Africa/Cairo'))"
+
+  require-shared-harness:
+    steps:
+      - run:
+          name: Require shared CI harness (.github/ci from ci-github-actions)
+          command: |
+            for f in .github/ci/run-e2e.sh .github/ci/stack.sh \
+                     .github/ci/fake-storage.py .github/ci/check-frontend-blocks.py; do
+              if [ ! -f "$f" ]; then
+                echo "MISSING $f"
+                echo "Merge the ci-github-actions branch first: this config"
+                echo "deliberately reuses .github/ci/ instead of copying it."
+                exit 1
+              fi
+            done
+            echo "shared harness present"
+
+  install-backend:
+    steps:
+      - restore_cache:
+          keys:
+            - npm-v1-{{ checksum "backend/package-lock.json" }}
+      - run:
+          name: Install + build backend
+          command: |
+            cd backend
+            npm ci
+            npm run build
+          no_output_timeout: 30m
+      - save_cache:
+          key: npm-v1-{{ checksum "backend/package-lock.json" }}
+          paths:
+            - ~/.npm
+
+  generate-vapid:
+    steps:
+      - run:
+          name: Generate throwaway VAPID keys
+          command: |
+            cd backend
+            node -e "const k=require('web-push').generateVAPIDKeys();console.log('export VAPID_PUBLIC_KEY='+k.publicKey);console.log('export VAPID_PRIVATE_KEY='+k.privateKey)" >> "$BASH_ENV"
+
+  wait-postgres:
+    steps:
+      - run:
+          name: Wait for Postgres
+          command: |
+            for i in $(seq 1 60); do
+              if psql -h 127.0.0.1 -p 5432 -U diarbnegm -d postgres -tAc 'select 1' >/dev/null 2>&1; then
+                echo "postgres up"
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "postgres did not come up"
+            exit 1
+
+jobs:
+  unit:
+    executor: node
+    steps:
+      - checkout
+      - install-backend
+      - run:
+          name: Unit tests (jest, backend/src)
+          shell: /bin/bash -eo pipefail
+          command: |
+            cd backend
+            NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096' \
+              npx jest --maxWorkers=2 2>&1 | tee /tmp/unit.log
+          no_output_timeout: 60m
+      - run:
+          name: Unit summary
+          when: always
+          command: |
+            grep -E '^(Test Suites|Tests):' /tmp/unit.log || echo "no jest summary found"
+      - store_artifacts:
+          path: /tmp/unit.log
+          destination: unit-log
+          when: always
+
+  frontend:
+    executor: node
+    steps:
+      - checkout
+      - require-shared-harness
+      - ensure-tools
+      - run:
+          name: Inline script blocks syntax (frontend/index.html)
+          command: python3 .github/ci/check-frontend-blocks.py frontend/index.html
+      - run:
+          name: Service worker syntax
+          command: node --check frontend/sw.js
+
+  e2e:
+    parameters:
+      shard:
+        type: integer
+    executor: node-postgres
+    environment:
+      ONLY_SUITE: << pipeline.parameters.only-e2e-suite >>
+    steps:
+      - checkout
+      - run:
+          name: Prepare log dir
+          command: mkdir -p /tmp/dn-ci-logs
+      - require-shared-harness
+      - ensure-tools:
+          check: "python3 curl psql"
+          packages: "python3 curl tzdata postgresql-client"
+      - wait-postgres
+      - install-backend
+      - generate-vapid
+      - run:
+          # run-e2e.sh gives every suite a FRESH database (stack.sh fresh:
+          # drop + create + uuid shim + seeded boot) and appends
+          # security-finish LAST in the last shard (3), because it locks
+          # the owner email for 15 minutes. Sharding is alphabetical
+          # round-robin over all suites, same as GitHub Actions.
+          name: Run e2e shard << parameters.shard >>/4 (fresh DB per suite, security-finish last)
+          command: |
+            if [ -n "$ONLY_SUITE" ] && [ "<< parameters.shard >>" != "0" ]; then
+              echo "skipping shard << parameters.shard >> (single-suite mode: $ONLY_SUITE)"
+              exit 0
+            fi
+            bash .github/ci/run-e2e.sh << parameters.shard >> 4
+          no_output_timeout: 180m
+      - store_artifacts:
+          path: /tmp/dn-ci-logs
+          destination: e2e-logs-shard<< parameters.shard >>
+          when: always
+
+  python-full:
+    executor: node-postgres
+    environment:
+      DB_NAME: diarbnegm_ci_python
+      E2E_BASE: http://127.0.0.1:3000
+      PGPORT: "5432"
+      ALLOW_AFTER_CAIRO_DAY_7: << pipeline.parameters.allow-python-full-after-cairo-day-7 >>
+    steps:
+      - checkout
+      - run:
+          name: Prepare log file
+          command: touch /tmp/python-full.log
+      - run:
+          name: Cairo-day guard (Python FULL expected to fail at R14 on day >= 8)
+          command: |
+            day=$(TZ=Africa/Cairo date +%d)
+            day=$((10#$day))
+            echo "Cairo day of month: $day"
+            if [ "$day" -ge 8 ] && [ "$ALLOW_AFTER_CAIRO_DAY_7" != "true" ]; then
+              echo "Refusing to run Python FULL on Cairo day $day (>= 8):"
+              echo "the daily-job rule suspends seeded vendors owing the"
+              echo "current month, so FULL is expected to fail at R14."
+              echo "Re-run before the 8th, or trigger with"
+              echo "allow-python-full-after-cairo-day-7=true to override."
+              exit 1
+            fi
+      - require-shared-harness
+      - ensure-tools:
+          check: "python3 curl psql"
+          packages: "python3 curl tzdata postgresql-client"
+      - wait-postgres
+      - install-backend
+      - generate-vapid
+      - run:
+          name: Boot fresh seeded backend and run Python FULL
+          shell: /bin/bash -eo pipefail
+          command: |
+            bash .github/ci/stack.sh start-storage
+            bash .github/ci/stack.sh fresh diarbnegm_ci_python
+            cd backend
+            python3 test-e2e.py 2>&1 | tee /tmp/python-full.log
+          no_output_timeout: 120m
+      - run:
+          name: Python FULL summary
+          when: always
+          command: |
+            echo "PASS lines: $(grep -c '^PASS ' /tmp/python-full.log || true)"
+            echo "FAIL lines: $(grep -c '^FAIL ' /tmp/python-full.log || true)"
+            tail -n 5 /tmp/python-full.log || true
+      - store_artifacts:
+          path: /tmp/python-full.log
+          destination: python-full-log
+          when: always
+
+workflows:
+  heavy-suites:
+    jobs:
+      - unit:
+          filters:
+            branches:
+              only: ci-circleci-prep
+      - frontend:
+          filters:
+            branches:
+              only: ci-circleci-prep
+      # 4 parallel shard jobs, each on its own executor + Postgres.
+      # No `requires`: unit, frontend and all shards start together.
+      - e2e:
+          name: e2e-shard-<< matrix.shard >>
+          matrix:
+            parameters:
+              shard: [0, 1, 2, 3]
+          filters:
+            branches:
+              only: ci-circleci-prep
+
+  # Separate workflow, only on explicit manual trigger with
+  # run-python-full=true (CircleCI UI "Trigger Pipeline" or API).
+  # A plain push never runs Python FULL.
+  python-full:
+    when: << pipeline.parameters.run-python-full >>
+    jobs:
+      - python-full:
+          filters:
+            branches:
+              only: ci-circleci-prep
