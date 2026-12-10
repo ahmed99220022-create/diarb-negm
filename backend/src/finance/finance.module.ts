@@ -32,6 +32,7 @@ import { computeCourierStatement } from '../people/courier-statement';
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
+  isOrderCategorySlug, bookingCommissionEligible, isRentalCarsKind,
 } from '../commission';
 import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
@@ -497,29 +498,52 @@ export class FinanceService {
   /** يُكمل خريطة النشاطات/الشروط لأي نشاط ظهر في البيانات المحملة
    *  ولم يكن في vendorRows (نطاق العميل مثلًا) — قبل بناء السطور،
    *  لأن العمولة تُحسب من الشروط أثناء البناء. */
+  /** شروط عمولة نشاط + بوابة الاستحقاق (R1-D203/D301): النسبة
+   *  المضبوطة محفوظة كشرط مالك، لكن الاستحقاق الفعلي للطلبات
+   *  الأونلاين (الأقسام الستة) وحجوزات تأجير السيارات بس — غيرها
+   *  0 مهما كان النموذج/النسبة. */
+  private vendorTermsFor(v: Vendor, slug: string | null, globalPct: number) {
+    const model = v.revenueModel ?? 'subscription';
+    const rate = effectiveCommissionPercentForModel(
+      model, Number(v.commissionPercent ?? 0), v.commissionExplicit, globalPct,
+    );
+    const orderEligible = isOrderCategorySlug(slug);
+    const rentalEligible = slug === 'cars' && isRentalCarsKind((v as Vendor).carsKind);
+    const accrues = commissionAccrues(model) && (orderEligible || rentalEligible);
+    return {
+      rate, model, accrues, orderEligible, rentalEligible,
+      reason: !commissionAccrues(model)
+        ? 'اشتراك فقط — لا عمولة'
+        : orderEligible
+          ? `عمولة ${rate}% على الطلبات الأونلاين المباعة`
+          : rentalEligible
+            ? `عمولة ${rate}% على حجوزات تأجير السيارات المحصّلة`
+            : 'قسم لا تستحق عليه عمولة — النسبة محفوظة وتستحق 0',
+    };
+  }
+
+  private async slugByVendorId(vendors: Vendor[]): Promise<Map<string, string | null>> {
+    const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
+    const cats = catIds.length
+      ? await this.categories.find({ where: catIds.map((id) => ({ id })) })
+      : [];
+    const slugByCat = new Map(cats.map((c) => [c.id, c.slug]));
+    return new Map(vendors.map((v) => [v.id, slugByCat.get(v.categoryId) ?? null]));
+  }
+
   private async ensureVendorTerms(
     vendorIds: (string | null | undefined)[],
     vendorById: Map<string, Vendor>,
-    vendorTerms: Map<string, { rate: number; model: string; accrues: boolean; reason: string }>,
+    vendorTerms: Map<string, ReturnType<FinanceService['vendorTermsFor']>>,
     globalPct: number,
   ): Promise<void> {
     const missing = [...new Set(vendorIds.filter((x): x is string => !!x && !vendorById.has(x)))];
     if (!missing.length) return;
     const extra = await this.vendors.find({ where: missing.map((id) => ({ id })) });
+    const slugs = await this.slugByVendorId(extra);
     for (const v of extra) {
       vendorById.set(v.id, v);
-      const rate = effectiveCommissionPercentForModel(
-        v.revenueModel ?? 'subscription', Number(v.commissionPercent ?? 0),
-        v.commissionExplicit, globalPct,
-      );
-      vendorTerms.set(v.id, {
-        rate,
-        model: v.revenueModel ?? 'subscription',
-        accrues: commissionAccrues(v.revenueModel ?? 'subscription'),
-        reason: commissionAccrues(v.revenueModel ?? 'subscription')
-          ? `عمولة ${rate}% على الطلبات الأونلاين المباعة`
-          : 'اشتراك فقط — لا عمولة',
-      });
+      vendorTerms.set(v.id, this.vendorTermsFor(v, slugs.get(v.id) ?? null, globalPct));
     }
   }
 
@@ -920,19 +944,10 @@ export class FinanceService {
         ? await this.vendors.find()
         : [];
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
-    const vendorTerms = new Map(vendorRows.map((v) => {
-      const rate = effectiveCommissionPercentForModel(
-        v.revenueModel ?? 'subscription', Number(v.commissionPercent ?? 0),
-        v.commissionExplicit, globalPct,
-      );
-      return [v.id, {
-        rate, model: v.revenueModel ?? 'subscription',
-        accrues: commissionAccrues(v.revenueModel ?? 'subscription'),
-        reason: commissionAccrues(v.revenueModel ?? 'subscription')
-          ? `عمولة ${rate}% على الطلبات الأونلاين المباعة`
-          : 'اشتراك فقط — لا عمولة',
-      }];
-    }));
+    const vendorSlugs = await this.slugByVendorId(vendorRows);
+    const vendorTerms = new Map(vendorRows.map((v) => [
+      v.id, this.vendorTermsFor(v, vendorSlugs.get(v.id) ?? null, globalPct),
+    ]));
 
     const lines: ReportLine[] = [];
 
@@ -977,14 +992,20 @@ export class FinanceService {
         const terms = o.vendorId && vendorById.has(o.vendorId)
           ? vendorTerms.get(o.vendorId ?? '')!
           : {
-              rate: effectiveCommissionPercentForModel('subscription', 0, false, globalPct),
-              model: 'subscription', accrues: false, reason: 'اشتراك فقط — لا عمولة',
+              rate: 0, model: 'subscription', accrues: false,
+              orderEligible: false, rentalEligible: false,
+              reason: 'اشتراك فقط — لا عمولة',
             };
         // قرار منتج 3 — لقطة الطلب تغلب شروط التاجر الحالية: طلب
         // أُنشئ قبل تغيير النموذج/النسبة يفضل على لقطته (لا رجعية).
         // طلب قديم بلا لقطة (null) يُحسب بالشروط الحالية كما كان.
-        const rate = o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : terms.rate;
-        const accrues = o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : terms.accrues;
+        // R1-D301: بوابة الاستحقاق فوق اللقطة — طلب قسم غير مستحق
+        // (لقطة قديمة خاطئة) عمولته 0 ولا يُعاد كتابة صفه.
+        const rate = terms.orderEligible
+          ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : terms.rate)
+          : 0;
+        const accrues = terms.orderEligible
+          && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : terms.accrues);
         const refundEntry = refunds.get(`o:${o.id}`);
         const refunded = refundEntry?.amount ?? 0;
         const money = orderMoney({
@@ -1084,9 +1105,16 @@ export class FinanceService {
         // الحجوزات لقطتها 0/لا تستحق (اشتراك فقط).
         const bTerms = vId && vendorById.has(vId)
           ? vendorTerms.get(vId)!
-          : { rate: 0, model: 'subscription', accrues: false, reason: 'اشتراك فقط — لا عمولة' };
-        const bRate = b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : bTerms.rate;
-        const bAccrues = b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : bTerms.accrues;
+          : { rate: 0, model: 'subscription', accrues: false, orderEligible: false, rentalEligible: false, reason: 'اشتراك فقط — لا عمولة' };
+        // R1-D203/D301: عمولة الحجز لتأجير السيارات بس (نوع المورد
+        // rental — لقطة resourceType أو نوع المورد نفسه للقديم).
+        // أي حجز آخر 0 حتى لو لقطته القديمة true.
+        const bEligible = bookingCommissionEligible(b.resourceType ?? r?.type);
+        const bRate = bEligible
+          ? (b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : bTerms.rate)
+          : 0;
+        const bAccrues = bEligible
+          && (b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : bTerms.accrues);
         const money = bookingMoney({
           status: b.status, paymentStatus: b.paymentStatus,
           totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
@@ -1177,15 +1205,26 @@ export class FinanceService {
     //  الشركة للمنصة، مثل اشتراكات التجار تمامًا: سطر مستقل لكل دفعة
     //  في gross، والاشتراك فقط يدخل بند «الاشتراكات» في الإجمالي؛
     //  عمولة الشركة المسددة سطر مستقل بذاته ولا تدخل فيه — نفس قاعدة
-    //  عمولة التاجر المسددة أعلاه. المالك/الموظف فقط (نطاق all). ----
-    if (scope.kind === 'all') {
+    //  عمولة التاجر المسددة أعلاه. المالك/الموظف (نطاق all) كل
+    //  الشركات؛ ونشاط النقل المرتبط بشركة (R1-D302) يرى دفعات
+    //  شركته في تقريره مرة واحدة منسوبة لنشاطه — الشركة المستقلة
+    //  بلا نشاط للمالك بس كما كانت. ----
+    if (scope.kind === 'all' || scope.kind === 'vendor') {
       const cpWhere: Record<string, unknown> = {};
       if (between) cpWhere.paidAt = Between(between.start, between.end);
-      const cpList = await this.companyPayments.find({ where: cpWhere as never, order: { paidAt: 'DESC' } });
+      let cpList = await this.companyPayments.find({ where: cpWhere as never, order: { paidAt: 'DESC' } });
       if (cpList.length) {
         const cpCompanyIds = [...new Set(cpList.map((p) => p.companyId))];
         const cpCompanies = await this.companies.find({ where: cpCompanyIds.map((id) => ({ id })) });
+        const cpById = new Map(cpCompanies.map((c) => [c.id, c]));
         const cpNameById = new Map(cpCompanies.map((c) => [c.id, c.name]));
+        if (scope.kind === 'vendor') {
+          const mine = new Set(scope.vendorIds ?? []);
+          cpList = cpList.filter((cp) => {
+            const vid = cpById.get(cp.companyId)?.vendorId;
+            return !!vid && mine.has(vid);
+          });
+        }
         for (const cp of cpList) {
           if (cp.kind === 'subscription') {
             subscriptionTotal = round2(subscriptionTotal + Number(cp.amount));
@@ -1205,7 +1244,8 @@ export class FinanceService {
             item: cp.kind === 'commission'
               ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`
               : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`,
-            vendorId: null, vendorName: cpNameById.get(cp.companyId) ?? null,
+            vendorId: cpById.get(cp.companyId)?.vendorId ?? null,
+            vendorName: cpNameById.get(cp.companyId) ?? null,
             customerId: null, customerName: null, customerPhone: null,
             quantity: 1, amount: round2(Number(cp.amount)),
             itemsAmount: round2(Number(cp.amount)), deliveryFee: 0,

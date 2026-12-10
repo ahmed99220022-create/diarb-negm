@@ -78,6 +78,7 @@ import {
   effectiveCommissionPercentForModel, commissionAccrues,
   parseGlobalCommissionRate, GLOBAL_COMMISSION_RATE_KEY,
   isOrderCategorySlug, isNoPaymentCategorySlug,
+  bookingCommissionEligible, commissionSnapshotFor,
   isRentalCarsKind, isNoPaymentCarsVendor,
 } from '../commission';
 // دوال سعة الحجوزات النقية (ملف منفصل — شوف booking-capacity.ts).
@@ -2817,11 +2818,17 @@ export class CommerceService {
       // على الطلبات القديمة — كل طلب يفضل على لقطته.
       const globalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
         ?? await this.config.findOne({ where: { key: 'commission_global' } });
-      const snapRate = effectiveCommissionPercentForModel(
-        vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
-        vendor.commissionExplicit, parseGlobalCommissionRate(globalPctRow?.value),
-      );
-      const snapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
+      // R1-D301: بوابة الاستحقاق — طلبات الأقسام الستة بس (مفروضة
+      // أصلًا فوق، واللقطة تحملها صراحة).
+      const _snap = commissionSnapshotFor({
+        eligible: isOrderCategorySlug(_orderSlug),
+        model: vendor.revenueModel ?? 'subscription',
+        storedPercent: Number(vendor.commissionPercent ?? 0),
+        commissionExplicit: vendor.commissionExplicit,
+        globalPct: parseGlobalCommissionRate(globalPctRow?.value),
+      });
+      const snapRate = _snap.rate;
+      const snapAccrues = _snap.accrues;
       const o = tx.create(Order, {
         orderNumber: orderNumber('DN'),
         userId: user.id, vendorId: vendor.id,
@@ -9253,11 +9260,17 @@ export class CommerceService {
     // تأجير السيارات باشتراك وعمولة).
     const bkGlobalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
       ?? await this.config.findOne({ where: { key: 'commission_global' } });
-    const bkSnapRate = effectiveCommissionPercentForModel(
-      vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
-      vendor.commissionExplicit, parseGlobalCommissionRate(bkGlobalPctRow?.value),
-    );
-    const bkSnapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
+    // R1-D203/D301: عمولة الحجوزات لتأجير السيارات بس — طبيب/ملعب/
+    // قاعة/غيرها لقطتها 0/لا تستحق مهما كان النموذج أو النسبة.
+    const _bkSnap = commissionSnapshotFor({
+      eligible: bookingCommissionEligible(r.type),
+      model: vendor.revenueModel ?? 'subscription',
+      storedPercent: Number(vendor.commissionPercent ?? 0),
+      commissionExplicit: vendor.commissionExplicit,
+      globalPct: parseGlobalCommissionRate(bkGlobalPctRow?.value),
+    });
+    const bkSnapRate = _bkSnap.rate;
+    const bkSnapAccrues = _bkSnap.accrues;
 
     try {
       const created = await this.ds.transaction(async (tx) => {
@@ -9592,11 +9605,17 @@ export class CommerceService {
     // على الحجوزات القديمة.
     const svcGlobalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
       ?? await this.config.findOne({ where: { key: 'commission_global' } });
-    const svcSnapRate = effectiveCommissionPercentForModel(
-      vendor.revenueModel ?? 'subscription', Number(vendor.commissionPercent ?? 0),
-      vendor.commissionExplicit, parseGlobalCommissionRate(svcGlobalPctRow?.value),
-    );
-    const svcSnapAccrues = commissionAccrues(vendor.revenueModel ?? 'subscription');
+    // R1-D203/D301: حجز خدمة (بلا مورد تأجير) لا يستحق عمولة أبدًا
+    // — منزلية/تعليم/صيانة وغيرها 0 مهما كانت النسبة المضبوطة.
+    const _svcSnap = commissionSnapshotFor({
+      eligible: false,
+      model: vendor.revenueModel ?? 'subscription',
+      storedPercent: Number(vendor.commissionPercent ?? 0),
+      commissionExplicit: vendor.commissionExplicit,
+      globalPct: parseGlobalCommissionRate(svcGlobalPctRow?.value),
+    });
+    const svcSnapRate = _svcSnap.rate;
+    const svcSnapAccrues = _svcSnap.accrues;
     const row = {
       bookingNumber: orderNumber('BK'),
       userId: user.id, resourceId: null, vendorId: vendor.id,
