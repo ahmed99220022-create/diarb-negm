@@ -21,8 +21,10 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource } from './entities';
 import type { AuthedUser } from './common';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const PERMISSIONS_KEY = 'permissions';
 export const RequirePermissions = (...perms: string[]) =>
@@ -298,6 +300,19 @@ export async function effectivePermissions(
   };
 }
 
+/** Admin-only permissions: codes in ADMIN_PERMISSIONS that NO base
+ *  role (customer / vendor / courier) holds. Team membership must
+ *  never grant one (see teamGrantsAll): a vendor owner delegating
+ *  within his own business is one thing, but an admin-only financial
+ *  power such as refunds.execute must stay with the owner and the
+ *  custom roles he explicitly grants — never reachable by stuffing a
+ *  string into a team row. */
+const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
+  ADMIN_PERMISSIONS.filter(
+    (p) => !Object.values(BASE_ROLE_PERMISSIONS).some((base) => base.includes(p)),
+  ),
+);
+
 @Injectable()
 export class PermissionsGuard implements CanActivate {
   constructor(private reflector: Reflector, @InjectDataSource() private ds: DataSource) {}
@@ -315,10 +330,67 @@ export class PermissionsGuard implements CanActivate {
     req.scopeVendorId = scopeVendorId;
     const ok = permissions.includes('*') || required.every((p) => permissions.includes(p));
     if (!ok) {
+      // Round-2 audit B-1 — vendor team fallback: the route guard is
+      // coarse (it only sees platform-wide effective permissions), while
+      // a team grant is vendor-scoped. When the required permission is
+      // missing platform-wide, resolve the route's vendor and allow iff
+      // an ACTIVE team row for THAT vendor grants EVERY required
+      // permission. The service layer still enforces the vendor match,
+      // so this only opens a gate the service already guards.
+      if (await this.teamGrantsAll(req, user.id, required)) return true;
       throw new ForbiddenException(
         `Missing permission(s): ${required.join(', ')} (role: ${user.role})`,
       );
     }
     return true;
+  }
+
+  /** Round-2 audit B-1 — resolve the vendor a route acts on and check
+   *  the caller's ACTIVE team row for it. Exact permission matches
+   *  only ('*' inside a team row is NOT a wildcard); admin.* is never
+   *  team-grantable; non-UUID :id values (e.g. 'mine', 'stale') resolve
+   *  to nothing and keep the original 403.
+   *  Security-review fix: admin-ONLY permissions are never
+   *  team-grantable either. Blocking only the 'admin.' prefix was not
+   *  enough — most admin-only codes carry no such prefix
+   *  (refunds.execute, vendors.approve, ...), and the team-row strings
+   *  are never allowlisted, so a row carrying 'refunds.execute'
+   *  satisfied the guard on POST /orders/:id/refund and
+   *  POST /bookings/:id/refund — both guard-only services with no
+   *  service-layer check — and executed a real direct refund. Only
+   *  codes no base role holds count as admin-only here (the
+   *  refunds.view/create overlap stays team-grantable: every
+   *  customer-base user holds them platform-wide anyway). */
+  private async teamGrantsAll(req: any, userId: string, required: string[]): Promise<boolean> {
+    if (required.some((p) => p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p))) return false;
+    const params = (req?.params ?? {}) as Record<string, unknown>;
+    const id = typeof params.id === 'string' ? params.id : null;
+    const vendorIdParam = typeof params.vendorId === 'string' ? params.vendorId : null;
+    let vendorId: string | null = vendorIdParam;
+    if (!vendorId && id && UUID_RE.test(id)) {
+      const order = await this.ds.getRepository(Order).findOne({ where: { id }, select: { vendorId: true } });
+      if (order?.vendorId) vendorId = order.vendorId;
+      if (!vendorId) {
+        const booking = await this.ds.getRepository(Booking).findOne({ where: { id }, select: { vendorId: true, resourceId: true } });
+        if (booking?.vendorId) vendorId = booking.vendorId;
+        else if (booking?.resourceId) {
+          const res = await this.ds.getRepository(BookableResource).findOne({ where: { id: booking.resourceId }, select: { vendorId: true } });
+          if (res?.vendorId) vendorId = res.vendorId;
+        }
+      }
+      if (!vendorId) {
+        const resource = await this.ds.getRepository(BookableResource).findOne({ where: { id }, select: { vendorId: true } });
+        if (resource?.vendorId) vendorId = resource.vendorId;
+      }
+      if (!vendorId) {
+        const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
+        if (vendor) vendorId = vendor.id;
+      }
+    }
+    if (!vendorId) return false;
+    const row = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { userId, vendorId, status: 'active' },
+    });
+    return !!row && Array.isArray(row.permissions) && required.every((p) => row.permissions.includes(p));
   }
 }
