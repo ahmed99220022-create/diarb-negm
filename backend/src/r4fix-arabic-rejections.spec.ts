@@ -350,8 +350,29 @@ describe('R4-D502 كل رسائل الرفض الظاهرة عربية (الجد
     expect(arabicDiagnosticError('x')).toMatch(/[؀-ۿ]/);
     // No report source pushes raw e.message into errors[]/error.
     const all = files.map((f) => readFileSync(f, 'utf8')).join('\n');
-    expect(all).not.toMatch(/errors\.push\([^)]*e\.message/);
+    expect(all).not.toMatch(/errors\.push\([^)]*\.message/);
     expect(all).not.toMatch(/error: \(e as Error\)\?\.message/);
+    // R4-D502 delta blocker: the object-field shape the first guard
+    // missed — `failed.push({ path: p, reason: e.message })` in
+    // uploads.removeObjects shipped raw English («fetch failed»)
+    // in the reset 200 body. Any diagnostic field (reason/error/
+    // message/note/seedError) assigned from a raw `.message` on a
+    // non-log line is an offender, whatever the variable is named
+    // and whether the push is single- or multi-line (the field
+    // line itself is caught). Log lines (console./logger.) are
+    // where the raw text belongs, so they are exempt.
+    const rawField = /\b(reason|error|message|note|seedError)\s*:\s*[^,\n]*\.message\b/;
+    const rawPushObject = /\.push\(\s*\{[^}]*\.message\b/;
+    const offenders: string[] = [];
+    for (const f of files) {
+      readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
+        if (/console\.|logger\.|Logger/.test(line)) return;
+        if (rawField.test(line) || rawPushObject.test(line)) {
+          offenders.push(`${f.split('/').slice(-2).join('/')}:${i + 1}: ${line.trim()}`);
+        }
+      });
+    }
+    expect(offenders).toEqual([]);
   });
 
   it('الواجهة تطابق الرسائل العربية الجديدة (لا كسر كتم/ترجمة)', () => {

@@ -41,6 +41,7 @@ import { IsIn } from 'class-validator';
 import { randomUUID } from 'crypto';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+import { arabicDiagnosticError } from '../http-exception-filter';
 
 /** DI token for the HTTP client so unit tests can substitute a fake
  *  Supabase Storage server without touching the network. */
@@ -390,7 +391,15 @@ export class UploadsService {
         await this.removeObject(p);
         deleted++;
       } catch (e) {
-        failed.push({ path: p, reason: e instanceof Error ? e.message : 'unknown error' });
+        // R4-D502 (delta blocker): `failed[].reason` reaches the
+        // owner in the reset 200 body — a network failure's raw
+        // English («fetch failed») must never ride along. Arabic
+        // diagnostic at the source; raw detail in the server log
+        // only. Shape ({path, reason}) unchanged.
+        this.logger.error(
+          `Storage object delete failed for ${p}: ${e instanceof Error ? e.message : String(e)}`,
+        );
+        failed.push({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') });
       }
     }
     return { deleted, failed };

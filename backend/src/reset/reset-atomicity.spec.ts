@@ -7,7 +7,7 @@
 // مفتاح مكرر يعيد النتيجة المخزنة بلا إعادة تنفيذ؛ كلمة مرور
 // خاطئة ترفض قبل لمس أي بيانات وتكتب admin.reset_password_failed.
 // خدمة وهمية كاملة (لا قاعدة بيانات، لا شبكة).
-import { HttpException, UnauthorizedException } from '@nestjs/common';
+import { HttpException, Logger, UnauthorizedException } from '@nestjs/common';
 import { ResetService } from './reset.module';
 
 const ADMIN_ROW = { id: 'u-admin', role: 'admin', phone: '01000000000', email: null, fullName: 'المالك' };
@@ -156,14 +156,28 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
   it('seed failure (demo) leaves the system wiped-but-unseeded: wipe committed, seedError reported, audit trail complete (WGF2 GAP-1)', async () => {
     const h = makeHarness();
     jest.spyOn(h.svc, 'demoSeed').mockRejectedValue(new Error('seed boom'));
-    const out = await h.svc.reset(ADMIN, REQ('demo', 'req-seed-1')) as unknown as Record<string, unknown>;
+    // R4-D502: seedError is arabised at the source — the raw English
+    // cause belongs in the server log only, never in the reset 200
+    // body or the completion audit row.
+    const logSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    let out: Record<string, unknown>;
+    try {
+      out = await h.svc.reset(ADMIN, REQ('demo', 'req-seed-1')) as unknown as Record<string, unknown>;
+    } finally {
+      expect(logSpy.mock.calls.flat().join(' ')).toContain('seed boom');
+      logSpy.mockRestore();
+    }
     expect(h.txCalls).toBe(1);
     expect(out.reset).toBe(true);
     expect(out.seeded).toBeNull();
-    expect(out.seedError).toBe('seed boom');
+    expect(out.seedError).toBe(
+      'بذر البيانات التجريبية بعد إعادة التعيين — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم',
+    );
+    expect(String(out.seedError)).not.toContain('seed boom');
     expect(h.auditRows.map((r) => r.action)).toEqual(['admin.reset_started', 'admin.reset_deleted', 'admin.reset']);
     const row = h.auditRows.find((r) => r.action === 'admin.reset') as unknown as { details: { seedError: string; seeded: boolean } };
-    expect(row.details.seedError).toBe('seed boom');
+    expect(row.details.seedError).toBe(out.seedError);
+    expect(row.details.seedError).not.toContain('seed boom');
     expect(row.details.seeded).toBe(false);
   });
 

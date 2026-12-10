@@ -848,6 +848,11 @@ export class ResetService {
       try {
         storageReport = await this.uploads.removeObjects(storagePaths);
       } catch (e) {
+        // R4-D502: raw cause to the server log only; the body
+        // carries the Arabic diagnostic below.
+        this.logger.error(
+          `Storage delete after reset threw: ${e instanceof Error ? e.message : String(e)}`,
+        );
         storageReport = {
           deleted: 0,
           failed: storagePaths.map((p) => ({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') })),

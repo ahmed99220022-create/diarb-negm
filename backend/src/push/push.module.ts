@@ -28,7 +28,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Delete, Body,
   UseGuards, BadRequestException, ServiceUnavailableException,
-  Inject, Optional,
+  Inject, Optional, Logger,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -121,6 +121,8 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
 
 @Injectable()
 export class PushService {
+  private readonly logger = new Logger(PushService.name);
+
   constructor(
     @InjectRepository(PushSubscription) private subs: Repository<PushSubscription>,
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
@@ -243,6 +245,11 @@ export class PushService {
           await this.subs.delete({ id: row.id });
           results.push({ endpoint: row.endpoint, ok: false, statusCode: status, pruned: true });
         } else {
+          // R4-D502: raw cause to the server log only; the report
+          // body carries the Arabic diagnostic.
+          this.logger.error(
+            `Push send failed (status ${status ?? 'n/a'}): ${e instanceof Error ? e.message : String(e)}`,
+          );
           results.push({
             endpoint: row.endpoint, ok: false, statusCode: status,
             error: arabicDiagnosticError('إرسال الإشعار'),
