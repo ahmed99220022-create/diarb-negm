@@ -206,20 +206,20 @@ export async function hasActiveEmployeeRecord(ds: DataSource, userId: string): P
  *  longer gates capabilities. */
 export async function effectivePermissions(
   ds: DataSource, user: AuthedUser,
-): Promise<{ permissions: string[]; scopeVendorId: string | null }> {
+): Promise<{ permissions: string[]; scopeVendorId: string | null; customRoleId: string | null }> {
   // The DB user is the single source of truth — the JWT only identifies the
   // user (id). The role MUST come from the DB: a token issued before Ahmed
   // approved a merchant (role customer) would otherwise keep resolving to
   // customer permissions forever, and the merchant could never add products
   // until he logged in again (found by E2E 2026-11-27).
   const dbUser = await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (!dbUser) return { permissions: [], scopeVendorId: null };
+  if (!dbUser) return { permissions: [], scopeVendorId: null, customRoleId: null };
   // R35 (D-68): a suspended (or otherwise non-active) account holds NO
   // permissions — the guard already rejects the request, but the
   // permission list itself must never grant anything to a suspended
   // user either (defence in depth; the frontend hides on this list).
-  if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null };
-  if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null };
+  if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null, customRoleId: null };
+  if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null, customRoleId: null };
   // جولة إصلاح تدقيق الأدوار (فجوة الإيقاف المؤقت): موظف موقوف أو
   // منتهٍ يحتفظ بـ customRoleId في صف المستخدم، لكن صلاحيات الدور
   // يجب ألا تسري وهو غير نشط. الإيقاف مؤقت بطبيعته فلا يُمسح الدور
@@ -228,7 +228,7 @@ export async function effectivePermissions(
   // التاجر/الكوريير المكتسبة لا تتأثر (تُحسب من السجلات لا من الدور).
   const empRow = await ds.getRepository(Employee).findOne({ where: { userId: user.id } });
   const staffInactive = !!empRow && empRow.accountStatus !== 'active';
-  const customRoleId = staffInactive ? null : dbUser.customRoleId;
+  const customRoleId = staffInactive ? null : dbUser.customRoleId ?? null;
   const scopeVendorId = staffInactive ? null : dbUser.scopeVendorId ?? null;
   // Held capacities, from the records themselves — never from the role column
   // alone. An APPROVED record always counts (that is the D1 fix: a
@@ -288,15 +288,22 @@ export async function effectivePermissions(
     }
     // The custom role's permissions, plus the earned vendor/courier
     // bases above — never the customer base (see the note above).
+    // F32: the returned customRoleId is the ACTIVE one (null while the
+    // employee record is suspended/terminated) — the single source of
+    // truth for the staff gates in commerce/admin, which must never
+    // read the raw column (a suspended employee keeps the column value
+    // but must lose the staff powers until re-activation).
     if (r) for (const p of r.permissions ?? []) perms.add(p);
     return {
       permissions: [...perms].sort(),
       scopeVendorId,
+      customRoleId,
     };
   }
   return {
     permissions: [...perms].sort(),
     scopeVendorId,
+    customRoleId,
   };
 }
 

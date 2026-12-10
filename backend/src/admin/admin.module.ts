@@ -2665,10 +2665,14 @@ export class AdminService {
    *  لا يحق له رؤيته. */
   async dashboardCounters(caller: AuthedUser) {
     const u = await this.users.findOne({ where: { id: caller.id } });
-    if (!u || (u.role !== 'admin' && !u.customRoleId)) {
+    const eff = await effectivePermissions(this.ds, caller);
+    // F32: the gate is the ACTIVE custom role from effectivePermissions —
+    // the raw column still holds the role of a suspended employee, whose
+    // role is frozen (staffInactive) and who must 403 here like any
+    // plain customer instead of reading platform-wide counts.
+    if (!u || (u.role !== 'admin' && !eff.customRoleId)) {
       throw new ForbiddenException('Dashboard counters are for staff only');
     }
-    const eff = await effectivePermissions(this.ds, caller);
     const vis = dashboardCounterVisibility(eff.permissions);
     const scope = eff.scopeVendorId ?? null;
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
