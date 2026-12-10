@@ -31,6 +31,7 @@ import { IsIn, IsString } from 'class-validator';
 import { Favorite, Vendor, Product, VendorStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+import { presentProductImage } from '../product-contract';
 
 export const FAVORITE_TARGET_TYPES = ['vendor', 'product'] as const;
 export type FavoriteTargetType = (typeof FAVORITE_TARGET_TYPES)[number];
@@ -137,7 +138,8 @@ export class FavoritesService {
           id: p.id, nameAr: p.nameAr, description: p.description ?? null, price: Number(p.price),
           stock: p.stock, quantityType: p.quantityType ?? 'limited', isAvailable: p.isAvailable,
           vendorId: p.vendorId, vendorName: v?.nameAr ?? null,
-          imageUrl: p.imageUrl ?? null, pinnedAt: r.createdAt,
+          // منتج قديم بلا صورة يظهر بالافتراضي عند العرض (F1).
+          imageUrl: presentProductImage(p), pinnedAt: r.createdAt,
         });
       }
     }

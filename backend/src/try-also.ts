@@ -27,6 +27,7 @@ import { Order, OrderItem, Product, Vendor } from './entities';
 import { JwtAuthGuard, CurrentUser } from './common';
 import type { AuthedUser } from './common';
 import { PermissionsGuard, RequirePermissions } from './rbac';
+import { presentProductImage } from './product-contract';
 
 /** R55 — الـ ids دي uuids: أي id مش uuid ياخد 404، ومايوصلش Postgres
  *  كـ uuid cast و500 (نفس قاعدة commerce و reviews). */
@@ -163,7 +164,8 @@ function presentProduct(p: Product): TryAlsoProductSummary {
     nameAr: p.nameAr,
     price: Number(p.price),
     oldPrice: p.oldPrice == null ? null : Number(p.oldPrice),
-    imageUrl: p.imageUrl ?? null,
+    // منتج قديم بلا صورة يظهر بالافتراضي عند العرض (F1).
+    imageUrl: presentProductImage(p),
     unit: p.unit,
     stock: p.stock,
     quantityType: p.quantityType ?? 'limited',
