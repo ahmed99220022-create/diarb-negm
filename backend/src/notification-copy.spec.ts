@@ -75,6 +75,28 @@ describe('R4-D445 تعريب القيم الخام', () => {
     expect(perms).toContain('عرض الطلبات');
     expect(perms).not.toMatch(/orders\.|bookings\./);
   });
+  it('دلتا2: مفتاح صلاحية عارٍ عند حدود النص يُترجم لا يبقى خامًا', () => {
+    // حدود السلسلة: before/after فارغان — includes('') دائمًا true
+    // فكان الحارس يعامل المفتاح كمقتبس/بريد ويتركه خامًا.
+    expect(cleanNotificationText('orders.view هي صلاحيتك'))
+      .toBe('عرض الطلبات هي صلاحيتك');
+    expect(cleanNotificationText('صلاحيتك orders.view'))
+      .toBe('صلاحيتك عرض الطلبات');
+    expect(cleanNotificationText('orders.view')).toBe('عرض الطلبات');
+    // قائمة تنتهي بمفتاح: الأخير عند نهاية النص يُترجم كالأول.
+    const perms = cleanNotificationText(
+      'صلاحياتك: orders.view، bookings.confirm_payment');
+    expect(perms).toContain('عرض الطلبات');
+    expect(perms).toContain('تأكيد الدفع الحجوزات');
+    expect(perms).not.toMatch(/orders\.|bookings\./);
+    // الحماية باقية عند الحدود أيضًا: بريد/اقتباس/نطاق لا يُمس.
+    expect(cleanNotificationText('orders.view@example.com'))
+      .toContain('orders.view@example.com');
+    expect(cleanNotificationText('«orders.view»')).toContain('«orders.view»');
+    expect(cleanNotificationText('orders.view.com')).toContain('orders.view.com');
+    expect(cleanNotificationText('support@orders.view'))
+      .toContain('support@orders.view');
+  });
   it('دلتا: نمط الحالة لمفاتيح معروفة فقط — كلمة حرة بعد «إلى:» تبقى', () => {
     expect(cleanNotificationText('حوّل المبلغ إلى: instapay')).toContain('إلى: instapay');
     expect(cleanNotificationText('الحالة: something_else')).toContain('الحالة: something_else');

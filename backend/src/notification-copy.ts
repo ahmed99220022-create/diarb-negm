@@ -235,8 +235,10 @@ export function cleanNotificationText(text: string | null | undefined): string {
       const before = offset > 0 ? full[offset - 1] : '';
       const after = full[offset + whole.length] ?? '';
       const afterNext = full[offset + whole.length + 1] ?? '';
-      if ('@«"\'(.'.includes(before)) return whole;
-      if ('@»"\')'.includes(after)) return whole;
+      // before/after فارغان عند حدود النص: includes('') دائمًا true،
+      // فبلا اشتراط عدم الفراغ يبقى مفتاح أول/آخر النص خامًا.
+      if (before && '@«"\'(.'.includes(before)) return whole;
+      if (after && '@»"\')'.includes(after)) return whole;
       if (after === '.' && /[A-Za-z0-9]/.test(afterNext)) return whole;
       return permissionAr(`${section}.${action}`);
     });
