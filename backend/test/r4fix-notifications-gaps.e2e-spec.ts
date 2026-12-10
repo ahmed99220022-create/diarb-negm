@@ -96,13 +96,26 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect([200, 201]).toContain(acc.status);
     return inv.body;
   }
-  async function codOrder() {
+  // الصيدليات دفع مقدّم فقط (COD يرجع 400 — نفس جذر D404 ودلتاه
+  // 7f23390): طلب instapay + إيصال العميل، وتأكيد الإيصال هو خطوة
+  // «التأكيد» الحقيقية هنا (ينشئ مهمة التوصيل). المصفوفات بعدها
+  // كما هي بالضبط.
+  async function prepaidOrder() {
     const o = await req('POST', '/orders', customer.token, {
       vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(o.status);
+    const rc = await req('POST', `/orders/${o.body.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `R4G-${o.body.id.slice(0, 8)}-${seq++}`, amount: 60,
+    });
+    expect([200, 201]).toContain(rc.status);
     return o.body;
+  }
+  async function confirmPrepaid(orderId: string, token: string) {
+    const cf = await req('POST', `/orders/${orderId}/confirm-receipt`, token, {});
+    expect([200, 201]).toContain(cf.status);
+    return cf;
   }
 
   beforeAll(async () => {
@@ -123,8 +136,10 @@ describe('r4fix notifications gaps D411-D419', () => {
     refundEmp = await freshCustomer('موظف استرداد فجوات إشعارات اختبار');
     bookPayEmp = await freshCustomer('موظف دفع حجوزات فجوات اختبار');
     reviewEmp = await freshCustomer('موظف تقييمات فجوات إشعارات اختبار');
-    await inviteAndAccept(vendorOwner, vendor.id, full, ['orders.view', 'orders.update_status']);
-    await inviteAndAccept(vendorOwner, vendor.id, statusEmp, ['orders.view', 'orders.update_status']);
+    await inviteAndAccept(vendorOwner, vendor.id, full,
+      ['orders.view', 'orders.update_status', 'orders.confirm_payment']);
+    await inviteAndAccept(vendorOwner, vendor.id, statusEmp,
+      ['orders.view', 'orders.update_status', 'orders.confirm_payment']);
     await inviteAndAccept(vendorOwner, vendor.id, delEmp, ['deliveries.view']);
     await inviteAndAccept(vendorOwner, vendor.id, payEmp, ['payments.view']);
     await inviteAndAccept(vendorOwner, vendor.id, refundEmp, ['refunds.view']);
@@ -174,9 +189,12 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect([200, 201]).toContain(join2.status);
     people = { owner: commOwner };
     before = await snap(people);
+    // عمولة فقط: بلا amountMonthly أصلًا — إرساله (حتى صفرًا) شرط
+    // اشتراك متناقض يرفضه الاعتماد 400 قصدًا (R65)، كما في كل
+    // السويتات المجاورة. عيب إعداد لا كود.
     const ap2 = await req('POST', `/vendors/${join2.body.id}/approve`, admin, {
       categoryId: cats['pharmacies'], revenueModel: 'commission',
-      amountMonthly: 0, commissionPercent: 5,
+      commissionPercent: 5,
     });
     expect([200, 201]).toContain(ap2.status);
     d = await delta(people, before);
@@ -184,20 +202,23 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(d.titles.owner[0]).toContain('راجع الشروط واضغط موافق');
   });
 
-  it('D411/D412: تأكيد وتجهيز وwith_courier وon_way وnew بموظف — عميل+صاحب+شامل، صفر للفاعل', async () => {
-    const o = await codOrder();
+  it('D411/D412: تأكيد إيصال وتجهيز وwith_courier وon_way وnew وconfirmed بموظف — عميل+صاحب+شامل، صفر للفاعل', async () => {
+    const o = await prepaidOrder();
     const people = { owner: vendorOwner, full, statusEmp, delEmp, customer };
     let before = await snap(people);
-    let st = await req('PATCH', `/orders/${o.id}/status`, statusEmp.token,
-      { status: 'confirmed', prepMinutes: 0 });
-    expect(st.status).toBe(200);
+    // تأكيد الإيصال بموظف orders.confirm_payment: عميل «تم تأكيد
+    // الدفع»، صاحب + شامل (قرار الإيصال)، delEmp مهمة التوصيل
+    // الجديدة، والفاعل صفر — نفس مصفوفة تأكيد COD الأصلية.
+    await confirmPrepaid(o.id, statusEmp.token);
     let d = await delta(people, before);
-    // delEmp: مهمة التوصيل الجديدة؛ الباقي تأكيد الطلب.
     expect(d.counts).toEqual({ owner: 1, full: 1, statusEmp: 0, delEmp: 1, customer: 1 });
 
-    for (const status of ['preparing', 'with_courier', 'on_way', 'new']) {
+    // preparing/with_courier/on_way/new (D411) ثم confirmed عبر
+    // PATCH بعد new (تأكيد بغير إيصال D412) — نفس المصفوفة،
+    // وdelEmp صفر لأن مهمة التوصيل قائمة أصلًا.
+    for (const status of ['preparing', 'with_courier', 'on_way', 'new', 'confirmed']) {
       before = await snap(people);
-      st = await req('PATCH', `/orders/${o.id}/status`, statusEmp.token,
+      const st = await req('PATCH', `/orders/${o.id}/status`, statusEmp.token,
         { status, prepMinutes: 0 });
       expect(st.status).toBe(200);
       d = await delta(people, before);
@@ -206,10 +227,8 @@ describe('r4fix notifications gaps D411-D419', () => {
   });
 
   it('D412/D413: رفض مندوب شركة ثم قبول وخطوات وتسليم — الشركة وفريق التوصيل', async () => {
-    const o = await codOrder();
-    const conf = await req('PATCH', `/orders/${o.id}/status`, vendorOwner.token,
-      { status: 'confirmed', prepMinutes: 0 });
-    expect([200, 201]).toContain(conf.status);
+    const o = await prepaidOrder();
+    await confirmPrepaid(o.id, vendorOwner.token);
     const pool = await req('GET', '/deliveries/pool', admin);
     const task = (pool.body as any[]).find((t) => t.orderId === o.id);
     expect(task).toBeTruthy();
@@ -295,6 +314,9 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(d.counts.bookPayEmp).toBe(1);
     expect(d.counts.owner).toBe(1);
 
+    // التقييم مشروط بمعاملة مكتملة مع النشاط (طلب مسلَّم) — طلب
+    // D412/D413 المسلَّم فوق هو الشرط؛ من غيره 403 قصدًا
+    // (NO_COMPLETED_TRANSACTION). عيب إعداد متسلسل من COD لا كود.
     const people2 = { owner: vendorOwner, reviewEmp, customer };
     const before2 = await snap(people2);
     const rv = await req('POST', '/reviews', customer.token, {
@@ -364,7 +386,14 @@ describe('r4fix notifications gaps D411-D419', () => {
     const d = await delta(people, before);
     expect(d.counts.full).toBeGreaterThanOrEqual(1);
     expect(d.counts.refundEmp).toBe(1);
-    expect(d.counts.customer).toBe(0);
+    // العميل الفاعل يأخذ نسخة إلغاء واحدة قصدًا لا مرآة زائدة:
+    // قاعدة الإشعارات 2026-12-08 (كل طرف يُنبَّه بما يخصه، وصف
+    // الجرس سجل الإلغاء وطلب الاسترداد بقيمته) — finish-notifs
+    // وfinish-notifs-f32 حالة (d) وr3fix-receipt-atomicity D128
+    // تتوقعها بالضبط وخضراء في البوابة نفسها. التوقع صفر كان
+    // الغلط؛ إصلاحه لواحد بعنوانه، لا إضعاف.
+    expect(d.counts.customer).toBe(1);
+    expect(d.titles.customer).toEqual(['تم إلغاء الطلب']);
   });
 
   it('D415 دلتا: رفض اعتماد مندوب شركة — المندوب وشركته', async () => {
@@ -385,10 +414,8 @@ describe('r4fix notifications gaps D411-D419', () => {
   });
 
   it('D413 دلتا: قفل كود التسليم وفكّه — الشركة وفريق deliveries.view', async () => {
-    const o = await codOrder();
-    const conf = await req('PATCH', `/orders/${o.id}/status`, vendorOwner.token,
-      { status: 'confirmed', prepMinutes: 0 });
-    expect([200, 201]).toContain(conf.status);
+    const o = await prepaidOrder();
+    await confirmPrepaid(o.id, vendorOwner.token);
     const pool = await req('GET', '/deliveries/pool', admin);
     const task = (pool.body as any[]).find((t) => t.orderId === o.id);
     expect(task).toBeTruthy();
