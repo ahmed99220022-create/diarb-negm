@@ -20,6 +20,7 @@
 // - المبلغ المحسوب هو total الطلب (مال التاجر فقط — رسوم التوصيل
 //   كاش للمندوب ولا تدخل).
 import { isSoldOrderStatus, round2, orderMoney } from './finance/finance-buckets';
+import { commissionOf } from './money';
 
 /** سجل نسبة: النسبة + تاريخ سريانها. */
 export interface CommissionRateRow {
@@ -116,7 +117,7 @@ export function computeEmployeeCommission(
       const rate = rateAt(rates, o.createdAt);
       v.executedCount += 1;
       v.executedTotal = round2(v.executedTotal + total);
-      v.commission = round2(v.commission + (total * rate) / 100);
+      v.commission = round2(v.commission + commissionOf(total, rate));
       noteRate(v, rate);
     } else if ((PENDING_ORDER_STATUSES as readonly string[]).includes(o.status)) {
       v.pendingCount += 1;
@@ -130,7 +131,7 @@ export function computeEmployeeCommission(
     const rate = rateAt(rates, r.at);
     v.refundedCount += 1;
     v.refundedTotal = round2(v.refundedTotal + amount);
-    v.commission = round2(v.commission - (amount * rate) / 100);
+    v.commission = round2(v.commission - commissionOf(amount, rate));
     noteRate(v, rate);
   }
   const perVendor = [...byVendor.values()].map((v) => ({

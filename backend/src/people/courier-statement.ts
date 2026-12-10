@@ -10,6 +10,8 @@
 // الشركة (computeCompanyBilling) بياخد مناديب الشركة بـcompanyId بس،
 // فالحر (companyId = null) عمره ما يدخل كشف شركة.
 
+import { round2 } from '../money';
+
 export interface CourierStatementDeliveryInput {
   deliveryId: string;
   orderId: string;
@@ -52,7 +54,7 @@ export interface CourierStatement {
   };
 }
 
-const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+// التقريب العشري الموحّد في ../money.ts (R2-D102).
 
 /** نقدية COD بحوزة المندوب عن توصيلة واحدة: طلب مسلَّم ولسه
  *  pending_cod = فلوس التاجر في إيد المندوب. غير كده صفر. */

@@ -13,6 +13,8 @@
 // (jest بوحدة src) مبتقدرش تستورد @nestjs/typeorm، فأي منطق لازم
 // يتغطى وحدةً يعيش هنا.
 
+import { round2 } from './money';
+
 /** حدود نص الطلب واسم المحل/المكان. */
 export const OPEN_REQUEST_TEXT_MIN = 3;
 export const OPEN_REQUEST_TEXT_MAX = 500;
@@ -61,7 +63,7 @@ export function cashTotalDue(
   const fee = typeof deliveryFee === 'number' && Number.isFinite(deliveryFee) && deliveryFee > 0
     ? deliveryFee
     : 0;
-  return Math.round((purchase + fee) * 100) / 100;
+  return round2(purchase + fee);
 }
 
 /** حالات الطلب المفتوح اللي الإلغاء مسموح فيها: مفتوح بلا مندوب

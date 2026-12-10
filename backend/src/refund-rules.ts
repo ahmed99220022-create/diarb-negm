@@ -154,10 +154,11 @@ export const REFUND_POLICY = [
   },
 ];
 
-// تقريب مبلغ لجنيهين عشريين — كل حسابات الاسترداد تمر من هنا.
-export function round2(n: number): number {
-  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
-}
+// التقريب العشري الموحّد (R2-D102) — نسخة واحدة في money.ts
+// (نقي بلا استيرادات بدوره): النصف لأعلى بعيدًا عن الصفر كما
+// في SQL، فلا يختلف مبلغ استرداد بقرش بين سطح وسطح.
+export { round2 } from './money';
+import { round2, commissionOf } from './money';
 
 /** Hours from `now` until the appointment. Null when the appointment
  *  cannot be parsed (caller treats it as 0 — no refund — never as full). */
@@ -289,7 +290,7 @@ export function computeBookingRefund(input: ComputeBookingRefundInput, bands: Re
       return { amount: paid, rule: fullRule, ruleLabelAr: REFUND_RULE_LABELS[fullRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
     if (h > bands.fieldHalfHours) {
-      return { amount: round2(paid * bands.fieldHalfPercent / 100), rule: halfRule, ruleLabelAr: REFUND_RULE_LABELS[halfRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
+      return { amount: commissionOf(paid, bands.fieldHalfPercent), rule: halfRule, ruleLabelAr: REFUND_RULE_LABELS[halfRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
     }
     return { amount: 0, rule: noneRule, ruleLabelAr: REFUND_RULE_LABELS[noneRule], deliveryFeeIncluded: false, hoursUntilAppointment: hours };
   }

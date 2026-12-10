@@ -2481,6 +2481,10 @@ export class CommerceService {
        *  دفعة واحدة، presentOrderLoaded لوحده) والسبب (cancelReason)
        *  ووقته (cancelledAt — يركب مع ...o أعلاه). null لغير الملغي. */
       cancelledByName: cancelledByName ?? null,
+      // R2-D101 — التراكمي المسترد (جزئي أو كلي) رقمًا صريحًا:
+      // الواجهة تحسب عمولة الصافي منه، وpaymentStatus يبقى
+      // 'paid' ما دام جزئيًا.
+      refundAmount: o.refundAmount != null ? Number(o.refundAmount) : null,
     };
   }
   /** Fix round 14 — bulk order presenter: one user query for the whole
@@ -4219,7 +4223,15 @@ export class CommerceService {
    *  A refund is NEVER recorded before it is executed: this endpoint is the
    *  execution record itself (direct-payment refunds are manual transfers
    *  back to the customer, confirmed by the admin here). Idempotent on
-   *  idempotencyKey — a replay returns the same refunded order. */
+   *  idempotencyKey — a replay returns the same refunded order.
+   *  R2-D101 — الاسترداد الجزئي لا يلغي الطلب ولا يصفّر العمولة:
+   *  الطلب يبقى بحالته (مؤكد/تحضير/مسلَّم) وpaymentStatus='paid'،
+   *  وrefundAmount تراكمي، والعمولة في كل سطح على الصافي المحصّل
+   *  (paid − مجموع الاستردادات المعتمدة) عبر orderMoney/SQL.
+   *  جزئي متكرر مسموح حتى يبلغ التراكمي الإجمالي؛ عندها فقط
+   *  يصير 'refunded' ويُلغى غير المسلَّم (والعمولة صفر). كل ذلك
+   *  في معاملة واحدة تحت قفل كتابة على الطلب، فلا يتجاوز
+   *  استردادان متزامنان السقف ولا تُضاف المحفظة مرتين. */
   async refundOrder(orderId: string, user: AuthedUser, amount?: number, reason?: string, idempotencyKey?: string) {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'refund', idempotencyKey } });
@@ -4230,89 +4242,129 @@ export class CommerceService {
     }
     // R55: a non-UUID orderId must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
-    const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
-    if (o.paymentStatus !== 'paid') {
-      throw new BadRequestException(`Order payment is ${o.paymentStatus} — only paid orders can be refunded`);
-    }
-    const refundAmount = amount ?? Number(o.total);
-    if (refundAmount <= 0 || refundAmount > Number(o.total)) {
-      throw new BadRequestException('Refund amount must be > 0 and <= order total');
-    }
-    o.paymentStatus = 'refunded';
-    o.refundAmount = refundAmount;
-    o.refundReason = reason ?? undefined;
-    o.refundedAt = new Date();
-    if (!['delivered'].includes(o.status)) {
-      o.status = 'cancelled';
-      o.cancelReason = reason ?? 'Refunded';
-      o.cancelledAt = new Date();
-      // Ahmed 2026-12-09 — «مين اللي لغاه» يُسجَّل هنا أيضًا (المالك
-      // منفّذ الاسترداد) عشان يظهر جنب الطلب مع السبب.
-      o.cancelledBy = user.id;
-    }
-    await this.orders.save(o);
-    // Fix round 21 (Z3): a direct admin refund that cancels a
-    // non-delivered paid order returns its reserved stock too.
-    // Delivered orders keep their stock consumed (goods received).
-    // restoreOrderStock no-ops when the cancel path already restored.
-    if (o.status === 'cancelled') await this.restoreOrderStock(o);
-    if (idempotencyKey) {
-      try {
-        await this.idem.save(this.idem.create({
-          kind: 'refund', orderId: o.id, idempotencyKey, actorId: user.id, amount: refundAmount,
-        }));
-      } catch (e) {
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-          return this.getOrder(orderId, user);
+    const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
+    let o!: Order;
+    let refundAmount = 0;
+    let cumulative = 0;
+    let partial = false;
+    let createdRequest: RefundRequest | null = null;
+    let createdInput: { userId: string; vendorId: string; comp: RefundComputation; forceStatus: 'approved' } | null = null;
+    try {
+      await this.ds.transaction(async (em) => {
+        const locked = await em.findOne(Order, {
+          where: { id: orderId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!locked) throw new NotFoundException('Order not found');
+        o = locked;
+        if (o.paymentStatus !== 'paid') {
+          throw new BadRequestException(`Order payment is ${o.paymentStatus} — only paid orders can be refunded`);
         }
-        throw e;
-      }
-    }
-    await this.orders.manager.save(OrderStatusHistory, {
-      orderId: o.id, status: o.status, changedBy: user.id,
-      note: `Refunded ${refundAmount} EGP${reason ? ` — ${reason}` : ''}`,
-    });
-    await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'order.refunded', resourceType: 'order',
-      resourceId: o.id, details: { amount: refundAmount, reason: reason ?? null },
-    }));
-    // Fix round 14 (notes 4–7/18) — a direct admin refund is also a
-    // WALLET credit: the money lands in the customer's refunds-only
-    // wallet (per business), visible in «محفظتي», and the business's
-    // next settlement shows it as a pending deduction. A pending
-    // refund request for this order (e.g. created by its cancellation)
-    // is approved by this same act instead of duplicated — the refund
-    // is recorded exactly once.
-    const pending = await this.refunds.findOne({
-      where: { orderId: o.id, status: 'pending' }, order: { createdAt: 'DESC' },
-    });
-    if (pending) {
-      pending.status = 'approved';
-      pending.amount = refundAmount;
-      pending.reviewedBy = user.id;
-      pending.reviewedAt = new Date();
-      await this.refunds.save(pending);
-      await this.creditWalletForApproved(pending, user);
-    } else {
-      const { request } = await this.createRefundRequest({
-        // «اطلب أي حاجة» مرفوض فوق (طلب كاش بلا مبلغ أونلاين)؛
-        // وهنا الطلب مدفوع أونلاين لزامًا (حارس paid فوق) فله تاجر.
-        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
-        comp: { amount: refundAmount, rule: 'admin_direct', ruleLabelAr: 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: this.feePaidOnline(o) > 0, hoursUntilAppointment: null },
-        reason, actorId: user.id, forceStatus: 'approved',
+        const total = round2(Number(o.total));
+        const priorRows = await em.find(RefundRequest, { where: { orderId: o.id } });
+        const priorApproved = round2(priorRows
+          .filter((r) => APPROVED.includes(r.status))
+          .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
+        const remaining = round2(total - priorApproved);
+        refundAmount = round2(amount ?? remaining);
+        if (!(refundAmount > 0) || refundAmount > remaining) {
+          throw new BadRequestException('Refund amount must be > 0 and <= remaining refundable total');
+        }
+        cumulative = round2(priorApproved + refundAmount);
+        partial = cumulative < total;
+        o.refundAmount = cumulative;
+        o.refundReason = reason ?? o.refundReason ?? undefined;
+        o.refundedAt = new Date();
+        if (!partial) {
+          o.paymentStatus = 'refunded';
+          if (o.status !== 'delivered') {
+            o.status = 'cancelled';
+            o.cancelReason = reason ?? 'Refunded';
+            o.cancelledAt = new Date();
+            // Ahmed 2026-12-09 — «مين اللي لغاه» يُسجَّل هنا أيضًا
+            // (المالك منفّذ الاسترداد) عشان يظهر جنب الطلب مع السبب.
+            o.cancelledBy = user.id;
+          }
+        }
+        await em.save(Order, o);
+        if (idempotencyKey) {
+          await em.save(PaymentConfirmation, em.create(PaymentConfirmation, {
+            kind: 'refund', orderId: o.id, idempotencyKey, actorId: user.id, amount: refundAmount,
+          }));
+        }
+        await em.save(OrderStatusHistory, {
+          orderId: o.id, status: o.status, changedBy: user.id,
+          note: `Refunded ${refundAmount} EGP${partial ? ` (partial, cumulative ${cumulative})` : ''}${reason ? ` — ${reason}` : ''}`,
+        });
+        await em.save(AuditLog, em.create(AuditLog, {
+          actorId: user.id, action: 'order.refunded', resourceType: 'order',
+          resourceId: o.id,
+          details: { amount: refundAmount, cumulative, partial, reason: reason ?? null },
+        }));
+        // Fix round 14 (notes 4–7/18) — a direct admin refund is also
+        // a WALLET credit in the customer's refunds-only wallet. A
+        // pending request for this order is approved by this same act
+        // instead of duplicated; a prior APPROVED partial does not
+        // block the next partial (allowAdditionalRefund, R2-D101).
+        const pending = priorRows
+          .filter((r) => r.status === 'pending')
+          .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];
+        if (pending) {
+          pending.status = 'approved';
+          pending.amount = refundAmount;
+          pending.reviewedBy = user.id;
+          pending.reviewedAt = new Date();
+          await em.save(RefundRequest, pending);
+          await this.creditWalletForApproved(pending, user, em, { markRefunded: !partial });
+        } else {
+          const comp: RefundComputation = {
+            amount: refundAmount, rule: 'admin_direct',
+            ruleLabelAr: partial ? 'استرداد جزئي مباشر معتمد من الإدارة' : 'استرداد مباشر معتمد من الإدارة',
+            deliveryFeeIncluded: this.feePaidOnline(o) > 0, hoursUntilAppointment: null,
+          };
+          const { request, created } = await this.createRefundRequestTx(em, {
+            userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
+            comp, reason, actorId: user.id, forceStatus: 'approved',
+            allowAdditionalRefund: true,
+          });
+          if (!created) {
+            // طلب حي مانع (متنازع/بانتظار إثبات كاش): لا ائتمان
+            // مكرر ولا استرداد صامت — المعاملة كلها تتراجع.
+            throw new ConflictException('يوجد طلب استرداد حي على هذا الطلب — حسمه أولًا قبل استرداد إضافي');
+          }
+          createdRequest = request;
+          createdInput = { userId: o.userId, vendorId: o.vendorId!, comp, forceStatus: 'approved' };
+          await this.creditWalletForApproved(request, user, em, { markRefunded: !partial });
+        }
+        // creditWalletForApproved (الكلي) يكتب refundAmount بمبلغ
+        // هذا الاسترداد وحده — التراكمي هو الحقيقة عند التكرار.
+        const fresh = await em.findOne(Order, { where: { id: o.id } });
+        if (fresh) {
+          fresh.refundAmount = cumulative;
+          if (partial) fresh.paymentStatus = 'paid';
+          await em.save(Order, fresh);
+          o = fresh;
+        }
       });
-      await this.creditWalletForApproved(request, user);
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505' && idempotencyKey) {
+        return this.getOrder(orderId, user);
+      }
+      throw e;
     }
+    if (createdRequest && createdInput) {
+      await this.notifyRefundCreated(createdRequest, createdInput);
+    }
+    // Fix round 21 (Z3): a FULL direct admin refund that cancels a
+    // non-delivered paid order returns its reserved stock too.
+    // Partial refunds keep the order (and its stock) alive;
+    // delivered orders keep their stock consumed.
+    if (!partial && o.status === 'cancelled') await this.restoreOrderStock(o);
     const _r15mn = await this.merchantNameOf(o.vendorId);
-    await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
-    // FINISH-LINE (notifications-audit): the direct admin refund told
-    // the vendor nothing, although it is his money (and it cancels a
-    // non-delivered order) — the vendor learned of it nowhere.
+    await this.notify(o.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${partial ? 'جزئي ' : ''}${refundAmount} جنيه للطلب ${o.orderNumber} من «${_r15mn ?? 'النشاط'}» — راجعه في «محفظتي»`, { orderId: o.id, merchantName: _r15mn, vendorId: o.vendorId });
     const _drV = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (_drV) {
       const _drCn = await this.customerNameOf(o.userId);
-      await this.notify(_drV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد مباشر ${refundAmount} جنيه للطلب ${o.orderNumber} لـ«${_drCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة`, { orderId: o.id, customerId: o.userId, customerName: _drCn, merchantName: _r15mn, vendorId: o.vendorId });
+      await this.notify(_drV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد ${partial ? 'جزئي ' : ''}مباشر ${refundAmount} جنيه للطلب ${o.orderNumber} لـ«${_drCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة${partial ? ' والطلب باقٍ كما هو' : ''}`, { orderId: o.id, customerId: o.userId, customerName: _drCn, merchantName: _r15mn, vendorId: o.vendorId });
     }
     return this.presentOrderLoaded(o);
   }
@@ -6209,6 +6261,11 @@ export class CommerceService {
     /** لقطة المبلغ الأصلي الصريحة (القبول الجزئي: الإجمالي قبل
      *  التقليل — createRefundRequest تقرأ الأب بعد تقليله). */
     originalTotalOverride?: number;
+    /** R2-D101 — استرداد إداري مباشر إضافي (جزئي متكرر): طلب
+     *  سابق معتمد/مسوّى/مرفوض لا يمنع طلبًا جديدًا بمبلغ جديد؛
+     *  السقف التراكمي يفرضه المتصل تحت قفل الأب. المعلّق/
+     *  المتنازع/بانتظار إثبات كاش يبقى مانعًا كما كان. */
+    allowAdditionalRefund?: boolean;
   }): Promise<{ request: RefundRequest; created: boolean }> {
     // R35 (refunds D5) — the find-then-insert dedup was not atomic:
     // two concurrent creates for the same order could both pass the
@@ -6248,7 +6305,9 @@ export class CommerceService {
       where: input.kind === 'order' ? { orderId: input.orderId } : { bookingId: input.bookingId },
       order: { createdAt: 'DESC' },
     });
-    if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected', 'disputed'].includes(existing.status)) {
+    if (existing && ['pending', 'approved', 'cash_pending_admin', 'rejected', 'disputed'].includes(existing.status)
+      && !(input.allowAdditionalRefund
+        && ['approved', 'rejected', 'settled_cash', 'settled_wallet', 'settled_customer'].includes(existing.status))) {
       return { request: existing, created: false };
     }
     const status = input.forceStatus ?? (
@@ -10775,9 +10834,13 @@ export class CommerceService {
 
   /** Fix round 14 — direct admin refund of a paid BOOKING (the order
    *  endpoint POST /orders/:id/refund had no booking twin). Same
-   *  contract: admin only, idempotent on idempotencyKey, marks the
-   *  booking refunded + cancelled, approves/creates the refund request
-   *  and credits the customer's refunds-only wallet. */
+   *  contract: admin only, idempotent on idempotencyKey, approves/
+   *  creates the refund request and credits the customer's
+   *  refunds-only wallet.
+   *  R2-D101 — نفس قاعدة الطلب: الجزئي لا يلغي الحجز ولا يصفّر
+   *  عمولة التأجير (على الصافي المحصّل)، والمتكرر مسموح حتى
+   *  التراكمي = المحصّل، وعندها فقط 'refunded' + إلغاء غير
+   *  المكتمل. معاملة واحدة تحت قفل كتابة على الحجز. */
   async refundBooking(bookingId: string, user: AuthedUser, amount?: number, reason?: string, idempotencyKey?: string) {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'refund', idempotencyKey } });
@@ -10788,69 +10851,113 @@ export class CommerceService {
     }
     // R55: a non-UUID bookingId must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
-    const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
-    if (b.paymentStatus !== 'paid') {
-      throw new BadRequestException(`Booking payment is ${b.paymentStatus} — only paid bookings can be refunded`);
-    }
-    const refundAmount = amount ?? Number(b.totalPrice);
-    if (refundAmount <= 0 || refundAmount > Number(b.totalPrice)) {
-      throw new BadRequestException('Refund amount must be > 0 and <= booking total');
-    }
-    b.paymentStatus = 'refunded';
-    if (b.status !== 'completed') b.status = 'cancelled';
-    await this.bookings.save(b);
-    if (idempotencyKey) {
-      try {
-        await this.idem.save(this.idem.create({
-          kind: 'refund', orderId: b.id, idempotencyKey, actorId: user.id, amount: refundAmount,
-        }));
-      } catch (e) {
-        if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-          return this.presentBookingLoaded(b);
-        }
-        throw e;
-      }
-    }
-    await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.refunded', resourceType: 'booking',
-      resourceId: b.id, details: { amount: refundAmount, reason: reason ?? null },
-    }));
-    const vendorId = await this.vendorIdForBooking(b);
-    if (vendorId) {
-      const pending = await this.refunds.findOne({
-        where: { bookingId: b.id, status: 'pending' }, order: { createdAt: 'DESC' },
-      });
-      if (pending) {
-        pending.status = 'approved';
-        pending.amount = refundAmount;
-        pending.reviewedBy = user.id;
-        pending.reviewedAt = new Date();
-        await this.refunds.save(pending);
-        await this.creditWalletForApproved(pending, user);
-      } else {
-        const { request } = await this.createRefundRequest({
-          userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
-          comp: { amount: refundAmount, rule: 'admin_direct', ruleLabelAr: 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: false, hoursUntilAppointment: null },
-          reason, actorId: user.id, forceStatus: 'approved',
+    const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
+    let b!: Booking;
+    let refundAmount = 0;
+    let cumulative = 0;
+    let partial = false;
+    let vendorId: string | null = null;
+    let createdRequest: RefundRequest | null = null;
+    let createdInput: { userId: string; vendorId: string; comp: RefundComputation; forceStatus: 'approved' } | null = null;
+    try {
+      await this.ds.transaction(async (em) => {
+        const locked = await em.findOne(Booking, {
+          where: { id: bookingId }, lock: { mode: 'pessimistic_write' },
         });
-        await this.creditWalletForApproved(request, user);
+        if (!locked) throw new NotFoundException('Booking not found');
+        b = locked;
+        if (b.paymentStatus !== 'paid') {
+          throw new BadRequestException(`Booking payment is ${b.paymentStatus} — only paid bookings can be refunded`);
+        }
+        // السقف هو المحصّل فعلًا (paidAmount) لا إجمالي الحجز.
+        const collected = round2(Number(b.paidAmount ?? 0) > 0
+          ? Number(b.paidAmount) : Number(b.totalPrice));
+        const priorRows = await em.find(RefundRequest, { where: { bookingId: b.id } });
+        const priorApproved = round2(priorRows
+          .filter((r) => APPROVED.includes(r.status))
+          .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
+        const remaining = round2(collected - priorApproved);
+        refundAmount = round2(amount ?? remaining);
+        if (!(refundAmount > 0) || refundAmount > remaining) {
+          throw new BadRequestException('Refund amount must be > 0 and <= remaining refundable collected total');
+        }
+        cumulative = round2(priorApproved + refundAmount);
+        partial = cumulative < collected;
+        if (!partial) {
+          b.paymentStatus = 'refunded';
+          if (b.status !== 'completed') b.status = 'cancelled';
+        }
+        await em.save(Booking, b);
+        if (idempotencyKey) {
+          await em.save(PaymentConfirmation, em.create(PaymentConfirmation, {
+            kind: 'refund', orderId: b.id, idempotencyKey, actorId: user.id, amount: refundAmount,
+          }));
+        }
+        await em.save(AuditLog, em.create(AuditLog, {
+          actorId: user.id, action: 'booking.refunded', resourceType: 'booking',
+          resourceId: b.id,
+          details: { amount: refundAmount, cumulative, partial, reason: reason ?? null },
+        }));
+        vendorId = await this.vendorIdForBooking(b);
+        if (vendorId) {
+          const pending = priorRows
+            .filter((r) => r.status === 'pending')
+            .sort((x, y) => +new Date(y.createdAt) - +new Date(x.createdAt))[0];
+          if (pending) {
+            pending.status = 'approved';
+            pending.amount = refundAmount;
+            pending.reviewedBy = user.id;
+            pending.reviewedAt = new Date();
+            await em.save(RefundRequest, pending);
+            await this.creditWalletForApproved(pending, user, em, { markRefunded: !partial });
+          } else {
+            const comp: RefundComputation = {
+              amount: refundAmount, rule: 'admin_direct',
+              ruleLabelAr: partial ? 'استرداد جزئي مباشر معتمد من الإدارة' : 'استرداد مباشر معتمد من الإدارة',
+              deliveryFeeIncluded: false, hoursUntilAppointment: null,
+            };
+            const { request, created } = await this.createRefundRequestTx(em, {
+              userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
+              comp, reason, actorId: user.id, forceStatus: 'approved',
+              allowAdditionalRefund: true,
+            });
+            if (!created) {
+              throw new ConflictException('يوجد طلب استرداد حي على هذا الحجز — حسمه أولًا قبل استرداد إضافي');
+            }
+            createdRequest = request;
+            createdInput = { userId: b.userId, vendorId, comp, forceStatus: 'approved' };
+            await this.creditWalletForApproved(request, user, em, { markRefunded: !partial });
+          }
+          if (partial) {
+            const fresh = await em.findOne(Booking, { where: { id: b.id } });
+            if (fresh && fresh.paymentStatus !== 'paid') {
+              fresh.paymentStatus = 'paid';
+              await em.save(Booking, fresh);
+              b = fresh;
+            }
+          }
+        }
+      });
+    } catch (e) {
+      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505' && idempotencyKey) {
+        return this.presentBookingLoaded(b);
       }
+      throw e;
+    }
+    if (createdRequest && createdInput) {
+      await this.notifyRefundCreated(createdRequest, createdInput);
     }
     const _r15bmn = await this.merchantNameOf(vendorId);
-    await this.notify(b.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${refundAmount} جنيه للحجز ${b.bookingNumber} من «${_r15bmn ?? 'النشاط'}» — راجعه في «محفظتي»`, { bookingId: b.id, merchantName: _r15bmn, vendorId: vendorId ?? null });
-    // FINISH-LINE (notifications-audit): the direct admin refund told
-    // the vendor nothing, although it is his money (and it cancels a
-    // non-completed booking) — same gap as refundOrder for orders.
+    await this.notify(b.userId, 'refund', 'تم اعتماد الاسترداد', `اعتُمد استرداد ${partial ? 'جزئي ' : ''}${refundAmount} جنيه للحجز ${b.bookingNumber} من «${_r15bmn ?? 'النشاط'}» — راجعه في «محفظتي»`, { bookingId: b.id, merchantName: _r15bmn, vendorId: vendorId ?? null });
     if (vendorId) {
       const _rbV = await this.vendors.findOne({ where: { id: vendorId } });
       if (_rbV) {
         const _rbCn = await this.customerNameOf(b.userId);
-        await this.notify(_rbV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد مباشر ${refundAmount} جنيه للحجز ${b.bookingNumber} لـ«${_rbCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة`, { bookingId: b.id, customerId: b.userId, customerName: _rbCn, merchantName: _r15bmn, vendorId });
+        await this.notify(_rbV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد ${partial ? 'جزئي ' : ''}مباشر ${refundAmount} جنيه للحجز ${b.bookingNumber} لـ«${_rbCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة${partial ? ' والحجز باقٍ كما هو' : ''}`, { bookingId: b.id, customerId: b.userId, customerName: _rbCn, merchantName: _r15bmn, vendorId });
       }
     }
     const presented = await this.presentBookingLoaded(b);
-    return { ...presented, refund: { amount: refundAmount, rule: 'admin_direct', ruleLabelAr: 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: false } };
+    return { ...presented, refund: { amount: refundAmount, cumulative, partial, rule: 'admin_direct', ruleLabelAr: partial ? 'استرداد جزئي مباشر معتمد من الإدارة' : 'استرداد مباشر معتمد من الإدارة', deliveryFeeIncluded: false } };
   }
 
   /** Owner hard-delete of a booking (fix round 3, 2026-11-28, F6). The

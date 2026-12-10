@@ -2010,7 +2010,7 @@ export class OpsService {
         // Ahmed 2026-12-09 — الإلغاء يلغي الطلب كامل، ويتكتب جنبه
         // مين اللي لغاه (by/byId) والسبب (reason) ووقته (at).
         cancel: o.status === 'cancelled' ? { reason: o.cancelReason ?? null, at: o.cancelledAt ?? null, by: o.cancelledBy ? (cancellerName.get(o.cancelledBy) ?? null) : null, byId: o.cancelledBy ?? null } : null,
-        refund: o.paymentStatus === 'refunded' ? { amount: o.refundAmount != null ? Number(o.refundAmount) : null, reason: o.refundReason ?? null, at: o.refundedAt ?? null } : null,
+        refund: (o.paymentStatus === 'refunded' || Number(o.refundAmount ?? 0) > 0) ? { amount: o.refundAmount != null ? Number(o.refundAmount) : null, reason: o.refundReason ?? null, at: o.refundedAt ?? null } : null,
       });
     }
     for (const b of bookings) {
