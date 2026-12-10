@@ -61,6 +61,7 @@ describe('r4fix notifications gaps D411-D419', () => {
   let customer: any; let full: any; let statusEmp: any; let delEmp: any;
   let payEmp: any; let refundEmp: any; let bookPayEmp: any; let reviewEmp: any;
   let courierUser: any; let courierId = '';
+  let courier2User: any; let courier2Id = '';
 
   async function makeVendor(owner: any, slug: string, name: string, withProduct = true) {
     const join = await req('POST', '/vendors', owner.token, {
@@ -124,6 +125,12 @@ describe('r4fix notifications gaps D411-D419', () => {
     for (const c of catsRes.body as any[]) cats[c.slug] = c.id;
     vendorOwner = await freshCustomer('صاحب نشاط فجوات إشعارات اختبار');
     ({ vendor, product } = await makeVendor(vendorOwner, 'pharmacies', 'صيدلية فجوات إشعارات'));
+    // تجهيز فوري: الافتراضي prepMinutes=30 فيُحسب readyAt بعد
+    // 30 دقيقة من إنشاء المهمة، وpicked_up قبلها 400 قصدًا
+    // («الطلب ليس جاهزًا بعد» — بطاقة مهمة المندوب §5). نفس معالجة
+    // finish-notifs-f32. عيب إعداد لا كود؛ المصفوفات كما هي.
+    const prep0 = await req('PATCH', `/vendors/${vendor.id}/prep`, vendorOwner.token, { prepMinutes: 0 });
+    expect([200, 201]).toContain(prep0.status);
     eduOwner = await freshCustomer('صاحب مركز فجوات إشعارات اختبار');
     ({ vendor: eduVendor, product: eduProduct } = await makeVendor(eduOwner, 'education', 'مركز فجوات إشعارات'));
     companyOwner = await freshCustomer('صاحب شركة فجوات إشعارات اختبار');
@@ -145,22 +152,32 @@ describe('r4fix notifications gaps D411-D419', () => {
     await inviteAndAccept(vendorOwner, vendor.id, refundEmp, ['refunds.view']);
     await inviteAndAccept(vendorOwner, vendor.id, reviewEmp, ['vendors.view']);
     await inviteAndAccept(eduOwner, eduVendor.id, bookPayEmp, ['bookings.confirm_payment']);
+    // مندوبا شركة: من رفض مهمة لا تُعاد عليه أبدًا (R35 S10-D2:
+    // إعادة الإسناد له 400 «المندوب رفض مهمة التوصيل دي»)، فإعادة
+    // الإسناد في D412/D413 تروح لمندوب الشركة الثاني. عيب إعداد
+    // لا كود؛ مصفوفات الشركة/الفريق كما هي بالضبط.
+    async function addCompanyCourier(user: any) {
+      const inv = await req('POST', `/vendors/${companyVendor.id}/delivery-company/couriers`, companyOwner.token, {
+        name: user.name, phone: user.phone, permissions: ['orders.view'],
+      });
+      expect([200, 201]).toContain(inv.status);
+      const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, user.token, {});
+      expect([200, 201]).toContain(acc.status);
+      const id = acc.body.courier.id;
+      const ap = await req('PATCH', `/couriers/${id}/approve`, admin, {});
+      expect([200, 201]).toContain(ap.status);
+      const prof = await req('PATCH', '/couriers/me', user.token, {
+        vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
+      });
+      expect([200, 201]).toContain(prof.status);
+      const av = await req('PATCH', '/couriers/me/availability', user.token, { availability: 'available' });
+      expect([200, 201]).toContain(av.status);
+      return id as string;
+    }
     courierUser = await freshCustomer('مندوب شركة فجوات إشعارات اختبار');
-    const inv = await req('POST', `/vendors/${companyVendor.id}/delivery-company/couriers`, companyOwner.token, {
-      name: courierUser.name, phone: courierUser.phone, permissions: ['orders.view'],
-    });
-    expect([200, 201]).toContain(inv.status);
-    const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, courierUser.token, {});
-    expect([200, 201]).toContain(acc.status);
-    courierId = acc.body.courier.id;
-    const ap = await req('PATCH', `/couriers/${courierId}/approve`, admin, {});
-    expect([200, 201]).toContain(ap.status);
-    const prof = await req('PATCH', '/couriers/me', courierUser.token, {
-      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
-    });
-    expect([200, 201]).toContain(prof.status);
-    const av = await req('PATCH', '/couriers/me/availability', courierUser.token, { availability: 'available' });
-    expect([200, 201]).toContain(av.status);
+    courierId = await addCompanyCourier(courierUser);
+    courier2User = await freshCustomer('مندوب شركة ثان فجوات إشعارات');
+    courier2Id = await addCompanyCourier(courier2User);
   });
 
   it('D416: اعتماد اشتراك مدفوع = إشعار واحد، وعمولة فقط = إشعار واحد بلا دفع', async () => {
@@ -235,7 +252,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     const asg = await req('POST', `/deliveries/${task.id}/assign`, vendorOwner.token, { courierId });
     expect([200, 201]).toContain(asg.status);
 
-    const people = { courier: courierUser, company: companyOwner, owner: vendorOwner, delEmp, customer };
+    let people = { courier: courierUser, company: companyOwner, owner: vendorOwner, delEmp, customer };
     let before = await snap(people);
     const rj = await req('POST', `/deliveries/${task.id}/reject`, courierUser.token, {});
     expect([200, 201]).toContain(rj.status);
@@ -244,14 +261,18 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(d.counts.delEmp).toBe(1);
     expect(d.counts.courier).toBe(0);
 
-    // إعادة إسناد وقبول ثم picked_up/on_way
-    const asg2 = await req('POST', `/deliveries/${task.id}/assign`, vendorOwner.token, { courierId });
+    // إعادة إسناد لمندوب الشركة الثاني (الرافض لا تُعاد عليه
+    // المهمة قصدًا — R35 S10-D2) وقبول ثم picked_up/on_way.
+    // «courier» في المصفوفات التالية هو الفاعل الثاني؛ عدّات
+    // الشركة/الفريق/الصاحب/العميل كما هي بالضبط.
+    people = { courier: courier2User, company: companyOwner, owner: vendorOwner, delEmp, customer };
+    const asg2 = await req('POST', `/deliveries/${task.id}/assign`, vendorOwner.token, { courierId: courier2Id });
     expect([200, 201]).toContain(asg2.status);
-    const acc = await req('POST', `/deliveries/${task.id}/accept`, courierUser.token, {});
+    const acc = await req('POST', `/deliveries/${task.id}/accept`, courier2User.token, {});
     expect([200, 201]).toContain(acc.status);
     for (const status of ['picked_up', 'on_way']) {
       before = await snap(people);
-      const st = await req('PATCH', `/deliveries/${task.id}/status`, courierUser.token, { status });
+      const st = await req('PATCH', `/deliveries/${task.id}/status`, courier2User.token, { status });
       expect([200, 201]).toContain(st.status);
       d = await delta(people, before);
       expect(d.counts.company).toBe(1);
@@ -263,7 +284,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     // التسليم بكود العميل — الشركة وفريق deliveries.view في
     // الخطوتين، والمندوب الفاعل/العميل المؤكِّد بلا نسخة زائدة.
     before = await snap(people);
-    const arr = await req('PATCH', `/deliveries/${task.id}/status`, courierUser.token, { status: 'delivered' });
+    const arr = await req('PATCH', `/deliveries/${task.id}/status`, courier2User.token, { status: 'delivered' });
     expect([200, 201]).toContain(arr.status);
     expect(arr.body.handoverPending).toBe(true);
     d = await delta(people, before);
