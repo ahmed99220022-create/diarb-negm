@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest } from './entities';
 import type { AuthedUser } from './common';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,7 +67,11 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
   vendor: [
     'vendors.create', 'resources.create',
     'orders.create', 'orders.view', 'orders.confirm_payment', 'orders.update_status', 'orders.cancel',
-    'bookings.create', 'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
+    'bookings.create', 'bookings.view', 'bookings.confirm_payment', 'bookings.cancel', 'bookings.reschedule',
+    // فكرة 1 (موظفين التاجر): عرض مدفوعات النشاط صلاحية جانب تاجر
+    // قابلة للمنح للموظف صراحةً — بلا منحها تبويب المدفوعات مخفي
+    // عنه والـ API يرفضه (listVendorPayments/listPendingReceipts).
+    'payments.view',
     'products.view', 'products.create', 'products.update', 'products.delete',
     'vendors.view', 'vendors.update_own', 'categories.view',
     'addresses.manage', 'notifications.view',
@@ -320,6 +324,31 @@ const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
   ),
 );
 
+/** صلاحيات يقدر التاجر يمنحها لموظفينه/مناديبه (فكرة 2 — توضيحات
+ *  أحمد 2026-12-10: «شركة التوصيل عندها كامل الصلاحيات تدي صلاحيات
+ *  إيه ولمين من موظفينها/مناديبها، ضمن صلاحيات جانب التاجر؛
+ *  admin-only تفضل محجوبة»). القائمة = كل صلاحيات جانبي التاجر
+ *  والمندوب الأساسيتين، ناقص أي admin-only. المنح بيتحقق منه عند
+ *  الكتابة (دعوة/تعديل فريق) فالصلاحية المحجوبة ما تتخزنش أصلًا،
+ *  وحارس teamGrantsAll يفضل خط الدفاع التاني وقت القراءة. */
+export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
+  [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
+    .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
+);
+export function validateTeamPermissions(permissions: unknown): string[] {
+  if (permissions === undefined || permissions === null) return [];
+  if (!Array.isArray(permissions)) throw new Error('permissions must be an array');
+  const out: string[] = [];
+  for (const p of permissions) {
+    const code = String(p);
+    if (!TEAM_GRANTABLE_PERMISSIONS.has(code)) {
+      throw new Error(`الصلاحية «${code}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`);
+    }
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
 @Injectable()
 export class PermissionsGuard implements CanActivate {
   constructor(private reflector: Reflector, @InjectDataSource() private ds: DataSource) {}
@@ -390,6 +419,18 @@ export class PermissionsGuard implements CanActivate {
         if (resource?.vendorId) vendorId = resource.vendorId;
       }
       if (!vendorId) {
+        // فكرة 1: PATCH/DELETE /products/:id — نشاط المنتج هو النطاق.
+        const product = await this.ds.getRepository(Product).findOne({ where: { id }, select: { vendorId: true } });
+        if (product?.vendorId) vendorId = product.vendorId;
+      }
+      if (!vendorId) {
+        // فكرة 1 (تحقق مالي 2026-12-10): مسارات تسوية الاسترداد
+        // (/refunds/:id/cash-hold|payout-proof) — نشاط طلب الاسترداد
+        // هو النطاق، وصلاحية refunds.cash_proof في صف الفريق تفتحها.
+        const refund = await this.ds.getRepository(RefundRequest).findOne({ where: { id }, select: { vendorId: true } });
+        if (refund?.vendorId) vendorId = refund.vendorId;
+      }
+      if (!vendorId) {
         const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
         if (vendor) vendorId = vendor.id;
       }
@@ -398,6 +439,12 @@ export class PermissionsGuard implements CanActivate {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId, status: 'active' },
     });
-    return !!row && Array.isArray(row.permissions) && required.every((p) => row.permissions.includes(p));
+    // فكرة 1 (تحقق مالي 2026-12-10): موظف payments.view عند النشاط
+    // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
+    // منه) — subscriptions.view في صف الفريق أو payments.view
+    // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
+    return !!row && Array.isArray(row.permissions) && required.every((p) =>
+      row.permissions.includes(p)
+      || (p === 'subscriptions.view' && row.permissions.includes('payments.view')));
   }
 }

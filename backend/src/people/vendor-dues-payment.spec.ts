@@ -28,6 +28,8 @@ function buildService(push: any, admins: any[] = []) {
     // 3 مستودعات شركات التوصيل (courier-affiliation, Round 3) قبل
     // الـ DataSource — وإلا يقع الـ push في غير موضعه ويصمت.
     mkRepo(), mkRepo(), mkRepo(),
+    // فكرة 2 (2026-12-10): مستودعا VendorTeamMember + الدعوات قبل الـ DataSource.
+    mkRepo(), mkRepo(),
     { getRepository: () => mkRepo() },
     push,
   );

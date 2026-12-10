@@ -1,0 +1,104 @@
+// كشف حساب المندوب وذمته المالية المنفصلة (فكرة 2 — أحمد 2026-12-10):
+// «العميل اللي يطلب يكون مندوب ومش تابع لشركة = مندوب حر — له كشفه
+// المنفصل وذمة مالية منفصلة». الكشف ده حساب نقي (بلا قاعدة بيانات):
+// كل صف توصيلة منفذة فعلًا للمندوب نفسه بس — أجرها مستحق له، ونقدية
+// COD اللي لسه بحوزته (طلب مسلَّم وpaymentStatus لسه pending_cod)
+// ذمة عليه للتاجر صاحب الطلب (نفس تعريف codCashHeld في
+// finance/budget-receivables.ts: مبلغ الطلب Order.total مال التاجر،
+// وأجر التوصيل برّه). مفيش خلط: لا صفوف شركة، لا صفوف تاجر، لا صفوف
+// مندوب تاني — الخدمة بتغذّيه بتوصيلات المندوب المطلوب وحده، وكشف
+// الشركة (computeCompanyBilling) بياخد مناديب الشركة بـcompanyId بس،
+// فالحر (companyId = null) عمره ما يدخل كشف شركة.
+
+export interface CourierStatementDeliveryInput {
+  deliveryId: string;
+  orderId: string;
+  orderNumber: string | null;
+  vendorId: string | null;
+  vendorName: string | null;
+  /** أجر التوصيلة (Delivery.fee) — مستحق المندوب عن المشوار. */
+  fee: number;
+  deliveredAt: Date | string;
+  /** حالة دفع الطلب — pending_cod بعد التسليم = النقدية بحوزة المندوب. */
+  orderPaymentStatus: string | null;
+  /** مال التاجر في الطلب (Order.total، بلا أجر التوصيل). */
+  orderTotal: number;
+}
+
+export interface CourierStatementRow {
+  deliveryId: string;
+  orderId: string;
+  orderNumber: string | null;
+  vendorId: string | null;
+  vendorName: string | null;
+  fee: number;
+  /** نقدية COD بحوزة المندوب عن الصف ده (0 لو اتسوّت/مدفوعة أونلاين). */
+  cashHeld: number;
+  deliveredAt: string;
+}
+
+export interface CourierStatement {
+  rows: CourierStatementRow[];
+  totals: {
+    deliveredCount: number;
+    /** مجموع أجور التوصيلات المنفذة — مستحقات المندوب. */
+    feesEarned: number;
+    /** مجموع نقدية COD اللي لسه بحوزته — ذمته للتجار أصحاب الطلبات. */
+    cashHeldOwed: number;
+    /** الصافي الاسترشادي: مستحقاته ناقص اللي عليه. السطران اللي فوق
+     *  هما الحقيقة المحاسبية؛ الصافي للعرض بس، لأن الأجر ممكن يكون
+     *  اتحصّل كاش أصلًا وقت التسليم. */
+    netPosition: number;
+  };
+}
+
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+/** نقدية COD بحوزة المندوب عن توصيلة واحدة: طلب مسلَّم ولسه
+ *  pending_cod = فلوس التاجر في إيد المندوب. غير كده صفر. */
+export function courierCashHeld(input: {
+  orderPaymentStatus: string | null;
+  orderTotal: number;
+}): number {
+  if (input.orderPaymentStatus !== 'pending_cod') return 0;
+  const amount = round2(input.orderTotal);
+  return amount > 0 ? amount : 0;
+}
+
+export function computeCourierStatement(
+  deliveries: CourierStatementDeliveryInput[],
+  range: { from?: string | null; to?: string | null } = {},
+): CourierStatement {
+  const from = range.from ?? null;
+  const to = range.to ?? null;
+  const rows: CourierStatementRow[] = [];
+  for (const d of deliveries) {
+    const at = d.deliveredAt instanceof Date ? d.deliveredAt : new Date(d.deliveredAt);
+    if (isNaN(at.getTime())) continue;
+    const day = at.toISOString().slice(0, 10);
+    if (from && day < from) continue;
+    if (to && day > to) continue;
+    rows.push({
+      deliveryId: d.deliveryId,
+      orderId: d.orderId,
+      orderNumber: d.orderNumber ?? null,
+      vendorId: d.vendorId ?? null,
+      vendorName: d.vendorName ?? null,
+      fee: round2(d.fee),
+      cashHeld: courierCashHeld(d),
+      deliveredAt: at.toISOString(),
+    });
+  }
+  rows.sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt));
+  const feesEarned = round2(rows.reduce((s, r) => s + r.fee, 0));
+  const cashHeldOwed = round2(rows.reduce((s, r) => s + r.cashHeld, 0));
+  return {
+    rows,
+    totals: {
+      deliveredCount: rows.length,
+      feesEarned,
+      cashHeldOwed,
+      netPosition: round2(feesEarned - cashHeldOwed),
+    },
+  };
+}

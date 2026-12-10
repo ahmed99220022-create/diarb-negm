@@ -10,9 +10,9 @@
 // temp-password guard 403 'Password change required' is a real but
 // separate mechanism). The fix wires team rows into the commerce
 // read/act helpers + a vendor-scoped fallback in PermissionsGuard.
-// Deliberate boundary (NOT changed): confirming a payment receipt stays
-// owner-or-admin only at the service layer ('Only the vendor can confirm
-// receipt') — a financial act, not a read.
+// فكرة 1 (أحمد 2026-12-10): تأكيد/رفض الإيصال صلاحية موظف صريحة
+// يمنحها التاجر (orders.confirm_payment) — بيها يأكّد، ومن غيرها
+// 403 'Only the vendor can confirm receipt'.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -55,18 +55,19 @@ async function ownerToken(): Promise<string> {
 }
 
 let SEQ = 0;
-async function freshUser(): Promise<{ phone: string; id: string; token: string }> {
+async function freshUser(): Promise<{ phone: string; id: string; token: string; name: string }> {
   SEQ += 1;
   const phone = `015${String(Date.now() % 1000).padStart(3, '0')}${String(SEQ).padStart(5, '0')}`;
+  const name = `موظف فريق أ2 ${SEQ} تدقيق`;
   const r = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `موظف فريق أ2 ${SEQ} تدقيق`,
+    phone, password: 'TestPass2026!', fullName: name,
   });
   expect(r.status).toBe(201);
   expect((r.body as any).code).toBeTruthy();
   const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: (r.body as any).code });
   expect([200, 201]).toContain(v.status);
   expect((v.body as any).token).toBeTruthy();
-  return { phone, id: (r.body as any).id, token: (v.body as any).token };
+  return { phone, id: (r.body as any).id, token: (v.body as any).token, name };
 }
 
 async function makeVendor(ownerUser: { token: string }, name: string, cats: any): Promise<{ id: string; productId: string }> {
@@ -100,16 +101,34 @@ async function makeVendor(ownerUser: { token: string }, name: string, cats: any)
   return { id: vid, productId: (p.body as any).id };
 }
 
+/** فكرة 2 (أحمد 2026-12-10): مفيش إضافة لفريق من غير قبول العميل —
+ *  الإضافة دعوة معلّقة والقبول وحده يفعّل العضوية. */
+async function addMember(ownerToken: string, vendorId: string,
+  member: { id: string; token: string; name: string; phone: string }, role: string, permissions: string[]) {
+  // فكرة 1: الدعوة بالاسم + الموبايل بس — مسار userId اتقفل.
+  const inv = await req('POST', `/vendors/${vendorId}/team`, ownerToken, {
+    name: member.name, phone: member.phone, role, permissions,
+  });
+  expect([200, 201]).toContain(inv.status);
+  expect((inv.body as any).status).toBe('pending');
+  const acc = await req('POST', `/team-invitations/${(inv.body as any).id}/accept`, member.token, {});
+  expect([200, 201]).toContain(acc.status);
+  const team = await req('GET', `/vendors/${vendorId}/team`, ownerToken);
+  const row = ((team.body as any[]) ?? []).find((m: any) => m.userId === member.id);
+  expect(row).toBeTruthy();
+  return row;
+}
+
 describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
   let admin: string;
   let customer: string;
   let cats: any;
   let vendorA: { id: string; productId: string };
   let vendorB: { id: string; productId: string };
-  let ownerA: { phone: string; id: string; token: string };
+  let ownerA: { phone: string; id: string; token: string; name: string };
   let orderA: any;
   let orderB: any;
-  let m1: { phone: string; id: string; token: string };
+  let m1: { phone: string; id: string; token: string; name: string };
   let m1RowId: string;
 
   beforeAll(async () => {
@@ -137,11 +156,8 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     orderB = o2.body;
     // view-only member on vendor A
     m1 = await freshUser();
-    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m1.id, role: 'receptionist', permissions: ['orders.view'],
-    });
-    expect([200, 201]).toContain(tm.status);
-    m1RowId = (tm.body as any).id;
+    const tm = await addMember(ownerA.token, vendorA.id, m1, 'receptionist', ['orders.view']);
+    m1RowId = tm.id;
     expect(m1RowId).toBeTruthy();
   });
 
@@ -163,10 +179,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
 
   it('T3 — no-permission member: 403 on the order, absent from the list', async () => {
     const m2 = await freshUser();
-    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m2.id, role: 'staff', permissions: [],
-    });
-    expect([200, 201]).toContain(tm.status);
+    await addMember(ownerA.token, vendorA.id, m2, 'staff', []);
     const one = await req('GET', `/orders/${orderA.id}`, m2.token);
     expect(one.status).toBe(403);
     const lst = await req('GET', '/orders', m2.token);
@@ -192,10 +205,11 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     const l0 = await req('POST', '/auth/login', undefined, { phone: m3.phone, password: temp });
     expect([200, 201]).toContain(l0.status);
     const tempToken = (l0.body as any).token as string;
-    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m3.id, role: 'receptionist', permissions: ['orders.view'],
+    const inv = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      name: m3.name, phone: m3.phone, role: 'receptionist', permissions: ['orders.view'],
     });
-    expect([200, 201]).toContain(tm.status);
+    expect([200, 201]).toContain(inv.status);
+    expect((inv.body as any).status).toBe('pending');
     const blocked = await req('GET', `/orders/${orderA.id}`, tempToken);
     expect(blocked.status).toBe(403);
     expect(JSON.stringify(blocked.body)).toContain('Password change required');
@@ -206,16 +220,15 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect((ch.body as any).changed).toBe(true);
     const l2 = await req('POST', '/auth/login', undefined, { phone: m3.phone, password: 'ChangedPass2026!' });
     expect([200, 201]).toContain(l2.status);
+    const acc = await req('POST', `/team-invitations/${(inv.body as any).id}/accept`, (l2.body as any).token, {});
+    expect([200, 201]).toContain(acc.status);
     const one = await req('GET', `/orders/${orderA.id}`, (l2.body as any).token);
     expect(one.status).toBe(200);
   });
 
-  it('T6 — confirm stays owner-only: member with orders.confirm_payment gets the service 403, owner confirms', async () => {
+  it('T6 — receipt confirm is an explicit team permission: without it 403, with it the member confirms', async () => {
     const m4 = await freshUser();
-    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m4.id, role: 'receptionist', permissions: ['orders.view', 'orders.confirm_payment'],
-    });
-    expect([200, 201]).toContain(tm.status);
+    await addMember(ownerA.token, vendorA.id, m4, 'receptionist', ['orders.view', 'orders.confirm_payment']);
     const o = await req('POST', '/orders', customer, {
       vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
       deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
@@ -227,12 +240,13 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect([200, 201]).toContain(rc.status);
     const one = await req('GET', `/orders/${(o.body as any).id}`, m4.token);
     expect(one.status).toBe(200);
+    // m1 عنده orders.view بس (بلا صلاحية إيصالات صريحة) → 403
+    const cfNo = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m1.token, {});
+    expect(cfNo.status).toBe(403);
+    // m4 معاه orders.confirm_payment صراحةً → يأكّد بنفسه
     const cf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m4.token, {});
-    expect(cf.status).toBe(403);
-    expect(JSON.stringify(cf.body)).toContain('Only the vendor can confirm receipt');
-    const ownerCf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, ownerA.token, {});
-    expect([200, 201]).toContain(ownerCf.status);
-    expect((ownerCf.body as any).status).toBe('confirmed');
+    expect([200, 201]).toContain(cf.status);
+    expect((cf.body as any).status).toBe('confirmed');
   });
 
   it('T8 — admin-only refund is NOT team-grantable: member with refunds.execute gets 403, admin refunds', async () => {
@@ -245,10 +259,13 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     // real direct refund. Team membership must never grant an
     // admin-only permission, whatever string the row carries.
     const m5 = await freshUser();
-    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m5.id, role: 'receptionist', permissions: ['orders.view', 'refunds.execute'],
+    // فكرة 2: admin-only مرفوضة عند كتابة الدعوة أصلًا (ما تتخزنش)،
+    // وحارس teamGrantsAll يفضل خط الدفاع التاني وقت القراءة.
+    const bad = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      name: m5.name, phone: m5.phone, role: 'receptionist', permissions: ['orders.view', 'refunds.execute'],
     });
-    expect([200, 201]).toContain(tm.status);
+    expect(bad.status).toBe(400);
+    await addMember(ownerA.token, vendorA.id, m5, 'receptionist', ['orders.view']);
     const o = await req('POST', '/orders', customer, {
       vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
       deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
