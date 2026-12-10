@@ -1171,7 +1171,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'fe9748f';
+var DN_BUILD = 'a245b62';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1418,6 +1418,9 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       revenueModel: v.revenueModel || undefined,
       /* مبلغ الاشتراك الوحيد المعتمد: القادم من الخادم في كائن النشاط نفسه */
       subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
+      /* علم الخادم الصريح: false = لا صف اشتراك أصلًا (دليل حكومي/أخبار)
+         فالمبلغ null نهائي مش تحميل — العرض «بدون اشتراك» لا «…». */
+      hasSubscription: (v.hasSubscription === true ? true : (v.hasSubscription === false ? false : undefined)),
       paymentMethods: v.paymentMethods || [],
       /* R63: القائمة الصريحة للطرق المفعّلة — null تعني «وضع قديم» (اشتقاق من الأرقام + الكاش). */
       enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : null,
@@ -19458,7 +19461,11 @@ function bizSubAmount(b){
 }
 function bizSubAmountText(b){
   var a = bizSubAmount(b);
-  return a===null ? '…' : egp(a);
+  if(a!==null) return egp(a);
+  /* مبلغ null مع علم خادم صريح «لا اشتراك» (أنشطة الدليل الحكومي/
+     الأخبار بلا صف اشتراك أصلًا): حالة نهائية تُعرض «بدون اشتراك»،
+     لا «…» تحميل أبدي. بلا العلم يبقى «…» (لسه بيحمّل فعلًا). */
+  return (b && b.hasSubscription===false) ? 'بدون اشتراك' : '…';
 }
 function bizCommRate(b){
   var s = (S.subs && b) ? S.subs[b.id] : null;
@@ -19573,9 +19580,9 @@ function revModelBadge(b){
 function revTermsText(b){
   if(!b) return '—';
   var parts = [];
-  if(revHasSub(b)) parts.push('اشتراك ' + bizSubAmountText(b) + '/شهر');
+  if(revHasSub(b)) parts.push((bizSubAmount(b)===null && b.hasSubscription===false) ? 'بدون اشتراك' : 'اشتراك ' + bizSubAmountText(b) + '/شهر');
   if(revHasComm(b)) parts.push('عمولة الشراء الأونلاين: ' + bizCommRate(b) + '%');
-  if(!parts.length) parts.push('اشتراك ' + bizSubAmountText(b) + '/شهر');
+  if(!parts.length) parts.push((bizSubAmount(b)===null && b.hasSubscription===false) ? 'بدون اشتراك' : 'اشتراك ' + bizSubAmountText(b) + '/شهر');
   return parts.join(' — ');
 }
 function revApprovedTitle(b){
@@ -22471,7 +22478,7 @@ function adminComm(){
   S.businesses.forEach(function(b){
     var cmModel = bizRevenueModel(b);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' — <span class="muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+'</span><br /><span class="small muted">المعتمد: '+revTermsText(b)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span></div>'
-      + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?'':bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
+      + '<div class="row-actions">' + revModelChoiceHTML('cm', b.id, cmModel, revIsBookingCat(b.cat)) + '<span id="cm-sub-wrap-'+b.id+'"'+(revHasSub(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">اشتراك (ج.م) <input id="cm-sub-'+b.id+'" type="number" min="0" step="10" value="'+(bizSubAmount(b)===null?(b.hasSubscription===false?'0':''):bizSubAmount(b))+'" style="width:100px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<span id="cm-comm-wrap-'+b.id+'"'+(revHasComm(cmModel) ? '' : ' style="display:none"')+'><label class="small" style="font-weight:800">عمولة (%) <input id="cm-rate-'+b.id+'" type="number" min="0" max="100" step="0.5" value="'+bizCommRate(b)+'" style="width:85px;border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label></span>'
       + '<button class="btn btn-gold btn-sm" onclick="saveBizTerms(\''+b.id+'\')">اعتماد</button></div></div>';
   });
@@ -23868,6 +23875,7 @@ function srvVendorToBiz(v){
        rental / workshop؛ null = قديم/غير محدد = مستعملة. */
     carsKind: v.carsKind || null,
     subscriptionAmount: (v.subscriptionAmount === undefined || v.subscriptionAmount === null) ? null : (parseFloat(v.subscriptionAmount) || 0),
+    hasSubscription: (v.hasSubscription === true ? true : (v.hasSubscription === false ? false : ((bizOf(v.id) || {}).hasSubscription))),
     paymentMethods: v.paymentMethods || [],
     /* R63: القائمة الصريحة — إن غابت من الرد يُحفَظ ما في المرآة (ردود PATCH لا تحملها دائمًا). */
     enabledPaymentMethods: Array.isArray(v.enabledPaymentMethods) ? v.enabledPaymentMethods.slice() : (((bizOf(v.id) || {}).enabledPaymentMethods) || null),
