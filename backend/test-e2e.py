@@ -405,15 +405,19 @@ expect403("customer cannot read internal notes", "GET", f"/tickets/{tid}/interna
 s, b = call("GET", "/admin/audit-log", admin)
 check("audit log records ticket assignment", s == 200 and any(x.get("action") == "ticket.assigned" for x in b), f"entries={len(b)}")
 
-# ===== VENDOR TEAM (§27.8) =====
-s, m = call("POST", f"/vendors/{rest['id']}/team", vendor, {"userId": staff_id, "role": "receptionist", "permissions": ["orders.view"]})
-check("vendor adds team member (own account, no password sharing)", s in (200, 201) and m.get("userId") == staff_id, m)
-mid = m["id"]
-s, b = call("POST", f"/vendors/{rest['id']}/team", vendor, {"userId": staff_id, "role": "staff"})
+# ===== VENDOR TEAM (§27.8 + idea1 invitation flow) =====
+# idea1 (Ahmed 2026-12-10): no userId path — invite by name (>=70% match)
+# + mobile (100% match), member joins only after accepting the invitation.
+s, m = call("POST", f"/vendors/{rest['id']}/team-invitations", vendor, {"name": "موظف استقبال المطعم", "phone": "01000000002", "role": "receptionist", "permissions": ["orders.view"]})
+check("vendor invites team member by name+phone", s in (200, 201) and m.get("status") == "pending", m)
+s, b = call("POST", f"/team-invitations/{m['id']}/accept", staff, {})
+check("invitee accepts and joins team (own account, no password sharing)", s in (200, 201), b)
+s, b = call("POST", f"/vendors/{rest['id']}/team-invitations", vendor, {"name": "موظف استقبال المطعم", "phone": "01000000002", "role": "staff"})
 check("duplicate team member -> 409", s == 409, b)
-expect403("customer cannot add vendor team member", "POST", f"/vendors/{rest['id']}/team", customer, {"userId": customer_id})
+expect403("customer cannot add vendor team member", "POST", f"/vendors/{rest['id']}/team-invitations", customer, {"name": "موظف استقبال المطعم", "phone": "01000000002"})
 s, team = call("GET", f"/vendors/{rest['id']}/team", vendor)
 check("vendor lists team", s == 200 and len(team) == 1, team)
+mid = team[0]["id"]
 s, b = call("PATCH", f"/vendors/{rest['id']}/team/{mid}", vendor, {"status": "inactive"})
 check("vendor deactivates team member", s == 200 and b.get("status") == "inactive", b)
 s, b = call("DELETE", f"/vendors/{rest['id']}/team/{mid}", vendor)
