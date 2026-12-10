@@ -5493,14 +5493,9 @@ export class PeopleService {
             `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
             { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
         }
-        // R4-D419: التاجر المتأخر نفسه وفريقه المالي يعرفون التصعيد
-        // (كان للمفوَّض/المالك بس بلا نسخة لصاحب الشأن).
-        await this.notify(v.ownerId, 'commission_late_escalation', 'تأخرت عمولتك واتصعّدت للإدارة',
-          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} (${remaining} جنيه) متأخرة ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير واتصعّدت لمالك المنصة — ادفعها وأرسل الإيصال من تبويب «العمولة» (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
-          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
-        await this.notifyTeamPaymentsView(v, 'commission_late_escalation', 'تأخرت عمولة نشاطكم واتصعّدت للإدارة',
-          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} (${remaining} جنيه) متأخرة واتصعّدت لمالك المنصة.`,
-          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
+        // R4-D419 دلتا: لا نسخة تصعيد للتاجر المتأخر ولا لفريقه
+        // المالي — وصول نسخة لهما قرار تحصيل لأحمد (بند 22) غير
+        // محسوم؛ التصعيد للمفوَّض/المالك بس لحد ما يقرر مكتوبًا.
         await this.audit.save(this.audit.create({
           actorId: target ?? undefined, action: 'commission.late_escalated', resourceType: 'commission_statement',
           resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, escalatedTo: target ?? 'owner' },

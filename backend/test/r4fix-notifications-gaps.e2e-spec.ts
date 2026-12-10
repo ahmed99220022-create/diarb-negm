@@ -1,7 +1,7 @@
 // R4-D411..D419 (جولة 4 — بقية فجوات G1..G9): حالات طلب صامتة،
 // موظف صاحب صلاحية، شركة مندوب، إعادة تفعيل، رفض/فك إيقاف مندوب،
 // اعتماد مدفوع واحد، markBookingPaid ووحدات بلا مرآة، إزالة عضو،
-// payments.view وتصعيد عمولة. دلتا معرّفات بالضبط لكل مراقب.
+// payments.view (تصعيد العمولة للمفوَّض/المالك بس — بند 22 غير محسوم). دلتا معرّفات بالضبط لكل مراقب.
 // HTTP حقيقي على $API_BASE بقاعدة مزروعة طازجة (نفس نمط r4fix).
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
@@ -239,6 +239,29 @@ describe('r4fix notifications gaps D411-D419', () => {
       expect(d.counts.delEmp).toBe(1);
       expect(d.counts.courier).toBe(0);
     }
+
+    // دلتا مراجعة D413: الوصول (طلب تأكيد بالكود) ثم اكتمال
+    // التسليم بكود العميل — الشركة وفريق deliveries.view في
+    // الخطوتين، والمندوب الفاعل/العميل المؤكِّد بلا نسخة زائدة.
+    before = await snap(people);
+    const arr = await req('PATCH', `/deliveries/${task.id}/status`, courierUser.token, { status: 'delivered' });
+    expect([200, 201]).toContain(arr.status);
+    expect(arr.body.handoverPending).toBe(true);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ courier: 0, company: 1, owner: 1, delEmp: 1, customer: 1 });
+    expect(d.titles.company).toEqual(['المندوب وصل للعميل']);
+
+    const mine = await req('GET', '/deliveries/my-orders', customer.token);
+    const myD = (mine.body as any[]).find((x) => x.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    before = await snap(people);
+    const confCode = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token,
+      { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(confCode.status);
+    expect(confCode.body.status).toBe('delivered');
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ courier: 0, company: 1, owner: 1, delEmp: 1, customer: 1 });
+    expect(d.titles.company).toEqual(['اكتمل تسليم طلب']);
   });
 
   it('D415: إيقاف مندوب ثم فك إيقافه — المندوب وشركته في الحالتين', async () => {
@@ -342,5 +365,128 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(d.counts.full).toBeGreaterThanOrEqual(1);
     expect(d.counts.refundEmp).toBe(1);
     expect(d.counts.customer).toBe(0);
+  });
+
+  it('D415 دلتا: رفض اعتماد مندوب شركة — المندوب وشركته', async () => {
+    const rejUser = await freshCustomer('مندوب مرفوض فجوات إشعارات اختبار');
+    const inv = await req('POST', `/vendors/${companyVendor.id}/delivery-company/couriers`, companyOwner.token, {
+      name: rejUser.name, phone: rejUser.phone, permissions: ['orders.view'],
+    });
+    expect([200, 201]).toContain(inv.status);
+    const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, rejUser.token, {});
+    expect([200, 201]).toContain(acc.status);
+    const people = { courier: rejUser, company: companyOwner };
+    const before = await snap(people);
+    const rj = await req('PATCH', `/couriers/${acc.body.courier.id}/reject`, admin, {});
+    expect([200, 201]).toContain(rj.status);
+    const d = await delta(people, before);
+    expect(d.counts).toEqual({ courier: 1, company: 1 });
+    expect(d.titles.courier).toEqual(['لم يُعتمد حساب التوصيل']);
+  });
+
+  it('D413 دلتا: قفل كود التسليم وفكّه — الشركة وفريق deliveries.view', async () => {
+    const o = await codOrder();
+    const conf = await req('PATCH', `/orders/${o.id}/status`, vendorOwner.token,
+      { status: 'confirmed', prepMinutes: 0 });
+    expect([200, 201]).toContain(conf.status);
+    const pool = await req('GET', '/deliveries/pool', admin);
+    const task = (pool.body as any[]).find((t) => t.orderId === o.id);
+    expect(task).toBeTruthy();
+    const asg = await req('POST', `/deliveries/${task.id}/assign`, vendorOwner.token, { courierId });
+    expect([200, 201]).toContain(asg.status);
+    const acc = await req('POST', `/deliveries/${task.id}/accept`, courierUser.token, {});
+    expect([200, 201]).toContain(acc.status);
+    for (const status of ['picked_up', 'on_way', 'delivered']) {
+      const st = await req('PATCH', `/deliveries/${task.id}/status`, courierUser.token, { status });
+      expect([200, 201]).toContain(st.status);
+    }
+    const mine = await req('GET', '/deliveries/my-orders', customer.token);
+    const code = String((mine.body as any[]).find((x) => x.id === task.id)?.deliveryCode);
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const wrongCode = code === '000000' ? '000001' : '000000';
+    for (let i = 0; i < 4; i++) {
+      const r = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: wrongCode });
+      expect(r.status).toBe(400);
+    }
+    const people = { courier: courierUser, company: companyOwner, owner: vendorOwner, delEmp, customer };
+    let before = await snap(people);
+    const fifth = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: wrongCode });
+    expect(fifth.status).toBe(403);
+    let d = await delta(people, before);
+    expect(d.counts).toEqual({ courier: 0, company: 1, owner: 1, delEmp: 1, customer: 0 });
+    expect(d.titles.company).toEqual(['كود تسليم اتقفل بعد محاولات خاطئة']);
+
+    before = await snap(people);
+    const unlock = await req('POST', `/deliveries/${task.id}/unlock-code`, admin, {});
+    expect([200, 201]).toContain(unlock.status);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ courier: 0, company: 1, owner: 1, delEmp: 1, customer: 1 });
+    expect(d.titles.company).toEqual(['اتفتح قفل كود التسليم']);
+
+    // إتمام التسليم بالكود الجديد لتحرير المندوب.
+    const mine2 = await req('GET', '/deliveries/my-orders', customer.token);
+    const fresh = String((mine2.body as any[]).find((x) => x.id === task.id)?.deliveryCode);
+    expect(fresh).toMatch(/^[0-9]{6}$/);
+    const ok = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: fresh });
+    expect([200, 201]).toContain(ok.status);
+    expect(ok.body.status).toBe('delivered');
+  });
+
+  it('D419 دلتا: تجربة وتغيير رسوم ورفض/تأكيد إيصال وتمديد مهلة — الصاحب وفريق payments.view', async () => {
+    const people = { owner: vendorOwner, payEmp };
+    let before = await snap(people);
+    const trial = await req('POST', `/subscriptions/vendor/${vendor.id}/grant-trial`, admin, { days: 7 });
+    expect([200, 201]).toContain(trial.status);
+    let d = await delta(people, before);
+    expect(d.counts).toEqual({ owner: 1, payEmp: 1 });
+    expect(d.titles.payEmp).toEqual(['بدأت فترة تجربة نشاطكم']);
+
+    before = await snap(people);
+    const fees = await req('POST', `/subscriptions/vendor/${vendor.id}/change-fees`, admin, {
+      amountMonthly: 50, commissionPercent: 0, revenueModel: 'subscription',
+      effectiveDate: datePlus(30),
+    });
+    expect([200, 201]).toContain(fees.status);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ owner: 1, payEmp: 1 });
+    expect(d.titles.payEmp).toEqual(['رسوم جديدة لنشاطكم']);
+
+    before = await snap(people);
+    const agree = await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, vendorOwner.token, {});
+    expect([200, 201]).toContain(agree.status);
+    d = await delta(people, before);
+    expect(d.counts.owner).toBe(1);
+    expect(d.titles.owner).toEqual(['وافقت على الرسوم الجديدة']);
+
+    const sub1 = await req('POST', `/subscriptions/vendor/${vendor.id}/submit-receipt`, vendorOwner.token,
+      { method: 'cash', amount: 50 });
+    expect([200, 201]).toContain(sub1.status);
+    before = await snap(people);
+    const rej = await req('POST', `/subscriptions/receipts/${sub1.body.id}/reject`, admin,
+      { reason: 'إيصال غير واضح فجوات' });
+    expect([200, 201]).toContain(rej.status);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ owner: 1, payEmp: 1 });
+    expect(d.titles.payEmp).toEqual(['إيصال اشتراك نشاطكم لم يُعتمد']);
+
+    const sub2 = await req('POST', `/subscriptions/vendor/${vendor.id}/submit-receipt`, vendorOwner.token,
+      { method: 'cash', amount: 50 });
+    expect([200, 201]).toContain(sub2.status);
+    before = await snap(people);
+    const confR = await req('POST', `/subscriptions/receipts/${sub2.body.id}/confirm`, admin, {});
+    expect([200, 201]).toContain(confR.status);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ owner: 1, payEmp: 1 });
+    expect(d.titles.payEmp).toEqual(['تم استلام دفع الرسوم الجديدة']);
+
+    const view = await req('GET', `/subscriptions/vendor/${vendor.id}`, admin);
+    expect(view.status).toBe(200);
+    expect(view.body.id).toBeTruthy();
+    before = await snap(people);
+    const ext = await req('POST', `/subscriptions/${view.body.id}/extend-grace`, admin, { days: 5 });
+    expect([200, 201]).toContain(ext.status);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ owner: 1, payEmp: 1 });
+    expect(d.titles.payEmp).toEqual(['تم تمديد مهلة السداد']);
   });
 });
