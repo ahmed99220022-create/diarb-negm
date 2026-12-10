@@ -1982,15 +1982,15 @@ function actingRole(){ var e = actingEmployee(); return e ? permRoleById(e.roleI
 function empDisplayRole(e){
   if(!e) return 'موظف المنصة';
   var t = e.jobTitle || e.title || (e.user && (e.user.jobTitle || e.user.title)) || '';
-  if(t) return t;
-  try{ var r = permRoleById(e.roleId); if(r && r.name) return r.name; }catch(_){}
+  if(t && /[\u0600-\u06FF]/.test(t)) return t;
+  try{ var r = permRoleById(e.roleId); if(r && r.name) return (typeof wfinRoleLabel === 'function') ? wfinRoleLabel(r) : r.name; }catch(_){}
   try{
     var rid = e.customRoleId || '';
     if(!rid && typeof W4 !== 'undefined' && W4.users && e.userId && W4.users[e.userId]) rid = W4.users[e.userId].customRoleId || '';
     if(rid && typeof W4 !== 'undefined' && W4.roles){
       var rr = null;
       W4.roles.forEach(function(x){ if(x.id === rid) rr = x; });
-      if(rr && rr.name) return rr.name;
+      if(rr && rr.name) return (typeof wfinRoleLabel === 'function') ? wfinRoleLabel(rr) : 'موظف المنصة';
     }
   }catch(_){}
   return 'موظف المنصة';
@@ -2225,18 +2225,22 @@ function enumLabelAr(map, v, fallback){
   if(arHasArabic(key)) return key;
   return fallback || '—';
 }
-var STATUS_AR = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', on_way:'في الطريق', onway:'في الطريق', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'مفتوح', pending:'قيد الانتظار', pending_payment:'بانتظار الدفع', pending_cod:'الدفع عند الاستلام', pending_approval:'بانتظار الاعتماد', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', approved:'معتمد', accepted:'مقبول', assigned:'مُسند', chosen:'تم الاختيار', withdrawn:'مسحوب', void:'لاغي', no_show:'لم يحضر', paid:'مدفوع', partially_paid:'مدفوع جزئيًا', partial:'جزئي', unpaid:'غير مدفوع', picked:'تم الاستلام', picked_up:'تم الاستلام من النشاط', active:'نشط', inactive:'غير نشط', suspended:'موقوف', blocked:'محظور', banned:'محظور', stopped:'موقوف', expired:'منتهي', terminated:'منتهي', onleave:'إجازة', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', due:'مستحق', overdue:'متأخر', due_soon:'يستحق قريبًا', none:'لا يوجد', review:'قيد المراجعة', reviewing:'قيد المراجعة', under_review:'قيد المراجعة', processing:'قيد المعالجة', in_progress:'قيد التنفيذ', waiting:'بانتظار', waiting_customer:'بانتظار العميل', resolved:'تم الحل', closed:'مغلق', done:'مكتمل', doing:'قيد التنفيذ', actioned:'تم اتخاذ إجراء', dismissed:'تم التجاهل', unverified:'غير موثّق', docs_pending:'بانتظار المستندات', verified:'موثّق', trusted:'موثوق', premium_partner:'شريك مميز', success:'ناجحة', failed:'فاشلة', ok:'يعمل', error:'خطأ', down:'متوقف', available:'متاح', busy:'مشغول', offline:'غير متاح', online:'متاح', cash_pending_admin:'بانتظار صرف الإدارة', settled_cash:'تم الصرف كاش', settled_wallet:'تم التسوية في المحفظة', settled_customer:'تم التسليم للعميل', disputed:'متنازع عليه', recorded:'مسجل', warning:'تحذير', over:'تجاوز الحد'};
+var STATUS_AR = {new:'جديد', received:'تم الاستلام', confirmed:'مؤكد', preparing:'قيد التحضير', with_courier:'خرج للتوصيل', on_way:'في الطريق', onway:'في الطريق', delivered:'تم التسليم', completed:'مكتمل', attended:'تم الحضور', open:'مفتوح', pending:'قيد الانتظار', pending_payment:'بانتظار الدفع', pending_cod:'الدفع عند الاستلام', pending_approval:'بانتظار الاعتماد', awaiting_payment_confirmation:'بانتظار تأكيد الدفع', receipt_submitted:'تم إرسال الإيصال', awaiting_refund:'في انتظار الاسترداد', refunded:'تم الاسترداد', cancelled:'ملغي', rejected:'مرفوض', approved:'معتمد', accepted:'مقبول', assigned:'مُسند', chosen:'تم الاختيار', withdrawn:'مسحوب', void:'لاغي', no_show:'لم يحضر', paid:'مدفوع', partially_paid:'مدفوع جزئيًا', partial:'جزئي', unpaid:'غير مدفوع', picked:'تم الاستلام', picked_up:'تم الاستلام من النشاط', active:'نشط', inactive:'غير نشط', suspended:'موقوف', blocked:'محظور', banned:'محظور', stopped:'موقوف', expired:'منتهي', terminated:'منتهي', onleave:'إجازة', grace:'في فترة السماح', past_due:'متأخر', owed:'مستحق', due:'مستحق', overdue:'متأخر', due_soon:'يستحق قريبًا', none:'لا يوجد', review:'قيد المراجعة', reviewing:'قيد المراجعة', under_review:'قيد المراجعة', processing:'قيد المعالجة', in_progress:'قيد التنفيذ', waiting:'بانتظار', waiting_customer:'بانتظار العميل', resolved:'تم الحل', closed:'مغلق', done:'مكتمل', doing:'قيد التنفيذ', actioned:'تم اتخاذ إجراء', dismissed:'تم التجاهل', unverified:'غير موثّق', docs_pending:'بانتظار المستندات', verified:'موثّق', trusted:'موثوق', premium_partner:'شريك مميز', success:'ناجحة', failed:'فاشلة', ok:'يعمل', error:'خطأ', down:'متوقف', available:'متاح', busy:'مشغول', offline:'غير متاح', online:'متاح', cash_pending_admin:'بانتظار صرف الإدارة', settled_cash:'تم الصرف كاش', settled_wallet:'تم التسوية في المحفظة', settled_customer:'تم التسليم للعميل', disputed:'متنازع عليه', recorded:'مسجل', warning:'تحذير', over:'تجاوز الحد'};
 function statusLabelAr(v){ return enumLabelAr(STATUS_AR, v); }
 var ROLE_AR = {staff:'موظف', manager:'مدير', cashier:'كاشير', receptionist:'موظف استقبال', courier:'مسؤول توصيل', customer:'عميل', vendor:'صاحب نشاط', admin:'مالك المنصة', owner:'مالك المنصة', employee:'موظف', delivery_company:'شركة توصيل', company:'شركة توصيل', guest:'زائر', user:'مستخدم'};
 function roleLabelAr(v){ return enumLabelAr(ROLE_AR, v); }
 var SEVERITY_AR = {minor:'بسيطة', major:'كبيرة', critical:'حرجة', low:'منخفضة', medium:'متوسطة', high:'عالية', urgent:'عاجلة'};
 function severityLabelAr(v){ return enumLabelAr(SEVERITY_AR, v); }
-var KIND_AR = {receipt:'إيصال مؤكد', subscription:'اشتراك', commission:'عمولة', ad:'إعلان مدفوع', refund:'استرداد', cost:'تكلفة', order:'طلب', booking:'حجز', viewing:'معاينة', service:'خدمة', product:'منتج', campaign:'حملة إعلانية', listing:'إعلان مبوّب', content:'محتوى', payment_confirmation:'تأكيد دفع', refund_credit:'رصيد مسترد', wallet_spend:'صرف من المحفظة', cash_payout:'صرف كاش', spend_reversal:'عكس صرف', vendor_payout:'صرف لنشاط', installment:'باقي قسط', delivery_company:'نقدية توصيل', employee_commission:'عمولة موظف', salary_rent:'راتب/إيجار', settlement:'تسوية', user:'مستخدم', vendor:'نشاط', customer:'عميل', courier:'مسؤول توصيل', employee:'موظف', ticket:'تذكرة', complaint:'شكوى', job:'وظيفة', application:'طلب توظيف', zone:'منطقة', sell:'بيع', deliver:'توصيل', cash:'كاش', wallet:'محفظة', bank_transfer:'تحويل بنكي', instapay:'إنستا باي'};
+var KIND_AR = {receipt:'إيصال مؤكد', subscription:'اشتراك', commission:'عمولة', ad:'إعلان مدفوع', refund:'استرداد', cost:'تكلفة', order:'طلب', booking:'حجز', viewing:'معاينة', service:'خدمة', product:'منتج', campaign:'حملة إعلانية', listing:'إعلان مبوّب', content:'محتوى', payment_confirmation:'تأكيد دفع', refund_credit:'رصيد مسترد', wallet_spend:'صرف من المحفظة', cash_payout:'صرف كاش', spend_reversal:'عكس صرف', vendor_payout:'صرف لنشاط', installment:'باقي قسط', delivery_company:'نقدية توصيل', employee_commission:'عمولة موظف', salary_rent:'راتب/إيجار', settlement:'تسوية', user:'مستخدم', vendor:'نشاط', customer:'عميل', courier:'مسؤول توصيل', employee:'موظف', ticket:'تذكرة', complaint:'شكوى', job:'وظيفة', application:'طلب توظيف', zone:'منطقة', sell:'بيع', deliver:'توصيل', cash:'كاش', wallet:'محفظة', bank_transfer:'تحويل بنكي', instapay:'إنستا باي', initial:'اشتراك أول', trial:'فترة تجربة', fee_change:'تغيير رسوم'};
 function kindLabelAr(v){ return enumLabelAr(KIND_AR, v); }
+/* نوع مستند التوثيق: أكواد الخادم معروفة، والاسم العربي الحر الذي
+   يكتبه صاحب النشاط يمر، وأي كود مجهول «مستند» لا خامًا. */
+var DOC_TYPE_AR = {national_id:'بطاقة الرقم القومي', trade_license:'السجل التجاري', tax_card:'البطاقة الضريبية', shop_photo:'صورة النشاط', other:'مستند آخر'};
+function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
-var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة'};
-var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'حذف', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد تعذّر حلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'حذف فئة', category_updated:'تحديث فئة'};
+var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', viewing_request:'طلب معاينة'};
+var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'حذف', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد تعذّر حلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'حذف فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'حذف بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'حذف ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'حذف قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'تعذّر جلب صورة الإيصال', payout_photo_unfetchable:'تعذّر جلب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل مؤقتًا', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -4533,7 +4537,7 @@ function openOrderTimeline(kind, id){
        يُكتب جنبه مين اللي لغاه والسبب ووقت الإلغاء. */
     + ((found.status==='cancelled' && found.cancelSrv && (found.cancelSrv.by || found.cancelSrv.reason)) ? '<div class="kv"><span>ألغاه</span><b>'+esc(found.cancelSrv.by || '—')+'</b></div>' + (found.cancelSrv.reason ? '<div class="kv"><span>سبب الإلغاء</span><b>'+esc(cancelReasonLabel(found.cancelSrv.reason))+'</b></div>' : '') + (found.cancelSrv.at ? '<div class="kv"><span>وقت الإلغاء</span><b>'+esc(w3FmtCairo(found.cancelSrv.at))+'</b></div>' : '') : '')
     + '<div class="kv"><span>وقت الإنشاء</span><b>'+esc(found.created||'—')+'</b></div>'
-    + (found.refundRec ? '<div class="kv"><span>الاسترداد '+esc(found.refundRec.no)+'</span><b>'+({pending:'قيد مراجعة الإدارة',approved:'اعتُمد',rejected:'مرفوض'})[found.refundRec.status]+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
+    + (found.refundRec ? '<div class="kv"><span>الاسترداد '+esc(found.refundRec.no)+'</span><b>'+(({pending:'قيد مراجعة الإدارة',approved:'اعتُمد',rejected:'مرفوض'})[found.refundRec.status] || statusLabelAr(found.refundRec.status))+' — '+egp(found.refundRec.amount)+(found.refundRec.rejectReason ? ' — السبب: '+esc(found.refundRec.rejectReason) : '')+'</b></div>' : (found.refund ? '<div class="kv"><span>الاسترداد وفق السياسة</span><b>'+egp(found.refund)+'</b></div>' : ''))
     + '<h4 style="margin:14px 0 4px">سجل تغيّر الحالة</h4>' + orderTimelineHTML(found.ent)
     /* تعديل الطلب (فكرة 7): زر «تعديل الطلب» جوه تفاصيل الطلب للعميل
        بس، ويظهر بس والطلب قابل للتعديل (canEdit من الخادم: لسه
@@ -6696,7 +6700,7 @@ function vendorAdsTab(b){
     + '<div class="field"><label for="ar-title">عنوان الإعلان *</label><input id="ar-title" placeholder="مثال: خصم 20% على كل المشويات هذا الأسبوع" /></div>'
     + adPkgStaticHTML('ar')
     + '<div class="field"><label for="ar-cat">القسم المستهدف — قسم نشاطك بس</label><select id="ar-cat">'
-    + '<option value="'+b.cat+'">'+esc(catOf(b.cat) ? catOf(b.cat).name : b.cat)+'</option>'
+    + '<option value="'+b.cat+'">'+esc(catOf(b.cat) ? catOf(b.cat).name : 'قسم غير مصنّف')+'</option>'
     + '</select></div>'
     + '<div class="field"><label for="ar-zone">نطاق المنطقة (زون)</label><select id="ar-zone">'
     + S.zones.map(function(z){ return '<option value="'+z.id+'">'+esc(z.name)+'</option>'; }).join('')
@@ -6905,7 +6909,7 @@ function setTask(id, st){
   if(st==='delivered') addLog('مسؤول التوصيل '+courierName(COURIER_ID)+' أتمّ توصيلة من «'+t.from+'» (أجر '+egp(t.fee)+').');
   syncOrderFromTask(t);
   saveState(); render();
-  toast('حُدّثت حالة المهمة: '+({accepted:'قبلت المهمة — أُسندت إليك',rejected:'رفضت المهمة',picked:'استلمت الطلب من النشاط',onway:'في الطريق إلى المستخدم',delivered:'تم التسليم — اتضاف الأجر لمستحقاتك'})[st]+'.');
+  toast('حُدّثت حالة المهمة: '+(({accepted:'قبلت المهمة — أُسندت إليك',rejected:'رفضت المهمة',picked:'استلمت الطلب من النشاط',onway:'في الطريق إلى المستخدم',delivered:'تم التسليم — اتضاف الأجر لمستحقاتك'})[st] || statusLabelAr(st))+'.');
 }
 function syncOrderFromTask(t){
   if(t.rxId){
@@ -7889,7 +7893,7 @@ function vendorTrustBoxHTML(b){
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitVendorDoc()">إرسال المستند للمراجعة</button></div>';
   if(t.docs.length){
     h += '<div class="sec-head" style="margin-top:12px"><h2>مستنداتي</h2><span class="line"></span></div>'
-      + t.docs.map(function(d){ return '<div class="kv"><span>'+esc(d.name)+' — '+esc(d.time)+'</span><b>'+({pending:'قيد المراجعة', approved:'معتمَد ✓', rejected:'مرفوض'})[d.status]+(d.reason ? ' — '+esc(d.reason) : '')+'</b></div>'; }).join('');
+      + t.docs.map(function(d){ return '<div class="kv"><span>'+esc(d.name)+' — '+esc(d.time)+'</span><b>'+(({pending:'قيد المراجعة', approved:'معتمَد ✓', rejected:'مرفوض'})[d.status] || '—')+(d.reason ? ' — '+esc(d.reason) : '')+'</b></div>'; }).join('');
   }
   if((t.violations||[]).length){
     h += '<div class="notice notice-red" style="margin-top:10px">'+icon('info')+'<span><b>مخالفات مسجَّلة عليك ('+t.violations.length+'):</b> '+esc(t.violations.map(function(v){ return v.reason; }).join('؛ '))+' — سُحبت أي شارة كانت عندك عند تسجيل المخالفة.</span></div>';
@@ -7910,7 +7914,7 @@ function adminTrust(){
       + '<b class="t">'+esc(b.name)+'</b> ' + trustBadgeHTML(b.id) + '<br />'
       + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span><br />'
       + '<span class="small">الهاتف موثَّق: <b>'+(t.criteria.phoneVerified?'نعم ✓':'لا')+'</b> — بيانات مكتملة: <b>'+(trustDocsComplete(b)?'نعم ✓':'لا')+'</b> — مستندات معتمَدة: <b>'+(t.criteria.docsApproved?'نعم ✓':'لا')+'</b> — شكاوى مفتوحة: <b>'+trustOpenComplaints(b.id)+'</b> — مخالفات: <b>'+(t.violations||[]).length+'</b> — مدة النشاط: <b>'+(t.criteria.monthsActive||0)+' شهر</b></span><br />'
-      + '<span class="small muted">مستندات: '+((t.docs||[]).length ? t.docs.map(function(d){ return esc(d.name)+' ('+({pending:'قيد المراجعة', approved:'معتمَد', rejected:'مرفوض'})[d.status]+')'; }).join('، ') : 'لا توجد مستندات مرسَلة')+'</span>'
+      + '<span class="small muted">مستندات: '+((t.docs||[]).length ? t.docs.map(function(d){ return esc(d.name)+' ('+(({pending:'قيد المراجعة', approved:'معتمَد', rejected:'مرفوض'})[d.status] || '—')+')'; }).join('، ') : 'لا توجد مستندات مرسَلة')+'</span>'
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
       + '<button class="btn btn-soft btn-sm" onclick="setPhoneVerified(\''+b.id+'\','+(!t.criteria.phoneVerified)+')">'+(t.criteria.phoneVerified?'إلغاء توثيق الهاتف':'توثيق الهاتف')+'</button>'
       + '<label class="small muted">مدة النشاط (شهر): <input type="number" min="0" value="'+(t.criteria.monthsActive||0)+'" style="width:64px" onchange="setMonthsActive(\''+b.id+'\',this.value)" /></label>'
@@ -9666,7 +9670,7 @@ function adminDelivery(){
   ((typeof W3 !== 'undefined' && W3 && W3.srvCouriers && W3.srvCouriers.length) ? W3.srvCouriers : S.couriers).forEach(function(c){
     var cDone = S.tasks.filter(function(t){ return t.courier===c.id && t.status==='delivered'; }).length;
     var cActive = S.tasks.filter(function(t){ return t.courier===c.id && ['accepted','picked','onway'].indexOf(t.status)>-1; }).length;
-    var _veh2 = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : '—') : (c.vehicle || '—');
+    var _veh2 = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : '—') : (arHasArabic(c.vehicle) ? c.vehicle : '—');
     var _zones2 = (c.coverageAreas && c.coverageAreas.length) ? c.coverageAreas.join('، ') : zoneName(c.zone);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+' '+(c.available===false ? '<span class="pill pill-late">مشغول</span>' : '<span class="pill pill-new">متاح</span>')+'<br /><span class="small muted">'+ltr(c.phone)+' — '+esc(_veh2)+' — منطقة التغطية: '+esc(_zones2)+' — '+cDone+' توصيلة مكتملة — '+cActive+' مهمة نشطة</span></div>'
       + '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+(c.available===false?'جعله متاح':'جعله مشغول')+'</button>'
@@ -10862,7 +10866,7 @@ function adminRoles(){
   h += '<div class="sec-head" style="margin-top:4px"><h2>أدوار الموظفين وصلاحياتها</h2><span class="line"></span></div>';
   S.roles.forEach(function(r){
     var assigned = S.employees.filter(function(e){ return e.roleId===r.id; });
-    h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">'+esc(r.name)+'</b>'
+    h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">'+esc(wfinRoleLabel(r))+'</b>'
       + '<span class="small muted">مسند إلى: '+(assigned.length? assigned.map(function(e){return esc(e.name);}).join('، ') : 'لا أحد دلوقتي')+'</span>'
       + '<span style="flex:1"></span>'
       + (assigned.length? '<span class="small muted">ألغِ إسناد الدور من كل الموظفين قبل مسحه</span>' : '<button class="btn btn-danger btn-sm" onclick="deleteRole(\''+r.id+'\')">مسح الدور</button>')
@@ -10903,7 +10907,7 @@ function adminRoles(){
     + '<div class="field"><label for="emp-f-manager">المدير المباشر</label><select id="emp-f-manager"><option value="">بدون مدير مباشر</option>'+S.employees.map(function(m){ return '<option value="'+m.id+'">'+esc(m.name)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="emp-f-hire">تاريخ التعيين</label><input id="emp-f-hire" type="date" value="'+dateISO(0)+'" /></div>'
     + '<div class="field"><label for="emp-f-status">حالة الحساب</label><select id="emp-f-status"><option value="active">نشط</option><option value="suspended">موقوف</option><option value="onleave">إجازة</option></select></div>'
-    + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات)</label><select id="emp-f-role"><option value="">لا دور مُسندًا — بلا صلاحيات</option>'+S.roles.map(function(x){ return '<option value="'+x.id+'">'+esc(x.name)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="emp-f-role">الدور (الصلاحيات)</label><select id="emp-f-role"><option value="">لا دور مُسندًا — بلا صلاحيات</option>'+S.roles.map(function(x){ return '<option value="'+x.id+'">'+esc(wfinRoleLabel(x))+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="emp-f-commrate">نسبة عمولة التجار اللي جابهم (%) — يحددها المالك (تتغير براحتك وتسري من تاريخ التغيير لقدام)</label><input id="emp-f-commrate" type="number" min="0" max="100" step="0.5" placeholder="مثال: 2" /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveEmployeeForm()">حفظ سجل الموظف</button><button class="btn btn-ghost" onclick="clearEmployeeForm()">مسح النموذج</button></div>'
     + '<p class="small muted" style="margin:8px 0 0">للتعديل: اضغط «تعديل السجل» في بطاقة الموظف فيملأ النموذج ببياناته. عند حفظ موظف جديد تُولَّد له كلمة مرور مؤقتة تُعرض لك مرة واحدة هنا — أرسلها له ليدخل بها بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة، ويُجبر على تغييرها عند أول دخول، وتقدر تعيد تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقة الموظف.</p></section>';
@@ -10912,11 +10916,11 @@ function adminRoles(){
     var r = roleOf(e.roleId);
     var mgr = employeeById(e.managerId);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(e.name)+'</b> '+empStatusPill(e.status)+'<br />'
-      + '<span class="small muted">المسمى الوظيفي: <b>'+esc(e.title||'—')+'</b> — القسم: <b>'+esc(deptName(e.deptId))+'</b><br />المدير المباشر: <b>'+esc(mgr?mgr.name:'بدون مدير مباشر')+'</b> — تاريخ التعيين: <b>'+esc(e.hireDate||'—')+'</b><br />الدور الحالي: </span>'+(r? '<span class="pill pill-new">'+esc(r.name)+'</span>' : '<span class="pill pill-off">'+esc(empDisplayRole(e))+' — بلا صلاحيات مُسندة بعد</span>')
+      + '<span class="small muted">المسمى الوظيفي: <b>'+esc(e.title||'—')+'</b> — القسم: <b>'+esc(deptName(e.deptId))+'</b><br />المدير المباشر: <b>'+esc(mgr?mgr.name:'بدون مدير مباشر')+'</b> — تاريخ التعيين: <b>'+esc(e.hireDate||'—')+'</b><br />الدور الحالي: </span>'+(r? '<span class="pill pill-new">'+esc(wfinRoleLabel(r))+'</span>' : '<span class="pill pill-off">'+esc(empDisplayRole(e))+' — بلا صلاحيات مُسندة بعد</span>')
       + (e.mustChangePassword ? ' <span class="pill pill-conf">كلمة مرور مؤقتة — يجب تغييرها عند أول دخول</span>' : '')
       + '</div>'
       + '<div class="row-actions"><label class="small muted">إسناد دور <select id="emp-role-'+e.id+'" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="">إلغاء إسناد الدور</option>'
-      + S.roles.map(function(x){ return '<option value="'+x.id+'"'+(e.roleId===x.id?' selected':'')+'>'+esc(x.name)+'</option>'; }).join('')
+      + S.roles.map(function(x){ return '<option value="'+x.id+'"'+(e.roleId===x.id?' selected':'')+'>'+esc(wfinRoleLabel(x))+'</option>'; }).join('')
       + '</select></label><button class="btn btn-green btn-sm" onclick="assignRole(\''+e.id+'\')">حفظ الإسناد</button>'
       + '<button class="btn btn-soft btn-sm" onclick="openEmpForm(\''+e.id+'\')">تعديل السجل</button>'
       + '<button class="btn btn-soft btn-sm" onclick="openEmpDetails(\''+e.id+'\')">التفاصيل وسجل النشاط</button>'
@@ -10967,7 +10971,7 @@ function deleteRole(id){
   var srv = null;
   try{ (W4.roles || []).forEach(function(x){ if(x.id === id) srv = x; }); }catch(e){}
   var r = roleOf(id);
-  var roleName = (srv && srv.name) || (r ? r.name : id);
+  var roleName = wfinRoleLabel(srv || r || {name: id});
   var assigned = false;
   try{ if((S.employees || []).some(function(e){ return e.roleId === id; })) assigned = true; }catch(e){}
   try{ if((W4.employees || []).some(function(e){ return w4EmpCustomRoleId(e) === id; })) assigned = true; }catch(e){}
@@ -10992,7 +10996,7 @@ function setPerm(roleId, domain, key, on){
   var permsMap = null;
   if(srv){ permsMap = _rolePerms(srv); if(!permsMap[domain]) permsMap[domain] = {r:0,w:0,a:0,d:0,m:0}; permsMap[domain][key] = on ? 1 : 0; }
   if(r){ if(!r.perms[domain]) r.perms[domain] = {r:0,w:0,a:0,d:0,m:0}; r.perms[domain][key] = on ? 1 : 0; permsMap = r.perms; }
-  var roleName = (srv && srv.name) || (r ? r.name : roleId);
+  var roleName = wfinRoleLabel(srv || r || {name: roleId});
   var dEnt = PERM_DOMAINS.filter(function(d){ return d[0]===domain; })[0];
   var kEnt = PERM_KEYS.filter(function(k){ return k[0]===key; })[0];
   var dName = dEnt ? dEnt[1] : domain;
@@ -11243,7 +11247,7 @@ function saveCustomerPerms(cuId){
   if(newStatus!=='active' && !newReason){ toast('اكتب سبب الإيقاف/الحظر — يظهر السبب للمستخدم.', true); return; }  var newCanReview = revEl.checked;
   var newCanAds = adsEl.checked;
   var done = function(){
-    addLog('حدّث المالك صلاحيات المستخدم '+cuName+': إعلانات '+(newCanAds?'مسموحة':'ممنوعة')+'، تقييمات '+(newCanReview?'مسموحة':'ممنوعة')+'، الحالة: '+({active:'نشط',suspended:'موقوف مؤقت',banned:'محظور'})[newStatus]+(newStatus!=='active'&&newReason?' — السبب: '+newReason:'')+'.');
+    addLog('حدّث المالك صلاحيات المستخدم '+cuName+': إعلانات '+(newCanAds?'مسموحة':'ممنوعة')+'، تقييمات '+(newCanReview?'مسموحة':'ممنوعة')+'، الحالة: '+(({active:'نشط',suspended:'موقوف مؤقت',banned:'محظور'})[newStatus] || statusLabelAr(newStatus))+(newStatus!=='active'&&newReason?' — السبب: '+newReason:'')+'.');
     saveState();
     try{ if(typeof w4SyncUsers === 'function') w4SyncUsers().then(function(){ try{ render(); }catch(e){} }); else render(); }catch(e){ render(); }
     try{ w14AfterMutation('users'); }catch(e){}
@@ -11269,7 +11273,7 @@ function saveCustomerPerms(cuId){
     cu.canReview = newCanReview;
     cu.status = newStatus;
     cu.reason = (newStatus==='active') ? '' : newReason;
-    addLog('حدّث المالك صلاحيات المستخدم '+cuName+': إعلانات '+(cu.canAds?'مسموحة':'ممنوعة')+'، تقييمات '+(cu.canReview?'مسموحة':'ممنوعة')+'، الحالة: '+({active:'نشط',suspended:'موقوف مؤقت',banned:'محظور'})[cu.status]+(cu.reason?' — السبب: '+cu.reason:'')+'.');
+    addLog('حدّث المالك صلاحيات المستخدم '+cuName+': إعلانات '+(cu.canAds?'مسموحة':'ممنوعة')+'، تقييمات '+(cu.canReview?'مسموحة':'ممنوعة')+'، الحالة: '+(({active:'نشط',suspended:'موقوف مؤقت',banned:'محظور'})[cu.status] || statusLabelAr(cu.status))+(cu.reason?' — السبب: '+cu.reason:'')+'.');
     saveState(); render();
     try{ w14AfterMutation('users'); }catch(e){}
     toast('حُفظت صلاحيات '+cuName+' — تسري على طول في واجهة المستخدم.');
@@ -12161,7 +12165,7 @@ function outingsSubtypeLabel(s){
   OUTINGS_SUBTYPES.forEach(function(x){ if(x[0]===t) known = x[1]; });
   if(known) return known;
   if(t === 'other') return 'أخرى';
-  return t;
+  return arHasArabic(t) ? t : 'مكان ألعاب';
 }
 function outingsSubtypeOf(b){
   if(!b) return null;
@@ -13626,7 +13630,7 @@ function submitComplaint(){
   S.seq.cmp++;
   var c = {id:'cmp'+Date.now(), no:'CMP-'+S.seq.cmp, type:type, subject:subject, details:details, kind:kind, refId:refId, priority:priority, assignee:null, notes:[], replies:[], attachments:attachments, status:'new', reply:'', mine:true, time: nowStr(), customer:((S.account&&S.account.name)||'مستخدم'), createdTs:new Date().toISOString(), firstReplyTs:null, resolvedTs:null, closedTs:null, reopenCount:0, lastReopenedTs:null};
   S.complaints.unshift(c);
-  addLog('وصلت تذكرة دعم جديدة '+c.no+' ('+TICKET_KINDS[kind]+' — أولوية '+TICKET_PRIORITIES[priority]+') من مستخدم: '+subject+(refId ? ' — مرتبطة بـ '+refId : ''));
+  addLog('وصلت تذكرة دعم جديدة '+c.no+' ('+(TICKET_KINDS[kind] || '—')+' — أولوية '+(TICKET_PRIORITIES[priority] || '—')+') من مستخدم: '+subject+(refId ? ' — مرتبطة بـ '+refId : ''));
   saveState(); render();
   toast('تم فتح التذكرة '+c.no+' — ظهرت الآن في لوحة الإدارة، وستتابع حالتها ورد الإدارة من «شكاواي».');
 }
@@ -13958,7 +13962,7 @@ function setRxStatus(id, st){
     if(['accepted','picked','onway'].indexOf(_t.status)<0){ toast('المهمة في المجمّع بانتظار قبول مسؤول توصيل — أو اختر مسؤول توصيلًا متاحًا من القائمة وانتظر قبوله أونلاين.', true); return; }
   }
   r.status = st;
-  notify('customer', 'تحدّثت حالة طلب الدواء '+r.no+' لدى «'+bizOf(r.biz).name+'» إلى: '+({preparing:'قيد التحضير', onway:'في الطريق إليك', delivered:'تم التوصيل'})[st]+'.');
+  notify('customer', 'تحدّثت حالة طلب الدواء '+r.no+' لدى «'+bizOf(r.biz).name+'» إلى: '+(({preparing:'قيد التحضير', onway:'في الطريق إليك', delivered:'تم التوصيل'})[st] || statusLabelAr(st))+'.');
   pushHistory(r, st, 'حدّثت الصيدلية حالة الطلب');
   saveState(); render();
   toast('حُدّثت حالة الطلب '+r.no+' وأُشعر المستخدم.');
@@ -14051,7 +14055,7 @@ function setAppStatus(id, st){
   if(!a){ toast('ماقدرناش نلاقي هذا التقديم — قد يكون محذوفًا.', true); return; }
   a.status = st;
   var j = null; S.jobsList.forEach(function(x){ if(x.id===a.jobId) j=x; });
-  notify('customer', 'تغيّرت حالة تقديمك '+a.no+' على وظيفة «'+(j?j.title:'')+'» إلى: '+({review:'قيد المراجعة', accepted:'مقبول — بالتوفيق!', rejected:'مرفوض'})[st]+'.');
+  notify('customer', 'تغيّرت حالة تقديمك '+a.no+' على وظيفة «'+(j?j.title:'')+'» إلى: '+(({review:'قيد المراجعة', accepted:'مقبول — بالتوفيق!', rejected:'مرفوض'})[st] || statusLabelAr(st))+'.');
   saveState(); render();
   toast('حُدّثت حالة التقديم '+a.no+' وأُشعر المتقدم.');
 }
@@ -14924,7 +14928,7 @@ function setTicketStatus(id, st){
   var c = null; (S.complaints||[]).forEach(function(x){ if(x.id===id) c=x; });
   if(!c){ toast('ماقدرناش نلاقي هذه التذكرة.', true); return false; }
   if(TICKET_STATUSES.indexOf(st)===-1){ toast('حالة غير معروفة للتذكرة.', true); return false; }
-  if((TICKET_NEXT[c.status]||[]).indexOf(st)===-1){ toast('ماينفعش الانتقال من «'+TICKET_LABELS[c.status]+'» إلى «'+TICKET_LABELS[st]+'» على طول — اتبع مسار الحالة بالترتيب.', true); return false; }
+  if((TICKET_NEXT[c.status]||[]).indexOf(st)===-1){ toast('ماينفعش الانتقال من «'+(TICKET_LABELS[c.status] || '—')+'» إلى «'+(TICKET_LABELS[st] || '—')+'» على طول — اتبع مسار الحالة بالترتيب.', true); return false; }
   var replyEl = document.getElementById('cmr-'+id);
   if(replyEl && replyEl.value.trim()){
     c.reply = replyEl.value.trim();
@@ -14935,10 +14939,10 @@ function setTicketStatus(id, st){
   c.status = st;
   if(st==='resolved' && !c.resolvedTs) c.resolvedTs = new Date().toISOString();
   if(st==='closed' && !c.closedTs) c.closedTs = new Date().toISOString();
-  if(c.mine) notify('customer', 'تحدّثت حالة تذكرتك '+c.no+' («'+c.subject+'») من «'+TICKET_LABELS[prev]+'» إلى «'+TICKET_LABELS[st]+'»'+(c.reply ? ' — رد الإدارة: '+c.reply : '')+'.');
-  addLog('حدّث '+actorLabel()+' حالة التذكرة '+c.no+' من «'+TICKET_LABELS[prev]+'» إلى «'+TICKET_LABELS[st]+'»'+(c.reply ? ' مع رد للمستخدم.' : '.'));
+  if(c.mine) notify('customer', 'تحدّثت حالة تذكرتك '+c.no+' («'+c.subject+'») من «'+(TICKET_LABELS[prev] || '—')+'» إلى «'+(TICKET_LABELS[st] || '—')+'»'+(c.reply ? ' — رد الإدارة: '+c.reply : '')+'.');
+  addLog('حدّث '+actorLabel()+' حالة التذكرة '+c.no+' من «'+(TICKET_LABELS[prev] || '—')+'» إلى «'+(TICKET_LABELS[st] || '—')+'»'+(c.reply ? ' مع رد للمستخدم.' : '.'));
   saveState(); render();
-  toast('تم تحديث حالة التذكرة '+c.no+' إلى «'+TICKET_LABELS[st]+'» وإشعار المستخدم.');
+  toast('تم تحديث حالة التذكرة '+c.no+' إلى «'+(TICKET_LABELS[st] || '—')+'» وإشعار المستخدم.');
   return true;
 }
 /* إعادة فتح تذكرة مغلقة — المستخدم خلال 7 أيام بس، والموظف في أي وقت؛ كل إعادة فتح تُسجَّل */
@@ -15097,13 +15101,13 @@ function setInternalTaskStatus(id, st){
   var t = null; (S.internalTasks||[]).forEach(function(x){ if(x.id===id) t=x; });
   if(!t){ toast('ماقدرناش نلاقي هذه المهمة.', true); return false; }
   if(ITASK_STATUSES.indexOf(st)===-1){ toast('حالة غير معروفة للمهمة.', true); return false; }
-  if((ITASK_NEXT[t.status]||[]).indexOf(st)===-1){ toast('ماينفعش الانتقال من «'+ITASK_LABELS[t.status]+'» إلى «'+ITASK_LABELS[st]+'» على طول.', true); return false; }
+  if((ITASK_NEXT[t.status]||[]).indexOf(st)===-1){ toast('ماينفعش الانتقال من «'+(ITASK_LABELS[t.status] || '—')+'» إلى «'+(ITASK_LABELS[st] || '—')+'» على طول.', true); return false; }
   var prev = t.status;
   t.status = st;
-  if(st==='done'){ t.doneTs = new Date().toISOString(); addLog('أكمل '+actorLabel()+' المهمة الداخلية '+t.no+' «'+t.title+'» (كانت «'+ITASK_LABELS[prev]+'»).'); }
-  else addLog('حدّث '+actorLabel()+' حالة المهمة الداخلية '+t.no+' من «'+ITASK_LABELS[prev]+'» إلى «'+ITASK_LABELS[st]+'».');
+  if(st==='done'){ t.doneTs = new Date().toISOString(); addLog('أكمل '+actorLabel()+' المهمة الداخلية '+t.no+' «'+t.title+'» (كانت «'+(ITASK_LABELS[prev] || '—')+'»).'); }
+  else addLog('حدّث '+actorLabel()+' حالة المهمة الداخلية '+t.no+' من «'+(ITASK_LABELS[prev] || '—')+'» إلى «'+(ITASK_LABELS[st] || '—')+'».');
   saveState(); render();
-  toast(st==='done' ? 'تم إكمال المهمة '+t.no+' واتسجّل إكمالها.' : 'تم تحديث حالة المهمة '+t.no+' إلى «'+ITASK_LABELS[st]+'».');
+  toast(st==='done' ? 'تم إكمال المهمة '+t.no+' واتسجّل إكمالها.' : 'تم تحديث حالة المهمة '+t.no+' إلى «'+(ITASK_LABELS[st] || '—')+'».');
   return true;
 }
 /* تفاصيل المهمة الداخلية — تعرض المصدر مع زر للانتقال إليه */
@@ -15120,8 +15124,8 @@ function openInternalTaskDetail(id){
   else srcBtn = '<p class="small muted">مصدر تشغيلي — اتعملت هذه المهمة يدوي من لوحة المهام الداخلية.</p>';
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تفاصيل المهمة '+esc(t.no)+'</h3>'
     + '<div class="kv"><span>العنوان</span><b>'+esc(t.title)+'</b></div>'
-    + '<div class="kv"><span>الحالة</span><b>'+ITASK_LABELS[t.status]+(itaskOverdue(t) ? ' — متأخرة' : '')+'</b></div>'
-    + '<div class="kv"><span>الأولوية</span><b>'+ITASK_PRIORITIES[t.priority||'normal']+'</b></div>'
+    + '<div class="kv"><span>الحالة</span><b>'+(ITASK_LABELS[t.status] || '—')+(itaskOverdue(t) ? ' — متأخرة' : '')+'</b></div>'
+    + '<div class="kv"><span>الأولوية</span><b>'+(ITASK_PRIORITIES[t.priority||'normal'] || '—')+'</b></div>'
     + '<div class="kv"><span>المسؤول</span><b>'+esc(itaskAssignee(t))+'</b></div>'
     + '<div class="kv"><span>الموعد النهائي</span><b>'+esc(t.due||'بدون موعد')+'</b></div>'
     + '<div class="kv"><span>المصدر</span><b>'+esc(itaskSourceLabel(t))+'</b></div>'
@@ -15149,13 +15153,13 @@ function adminInternalTasks(){
     + '<div class="form-actions" style="justify-content:space-between;flex-wrap:wrap">'
     + '<button class="btn btn-green btn-sm" onclick="openTaskForm(\'ops\', null, \'\')">+ مهمة تشغيلية جديدة</button>'
     + '<span class="small muted">فلترة: <select onchange="itaskFilterAssignee=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الموظفين</option>'+(S.employees||[]).map(function(e){ return '<option value="'+e.id+'"'+(itaskFilterAssignee===e.id ? ' selected' : '')+'>'+esc(e.name)+'</option>'; }).join('')+'</select> '
-    + '<select onchange="itaskFilterStatus=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الحالات</option>'+ITASK_STATUSES.map(function(s){ return '<option value="'+s+'"'+(itaskFilterStatus===s ? ' selected' : '')+'>'+ITASK_LABELS[s]+'</option>'; }).join('')+'</select> '
-    + '<select onchange="itaskFilterPriority=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الأولويات</option>'+['urgent', 'high', 'normal', 'low'].map(function(p){ return '<option value="'+p+'"'+(itaskFilterPriority===p ? ' selected' : '')+'>'+ITASK_PRIORITIES[p]+'</option>'; }).join('')+'</select></span></div>';
+    + '<select onchange="itaskFilterStatus=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الحالات</option>'+ITASK_STATUSES.map(function(s){ return '<option value="'+s+'"'+(itaskFilterStatus===s ? ' selected' : '')+'>'+(ITASK_LABELS[s] || '—')+'</option>'; }).join('')+'</select> '
+    + '<select onchange="itaskFilterPriority=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الأولويات</option>'+['urgent', 'high', 'normal', 'low'].map(function(p){ return '<option value="'+p+'"'+(itaskFilterPriority===p ? ' selected' : '')+'>'+(ITASK_PRIORITIES[p] || '—')+'</option>'; }).join('')+'</select></span></div>';
   if(!filtered.length) return h + '<div class="empty">لا توجد مهام مطابقة للفلترة الحالية.</div>';
   h += '<div class="grid" style="gap:10px">';
   filtered.forEach(function(t){
     var od = itaskOverdue(t);
-    var nextBtns = (ITASK_NEXT[t.status]||[]).map(function(st){ return '<button class="btn '+(st==='done' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setInternalTaskStatus(\''+t.id+'\',\''+st+'\')">'+(st==='done' ? 'إكمال المهمة' : ITASK_LABELS[st])+'</button>'; }).join('');
+    var nextBtns = (ITASK_NEXT[t.status]||[]).map(function(st){ return '<button class="btn '+(st==='done' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setInternalTaskStatus(\''+t.id+'\',\''+st+'\')">'+(st==='done' ? 'إكمال المهمة' : (ITASK_LABELS[st] || '—'))+'</button>'; }).join('');
     h += '<section class="card" style="padding:14px 16px;'+(od ? 'border:2px solid #b3261e;' : '')+'"><b>'+esc(t.title)+'</b> '+itaskPill(t.status)+' '+itaskPriorityPill(t.priority||'normal')+(od ? ' <span class="pill pill-late">متأخرة</span>' : '')+' <span class="demo-badge">'+ltr(t.no)+'</span><br />'
       + '<span class="small muted">المسؤول: '+esc(itaskAssignee(t))+' — الموعد النهائي: <b'+(od ? ' style="color:#b3261e"' : '')+'>'+esc(t.due||'بدون موعد')+'</b> — المصدر: '+esc(itaskSourceLabel(t))+'</span>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\''+t.id+'\')">التفاصيل والمصدر</button>'+nextBtns+itaskDeleteBtnHTML(t)+'</div></section>';
@@ -15173,7 +15177,7 @@ function adminComplaints(){
   if(!S.complaints.length) return h + '<div class="empty">' + (((typeof W4 !== 'undefined' && W4 && W4.ticketKpis == null && !(W4.lastTicketSync > 0))) ? 'جاري تحميل تذاكر الدعم من المنصة…' : 'لا توجد تذاكر دعم بعد.') + '</div>';
   h += '<div class="grid" style="gap:12px">';
   S.complaints.forEach(function(c){
-    var nextBtns = (TICKET_NEXT[c.status]||[]).map(function(st){ return '<button class="btn '+(st==='resolved' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setTicketStatus(\''+c.id+'\',\''+st+'\')">'+TICKET_LABELS[st]+' + حفظ الرد</button>'; }).join('');
+    var nextBtns = (TICKET_NEXT[c.status]||[]).map(function(st){ return '<button class="btn '+(st==='resolved' ? 'btn-green' : 'btn-soft')+' btn-sm" onclick="setTicketStatus(\''+c.id+'\',\''+st+'\')">'+(TICKET_LABELS[st] || '—')+' + حفظ الرد</button>'; }).join('');
     h += '<section class="card" style="padding:15px 17px"><b>'+esc(c.subject)+'</b> '+ticketPill(c.status)+' '+ticketPriorityPill(c.priority||'normal')+' <span class="demo-badge">'+esc(c.no)+' — '+esc(c.type)+' — '+esc(TICKET_KINDS[c.kind||'other'] || 'أخرى')+'</span><br />'
       + '<span class="small muted">صاحب الشكوى: '+esc(c.customer || '—')+' — '+esc(c.time)+' — المسؤول: '+esc(ticketAssignee(c))+(c.refId ? ' — مرتبطة بـ: '+esc(c.refId) : '')+(c.reopenCount ? ' — اتعاد فتحها '+c.reopenCount+' مرة' : '')+'</span><p style="margin:6px 0;color:var(--ink-2)">'+esc(c.details)+'</p>'
       + ((c.attachments||[]).length ? '<p class="small muted" style="margin:4px 0">المرفقات (أسماء ملفات بس): '+c.attachments.map(function(a){ return esc(a.name)+(a.note ? ' — '+esc(a.note) : ''); }).join('، ')+'</p>' : '')
@@ -18454,7 +18458,7 @@ function adminGrants(){
   try{ if(typeof w3RefreshCouriers === 'function') w3RefreshCouriers(); }catch(e){}
   ((typeof W3 !== 'undefined' && W3 && W3.srvCouriers && W3.srvCouriers.length) ? W3.srvCouriers : (S.couriers||[])).forEach(function(c){
     var pill = c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>');
-    var _veh = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : '—') : (c.vehicle || '');
+    var _veh = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : '—') : (arHasArabic(c.vehicle) ? c.vehicle : '');
     var _zones = (c.coverageAreas && c.coverageAreas.length) ? c.coverageAreas.join('، ') : zoneName(c.zone);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+pill+'<br /><span class="small muted">'+esc(_veh)+' — '+esc(_zones)+' — '+esc(c.phone||'')+'</span></div>'
       + '<div class="row-actions">'
@@ -25443,7 +25447,7 @@ function w3TierNoteText(){
    fallback tier for its type. Never returns null when fees are loaded. */
 /* R14/F7: Arabic label for a fee-table placeType. */
 function w3PlaceTypeAr(t){
-  return {center:'مدينة', village:'قرية', near:'قرية قريبة', far:'قرية بعيدة', hamlet:'عزبة'}[t] || (t||'—');
+  return enumLabelAr({center:'مدينة', village:'قرية', near:'قرية قريبة', far:'قرية بعيدة', hamlet:'عزبة'}, t);
 }
 /* R14/F7: the delivery fee of a (mirrored) order as cash-on-delivery (note 31).
    Prefers the server field cashOnDeliveryFee (BD-5); until then the order's
@@ -27996,7 +28000,7 @@ setRxStatus = function(id, st){
         if(typeof w3MirrorRxOrder==='function') w3MirrorRxOrder(res);
         if(typeof w3MirrorOrder==='function') w3MirrorOrder(res);
         pushHistory(r, st, 'حدّثت الصيدلية حالة الطلب');
-        addLog('حدّثت الصيدلية حالة الطلب '+r.no+' إلى «'+({preparing:'قيد التحضير', onway:'في الطريق إليك', delivered:'تم التوصيل'})[st]+'» على المنصة.');
+        addLog('حدّثت الصيدلية حالة الطلب '+r.no+' إلى «'+(({preparing:'قيد التحضير', onway:'في الطريق إليك', delivered:'تم التوصيل'})[st] || statusLabelAr(st))+'» على المنصة.');
         saveState(); render();
         toast('حُدّثت حالة الطلب '+r.no+' على المنصة.');
         if(typeof w8Invalidate==='function') w8Invalidate('mine');
@@ -29656,7 +29660,7 @@ function w4ShortDate(s){ if(!s) return '—'; s = String(s); if(s.length <= 10) 
    for a Dec-4 grant the owner reads as ending Dec 11. Falls back to
    the app zone when the browser cannot report one. */
 function w46Tz(){ try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Africa/Cairo'; } catch(e){ return 'Africa/Cairo'; } }
-function w4CatName(localId){ try{ var c = catOf(localId); return c ? c.name : (localId || '—'); }catch(e){ return localId || '—'; } }
+function w4CatName(localId){ try{ var c = catOf(localId); if(c && c.name) return arHasArabic(c.name) ? c.name : 'قسم غير مصنّف'; }catch(e){} return (localId && arHasArabic(localId)) ? String(localId) : 'قسم غير مصنّف'; }
 function w4LocalCat(slug){ try{ if(typeof slugToLocal === 'function') return slugToLocal(slug); }catch(e){} return slug; }
 function w4UuidToLocal(uuid){ try{ return ((S && S.catByUuid) || {})[uuid] || ''; }catch(e){ return ''; } }
 function w4LocalToUuid(localId){ try{ return ((S && S.catUuid) || {})[localId] || ''; }catch(e){ return ''; } }
@@ -30702,7 +30706,7 @@ function w4SyncBadge(bizId){
           docsApproved: !!(v && v.documentsComplete),
           monthsActive: 0
         },
-        docs: docs.map(function(d){ return {id: d.id, name: d.docType || '', status: d.status || 'pending', reason: d.reviewNote || '', time: d.createdAt ? w3FmtCairo(d.createdAt) : ''}; }),
+        docs: docs.map(function(d){ return {id: d.id, name: docTypeLabelAr(d.docType), status: d.status || 'pending', reason: d.reviewNote || '', time: d.createdAt ? w3FmtCairo(d.createdAt) : ''}; }),
         violations: viols.map(function(x){ return {reason: x.reason || '', severity: x.severity || 'minor', time: x.createdAt ? w3FmtCairoDate(x.createdAt) : ''}; }),
         history: []
       };
@@ -32339,7 +32343,7 @@ function w4EmpRoleName(e){
   if(rid){
     var r = null;
     (W4.roles || []).forEach(function(x){ if(x.id === rid) r = x; });
-    if(r && r.name) return r.name;
+    if(r && r.name) return wfinRoleLabel(r);
   }
   /* لا يعود فارغًا أبدًا لموظف حقيقي: المسمى الوظيفي وبعدين «موظف المنصة» */
   return (typeof empDisplayRole === 'function') ? empDisplayRole(e) : '';
@@ -32405,8 +32409,14 @@ function wfinRoleLabel(r){
   if(!r) return '—';
   var d = String(r.description || '');
   var head = d.split(':')[0].trim();
-  if(head) return head;
-  return String(r.name || '—');
+  if(head && arHasArabic(head)) return head;
+  /* R4-D451: اسم الدور المخزّن كود (vendor_receptionist/role-content…)
+     لا يُعرض خامًا أبدًا — المعروف بتسميته العربية، واسم عربي حر يمر،
+     والمجهول «دور مخصص». الكود المرسل/المخزّن نفسه لا يتغير. */
+  var known = {'role-content':'مدير محتوى', 'role-accountant':'محاسب', 'role-support':'موظف دعم فني', vendor_receptionist:'موظف استقبال'};
+  if(r.name && known[r.name]) return known[r.name];
+  if(r.name && arHasArabic(r.name)) return String(r.name);
+  return 'دور مخصص';
 }
 function wfinFindRole(storedName){
   var r = null;
@@ -32439,13 +32449,13 @@ function wfinRoleStoredCount(r){
 function wfinCanBannerHTML(){
   function part(storedName){
     var r = wfinFindRole(storedName);
-    if(!r) return 'دور «' + esc(storedName) + '»: غير موجود على المنصة';
+    if(!r) return 'دور «' + esc(wfinRoleLabel({name: storedName})) + '»: غير موجود على المنصة';
     var label = wfinRoleLabel(r);
     var pay = wfinRoleCan(storedName, 'payments', 'a');
     var cats = wfinRoleCan(storedName, 'cats', 'w');
     var ads = wfinRoleCan(storedName, 'ads', 'm');
     var n = wfinRoleCheckedCount(r), stored = wfinRoleStoredCount(r);
-    return 'دور «' + esc(label) + '» (' + esc(storedName) + ') ← اعتماد المدفوعات: <b>' + (pay ? 'مسموح' : 'ممنوع') + '</b>، وتعديل الأقسام: <b>' + (cats ? 'مسموح' : 'ممنوع') + '</b>، وإدارة الإعلانات: <b>' + (ads ? 'مسموح' : 'ممنوع') + '</b> — خانات مفعّلة في المصفوفة: <b>' + n + '</b>' + (stored != null ? ' من ' + stored + ' صلاحية مخزّنة' : '');
+    return 'دور «' + esc(label) + '» ← اعتماد المدفوعات: <b>' + (pay ? 'مسموح' : 'ممنوع') + '</b>، وتعديل الأقسام: <b>' + (cats ? 'مسموح' : 'ممنوع') + '</b>، وإدارة الإعلانات: <b>' + (ads ? 'مسموح' : 'ممنوع') + '</b> — خانات مفعّلة في المصفوفة: <b>' + n + '</b>' + (stored != null ? ' من ' + stored + ' صلاحية مخزّنة' : '');
   }
   return '<div class="notice notice-green" style="margin-bottom:14px">' + icon('check') + '<span><b>فحص حي الآن من صلاحيات الخادم المخزّنة (لا نصوص ثابتة):</b> ' + part('role-content') + ' — ' + part('role-accountant') + ' — المالك: <b>مسموح دائمًا في كل شيء</b>. تتحدث هذه النتائج على طول إذا عدّلت أي خانة في المصفوفة بالأسفل.</span></div>';
 }
@@ -32501,7 +32511,7 @@ adminRoles = function(){
         if(!seenA[k2]){ seenA[k2] = 1; assigned.push({name: e.name}); }
       }
     });
-    h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">' + esc(wfinRoleLabel(r)) + ' <span class="small muted">(' + esc(r.name) + ')</span></b>'
+    h += '<section class="card" style="padding:14px 16px;margin-bottom:12px"><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><b style="font-size:1.1rem">' + esc(wfinRoleLabel(r)) + '</b>'
       + '<span class="small muted">صلاحيات مخزّنة: ' + (wfinRoleStoredCount(r) != null ? wfinRoleStoredCount(r) : '—') + ' — خانات مفعّلة في المصفوفة: ' + wfinRoleCheckedCount(r) + '</span>'
       + '<span class="small muted">مسند إلى: ' + (assigned.length ? assigned.map(function(e){ return esc(e.name); }).join('، ') : 'لا أحد دلوقتي') + '</span>'
       + '<span style="flex:1"></span>'
@@ -32968,7 +32978,7 @@ function w4TicketListHTML(withActions){
     var nextSrv = W4_TICKET_NEXT_SRV[srvStatus] || [];
     var nextBtns = nextSrv.map(function(sst){
       var lst = Object.keys(W4_TICKET_LOCAL_TO_SRV).filter(function(k){ return W4_TICKET_LOCAL_TO_SRV[k] === sst; })[0] || 'new';
-      return '<button class="btn ' + (lst === 'resolved' ? 'btn-green' : 'btn-soft') + ' btn-sm" onclick="setTicketStatus(\'' + c.id + '\',\'' + lst + '\')">' + TICKET_LABELS[lst] + ' + حفظ الرد</button>';
+      return '<button class="btn ' + (lst === 'resolved' ? 'btn-green' : 'btn-soft') + ' btn-sm" onclick="setTicketStatus(\'' + c.id + '\',\'' + lst + '\')">' + (TICKET_LABELS[lst] || '—') + ' + حفظ الرد</button>';
     }).join('');
     var focus = (W4.focusTicket === c.id);
     var notes = c.notes || [];
@@ -33019,12 +33029,12 @@ setTicketStatus = function(id, st){
   if(TICKET_STATUSES.indexOf(st) === -1){ toast('حالة غير معروفة للتذكرة.', true); return false; }
   var srvSt = W4_TICKET_LOCAL_TO_SRV[st];
   var srvCur = W4_TICKET_LOCAL_TO_SRV[c.status] || 'new';
-  if((W4_TICKET_NEXT_SRV[srvCur] || []).indexOf(srvSt) === -1){ toast('ماينفعش الانتقال من «' + TICKET_LABELS[c.status] + '» إلى «' + TICKET_LABELS[st] + '» على طول — اتبع مسار الحالة بالترتيب.', true); return false; }
+  if((W4_TICKET_NEXT_SRV[srvCur] || []).indexOf(srvSt) === -1){ toast('ماينفعش الانتقال من «' + (TICKET_LABELS[c.status] || '—') + '» إلى «' + (TICKET_LABELS[st] || '—') + '» على طول — اتبع مسار الحالة بالترتيب.', true); return false; }
   var replyEl = document.getElementById('cmr-' + id);
   var replyText = replyEl ? replyEl.value.trim() : '';
   var doStatus = function(){
     apiPatch('/tickets/' + id + '/status', {status: srvSt}).then(function(){
-      toast('تم تحديث حالة التذكرة ' + c.no + ' إلى «' + TICKET_LABELS[st] + '» وإشعار المستخدم.');
+      toast('تم تحديث حالة التذكرة ' + c.no + ' إلى «' + (TICKET_LABELS[st] || '—') + '» وإشعار المستخدم.');
       w14AfterMutation('tickets');
     }).catch(function(e){ w4Err(e); });
   };
@@ -33171,13 +33181,13 @@ adminInternalTasks = function(){
     + '<div class="form-actions" style="justify-content:space-between;flex-wrap:wrap">'
     + '<button class="btn btn-green btn-sm" onclick="openTaskForm(\'ops\', null, \'\')">+ مهمة تشغيلية جديدة</button>'
     + '<span class="small muted">فلترة: <select onchange="itaskFilterAssignee=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الموظفين</option>' + (W4.employees || []).map(function(e){ var uid = e.userId || (e.user && e.user.id) || ''; return '<option value="' + uid + '"' + (itaskFilterAssignee === uid ? ' selected' : '') + '>' + esc(w4EmpNameOf(e)) + '</option>'; }).join('') + '</select> '
-    + '<select onchange="itaskFilterStatus=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الحالات</option>' + ITASK_STATUSES.map(function(s){ return '<option value="' + s + '"' + (itaskFilterStatus === s ? ' selected' : '') + '>' + ITASK_LABELS[s] + '</option>'; }).join('') + '</select> '
-    + '<select onchange="itaskFilterPriority=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الأولويات</option>' + ['urgent', 'high', 'normal', 'low'].map(function(p){ return '<option value="' + p + '"' + (itaskFilterPriority === p ? ' selected' : '') + '>' + ITASK_PRIORITIES[p] + '</option>'; }).join('') + '</select></span></div>';
+    + '<select onchange="itaskFilterStatus=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الحالات</option>' + ITASK_STATUSES.map(function(s){ return '<option value="' + s + '"' + (itaskFilterStatus === s ? ' selected' : '') + '>' + (ITASK_LABELS[s] || '—') + '</option>'; }).join('') + '</select> '
+    + '<select onchange="itaskFilterPriority=this.value;render()" style="border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)"><option value="all">كل الأولويات</option>' + ['urgent', 'high', 'normal', 'low'].map(function(p){ return '<option value="' + p + '"' + (itaskFilterPriority === p ? ' selected' : '') + '>' + (ITASK_PRIORITIES[p] || '—') + '</option>'; }).join('') + '</select></span></div>';
   if(!filtered.length) return h + '<div class="empty">لا توجد مهام مطابقة للفلترة الحالية.</div>';
   h += '<div class="grid" style="gap:10px">';
   filtered.forEach(function(t){
     var od = itaskOverdue(t);
-    var nextBtns = (W4_TASK_NEXT_LOCAL[t.status] || []).map(function(st){ return '<button class="btn ' + (st === 'done' ? 'btn-green' : 'btn-soft') + ' btn-sm" onclick="setInternalTaskStatus(\'' + t.id + '\',\'' + st + '\')">' + (st === 'done' ? 'إكمال المهمة' : ITASK_LABELS[st]) + '</button>'; }).join('');
+    var nextBtns = (W4_TASK_NEXT_LOCAL[t.status] || []).map(function(st){ return '<button class="btn ' + (st === 'done' ? 'btn-green' : 'btn-soft') + ' btn-sm" onclick="setInternalTaskStatus(\'' + t.id + '\',\'' + st + '\')">' + (st === 'done' ? 'إكمال المهمة' : (ITASK_LABELS[st] || '—')) + '</button>'; }).join('');
     h += '<section class="card" style="padding:14px 16px;' + (od ? 'border:2px solid #b3261e;' : '') + '"><b>' + esc(t.title) + '</b> ' + itaskPill(t.status) + ' ' + itaskPriorityPill(t.priority || 'normal') + (od ? ' <span class="pill pill-late">متأخرة</span>' : '') + ' <span class="demo-badge">' + ltr(t.no) + '</span><br />'
       + '<span class="small muted">المسؤول: ' + esc(itaskAssignee(t)) + ' — الموعد النهائي: <b' + (od ? ' style="color:#b3261e"' : '') + '>' + esc(t.due || 'بدون موعد') + '</b> — المصدر: ' + esc(itaskSourceLabel(t)) + '</span>'
       + '<div class="form-actions"><button class="btn btn-soft btn-sm" onclick="openInternalTaskDetail(\'' + t.id + '\')">التفاصيل والمصدر</button>' + nextBtns + itaskDeleteBtnHTML(t) + '</div></section>';
@@ -33226,10 +33236,10 @@ setInternalTaskStatus = function(id, st){
   var t = null; (S.internalTasks || []).forEach(function(x){ if(x.id === id) t = x; });
   if(!t){ toast('ماقدرناش نلاقي هذه المهمة.', true); return false; }
   if(ITASK_STATUSES.indexOf(st) === -1){ toast('حالة غير معروفة للمهمة.', true); return false; }
-  if((W4_TASK_NEXT_LOCAL[t.status] || []).indexOf(st) === -1){ toast('ماينفعش الانتقال من «' + ITASK_LABELS[t.status] + '» إلى «' + ITASK_LABELS[st] + '» على طول.', true); return false; }
+  if((W4_TASK_NEXT_LOCAL[t.status] || []).indexOf(st) === -1){ toast('ماينفعش الانتقال من «' + (ITASK_LABELS[t.status] || '—') + '» إلى «' + (ITASK_LABELS[st] || '—') + '» على طول.', true); return false; }
   var srvSt = W4_TASK_LOCAL_TO_SRV[st];
   apiPatch('/tasks/' + id, {status: srvSt}).then(function(){
-    toast(st === 'done' ? 'تم إكمال المهمة ' + t.no + ' واتسجّل إكمالها.' : 'تم تحديث حالة المهمة ' + t.no + ' إلى «' + ITASK_LABELS[st] + '».');
+    toast(st === 'done' ? 'تم إكمال المهمة ' + t.no + ' واتسجّل إكمالها.' : 'تم تحديث حالة المهمة ' + t.no + ' إلى «' + (ITASK_LABELS[st] || '—') + '».');
     w4SyncTasks().then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
   return true;
@@ -33248,8 +33258,8 @@ openInternalTaskDetail = function(id){
   else srcBtn = '<p class="small muted">مصدر تشغيلي — اتعملت هذه المهمة يدوي من لوحة المهام الداخلية.</p>';
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تفاصيل المهمة ' + esc(t.no) + '</h3>'
     + '<div class="kv"><span>العنوان</span><b>' + esc(t.title) + '</b></div>'
-    + '<div class="kv"><span>الحالة</span><b>' + ITASK_LABELS[t.status] + (itaskOverdue(t) ? ' — متأخرة' : '') + '</b></div>'
-    + '<div class="kv"><span>الأولوية</span><b>' + ITASK_PRIORITIES[t.priority || 'normal'] + '</b></div>'
+    + '<div class="kv"><span>الحالة</span><b>' + (ITASK_LABELS[t.status] || '—') + (itaskOverdue(t) ? ' — متأخرة' : '') + '</b></div>'
+    + '<div class="kv"><span>الأولوية</span><b>' + (ITASK_PRIORITIES[t.priority || 'normal'] || '—') + '</b></div>'
     + '<div class="kv"><span>المسؤول</span><b>' + esc(itaskAssignee(t)) + '</b></div>'
     + '<div class="kv"><span>الموعد النهائي</span><b>' + esc(t.due || 'بدون موعد') + '</b></div>'
     + '<div class="kv"><span>المصدر</span><b>' + esc(itaskSourceLabel(t)) + '</b></div>'
@@ -33778,7 +33788,7 @@ adminTrust = function(){
       h += '<span class="small muted">بيانات التوثيق من المنصة لم تُحمَّل بعد.</span><br />';
     } else {
       h += '<span class="small">الشارة الحالية: <b>' + esc(badgeLabel) + '</b> — الهاتف موثَّق: <b>' + (v.phoneVerified ? 'نعم ✓' : 'لا') + '</b> — مستندات مكتملة: <b>' + (v.documentsComplete ? 'نعم ✓' : 'لا') + '</b> — طلبات مكتملة: <b>' + (v.completedOrders || 0) + '</b> — التقييم: <b>' + Number(v.avgRating || 0) + '</b> — شكاوى مفتوحة: <b>' + (v.openComplaints || 0) + '</b> — مخالفات: <b>' + (v.violationsCount || 0) + '</b></span><br />';
-      h += '<span class="small muted">مستندات: ' + ((rec.documents || []).length ? rec.documents.map(function(d){ return esc(d.docType) + ' (' + ({pending: 'قيد المراجعة', approved: 'معتمَد', rejected: 'مرفوض'})[d.status] + ')'; }).join('، ') : 'لا توجد مستندات مرسَلة') + '</span>';
+      h += '<span class="small muted">مستندات: ' + ((rec.documents || []).length ? rec.documents.map(function(d){ return esc(docTypeLabelAr(d.docType)) + ' (' + (({pending: 'قيد المراجعة', approved: 'معتمَد', rejected: 'مرفوض'})[d.status] || '—') + ')'; }).join('، ') : 'لا توجد مستندات مرسَلة') + '</span>';
     }
     h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
       + '<button class="btn btn-soft btn-sm" onclick="w4LoadBadgeDetail(\'' + b.id + '\')">عرض التفاصيل من المنصة</button>'
@@ -33796,7 +33806,7 @@ adminTrust = function(){
         + '</div>'
         + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><input id="trust-viol-' + b.id + '" placeholder="سبب المخالفة (مثال: شكوى مثبَتة بتضليل المستخدم)" style="flex:1;min-width:220px" /><select id="trust-viol-sev-' + b.id + '" style="border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)"><option value="minor">مخالفة بسيطة</option><option value="major">مخالفة كبيرة — تسحب الشارة</option><option value="critical">مخالفة جسيمة — تسحب الشارة</option></select><button class="btn btn-danger btn-sm" onclick="addViolation(\'' + b.id + '\',document.getElementById(\'trust-viol-' + b.id + '\').value)">تسجيل مخالفة</button></div>'
         + (rec.documents || []).filter(function(d){ return d.status === 'pending'; }).map(function(d){
-            return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center"><span class="small"><b>مستند قيد المراجعة:</b> ' + esc(d.docType) + ' — ' + esc(d.createdAt ? w3FmtCairoDate(d.createdAt) : '') + '</span>'
+            return '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center"><span class="small"><b>مستند قيد المراجعة:</b> ' + esc(docTypeLabelAr(d.docType)) + ' — ' + esc(d.createdAt ? w3FmtCairoDate(d.createdAt) : '') + '</span>'
               + '<button class="btn btn-green btn-sm" onclick="reviewVendorDoc(\'' + b.id + '\',\'' + d.id + '\',true)">اعتماد</button>'
               + '<input id="trust-doc-reason-' + d.id + '" placeholder="سبب الرفض (إلزامي عند الرفض)" style="flex:1;min-width:160px" />'
               + '<button class="btn btn-danger btn-sm" onclick="reviewVendorDoc(\'' + b.id + '\',\'' + d.id + '\',false)">رفض</button></div>';
@@ -34503,13 +34513,13 @@ function w4DirRolePill(u){
     var emp = null;
     if(u && typeof W4 !== 'undefined' && W4){ (W4.employees || []).forEach(function(x){ if(x.userId === u.id) emp = x; }); }
     var jt = emp ? (emp.jobTitle || emp.title || '') : '';
-    if(jt) return '<span class="pill pill-new">' + esc(jt) + '</span>';
-    if(u && u.customRoleName) return '<span class="pill pill-new">' + esc(u.customRoleName) + '</span>';
+    if(jt && arHasArabic(jt)) return '<span class="pill pill-new">' + esc(jt) + '</span>';
+    if(u && u.customRoleName) return '<span class="pill pill-new">' + esc(wfinRoleLabel({name: u.customRoleName})) + '</span>';
     return '';
   }
   var r = null;
   (W4.roles || []).forEach(function(x){ if(x.id === rid) r = x; });
-  var name = r ? r.name : (u.customRoleName || '');
+  var name = r ? wfinRoleLabel(r) : (u.customRoleName ? wfinRoleLabel({name: u.customRoleName}) : '');
   return '<span class="pill pill-new">' + esc(name || '') + '</span>';
 }
 /* Audit-followup-3 W1 — suspension state as its own Arabic label/pill,
@@ -39380,14 +39390,14 @@ function w8EmpRoleExtended(e){
   var base = __w8orig_empDisplayRole ? __w8orig_empDisplayRole(e) : '';
   if(base && base !== 'موظف المنصة') return base;
   var t = e.roleName || e.customRoleName || e.position || (e.role && e.role.name) || (e.customRole && e.customRole.name) || '';
-  if(t) return String(t);
+  if(t) return arHasArabic(t) ? String(t) : wfinRoleLabel({name: String(t)});
   try{
     var uid = e.userId || e.id || '';
     if(uid && typeof W4 !== 'undefined' && W4){
-      if(W4.users && W4.users[uid] && W4.users[uid].customRoleName) return W4.users[uid].customRoleName;
+      if(W4.users && W4.users[uid] && W4.users[uid].customRoleName) return wfinRoleLabel({name: W4.users[uid].customRoleName});
       var emp = null;
       (W4.employees || []).forEach(function(x){ if(x.userId === uid || x.id === uid) emp = x; });
-      if(emp && emp !== e && (emp.jobTitle || emp.title)) return emp.jobTitle || emp.title;
+      if(emp && emp !== e && (emp.jobTitle || emp.title) && arHasArabic(emp.jobTitle || emp.title)) return emp.jobTitle || emp.title;
     }
   }catch(_){}
   return base || '';
@@ -41914,7 +41924,7 @@ function w6AskDeleteRole(id){
   var srv = null;
   try{ (W4.roles || []).forEach(function(x){ if(x.id === id) srv = x; }); }catch(e){}
   var r = roleOf(id);
-  var roleName = (srv && srv.name) || (r ? r.name : id);
+  var roleName = wfinRoleLabel(srv || r || {name: id});
   if(typeof w6ConfirmDo !== 'function'){ toast('ماقدرناش نفتح شاشة التأكيد — حاول تاني.', true); return; }
   w6ConfirmDo('مسح الدور نهائي', 'هيتمسح الدور «<b>' + esc(roleName) + '</b>» نهائي من المنصة. الإجراء ده ماينفعش ترجع فيه.', 'امسح نهائي', function(){ deleteRole(id); });
 }
@@ -43018,7 +43028,7 @@ function w45SetOrderStatus(sid, st, el){
       var m = (e && e.message) || '';
       if(!force && e && e.status === 400 && /تأكيد|الدفع|receipt/i.test(m)){
         if(typeof w6ConfirmDo === 'function'){
-          w6ConfirmDo('تأكيد الدفع لم يصل بعد', 'هذا الطلب بانتظار تأكيد الدفع. هل تريد تجاوز هذا الشرط كمالك منصة وتغيير الحالة إلى «' + (typeof ORDER_STATUS_LABELS !== 'undefined' && ORDER_STATUS_LABELS[st] ? ORDER_STATUS_LABELS[st] : st) + '»؟ يُسجَّل التجاوز في سجل العمليات.', 'تجاوز وتغيير الحالة', function(){ apply(true); });
+          w6ConfirmDo('تأكيد الدفع لم يصل بعد', 'هذا الطلب بانتظار تأكيد الدفع. هل تريد تجاوز هذا الشرط كمالك منصة وتغيير الحالة إلى «' + (typeof ORDER_STATUS_LABELS !== 'undefined' && ORDER_STATUS_LABELS[st] ? ORDER_STATUS_LABELS[st] : statusLabelAr(st)) + '»؟ يُسجَّل التجاوز في سجل العمليات.', 'تجاوز وتغيير الحالة', function(){ apply(true); });
           if(el) render();
           return;
         }

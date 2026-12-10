@@ -28,7 +28,7 @@ const escSrc = extract(/function esc\(s\)\{[^\n]*\}/);
 const fns: any = new Function(
   `${escSrc}\n${guardSrc}\n`
   + 'return {statusLabelAr, roleLabelAr, severityLabelAr, kindLabelAr,'
-  + ' actionLabelAr, auditDetailsLabelAr, enumLabelAr};')();
+  + ' actionLabelAr, auditDetailsLabelAr, enumLabelAr, docTypeLabelAr};')();
 
 describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قوسين', () => {
   it('المرشحات الستة غائبة من النص الظاهر', () => {
@@ -199,5 +199,149 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
     expect(opens).toBe(40);
     expect(closes).toBe(40);
+  });
+});
+
+describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط مضمّنة/تدقيق', () => {
+  it('اسم الدور الخام لا يظهر بين قوسين ولا كتسمية', () => {
+    const src = extract(/function wfinRoleLabel\(r\)\{[\s\S]*?\n\}/);
+    const fn: any = new Function(
+      `${extract(/function arHasArabic\(v\)\{[^\n]*\}/)}\n${src}\n`
+      + 'return wfinRoleLabel;')();
+    expect(fn({ name: 'vendor_receptionist' })).toBe('موظف استقبال');
+    expect(fn({ name: 'role-content' })).toBe('مدير محتوى');
+    expect(fn({ name: 'role-accountant' })).toBe('محاسب');
+    expect(fn({ name: 'role-support' })).toBe('موظف دعم فني');
+    expect(fn({ name: 'some_custom_code' })).toBe('دور مخصص');
+    expect(fn({ name: 'مسؤول مخزون' })).toBe('مسؤول مخزون');
+    expect(fn({
+      name: 'role-x', description: 'مدير فرع: صلاحيات الفرع',
+    })).toBe('مدير فرع');
+    expect(fn(null)).toBe('—');
+    // لا قوسين باسم خام في صفحة الأدوار ولا شريط الفحص الحي
+    expect(html).not.toContain("esc(wfinRoleLabel(r)) + ' <span");
+    expect(html).not.toContain("esc(label) + '» (' + esc(storedName)");
+    expect(html).not.toContain('esc(u.customRoleName)');
+    expect(html).not.toContain('return rr.name;');
+    // حقل إعادة التسمية يبقى يعرض الاسم المخزّن للتحرير عمدًا،
+    // والإرسال كما هو {name} — الكود المخزّن لم يتغير
+    expect(html).toContain('id="w45-role-name-\' + r.id + \'" value="\' + esc(r.name)');
+    expect(html).toContain("apiPatch('/admin/roles/' + roleId, {name: name})");
+  });
+
+  it('w3PlaceTypeAr/w4CatName/outings/docType: عربي آمن لا slug خام', () => {
+    const ar = extract(/function arHasArabic\(v\)\{[^\n]*\}/);
+    const enumFn = extract(/function enumLabelAr\(map, v, fallback\)\{[\s\S]*?\n\}/);
+    const place: any = new Function(
+      `${ar}\n${enumFn}\n${extract(/function w3PlaceTypeAr\(t\)\{[\s\S]*?\n\}/)}\n`
+      + 'return w3PlaceTypeAr;')();
+    expect(place('center')).toBe('مدينة');
+    expect(place('hamlet')).toBe('عزبة');
+    expect(place('future_type')).toBe('—');
+    expect(place('')).toBe('—');
+    expect(place('قرية جديدة')).toBe('قرية جديدة');
+
+    const cat: any = new Function(
+      `${ar}\nvar S = {cats: [{id: 'food', name: 'مطاعم'}]};\n`
+      + 'function catOf(id){ return S.cats.filter((c) => c.id === id)[0] || null; }\n'
+      + `${extract(/function w4CatName\(localId\)\{[^\n]*\}/)}\nreturn w4CatName;`)();
+    expect(cat('food')).toBe('مطاعم');
+    expect(cat('unknown-slug')).toBe('قسم غير مصنّف');
+    expect(cat('')).toBe('قسم غير مصنّف');
+    expect(cat('قسم مكتوب')).toBe('قسم مكتوب');
+
+    const out: any = new Function(
+      `${ar}\n${extract(/var OUTINGS_SUBTYPES = \[[^\n]*\];/)}\n`
+      + `${extract(/function outingsSubtypeLabel\(s\)\{[\s\S]*?\n\}/)}\n`
+      + 'return outingsSubtypeLabel;')();
+    expect(out('kids_play')).toBe('ملاهي أطفال');
+    expect(out('new_code')).toBe('مكان ألعاب');
+    expect(out('حديقة مائية')).toBe('حديقة مائية');
+
+    expect(fns.docTypeLabelAr('national_id')).toBe('بطاقة الرقم القومي');
+    expect(fns.docTypeLabelAr('trade_license')).toBe('السجل التجاري');
+    expect(fns.docTypeLabelAr('weird_doc')).toBe('مستند');
+    expect(fns.docTypeLabelAr('السجل التجاري')).toBe('السجل التجاري');
+    expect(html).not.toContain('esc(d.docType)');
+    expect(html).not.toContain("|| (t||'—')");
+    expect(html).not.toContain('localId || \'—\'');
+  });
+
+  it('خرائط الحالة المضمّنة لها fallback — لا undefined', () => {
+    for (const site of [
+      "[found.refundRec.status] || statusLabelAr(found.refundRec.status)",
+      "[d.status] || '—')",
+      "(ITASK_LABELS[t.status] || '—')",
+      "(ITASK_PRIORITIES[t.priority||'normal'] || '—')",
+      "(TICKET_LABELS[st] || '—')",
+      "[newStatus] || statusLabelAr(newStatus)",
+      "[cu.status] || statusLabelAr(cu.status)",
+      ': statusLabelAr(st))',
+    ]) {
+      expect(html).toContain(site);
+    }
+    // لا خريطة مضمّنة بقيمة بيانات بلا fallback (القائمة الحرفية
+    // المغلقة في خيارات حالة الطلب مستثناة — قيمها من نفس القائمة)
+    const embedded = html.match(
+      /\(\{[a-z_]+:'[^']*'(,[a-z_]+:'[^']*')+\}\)\[[^\]]+\](\s*\|\|)?/g) || [];
+    const unguarded = embedded.filter((m) => !m.includes('||')
+      && !m.endsWith('[s]'));
+    expect(unguarded).toEqual([]);
+  });
+
+  it('تغطية إجراءات التدقيق: كل أكواد الباكند الفعلية عربية', () => {
+    // استخراج الأكواد الفعلية من الباكند كما تُكتب في سجل التدقيق:
+    // action: 'x.y' + مساعدات log/audit + ternary + vendor.${status}
+    const root = path.join(__dirname);
+    const codes = new Set<string>([
+      'vendor.pending', 'vendor.approved', 'vendor.rejected',
+      'vendor.suspended', 'user.login',
+    ]);
+    const walk = (dir: string) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, e.name);
+        if (e.isDirectory()) walk(full);
+        else if (e.name.endsWith('.ts') && !e.name.endsWith('.spec.ts')) {
+          const src = fs.readFileSync(full, 'utf-8');
+          const pats = [
+            /action:\s*'([a-z][\w-]*\.[\w.]+)'/g,
+            /(?:this\.log|this\.audit|logExpense|logReceivablesAudit|auditAction:)\s*\(?\s*(?:[^,()]*,\s*)?'([a-z][\w-]*\.[\w.]+)'/g,
+            /action:\s*[^,\n]*\?\s*'([a-z][\w-]*\.[\w.]+)'\s*:\s*'([a-z][\w-]*\.[\w.]+)'/g,
+          ];
+          for (const re of pats) {
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(src))) {
+              codes.add(m[1]);
+              if (m[2]) codes.add(m[2]);
+            }
+          }
+        }
+      }
+    };
+    walk(root);
+    // عند كتابة D451: 203 أكواد (المراجعة عدّت 142 بنمط أضيق)
+    expect(codes.size).toBeGreaterThanOrEqual(200);
+    const generic = [...codes].filter(
+      (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
+    expect(generic).toEqual([]);
+    for (const c of codes) {
+      expect(fns.actionLabelAr(c)).toMatch(/[\u0600-\u06FF]/);
+      expect(fns.actionLabelAr(c)).not.toContain(c);
+    }
+    // أمثلة كانت تسقط إلى generic في المراجعة
+    expect(fns.actionLabelAr('vendor.suspended')).toBe('إيقاف — نشاط');
+    expect(fns.actionLabelAr('vendor.terms_agreed'))
+      .toBe('الموافقة على الشروط — نشاط');
+    expect(fns.actionLabelAr('subscription.paid')).toBe('دفع — اشتراك');
+    expect(fns.actionLabelAr('admin.reset'))
+      .toBe('إعادة تعيين المنصة — إدارة المنصة');
+    expect(fns.actionLabelAr('refund.cash_hold_set'))
+      .toBe('حجز مبلغ كاش — استرداد');
+    expect(fns.actionLabelAr('vendor_team.invitation_sent'))
+      .toBe('إرسال دعوة — فريق النشاط');
+    // المجهول وحده يبقى generic آمنًا بلا كود خام
+    expect(fns.actionLabelAr('future.thing')).toBe('إجراء مسجل');
+    expect(fns.statusLabelAr('receipt_submitted')).toBe('تم إرسال الإيصال');
+    expect(fns.kindLabelAr('fee_change')).toBe('تغيير رسوم');
   });
 });
