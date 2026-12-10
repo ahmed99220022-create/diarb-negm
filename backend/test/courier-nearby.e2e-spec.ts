@@ -127,7 +127,9 @@ async function makeOrder(token: string, vendorId: string, productId: string, coo
 
 // الطلب مؤكد -> مهمة في المجمّع -> إسناد للمندوب الجديد -> قبول.
 async function driveToAccepted(orderId: string, vTok: string, admin: string, courierId: string) {
-  const acc = await req('PATCH', `/orders/${orderId}/status`, vTok, { status: 'confirmed' });
+  // بطاقة مهمة المندوب: تجهيز فوري (prepMinutes 0) فالاستلام
+  // (picked_up) مسموح مباشرة — قبل وقت الجاهزية بيترفض 400.
+  const acc = await req('PATCH', `/orders/${orderId}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
   expect([200, 201]).toContain(acc.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
@@ -145,6 +147,19 @@ async function courierSetStatus(taskId: string, courierTok: string, status: stri
   const r = await req('PATCH', `/deliveries/${taskId}/status`, courierTok, { status });
   expect([200, 201]).toContain(r.status);
   return r.body;
+}
+// إنهاء المهمة على القواعد الحالية: «تم التسليم» (من on_way فقط)
+// طلب تسليم، وكود العميل (OTP) هو اللي بيأكد ويحرر المندوب.
+async function confirmHandover(taskId: string, courierTok: string, customerTok: string) {
+  const del = await courierSetStatus(taskId, courierTok, 'delivered');
+  expect(del.handoverPending).toBe(true);
+  expect(del.status).toBe('on_way');
+  const mine = await req('GET', '/deliveries/my-orders', customerTok);
+  const myD = (mine.body as any[]).find((d) => d.id === taskId);
+  expect(myD?.deliveryCodeSet).toBe(true);
+  const conf = await req('POST', `/deliveries/${taskId}/confirm-code`, customerTok, { code: String(myD.deliveryCode) });
+  expect([200, 201]).toContain(conf.status);
+  expect(conf.body.status).toBe('delivered');
 }
 async function postLocation(courierTok: string, lat: number, lng: number) {
   const r = await req('POST', '/couriers/me/location', courierTok, { lat, lng });
@@ -193,8 +208,8 @@ describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب من
       await postLocation(courier.token, FAR_AWAY.lat, FAR_AWAY.lng);
       notes = nearbyNotes(await bell(customer.token), order.id);
       expect(notes).toHaveLength(1);
-      // تنظيف: تسليم المهمة يحرر المندوب.
-      await courierSetStatus(taskId, courier.token, 'delivered');
+      // تنظيف: تسليم المهمة (طلب تسليم + كود العميل) يحرر المندوب.
+      await confirmHandover(taskId, courier.token, customer.token);
     } finally {
       await deleteCourier(admin, courier.id);
     }
@@ -215,7 +230,8 @@ describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب من
       expect(nearbyNotes(await bell(customer.token), order.id)).toHaveLength(0);
       await postLocation(courier.token, 30.81, 31.51);
       expect(nearbyNotes(await bell(customer.token), order.id)).toHaveLength(0);
-      await courierSetStatus(taskId, courier.token, 'delivered');
+      await courierSetStatus(taskId, courier.token, 'on_way');
+      await confirmHandover(taskId, courier.token, customer.token);
     } finally {
       await deleteCourier(admin, courier.id);
     }
@@ -236,7 +252,8 @@ describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب من
       // المندوب عند باب التاجر — بلا إحداثيات على الطلب لا قرب يُحسب.
       await postLocation(courier.token, 30.7515, 31.4574);
       expect(nearbyNotes(await bell(customer.token), order.id)).toHaveLength(0);
-      await courierSetStatus(taskId, courier.token, 'delivered');
+      await courierSetStatus(taskId, courier.token, 'on_way');
+      await confirmHandover(taskId, courier.token, customer.token);
     } finally {
       await deleteCourier(admin, courier.id);
     }
@@ -260,7 +277,8 @@ describe('courier nearby (فكرة 8 — تنبيه «المندوب قرب من
       await courierSetStatus(taskId, courier.token, 'picked_up');
       await postLocation(courier.token, NEAR_DEST.lat, NEAR_DEST.lng);
       expect(nearbyNotes(await bell(customer.token), order.id)).toHaveLength(1);
-      await courierSetStatus(taskId, courier.token, 'delivered');
+      await courierSetStatus(taskId, courier.token, 'on_way');
+      await confirmHandover(taskId, courier.token, customer.token);
     } finally {
       await deleteCourier(admin, courier.id);
     }

@@ -203,7 +203,9 @@ describe('F32 — notifications matrix', () => {
     const admin = await ownerToken();
     const courier = await courierToken();
     const order = await makeOrder(customer, vendor.id, product.id, 'cash_on_delivery');
-    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+    // بطاقة مهمة المندوب: تجهيز فوري (prepMinutes 0) فالاستلام مسموح
+    // مباشرة — picked_up قبل وقت الجاهزية بيترفض 400.
+    const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
     expect([200, 201]).toContain(acc.status);
     const task = await poolTaskForOrder(admin, order.id);
     await assignAndAccept(task.id, vTok, courier, admin);
@@ -223,6 +225,15 @@ describe('F32 — notifications matrix', () => {
     // same shared DB — would 400 'Courier not available'. Deliver it.
     const dv = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: 'delivered' });
     expect([200, 201]).toContain(dv.status);
+    // «تم التسليم» طلب تسليم فقط (handoverPending) — المندوب مبيتحررش
+    // غير بتأكيد العميل بكوده (OTP)، وإلا (o) يلاقيه مشغول 400.
+    expect(dv.body.handoverPending).toBe(true);
+    const mine = await req('GET', '/deliveries/my-orders', customer);
+    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer, { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.status).toBe('delivered');
   });
 
   it('(o) delivery task cancelled while assigned: the courier hears his job is gone', async () => {
