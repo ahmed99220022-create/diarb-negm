@@ -228,7 +228,7 @@ export async function effectivePermissions(
   // التاجر/الكوريير المكتسبة لا تتأثر (تُحسب من السجلات لا من الدور).
   const empRow = await ds.getRepository(Employee).findOne({ where: { userId: user.id } });
   const staffInactive = !!empRow && empRow.accountStatus !== 'active';
-  const customRoleId = staffInactive ? null : dbUser.customRoleId;
+  const customRoleId = staffInactive ? null : dbUser.customRoleId ?? null;
   const scopeVendorId = staffInactive ? null : dbUser.scopeVendorId ?? null;
   // Held capacities, from the records themselves — never from the role column
   // alone. An APPROVED record always counts (that is the D1 fix: a
