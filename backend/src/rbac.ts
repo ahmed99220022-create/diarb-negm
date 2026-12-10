@@ -300,6 +300,19 @@ export async function effectivePermissions(
   };
 }
 
+/** Admin-only permissions: codes in ADMIN_PERMISSIONS that NO base
+ *  role (customer / vendor / courier) holds. Team membership must
+ *  never grant one (see teamGrantsAll): a vendor owner delegating
+ *  within his own business is one thing, but an admin-only financial
+ *  power such as refunds.execute must stay with the owner and the
+ *  custom roles he explicitly grants — never reachable by stuffing a
+ *  string into a team row. */
+const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
+  ADMIN_PERMISSIONS.filter(
+    (p) => !Object.values(BASE_ROLE_PERMISSIONS).some((base) => base.includes(p)),
+  ),
+);
+
 @Injectable()
 export class PermissionsGuard implements CanActivate {
   constructor(private reflector: Reflector, @InjectDataSource() private ds: DataSource) {}
@@ -336,9 +349,20 @@ export class PermissionsGuard implements CanActivate {
    *  the caller's ACTIVE team row for it. Exact permission matches
    *  only ('*' inside a team row is NOT a wildcard); admin.* is never
    *  team-grantable; non-UUID :id values (e.g. 'mine', 'stale') resolve
-   *  to nothing and keep the original 403. */
+   *  to nothing and keep the original 403.
+   *  Security-review fix: admin-ONLY permissions are never
+   *  team-grantable either. Blocking only the 'admin.' prefix was not
+   *  enough — most admin-only codes carry no such prefix
+   *  (refunds.execute, vendors.approve, ...), and the team-row strings
+   *  are never allowlisted, so a row carrying 'refunds.execute'
+   *  satisfied the guard on POST /orders/:id/refund and
+   *  POST /bookings/:id/refund — both guard-only services with no
+   *  service-layer check — and executed a real direct refund. Only
+   *  codes no base role holds count as admin-only here (the
+   *  refunds.view/create overlap stays team-grantable: every
+   *  customer-base user holds them platform-wide anyway). */
   private async teamGrantsAll(req: any, userId: string, required: string[]): Promise<boolean> {
-    if (required.some((p) => p === '*' || p.startsWith('admin.'))) return false;
+    if (required.some((p) => p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p))) return false;
     const params = (req?.params ?? {}) as Record<string, unknown>;
     const id = typeof params.id === 'string' ? params.id : null;
     const vendorIdParam = typeof params.vendorId === 'string' ? params.vendorId : null;

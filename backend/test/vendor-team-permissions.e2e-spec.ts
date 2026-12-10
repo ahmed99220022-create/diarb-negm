@@ -235,6 +235,39 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect((ownerCf.body as any).status).toBe('confirmed');
   });
 
+  it('T8 — admin-only refund is NOT team-grantable: member with refunds.execute gets 403, admin refunds', async () => {
+    // Security review (audit-r2-a-fix-b1): refunds.execute is an
+    // ADMIN_PERMISSIONS-only code ("Refund a paid order (admin only,
+    // refunds.execute)") and refundOrder() has NO service-layer check
+    // — the route guard is its only gate. The B-1 guard fallback
+    // (teamGrantsAll) only blocked '*' and 'admin.*', so a team row
+    // containing 'refunds.execute' satisfied the guard and executed a
+    // real direct refund. Team membership must never grant an
+    // admin-only permission, whatever string the row carries.
+    const m5 = await freshUser();
+    const tm = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
+      userId: m5.id, role: 'receptionist', permissions: ['orders.view', 'refunds.execute'],
+    });
+    expect([200, 201]).toContain(tm.status);
+    const o = await req('POST', '/orders', customer, {
+      vendorId: vendorA.id, items: [{ productId: vendorA.productId, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(o.status);
+    const rc = await req('POST', `/orders/${(o.body as any).id}/receipt`, customer, {
+      method: 'instapay', receiptNumber: `A2B1-RF-${(o.body as any).id.slice(0, 8)}`, amount: 60,
+    });
+    expect([200, 201]).toContain(rc.status);
+    const ownerCf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, ownerA.token, {});
+    expect([200, 201]).toContain(ownerCf.status);
+    const one = await req('GET', `/orders/${(o.body as any).id}`, m5.token);
+    expect(one.status).toBe(200);
+    const rf = await req('POST', `/orders/${(o.body as any).id}/refund`, m5.token, { amount: 60 });
+    expect(rf.status).toBe(403);
+    const adminRf = await req('POST', `/orders/${(o.body as any).id}/refund`, admin, { amount: 60 });
+    expect([200, 201]).toContain(adminRf.status);
+  });
+
   it('T7 — deactivated member loses access (403 + absent from list)', async () => {
     const upd = await req('PATCH', `/vendors/${vendorA.id}/team/${m1RowId}`, ownerA.token, { status: 'inactive' });
     expect([200, 201]).toContain(upd.status);
