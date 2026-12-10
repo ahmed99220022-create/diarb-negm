@@ -209,6 +209,7 @@
       .hero h1{margin:0 0 4px;font-size:1.7rem;font-weight:900}
       .hero p{margin:0 0 18px;color:#c4dac9;max-width:560px}
       .search-box{display:flex;gap:8px;background:#fff;border-radius:14px;padding:6px;max-width:640px;position:relative;z-index:2}
+      .search-box:focus-within{outline:3px solid var(--gold);outline-offset:2px}
       .search-box input{flex:1;border:0;outline:0;padding:8px 10px;font-size:1rem;color:#14231b;background:transparent;min-width:0}
       .search-box button{border:0;background:var(--green-800);color:#fff;border-radius:10px;padding:8px 20px;font-weight:800}
 .search-box button.search-mic{background:var(--surface);color:var(--ink);border:1.5px solid var(--line);padding:8px 12px;font-weight:700;white-space:nowrap}
@@ -281,7 +282,7 @@
       .admin-picker-box{position:relative}
       .admin-picker-box select{width:100%;appearance:none;-webkit-appearance:none;background:var(--surface);border:2px solid var(--green-800);border-radius:12px;padding:10px 16px;padding-inline-end:48px;font-weight:800;font-size:1.03rem;color:var(--green-900);cursor:pointer;box-shadow:var(--shadow-sm)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .admin-picker-box select{color:#cfe6d6}}
-      .admin-picker-box select:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+      .admin-picker-box select:focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
       .admin-picker-arrow{position:absolute;inset-inline-end:15px;top:50%;transform:translateY(-50%);display:inline-flex;color:var(--green-800);pointer-events:none}
       .stat-grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
       .stat-card{padding:16px}
@@ -299,9 +300,10 @@
       .field label{font-weight:800;font-size:.88rem;color:var(--ink-2)}
       .field input,.field select,.field textarea{border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface);outline:0;width:100%}
       .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--green-600)}
+      .field input:focus-visible,.field select:focus-visible,.field textarea:focus-visible{box-shadow:0 0 0 3px var(--green-600)}
       .form-actions{display:flex;gap:9px;margin-top:14px;flex-wrap:wrap}
       .switch{position:relative;width:48px;height:44px;flex:none;display:inline-flex;align-items:center}
-      .switch input:focus-visible + .tr{outline:3px solid var(--gold);outline-offset:2px}
+      .switch input:focus-visible + .tr{outline:3px solid var(--green-600);outline-offset:2px}
       .field-err{color:var(--danger);font-size:.86rem;font-weight:700;margin-top:4px}
       .field-err:empty{display:none}
       [aria-invalid="true"]{border-color:var(--danger) !important}
@@ -524,7 +526,9 @@
     var s = document.getElementById('splash');
     var wasInside = !!(s && document.activeElement && s.contains(document.activeElement));
     if(s) s.classList.add('hide');
-    splashBgInert(false);
+    /* إعادة حساب inert: يبقى إن كان حوار مفتوحًا فوق الافتتاح. */
+    var mz0 = document.getElementById('modalZone');
+    splashBgInert(!!(mz0 && mz0.innerHTML));
     try{ window.scrollTo(0,0); }catch(e){}
     /* إعادة التركيز بعد الافتتاح: لبداية المحتوى الرئيسي بدل body. */
     if(wasInside){
@@ -546,7 +550,24 @@
   document.addEventListener('keydown', function(ev){
     var s = document.getElementById('splash');
     if(!s || s.classList.contains('hide')) return;
-    if(ev.key === 'Escape'){ ev.preventDefault(); hideSplash(); try{ if(typeof window.enterApp === 'function') window.enterApp(); }catch(e){} return; }
+    /* حوار مفتوح فوق الافتتاح: Escape له وحده (يغلقه معالج الحوار). */
+    var mzE = document.getElementById('modalZone');
+    if(mzE && mzE.innerHTML) return;
+    if(ev.key === 'Escape'){
+      ev.preventDefault();
+      /* بوابة الإقلاع: الدخول بـEscape فقط في حالة ready (زر «ابدأ»
+         ظاهر وغير معطَّل). أثناء loading/error وفي لوحة الاسترداد
+         لا يُخفى شيء ولا يُعرض تطبيق بلا بيانات — التركيز يروح
+         لزر «إعادة المحاولة»/الاسترداد إن وُجد. */
+      var btn = document.getElementById('splashStartBtn');
+      var ready = !!(btn && !btn.disabled && btn.style.display !== 'none' && btn.getClientRects && btn.getClientRects().length);
+      if(ready){ hideSplash(); try{ if(typeof window.enterApp === 'function') window.enterApp(); }catch(e){} }
+      else {
+        var rec = document.getElementById('dnHealBtn') || s.querySelector('#splashBoot button');
+        if(rec) try{ rec.focus({preventScroll:true}); }catch(e2){ rec.focus(); }
+      }
+      return;
+    }
     if(ev.key !== 'Tab') return;
     var nodes = s.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])');
     var list = [];
@@ -559,7 +580,7 @@
   document.addEventListener('click', function(ev){
     var t = ev.target, startBtn = null, fabBtn = null, n = t;
     while(n && n !== document){
-      if(!startBtn && (n.id === 'splashStartBtn' || (n.classList && n.classList.contains('splash-btn')))) startBtn = n;
+      if(!startBtn && n.id === 'splashStartBtn') startBtn = n;
       if(!fabBtn && n.id === 'asstFab') fabBtn = n;
       n = n.parentNode;
     }
@@ -614,7 +635,9 @@
       card.innerHTML = '<h2 style="margin:0 0 10px;font-size:1.5rem">ماقدرناش نفتح التطبيق بهذه البيانات المحفوظة</h2>'
         + '<p style="margin:0 0 18px;line-height:1.9">بيانات محفوظة قديمة على هذا الجهاز تمنع تشغيل التطبيق وأزراره. اضغط الزر التالي لمسح البيانات المحفوظة والبدء من جديد — ستعمل كل الأزرار بعدها على طول.</p>'
         + '<button class="splash-btn" id="dnHealBtn" style="font-size:1.15rem;padding:14px 34px">مسح البيانات والبدء من جديد</button>';
+      splashBgInert(true);
       var hb = document.getElementById('dnHealBtn');
+      if(hb) try{ hb.focus({preventScroll:true}); }catch(e){ hb.focus(); }
       if(hb) hb.addEventListener('click', function(){
         try{ localStorage.removeItem(KEY); sessionStorage.removeItem(FLAG); }catch(e){}
         location.reload();
@@ -649,7 +672,7 @@
          no auth check. Panel switching now goes only through the signed-in
          session (w15OpenPanel / the W5 setRole guard / render() gating). -->
 
-    <main class="wrap" id="app" aria-live="polite"></main>
+    <main class="wrap" id="app"></main>
 
     <footer class="site">
       <div class="wrap foot-in">
@@ -1760,9 +1783,22 @@ function splashBootUI(state, msg){
     if(btn){ btn.disabled = true; btn.style.display = 'none'; }
     if(box) box.innerHTML = '<div class="notice notice-red" style="text-align:start;max-width:460px;margin:0 auto"><span><b>ماقدرناش نتصل بالمنصة… حاول تاني</b><br />تأكد أن منصة التطبيق تعمل وبعدين اضغط «إعادة المحاولة». لن تظهر أي بيانات قبل نجاح الاتصال.</span></div>'
       + '<button class="splash-btn" style="font-size:1.05rem;padding:12px 38px;margin-top:14px" onclick="bootFromApi()">إعادة المحاولة</button>';
+    /* نقل التركيز لزر إعادة المحاولة عند حقنه (استبدال innerHTML
+       كان يُسقط التركيز لـbody بلا إعلان لقارئ الشاشة). */
+    try{
+      var spE = document.getElementById('splash');
+      var rb = box ? box.querySelector('button') : null;
+      if(rb && spE && !spE.classList.contains('hide')) rb.focus({preventScroll:true});
+    }catch(e){}
   } else if(state === 'ready'){
     if(btn){ btn.disabled = false; btn.style.display = ''; btn.style.opacity = ''; btn.textContent = 'ابدأ'; }
     if(box) box.innerHTML = '';
+    /* بعد نجاح إعادة المحاولة التركيز سقط لـbody (الزر اتمسح) —
+       رجّعه لزر «ابدأ» ما دامت الشاشة ظاهرة. */
+    try{
+      var spR = document.getElementById('splash');
+      if(btn && spR && !spR.classList.contains('hide') && (!document.activeElement || document.activeElement === document.body)) btn.focus({preventScroll:true});
+    }catch(e){}
   }
 }
 /* الإقلاع من الخادم: صحة الخادم الأول، وبعدين الكتالوج كاملًا بالتوازي، وبعدين استعادة
@@ -2576,6 +2612,16 @@ function dnSetBackgroundInert(on){
     for(var i=0;i<els.length;i++){ if(on) els[i].setAttribute('inert',''); else els[i].removeAttribute('inert'); }
   }catch(e){}
 }
+/* إعادة حساب inert من الحالة الفعلية: افتتاح ظاهر أو حوار مفتوح.
+   إغلاق حوار فوق افتتاح ظاهر لا يكشف الخلفية، وإخفاء الافتتاح
+   تحت حوار مفتوح لا يكشفها أيضًا. */
+function dnRefreshBackgroundInert(){
+  try{
+    var sp = document.getElementById('splash');
+    var mz = document.getElementById('modalZone');
+    dnSetBackgroundInert(!!((sp && !sp.classList.contains('hide')) || (mz && mz.innerHTML)));
+  }catch(e){}
+}
 function dnFocusableIn(container){
   if(!container) return [];
   var nodes = container.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])');
@@ -2594,6 +2640,39 @@ function dnTrapTab(ev, container){
   var first = list[0], last = list[list.length-1], active = document.activeElement;
   if(ev.shiftKey && (active === first || list.indexOf(active) === -1)){ ev.preventDefault(); last.focus(); }
   else if(!ev.shiftKey && (active === last || list.indexOf(active) === -1)){ ev.preventDefault(); first.focus(); }
+}
+/* حفظ/استعادة تركيز موضعية عبر render(): العناصر الحاملة
+   data-focus-key بس (التبويبات) — التركيز بالـid تستعيده أغلفة
+   render القائمة أصلًا. وتنقّل كبير (تغيّر view.page فعليًا) ينقل
+   التركيز لعنوان القسم h1، بشرط: لا حوار مفتوح، لا افتتاح ظاهر،
+   ولا كتابة جارية في حقل — polling بنفس الصفحة لا يسرق التركيز أبدًا. */
+var __dnRenderPage = null;
+function dnCaptureRenderFocus(app){
+  try{
+    var ae = document.activeElement;
+    if(!ae || !app || !app.contains(ae)) return null;
+    var typing = (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+    var key = ae.getAttribute ? ae.getAttribute('data-focus-key') : null;
+    if(!key && !typing) return null;
+    return {key:key, typing:typing};
+  }catch(e){ return null; }
+}
+function dnRestoreRenderFocus(app, saved, pageChanged){
+  try{
+    if(!app) return;
+    var mz = document.getElementById('modalZone');
+    if(mz && mz.innerHTML) return;
+    var sp = document.getElementById('splash');
+    if(sp && !sp.classList.contains('hide')) return;
+    if(saved && saved.key){
+      var el = app.querySelector('[data-focus-key="' + String(saved.key).replace(/"/g, '') + '"]');
+      if(el){ el.focus({preventScroll:true}); return; }
+    }
+    if(pageChanged && !(saved && saved.typing)){
+      var hd = app.querySelector('h1');
+      if(hd){ hd.setAttribute('tabindex','-1'); hd.focus({preventScroll:true}); }
+    }
+  }catch(e){}
 }
 function dnClearFieldError(el){
   try{
@@ -2632,7 +2711,7 @@ document.addEventListener('change', function(ev){
   var t = ev && ev.target;
   if(t && t.getAttribute && t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t);
 });
-function closeModal(){ if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnSetBackgroundInert(false); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
+function closeModal(){ if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnRefreshBackgroundInert(); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
   /* F32-PERFA11Y (A2): احفظ العنصر الذي فتح الحوار لإعادة التركيز إليه عند الإغلاق. */
   try{ var __ae = document.activeElement; var __mz0 = document.getElementById('modalZone'); if(__ae && !(__mz0 && __mz0.contains(__ae))) window.__dnLastFocus = __ae; }catch(e){}
   var title = '';
@@ -3022,7 +3101,7 @@ function bizCard(b){
      gold ★ when pinned. The article's own onclick already ignores
      clicks on buttons, so the star never opens the business page. */
   var _fav = (S.favVendors||[]).indexOf(b.id)>-1;
-  var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavVendor(\''+b.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
+  var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+(_fav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(b.name)+'" onclick="toggleFavVendor(\''+b.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
   return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
     + _star
     + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '')
@@ -3034,7 +3113,7 @@ function bizCard(b){
     /* قسم الخروجات والألعاب (2026-12-09): سعر الساعة على البطاقة نفسها
        (نهاري/ليلي) — بطاقات باقي الأقسام مبتتغيرش. */
     + ((S.outings && S.outings[b.id]) ? '<div class="biz-meta"><span>'+icon('games')+'سعر الساعة: '+((S.outings[b.id].dayPrice!=null && Number(S.outings[b.id].dayPrice)>0) ? egp(S.outings[b.id].dayPrice) : '…')+' نهاري / '+((S.outings[b.id].nightPrice!=null && Number(S.outings[b.id].nightPrice)>0) ? egp(S.outings[b.id].nightPrice) : '…')+' ليلي — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</span></div>' : '')
-    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<span>'+icon('tel')+esc(b.phone)+'</span>' : ''; })()+openNowBadgeHTML(b)+'</div>'
+    + '<div class="biz-meta"><span>'+icon('clock')+esc(b.hours)+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<span>'+icon('tel')+ltr(b.phone)+'</span>' : ''; })()+openNowBadgeHTML(b)+'</div>'
     + '<p>'+esc(b.desc)+'</p>'
     + '<div class="biz-foot"><button class="btn btn-green" onclick="goBiz(\''+b.id+'\')">'+(b.cat==='gov'?'عرض بيانات الجهة':'عرض النشاط والمنتجات')+'</button></div>'
     + '</div></article>';
@@ -3124,8 +3203,8 @@ function renderMapPage(){
      defined but no longer rendered anywhere. */
   /* جدول التغطية — التوصيل والخدمات المنزلية — من بيانات المناطق الحيّة (رسوم/وقت المالك مصدر الحقيقة) */
   h += '<div class="sec-head"><h2>مناطق التغطية والرسوم</h2><span class="demo-badge">رسوم ووقت من إعدادات المنصة</span><span class="line"></span></div>'
-     + '<section class="card" style="padding:0;overflow-x:auto;margin-bottom:14px"><table style="width:100%;min-width:560px;border-collapse:collapse;font-size:.92rem">'
-     + '<thead><tr style="background:#eef3ec"><th style="text-align:start;padding:10px 12px;white-space:nowrap">المنطقة</th><th style="padding:10px 12px;white-space:nowrap">رسوم التوصيل</th><th style="padding:10px 12px;white-space:nowrap">الوقت المتوقع</th><th style="padding:10px 12px;white-space:nowrap">التوصيل</th><th style="padding:10px 12px;white-space:nowrap">الخدمات المنزلية</th></tr></thead><tbody>'
+     + '<section class="card" style="padding:0;overflow-x:auto;margin-bottom:14px"><table style="width:100%;min-width:560px;border-collapse:collapse;font-size:.92rem"><caption class="small muted" style="text-align:right;padding:6px 0">مناطق التغطية ورسوم التوصيل والوقت المتوقع لكل منطقة</caption>'
+     + '<thead><tr style="background:#eef3ec"><th scope="col" style="text-align:start;padding:10px 12px;white-space:nowrap">المنطقة</th><th scope="col" style="padding:10px 12px;white-space:nowrap">رسوم التوصيل</th><th scope="col" style="padding:10px 12px;white-space:nowrap">الوقت المتوقع</th><th scope="col" style="padding:10px 12px;white-space:nowrap">التوصيل</th><th scope="col" style="padding:10px 12px;white-space:nowrap">الخدمات المنزلية</th></tr></thead><tbody>'
      + zones.map(function(z){
          return '<tr style="border-top:1px solid var(--line)"><td style="padding:10px 12px">' + esc(z.name) + '</td>'
            + '<td style="padding:10px 12px;text-align:center">' + egp(z.fee) + '</td>'
@@ -3952,7 +4031,7 @@ function openCompare(pid){
   var cheapest = rows.length ? rows[0].price : 0;
   var h = '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>مقارنة الأسعار — '+esc(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">سعر هذا المنتج في المحلات المختلفة داخل ديرب نجم، مرتبًا من الأرخص للأغلى.</p>'
-    + '<div style="overflow-x:auto"><table class="cmp-table"><thead><tr><th>المحل</th><th>السعر</th><th>الفرق عن الأرخص</th><th></th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="cmp-table"><caption class="small muted" style="text-align:right;padding:6px 0">مقارنة أسعار المنتج بين المحلات</caption><thead><tr><th scope="col">المحل</th><th scope="col">السعر</th><th scope="col">الفرق عن الأرخص</th><th scope="col"></th></tr></thead><tbody>';
   rows.forEach(function(r, i){
     var b = bizOf(r.biz);
     var diff = r.price - cheapest;
@@ -4169,18 +4248,18 @@ function mineHead(){
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>حسابي</span></nav>'
     + '<div class="panel-head"><h1>حسابي — طلباتي وحجوزاتي ومدفوعاتي</h1></div>'
     + '<div class="tabs">'
-    + '<button class="tab-btn'+(mineTab==='orders'?' active':'')+'" onclick="mineTab=\'orders\';render();if(typeof w4ReloadMyOrdersForView===\'function\') w4ReloadMyOrdersForView();">طلباتي وحجوزاتي</button>'
-    + '<button class="tab-btn'+(mineTab==='favorites'?' active':'')+'" onclick="mineTab=\'favorites\';render()">مفضلتي ★</button>'
-    + '<button class="tab-btn'+(mineTab==='reports'?' active':'')+'" onclick="mineTab=\'reports\';render()">تقاريري</button>'
-    + '<button class="tab-btn'+(mineTab==='payments'?' active':'')+'" onclick="mineTab=\'payments\';render();if(typeof w8ReloadMyPaymentsForView===\'function\') w8ReloadMyPaymentsForView();">مدفوعاتي ('+(W8_MY_PAYMENTS ? (w9MergedMyPayments().length + ((W4.refundsMine||[]).length)) : '…')+')</button>'
-    + '<button class="tab-btn'+(mineTab==='tracking'?' active':'')+'" onclick="mineTab=\'tracking\';render();if(typeof w8RefreshAndRender===\'function\') w8RefreshAndRender(\'mine\');">تتبع طلبي</button>'
-    + '<button class="tab-btn'+(mineTab==='wallet'?' active':'')+'" onclick="mineTab=\'wallet\';render()">محفظتي</button>'
-    + (loyaltyVisibleForCustomer() ? '<button class="tab-btn'+(mineTab==='loyalty'?' active':'')+'" onclick="mineTab=\'loyalty\';render()">نقاطي ومكافآتي</button>' : '')
-    + '<button class="tab-btn'+(mineTab==='addresses'?' active':'')+'" onclick="mineTab=\'addresses\';render()">عناويني ('+(S.addresses?S.addresses.length:0)+')</button>'
-    + '<button class="tab-btn'+(mineTab==='baskets'?' active':'')+'" onclick="mineTab=\'baskets\';render()">سلاتي المحفوظة</button>'
-    + '<button class="tab-btn'+(mineTab==='apps'?' active':'')+'" onclick="mineTab=\'apps\';render()">تقديماتي ('+(window.__API_BOOT ? (W8_MY_APPS ? W8_MY_APPS.length : '…') : S.applications.filter(function(a){return a.mine;}).length)+')</button>'
-    + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
-    + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
+    + '<button class="tab-btn'+(mineTab==='orders'?' active':'')+'"'+(mineTab==='orders'?' aria-current="true"':'')+' data-focus-key="mine-orders" onclick="mineTab=\'orders\';render();if(typeof w4ReloadMyOrdersForView===\'function\') w4ReloadMyOrdersForView();">طلباتي وحجوزاتي</button>'
+    + '<button class="tab-btn'+(mineTab==='favorites'?' active':'')+'"'+(mineTab==='favorites'?' aria-current="true"':'')+' data-focus-key="mine-favorites" onclick="mineTab=\'favorites\';render()">مفضلتي ★</button>'
+    + '<button class="tab-btn'+(mineTab==='reports'?' active':'')+'"'+(mineTab==='reports'?' aria-current="true"':'')+' data-focus-key="mine-reports" onclick="mineTab=\'reports\';render()">تقاريري</button>'
+    + '<button class="tab-btn'+(mineTab==='payments'?' active':'')+'"'+(mineTab==='payments'?' aria-current="true"':'')+' data-focus-key="mine-payments" onclick="mineTab=\'payments\';render();if(typeof w8ReloadMyPaymentsForView===\'function\') w8ReloadMyPaymentsForView();">مدفوعاتي ('+(W8_MY_PAYMENTS ? (w9MergedMyPayments().length + ((W4.refundsMine||[]).length)) : '…')+')</button>'
+    + '<button class="tab-btn'+(mineTab==='tracking'?' active':'')+'"'+(mineTab==='tracking'?' aria-current="true"':'')+' data-focus-key="mine-tracking" onclick="mineTab=\'tracking\';render();if(typeof w8RefreshAndRender===\'function\') w8RefreshAndRender(\'mine\');">تتبع طلبي</button>'
+    + '<button class="tab-btn'+(mineTab==='wallet'?' active':'')+'"'+(mineTab==='wallet'?' aria-current="true"':'')+' data-focus-key="mine-wallet" onclick="mineTab=\'wallet\';render()">محفظتي</button>'
+    + (loyaltyVisibleForCustomer() ? '<button class="tab-btn'+(mineTab==='loyalty'?' active':'')+'"'+(mineTab==='loyalty'?' aria-current="true"':'')+' data-focus-key="mine-loyalty" onclick="mineTab=\'loyalty\';render()">نقاطي ومكافآتي</button>' : '')
+    + '<button class="tab-btn'+(mineTab==='addresses'?' active':'')+'"'+(mineTab==='addresses'?' aria-current="true"':'')+' data-focus-key="mine-addresses" onclick="mineTab=\'addresses\';render()">عناويني ('+(S.addresses?S.addresses.length:0)+')</button>'
+    + '<button class="tab-btn'+(mineTab==='baskets'?' active':'')+'"'+(mineTab==='baskets'?' aria-current="true"':'')+' data-focus-key="mine-baskets" onclick="mineTab=\'baskets\';render()">سلاتي المحفوظة</button>'
+    + '<button class="tab-btn'+(mineTab==='apps'?' active':'')+'"'+(mineTab==='apps'?' aria-current="true"':'')+' data-focus-key="mine-apps" onclick="mineTab=\'apps\';render()">تقديماتي ('+(window.__API_BOOT ? (W8_MY_APPS ? W8_MY_APPS.length : '…') : S.applications.filter(function(a){return a.mine;}).length)+')</button>'
+    + '<button class="tab-btn'+(mineTab==='help'?' active':'')+'"'+(mineTab==='help'?' aria-current="true"':'')+' data-focus-key="mine-help" onclick="mineTab=\'help\';render()">مركز المساعدة</button>'
+    + '<button class="tab-btn'+(mineTab==='join'?' active':'')+'"'+(mineTab==='join'?' aria-current="true"':'')+' data-focus-key="mine-join" onclick="mineTab=\'join\';render()">الانضمام للمنصة'+(myJoinPendingCount()?' ('+myJoinPendingCount()+' قيد المراجعة)':'')+'</button>'
     + '</div>';
   if(typeof COURIER_AS_CUSTOMER !== 'undefined' && COURIER_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب التوصيل الخاص بك — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToCourierPanel()">عودة إلى مهام التوصيل</button></span></div>'; }
   if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب نشاطك «' + esc((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
@@ -4957,22 +5036,22 @@ function renderVendor(){
      إعلانات/موارد) لحد ما يتأكد الدفع أو يمنح المالك سماحًا. */
   h += dnActivationCardHTML(b);
   h += '<div class="tabs">'
-    + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
-    + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
-    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
-    + (((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'" onclick="vendorTab=\'field\';render()">'+(isRentalCat ? 'سياراتي للتأجير وأسعارها' : ((isOutings||isOutingsCat)?'أسعار ومواعيد مكان الألعاب':'أسعار ومواعيد الملعب'))+'</button>' : '')
-    + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
-    + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
-    + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
-    + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
-    + ((w64VendorSvcTabVisible(b)) ? '<button class="tab-btn'+(vendorTab==='svc'?' active':'')+'" onclick="vendorTab=\'svc\';render()">حجوزات الخدمات الواردة ('+S.svcBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length+')</button>' : '')
-    + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs();render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
-    + (vendorVis('sub') ? '<button class="tab-btn'+(vendorTab==='sub'?' active':'')+'" onclick="vendorTab=\'sub\';render()">الاشتراك الشهري</button>' : '')
-    + '<button class="tab-btn'+(vendorTab==='reports'?' active':'')+'" onclick="vendorTab=\'reports\';render()">تقاريري</button>'
-    + '<button class="tab-btn'+(vendorTab==='hours'?' active':'')+'" onclick="vendorTab=\'hours\';render()">مواعيد العمل والإجازات</button>'
-    + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
-    + (vendorVis('ads') ? '<button class="tab-btn'+(vendorTab==='ads'?' active':'')+'" onclick="vendorTab=\'ads\';render()">الإعلانات المدفوعة ('+((S.adCampaignsAdmin||[]).filter(function(a){return a.biz===VENDOR_BIZ;}).length)+')</button>' : '')
-    + ((vendorVis('team') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='team'?' active':'')+'" onclick="vendorTab=\'team\';render()">فريقي ('+teamOf(VENDOR_BIZ).length+')</button>' : '')
+    + ((b.cat!=='gov' && vendorVis('products')) ? '<button class="tab-btn'+(vendorTab==='products'?' active':'')+'"'+(vendorTab==='products'?' aria-current="true"':'')+' data-focus-key="vendor-products" onclick="vendorTab=\'products\';render()">المنتجات ('+S.products.filter(function(p){return p.biz===VENDOR_BIZ;}).length+')</button>' : '')
+    + ((b.cat!=='gov' && vendorVis('orders')) ? '<button class="tab-btn'+(vendorTab==='orders'?' active':'')+'"'+(vendorTab==='orders'?' aria-current="true"':'')+' data-focus-key="vendor-orders" onclick="vendorTab=\'orders\';render()">الطلبات ('+myOrders.length+')'+(newCount?' — '+newCount+' جديد':'')+'</button>' : '')
+    + (vendorVis('bookings') ? '<button class="tab-btn'+(vendorTab==='bookings'?' active':'')+'"'+(vendorTab==='bookings'?' aria-current="true"':'')+' data-focus-key="vendor-bookings" onclick="vendorTab=\'bookings\';render()">'+((isField||isOutings||isRentalCat)?(isRentalCat?'حجوزات التأجير':(isOutings?'حجوزات مكان الألعاب':'حجوزات الملعب')):(isHall?'حجوزات القاعة':'حجوزات الطاولات'))+' ('+myBkCount+')</button>' : '')    + (vendorVis('payments') ? '<button class="tab-btn'+(vendorTab==='payments'?' active':'')+'"'+(vendorTab==='payments'?' aria-current="true"':'')+' data-focus-key="vendor-payments" onclick="vendorTab=\'payments\';render()">مدفوعات نشاطي والتسويات</button>' : '')
+    + (((isField || isOutings || isOutingsCat || isRentalCat) && vendorVis('field')) ? '<button class="tab-btn'+(vendorTab==='field'?' active':'')+'"'+(vendorTab==='field'?' aria-current="true"':'')+' data-focus-key="vendor-field" onclick="vendorTab=\'field\';render()">'+(isRentalCat ? 'سياراتي للتأجير وأسعارها' : ((isOutings||isOutingsCat)?'أسعار ومواعيد مكان الألعاب':'أسعار ومواعيد الملعب'))+'</button>' : '')
+    + (((b.cat==='events' || b.cat==='estate') && vendorVis('hall')) ? '<button class="tab-btn'+(vendorTab==='hall'?' active':'')+'"'+(vendorTab==='hall'?' aria-current="true"':'')+' data-focus-key="vendor-hall" onclick="vendorTab=\'hall\';render()">'+(b.cat==='estate' ? 'ساعات المعاينة' : 'أسعار القاعة وساعات المعاينة')+'</button>' : '')
+    + ((b.cat==='doctors' && vendorVis('doctor')) ? '<button class="tab-btn'+(vendorTab==='doctor'?' active':'')+'"'+(vendorTab==='doctor'?' aria-current="true"':'')+' data-focus-key="vendor-doctor" onclick="vendorTab=\'doctor\';render()">مواعيدي وحجوزات المرضى</button>' : '')
+    + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'"'+(vendorTab==='rx'?' aria-current="true"':'')+' data-focus-key="vendor-rx" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
+    + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'"'+(vendorTab==='jobs'?' aria-current="true"':'')+' data-focus-key="vendor-jobs" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
+    + ((w64VendorSvcTabVisible(b)) ? '<button class="tab-btn'+(vendorTab==='svc'?' active':'')+'"'+(vendorTab==='svc'?' aria-current="true"':'')+' data-focus-key="vendor-svc" onclick="vendorTab=\'svc\';render()">حجوزات الخدمات الواردة ('+S.svcBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length+')</button>' : '')
+    + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'"'+(vendorTab==='svcreq'?' aria-current="true"':'')+' data-focus-key="vendor-svcreq" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs();render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
+    + (vendorVis('sub') ? '<button class="tab-btn'+(vendorTab==='sub'?' active':'')+'"'+(vendorTab==='sub'?' aria-current="true"':'')+' data-focus-key="vendor-sub" onclick="vendorTab=\'sub\';render()">الاشتراك الشهري</button>' : '')
+    + '<button class="tab-btn'+(vendorTab==='reports'?' active':'')+'"'+(vendorTab==='reports'?' aria-current="true"':'')+' data-focus-key="vendor-reports" onclick="vendorTab=\'reports\';render()">تقاريري</button>'
+    + '<button class="tab-btn'+(vendorTab==='hours'?' active':'')+'"'+(vendorTab==='hours'?' aria-current="true"':'')+' data-focus-key="vendor-hours" onclick="vendorTab=\'hours\';render()">مواعيد العمل والإجازات</button>'
+    + (vendorVis('paydetails') ? '<button class="tab-btn'+(vendorTab==='paydetails'?' active':'')+'"'+(vendorTab==='paydetails'?' aria-current="true"':'')+' data-focus-key="vendor-paydetails" onclick="vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
+    + (vendorVis('ads') ? '<button class="tab-btn'+(vendorTab==='ads'?' active':'')+'"'+(vendorTab==='ads'?' aria-current="true"':'')+' data-focus-key="vendor-ads" onclick="vendorTab=\'ads\';render()">الإعلانات المدفوعة ('+((S.adCampaignsAdmin||[]).filter(function(a){return a.biz===VENDOR_BIZ;}).length)+')</button>' : '')
+    + ((vendorVis('team') && !vendorStaff) ? '<button class="tab-btn'+(vendorTab==='team'?' active':'')+'"'+(vendorTab==='team'?' aria-current="true"':'')+' data-focus-key="vendor-team" onclick="vendorTab=\'team\';render()">فريقي ('+teamOf(VENDOR_BIZ).length+')</button>' : '')
     + '</div>';
   /* Phase 8: normalize the vendor tab against category + owner visibility —
      a hidden tab can never be rendered, even by direct assignment. */
@@ -5192,7 +5271,7 @@ function renderAffectedBookings(bizId, res){
     h += '<div class="card row-card"><div class="grow">'
       + '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="vh-aff-check" data-idx="'+i+'" style="width:17px;height:17px" /> <b class="t">'+esc(it.kindAr || (it.kind === 'viewing' ? 'معاينة' : 'حجز'))+' — '+esc(it.resourceName || '')+'</b></label>'
       + ' <span class="small muted">'+esc(num)+'</span><br />'
-      + '<span>العميل: <b>'+esc(it.customerName || '—')+'</b>'+(it.customerPhone ? ' — <a href="tel:'+esc(it.customerPhone)+'">'+esc(it.customerPhone)+'</a>' : '')+'</span><br />'
+      + '<span>العميل: <b>'+esc(it.customerName || '—')+'</b>'+(it.customerPhone ? ' — <a href="tel:'+esc(it.customerPhone)+'">'+ltr(it.customerPhone)+'</a>' : '')+'</span><br />'
       + '<span class="small muted">المعاد القديم: '+esc(it.date || '')+' '+esc(tm)+(it.totalPrice != null ? ' — الإجمالي: '+egp(Number(it.totalPrice)||0) : '')+' — الحالة: '+esc(it.status || '')+'</span>'
       + '<div class="form-grid" style="margin-top:8px"><div class="field"><label for="vh-aff-date-'+i+'">التاريخ الجديد</label><input id="vh-aff-date-'+i+'" type="date" value="'+esc(it.date || '')+'" /></div>'
       + '<div class="field"><label for="vh-aff-time-'+i+'">الوقت الجديد</label><input id="vh-aff-time-'+i+'" type="time" value="'+esc(it.startTime || '')+'" /></div></div>'
@@ -6992,7 +7071,7 @@ function renderAdmin(){
   /* Phase 8: a tab the acting employee may not see is NEVER rendered —
      not a disabled button, the button simply does not exist. */
   if(!adminTabVisible(adminTab)) adminTab = 'dash';
-  function atb(tab, label){ return adminTabVisible(tab) ? '<button class="tab-btn'+(adminTab===tab?' active':'')+'" onclick="adminTab=\''+tab+'\';render()">'+label+'</button>' : ''; }
+  function atb(tab, label){ return adminTabVisible(tab) ? '<button class="tab-btn'+(adminTab===tab?' active':'')+'"'+(adminTab===tab?' aria-current="true"':'')+' data-focus-key="admin-'+tab+'" onclick="adminTab=\''+tab+'\';render()">'+label+'</button>' : ''; }
   var h = '<div class="panel-head"><h1>لوحة تحكم المنصة</h1><span class="demo-badge">'+panelWhoLine()+'</span></div>'
     + '<p class="muted" style="margin-top:0">تحكم كامل في المنصة: الأقسام، أصحاب الأنشطة، وشرائح الاشتراكات وحالات السداد. كل إجراء هنا يُحفظ ويُسجَّل ويظهر أثره على طول في باقي الواجهات.</p>'
     + actAsBarHTML()
@@ -7552,7 +7631,7 @@ function adminMerchants(){
     var s = S.subs[b.id];
     h += '<div class="card row-card"><span class="cat-ic" style="margin:0;width:46px;height:46px">'+icon(catOf(b.cat)?catOf(b.cat).icon:'store')+'</span>'
       + '<div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + trustBadgeHTML(b.id) + (b.locationComplete===false ? ' <span class="pill pill-late">بلا موقع — يحتاج دبوس</span>' : '') + '<br />'
-      + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+' — '+esc(b.phone)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span><br />'
+      + '<span class="small muted">'+esc(catOf(b.cat).name)+' — '+esc(b.area)+' — '+ltr(b.phone)+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'</span><br />'
       + (b.recruiterId ? '<span class="small">الموظف اللي جاب التاجر: <b>'+esc(empCommEmpName(b.recruiterId))+'</b></span><br />' : '')
       + '<span class="small"><button class="btn btn-ghost btn-sm" onclick="adminTab=\'trust\';render()">إدارة التوثيق والشارات</button> <button class="btn btn-ghost btn-sm" onclick="w14GoTab(\'subs\',\'' + b.id + '\')">عرض اشتراك هذا النشاط</button></span><br />'
       + '<span class="small">نموذج الإيراد: </span>'+(revHasSub(b) ? subPill(b.subscriptionStanding ? w4LocalSubStatus(b.subscriptionStanding) : 'loading') : '')+' <span class="small muted">('+revTermsText(b)+')</span> '+(vendorDirectMethods(b.id).length ? '<span class="pill pill-paid">بيانات دفع: '+vendorDirectMethods(b.id).map(function(m){return methodLabel(m);}).join('، ')+'</span>' : '<span class="pill pill-late">بلا بيانات دفع رقمية — لا يستقبل مدفوعات مسبقة</span>')+'</div>'
@@ -9286,7 +9365,7 @@ function adminFinance(){
   else if(W4_FIN_LEDGER === null) h += '<div class="empty">ماقدرناش نحمّل الدفتر من المنصة — جرّب إعادة فتح القسم.</div>';
   else if(!ledgerRows.length) h += '<div class="empty">لا توجد عمليات مالية بعد.</div>';
   else{
-    h += '<section class="card" style="padding:6px 10px;overflow-x:auto"><table class="fin-table"><thead><tr><th>رقم العملية</th><th>التاريخ والوقت</th><th>المرتبط</th><th>النشاط</th><th>المستخدم</th><th>النوع</th><th>المبلغ</th><th>الاتجاه</th></tr></thead><tbody>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">سجل العمليات المالية</caption><thead><tr><th scope="col">رقم العملية</th><th scope="col">التاريخ والوقت</th><th scope="col">المرتبط</th><th scope="col">النشاط</th><th scope="col">المستخدم</th><th scope="col">النوع</th><th scope="col">المبلغ</th><th scope="col">الاتجاه</th></tr></thead><tbody>';
     ledgerRows.forEach(function(p){
       var b = bizOf(p.biz);
       h += '<tr><td><b>'+esc(p.txn)+'</b></td><td>'+esc(p.time)+'</td><td>'+esc(p.label)+(p.srvLedger ? ' <span class="pill pill-conf">'+esc(p.kindAr || p.kind)+'</span>' : '')+'</td><td>'+esc(b?b.name:'—')+'</td><td>'+esc(p.customer)+'</td><td>'+esc(p.kindAr || methodLabel(p.method))+'</td><td><b>'+egp(p.amount)+'</b></td><td>'+(p.direction === 'out' ? '<span class="pill pill-grace">خارج</span>' : '<span class="pill pill-paid">داخل</span>')+'</td></tr>';
@@ -10927,12 +11006,12 @@ function adminRoles(){
       + '<span style="flex:1"></span>'
       + (assigned.length? '<span class="small muted">ألغِ إسناد الدور من كل الموظفين قبل مسحه</span>' : '<button class="btn btn-danger btn-sm" onclick="deleteRole(\''+r.id+'\')">مسح الدور</button>')
       + '</div>'
-      + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><thead><tr><th>المجال</th>'+PERM_KEYS.map(function(k){ return '<th>'+k[1]+'</th>'; }).join('')+'</tr></thead><tbody>'
+      + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">صلاحيات الدور الجديد حسب المجال</caption><thead><tr><th scope="col">المجال</th>'+PERM_KEYS.map(function(k){ return '<th scope="col">'+k[1]+'</th>'; }).join('')+'</tr></thead><tbody>'
       + PERM_DOMAINS.map(function(d){
           return '<tr><td><b>'+d[1]+'</b></td>'+PERM_KEYS.map(function(k){
             var on = r.perms[d[0]] && r.perms[d[0]][k[0]];
             var cpOff = (d[0]==='coupons' && k[0]!=='m');
-            return '<td><input type="checkbox" '+(on?'checked':'')+(cpOff?' disabled title="صلاحية الكوبونات هي «إدارة» بس (coupons.manage) — باقي الخانات لا تمنح شيئًا"':'')+' onchange="setPerm(\''+r.id+'\',\''+d[0]+'\',\''+k[0]+'\',this.checked)" style="width:19px;height:19px;accent-color:var(--green-700);min-height:0" aria-label="'+d[1]+' — '+k[1]+'" /></td>';
+            return '<td style="padding:10px"><input type="checkbox" '+(on?'checked':'')+(cpOff?' disabled title="صلاحية الكوبونات هي «إدارة» بس (coupons.manage) — باقي الخانات لا تمنح شيئًا"':'')+' onchange="setPerm(\''+r.id+'\',\''+d[0]+'\',\''+k[0]+'\',this.checked)" style="width:22px;height:22px;accent-color:var(--green-700);min-height:0;cursor:pointer" aria-label="'+d[1]+' — '+k[1]+'" /></td>';
           }).join('')+'</tr>';
         }).join('')
       + '</tbody></table></div></section>';
@@ -10992,7 +11071,7 @@ function adminRoles(){
     + '</select></label><button class="btn btn-green btn-sm" onclick="setCurrentCustomer(document.getElementById(\'cu-pick\').value)">تعيين كحساب حالي</button></div></section>'
     + '<p class="muted" style="margin-top:0">لكل مستخدم: السماح/المنع بنشر الإعلانات المبوبة، والسماح/المنع بكتابة التقييمات، وإيقاف الحساب مؤقت أو حظره مع سبب. <b>الحظر والإيقاف يسريان على طول:</b> المستخدم المميز بشارة «الحساب الحالي» هو حسابك الحالي — جرّب إيقافه وبعدين بدّل إلى حساب مستخدم عادي وحاول الطلب أو الحجز لترى الرسالة بنفسك.</p><div class="grid" style="gap:10px">';  S.customers.forEach(function(cu, idx){
     var pill = cu.status==='active' ? '<span class="pill pill-paid">نشط</span>' : (cu.status==='suspended' ? '<span class="pill pill-conf">موقوف مؤقت</span>' : '<span class="pill pill-late">محظور</span>');
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '+pill+(cu.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' <span class="demo-badge">الحساب الحالي</span>':'')+'<br /><span class="small muted">'+esc(cu.phone)+(cu.reason?' — سبب الإجراء: '+esc(cu.reason):'')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '+pill+(cu.id===(S.currentCustomerId||(S.customers[0]&&S.customers[0].id))?' <span class="demo-badge">الحساب الحالي</span>':'')+'<br /><span class="small muted">'+ltr(cu.phone)+(cu.reason?' — سبب الإجراء: '+esc(cu.reason):'')+'</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-'+cu.id+'" '+(cu.canAds?'checked':'')+' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-'+cu.id+'" '+(cu.canReview?'checked':'')+' /><span class="tr"></span></span>تقييمات</label>'
@@ -11451,8 +11530,14 @@ function render(){
 var __w45orig_render = (typeof render === 'function') ? render : null;
 if(__w45orig_render){
   render = function(){
+    var __dnApp = document.getElementById('app');
+    var __dnPage = (typeof view !== 'undefined' && view) ? view.page : null;
+    var __dnPageChanged = (__dnRenderPage !== null && __dnPage !== __dnRenderPage);
+    __dnRenderPage = __dnPage;
+    var __dnSaved = (typeof dnCaptureRenderFocus === 'function') ? dnCaptureRenderFocus(__dnApp) : null;
     var r = __w45orig_render.apply(null, arguments);
     try{ if(typeof w45RestoreQueries === 'function') w45RestoreQueries(); }catch(e){}
+    try{ if(typeof dnRestoreRenderFocus === 'function') dnRestoreRenderFocus(__dnApp, __dnSaved, __dnPageChanged); }catch(e){}
     return r;
   };
 }
@@ -12156,7 +12241,7 @@ function renderSearchPage(){
   }
   if(adRes.length){
     h += '<h3 style="margin:20px 0 10px">إعلانات ممولة</h3><div class="grid" style="gap:10px">';
-    adRes.forEach(function(a){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> <span class="pill" style="background:#f3e5b8;color:#8a6d1f">ممول</span><br /><span class="small muted">'+esc(a.text||'')+'</span></div></div>'; });
+    adRes.forEach(function(a){ h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span><br /><span class="small muted">'+esc(a.text||'')+'</span></div></div>'; });
     h += '</div>';
   }
   if(tchRes.length){
@@ -12401,7 +12486,7 @@ function doctorsExtraHTML(){
   S.doctors.forEach(function(d){
     var b = bizOf(d.biz);
     h += '<section class="card" style="padding:16px 18px"><div style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><b style="font-size:1.15rem">'+esc(d.name)+'</b><span class="pill pill-new">'+esc(d.spec)+'</span><span style="flex:1"></span>'+(b?w8RatingStarsHTML(b):'')+'</div>'
-      + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b && b.phone) ? '<span>'+icon('tel')+esc(b.phone)+'</span>' : ''; })()+'</div>'
+      + '<div class="biz-meta" style="margin-top:4px"><span>'+icon('pin')+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span>'+'<span>'+icon('clock')+'أيام العمل: '+esc(docDaysLabel(d))+'</span>'+(function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b && b.phone) ? '<span>'+icon('tel')+ltr(b.phone)+'</span>' : ''; })()+'</div>'
       + (d.quals ? '<p class="small" style="margin:6px 0 0;color:var(--ink-2)"><b>المؤهلات:</b> '+esc(d.quals)+'</p>' : '')
       + '<div class="kv"><span>ساعات العمل</span><b>'+(d.workFrom!=null && d.workTo!=null ? ('من '+fmtHour(d.workFrom)+' إلى '+fmtHour(d.workTo)) : '…')+'</b></div>'
       + '<div class="kv"><span>سعر الكشف</span><b class="price">'+(d.fee!=null && Number(d.fee)>0 ? egp(d.fee) : '…')+'</b></div>'
@@ -14057,7 +14142,7 @@ function vendorJobsTab(b){
       var j = null; S.jobsList.forEach(function(x){ if(x.id===a.jobId) j=x; });
       var pill = a.status==='review' ? '<span class="pill pill-conf">قيد المراجعة</span>' : (a.status==='accepted' ? '<span class="pill pill-paid">مقبول</span>' : '<span class="pill pill-late">مرفوض</span>');
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.name)+'</b> '+pill+' <span class="demo-badge">'+esc(a.no)+'</span><br />'
-        + '<span class="small muted">الوظيفة: '+esc(j?j.title:'')+' — الهاتف: '+esc(a.phone)+' — السيرة الذاتية: '+esc(a.cv)+' — '+esc(a.time)+'</span>'
+        + '<span class="small muted">الوظيفة: '+esc(j?j.title:'')+' — الهاتف: '+ltr(a.phone)+' — السيرة الذاتية: '+esc(a.cv)+' — '+esc(a.time)+'</span>'
         + (a.hasCvFile ? '<br /><button class="btn btn-soft btn-sm" onclick="w8OpenCv(\''+a.id+'\')">فتح السيرة الذاتية</button>' : '')
         + '</div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setAppStatus(\''+a.id+'\',\'accepted\')">قبول</button><button class="btn btn-danger btn-sm" onclick="setAppStatus(\''+a.id+'\',\'rejected\')">رفض</button><button class="btn btn-ghost btn-sm" onclick="setAppStatus(\''+a.id+'\',\'review\')">إعادة للمراجعة</button></div></div>';
@@ -14234,7 +14319,7 @@ function adminAdsReview(){
     h += '<div class="grid" style="gap:10px">';
     pending.forEach(function(l){
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(l.title)+'</b> <span class="pill pill-new">'+(l.kind==='estate'?'عقارات':'مبوبة')+' — '+esc(l.type)+'</span><br />'
-        + '<span class="small muted">المعلن: '+esc(l.owner)+' — '+esc(l.areaName)+' — التواصل: '+esc(l.contact)+' — '+esc(l.time)+'</span><br />'
+        + '<span class="small muted">المعلن: '+esc(l.owner)+' — '+esc(l.areaName)+' — التواصل: '+ltr(l.contact)+' — '+esc(l.time)+'</span><br />'
         + '<span>'+esc(l.desc)+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(l.price)+'</b>'+(l.size?' <span class="small muted">— المساحة: '+l.size+' م²</span>':'')+'</div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveListing(\''+l.id+'\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\''+l.id+'\')">رفض مع سبب</button><button class="btn btn-gold btn-sm" onclick="w45EditAd(\''+l.id+'\')">تعديل</button><button class="btn btn-danger btn-sm" onclick="w45AskDeleteAd(\''+l.id+'\')">امسح نهائي</button></div></div>';
     });
@@ -16631,7 +16716,7 @@ function renderAddressesTab(){
   if(!(S.addresses||[]).length) return h + emptyState('لا توجد عناوين محفوظة بعد — أضف عنوانك الأول ليتم التوصيل إليك.','إضافة عنوان جديد','openAddressForm()');
   S.addresses.forEach(function(a){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(a.label||'عنوان')+'</b> '+(a.isDefault?'<span class="pill pill-paid">افتراضي</span>':'')+'<br />'
-      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(a.placeName || zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+esc(a.phone)+'</b></span></div>'      + '<div class="row-actions">'
+      + '<span class="small muted">'+esc(composeAddressText(a))+' — '+esc(a.placeName || zoneName(a.zone))+' — رسوم التوصيل: <b>'+egp(w3FeeForAddress(a))+'</b> — هاتف التواصل: <b>'+ltr(a.phone)+'</b></span></div>'      + '<div class="row-actions">'
       + (a.isDefault ? '' : '<button class="btn btn-gold btn-sm" onclick="setDefaultAddress(\''+a.id+'\')">تعيين افتراضيًا</button>')
       + '<button class="btn btn-soft btn-sm" onclick="openAddressForm(\''+a.id+'\')">تعديل</button>'
       + '<button class="btn btn-danger btn-sm" onclick="deleteAddress(\''+a.id+'\')">مسح</button></div></div>';
@@ -18362,7 +18447,7 @@ function adminJoinRequests(){
   h += '<div class="grid" style="gap:10px">';
   list.forEach(function(r){
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.name)+'</b> '+joinStatusPill(r.status)+'<br />'
-      + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+esc(r.phone) : '')+'</span><br />'
+      + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+ltr(r.phone) : '')+'</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>'+esc(r.bizName)+'</b></span><br />' : '')
       + (r.type==='sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>'+esc(catOf(r.cat).name)+'</b></span><br />' : '')
       + (r.type==='sell' && r.status!=='pending' && r.cat && catOf(r.cat) ? '<span class="small">قسم النشر المفتوح له: <b>'+esc(catOf(r.cat).name)+'</b></span><br />' : '')
@@ -18458,7 +18543,7 @@ function adminGrants(){
     var w14OwnerRow = false;
     try{ w14OwnerRow = (!!(typeof w14OwnerId === 'function' && w14OwnerId()) && String(cu.id) === String(w14OwnerId())) || (!!(typeof S !== 'undefined' && S.isOwner) && !!(S.account && S.account.customerId) && String(cu.id) === String(S.account.customerId)); }catch(e){}
     if(w14OwnerRow){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> <span class="pill pill-paid">مالك المنصة</span><br /><span class="small muted">'+esc(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+w15RegTxt(cu)+'</span><br /><span class="small">نطاق النشر: <b>الكل</b> — مالك المنصة — النشر في كل الأقسام</span></div><div class="row-actions"><span class="small muted">صلاحيات كاملة دائمًا — بلا قسم نشر محدد</span></div></div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> <span class="pill pill-paid">مالك المنصة</span><br /><span class="small muted">'+ltr(cu.phone||'')+(cu.email ? ' — '+esc(cu.email) : '')+w15RegTxt(cu)+'</span><br /><span class="small">نطاق النشر: <b>الكل</b> — مالك المنصة — النشر في كل الأقسام</span></div><div class="row-actions"><span class="small muted">صلاحيات كاملة دائمًا — بلا قسم نشر محدد</span></div></div>';
       return;
     }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(cu.name)+'</b> '
@@ -18516,7 +18601,7 @@ function adminGrants(){
     var pill = c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>');
     var _veh = c.vehicleType ? ((typeof w3VehicleLabelAr === 'function') ? w3VehicleLabelAr(c.vehicleType) : c.vehicleType) : (c.vehicle || '');
     var _zones = (c.coverageAreas && c.coverageAreas.length) ? c.coverageAreas.join('، ') : zoneName(c.zone);
-    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+pill+'<br /><span class="small muted">'+esc(_veh)+' — '+esc(_zones)+' — '+esc(c.phone||'')+'</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(c.name)+'</b> '+pill+'<br /><span class="small muted">'+esc(_veh)+' — '+esc(_zones)+' — '+ltr(c.phone||'')+'</span></div>'
       + '<div class="row-actions">'
       + (c.status!=='approved' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">اعتماد</button>' : '')
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
@@ -19385,7 +19470,7 @@ function regStep2HTML(){
   var a = S.account || {};
   return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
     + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك. لم يصلك؟ تحقّق من مجلد الرسائل غير المرغوب فيها (Spam)، أو اضغط «إعادة إرسال الكود».</p>'
-    + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" dir="ltr" inputmode="numeric" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /></div>'
+    + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" required aria-describedby="rg-code-err" dir="ltr" inputmode="numeric" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /><div class="field-err" id="rg-code-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="verifyRegCode()">تفعيل حسابي</button><button class="btn btn-soft" onclick="resendRegCode()">إعادة إرسال الكود</button><button class="btn btn-ghost" onclick="openRegister(\'\',true)">تعديل الاسم/الإيميل</button></div>';
 }
 /* R35: the live sendRegCode / verifyRegCode are the server-based
@@ -20129,7 +20214,7 @@ function w2VendorCommHTML(b){
     + '<div class="kv"><span>دفعت منها</span><b>' + egp(d.paid) + '</b></div>'
     + '<div class="kv" style="font-size:1.08rem"><span>المتبقي عليك الآن</span><b class="price">' + egp(d.owed) + '</b></div>';
   if(d.orders && d.orders.length){
-    h += '<div style="overflow-x:auto;margin-top:10px"><table class="fin-table"><thead><tr><th>الطلب</th><th>إجمالي الطلب</th><th>العمولة</th></tr></thead><tbody>'
+    h += '<div style="overflow-x:auto;margin-top:10px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">عمولة المنصة المستحقة حسب الطلب</caption><thead><tr><th scope="col">الطلب</th><th scope="col">إجمالي الطلب</th><th scope="col">العمولة</th></tr></thead><tbody>'
       + d.orders.map(function(o){ return '<tr><td><b dir="ltr">' + esc(o.orderNumber || o.orderId || '') + '</b></td><td>' + egp(Number(o.total || 0)) + '</td><td>' + egp(Number(o.commission || 0)) + '</td></tr>'; }).join('')
       + '</tbody></table></div>';
   } else if(!d.fallback){
@@ -20558,7 +20643,7 @@ function renderHome(){
     h += '<div class="grid cat-grid">';
     enabledCats.forEach(function(c){
       h += '<div style="position:relative">'+catCardHTML(c)
-        + '<button title="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavCat(\''+c.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+((S.favCats||[]).indexOf(c.id)>-1?'#ffd34d':'rgba(255,255,255,.9)')+'">'+((S.favCats||[]).indexOf(c.id)>-1?'★':'☆')+'</button></div>';
+        + '<button title="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+((S.favCats||[]).indexOf(c.id)>-1?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(c.name)+'" onclick="toggleFavCat(\''+c.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+((S.favCats||[]).indexOf(c.id)>-1?'#ffd34d':'rgba(255,255,255,.9)')+'">'+((S.favCats||[]).indexOf(c.id)>-1?'★':'☆')+'</button></div>';
     });
     h += '</div>';
   }
@@ -20725,7 +20810,7 @@ function prodCard(p, showBiz){
      stars) + «notify me» on an out-of-stock product: one bell tap
      subscribes the account; the server notifies once per restock. */
   var _pfav = (S.favProducts||[]).indexOf(p.id)>-1;
-  var _pstar = '<button title="'+(_pfav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavProduct(\''+p.id+'\')" style="border:0;background:transparent;font-size:1.25rem;cursor:pointer;color:'+(_pfav?'#c19a3f':'var(--line)')+';padding:0 2px;vertical-align:middle">'+(_pfav?'★':'☆')+'</button>';
+  var _pstar = '<button title="'+(_pfav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+(_pfav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(p.name)+'" onclick="toggleFavProduct(\''+p.id+'\')" style="border:0;background:transparent;font-size:1.25rem;cursor:pointer;color:'+(_pfav?'#c19a3f':'var(--line)')+';padding:0 2px;vertical-align:middle">'+(_pfav?'★':'☆')+'</button>';
   var _watching = (S.stockWatch||[]).indexOf(p.id)>-1;
   var _notifyHtml = '';
   if(!isGov && !isSvc && isOrderable && qtyOut(p) && !isOpenQty(p)){
@@ -21079,7 +21164,7 @@ function sendRegCode(){
 function verifyRegCode(){
   var a = S.account || {};
   var v = ((document.getElementById('rg-code')||{}).value || '').trim();
-  if(!v){ toast('أدخل كود التفعيل.', true); return; }
+  if(!v){ dnFieldError('rg-code', 'أدخل كود التفعيل.'); return; }
   if(a.status!=='pending' || !a.email){ openRegister(); return; }
   /* R51: in-flight state (R39 pattern) — a slow verify must look
      working, not dead: disable + «جاري…», restore on settle. */
@@ -21465,7 +21550,7 @@ function adminJoinRequests(){
     var defSub = (r.type==='sell' && FREE_START_CATS.indexOf(r.cat)>-1) ? 0 : (S.tiers[r.cat]||0);
     var jrCurModel = revNormModel(r.revenueModel || 'subscription');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.name)+'</b> '+joinStatusPill(r.status)+'<br />'
-      + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+esc(r.phone) : '')+'</span><br />'
+      + '<span class="small">'+(r.type==='sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات')+(r.phone ? ' — الهاتف: '+ltr(r.phone) : '')+'</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>'+esc(r.bizName)+'</b></span><br />' : '')
       + (r.type==='sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>'+esc(catOf(r.cat).name)+'</b></span><br />' : '')
       + (r.type==='sell' && r.status!=='pending' ? '<span class="small">المعتمد له من المالك: ' + revTermsText({revenueModel: r.revenueModel, subscriptionAmount: (r.subAmount!==undefined ? r.subAmount : defSub), commissionPercent: (r.commRate!==undefined ? r.commRate : null), cat: r.cat}) + ''+(r.cat && catOf(r.cat) ? ' — قسم النشر: <b>'+esc(catOf(r.cat).name)+'</b>' : '')+'</span><br />' : '')
@@ -21697,7 +21782,7 @@ function adminProdReview(){
     h += '<div class="grid" style="gap:10px">';
     pb.forEach(function(b){
       var s = S.subs[b.id];
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+' — '+esc(b.area||'')+' — '+esc(b.phone||'')+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'<br />المعتمد له: '+revTermsText(b)+' — منتجاته قيد المراجعة: '+S.products.filter(function(p){return p.biz===b.id && p.reviewStatus==='pending';}).length+'</span><br /><span class="small">'+esc(b.desc||'')+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(b.name)+'</b> ' + revModelBadge(b) + ' <span class="pill pill-conf">قيد المراجعة</span><br /><span class="small muted">'+esc(catOf(b.cat)?catOf(b.cat).name:'')+' — '+esc(b.area||'')+' — '+ltr(b.phone||'')+(w4BizOwnerName(b) ? ' — '+w4BizOwnerLabelText(b) : '')+'<br />المعتمد له: '+revTermsText(b)+' — منتجاته قيد المراجعة: '+S.products.filter(function(p){return p.biz===b.id && p.reviewStatus==='pending';}).length+'</span><br /><span class="small">'+esc(b.desc||'')+'</span></div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="approveReview(\'biz\',\''+b.id+'\')">اعتماد ونشر النشاط</button><button class="btn btn-danger btn-sm" onclick="rejectReview(\'biz\',\''+b.id+'\')">رفض</button></div></div>';
     });
     h += '</div>';
@@ -22091,7 +22176,7 @@ function adminEmpComm(){
       h += '<p class="small">فترات معلَّمة «اتدفعت»: ' + emp.paidPeriods.map(function(p){ return esc(p.fromDate)+' إلى '+esc(p.toDate); }).join('، ') + '</p>';
     }
     if(isOwner) h += '<p><button class="btn btn-gold btn-sm" onclick="empCommMarkPaid(\''+emp.employeeId+'\')">تعليم الفترة المحددة «اتدفعت»</button> <span class="small muted">تُعلَّم فترة «من–إلى» المحددة في الفلاتر أعلاه لهذا الموظف.</span></p>';
-    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>التاجر</th><th>المنفذ (عدد)</th><th>المنفذ (ج.م)</th><th>المعلّق (عدد)</th><th>المعلّق (ج.م)</th><th>المسترد (عدد)</th><th>المسترد (ج.م)</th><th>الصافي (ج.م)</th><th>النسب المستخدمة</th><th>العمولة (ج.م)</th></tr></thead><tbody>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تفاصيل عمولة الموظف حسب التاجر: المنفذ والمعلق والمسترد والصافي</caption><thead><tr><th scope="col">التاجر</th><th scope="col">المنفذ (عدد)</th><th scope="col">المنفذ (ج.م)</th><th scope="col">المعلّق (عدد)</th><th scope="col">المعلّق (ج.م)</th><th scope="col">المسترد (عدد)</th><th scope="col">المسترد (ج.م)</th><th scope="col">الصافي (ج.م)</th><th scope="col">النسب المستخدمة</th><th scope="col">العمولة (ج.م)</th></tr></thead><tbody>';
     (emp.vendors||[]).forEach(function(v){
       h += '<tr><td><b>'+esc(v.vendorName)+'</b></td><td>'+fmt(v.executedCount)+'</td><td><b>'+egp(Number(v.executedTotal||0))+'</b></td><td>'+fmt(v.pendingCount)+'</td><td>'+egp(Number(v.pendingTotal||0))+'</td><td>'+fmt(v.refundedCount)+'</td><td>'+egp(Number(v.refundedTotal||0))+'</td><td><b>'+egp(Number(v.net||0))+'</b></td><td>'+((v.ratesUsed||[]).map(function(r){ return fmt(r)+'%'; }).join('، ')||'—')+'</td><td><b>'+egp(Number(v.commission||0))+'</b></td></tr>';
     });
@@ -22271,7 +22356,7 @@ function adminExpenses(){
   var items = d.items || [];
   if(items.length){
     h += '<div class="sec-head"><h2>تفصيلة المصروفات</h2><span class="line"></span><p>' + fmt(items.length) + ' مصروف</p></div>'
-      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>التاريخ</th><th>الفئة</th><th>البيان</th><th>المبلغ</th><th>أضافه</th><th>الإيصال</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
+      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تفصيلة المصروفات</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">أضافه</th><th scope="col">الإيصال</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     items.forEach(function(i){
       h += '<tr><td>' + esc(i.date || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + esc(i.createdByName || '—') + '</td><td>' + (i.receiptUrl ? '<a href="' + esc(i.receiptUrl) + '" target="_blank" rel="noopener">عرض الإيصال</a>' : '—') + '</td>'
         + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="expEdit(\'' + esc(i.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="expDel(\'' + esc(i.id) + '\',\'' + esc((i.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
@@ -22298,7 +22383,7 @@ function adminExpenses(){
     if(!catsFull){
       h += '<div class="empty">جاري تحميل الفئات…</div>';
     } else {
-      h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الفئة</th><th>مصروفات فيها</th><th>الاسم</th><th>إجراءات</th></tr></thead><tbody>';
+      h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">فئات المصروفات وعدد المصروفات في كل فئة</caption><thead><tr><th scope="col">الفئة</th><th scope="col">مصروفات فيها</th><th scope="col">الاسم</th><th scope="col">إجراءات</th></tr></thead><tbody>';
       catsFull.forEach(function(c){
         h += '<tr><td><b>' + esc(c.name) + '</b>' + (c.isDefault ? ' <span class="small muted">(جاهزة)</span>' : '') + '</td><td>' + fmt(Number(c.expenseCount || 0)) + '</td>'
           + '<td><input id="exp-cat-name-' + esc(c.id) + '" value="' + esc(c.name) + '" style="min-width:140px" /></td>'
@@ -22440,7 +22525,7 @@ function adminBudgetPlanning(){
   var rows = d.rows || [];
   if(rows.length){
     h += '<div class="sec-head"><h2>المقارنة: مخطط مقابل فعلي — ' + esc(d.month || '') + '</h2><span class="line"></span><p>' + fmt(rows.length) + ' فئة</p></div>'
-      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الفئة</th><th>المخطط</th><th>الفعلي</th><th>المتبقي</th><th>نسبة الاستهلاك</th><th>الحالة</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
+      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مقارنة الميزانية: المخطط مقابل الفعلي لكل فئة</caption><thead><tr><th scope="col">الفئة</th><th scope="col">المخطط</th><th scope="col">الفعلي</th><th scope="col">المتبقي</th><th scope="col">نسبة الاستهلاك</th><th scope="col">الحالة</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     rows.forEach(function(r){
       var over = !!r.overBudget;
       var b = ((d.budgets || []).filter(function(x){ return x.categoryId === r.categoryId; }))[0];
@@ -22474,7 +22559,7 @@ function adminBudgetPlanning(){
       + '</div></section>';
     var budgets = d.budgets || [];
     if(budgets.length){
-      h += '<section class="card form-card"><h3 style="margin:0 0 10px">الميزانيات المحددة لشهر ' + esc(d.month || '') + '</h3><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الفئة</th><th>المبلغ المخطط</th><th>حدّدها</th><th>وقت التحديد</th><th>إجراءات</th></tr></thead><tbody>';
+      h += '<section class="card form-card"><h3 style="margin:0 0 10px">الميزانيات المحددة لشهر ' + esc(d.month || '') + '</h3><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">الميزانيات المحددة للشهر لكل فئة</caption><thead><tr><th scope="col">الفئة</th><th scope="col">المبلغ المخطط</th><th scope="col">حدّدها</th><th scope="col">وقت التحديد</th><th scope="col">إجراءات</th></tr></thead><tbody>';
       budgets.forEach(function(b){
         var setAt = b.setAt ? String(b.setAt).slice(0, 19).replace('T', ' ') : '—';
         h += '<tr><td><b>' + esc(b.categoryName || '—') + '</b></td><td>' + egp(Number(b.amount || 0)) + '</td><td>' + esc(b.setByName || '—') + '</td><td>' + esc(setAt) + '</td>'
@@ -22628,7 +22713,7 @@ function adminBudgetRecurring(){
   if(!items.length){
     h += '<div class="empty">لا مستحقات قادمة خلال 7 أيام ولا قواعد متأخرة — كل القواعد النشطة إما مولَّدة هذا الشهر أو موعدها بعيد.</div>';
   } else {
-    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الاستحقاق</th><th>الفئة</th><th>البيان</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">المستحقات القادمة خلال سبعة أيام</caption><thead><tr><th scope="col">الاستحقاق</th><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">الحالة</th></tr></thead><tbody>';
     items.forEach(function(i){
       var st = i.status === 'overdue'
         ? '<b style="color:#c0392b">متأخر ' + fmt(-Number(i.daysLeft || 0)) + ' يوم</b>'
@@ -22659,7 +22744,7 @@ function adminBudgetRecurring(){
   var rules = RECURRING.rules || [];
   h += '<div class="sec-head"><h2>قواعد المصروفات المتكررة</h2><span class="line"></span><p>' + fmt(rules.length) + ' قاعدة</p></div>';
   if(rules.length){
-    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الفئة</th><th>البيان</th><th>المبلغ الشهري</th><th>يوم الاستحقاق</th><th>الحالة</th><th>وُلّدت هذا الشهر؟</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">قواعد المصروفات المتكررة</caption><thead><tr><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ الشهري</th><th scope="col">يوم الاستحقاق</th><th scope="col">الحالة</th><th scope="col">وُلّدت هذا الشهر؟</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     rules.forEach(function(r){
       h += '<tr><td>' + esc(r.categoryName || '—') + '</td><td><b>' + esc(r.label || '—') + '</b></td><td><b>' + egp(Number(r.amount || 0)) + '</b></td><td>يوم ' + fmt(Number(r.dayOfMonth || 0)) + '</td><td>' + (r.isActive ? 'نشطة' : 'متوقفة') + '</td><td>' + (r.generatedThisMonth ? 'نعم' : 'لا') + '</td>'
         + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="recEdit(\'' + esc(r.id) + '\')">تعديل</button> '
@@ -22766,7 +22851,7 @@ function adminBudgetAlerts(){
   var statuses = d.statuses || [];
   if(statuses.length){
     h += '<div class="sec-head"><h2>حالة كل فئة الحالية — ' + esc(d.month || '') + '</h2><span class="line"></span><p>' + fmt(statuses.length) + ' فئة لها ميزانية</p></div>'
-      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الفئة</th><th>المخطط</th><th>الفعلي</th><th>نسبة الاستهلاك</th><th>الحالة</th></tr></thead><tbody>';
+      + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">حالة كل فئة ميزانية: المخطط والفعلي ونسبة الاستهلاك</caption><thead><tr><th scope="col">الفئة</th><th scope="col">المخطط</th><th scope="col">الفعلي</th><th scope="col">نسبة الاستهلاك</th><th scope="col">الحالة</th></tr></thead><tbody>';
     statuses.forEach(function(s){
       var pct = (s.usedPercent == null) ? '—' : fmt(Number(s.usedPercent)) + '%';
       var bg = s.status === 'over' ? ' style="background:#fdecea"' : (s.status === 'warning' ? ' style="background:#fff8e1"' : '');
@@ -22782,7 +22867,7 @@ function adminBudgetAlerts(){
   if(!alerts.length){
     h += '<div class="empty">لا توجد تنبيهات مرسلة في هذا الشهر بعد — الفئات كلها تحت 80% من ميزانيتها، أو بلا ميزانية محددة.</div>';
   } else {
-    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>الفئة</th><th>الشهر</th><th>النسبة وقت الإرسال</th><th>المستوى</th><th>وقت الإرسال</th><th>الحالة</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
+    h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تنبيهات الميزانية المرسلة</caption><thead><tr><th scope="col">الفئة</th><th scope="col">الشهر</th><th scope="col">النسبة وقت الإرسال</th><th scope="col">المستوى</th><th scope="col">وقت الإرسال</th><th scope="col">الحالة</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     alerts.forEach(function(a){
       var pct = (a.usedPercent == null) ? '—' : fmt(Number(a.usedPercent)) + '%';
       var level = (a.level === 'over') ? '<b style="color:#c0392b">تجاوز الميزانية</b>' : '<b style="color:#9a6b00">وصل 80% من الميزانية</b>';
@@ -23256,7 +23341,7 @@ function adCardHTML(a, label){
   /* الإعلان المجاني يُوسم «إعلان» بس — بلا «ممول» وبلا شارة عدّادات تجريبية */
   var lbl = a.isFree ? 'إعلان' : label;
   return '<div class="card" style="padding:16px 18px;border-inline-start:5px solid #c19a3f;cursor:pointer" onclick="adClick(\''+a.id+'\')">'
-    + '<b style="font-size:1.08rem;color:var(--warn)">'+esc(a.title)+'</b> <span class="pill" style="background:#f3e5b8;color:#8a6d1f">'+lbl+'</span>'
+    + '<b style="font-size:1.08rem;color:var(--warn)">'+esc(a.title)+'</b> <span class="pill" style="background:var(--warn-bg);color:var(--warn)">'+lbl+'</span>'
     + '<p style="margin:5px 0 0;color:var(--ink-2)">'+esc(a.text||'')+'</p>'
     + '<p class="small muted" style="margin:6px 0 0">'+esc(adPublicOwnerName(who))+(c ? ' — '+esc(c.name) : '')+' — '+esc(adZoneLabel(a.zone))+(a.img ? ' — صورة: '+esc(a.img) : '')+'</p>'
     + '<div style="margin-top:10px"><button type="button" class="btn btn-soft btn-sm" aria-label="فتح الإعلان: '+esc(a.title)+'" onclick="event.stopPropagation();adClick(\''+a.id+'\')">فتح الإعلان</button></div></div>';
@@ -23540,8 +23625,8 @@ function w8LoadSeekers(force){
 function jobsExtraHTML(){
   if(window.__API_BOOT && !W8_JOBS){ w8LoadJobs().then(function(){ try{ render(); }catch(e){} }); }
   var h = '<div class="tabs" style="margin-bottom:14px">'
-    + '<button class="tab-btn'+(JOBTAB==='offers'?' active':'')+'" onclick="JOBTAB=\'offers\';render()">متوفر وظيفة — وظائف أصحاب العمل</button>'
-    + '<button class="tab-btn'+(JOBTAB==='seek'?' active':'')+'" onclick="JOBTAB=\'seek\';render()">عاوز وظيفة — باحثون عن عمل</button>'
+    + '<button class="tab-btn'+(JOBTAB==='offers'?' active':'')+'"'+(JOBTAB==='offers'?' aria-current="true"':'')+' data-focus-key="job-offers" onclick="JOBTAB=\'offers\';render()">متوفر وظيفة — وظائف أصحاب العمل</button>'
+    + '<button class="tab-btn'+(JOBTAB==='seek'?' active':'')+'"'+(JOBTAB==='seek'?' aria-current="true"':'')+' data-focus-key="job-seek" onclick="JOBTAB=\'seek\';render()">عاوز وظيفة — باحثون عن عمل</button>'
     + '</div>';
   if(JOBTAB==='seek'){
     if(window.__API_BOOT && !W8_SEEKERS){ w8LoadSeekers().then(function(){ try{ if(JOBTAB==='seek') render(); }catch(e){} }); }
@@ -23853,7 +23938,7 @@ function listingCard(l, showReport){
   var __img = (l.img && (String(l.img).indexOf('http') === 0 || String(l.img).indexOf('data:') === 0 || String(l.img).indexOf('/') === 0)) ? '<img src="'+esc(l.img)+'" alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="this.remove()" />' : '';
   return '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,'+l.color+','+shade(l.color)+')">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
     + __img
-    + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:#f3e5b8;color:#8a6d1f">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
+    + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
     + '<p>'+esc(l.desc)+'</p>'
     + (l.features ? '<div class="biz-meta"><span><b>المميزات:</b> '+esc(l.features)+'</span></div>' : '')
     + (l.kind==='estate' ? '<div class="biz-meta"><span class="small muted">الاتفاق والدفع على طول بينك وبين المعلن — بلا وسيط وبلا حجز عبر المنصة.</span></div>' : '')
@@ -24733,7 +24818,7 @@ adminJoinRequests = function(){
        المختار يُستعاد من JR_FORM بعد أي إعادة رسم. */
     var jrRecVal = (jrSaved && jrSaved.recruiter !== undefined && jrSaved.recruiter !== null) ? jrSaved.recruiter : (r.recruiterId || '');    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.bizName || r.name) + '</b> ' + joinStatusPill(r.status) + '<br />'
     var jrCurModel = revNormModel((jrSaved && jrSaved.model) || r.revenueModel || 'subscription');
-      + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + esc(r.phone) : '') + '</span><br />'
+      + '<span class="small">' + (r.type === 'sell' ? 'طلب: إعلان وبيع على المنصة' : 'طلب: توصيل طلبات') + (r.phone ? ' — الهاتف: ' + ltr(r.phone) : '') + '</span><br />'
       + (r.bizName ? '<span class="small">النشاط: <b>' + esc(r.bizName) + '</b></span><br />' : '')
       + (r.type === 'sell' && r.cat && catOf(r.cat) ? '<span class="small">القسم الذي طلبه: <b>' + esc(catOf(r.cat).name) + '</b></span><br />' : '')
       + (r.type === 'sell' && r.status !== 'pending' ? '<span class="small">المعتمد له من المالك: ' + revTermsText({revenueModel: r.revenueModel, subscriptionAmount: (r.subAmount !== undefined && r.subAmount !== null ? r.subAmount : defSub), commissionPercent: (r.commRate !== undefined && r.commRate !== null ? r.commRate : null), cat: r.cat}) + '' + (r.cat && catOf(r.cat) ? ' — قسم النشر: <b>' + esc(catOf(r.cat).name) + '</b>' : '') + (r.recruiterId ? ' — الموظف اللي جاب التاجر: <b>' + esc(empCommEmpName(r.recruiterId)) + '</b>' : '') + '</span><br />' : '')
@@ -27716,9 +27801,9 @@ function w3EditOrderRender(){
   var h = '';
   d.lines.forEach(function(l, i){
     h += '<div class="kv"><span>'+esc(l.name)+(l.size ? ' — مقاس '+esc(l.size) : '')+'<br /><span class="muted small">'+egp(l.price)+' للواحد</span></span><b>'
-      + '<button class="btn btn-soft btn-sm" onclick="w3EditQty('+i+',-1)">−</button> '
+      + '<button class="btn btn-soft btn-sm" aria-label="تقليل كمية '+esc(l.name)+'" onclick="w3EditQty('+i+',-1)">−</button> '
       + '<span style="min-width:26px;display:inline-block;text-align:center">'+l.qty+'</span> '
-      + '<button class="btn btn-soft btn-sm" onclick="w3EditQty('+i+',1)">+</button> '
+      + '<button class="btn btn-soft btn-sm" aria-label="زيادة كمية '+esc(l.name)+'" onclick="w3EditQty('+i+',1)">+</button> '
       + '<button class="btn btn-danger btn-sm" onclick="w3EditRemove('+i+')">مسح</button></b></div>';
   });
   var total = 0; d.lines.forEach(function(l){ total += l.price*l.qty; });
@@ -29246,7 +29331,7 @@ adminDelivery = function(){
   else{
     h += '<div class="grid" style="gap:10px;margin-bottom:14px">';
     pendingC.forEach(function(c){
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب انضمام لفريق التوصيل — '+esc(c.name||'')+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — إقرار الموقع: '+(c.gpsAcknowledged?'مؤكَّد':'غير مؤكَّد')+'</span></div>'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب انضمام لفريق التوصيل — '+esc(c.name||'')+'</b> <span class="pill pill-conf">بانتظار الاعتماد</span><br /><span class="small muted">'+ltr(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — إقرار الموقع: '+(c.gpsAcknowledged?'مؤكَّد':'غير مؤكَّد')+'</span></div>'
         + (w4HasSrvPerm('couriers.approve') ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w3ApproveCourier(\''+c.id+'\')">اعتماد وتفعيل</button><button class="btn btn-danger btn-sm" onclick="w3RejectCourier(\''+c.id+'\')">رفض التسجيل</button></div>' : '')
         + '</div>';
     });
@@ -29256,7 +29341,7 @@ adminDelivery = function(){
   (W3.srvCouriers||[]).forEach(function(c){
     var cDone = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && d.status==='delivered'; }).length;
     var cActive = (W4.ownerDeliveries||[]).filter(function(d){ return d.courierId===c.id && ['accepted','picked_up','on_way'].indexOf(d.status)>-1; }).length;
-    h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+'<br /><span class="small muted">'+esc(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">مسؤول توصيل — '+esc(c.name||'')+'</b> '+(c.status==='approved' ? '<span class="pill pill-paid">معتمد</span>' : (c.status==='suspended' ? '<span class="pill pill-late">موقوف</span>' : '<span class="pill pill-conf">بانتظار الاعتماد</span>'))+'<br /><span class="small muted">'+ltr(c.phone||c.email||'')+' — وسيلة التوصيل: '+w3VehicleLabelAr(c.vehicleType)+' — '+(((c.availability==='busy' || c.hasActiveDelivery) ? 'مشغول' : 'متاح'))+' — مناطق التغطية: '+esc((c.coverageAreas||[]).join('، ')||'—')+' — الانتماء: '+esc(w8CourierCompanyLabel(c))+' — '+cDone+' مكتملة، '+cActive+' نشطة</span></div>'
       + ((S.isOwner || w4CanSeeServerCouriers()) ? '<div class="row-actions"><button class="btn btn-soft btn-sm" onclick="toggleCourierAvailAdmin(\''+c.id+'\')">'+((c.availability==='busy' || c.available===false) ? 'جعله متاحًا' : 'جعله مشغولًا')+'</button>'
       + (c.status==='approved' ? '<button class="btn btn-danger btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'suspended\')">إيقاف</button>' : '')
       + (c.status==='suspended' ? '<button class="btn btn-green btn-sm" onclick="ownerSetCourierStatus(\''+c.id+'\',\'approved\')">استئناف</button>' : '')
@@ -31425,7 +31510,7 @@ adminStats = function(){
       + statCard('cap', 'إجمالي الحجوزات (مجموع الأقسام)', fmt(r.total || 0), 'الإجمالي = مجموع الأقسام — الملغاة مستبعدة')
       + statCard('box', 'إجمالي الطلبات', fmt(r.ordersTotal || 0), 'الطلبات غير الملغاة — الملغاة مستبعدة')
       + '</div>'
-      + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>القسم</th><th>عدد الحجوزات</th></tr></thead><tbody>'
+      + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تقرير الحجوزات حسب القسم</caption><thead><tr><th scope="col">القسم</th><th scope="col">عدد الحجوزات</th></tr></thead><tbody>'
       + (rows || '<tr><td colspan="2">لا توجد حجوزات مسجلة بعد.</td></tr>')
       + '<tr><td><b>الإجمالي (مجموع الأقسام)</b></td><td><b>' + fmt(r.total || 0) + '</b></td></tr>'
       + '</tbody></table></div>'
@@ -31595,7 +31680,7 @@ adminSubs = function(){
   /* شرائح الاشتراك (خطط الخادم) */
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-subs-q">بحث داخل الاشتراكات</label><input id="w45-subs-q" placeholder="ابحث باسم النشاط أو صاحبه…" oninput="w45FilterCards(this)" /></div></section>';
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">شرائح الاشتراك حسب الفئة (ج.م / شهر) — من المنصة</h3>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الباقة</th><th>الفئة</th><th>السعر الشهري</th><th>تعديل</th><th>مسح</th></tr></thead><tbody>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">شرائح الاشتراك حسب الفئة</caption><thead><tr><th scope="col">الباقة</th><th scope="col">الفئة</th><th scope="col">السعر الشهري</th><th scope="col">تعديل</th><th scope="col">مسح</th></tr></thead><tbody>'
     + (W4.plans || []).map(function(p){
         var catSlug = (p.features && p.features.category) || p.categoryId || '';
         /* R-17 (P17-D2b): delete control per plan row. Owner-only in the row
@@ -32128,7 +32213,7 @@ adminSettings = function(){
     + '<p class="small muted" style="margin:0 0 12px">رسوم ثابتة لكل مكان (مدينة/قرية/عزبة) يحددها مالك المنصة — تُحسب منها رسوم أي طلب.</p>';
   if(!(W4.deliveryFees || []).length) h += '<div class="empty">جاري تحميل رسوم التوصيل من المنصة…</div>';
   else{
-    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>المكان</th><th>النوع</th><th>الرسوم (ج.م)</th><th>الوقت المتوقع (دقيقة)</th><th></th></tr></thead><tbody>'
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">رسوم التوصيل لكل مكان</caption><thead><tr><th scope="col">المكان</th><th scope="col">النوع</th><th scope="col">الرسوم (ج.م)</th><th scope="col">الوقت المتوقع (دقيقة)</th><th scope="col"></th></tr></thead><tbody>'
       + W4.deliveryFees.map(function(f){
           var _eta = (f.etaMin != null && !isNaN(Number(f.etaMin))) ? Number(f.etaMin) : zoneEtaMin(bizZoneId({area: f.placeName}) || 'z-city');
           return '<tr><td><b>' + esc(f.placeName) + '</b>' + (f.isActive === false ? ' <span class="pill pill-late">موقوف</span>' : '') + '</td><td>' + esc(w3PlaceTypeAr(f.placeType)) + '</td>'
@@ -32571,12 +32656,12 @@ adminRoles = function(){
       + '<button class="btn btn-green btn-sm" onclick="w45RenameRole(\'' + r.id + '\')">حفظ الاسم</button>'
       + (assigned.length ? '<span class="small muted">ألغِ إسناد الدور من كل الموظفين قبل مسحه</span>' : '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteRole(\'' + r.id + '\')">مسح الدور</button>')
       + '</div>'
-      + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><thead><tr><th>المجال</th>' + PERM_KEYS.map(function(k){ return '<th>' + k[1] + '</th>'; }).join('') + '</tr></thead><tbody>'
+      + '<div style="overflow-x:auto;margin-top:8px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">صلاحيات أدوار الموظفين حسب المجال</caption><thead><tr><th scope="col">المجال</th>' + PERM_KEYS.map(function(k){ return '<th scope="col">' + k[1] + '</th>'; }).join('') + '</tr></thead><tbody>'
       + PERM_DOMAINS.map(function(d){
           return '<tr><td><b>' + d[1] + '</b></td>' + PERM_KEYS.map(function(k){
             var on = rp[d[0]] && rp[d[0]][k[0]];
             var cpOff = (d[0] === 'coupons' && k[0] !== 'm');
-            return '<td><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="صلاحية الكوبونات هي «إدارة» بس (coupons.manage) — باقي الخانات لا تمنح شيئًا"' : '') + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:19px;height:19px;accent-color:var(--green-700);min-height:0" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
+            return '<td style="padding:10px"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="صلاحية الكوبونات هي «إدارة» بس (coupons.manage) — باقي الخانات لا تمنح شيئًا"' : '') + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:22px;height:22px;accent-color:var(--green-700);min-height:0;cursor:pointer" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
           }).join('') + '</tr>';
         }).join('')
       + '</tbody></table></div></section>';
@@ -32666,7 +32751,7 @@ adminRoles = function(){
     /* Audit-followup-3 W1 — activation as its own pill beside the status
        pill (same split as the grants card): «مفعّل» / «بانتظار التفعيل»,
        never folded into «نشط». */
-    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + w4ActivationPill(cu) + '<br /><span class="small muted">' + esc(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
+    h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(cu.name) + '</b> ' + pill + w4ActivationPill(cu) + '<br /><span class="small muted">' + ltr(cu.phone) + (cu.reason ? ' — سبب الإجراء: ' + esc(cu.reason) : '') + '</span></div>'
       + '<div class="row-actions">'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-ads-' + cu.id + '" ' + (cu.canAds ? 'checked' : '') + ' /><span class="tr"></span></span>نشر إعلانات</label>'
       + '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:800;font-size:.85rem"><span class="switch"><input type="checkbox" id="cu-rev-' + cu.id + '" ' + (cu.canReview ? 'checked' : '') + ' /><span class="tr"></span></span>تقييمات</label>'
@@ -34615,7 +34700,7 @@ function w4DirRowHTML(u){
      but no suspension pill: a suspended-but-activated user looked
      identical to an active one. Both pills now render, side by side. */
   return '<div class="card row-card" style="box-shadow:none"><div class="grow"><b class="t">' + esc(w4TitledCustomerName({customerName: (u && u.fullName) || '', gender: (u && u.gender) || null}) || ((u && u.fullName) || '—')) + '</b> ' + w4DirRolePill(u) + w4StatusPill(u && u.status) + w4ActivationPill(u) + '<br />'
-    + '<span class="small muted">' + esc((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
+    + '<span class="small muted">' + ltr((u && u.phone) || '') + (u && u.email ? ' — <span dir="ltr">' + esc(u.email) + '</span>' : '') + '</span></div>'
     + (uid
       ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="w4DirDetails(\'' + uid + '\')">عرض الملف الكامل</button>' + actBtn + '<button class="btn btn-gold btn-sm" onclick="w4ResetUserPassword(\'' + uid + '\')">إعادة تعيين كلمة المرور</button></div></div>'
       : '<div class="row-actions"><span class="small muted">ماقدرناش نحدّد هذا الحساب</span></div></div>');
@@ -35651,7 +35736,7 @@ function mineUnifiedHTML(){
     + '#app.w5-admin .btn-green{box-shadow:0 4px 12px rgba(11,61,42,.22);}'
     + '#app.w5-admin .btn-gold{box-shadow:0 4px 12px rgba(193,154,63,.30);}'
     + '#app.w5-admin .pill{padding:3px 12px;font-size:.82rem;}'
-    + '#app.w5-admin input:focus,#app.w5-admin select:focus,#app.w5-admin textarea:focus{outline:none;box-shadow:0 0 0 3px rgba(193,154,63,.28);}'
+    + '#app.w5-admin input:focus,#app.w5-admin select:focus,#app.w5-admin textarea:focus{outline:none;box-shadow:0 0 0 3px var(--green-600);}'
     + '#modalZone .sheet{border-radius:20px 20px 0 0;}'
     + '#modalZone .sheet-bar{border-bottom:2px solid var(--gold-soft);}'
     + '#modalZone .sheet-bar .sheet-title{color:var(--green-900);}';
@@ -37470,7 +37555,7 @@ if(__w6orig_adminAdsReview){
            الاعتماد من هنا على طول، بلا بوابة رسم ولا تأكيد إيصال. */
         var srvActions = '<button class="btn btn-green btn-sm" onclick="w6ReviewSrvAd(\'' + l.serverAdId + '\',\'approved\')">اعتماد ونشر</button>';
         h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(l.title) + '</b> <span class="pill pill-new">' + (l.kind === 'estate' ? 'عقارات' : 'مبوبة') + ' — ' + esc(l.type) + '</span>' + '<br />'
-          + '<span class="small muted">المعلن: ' + esc(adPublicOwnerName(l.owner)) + ' — ' + esc(l.areaName) + (l.contact ? ' — التواصل: ' + esc(l.contact) : '') + (l.time ? ' — ' + esc(l.time) : '') + '</span><br />'
+          + '<span class="small muted">المعلن: ' + esc(adPublicOwnerName(l.owner)) + ' — ' + esc(l.areaName) + (l.contact ? ' — التواصل: ' + ltr(l.contact) : '') + (l.time ? ' — ' + esc(l.time) : '') + '</span><br />'
           + '<span>' + esc(l.desc || '') + '</span>' + (l.hidePrice ? '' : '<br /><span class="muted small">السعر: </span><b class="price">' + egp(l.price) + '</b>') + (l.size ? ' <span class="small muted">— المساحة: ' + l.size + ' م²</span>' : '') + '</div>'
           + '<div class="row-actions">'
           + (l.serverAdId ? srvActions + '<button class="btn btn-danger btn-sm" onclick="w6OpenRejectSrvAd(\'' + l.serverAdId + '\')">رفض مع سبب</button>' : '<button class="btn btn-green btn-sm" onclick="approveListing(\'' + l.id + '\')">اعتماد ونشر</button><button class="btn btn-danger btn-sm" onclick="openRejectListing(\'' + l.id + '\')">رفض مع سبب</button>')
@@ -37812,7 +37897,7 @@ function adminSubscribers(){
   h += '</div>';
   /* صف الإجماليات أسفل القائمة */
   h += '<section class="card" style="margin-top:14px;padding:14px 18px"><h3 style="margin:0 0 8px">إجماليات المشتركين</h3>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>العدد</th><th>الإجمالي الشهري</th><th>إجمالي المدفوع في الفترة</th><th>إجمالي المستحَق</th></tr></thead><tbody><tr>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">إجماليات المشتركين: العدد والمدفوع والمستحق</caption><thead><tr><th scope="col">العدد</th><th scope="col">الإجمالي الشهري</th><th scope="col">إجمالي المدفوع في الفترة</th><th scope="col">إجمالي المستحَق</th></tr></thead><tbody><tr>'
     + '<td><b>' + fmt(tCount) + '</b></td><td><b>' + egp(tMonthly) + '</b></td><td><b>' + egp(tPaid) + '</b></td><td><b>' + egp(tArrears) + '</b></td>'
     + '</tr></tbody></table></div></section>';
   return h;
@@ -38629,7 +38714,7 @@ adminSubscribers = function(){
   }
   /* صف الإجماليات أسفل القائمة — يبقى في العرضين */
   h += '<section class="card" style="margin-top:14px;padding:14px 18px"><h3 style="margin:0 0 8px">إجماليات المشتركين</h3>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>العدد</th><th>أصحاب مميزون</th><th>الإجمالي الشهري</th><th>المدفوع في الفترة</th><th>المدفوع طوال الاشتراك</th><th>إجمالي العمولات (الفترة)</th><th>المستحَق</th></tr></thead><tbody><tr>'
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">إجماليات المشتركين: العدد والمدفوع والعمولات والمستحق</caption><thead><tr><th scope="col">العدد</th><th scope="col">أصحاب مميزون</th><th scope="col">الإجمالي الشهري</th><th scope="col">المدفوع في الفترة</th><th scope="col">المدفوع طوال الاشتراك</th><th scope="col">إجمالي العمولات (الفترة)</th><th scope="col">المستحَق</th></tr></thead><tbody><tr>'
     + '<td><b>' + fmt(tCount) + '</b></td><td><b>' + fmt(tOwners !== null ? tOwners : tCount) + '</b></td><td><b>' + egp(tMonthly) + '</b></td><td><b>' + egp(tPaid) + '</b></td><td><b>' + egp(tLifetime) + '</b></td><td><b>' + egp(tComm) + '</b></td><td><b>' + egp(tArrears) + '</b></td>'
     + '</tr></tbody></table></div></section>';
   return h;
@@ -39111,7 +39196,7 @@ function w8CompaniesSectionHTML(){
   list.forEach(function(c){
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(c.name) + '</b> '
       + (c.isActive ? '<span class="pill pill-paid">نشطة</span>' : '<span class="pill pill-late">موقوفة</span>')
-      + '<br /><span class="small muted">' + esc(c.phone || '—') + (c.email ? ' — ' + esc(c.email) : '')
+      + '<br /><span class="small muted">' + ltr(c.phone || '—') + (c.email ? ' — ' + ltr(c.email) : '')
       + ' — النموذج: <b>' + w8CompanyModelLabel(c.revenueModel) + '</b>'
       + (c.revenueModel !== 'commission' ? ' — اشتراك ' + egp(c.subscriptionAmountMonthly || 0) + '/شهر' : '')
       + (c.revenueModel !== 'subscription' ? ' — عمولة ' + (c.commissionPercent || 0) + '% من أجرة التوصيل' : '')
@@ -39896,7 +39981,7 @@ function budgetCompareSectionsHTML(sections){
   if(!sections) return h + '<div class="empty">جاري تحميل الأقسام…</div>';
   if(!sections.length) return h + '<div class="empty">لا توجد أقسام في الفترتين — لا سطور مالية فيهما أصلًا.</div>';
   h += '<p class="small muted" style="margin:0 0 8px">لكل قسم: الإجمالي والصافي (مدفوع + اشتراك + إعلانات − عمولة − مسترد؛ التكاليف تكاليف منصة عامة لا تُنسَب لقسم بعينه) وعدد السطور — قسم ظهر في فترة واحدة بس يُقارَن بصفر في الأخرى، لا يختفي.</p>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>القسم</th><th style="text-align:end">الإجمالي الحالي</th><th style="text-align:end">الإجمالي السابق</th><th style="text-align:end">الفرق</th><th style="text-align:end">النسبة</th><th style="text-align:end">الصافي الحالي</th><th style="text-align:end">الصافي السابق</th><th style="text-align:end">فرق الصافي</th><th style="text-align:end">العدد</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مقارنة الفترات المالية حسب القسم</caption><thead><tr><th scope="col">القسم</th><th scope="col" style="text-align:end">الإجمالي الحالي</th><th scope="col" style="text-align:end">الإجمالي السابق</th><th scope="col" style="text-align:end">الفرق</th><th scope="col" style="text-align:end">النسبة</th><th scope="col" style="text-align:end">الصافي الحالي</th><th scope="col" style="text-align:end">الصافي السابق</th><th scope="col" style="text-align:end">فرق الصافي</th><th scope="col" style="text-align:end">العدد</th></tr></thead><tbody>';
   sections.forEach(function(s){
     h += '<tr><td><b>' + esc(s.name || 'غير مصنّف') + '</b></td>'
       + '<td style="text-align:end">' + egp(s.gross.current) + '</td>'
@@ -39931,9 +40016,9 @@ function adminBudgetCompare(){
     + '<div class="field"><label for="wcmp-to">إلى تاريخ</label><input id="wcmp-to" type="date" value="' + esc(WCMP.to || '') + '" onchange="budgetCompareSet(\'to\',this.value)" /></div>'
     + '</div><p class="small muted" style="margin:8px 0 0">الحالية: ' + esc(d.current.from) + ' → ' + esc(d.current.to) + ' — السابقة (لوحده، نفس الطول): ' + esc(d.previous.from) + ' → ' + esc(d.previous.to) + ' — النطاق: ' + esc(d.scope || 'all') + '</p></section>';
   if(c.matchesServerProfit === false) h += '<div class="empty" style="border-color:#c00">تنبيه: الصافي المحسوب من السطور لا يطابق ربح الخادم في إحدى الفترتين — الأرقام المعروضة هي ربح الخادم نفسه، وراجع سجل العمليات المالية.</div>';
-  var head = '<thead><tr><th>البند</th><th style="text-align:end">الحالية</th><th style="text-align:end">السابقة</th><th style="text-align:end">الفرق</th><th style="text-align:end">النسبة</th></tr></thead>';
+  var head = '<thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">الحالية</th><th scope="col" style="text-align:end">السابقة</th><th scope="col" style="text-align:end">الفرق</th><th scope="col" style="text-align:end">النسبة</th></tr></thead>';
   /* الإيرادات — الزيادة خير. */
-  h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
+  h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">إيرادات مقارنة الفترات: الحالية مقابل السابقة</caption>' + head + '<tbody>'
     + budgetCompareRowHTML('مدفوعات مؤكدة', c.paid, true, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة بس')
     + budgetCompareRowHTML('اشتراكات', c.subscription, true, 'مدفوعات اشتراكات مؤكدة في الفترة')
     + budgetCompareRowHTML('إعلانات', c.adRevenue, true, 'إيراد الإعلانات المدفوعة المؤكدة في الفترة')
@@ -39944,7 +40029,7 @@ function adminBudgetCompare(){
      فهي في الإيرادات أعلاه لا هنا؛ والمصروف الوحيد من العمولات
      هو عمولة الموظفين (إحالة). والعمولة المسددة فعلًا إخبارية لا
      تدخل المعادلة. */
-  h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
+  h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مصروفات مقارنة الفترات: الحالية مقابل السابقة</caption>' + head + '<tbody>'
     + budgetCompareRowHTML('عمولة موظفين (إحالة)', c.employeeCommission, false, 'عمولة الموظف اللي جاب التاجر، المتراكمة في الفترة — مصروف يُطرح في الربح')
     + budgetCompareRowHTML('مسترد', c.refunded, false, 'استردادات معتمدة في الفترة')
     + budgetCompareRowHTML('تكاليف المنصة', c.costs, false, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيل فئاتها يأتي مع فرع مصروفات الشركة حين يكتمل')
@@ -39953,7 +40038,7 @@ function adminBudgetCompare(){
   /* الصافي — أخضر للربح، أحمر للخسارة، من ربح الخادم نفسه. */
   var netVal = c.net ? c.net.current : 0;
   var netCls = netVal >= 0 ? 'good' : 'bad';
-  h += '<div class="sec-head"><h2>الصافي (ربح / خسارة)</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table">' + head + '<tbody>'
+  h += '<div class="sec-head"><h2>الصافي (ربح / خسارة)</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">صافي مقارنة الفترات: الحالية مقابل السابقة</caption>' + head + '<tbody>'
     + budgetCompareRowHTML('صافي الربح / الخسارة', c.net, true, 'الصافي = الإيرادات − المصروفات = totals.profit من الخادم في كل فترة')
     + '</tbody></table></div>'
     + '<p style="font-size:18px;margin:10px 0 0">صافي الفترة الحالية: <b class="' + netCls + '">' + egp(netVal) + '</b> '
@@ -42500,7 +42585,7 @@ function w14ReportsDetailsHTML(r){
     pendingOwed: Number(t.pendingOwed || 0) || 0
   };
   var h = '<div class="sec-head" style="margin-top:16px"><h2>التفاصيل حسب النشاط وصاحبه</h2><span class="line"></span></div>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>نموذج الإيراد</th><th>الحجوزات</th><th>الطلبات</th><th>إجمالي قيمة الطلبات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th><th>مستحق معلّق (ج.م)</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">التفاصيل المالية حسب النشاط وصاحبه</caption><thead><tr><th scope="col">اسم النشاط</th><th scope="col">صاحب النشاط</th><th scope="col">القسم</th><th scope="col">نموذج الإيراد</th><th scope="col">الحجوزات</th><th scope="col">الطلبات</th><th scope="col">إجمالي قيمة الطلبات (ج.م)</th><th scope="col">العمولات (ج.م)</th><th scope="col">الاستردادات (ج.م)</th><th scope="col">مستحق معلّق (ج.م)</th></tr></thead><tbody>';
   rows.forEach(function(row){
     var vName = row.vendorName || '';
     var oName = row.ownerName || '';
@@ -42665,19 +42750,41 @@ try{
 try{
   if(!window.__w14EnterBound){
     window.__w14EnterBound = true;
-    document.getElementById('app').addEventListener('keydown', function(ev){
+    /* نفس المعالج على #app و#modalZone (عنصر ثابت لا يُستبدل فلا
+       ازدواج تسجيل): Enter في نماذج الحوار (تسجيل/دخول/إعلان/
+       رقم سري) يفعّل زر الإجراء مرة واحدة. قيد الحوار: إن تعدّد
+       المرشحون داخل النطاق (غموض) لا فعل إطلاقًا. المساعد/البحث
+       لهما onkeydown مضمّن فيُتخطيان تلقائيًا. */
+    var w14EnterHandler = function(ev){
       if(ev.key !== 'Enter' || ev.defaultPrevented) return;
       var t = ev.target;
       if(!t || (t.tagName !== 'INPUT' && t.tagName !== 'SELECT')) return;
-      if(t.tagName === 'TEXTAREA') return;
       if(t.type === 'checkbox' || t.type === 'radio' || t.type === 'file') return;
       if(t.getAttribute('onkeydown')) return;
       if(t.form) return;
-      var scope = t.closest('section, .card, .form-card, .row-card') || document;
-      var btn = scope.querySelector('[data-enter-action]') ||
-                scope.querySelector('.form-actions .btn-green, .form-actions .btn-gold, .row-actions .btn-green, .row-actions .btn-gold');
+      var inModal = !!(t.closest && t.closest('#modalZone'));
+      var scope = t.closest('section, .card, .form-card, .row-card') ||
+                  (inModal ? document.getElementById('modalZone') : document);
+      if(!scope || !scope.querySelectorAll) return;
+      var nodes = scope.querySelectorAll('[data-enter-action], .form-actions .btn-green, .form-actions .btn-gold, .row-actions .btn-green, .row-actions .btn-gold');
+      var cands = [];
+      for(var i = 0; i < nodes.length; i++){
+        var b = nodes[i];
+        if(b.disabled) continue;
+        if(b.getClientRects && b.getClientRects().length === 0) continue;
+        if(cands.indexOf(b) === -1) cands.push(b);
+      }
+      if(inModal && cands.length !== 1) return;
+      var btn = null;
+      for(var j = 0; j < cands.length; j++){
+        if(cands[j].getAttribute && cands[j].getAttribute('data-enter-action') !== null){ btn = cands[j]; break; }
+      }
+      if(!btn) btn = cands[0] || null;
       if(btn){ ev.preventDefault(); btn.click(); }
-    });
+    };
+    document.getElementById('app').addEventListener('keydown', w14EnterHandler);
+    var __mzEnter = document.getElementById('modalZone');
+    if(__mzEnter) __mzEnter.addEventListener('keydown', w14EnterHandler);
   }
 }catch(e){}
 try{
@@ -43497,14 +43604,14 @@ function w45OwnerOps(){
   h += '<div class="sec-head"><h2>طلبات التوظيف (' + __w45.apps.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-apps-q">بحث داخل طلبات التوظيف</label><input id="w45-oo-apps-q" placeholder="ابحث باسم المتقدم أو الوظيفة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-apps\')" /></div></section>'
     + '<div id="w45-oo-apps">' + (__w45.loaded.all && !__w45.apps.length ? '<div class="empty">لا توجد طلبات توظيف.</div>' : '') + __w45.apps.map(function(a){
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.name || '') + '</b><br /><span class="small muted">' + esc(a.jobTitle || '') + ' — ' + esc(a.companyName || '') + ' — ' + esc(a.phone || '') + ' — الحالة: ' + esc(a.status || '') + '</span>' + (a.notes ? '<br /><span class="small">' + esc(a.notes) + '</span>' : '') + '</div>'
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(a.name || '') + '</b><br /><span class="small muted">' + esc(a.jobTitle || '') + ' — ' + esc(a.companyName || '') + ' — ' + ltr(a.phone || '') + ' — الحالة: ' + esc(a.status || '') + '</span>' + (a.notes ? '<br /><span class="small">' + esc(a.notes) + '</span>' : '') + '</div>'
         + '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'accepted\')">قبول</button><button class="btn btn-danger btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'rejected\')">رفض</button><button class="btn btn-ghost btn-sm" onclick="setAppStatus(\'' + a.id + '\',\'review\')">إعادة للمراجعة</button><button class="btn btn-danger btn-sm" onclick="w45DeleteApp(\'' + a.id + '\')">مسح</button></div></div>';
     }).join('') + '</div>';
   /* seekers */
   h += '<div class="sec-head"><h2>الباحثون عن عمل (' + __w45.seekers.length + ')</h2><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-oo-seek-q">بحث داخل الباحثين عن عمل</label><input id="w45-oo-seek-q" placeholder="ابحث بالاسم أو التخصص أو المنطقة…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-oo-seek\')" /></div></section>'
     + '<div id="w45-oo-seek">' + (__w45.loaded.all && !__w45.seekers.length ? '<div class="empty">لا توجد ملفات باحثين عن عمل.</div>' : '') + __w45.seekers.map(function(s2){
-      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(s2.name || '') + '</b><br /><span class="small muted">' + esc(s2.specialization || '') + ' — ' + esc(s2.area || '') + ' — ' + esc(s2.phone || '') + '</span>' + (s2.note || s2.notes ? '<br /><span class="small">' + esc(s2.note || s2.notes) + '</span>' : '') + '</div>'
+      return '<div class="card row-card"><div class="grow"><b class="t">' + esc(s2.name || '') + '</b><br /><span class="small muted">' + esc(s2.specialization || '') + ' — ' + esc(s2.area || '') + ' — ' + ltr(s2.phone || '') + '</span>' + (s2.note || s2.notes ? '<br /><span class="small">' + esc(s2.note || s2.notes) + '</span>' : '') + '</div>'
         + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w45DeleteSeeker(\'' + s2.id + '\')">مسح الملف</button></div></div>';
     }).join('') + '</div>';
   /* service requests */
@@ -43904,7 +44011,7 @@ function adminReceiptReview(){
   if(!d || !d.vendors || !d.vendors.length) return '<section class="card"><h3 style="margin:0 0 4px">مراجعة رفض الإيصالات</h3><p class="small muted">لا توجد قرارات إيصالات مسجلة بعد — القائمة تظهر حين يقرر التجار إيصالات (تأكيد/رفض).</p></section>';
   var h = '<section class="card"><h3 style="margin:0 0 4px">مراجعة رفض الإيصالات</h3>'
     + '<p class="small muted" style="margin:0 0 12px">قرار منتج 6 (S4 G5): تاجر قراراته ≥ 5 ومعدل رفضه أعلى من ضعف وسيط المنصة يتحط هنا للمراجعة — بلا عقوبة تلقائية ولا وقف تلقائي؛ المالك هو اللي يراجع ويقرر. وسيط المنصة: ' + esc(String(d.median)) + '% — حد الإشارة: ' + esc(String(d.threshold)) + '% — المعلَّم: ' + esc(String(d.flaggedCount)) + ' تاجر.</p>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاجر</th><th style="text-align:end">القرارات</th><th style="text-align:end">مؤكد</th><th style="text-align:end">مرفوض</th><th style="text-align:end">معدل الرفض</th><th>الحالة</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مراجعة رفض الإيصالات حسب التاجر</caption><thead><tr><th scope="col">التاجر</th><th scope="col" style="text-align:end">القرارات</th><th scope="col" style="text-align:end">مؤكد</th><th scope="col" style="text-align:end">مرفوض</th><th scope="col" style="text-align:end">معدل الرفض</th><th scope="col">الحالة</th></tr></thead><tbody>';
   d.vendors.forEach(function(v){
     h += '<tr' + (v.flagged ? ' style="background:#fdf0ef"' : '') + '><td>' + esc(v.vendorName || v.vendorId) + '</td>'
       + '<td style="text-align:end">' + esc(String(v.decisions)) + '</td>'
@@ -43942,7 +44049,7 @@ var WRC_KIND_AR = {subscription:'اشتراك متأخر', installment:'باقي
 function wrcItemsTable(title, items, emptyText){
   var h = '<h4 style="margin:18px 0 6px">' + esc(title) + '</h4>';
   if(!items || !items.length) return h + '<div class="empty">' + esc(emptyText) + '</div>';
-  h += '<div class="table-wrap"><table class="tbl"><thead><tr><th>النوع</th><th>البيان</th><th>المدين</th><th>الدائن</th><th>تاريخ الاستحقاق</th><th>الحالة</th><th>المبلغ</th></tr></thead><tbody>';
+  h += '<div class="table-wrap"><table class="tbl"><caption class="small muted" style="text-align:right;padding:6px 0">'+esc(title)+'</caption><thead><tr><th scope="col">النوع</th><th scope="col">البيان</th><th scope="col">المدين</th><th scope="col">الدائن</th><th scope="col">تاريخ الاستحقاق</th><th scope="col">الحالة</th><th scope="col">المبلغ</th></tr></thead><tbody>';
   items.forEach(function(it){
     h += '<tr><td>' + esc(WRC_KIND_AR[it.kind] || it.kind) + '</td><td>' + esc(it.label || '') + (it.ref ? ' <span class="muted">(' + esc(it.ref) + ')</span>' : '') + '</td><td>' + esc(it.debtorName || '—') + '</td><td>' + esc(it.creditorName || '—') + '</td><td>' + esc(it.dueDate || '—') + '</td><td>' + wrcStatusBadge(it.status) + '</td><td><b>' + esc(egp(it.amount)) + '</b></td></tr>';
   });
@@ -44202,13 +44309,13 @@ function adminBudgetCashflow(){
   }
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin-top:0">الجدول اليومي <button class="btn btn-soft btn-sm" onclick="wcfToggleWeekly()">' + (st.weekly ? 'عرض يومي' : 'عرض أسبوعي') + '</button></h3>';
   if(st.weekly){
-    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الأسبوع (من الاثنين)</th><th>الداخل</th><th>الخارج</th><th>الصافي</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">التدفق النقدي الأسبوعي: الداخل والخارج والصافي</caption><thead><tr><th scope="col">الأسبوع (من الاثنين)</th><th scope="col">الداخل</th><th scope="col">الخارج</th><th scope="col">الصافي</th></tr></thead><tbody>';
     (d.weekly || []).forEach(function(w){
       h += '<tr><td>' + esc(w.weekStart) + '</td><td>' + fmt(Number(w.in || 0)) + '</td><td>' + fmt(Number(w.out || 0)) + '</td><td style="font-weight:700;color:' + (Number(w.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(w.net || 0)) + '</td></tr>';
     });
     h += '</tbody></table></div>';
   } else {
-    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ</th><th>الداخل</th><th>الخارج</th><th>الصافي</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">التدفق النقدي اليومي: الداخل والخارج والصافي</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الداخل</th><th scope="col">الخارج</th><th scope="col">الصافي</th></tr></thead><tbody>';
     (d.series || []).forEach(function(r){
       h += '<tr><td>' + esc(r.date) + '</td><td>' + fmt(Number(r.in || 0)) + '</td><td>' + fmt(Number(r.out || 0)) + '</td><td style="font-weight:700;color:' + (Number(r.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(r.net || 0)) + '</td></tr>';
     });
@@ -44221,7 +44328,7 @@ function adminBudgetCashflow(){
     + '<p class="small muted" style="margin-top:0">الإيرادات القادمة اشتراكات مستحقة أو قرب استحقاقها (تاريخ الاستحقاق = نهاية الاشتراك الحالي، والمبلغ = سعر الباقة الشهري). المصروفات القادمة 0 — لا مصروفات مسجلة للمستقبل في النظام اليوم.</p>'
     + '<div class="fin-cards" style="margin:12px 0"><div class="fin-card"><div class="small muted">إيرادات متوقعة</div><div style="font-size:20px;font-weight:700;color:green">' + fmt(Number(f.inTotal || 0)) + ' ج.م</div></div><div class="fin-card"><div class="small muted">مصروفات متوقعة</div><div style="font-size:20px;font-weight:700;color:#b3261e">' + fmt(Number(f.outTotal || 0)) + ' ج.م</div></div><div class="fin-card"><div class="small muted">صافي متوقع</div><div style="font-size:20px;font-weight:700;color:' + (Number(f.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(f.net || 0)) + ' ج.م</div></div></div>';
   if((f.in || []).length){
-    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>النشاط</th><th>تاريخ الاستحقاق</th><th>المبلغ</th><th>الحالة</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">المستحقات المتوقعة خلال ثلاثين يومًا</caption><thead><tr><th scope="col">النشاط</th><th scope="col">تاريخ الاستحقاق</th><th scope="col">المبلغ</th><th scope="col">الحالة</th></tr></thead><tbody>';
     (f.in || []).forEach(function(r){
       h += '<tr><td>' + esc(r.vendorName || '') + '</td><td>' + esc(r.dueDate || '') + '</td><td>' + fmt(Number(r.amount || 0)) + '</td><td>' + (r.status === 'overdue' ? 'مستحق الآن' : 'قرب استحقاقه') + '</td></tr>';
     });
@@ -44305,7 +44412,7 @@ function wfinLinesTableHTML(lines, opts){
        تتطابق لطلب بكوبون: البضاعة (قبل الخصم) + التوصيل ≠ الإجمالي
        (بعد الخصم). عمود «خصم» يفصّلها: البضاعة − الخصم + التوصيل
        = الإجمالي. */
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>خصم</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">سطور العمليات المالية بالتفصيل</caption><thead><tr><th scope="col">التاريخ والوقت</th><th scope="col">رقم الطلب/الحجز</th><th scope="col">الصنف</th>' + (opts.hideVendor ? '' : '<th scope="col">النشاط</th>') + (opts.hideCustomer ? '' : '<th scope="col">من / إلى</th>') + '<th scope="col">الكمية</th><th scope="col">البضاعة</th><th scope="col">خصم</th><th scope="col">التوصيل</th><th scope="col">الإجمالي</th>' + (opts.showFee ? '<th scope="col">أجر التوصيل</th>' : '') + '<th scope="col">الحالة</th><th scope="col">المسار</th><th scope="col">مدفوع</th><th scope="col">مورَّد</th><th scope="col">معلّق</th><th scope="col">مسترد</th></tr></thead><tbody>';
   shown.forEach(function(l){
     h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + ltr(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
@@ -44358,7 +44465,7 @@ function wfinAggTableHTML(title, rows, kind){
      المسددة للمالك عن عمود «اشتراك» (كانت تُجمع فيه خطأً). */
   var extra = (kind === 'vendor' || kind === 'section');
   var extraNet = (kind === 'vendor'); // صافي المبيعات: للتاجر بس — صفوف «حسب القسم» بلا netSales من الخادم.
-  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : (kind === 'section' ? 'القسم' : 'اليوم'))) + '</th><th>السطور</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th>' + (extraNet ? '<th>صافي المبيعات</th>' : '') + (extra ? '<th>عمولة</th><th>الإجمالي</th><th>اشتراك</th><th>عمولة مسددة</th><th>إعلانات</th>' : '') + '</tr></thead><tbody>';
+  var h = '<div class="sec-head"><h2>' + esc(title) + '</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">'+esc(title)+'</caption><thead><tr><th scope="col">' + (kind === 'vendor' ? 'النشاط' : (kind === 'customer' ? 'العميل' : (kind === 'section' ? 'القسم' : 'اليوم'))) + '</th><th scope="col">السطور</th><th scope="col">مدفوع</th><th scope="col">مورَّد</th><th scope="col">معلّق</th><th scope="col">مسترد</th>' + (extraNet ? '<th scope="col">صافي المبيعات</th>' : '') + (extra ? '<th scope="col">عمولة</th><th scope="col">الإجمالي</th><th scope="col">اشتراك</th><th scope="col">عمولة مسددة</th><th scope="col">إعلانات</th>' : '') + '</tr></thead><tbody>';
   var tp = 0, ts = 0, th = 0, tr = 0, tn = 0, tc = 0, tg = 0, tsub = 0, tad = 0, tcp = 0, tpo = 0, tpc = 0, tho = 0, thc = 0;
   rows.forEach(function(r){
     tp += Number(r.paid || 0); ts += Number(r.supplied || 0); th += Number(r.hold || 0); tr += Number(r.refunded || 0); tn += Number(r.netSales || 0); tc += Number(r.commission || 0); tg += Number(r.gross || 0); tsub += Number(r.subscription || 0); tad += Number(r.adRevenue || 0); tcp += Number(r.commissionPaid || 0); tpo += Number(r.paidOnline || 0); tpc += Number(r.paidCash || 0); tho += Number(r.holdOnline || 0); thc += Number(r.holdCash || 0);
@@ -44371,7 +44478,7 @@ function wfinByProductHTML(rows){
   var h = '<div class="sec-head"><h2>متابعة المبيعات — المباع من كل منتج</h2><span class="line"></span></div>';
   if(!rows || !rows.length) return h + '<div class="empty">لا توجد مبيعات مسجلة في هذه الفترة.</div>';
   var ts = 0, ta = 0;
-  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>المنتج</th><th>النشاط</th><th>الكمية المباعة</th><th>قيمة المباع</th></tr></thead><tbody>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">المبيعات حسب المنتج</caption><thead><tr><th scope="col">المنتج</th><th scope="col">النشاط</th><th scope="col">الكمية المباعة</th><th scope="col">قيمة المباع</th></tr></thead><tbody>';
   rows.forEach(function(r){
     ts += Number(r.sold || 0); ta += Number(r.amount || 0);
     h += '<tr><td><b>' + esc(r.name || '—') + '</b></td><td>' + esc(r.vendorName || '—') + '</td><td>' + fmt(Number(r.sold || 0)) + '</td><td><b>' + egp(Number(r.amount || 0)) + '</b></td></tr>';
@@ -44395,7 +44502,7 @@ function wfinApprovalsHTML(approvals){
   if(__wfinApprPage >= pages) __wfinApprPage = pages - 1;
   var page = approvals.slice(__wfinApprPage * pageSize, (__wfinApprPage + 1) * pageSize);
   h += '<p class="small muted" style="margin:0 0 8px">المعروض: ' + fmt(approvals.length) + ' اعتماد — صفحة ' + fmt(__wfinApprPage + 1) + ' من ' + fmt(pages) + '</p>';
-  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الوقت</th><th>الموظف</th><th>الدور</th><th>الإجراء</th><th>المورد</th></tr></thead><tbody>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">اعتمادات الموظفين: من وافق ومتى</caption><thead><tr><th scope="col">الوقت</th><th scope="col">الموظف</th><th scope="col">الدور</th><th scope="col">الإجراء</th><th scope="col">المورد</th></tr></thead><tbody>';
   page.forEach(function(a){
     h += '<tr><td>' + esc(a.time ? w3FmtCairo(a.time) : '—') + '</td><td><b>' + esc(a.actorName || '—') + '</b></td><td>' + esc(a.actorRole || '—') + '</td><td>' + esc(a.action || '—') + '</td><td>' + esc(a.resourceName || '') + '</td></tr>';
   });
@@ -44410,7 +44517,7 @@ function wfinCostsByCategoryHTML(rows){
   if(!rows || !rows.length) return h + '<div class="empty">لا توجد تكاليف مصنّفة في هذه الفترة.</div>';
   var total = 0, count = 0;
   rows.forEach(function(r){ total += Number(r.total || 0); count += Number(r.count || 0); });
-  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الفئة</th><th>عدد المصروفات</th><th>الإجمالي</th></tr></thead><tbody>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">التكاليف حسب فئة المصروف</caption><thead><tr><th scope="col">الفئة</th><th scope="col">عدد المصروفات</th><th scope="col">الإجمالي</th></tr></thead><tbody>';
   rows.forEach(function(r){ h += '<tr><td><b>' + esc(r.categoryName || '—') + '</b></td><td>' + fmt(Number(r.count || 0)) + '</td><td><b>' + egp(Number(r.total || 0)) + '</b></td></tr>'; });
   h += '<tr><td><b>الإجمالي</b></td><td><b>' + fmt(count) + '</b></td><td><b>' + egp(total) + '</b></td></tr>';
   return h + '</tbody></table></div>';
@@ -44421,7 +44528,7 @@ function wfinCostsHTML(view){
   if(st.costsErr) return h + '<div class="empty">ماقدرناش نحمّل التكاليف من المنصة.</div>';
   if(!st.costs) return h + '<div class="empty">جاري تحميل التكاليف…</div>';
   if(st.costs.length){
-    h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ</th><th>الفئة</th><th>البيان</th><th>المبلغ</th><th>الإيصال</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تكاليف المنصة بالتفصيل</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">الإيصال</th></tr></thead><tbody>';
     st.costs.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.categoryName || 'غير مصنّف') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td><td>' + (c.receiptUrl ? '<a href="' + esc(c.receiptUrl) + '" target="_blank" rel="noopener">عرض</a>' : '—') + '</td></tr>'; });
     h += '</tbody></table></div>';
   } else h += '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة.</div>';
@@ -44465,7 +44572,7 @@ function wfinLedgerHTML(view){
   if(st.ledgerTruncated) h += '<p class="small muted" style="margin:0 0 8px">عرض ' + fmt(st.ledger.length) + ' من أصل ' + fmt(st.ledgerTotal) + ' عملية — توجد حركات أقدم.</p>';
   /* زر تصدير الدفتر: يظهر بس حين حُمّل الدفتر فعلًا — لا زر بلا بيانات. */
   h += '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green btn-sm" onclick="wfinExportLedger(\'' + view + '\')">تصدير الدفتر كملف CSV</button></div>';
-  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>الاتجاه</th><th>المرجع</th></tr></thead><tbody>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">دفتر العمليات المالية</caption><thead><tr><th scope="col">التاريخ والوقت</th><th scope="col">النوع</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">الاتجاه</th><th scope="col">المرجع</th></tr></thead><tbody>';
   st.ledger.forEach(function(e){
     h += '<tr><td>' + esc((e.date || '') + (e.time ? ' ' + e.time : '')) + '</td><td>' + esc(e.kind || '—') + '</td><td>' + esc(e.label || '—') + '</td><td><b>' + egp(Number(e.amount || 0)) + '</b></td><td>' + (e.direction === 'out' ? 'خارج' : 'داخل') + '</td><td>' + esc(e.ref || '') + '</td></tr>';
   });
@@ -44679,7 +44786,7 @@ function wfinBudgetCostsHTML(st){
     return true;
   });
   if(!rows.length) return h + '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة — إجمالي التكاليف في المصروفات أعلاه ' + egp(0) + ' إن كان التقرير صفرًا، وإلا فهو من التقرير نفسه.</div>';
-  h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ</th><th>البيان</th><th>المبلغ</th></tr></thead><tbody>';
+  h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تفصيل التكاليف في الفترة</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">البيان</th><th scope="col">المبلغ</th></tr></thead><tbody>';
   rows.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td></tr>'; });
   return h + '</tbody></table></div><p class="small muted" style="margin:6px 0 0">مجموع التكاليف المعروضة هنا يجب أن يساوي سطر «تكاليف المنصة» في المصروفات أعلاه — كلاهما من الفترة نفسها.</p>';
 }
@@ -44711,7 +44818,7 @@ function adminBudgetPL(){
     + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || 'budget') + '</p></section>';
   /* الإيرادات — عمولة التجار سطر إيراد (دخل للمنصة، جزء من
      «المدفوعات المؤكدة» أعلاه فلا تُضاف مرة ثانية). */
-  h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>البند</th><th style="text-align:end">المبلغ</th></tr></thead><tbody>'
+  h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">إيرادات الفترة حسب البند</caption><thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">المبلغ</th></tr></thead><tbody>'
     + budgetPLRowHTML('مدفوعات مؤكدة', pl.paid, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة بس، لا المبالغ غير المسددة')
     + budgetPLRowHTML('عمولة التجار المستحقة', pl.vendorCommission, 'دخل للمنصة — طالعة من التاجر وداخلة عندي؛ جزء من «مدفوعات مؤكدة» أعلاه فلا تُضاف مرة ثانية')
     + budgetPLRowHTML('اشتراكات', pl.subscription, 'مدفوعات اشتراكات مؤكدة في الفترة')
@@ -44720,7 +44827,7 @@ function adminBudgetPL(){
     + '</tbody></table></div>';
   /* المصروفات — سطر العمولة الوحيد هنا عمولة الموظفين (إحالة)؛
      عمولة التجار دخل فهي في الإيرادات أعلاه لا هنا. */
-  h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>البند</th><th style="text-align:end">المبلغ</th></tr></thead><tbody>'
+  h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مصروفات الفترة حسب البند</caption><thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">المبلغ</th></tr></thead><tbody>'
     + budgetPLRowHTML('عمولة موظفين (إحالة)', pl.employeeCommission, 'مصروف على المنصة — عمولة الموظف اللي جاب التاجر، المتراكمة في الفترة')
     + budgetPLRowHTML('مسترد', pl.refunded, 'استردادات معتمدة في الفترة')
     + budgetPLRowHTML('تكاليف المنصة', pl.costs, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيلها أدناه')
@@ -44757,9 +44864,9 @@ function wfinCourierTasksHTML(){
   });
   var h = '<div class="sec-head"><h2>مهامي — مهامك أنت بس</h2><span class="line"></span><p>' + list.length + ' مهمة</p></div>'
     + '<div class="tabs" style="margin-bottom:10px">'
-    + '<button class="tab-btn' + (f === 'all' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'all\';render()">الكل (' + mine.length + ')</button>'
-    + '<button class="tab-btn' + (f === 'active' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'active\';render()">نشطة (' + mine.filter(function(d){ return ['accepted', 'picked_up', 'on_way'].indexOf(d.status) > -1; }).length + ')</button>'
-    + '<button class="tab-btn' + (f === 'done' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'done\';render()">مكتملة (' + mine.filter(function(d){ return d.status === 'delivered'; }).length + ')</button>'
+    + '<button class="tab-btn' + (f === 'all' ? ' active' : '') + '"' + (f === 'all' ? ' aria-current="true"' : '') + ' data-focus-key="wfin-courier-all" onclick="WFIN_COURIER_FILTER=\'all\';render()">الكل (' + mine.length + ')</button>'
+    + '<button class="tab-btn' + (f === 'active' ? ' active' : '') + '"' + (f === 'active' ? ' aria-current="true"' : '') + ' data-focus-key="wfin-courier-active" onclick="WFIN_COURIER_FILTER=\'active\';render()">نشطة (' + mine.filter(function(d){ return ['accepted', 'picked_up', 'on_way'].indexOf(d.status) > -1; }).length + ')</button>'
+    + '<button class="tab-btn' + (f === 'done' ? ' active' : '') + '"' + (f === 'done' ? ' aria-current="true"' : '') + ' data-focus-key="wfin-courier-done" onclick="WFIN_COURIER_FILTER=\'done\';render()">مكتملة (' + mine.filter(function(d){ return d.status === 'delivered'; }).length + ')</button>'
     + '</div>';
   if(!list.length) return h + '<div class="empty">لا توجد مهام في هذا الفلتر بعد.</div>';
   /* F32 (search-export) مسترجعة: بحث داخل «مهامي» — برقم الطلب أو اسم
