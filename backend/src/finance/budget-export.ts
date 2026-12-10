@@ -39,10 +39,10 @@ export function csvBuild(rows: unknown[][]): string {
 /** تسميات أنواع السطور والدفتر بالعربية — نفس ألفاظ الواجهة. */
 export const REPORT_KIND_AR: Record<string, string> = {
   order: 'طلب', booking: 'حجز', delivery: 'توصيل',
-  subscription: 'اشتراك', ad: 'إعلان',
+  subscription: 'اشتراك', commission: 'عمولة مسددة', ad: 'إعلان',
 };
 export const LEDGER_KIND_AR: Record<string, string> = {
-  receipt: 'إيصال مؤكد', subscription: 'اشتراك/عمولة مسددة',
+  receipt: 'إيصال مؤكد', subscription: 'اشتراك مسدد', commission: 'عمولة مسددة',
   ad: 'إعلان مدفوع', refund: 'استرداد معتمد',
   cost: 'تكلفة', order: 'تحصيل نقدي',
 };

@@ -219,7 +219,7 @@ interface FinanceScope {
 }
 
 export interface ReportLine extends LineMoney {
-  kind: 'order' | 'booking' | 'delivery' | 'subscription' | 'ad';
+  kind: 'order' | 'booking' | 'delivery' | 'subscription' | 'commission' | 'ad';
   no: string;
   date: string;
   time: string;
@@ -1002,9 +1002,14 @@ export class FinanceService {
         lines.push({
           paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, netSales: 0,
           gross: round2(Number(sp.amount)),
-          kind: 'subscription', subKind: sp.kind, no: `SUB-${sp.id.slice(0, 8)}`,
+          // F32 subs-commission: العمولة المسددة نوعها commission
+          // ورقمها COM- واسمها «عمولة مسددة» — مش سطر اشتراك.
+          kind: sp.kind === 'commission' ? 'commission' : 'subscription', subKind: sp.kind,
+          no: `${sp.kind === 'commission' ? 'COM' : 'SUB'}-${sp.id.slice(0, 8)}`,
           date: dayStr(sp.paidAt) ?? '', time: timeStr(sp.paidAt),
-          item: `اشتراك شهري — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`,
+          item: sp.kind === 'commission'
+            ? `عمولة مسددة — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`
+            : `اشتراك شهري — ${vendorById.get(sp.vendorId)?.nameAr ?? 'نشاط'}`,
           vendorId: sp.vendorId, vendorName: vendorById.get(sp.vendorId)?.nameAr ?? null,
           customerId: null, customerName: null, customerPhone: null,
           quantity: 1, amount: round2(Number(sp.amount)),
@@ -1250,7 +1255,7 @@ export class FinanceService {
       row.refunded = round2(row.refunded + l.refunded);
       row.commission = round2(row.commission + l.commission);
       row.gross = round2(row.gross + l.gross);
-      if (l.kind === 'subscription') {
+      if (l.kind === 'subscription' || l.kind === 'commission') {
         // عمود «اشتراك» = الاشتراكات الشهرية فقط؛ العمولة المسددة
         // للمالك لها عمودها «عمولة مسددة» — كانت تُجمع هنا خطأً
         // فتخالف totals.subscription.
@@ -1368,7 +1373,7 @@ export class FinanceService {
       row.paidCash = round2(row.paidCash + (l.paidCash ?? 0));
       row.holdOnline = round2(row.holdOnline + (l.holdOnline ?? 0));
       row.holdCash = round2(row.holdCash + (l.holdCash ?? 0));
-      if (l.kind === 'subscription') {
+      if (l.kind === 'subscription' || l.kind === 'commission') {
         if (l.subKind === 'commission') row.commissionPaid = round2(row.commissionPaid + l.gross);
         else row.subscription = round2(row.subscription + l.gross);
       }
@@ -1472,6 +1477,10 @@ export class FinanceService {
       gross: totals.gross,
       byVendorGross: round2(byVendor.reduce((s, r) => s + r.gross, 0)),
       bySectionGross: round2(bySection.reduce((s, r) => s + r.gross, 0)),
+      // F32 subs-commission: أعمدة الاشتراك/العمولة المسددة في
+      // byVendor تتطابق مع totals (العمولة مش فلوس اشتراك أبدًا).
+      byVendorSubscription: round2(byVendor.reduce((s, r) => s + r.subscription, 0)),
+      byVendorCommissionPaid: round2(byVendor.reduce((s, r) => s + r.commissionPaid, 0)),
     };
     return {
       from: range.from, to: range.to,
@@ -1550,7 +1559,7 @@ export class FinanceService {
       // قسم «المالية والتسويات» الدفتر نفسه (GET /finance/ledger)
       // بأعمدته كاملة (رقم العملية/النشاط) بدل مصدره القديم.
       id: string; vendorId: string | null;
-      date: string; time: string; kind: 'receipt' | 'subscription' | 'ad' | 'refund' | 'cost' | 'order';
+      date: string; time: string; kind: 'receipt' | 'subscription' | 'commission' | 'ad' | 'refund' | 'cost' | 'order';
       label: string; amount: number; direction: 'in' | 'out'; ref: string | null; actorName: string | null;
       // S4 — the confirmed receipt's reference number + payment
       // method as structured fields (the label already carried the
@@ -1618,7 +1627,7 @@ export class FinanceService {
         push({
           id: sp.id, vendorId: sp.vendorId,
           date: dayStr(sp.paidAt) ?? '', time: timeStr(sp.paidAt),
-          kind: 'subscription',
+          kind: sp.kind === 'commission' ? 'commission' : 'subscription',
           label: sp.kind === 'commission'
             ? `عمولة مسددة — ${vById.get(sp.vendorId)?.nameAr ?? ''}`
             : `اشتراك شهري مسدد — ${vById.get(sp.vendorId)?.nameAr ?? ''}`,
