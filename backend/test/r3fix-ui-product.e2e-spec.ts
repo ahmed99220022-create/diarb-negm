@@ -12,6 +12,8 @@
 //   same key + changed items/note/address/coupon = Arabic 409 and
 //   no new order/stock move; cancelled key same content returns
 //   the cancelled original, changed content 409; open request too.
+// R3-D305: refund-over-cap (and adjacent refund/receipt money
+//   rejections) are Arabic, naming the remaining refundable amount.
 // (R3-D501/D502 are frontend-only: src/r3fix-ui-product-frontend.spec.ts)
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
@@ -54,7 +56,7 @@ async function freshUser(name: string) {
   return { id: r.body.id as string, phone, token: v.body.token as string, name };
 }
 
-describe('R3 F3 UI/product — D302/D303/D304/D503 over HTTP', () => {
+describe('R3 F3 UI/product — D302/D303/D304/D305/D503 over HTTP', () => {
   let admin = '';
   let cats: Record<string, string> = {};
   let shopOwner: any; let shop: any; let product: any; let product2: any;
@@ -280,5 +282,65 @@ describe('R3 F3 UI/product — D302/D303/D304/D503 over HTTP', () => {
     const changedPhone = await req('POST', '/orders/open-request', customer.token,
       { ...body, deliveryPhone: '01110000001' });
     expect(changedPhone.status).toBe(409);
+  });
+
+  it('D305: refund over cap + receipt amount mismatch + uncollected refund reject in Arabic', async () => {
+    const pd = await req('PATCH', `/vendors/${shop.id}/payment-details`, shopOwner.token, {
+      paymentDetails: { instapay: 'r3f3@instapay', instapayName: 'تاجر إصلاح الواجهة' },
+      enabledPaymentMethods: ['instapay', 'cash_on_delivery'],
+    });
+    expect([200, 201]).toContain(pd.status);
+    const o = await req('POST', '/orders', customer.token, {
+      vendorId: shop.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'pickup', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(o.status);
+    const total = Number(o.body.total);
+    expect(total).toBeGreaterThan(0);
+
+    // مبلغ إيصال غلط: رفض عربي يسمي المستحق (مش إنجليزي).
+    const badReceipt = await req('POST', `/orders/${o.body.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `R3F3-BAD-${Date.now()}`, amount: total + 5,
+    });
+    expect(badReceipt.status).toBe(400);
+    expect(msgOf(badReceipt)).toContain('مبلغ الإيصال لازم يساوي');
+    expect(msgOf(badReceipt)).not.toContain('Receipt amount must');
+
+    const receipt = await req('POST', `/orders/${o.body.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `R3F3-${Date.now()}`,
+      amount: Number(o.body.amountDueOnline ?? total),
+    });
+    expect([200, 201]).toContain(receipt.status);
+    const confirm = await req('POST', `/orders/${o.body.id}/confirm-payment`, shopOwner.token, {});
+    expect([200, 201]).toContain(confirm.status);
+
+    // فوق السقف: رفض عربي يسمي الباقي القابل للاسترداد، بلا حركة مال.
+    const over = await req('POST', `/orders/${o.body.id}/refund`, admin,
+      { amount: total + 100, reason: 'اختبار سقف الاسترداد' });
+    expect(over.status).toBe(400);
+    expect(msgOf(over)).toContain('مبلغ الاسترداد لازم يكون أكبر من صفر');
+    expect(msgOf(over)).toContain(`(${total} جنيه)`);
+    expect(msgOf(over)).not.toContain('Refund amount must');
+    const zero = await req('POST', `/orders/${o.body.id}/refund`, admin, { amount: 0 });
+    expect(zero.status).toBe(400);
+    expect(msgOf(zero)).toContain('مبلغ الاسترداد لازم يكون أكبر من صفر');
+
+    // استرداد جزئي صحيح ما زال يعمل بعد الرفضين.
+    const ok = await req('POST', `/orders/${o.body.id}/refund`, admin,
+      { amount: 10, reason: 'استرداد جزئي اختبار' });
+    expect([200, 201]).toContain(ok.status);
+    // والسقف الجديد بعد الجزئي يسمي الباقي الأصغر.
+    const over2 = await req('POST', `/orders/${o.body.id}/refund`, admin,
+      { amount: total, reason: 'اختبار سقف بعد جزئي' });
+    expect(over2.status).toBe(400);
+    expect(msgOf(over2)).toContain(`(${total - 10} جنيه)`);
+
+    // طلب COD لسه ما اتحصّلش: رفض الاسترداد عربي برضه.
+    const cod = await req('POST', '/orders', customer.token, orderBody());
+    expect([200, 201]).toContain(cod.status);
+    const codRefund = await req('POST', `/orders/${cod.body.id}/refund`, admin, { amount: 10 });
+    expect(codRefund.status).toBe(400);
+    expect(msgOf(codRefund)).toContain('مفيهوش مبلغ محصّل يتسترد');
+    expect(msgOf(codRefund)).not.toContain('only paid orders');
   });
 });
