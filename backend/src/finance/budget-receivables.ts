@@ -275,7 +275,7 @@ export interface PendingRefundInput {
  *  (المُسوّى والمرفوض خارجها). العمر للعرض فقط: لا يوجد موعد
  *  تعاقدي للاسترداد على main (فرع دورة الاسترداد يملك المواعيد). */
 export function pendingRefundItem(r: PendingRefundInput): ReceivableItem | null {
-  if (!['pending', 'approved', 'cash_pending_admin'].includes(r.status)) return null;
+  if (!['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(r.status)) return null;
   const amount = round2(Number(r.amount) || 0);
   if (!(amount > 0)) return null;
   const since = dayKey(r.createdAt) ?? r.today;

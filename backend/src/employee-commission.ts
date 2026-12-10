@@ -4,7 +4,12 @@
 //
 // القواعد (من المواصفة):
 // - المنفذ = طلبات بحالة مباعة (نفس تعريف التقارير المالية
-//   isSoldOrderStatus: مؤكد/تحضير/مع المندوب/في الطريق/تم التسليم).
+//   isSoldOrderStatus: مؤكد/تحضير/مع المندوب/في الطريق/تم التسليم)
+//   وبمبلغ المحصّل فعلًا (تدقيق 2026-12-10: العمولة على المحصّل
+//   بس — طلب مؤكد لسه ما اتدفعش أو COD لسه ما اتسلّمش عمولته صفر
+//   لحد ما يتحصّل، والجزئي المسترد أساسه المستلم الأصلي ثم يُخصم
+//   المسترد مرة واحدة). المتصل يمرر total = المحصّل عبر
+//   employeeOrderCollected أدناه.
 // - المعلّق = بانتظار تأكيد الدفع أو جديد — يُعرض لوحده ولا يدخل
 //   في الصافي. الملغي لا يُحسب في أي عمود.
 // - المسترد = الاستردادات المعتمدة فقط (المتصل يصفّيها).
@@ -14,7 +19,7 @@
 //   تغيير النسبة يسري من تاريخه لقدام مش بأثر رجعي.
 // - المبلغ المحسوب هو total الطلب (مال التاجر فقط — رسوم التوصيل
 //   كاش للمندوب ولا تدخل).
-import { isSoldOrderStatus, round2 } from './finance/finance-buckets';
+import { isSoldOrderStatus, round2, orderMoney } from './finance/finance-buckets';
 
 /** سجل نسبة: النسبة + تاريخ سريانها. */
 export interface CommissionRateRow {
@@ -148,4 +153,26 @@ export function computeEmployeeCommission(
     ratesUsed,
     perVendor,
   };
+}
+
+/** المحصّل فعلًا من طلب واحد (أساس عمولة الموظف): نفس orderMoney
+ *  في التقارير — مدفوع أونلاين بإجماليه الأصلي (لقطة الاسترداد
+ *  الجزئي)، وكاش عند التسليم، وغيره صفر. */
+export function employeeOrderCollected(o: {
+  status: string;
+  paymentMethod?: string | null;
+  paymentStatus: string;
+  total: number;
+  subtotal?: number;
+  cashOnDeliveryFee?: number;
+  originalTotal?: number | null;
+}): number {
+  return orderMoney({
+    status: o.status, paymentMethod: o.paymentMethod ?? null,
+    paymentStatus: o.paymentStatus, total: Number(o.total),
+    subtotal: Number(o.subtotal ?? o.total),
+    cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? 0),
+    approvedRefundAmount: 0, commissionRate: 0, commissionAccrues: false,
+    paidTotal: o.originalTotal ?? undefined,
+  }).paid;
 }

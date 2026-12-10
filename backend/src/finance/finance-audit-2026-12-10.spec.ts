@@ -1,0 +1,181 @@
+// تدقيق صحة أرقام التقارير المالية (2026-12-10): سيناريو بمبالغ
+// معروفة على ستاك تجريبي أظهر أرقامًا لا تطابق القاعدة — الاختبارات
+// هنا تثبت الإصلاحات بمستودعات وهمية بلا قاعدة بيانات:
+//  1) الدفتر/التدفق: كاش في الموقع + كاش حجوزات + شركات توصيل.
+//  2) حساب التاجر: الاسترداد الجزئي لا يُخصم مرتين.
+//  3) العمولة المستحقة (people): لقطة + نسبة عامة + تأجير سيارات.
+//  4) كشف العمولة الشهري: لا تكرار للرصيد كل شهر.
+//  5) عمولة الموظف على المحصّل فعلًا بس.
+import { FinanceService } from './finance.module';
+import { PeopleService } from '../people/people.module';
+import { employeeOrderCollected } from '../employee-commission';
+import type { AuthedUser } from '../common';
+
+const owner = { id: 'owner-1', role: 'admin' } as AuthedUser;
+const empty = { find: jest.fn(async () => []) };
+
+function financeSvc(over: Record<string, unknown>) {
+  const svc = Object.create(FinanceService.prototype) as FinanceService;
+  Object.assign(svc, {
+    users: { findOne: jest.fn(async () => ({ id: 'owner-1', role: 'admin' })), find: jest.fn(async () => []) },
+    receipts: empty, orders: empty, bookings: empty, subPayments: empty,
+    vendors: empty, adPayments: empty, ads: empty, refunds: empty,
+    deliveries: empty, costs: empty, expenseCats: empty,
+    companyPayments: empty, companies: empty,
+    ...over,
+  });
+  return svc;
+}
+
+describe('الدفتر — تحصيلات كاش كانت غائبة (تدقيق 2026-12-10)', () => {
+  it('cash_on_site + كاش حجز + اشتراك/عمولة شركة توصيل كلها داخل', async () => {
+    const at = new Date('2026-12-06T10:00:00+02:00');
+    const svc = financeSvc({
+      orders: {
+        find: jest.fn(async (q: any) => {
+          const wheres = Array.isArray(q.where) ? q.where : [q.where];
+          if (wheres.some((w: any) => w.paymentMethod === 'cash_on_site')) {
+            return [{ id: 'o1', vendorId: 'v1', orderNumber: 'A2', total: 450, updatedAt: at }];
+          }
+          return [];
+        }),
+      },
+      bookings: {
+        find: jest.fn(async () => [
+          { id: 'b1', vendorId: 'v2', bookingNumber: 'D2', paidCashAmount: 600, status: 'completed', paidAt: at, balancePaidAt: null, createdAt: at },
+          { id: 'b2', vendorId: 'v2', bookingNumber: 'DX', paidCashAmount: 0, status: 'completed', paidAt: at, balancePaidAt: null, createdAt: at },
+        ]),
+      },
+      companyPayments: {
+        find: jest.fn(async () => [
+          { id: 'cp1', companyId: 'c1', kind: 'subscription', amount: 120, paidAt: at },
+          { id: 'cp2', companyId: 'c1', kind: 'commission', amount: 70, paidAt: at },
+        ]),
+      },
+      companies: { find: jest.fn(async () => [{ id: 'c1', name: 'شركة توصيل' }]) },
+    });
+    const led = await svc.ledger(owner, { from: '2026-12-01', to: '2026-12-31' });
+    const byKind = (k: string) => led.items.filter((r) => r.kind === k).reduce((a, r) => a + r.amount, 0);
+    expect(led.items.reduce((a, r) => a + (r.direction === 'in' ? r.amount : 0), 0)).toBe(450 + 600 + 120 + 70);
+    expect(byKind('order')).toBe(1050);
+    expect(byKind('subscription')).toBe(120);
+    expect(byKind('commission')).toBe(70);
+  });
+});
+
+describe('حساب التاجر — الاسترداد الجزئي مرة واحدة (تدقيق 2026-12-10)', () => {
+  it('طلب 1000 قُلّ إلى 750 ومسترد 250: مبيعات 1000 ورصيد بعد خصم واحد', async () => {
+    const svc = financeSvc({
+      vendors: { find: jest.fn(async () => [{ id: 'v1', nameAr: 'تاجر' }]), findOne: jest.fn(async () => ({ id: 'v1', nameAr: 'تاجر' })) },
+      resources: empty,
+      orders: {
+        find: jest.fn(async () => [{
+          id: 'o1', vendorId: 'v1', status: 'delivered', paymentMethod: 'instapay',
+          paymentStatus: 'paid', total: 750, subtotal: 750, cashOnDeliveryFee: 0,
+        }]),
+      },
+      refunds: {
+        createQueryBuilder: jest.fn(() => {
+          const qb: any = {
+            where: () => qb, andWhere: () => qb,
+            getMany: async () => [{
+              kind: 'order', orderId: 'o1', vendorId: 'v1', amount: 250,
+              originalTotal: 1000, reviewedAt: new Date(), createdAt: new Date(), status: 'approved',
+            }],
+          };
+          return qb;
+        }),
+      },
+    });
+    const acc = await svc.vendorAccount(owner, { vendorId: 'v1' });
+    expect(acc.vendors[0].sales).toBe(1000);
+    expect(acc.vendors[0].returns).toBe(250);
+    expect(acc.vendors[0].accountBalance).toBe(750);
+  });
+});
+
+describe('عمولة الموظف على المحصّل بس (تدقيق 2026-12-10)', () => {
+  it('مؤكد غير مدفوع وCOD قبل التسليم صفر؛ المدفوع والمسلَّم والجزئي بلقطته', () => {
+    expect(employeeOrderCollected({ status: 'confirmed', paymentMethod: 'instapay', paymentStatus: 'receipt_submitted', total: 1000 })).toBe(0);
+    expect(employeeOrderCollected({ status: 'confirmed', paymentMethod: 'cash_on_delivery', paymentStatus: 'pending_cod', total: 800 })).toBe(0);
+    expect(employeeOrderCollected({ status: 'delivered', paymentMethod: 'cash_on_delivery', paymentStatus: 'pending_cod', total: 800 })).toBe(800);
+    expect(employeeOrderCollected({ status: 'delivered', paymentMethod: 'instapay', paymentStatus: 'paid', total: 750, originalTotal: 1000 })).toBe(1000);
+  });
+});
+
+function peopleSvc(over: Record<string, unknown>) {
+  const svc = Object.create(PeopleService.prototype) as PeopleService;
+  Object.assign(svc, over);
+  return svc;
+}
+
+describe('العمولة المستحقة — لقطة/عامة/تأجير (تدقيق 2026-12-10)', () => {
+  it('accrued يطابق finance/report: س لقطة 5%، ف عامة 10%، د تأجير حجوزات', async () => {
+    const vendors = [
+      { id: 'vs', ownerId: 'u1', nameAr: 'س', categoryId: 'cat', revenueModel: 'commission', commissionPercent: 20, commissionExplicit: true },
+      { id: 'vf', ownerId: 'u1', nameAr: 'ف', categoryId: 'cat', revenueModel: 'commission', commissionPercent: 0, commissionExplicit: false },
+      { id: 'vd', ownerId: 'u1', nameAr: 'د', categoryId: 'cat', revenueModel: 'both', commissionPercent: 10, commissionExplicit: true, carsKind: 'rental' },
+    ];
+    const orders = [
+      { id: 'o1', vendorId: 'vs', status: 'delivered', paymentMethod: 'instapay', paymentStatus: 'paid', total: 1000, subtotal: 1000, cashOnDeliveryFee: 0, commissionRateSnapshot: 5, commissionAccruesSnapshot: true },
+      { id: 'o2', vendorId: 'vf', status: 'delivered', paymentMethod: 'instapay', paymentStatus: 'paid', total: 1000, subtotal: 1000, cashOnDeliveryFee: 0, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+    ];
+    const bookings = [
+      { id: 'b1', vendorId: 'vd', status: 'completed', paymentMethod: 'instapay', paymentStatus: 'paid', totalPrice: 1000, paidAmount: 1000, paidOnlineAmount: 1000, paidCashAmount: 0, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+      { id: 'b2', vendorId: 'vd', status: 'completed', paymentMethod: 'cash_on_delivery', paymentStatus: 'paid', totalPrice: 600, paidAmount: 600, paidOnlineAmount: 0, paidCashAmount: 600, commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+      { id: 'b3', vendorId: 'vd', status: 'confirmed', paymentMethod: 'instapay', paymentStatus: 'partially_paid', totalPrice: 900, paidAmount: 300, paidOnlineAmount: 300, paidCashAmount: 0, balanceMethod: 'cash_on_delivery', commissionRateSnapshot: 10, commissionAccruesSnapshot: true },
+    ];
+    const svc = peopleSvc({
+      users: { find: jest.fn(async () => [{ id: 'u1', fullName: 'صاحب' }]) },
+      vendors: {
+        manager: {
+          getRepository: (e: any) => ({
+            find: jest.fn(async () => (e?.name === 'Order' ? orders : e?.name === 'Booking' ? bookings : [{ id: 'cat', nameAr: 'قسم', slug: 'shops' }])),
+          }),
+        },
+      },
+      subs: empty, plans: empty, payments: empty, refunds: empty,
+      walletLedger: empty, priceHistory: empty,
+      appConfig: { findOne: jest.fn(async () => ({ value: { percent: 10 } })) },
+    });
+    const rows: any[] = await svc.subscriptionSummariesBatch(vendors as never, null, null);
+    const byId = Object.fromEntries(rows.map((r) => [r.vendorId, r]));
+    expect(byId.vs.commissionAccrued).toBe(50);
+    expect(byId.vs.commissionOwed).toBe(50);
+    expect(byId.vf.commissionAccrued).toBe(100);
+    expect(byId.vf.commissionPercent).toBe(10);
+    expect(byId.vd.commissionAccrued).toBe(190);
+    expect(byId.vd.commissionOwed).toBe(190);
+  });
+});
+
+describe('كشف العمولة الشهري — لا تكرار (تدقيق 2026-12-10)', () => {
+  it('الشهر الثاني بلا مبلغ جديد لا ينشئ كشفًا مكررًا؛ والجديد بس يُكشَّف', async () => {
+    const statements: any[] = [];
+    let owed = 610;
+    const svc = peopleSvc({
+      vendors: { find: jest.fn(async () => [{ id: 'v1', nameAr: 'تاجر', ownerId: 'u1', revenueModel: 'both', status: 'approved' }]) },
+      commissionStatements: {
+        find: jest.fn(async () => statements.filter((s) => s.status === 'pending' || s.status === 'partial')),
+        findOne: jest.fn(async ({ where }: any) => statements.find((s) => s.vendorId === where.vendorId && s.period === where.period) ?? null),
+        create: (x: any) => ({ id: `st-${statements.length + 1}`, paidAmount: 0, status: 'pending', ...x }),
+        save: jest.fn(async (x: any) => { statements.push(x); return x; }),
+      },
+      audit: { create: (x: any) => x, save: jest.fn(async () => ({})) },
+      notify: jest.fn(async () => ({})),
+    });
+    (svc as any).subscriptionSummariesBatch = jest.fn(async () => [{ commissionOwed: owed }]);
+    const nov = await svc.runMonthlyCommissionSettlement('2026-11');
+    expect(nov.created).toBe(1);
+    expect(statements[0].amount).toBe(610);
+    // شهر تانٍ والمستحق زي ما هو (لسه ما دفعش): لا كشف مكرر.
+    const dec = await svc.runMonthlyCommissionSettlement('2026-12');
+    expect(dec.created).toBe(0);
+    expect(statements).toHaveLength(1);
+    // مبيعات جديدة زوّدت المستحق 90: كشف يناير بـ90 بس.
+    owed = 700;
+    const jan = await svc.runMonthlyCommissionSettlement('2027-01');
+    expect(jan.created).toBe(1);
+    expect(statements[1].amount).toBe(90);
+  });
+});

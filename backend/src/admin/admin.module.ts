@@ -2216,7 +2216,7 @@ export class AdminService {
   }): Promise<{
     unfiltered: { total: number; bySection: { cat: string | null; rtype: string | null; n: number }[]; ordersTotal: number; ordersCancelled: number };
     ordersByVendor: { vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[];
-    bookingsByVendor: { vid: string; cat: string; bookings: number; revenue: number }[];
+    bookingsByVendor: { vid: string; cat: string; bookings: number; revenue: number; commissions: number }[];
     ordersByDay: { d: string; orders: number; refunds: number; rx: number }[];
     bookingsByDay: { d: string; rtype: string | null; bookings: number }[];
     refundsOwed: { vid: string; d: string; remaining: number }[];
@@ -2226,11 +2226,23 @@ export class AdminService {
     const hasVendorFilter = f.vendorIds.length > 0;
     const cat = f.categoryId;
     const commissionPctSql = `CASE WHEN v.id IS NULL THEN $7 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END`;
+    // تدقيق 2026-12-10: لقطة الطلب/الحجز تغلب النسبة الحالية (نفس
+    // finance/report) — تغيير النسبة لا يسري بأثر رجعي.
+    const orderPctSql = `CASE WHEN o."commissionRateSnapshot" IS NOT NULL THEN o."commissionRateSnapshot" ELSE (${commissionPctSql}) END`;
+    const bookingPctSql = `CASE WHEN b."commissionRateSnapshot" IS NOT NULL THEN b."commissionRateSnapshot" ELSE (CASE WHEN v.id IS NULL THEN 0 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END) END`;
+    const orderAccruesSql = `CASE WHEN o."commissionAccruesSnapshot" IS NOT NULL THEN o."commissionAccruesSnapshot" ELSE v."revenueModel" IN ('commission', 'both') END`;
+    const bookingAccruesSql = `CASE WHEN b."commissionAccruesSnapshot" IS NOT NULL THEN b."commissionAccruesSnapshot" ELSE v."revenueModel" IN ('commission', 'both') END`;
     // audit-decisions-6 — المحصّل من الطلب (أساس العمولة): المدفوع
     // بإجماليه، وCOD عند التسليم بإجماليه، وغيره صفر — طلب بانتظار
     // الدفع أو بإيصال لسه ما اتأكدش لا عمولة عليه. المسترد صفر
     // دفاعًا (المرتجع لا عمولة عليه أصلًا؛ وصفوفه ملغاة عادةً).
-    const collectedOrderTotalSql = `CASE WHEN o."paymentStatus" = 'refunded' THEN 0 WHEN o."paymentStatus" = 'paid' THEN o.total WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END`;
+    // المحصّل الصافي: المستلم الأصلي (لقطة الجزئي) ناقص الاسترداد
+    // المعتمد — نفس orderMoney. rf = مجمع الاستردادات المعتمدة.
+    const collectedOrderTotalSql = `GREATEST(0, (CASE WHEN o."paymentStatus" = 'refunded' THEN 0 WHEN o."paymentStatus" = 'paid' THEN COALESCE(rf.orig, o.total) WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) - COALESCE(rf.amt, 0))`;
+    const refundJoinSql = (idExpr: string) => `LEFT JOIN (SELECT "orderId", "bookingId", SUM(amount) AS amt, MAX("originalTotal") AS orig FROM refund_requests WHERE status IN ('approved','cash_pending_admin','settled_cash','settled_wallet','settled_customer','disputed') GROUP BY "orderId", "bookingId") rf ON rf.${idExpr}`;
+    // عمولة الحجز (تأجير السيارات): مباع + محصّل صافي (paidAmount −
+    // مسترد) + أونلاين مباشر أو كاش مكتمل — نفس bookingMoney.
+    const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100 ELSE 0 END`;
     const [unfTotal, unfSections, unfOrders] = await Promise.all([
       this.ds.query(`SELECT COUNT(*)::int AS total FROM bookings WHERE status <> 'cancelled'`) as Promise<{ total: number }[]>,
       this.ds.query(
@@ -2263,9 +2275,10 @@ export class AdminService {
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
-                COALESCE(SUM((${collectedOrderTotalSql}) * (${commissionPctSql}) / 100) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS commissions,
+                COALESCE(SUM(CASE WHEN (${orderAccruesSql}) AND (CASE WHEN o."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN o.status = 'delivered' ELSE o."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN (${collectedOrderTotalSql}) * (${orderPctSql}) / 100 ELSE 0 END) FILTER (WHERE o.status IN ('confirmed','preparing','with_courier','on_way','delivered')), 0)::float AS commissions,
                 COALESCE(SUM(CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END), 0)::float AS refunds
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
+         ${refundJoinSql('"orderId" = o.id::text')}
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
          ${rangeTail(orderDay, 'o."vendorId"')}
          GROUP BY o."vendorId", cat`,
@@ -2273,16 +2286,18 @@ export class AdminService {
       ) as Promise<{ vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[]>,
       this.ds.query(
         `SELECT COALESCE(b."vendorId", r."vendorId") AS vid, COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') AS cat,
-                COUNT(*)::int AS bookings, COALESCE(SUM(b."totalPrice"), 0)::float AS revenue
+                COUNT(*)::int AS bookings, COALESCE(SUM(b."totalPrice"), 0)::float AS revenue,
+                COALESCE(SUM(${bookingCommissionSql}), 0)::float AS commissions
          FROM bookings b
          LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
+         ${refundJoinSql('"bookingId" = b.id::text')}
          WHERE b.status <> 'cancelled' AND COALESCE(b."vendorId", r."vendorId") IS NOT NULL
            AND ($6::text IS NULL OR COALESCE(r."categoryId"::text, v."categoryId"::text, 'unknown') = $6::text)
            ${rangeTail('b."date"', 'COALESCE(b."vendorId", r."vendorId")')}
          GROUP BY vid, cat`,
-        [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat],
-      ) as Promise<{ vid: string; cat: string; bookings: number; revenue: number }[]>,
+        [f.from, f.to, hasVendorFilter, f.vendorIds, f.unresolvable, cat, f.globalPct],
+      ) as Promise<{ vid: string; cat: string; bookings: number; revenue: number; commissions: number }[]>,
       this.ds.query(
         `SELECT ${orderDay}::text AS d,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
@@ -2450,6 +2465,7 @@ export class AdminService {
       const row = ensure(b.vid, b.cat);
       row.bookings += b.bookings;
       row.revenue += Number(b.revenue ?? 0);
+      row.commissions += Number(b.commissions ?? 0);
     }
     for (const o of agg.ordersByVendor) {
       const row = ensure(o.vid, o.cat);
@@ -2616,6 +2632,7 @@ export class AdminService {
       row.revenue += Number(b.revenue ?? 0);
       row.bookings += b.bookings;
       row.bookingsAll += b.bookings;
+      row.commissions += Number(b.commissions ?? 0);
     }
     // R35 (D-3) — `refundsOwed`, same definition as bookingsCounts.
     for (const rr of agg.refundsOwed) {
