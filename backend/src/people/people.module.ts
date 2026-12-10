@@ -4409,6 +4409,9 @@ export class PeopleService {
     await this.notify(v.ownerId, 'commission', 'تم تسجيل دفعة العمولة',
       `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
       { vendorId, amount, method, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'commission', 'تم تسجيل دفعة العمولة',
+      `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      { vendorId, amount, method, senderName: 'مالك المنصة' });
     // R35 (S11-D-06) — commission payments were audit + vendor-notice
     // only; the owner (who records the receipt) gets the bell record too.
     await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
@@ -4492,6 +4495,9 @@ export class PeopleService {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
       await this.notify(v.ownerId, 'commission_monthly_due', `كشف عمولة شهر ${period}`,
         `عمولتك عن شهر ${period} مستحقة: ${owed} جنيه لنشاط «${v.nameAr}» — ادفعها بأي من الطرق الأربع وأرسل الإيصال (رقم أو صورة) من تبويب «العمولة»، وسيؤكد المالك الاستلام.`,
+        { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'commission_monthly_due', `كشف عمولة شهر ${period}`,
+        `عمولة شهر ${period} مستحقة: ${owed} جنيه لنشاط «${v.nameAr}».`,
         { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
       notified++;
     }
@@ -5705,6 +5711,22 @@ export class PeopleService {
           { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
       }
     } catch { /* best-effort — الأصلي وصل خلاص */ }
+  }
+  /** فكرة 1 — تسويات/عمولة: نسخة إشعار التاجر لموظفينه النشطين
+   *  اللي معاهم payments.view صراحةً (إشعار مزدوج موظف+تاجر). */
+  private async notifyTeamPaymentsView(
+    vendor: Vendor, type: string, titleAr: string, bodyAr: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      const rows = await this.team.find({ where: { vendorId: vendor.id, status: 'active' } });
+      for (const row of rows) {
+        if (row.userId === vendor.ownerId) continue;
+        if (!Array.isArray(row.permissions) || !row.permissions.includes('payments.view')) continue;
+        await this.notify(row.userId, type, titleAr, bodyAr,
+          { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
+      }
+    } catch { /* نسخة الموظف جهد إضافي */ }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
