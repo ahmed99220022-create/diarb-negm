@@ -348,14 +348,32 @@ describe('R4-D439-1/9 — qty and star buttons have programmatic names', () => {
 
 describe('R4-D439-2 + D436 fold — focus indicators >= 3:1', () => {
   it('search box and fields get a visible focus ring; switch ring strengthened', () => {
-    expect(html).toContain('.search-box:focus-within{outline:3px solid var(--gold);outline-offset:2px}');
+    // الافتراضي أخضر (صفحتا البحث على خلفية فاتحة/داكنة)، والذهبي داخل
+    // hero الداكنة فقط — الذهبي على الفاتح 2.45:1 دون عتبة 3:1 (D439-2).
+    expect(html).toContain(
+      '.search-box:focus-within{outline:3px solid var(--green-600);outline-offset:2px}',
+    );
+    expect(html).toContain(
+      '.hero .search-box:focus-within{outline:3px solid var(--gold);outline-offset:2px}',
+    );
+    // لا قاعدة ذهبية غير مقيدة بـhero تعود (غير مسبوقة بـ'.hero ')
+    expect(html).not.toMatch(
+      /(?<!\.hero )\.search-box:focus-within\{outline:3px solid var\(--gold\)/,
+    );
     expect(html).toContain(
       '.field input:focus-visible,.field select:focus-visible,.field textarea:focus-visible{box-shadow:0 0 0 3px var(--green-600)}',
     );
-    // green-600 على فاتح وداكن، والذهبي على خلفية hero الداكنة
-    expect(contrast(rootVars['green-600'], rootVars['surface'])).toBeGreaterThanOrEqual(3);
-    expect(contrast(darkEffective['green-600'], darkEffective['surface'])).toBeGreaterThanOrEqual(3);
-    expect(contrast(darkEffective['green-600'], darkEffective['bg'])).toBeGreaterThanOrEqual(3);
+    // green-600 الافتراضي ≥3:1 على خلفيتي صفحتي البحث (فاتح وداكن،
+    // صريح ونظام) وعلى سطح الصندوق الأبيض/الداكن
+    for (const vars of [rootVars, lightOverDarkSystem]) {
+      expect(contrast(vars['green-600'], vars['bg'])).toBeGreaterThanOrEqual(3);
+      expect(contrast(vars['green-600'], vars['surface'])).toBeGreaterThanOrEqual(3);
+    }
+    for (const vars of [darkEffective, darkExplicitEffective]) {
+      expect(contrast(vars['green-600'], vars['bg'])).toBeGreaterThanOrEqual(3);
+      expect(contrast(vars['green-600'], vars['surface'])).toBeGreaterThanOrEqual(3);
+    }
+    // الذهبي داخل hero ≥3:1 على طرفي تدرّجها (green-800 إلى green-950)
     expect(contrast(rootVars['gold'], rootVars['green-950'])).toBeGreaterThanOrEqual(3);
     expect(contrast(rootVars['gold'], rootVars['green-800'])).toBeGreaterThanOrEqual(3);
   });
