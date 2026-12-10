@@ -58,6 +58,7 @@ import {
   IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR,
 } from '../order-idempotency';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
+import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
@@ -462,11 +463,11 @@ function coerceFollowUpPrices(v: unknown): number[] | null {
   } else if (Array.isArray(v)) {
     raw = v;
   } else {
-    throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+    throw new BadRequestException('أسعار المتابعة لا يمكن أن تكون سالبة — اكتب أسعارًا صحيحة بالجنيه (صفر يعني متابعة مجانية)');
   }
   const nums = raw.map((p) => (typeof p === 'number' ? p : typeof p === 'string' && p.trim() !== '' ? Number(p.trim()) : NaN));
   if (nums.some((p) => typeof p !== 'number' || !Number.isFinite(p))) {
-    throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+    throw new BadRequestException('أسعار المتابعة لا يمكن أن تكون سالبة — اكتب أسعارًا صحيحة بالجنيه (صفر يعني متابعة مجانية)');
   }
   return nums;
 }
@@ -613,7 +614,7 @@ function validateDoctorSettings(
   if (merged.followUpPrices !== undefined) {
     if (merged.followUpPrices !== null) {
       if (!Array.isArray(merged.followUpPrices) || merged.followUpPrices.some((p) => typeof p !== 'number' || !Number.isFinite(p) || p < 0)) {
-        throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+        throw new BadRequestException('أسعار المتابعة لا يمكن أن تكون سالبة — اكتب أسعارًا صحيحة بالجنيه (صفر يعني متابعة مجانية)');
       }
       out.followUpPrices = [...merged.followUpPrices];
     } else out.followUpPrices = null;
@@ -959,15 +960,18 @@ export class CreateResourceDto {
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?: number | null;
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHour?: number | null;
   @IsString() nameAr!: string;
-  @IsNumber() pricePerUnit!: number;
+  // R4-D461: resource money is never negative (service also enforces
+  // price > 0 except table/lesson, whose price is legitimately 0).
+  @IsNumber({}, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' })
+  @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) pricePerUnit!: number;
   /** Alias for pricePerUnit (the daytime rate) — the booking UI sends
    *  `dayPricePerUnit` (the name the availability endpoint returns), so
    *  the write path accepts it too. ONE price source: pricePerUnit IS the
    *  day rate; there is no second day-price column anywhere. */
-  @IsOptional() @IsNumber() dayPricePerUnit?: number;
-  @IsOptional() @IsNumber() nightPricePerUnit?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) dayPricePerUnit?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) nightPricePerUnit?: number;
   @IsOptional() @IsNumber() nightFromHour?: number;
-  @IsOptional() @IsNumber() depositAmount?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) depositAmount?: number;
   /** R35 — disabled slots, TWO shapes by resource type (see the
    *  BookableResource column): doctor hours as numbers 0–23 (D6),
    *  field hours as "HH:MM" strings (Fields D4). Declared here so
@@ -1001,6 +1005,35 @@ export class CreateResourceDto {
    *  ValidationPipe on create does not strip it before
    *  validateDoctorSettings unwraps it into the flat fields. */
   @IsOptional() doctorSettings?: Record<string, unknown>;
+}
+/** R4-D460: real all-optional DTO for PATCH /resources/:id (was
+ *  Partial<CreateResourceDto> = bypassed the pipe into
+ *  Object.assign(r, rest) — vendorId/id/type were writable).
+ *  type/vendorId/id are deliberately NOT here; categoryId stays so
+ *  the one-section guard can 400 a move. */
+export class UpdateResourceDto {
+  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsString() subtype?: string | null;
+  @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?: number | null;
+  @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHour?: number | null;
+  @IsOptional() @IsString() nameAr?: string;
+  @IsOptional() @IsNumber({}, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' })
+  @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) pricePerUnit?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) dayPricePerUnit?: number | null;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) nightPricePerUnit?: number | null;
+  @IsOptional() @IsNumber() nightFromHour?: number | null;
+  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) depositAmount?: number;
+  @IsOptional() @IsArray() disabledSlots?: Array<string | number> | null;
+  @IsOptional() @IsString() depositRefundPolicy?: string;
+  @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
+  @IsOptional() @IsArray() workingDays?: number[] | null;
+  @IsOptional() @IsArray() daysOff?: string[] | null;
+  @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
+  @IsOptional() @IsArray() followUpPrices?: number[] | null;
+  @IsOptional() followupCount?: number | string | null;
+  @IsOptional() followupPrices?: number[] | string | null;
+  @IsOptional() doctorSettings?: Record<string, unknown>;
+  @IsOptional() @IsBoolean() isActive?: boolean;
 }
 
 /** Fix round 14 (notes 4–7/15/18) — refund request DTOs. A request
@@ -8262,7 +8295,9 @@ export class CommerceService {
   }
 
   // ---------------- RESOURCES & BOOKINGS ----------------
-  async createResource(vendorId: string, user: AuthedUser, dto: CreateResourceDto) {
+  async createResource(vendorId: string, user: AuthedUser, rawDto: CreateResourceDto) {
+    // R4-D460: whitelist (vendorId comes from the route, never body).
+    const dto = { ...pickAllowed(rawDto, ['categoryId', 'subtype', 'maxBookingsPerHalfHour', 'maxBookingsPerHour', 'nameAr', 'pricePerUnit', 'dayPricePerUnit', 'nightPricePerUnit', 'nightFromHour', 'depositAmount', 'disabledSlots', 'depositRefundPolicy', 'workingHours', 'workingDays', 'daysOff', 'followUpCount', 'followUpPrices', 'followupCount', 'followupPrices', 'doctorSettings', 'isActive']), type: rawDto?.type } as CreateResourceDto;
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -8319,6 +8354,18 @@ export class CommerceService {
     if (dto.type === 'rental' && !(Number(pricePerUnit) > 0)) {
       throw new BadRequestException('سعر إيجار اليوم إجباري وأكبر من صفر');
     }
+    // R4-D461: negative money rejected Arabic 400 on CREATE too (the
+    // old code only checked price on update, deposit never). Price
+    // must be > 0 (Ahmed's price rule) EXCEPT table/lesson, whose
+    // established model is price 0 + deposit (seed rows + booking
+    // flow charge the deposit, not a unit price).
+    if (dto.type === 'table' || dto.type === 'lesson') {
+      assertMoneyNotNegative(pricePerUnit, 'سعر المورد');
+    } else if (dto.type !== 'rental') {
+      assertMoneyPositive(pricePerUnit, 'سعر المورد');
+    }
+    if (dto.depositAmount !== undefined) assertMoneyNotNegative(dto.depositAmount, 'مبلغ العربون');
+    if (dto.nightPricePerUnit !== undefined) assertMoneyNotNegative(dto.nightPricePerUnit, 'سعر الليل');
     const saved = await this.resources.save(this.resources.create({ ...rest, pricePerUnit, vendorId, subtype: outingsSubtype ?? null, maxBookingsPerHalfHour: capHalf, maxBookingsPerHour: capHour, ...doctor }));
     return presentResource(saved);
   }
@@ -8327,7 +8374,10 @@ export class CommerceService {
    *  field's 200 vs the 150 daytime product) is corrected without a
    *  re-seed: the resource price is the single source of truth for the
    *  booking charge. */
-  async updateResource(id: string, user: AuthedUser, dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
+  async updateResource(id: string, user: AuthedUser, rawDto: UpdateResourceDto) {
+    // R4-D460: whitelist before Object.assign(r, rest, doctor) —
+    // vendorId/id/type can never be mass-assigned.
+    const dto = pickAllowed(rawDto, ['categoryId', 'subtype', 'maxBookingsPerHalfHour', 'maxBookingsPerHour', 'nameAr', 'pricePerUnit', 'dayPricePerUnit', 'nightPricePerUnit', 'nightFromHour', 'depositAmount', 'disabledSlots', 'depositRefundPolicy', 'workingHours', 'workingDays', 'daysOff', 'followUpCount', 'followUpPrices', 'followupCount', 'followupPrices', 'doctorSettings', 'isActive']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
     const r = await this.resources.findOne({ where: { id } });
@@ -8338,13 +8388,12 @@ export class CommerceService {
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
     }
-    if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('Price must be >= 0');
-    if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null && dto.dayPricePerUnit < 0) {
-      throw new BadRequestException('Day price must be >= 0');
-    }
-    if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null && dto.nightPricePerUnit < 0) {
-      throw new BadRequestException('Night price must be >= 0');
-    }
+    // R4-D461: negative money on update too, Arabic 400 (deposit was
+    // unchecked even here).
+    if (dto.pricePerUnit !== undefined) assertMoneyNotNegative(dto.pricePerUnit, 'سعر المورد');
+    if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null) assertMoneyNotNegative(dto.dayPricePerUnit, 'سعر المورد');
+    if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null) assertMoneyNotNegative(dto.nightPricePerUnit, 'سعر الليل');
+    if (dto.depositAmount !== undefined) assertMoneyNotNegative(dto.depositAmount, 'مبلغ العربون');
     // F1 root cause (live, 2026-11-28): the price-edit UI sends
     // `dayPricePerUnit` (the name the availability endpoint returns), but
     // this endpoint only persisted `pricePerUnit` — so a day price saved
@@ -8366,7 +8415,7 @@ export class CommerceService {
     const nestedPrice = _nestedSettings?.consultationPrice;
     if (nestedPrice !== undefined) {
       if (typeof nestedPrice !== 'number' || !Number.isFinite(nestedPrice) || nestedPrice < 0) {
-        throw new BadRequestException('doctorSettings.consultationPrice must be a price >= 0');
+        throw new BadRequestException('سعر الكشف لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ');
       }
       if (dto.pricePerUnit === undefined && dayPricePerUnit === undefined) {
         (rest as Partial<CreateResourceDto>).pricePerUnit = nestedPrice;
@@ -12876,7 +12925,7 @@ export class ResourcesController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Patch(':id') update(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null; followupCount?: number | string | null; followupPrices?: number[] | string | null; doctorSettings?: Record<string, unknown> }) {
+    @Body() dto: UpdateResourceDto) {
     return this.svc.updateResource(id, u, dto);
   }
   /** R45 (owner-options F4) — hard-delete a resource (doctor profile,

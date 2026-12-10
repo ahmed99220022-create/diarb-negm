@@ -55,6 +55,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
+import { pickAllowed } from '../update-whitelist';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
@@ -93,6 +94,17 @@ export class CategoryDto {
   // R35 (F-LocalOnly, D-71): the column exists on the entity (isActive,
   // default true) but the DTO never exposed it, so the owner enable/
   // disable toggle (toggleCat) had no server field to write to.
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+/** R4-D460: real all-optional DTO for PATCH (was Partial<> = no pipe,
+ *  ending in Object.assign — id/parentId/createdAt were writable).
+ *  parentId is deliberately NOT writable here. */
+export class UpdateCategoryDto {
+  @IsOptional() @IsString() nameAr?: string;
+  @IsOptional() @IsString() nameEn?: string;
+  @IsOptional() @IsString() slug?: string;
+  @IsOptional() @IsString() icon?: string;
+  @IsOptional() @IsNumber() sortOrder?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 export class VendorDto {
@@ -311,6 +323,26 @@ export class ProductDto {
    *  comma-separated string (the merchant panel's text field) —
    *  normalised server-side (trimmed, de-duplicated, blanks dropped).
    *  Null/empty = the product has no sizes. */
+  @IsOptional() sizes?: string[] | string | null;
+}
+/** R4-D460: real all-optional DTO for PATCH /products/:id (was
+ *  Partial<ProductDto> = no pipe, ending in Object.assign(p, rest) —
+ *  vendorId/id/createdAt were writable). Same fields as create;
+ *  categoryId stays declared so the service's one-section guard can
+ *  400 a move instead of silently ignoring it. Price rules (>0)
+ *  remain the service contract's job on the merged state. */
+export class UpdateProductDto {
+  @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameAr?: string;
+  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string;
+  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' }) price?: number;
+  @IsOptional() @IsNumber() oldPrice?: number | null;
+  @IsOptional() @IsString() unit?: string;
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
+  @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;
+  @IsOptional() @IsString() imageUrl?: string | null;
+  @IsOptional() @IsBoolean() isAvailable?: boolean;
+  @IsOptional() @IsIn(['service', 'product']) kind?: 'service' | 'product';
   @IsOptional() sizes?: string[] | string | null;
 }
 
@@ -911,7 +943,9 @@ export class CatalogService {
     if (await this.categorySlugTaken(dto.slug)) throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     return this.cats.save(this.cats.create({ ...dto, nameAr }));
   }
-  async updateCategory(id: string, dto: Partial<CategoryDto>) {
+  async updateCategory(id: string, rawDto: UpdateCategoryDto) {
+    // R4-D460: whitelist before Object.assign below.
+    let dto = pickAllowed(rawDto, ['nameAr', 'nameEn', 'slug', 'icon', 'sortOrder', 'isActive']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
@@ -3013,7 +3047,10 @@ export class CatalogService {
     const [flagged] = await this.attachProductFlags(await this.presentProductRows([p]), caller);
     return flagged;
   }
-  async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
+  async updateProduct(id: string, ownerId: string, rawDto: UpdateProductDto) {
+    // R4-D460: whitelist before Object.assign(p, rest) below —
+    // vendorId/id/createdAt can never be mass-assigned.
+    const dto = pickAllowed(rawDto, ['nameAr', 'description', 'categoryId', 'price', 'oldPrice', 'unit', 'stock', 'quantityType', 'imageUrl', 'isAvailable', 'kind', 'sizes']);
     this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
@@ -3535,7 +3572,7 @@ export class CategoriesController {
     return this.svc.createCategory(dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Patch(':id') update(@Param('id') id: string, @Body() dto: Partial<CategoryDto>) {
+  @Patch(':id') update(@Param('id') id: string, @Body() dto: UpdateCategoryDto) {
     return this.svc.updateCategory(id, dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
@@ -3817,7 +3854,7 @@ export class ProductsController {
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) { return this.svc.getProduct(id, u); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.update')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<ProductDto>) {
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateProductDto) {
     return this.svc.updateProduct(id, u.id, dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('products.delete')

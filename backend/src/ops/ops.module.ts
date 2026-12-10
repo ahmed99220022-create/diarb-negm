@@ -13,7 +13,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
-import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min, Max } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
@@ -39,6 +39,7 @@ import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-noti
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
+import { pickAllowed } from '../update-whitelist';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
 import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
@@ -248,6 +249,36 @@ export class EmployeeDto {
   @IsOptional() @IsString() departmentId?: string;
   @IsOptional() @IsString() managerId?: string;
   @IsOptional() @IsDateString() hireDate?: string;
+}
+/** R4-D460: real all-optional DTOs for the four PATCH routes below
+ *  (were Partial<> = bypassed the ValidationPipe; department/employee
+ *  ended in Object.assign). Identity fields are NOT writable:
+ *  team member userId/vendorId/name/phone, task sourceType/sourceId/
+ *  createdById, employee userId. */
+export class UpdateTeamMemberDto {
+  @IsOptional() @IsString() role?: string;
+  @IsOptional() @IsArray() permissions?: string[];
+  @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
+}
+export class UpdateTaskDto {
+  @IsOptional() @IsString() titleAr?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsString() assigneeId?: string | null;
+  @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
+  @IsOptional() @IsDateString() dueDate?: string | null;
+  @IsOptional() @IsIn(['open', 'in_progress', 'blocked', 'done', 'cancelled']) status?: CompanyTask['status'];
+}
+export class UpdateDepartmentDto {
+  @IsOptional() @IsString() nameAr?: string;
+  @IsOptional() @IsString() description?: string;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+}
+export class UpdateEmployeeDto {
+  @IsOptional() @IsString() jobTitle?: string;
+  @IsOptional() @IsString() departmentId?: string | null;
+  @IsOptional() @IsString() managerId?: string | null;
+  @IsOptional() @IsDateString() hireDate?: string | null;
+  @IsOptional() @IsIn(['active', 'suspended', 'terminated']) accountStatus?: Employee['accountStatus'];
 }
 /** Owner creates an employee WITH the login account in one call (the app's
  *  employee form: name + phone + job). A temporary password is generated
@@ -840,8 +871,9 @@ export class OpsService {
       name: dto.name, phone: dto.phone, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
     });
   }
-  async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {
+  async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
     await this.vendorOrAdmin(vendorId, user);
+    const dto = pickAllowed(rawDto, ['role', 'permissions', 'status']);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('Team member not found');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
@@ -933,7 +965,8 @@ export class OpsService {
     if (mine.length) return mine;
     throw new ForbiddenException('No tasks assigned to you');
   }
-  async updateTask(id: string, user: AuthedUser, dto: Partial<CreateTaskDto> & { status?: CompanyTask['status'] }) {
+  async updateTask(id: string, user: AuthedUser, rawDto: UpdateTaskDto) {
+    const dto = pickAllowed(rawDto, ['titleAr', 'description', 'assigneeId', 'priority', 'dueDate', 'status']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Task not found');
     const t = await this.tasks.findOne({ where: { id } });
@@ -948,7 +981,8 @@ export class OpsService {
     if (dto.description !== undefined) t.description = dto.description;
     if (dto.assigneeId !== undefined) {
       if (!staff) throw new ForbiddenException('Only ops staff can reassign a task');
-      t.assigneeId = dto.assigneeId;
+      // null = unassign (column is nullable; entity type omits null).
+      t.assigneeId = dto.assigneeId as string | undefined;
     }
     const saved = await this.tasks.save(t);
     if (dto.assigneeId !== undefined && dto.assigneeId !== oldAssignee) {
@@ -1217,7 +1251,7 @@ export class OpsService {
     if (pkgs[0].id !== 'mo') throw new BadRequestException('packages must contain the single package mo');
     for (const x of pkgs) {
       if (!x || !Number.isInteger(Number(x.days)) || Number(x.days) < 1 || Number(x.price) < 0 || Number.isNaN(Number(x.price))) {
-        throw new BadRequestException('each package needs days >= 1 and price >= 0');
+        throw new BadRequestException('سعر باقة الإعلانات لا يمكن أن يكون سالبًا، وعدد أيامها لازم يكون يومًا واحدًا على الأقل');
       }
     }
     // R35 F-Ads: the name is display-only — default it when a caller
@@ -2167,7 +2201,8 @@ export class OpsService {
       throw e;
     }
   }
-  async updateDepartment(id: string, dto: Partial<DepartmentDto> & { isActive?: boolean }) {
+  async updateDepartment(id: string, rawDto: UpdateDepartmentDto) {
+    const dto = pickAllowed(rawDto, ['nameAr', 'description', 'isActive']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Department not found');
     const d = await this.departments.findOne({ where: { id } });
@@ -2270,7 +2305,10 @@ export class OpsService {
     if (!e) throw new NotFoundException('Employee not found');
     return e;
   }
-  async updateEmployee(id: string, user: AuthedUser, dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) {
+  async updateEmployee(id: string, user: AuthedUser, rawDto: UpdateEmployeeDto) {
+    // R4-D460: userId/id are NOT writable — Object.assign below only
+    // ever sees this whitelist.
+    const dto = pickAllowed(rawDto, ['jobTitle', 'departmentId', 'managerId', 'hireDate', 'accountStatus']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
@@ -2975,7 +3013,7 @@ export class VendorTeamController {
   @Post() add(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: TeamMemberDto) {
     return this.svc.addTeamMember(id, u, dto);
   }
-  @Patch(':memberId') update(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {
+  @Patch(':memberId') update(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateTeamMemberDto) {
     return this.svc.updateTeamMember(id, mid, u, dto);
   }
   @Delete(':memberId') remove(@Param('vendorId') id: string, @Param('memberId') mid: string, @CurrentUser() u: AuthedUser) {
@@ -2992,7 +3030,7 @@ export class TasksController {
     return this.svc.createTask(u, dto);
   }
   @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listTasks(u); }
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<CreateTaskDto> & { status?: CompanyTask['status'] }) {
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateTaskDto) {
     return this.svc.updateTask(id, u, dto);
   }
 }
@@ -3205,7 +3243,7 @@ export class OpsAdminController {
   @RequirePermissions('departments.manage') @Post('departments')
   createDep(@Body(new ValidationPipe({ whitelist: true })) dto: DepartmentDto) { return this.svc.createDepartment(dto); }
   @RequirePermissions('departments.manage') @Patch('departments/:id')
-  updateDep(@Param('id') id: string, @Body() dto: Partial<DepartmentDto> & { isActive?: boolean }) { return this.svc.updateDepartment(id, dto); }
+  updateDep(@Param('id') id: string, @Body() dto: UpdateDepartmentDto) { return this.svc.updateDepartment(id, dto); }
   @RequirePermissions('departments.manage') @Delete('departments/:id')
   deleteDep(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteDepartment(id, u); }
 
@@ -3218,7 +3256,7 @@ export class OpsAdminController {
   @RequirePermissions('employees.manage') @Get('employees/:id')
   getEmp(@Param('id') id: string) { return this.svc.getEmployee(id); }
   @RequirePermissions('employees.manage') @Patch('employees/:id')
-  updateEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: Partial<EmployeeDto> & { accountStatus?: Employee['accountStatus'] }) { return this.svc.updateEmployee(id, u, dto); }
+  updateEmp(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() dto: UpdateEmployeeDto) { return this.svc.updateEmployee(id, u, dto); }
   /** Fix round 23 (X4) — owner-only delete of a terminated employee
    *  record. The service enforces the DB-role owner check plus the
    *  terminated-only 409; the permission gate keeps non-staff out. */

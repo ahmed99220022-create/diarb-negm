@@ -11,6 +11,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
+import { pickAllowed } from '../update-whitelist';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
@@ -271,7 +272,15 @@ export class CourierLocationDto {
 export class PlanDto {
   @IsString() nameAr!: string;
   @IsOptional() @IsString() categoryId?: string;
-  @IsNumber() priceMonthly!: number;
+  @IsNumber() @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) priceMonthly!: number;
+  @IsOptional() features?: Record<string, unknown>;
+}
+/** R4-D460: real all-optional DTO for PATCH plans/:id (was Partial<>). */
+export class UpdatePlanDto {
+  @IsOptional() @IsString() nameAr?: string;
+  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsNumber({}, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' })
+  @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) priceMonthly?: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 
@@ -2629,7 +2638,8 @@ export class PeopleService {
    *  the new price opens a row from now, so arrears accrued before the
    *  change keep the old amount. Only the current and future months
    *  read the new price. */
-  async updatePlan(id: string, dto: Partial<PlanDto>, admin: AuthedUser) {
+  async updatePlan(id: string, rawDto: UpdatePlanDto, admin: AuthedUser) {
+    const dto = pickAllowed(rawDto, ['nameAr', 'categoryId', 'priceMonthly', 'features']);
     // R35 (D-65) — see createPlan: a plan price re-prices every
     // subscription on it, so the edit is Ahmed-alone.
     await this.assertOwner(admin, 'subscriptions.manage');
@@ -2638,7 +2648,7 @@ export class PeopleService {
     const plan = await this.plans.findOne({ where: { id } });
     if (!plan) throw new NotFoundException('Plan not found');
     if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
-      throw new BadRequestException('priceMonthly must be a non-negative number');
+      throw new BadRequestException('سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر');
     }
     // Finish-line DATA — renaming a package onto a live name is the
     // same duplicate the createPlan guard blocks (see
@@ -7059,7 +7069,7 @@ export class SubscriptionsController {
   }
   /** Fix round 14, B6 (note 40) — edit a subscription package's values. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: Partial<PlanDto>, @CurrentUser() u: AuthedUser) {
+  @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: UpdatePlanDto, @CurrentUser() u: AuthedUser) {
     return this.svc.updatePlan(id, dto, u);
   }
   /** Fix round 17 — owner hard-delete of a subscription plan (§13.44).

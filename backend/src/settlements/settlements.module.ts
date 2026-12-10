@@ -17,7 +17,8 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsOptional, IsNumber, MinLength } from 'class-validator';
+import { IsString, IsOptional, IsNumber, MinLength, Min } from 'class-validator';
+import { assertMoneyNotNegative } from '../update-whitelist';
 import { Settlement, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -32,9 +33,12 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export class CreateSettlementDto {
   @IsString() vendorId!: string;
   @IsString() @MinLength(1) period!: string;
-  @IsOptional() @IsNumber() sales?: number;
-  @IsOptional() @IsNumber() refundsAmt?: number;
-  @IsOptional() @IsNumber() net?: number;
+  // R4-D461: settlement amounts are money — never negative.
+  @IsOptional() @IsNumber({}, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
+  @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' }) sales?: number;
+  @IsOptional() @IsNumber({}, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
+  @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' }) refundsAmt?: number;
+  @IsOptional() @IsNumber({}, { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' }) net?: number;
 }
 
 function presentSettlement(s: Settlement) {
@@ -73,8 +77,11 @@ export class SettlementsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // R4-D461: service-level guard too (direct callers bypass the DTO).
+    if (dto.sales !== undefined) assertMoneyNotNegative(dto.sales, 'مبلغ المبيعات في التسوية');
+    if (dto.refundsAmt !== undefined) assertMoneyNotNegative(dto.refundsAmt, 'مبلغ الاستردادات في التسوية');
     const net = dto.net ?? 0;
-    if (!(net > 0)) throw new BadRequestException('Settlement net must be greater than zero');
+    if (!(net > 0)) throw new BadRequestException('صافي مبلغ التسوية لازم يكون أكبر من صفر — اكتب مبلغًا صحيحًا قبل الحفظ');
     const period = dto.period.trim();
     // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
     // قفل — 6 طلبات متزامنة أنشأت 4 صفوف. الآن الفحص والإدراج داخل

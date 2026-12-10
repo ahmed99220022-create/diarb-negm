@@ -33,6 +33,7 @@ import { JwtAuthGuard, CurrentUser, dayStr, isProtectedUser, PROTECTED_ACCOUNT_M
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
+import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
@@ -87,12 +88,31 @@ export class AssignRoleDto {
 export class DeliveryFeeDto {
   @IsString() placeName!: string;
   @IsString() placeType!: string;
-  @IsNumber() fee!: number;
+  // R4-D461: a delivery fee is money — never negative (0 = free).
+  @IsNumber({}, { message: 'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' })
+  @Min(0, { message: 'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) fee!: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
   /** R35 (F-D6): explicit zone link for tier rows (e.g. 'z-far'). */
   @IsOptional() @IsString() zoneId?: string | null;
   /** R35 (F-D7): expected delivery time in minutes for this place. */
-  @IsOptional() @IsNumber() etaMin?: number | null;
+  @IsOptional() @IsNumber() @Min(0, { message: 'وقت التوصيل المتوقع لا يمكن أن يكون سالبًا' }) etaMin?: number | null;
+}
+/** R4-D460: PATCH bodies get REAL DTOs (all-optional) so the global
+ *  ValidationPipe whitelists + type-checks them — `Partial<Dto>`
+ *  reflected as Object and bypassed the pipe into Object.assign. */
+export class UpdateRoleDto {
+  @IsOptional() @IsString() name?: string;
+  @IsOptional() permissions?: unknown;
+  @IsOptional() @IsString() description?: string | null;
+}
+export class UpdateDeliveryFeeDto {
+  @IsOptional() @IsString() placeName?: string;
+  @IsOptional() @IsString() placeType?: string;
+  @IsOptional() @IsNumber({}, { message: 'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' })
+  @Min(0, { message: 'رسم التوصيل لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) fee?: number;
+  @IsOptional() @IsBoolean() isActive?: boolean;
+  @IsOptional() @IsString() zoneId?: string | null;
+  @IsOptional() @IsNumber() @Min(0, { message: 'وقت التوصيل المتوقع لا يمكن أن يكون سالبًا' }) etaMin?: number | null;
 }
 /** Zone-to-zone delivery fee matrix (2026-12-08 — Ahmed: «مفيش من
  *  منطقة لمنطقة»): one cell = the price of one trip from an origin
@@ -333,8 +353,10 @@ export class AdminService {
     }));
     return this.presentRole(saved);
   }
-  async updateRole(id: string, dto: Partial<RoleDto>, admin: AuthedUser) {
+  async updateRole(id: string, rawDto: UpdateRoleDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
+    // R4-D460: only these fields are writable — id/createdAt/etc. never.
+    const dto = pickAllowed(rawDto, ['name', 'permissions', 'description']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Role not found');
     const r = await this.roles.findOne({ where: { id } });
@@ -1580,6 +1602,10 @@ export class AdminService {
     // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
     // other admin.* setter (the route guard alone is not the check).
     await this.assertOwner(admin, 'admin.delivery_fees');
+    // R4-D461: negative fee rejected on create too (incl. the
+    // same-place-name update path below), Arabic 400.
+    assertMoneyNotNegative(dto.fee, 'رسم التوصيل');
+    if (dto.etaMin !== undefined && dto.etaMin !== null) assertMoneyNotNegative(dto.etaMin, 'وقت التوصيل المتوقع');
     const existing = await this.fees.findOne({ where: { placeName: dto.placeName } });
     if (existing) {
       existing.fee = dto.fee;
@@ -1608,9 +1634,14 @@ export class AdminService {
     await this.syncTierToCityCell(savedRow);
     return savedRow;
   }
-  async updateFee(id: string, dto: Partial<DeliveryFeeDto>, admin: AuthedUser) {
+  async updateFee(id: string, rawDto: UpdateDeliveryFeeDto, admin: AuthedUser) {
     // R35 (D-65) — see createFee.
     await this.assertOwner(admin, 'admin.delivery_fees');
+    // R4-D460/D461: whitelist the writable columns (id/createdAt can
+    // never be mass-assigned) and reject a negative fee Arabic 400.
+    const dto = pickAllowed(rawDto, ['placeName', 'placeType', 'fee', 'isActive', 'zoneId', 'etaMin']);
+    if (dto.fee !== undefined) assertMoneyNotNegative(dto.fee, 'رسم التوصيل');
+    if (dto.etaMin !== undefined && dto.etaMin !== null) assertMoneyNotNegative(dto.etaMin, 'وقت التوصيل المتوقع');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Delivery fee not found');
     const f = await this.fees.findOne({ where: { id } });
@@ -2927,7 +2958,7 @@ export class AdminController {
   @RequirePermissions('admin.roles') @Post('roles')
   createRole(@Body(new ValidationPipe({ whitelist: true })) dto: RoleDto, @CurrentUser() u: AuthedUser) { return this.svc.createRole(dto, u); }
   @RequirePermissions('admin.roles') @Patch('roles/:id')
-  updateRole(@Param('id') id: string, @Body() dto: Partial<RoleDto>, @CurrentUser() u: AuthedUser) {
+  updateRole(@Param('id') id: string, @Body() dto: UpdateRoleDto, @CurrentUser() u: AuthedUser) {
     return this.svc.updateRole(id, dto, u);
   }
   @RequirePermissions('admin.roles') @Delete('roles/:id')
@@ -3061,7 +3092,7 @@ export class AdminController {
   @RequirePermissions('admin.delivery_fees') @Post('delivery-fees')
   createFee(@Body(new ValidationPipe({ whitelist: true })) dto: DeliveryFeeDto, @CurrentUser() u: AuthedUser) { return this.svc.createFee(dto, u); }
   @RequirePermissions('admin.delivery_fees') @Patch('delivery-fees/:id')
-  updateFee(@Param('id') id: string, @Body() dto: Partial<DeliveryFeeDto>, @CurrentUser() u: AuthedUser) { return this.svc.updateFee(id, dto, u); }
+  updateFee(@Param('id') id: string, @Body() dto: UpdateDeliveryFeeDto, @CurrentUser() u: AuthedUser) { return this.svc.updateFee(id, dto, u); }
   @RequirePermissions('admin.delivery_fees') @Delete('delivery-fees/:id')
   deleteFee(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.deleteFee(id, u); }
 
