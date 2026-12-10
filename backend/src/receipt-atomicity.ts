@@ -63,6 +63,11 @@ export async function runReceiptSerialized<T>(
   const contended = uniq.some((k) => (locks.get(k)?.count ?? 0) > 0);
   const releases: Array<() => void> = [];
   try {
+    // Register on EVERY key synchronously at arrival (before any
+    // await), so a racer arriving a microtask later already sees
+    // this call on the shared reference key too — then queue on the
+    // previous holders in key order.
+    const prevs: Promise<void>[] = [];
     for (const key of uniq) {
       let entry = locks.get(key);
       if (!entry) {
@@ -70,7 +75,7 @@ export async function runReceiptSerialized<T>(
         locks.set(key, entry);
       }
       entry.count += 1;
-      const prev = entry.tail;
+      prevs.push(entry.tail);
       let release!: () => void;
       entry.tail = new Promise<void>((resolve) => { release = resolve; });
       releases.push(() => {
@@ -78,8 +83,8 @@ export async function runReceiptSerialized<T>(
         if (entry.count <= 0 && locks.get(key) === entry) locks.delete(key);
         release();
       });
-      await prev;
     }
+    for (const prev of prevs) await prev;
     return await fn(contended);
   } finally {
     // Release in reverse acquisition order.
