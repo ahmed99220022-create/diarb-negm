@@ -1171,7 +1171,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '12c4119';
+var DN_BUILD = 'f9e604e';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -6495,7 +6495,7 @@ function vendorOrders(myOrders){
       /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
          يُكتب جنبه مين اللي لغاه والسبب. */
       + ((o.status==='cancelled' && (o.cancelledByName || o.cancelReason)) ? '<br /><span class="muted small">ألغاه '+esc(o.cancelledByName || '—')+(o.cancelReason ? ' — السبب: '+esc(cancelReasonLabel(o.cancelReason)) : '')+'</span>' : '')
-      + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على الشراء الأونلاين): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(moneyRound2(Math.max(0,(o.total||0)-(Number(o.refundAmount)||0))-commForOrder(o)))+'</b>' : '')
+      + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على المحصّل): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(moneyRound2(Math.max(0,(o.total||0)-(Number(o.refundAmount)||0))-commForOrder(o)))+'</b>' : '')
       + (o.fee? '<span class="muted small"> — منها رسوم توصيل (كاش لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
       + (o.flow==='v2' ? trackSteps(o.status) : '')
       + vendorCourierBox(o)
@@ -12436,7 +12436,7 @@ function submitRx(){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', biz + '|' + note + '|' + img.length)};
+    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || '', img.length, img.slice(0, 64), img.slice(-64)].join('|'))};
     if(img) body.rxImageDataUrl = img;
     return dnCreatePost('/orders', body);  }).then(function(o){
     dnSubmitUnlock('rx-submit'); dnIdemClear('rx');
@@ -15922,9 +15922,14 @@ function adminTabVisible(tab){
      يظهر لمن يحمل employee_commissions.view أو manage (المالك دائمًا)؛
      الخادم نفسه يفرض سكوب الموظف على القراءة. */
   if(tab === 'empcomm') return canNow('employee_commissions','r') || canNow('employee_commissions','m');
-  /* R2-D501: تبويب العروض يُفتح لمفوَّض الكوبونات (coupons.manage) أو
-     لمدير أسعار الأنشطة (merchants) — كلٌّ يرى قسمه بس داخل التبويب. */
-  if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','r') || canNow('merchants','w') || canNow('merchants','m');
+  /* R2-D501 + R3-D501: تبويب العروض يُفتح لمن له محتوى فعلي داخله
+     بس — مفوَّض الكوبونات (coupons.manage) أو مدير أسعار الأنشطة
+     (merchants.w/m) — كلٌّ يرى قسمه بس. merchants.r وحدها لا محتوى
+     لها هنا (adminOffers يشترط w/m أو coupons.m) فالتبويب يختفي
+     عنها تمامًا بدل تبويب فارغ برسالة صلاحية (قاعدة أحمد: بلا
+     صلاحية يختفي لا يُعطَّل)؛ ولو كان مفتوحًا وسُحبت الصلاحية
+     يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
+  if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
   if(d === undefined) return true;
   if(d === null) return true;
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
@@ -16621,7 +16626,7 @@ function confirmMedOrder(mid){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the medicine order anyway with no address. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId, idempotencyKey: dnIdemKey('med', m.biz + '|' + m.id + '|' + method)};
+    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId, idempotencyKey: dnIdemKey('med', [m.biz, m.id, method, place || '', serverAddrId || ''].join('|'))};
     return dnCreatePost('/orders', body);
   }).then(function(o){
     dnSubmitUnlock('med-order'); dnIdemClear('med');
@@ -19735,9 +19740,29 @@ function commForOrder(o){
   if(REV_BUY_CATS.indexOf(b.cat)===-1) return 0;
   /* REV-W2: الاشتراك بس لا يراكم عمولة أبدًا — حتى لو كانت نسبة مخزنة. */
   if(typeof revHasComm === 'function' && !revHasComm(b)) return 0;
-  /* R2-D101: العمولة على الصافي المحصّل — التراكمي المسترد
-     (refundAmount من الخادم) يُخصم، فالجزئي 50 من 200 عمولته
-     على 150 والكلي صفر. */
+  /* R3-D502: العرض يطابق مستحق الخادم (finance-buckets orderMoney)
+     بالحرف — العمولة على المحصّل فعليًا بس:
+     - ملغي/مرفوض: صفر دائمًا.
+     - غير مباع (جديد/بانتظار تأكيد الدفع): صفر — لسه ما اتحصّلش.
+     - COD/كاش موقع: صفر حتى التسليم، وبعده كالمدفوع (النقدية
+       اتحصّلت عند التسليم وpaymentStatus يفضل pending_cod).
+     - أونلاين مباشر: بس لما paymentStatus مدفوع/مسترد (أو paid
+       في مرآة قديمة) — إيصال مُقدَّم لسه مش تحصيل.
+     - R2-D101: على الصافي بعد التراكمي المسترد — الجزئي 50 من
+       200 عمولته على 150 والكلي صفر. */
+  var st = o.serverStatus || o.status || '';
+  if(st === 'cancelled' || st === 'rejected') return 0;
+  if(['confirmed','preparing','with_courier','on_way','onway','delivered'].indexOf(st) === -1) return 0;
+  var method = String(o.payMethod || o.paymentMethod || '');
+  var isCod = ['cod','cash_site','cash_on_delivery','cash_on_site'].indexOf(method) > -1;
+  var isDirect = ['vodafone','etisalat','orange','instapay','bank','vodafone_cash','etisalat_cash','orange_cash','bank_transfer'].indexOf(method) > -1;
+  if(isCod){
+    if(st !== 'delivered') return 0;
+  }else if(isDirect){
+    if(!(o.paymentStatus === 'paid' || o.paymentStatus === 'refunded' || o.paid)) return 0;
+  }else if(!(o.paid || o.paymentStatus === 'paid')){
+    return 0;
+  }
   var net = Math.max(0, moneyRound2((o.total||0) - (Number(o.refundAmount)||0)));
   return moneyRound2(net * bizCommRate(b) / 100);
 }
@@ -27153,17 +27178,27 @@ function w3SubmitCheckout(){
            addressId يرفضه الخادم أو يصل بلا عنوان توصيل. */
         if(!isPickup && !serverAddrId){ failed.push({biz:bid, err:'ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.'}); return; }
         /* R14/F7: لا تُرسل رسوم توصيل محسوبة محليًا — الخادم يحسبها من place + vendorId           (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
-        /* R2-OBS-DOUBLE-SUBMIT: مفتاح نية شراء لكل نشاط (توصيلًا
-           أو استلامًا) — بصمته محتوى النية، فيثبت عبر النقر
-           المزدوج وإعادة المحاولة ويتغير بتغير النية. */
-        var _idemFp = bid + '|' + (isPickup ? 'pickup' : 'delivery') + '|' + method + '|' + items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || ''); }).join(',');
-        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:notesParts.join(' | ')||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
+        /* R2-OBS-DOUBLE-SUBMIT + R3-D503: مفتاح نية شراء لكل نشاط
+           (توصيلًا أو استلامًا) — بصمته محتوى النية كاملًا: الأصناف
+           وطريقة الدفع ونوع الاستلام والعنوان والمكان والملاحظات
+           (إضافات/ملاحظة/مقاس) وهاتف الاستلام والكوبون الذي
+           سيحمله هذا الطلب. أي تغيير في السلة/العنوان/الملاحظة/
+           الكوبون بعد رد مفقود = بصمة جديدة = مفتاح جديد وطلب
+           جديد بمحتواه الحالي، لا رجوع صامت للطلب الأصلي (والخادم
+           نفسه يرفض نفس المفتاح بمحتوى مختلف 409). */
         /* Fix round 2 (D7): the validated coupon rides on the FIRST
            order that is actually posted (a fixed coupon must not
            multiply across vendors; a pct coupon is identical either
            way). The server re-validates the code and computes the
            discount from that order's own subtotal. */
-        if(!window.__w3couponSent && S.cartCoupon){ body.couponCode = S.cartCoupon; window.__w3couponSent = true; }
+        var _couponForThis = (!window.__w3couponSent && S.cartCoupon) ? S.cartCoupon : '';
+        var _notes = notesParts.join(' | ') || '';
+        var _idemFp = [bid, isPickup ? 'pickup' : 'delivery', method,
+          items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || ''); }).join(','),
+          isPickup ? '' : (serverAddrId || ''), isPickup ? '' : (place || ''),
+          _notes, delPh || '', _couponForThis].join('|');
+        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:_notes||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
+        if(_couponForThis){ body.couponCode = _couponForThis; window.__w3couponSent = true; }
         return dnCreatePost('/orders', body).then(function(o){
           /* R2-OBS-DOUBLE-SUBMIT: نجاح مؤكد = النية اكتملت،
              المفتاح يُمسح فشراء تالٍ بنفس المحتوى طلب جديد. */
@@ -27596,7 +27631,7 @@ function submitOpenRequest(){
   if(shop.length < 2){ toast('اكتب اسم المحل أو المكان.', true); return; }
   if(!addressId){ toast('اختار عنوان التوصيل.', true); return; }
   if(dnSubmitLock('open-request')){ toast('جاري إرسال طلبك — انتظر لحظة.', true); return; }
-  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined, idempotencyKey: dnIdemKey('open-request', text + '|' + shop + '|' + addressId)}).then(function(res){
+  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined, idempotencyKey: dnIdemKey('open-request', [text, shop, addressId || '', phone || ''].join('|'))}).then(function(res){
     dnSubmitUnlock('open-request'); dnIdemClear('open-request');
     closeModal();
     toast('اتسجّل طلبك المفتوح — المندوب المتاح هيقبله ويشتري بفلوسه، وتدفع كاش عند التسليم.');
@@ -31516,13 +31551,25 @@ function w4ChangeFees(vendorId){
   var amtEl = document.getElementById('w4-sub-amt-' + vendorId);
   var commEl = document.getElementById('w4-sub-comm-' + vendorId);
   var dateEl = document.getElementById('w4-fee-date-' + vendorId);
-  var amt = amtEl ? parseFloat(amtEl.value) : NaN;
-  var comm = commEl ? parseFloat(commEl.value) : 0;
+  /* R3-D202: عقد جديد — المكوّن الغائب/الفاضي لا يُرسل فيفضل
+     كما هو عند الخادم؛ التصفير بكتابة 0 صراحة. قبل كده غياب
+     حقل العمولة (أقسام الحجوزات) كان يبعت 0 فيصفّرها صامتًا،
+     وغياب مبلغ الاشتراك كان يحجب تغيير عمولة-فقط أصلًا. */
+  var body = {};
+  if(amtEl && String(amtEl.value).trim() !== ''){
+    var amt = parseFloat(amtEl.value);
+    if(isNaN(amt) || amt < 0){ toast('قيمة الاشتراك لازم تكون صفر أو أكتر (أو سيبها فاضية تفضل كما هي).', true); return; }
+    body.amountMonthly = amt;
+  }
+  if(commEl && String(commEl.value).trim() !== ''){
+    var comm = parseFloat(commEl.value);
+    if(isNaN(comm) || comm < 0 || comm > 100){ toast('نسبة العمولة لازم تكون من 0 لـ100 (أو سيبها فاضية تفضل كما هي).', true); return; }
+    body.commissionPercent = comm;
+  }
   var eff = dateEl ? dateEl.value : '';
-  if(isNaN(amt) || amt < 0){ toast('اكتب قيمة الاشتراك الجديدة الأول (صفر مسموح).', true); return; }
-  if(isNaN(comm) || comm < 0 || comm > 100){ toast('اكتب نسبة العمولة الجديدة (من 0 لـ100).', true); return; }
   if(!eff){ toast('اختار تاريخ تنفيذ الرسوم الجديدة.', true); return; }
-  apiPost('/subscriptions/vendor/' + vendorId + '/change-fees', {amountMonthly: amt, commissionPercent: comm, effectiveDate: eff}).then(function(){
+  body.effectiveDate = eff;
+  apiPost('/subscriptions/vendor/' + vendorId + '/change-fees', body).then(function(){
     toast('اتبعتت الرسوم الجديدة للتاجر — هيوصله إشعار بالتفاصيل وتاريخ التنفيذ، ويضغط «موافق» ويكمل الدفع لو فيه اشتراك.');
     return refreshServerVendors();
   }).then(function(){
