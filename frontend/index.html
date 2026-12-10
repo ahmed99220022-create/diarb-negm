@@ -6328,7 +6328,7 @@ function vendorProducts(b){
      بعد إعادة الرسم من window.__prodImportResult. */
   if(!(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending')))){
     h += '<section class="card form-card"><h3 style="margin:0 0 4px">أو ضيف منتجاتك كلها مرة واحدة من ملف Excel</h3>'
-      + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر إجباري، والباقي اختياري)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. منتج بنفس اسم منتج موجود عندك مش هيتضاف تاني عشان إعادة الرفع ما تكررش منتجاتك.</p>'
+      + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر إجباري، والباقي اختياري — ومنه نوع الكمية: «محدودة» بمخزون ينقص مع البيع، أو «مفتوحة» بلا حد وتُجهَّز عند الطلب، والوصف اللي يظهر للعميل)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. منتج بنفس اسم منتج موجود عندك مش هيتضاف تاني عشان إعادة الرفع ما تكررش منتجاتك.</p>'
       + '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
       + '<button class="btn btn-soft" type="button" onclick="downloadProductTemplate()">تنزيل قالب Excel الجاهز</button>'
       + '<label class="btn btn-ghost" style="cursor:pointer">اختر ملف Excel أو CSV<input id="pf-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="prodImportFileChosen(this)" /></label>'
@@ -6541,6 +6541,7 @@ function vendorAdsTab(b){
     + '<div class="field"><label for="ar-area">القرية / المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ar-method">طريقة الدفع *</label><select id="ar-method">'+adPayMethodOpts()+'</select></div>'
     + '<div class="field"><label for="ar-receipt">رقم إيصال الدفع *</label><input id="ar-receipt" placeholder="مثال: 123456" /></div>'
+    + ownerPayDetailsBoxHTML('ar')
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="submitAdRequest()">إرسال الإعلان للمراجعة</button></div></section>';
   h += '<div class="sec-head"><h2>إعلاناتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
   if(!mine.length) h += '<div class="empty">لم تطلب أي إعلان بعد — طلبك الأول يظهر هنا بانتظار مراجعة الإدارة.</div>';
@@ -14287,10 +14288,53 @@ function adSubmitUnlock(){ window.__adSubmitting = false; }
    order receipts. */
 function adPayMethodOpts(){ return '<option value="">— اختر طريقة الدفع —</option><option value="cash">كاش</option><option value="wallet">محفظة</option><option value="instapay">إنستاباي</option><option value="bank">حساب بنكي</option>'; }
 function adPkgServerId(id){ return id==='mo' ? 'monthly' : 'weekly'; }
+/* بيانات دفع مالك المنصة داخل نموذج الإعلان المدفوع قبل الإرسال —
+   نفس مصدر إعدادات المالك (GET /subscriptions/owner-payment-details،
+   SUB_PAY_DETAILS/subPayDetailsHTML بتوع دفع الاشتراك). النموذج كان
+   يطلب التحويل لبيانات مش معروضة فيه. الحالات: جاري التحميل / فشل /
+   المالك لم يسجّل بياناته — كلها ظاهرة بدل فراغ صامت. */
+function ownerPayDetailsAllHTML(){
+  var d = (typeof SUB_PAY_DETAILS !== 'undefined') ? SUB_PAY_DETAILS : undefined;
+  if(d === undefined) return '<div class="notice">'+icon('info')+'<span>جاري تحميل بيانات دفع مالك المنصة…</span></div>';
+  if(!d) return '<div class="notice notice-gold">'+icon('info')+'<span>ماقدرناش نحمّل بيانات دفع مالك المنصة — نسّق الدفع مع الإدارة على طول قبل إرسال الإيصال.</span></div>';
+  if(!d.configured) return '<div class="notice notice-gold">'+icon('info')+'<span>مالك المنصة لم يسجّل بيانات دفعه بعد — نسّق الدفع مع الإدارة على طول قبل إرسال الإيصال.</span></div>';
+  var rows = [];
+  var w = d.wallets || {};
+  if(w.vodafone) rows.push('<div class="kv"><span>فودافون كاش</span><b dir="ltr">'+esc(w.vodafone)+'</b></div>');
+  if(w.etisalat) rows.push('<div class="kv"><span>اتصالات كاش</span><b dir="ltr">'+esc(w.etisalat)+'</b></div>');
+  if(w.orange) rows.push('<div class="kv"><span>أورانج كاش</span><b dir="ltr">'+esc(w.orange)+'</b></div>');
+  if(d.instapay) rows.push('<div class="kv"><span>إنستاباي</span><b dir="ltr">'+esc(d.instapay)+'</b></div>');
+  if(d.bankAccount) rows.push('<div class="kv"><span>الحساب البنكي</span><b dir="ltr">'+esc(d.bankAccount)+'</b></div>' + (d.bankName ? '<div class="kv"><span>البنك</span><b>'+esc(d.bankName)+'</b></div>' : ''));
+  rows.push('<div class="small muted">الدفع كاش يكون لمالك المنصة على طول بالتنسيق مع الإدارة.</div>');
+  return rows.join('');
+}
+function ownerPayDetailsBoxHTML(pfx){
+  if(typeof ensureOwnerPayDetails === 'function') ensureOwnerPayDetails();
+  return '<div class="field" style="grid-column:1/-1"><label>بيانات دفع مالك المنصة — حوّل قيمة الباقة هنا قبل الإرسال</label>'
+    + '<div id="'+pfx+'-owner-pay-details">'+ownerPayDetailsAllHTML()+'</div></div>';
+}
+var __ownerPayFetching = false;
+function ensureOwnerPayDetails(){
+  try{
+    if(typeof SUB_PAY_DETAILS !== 'undefined' && SUB_PAY_DETAILS !== undefined) return;
+    if(__ownerPayFetching || typeof apiGet !== 'function') return;
+    __ownerPayFetching = true;
+    apiGet('/subscriptions/owner-payment-details').then(function(det){
+      SUB_PAY_DETAILS = det;
+    }).catch(function(){
+      SUB_PAY_DETAILS = null;
+    }).then(function(){
+      __ownerPayFetching = false;
+      var boxes = document.querySelectorAll('[id$="-owner-pay-details"]');
+      for(var i=0;i<boxes.length;i++) boxes[i].innerHTML = ownerPayDetailsAllHTML();
+    });
+  }catch(e){ __ownerPayFetching = false; }
+}
 function adPayFieldsHTML(pfx){
   return adPkgStaticHTML(pfx)
     + '<div class="field"><label for="'+pfx+'-method">طريقة الدفع *</label><select id="'+pfx+'-method">'+adPayMethodOpts()+'</select></div>'
-    + '<div class="field"><label for="'+pfx+'-receipt">رقم إيصال الدفع *</label><input id="'+pfx+'-receipt" placeholder="مثال: 123456" /></div>';
+    + '<div class="field"><label for="'+pfx+'-receipt">رقم إيصال الدفع *</label><input id="'+pfx+'-receipt" placeholder="مثال: 123456" /></div>'
+    + ownerPayDetailsBoxHTML(pfx);
 }
 var AD_PAY_NOTE = 'الإعلان مدفوع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع (نقدي / محفظة / إنستاباي / حساب بنكي) إلى بيانات مالك المنصة، وأدخل رقم الإيصال — بلا إيصال لا يُرسل الإعلان، ولا يظهر للعموم إلا بعد اعتماد الإدارة.';
 function adPayRead(pfx){
@@ -22852,7 +22896,8 @@ function openCustomerAd(){
     + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان — قسم نشاطك بس</label><select id="ca-cat">'+_caCatOpts+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method">'+adPayMethodOpts()+'</select></div>'
-    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
+    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'
+    + ownerPayDetailsBoxHTML('ca')    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ca-ad', '') : '')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCustomerAd()">إنشاء الإعلان وإرساله للمراجعة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -23896,7 +23941,7 @@ function srvErrMsg(err, fallback){
   if(/email already registered/i.test(m)) return 'الإيميل ده مسجّل في حساب تاني — سجّل دخولك بالإيميل والرقم السري بدل ما تعمل حساب جديد.';
   if(/vendor not found/i.test(m) || (err && err.status === 404 && /not found/i.test(m))) return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
   if(err && err.status === 403 && /delete/i.test(m)) return 'ماينفعش مسح حساب مالك المنصة';
-  if(err && err.status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء — إدارة المنتجات وبيانات الدفع مقصورة على صاحب النشاط نفسه.';
+  if(err && err.status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء — إدارة المنتجات لصاحب النشاط أو موظف مخوّل بها، وبيانات الدفع لصاحب النشاط نفسه.';
   /* REV-F1-W1: رسالة الخادم الإنجليزية عن «عمولة بس + شروط اشتراك»
      كانت تظهر toast عابرًا 3.4 ثوانٍ بلا معنى للقارئ العربي — ترجمتها
      هنا حتى يفهم المالك السبب على طول إن ظهرت تاني. */
@@ -24623,9 +24668,12 @@ saveProduct = function(ev){
   if(quantityType !== 'open' && (isNaN(stock) || stock < 0)){ toast('اكتب المخزون / عدد المتاح رقمًا صحيحًا صفر أو أكثر (صفر يعني غير متاح دلوقتي).', true); document.getElementById('pf-stock').focus(); return; }
   var b = bizOf(VENDOR_BIZ);
   if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
-  /* لا يُدار إلا نشاط الحساب الحالي نفسه: أي نشاط لا يملكه المستخدم يُوقف هنا
-     قبل أي إرسال إلى الخادم برسالة واضحة */
-  if(b.ownerId !== S.currentCustomerId){ toast('لا تضيف أو تعديل منتجات في نشاط لا يخص حسابك — أوقفنا العملية قبل أي إرسال.', true); return; }
+  /* صاحب النشاط أو موظف فريق مخوّل بإدارة المنتجات (teamCan فوق —
+     الخادم يسمح له بـ products.create/update) يقدر يحفظ. غيرهم
+     (لا مالك ولا موظف مخوّل في هذا النشاط) يُوقف قبل أي إرسال. */
+  var _isBizOwner = b.ownerId === S.currentCustomerId;
+  var _isTeamProd = (typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(b.id) && teamCan('manageProducts'));
+  if(!_isBizOwner && !_isTeamProd && !S.isOwner){ toast('لا تضيف أو تعديل منتجات في نشاط لا يخص حسابك — أوقفنا العملية قبل أي إرسال.', true); return; }
   /* R18 (OBS-2): نشاط موقوف لا يضيف منتجات ولا يعدّلها — الخادم يرفض الموقوف
      بس (400)؛ أما «قيد الانتظار» (active=false وstatus=pending) فيقبل الخادم
      منتجاته، فلا يُحظر هنا إلا الموقوف فعلًا. */

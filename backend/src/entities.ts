@@ -756,8 +756,10 @@ export class Product {
   @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
   @Column() vendorId!: string;
   @Column() categoryId!: string;
-  @Column() nameAr!: string;
-  @Column({ nullable: true }) description?: string | null;
+  @Column({ length: 255 }) nameAr!: string;
+  /** وصف المنتج — varchar(2000) بحد PRODUCT_DESCRIPTION_MAX الموحد
+   *  (كان 255 الافتراضي فوصف أطول يفشل في DB رغم قبوله في DTO). */
+  @Column({ length: 2000, nullable: true }) description?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   /** Price before discount (shown struck through on the product card). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) oldPrice?: number | null;

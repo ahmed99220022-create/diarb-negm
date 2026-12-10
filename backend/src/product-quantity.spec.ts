@@ -63,7 +63,7 @@ describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة
     const catalog = src('catalog/catalog.module.ts');
     expect(catalog).toContain('@IsIn(QUANTITY_TYPES) quantityType');
     expect(catalog).toContain('@IsInt() @Min(0) stock');
-    expect(catalog).toContain('@MaxLength(2000) description');
+    expect(catalog).toContain('@MaxLength(PRODUCT_DESCRIPTION_MAX) description');
     // صلاحيات الموظف: نفس بوابتي products.create/update القائمتين
     expect(catalog).toContain("teamHasProductPerm(ownerId, vendorId, 'products.create')");
     expect(catalog).toContain("teamHasProductPerm(ownerId, v.id, 'products.update')");

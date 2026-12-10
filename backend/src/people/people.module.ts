@@ -23,7 +23,7 @@ import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestinati
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -5159,6 +5159,20 @@ export class PeopleService {
    *  merchant pays his subscription TO. Only filled fields are
    *  returned; an empty object means Ahmed has not registered his
    *  details yet and the merchant must coordinate with him. */
+  /** قراءة بيانات دفع المالك لمن سيدفع له فعلًا: مشترك/تاجر
+   *  (subscriptions.view) أو معلن إعلان مدفوع/مبوب (ads.create —
+   *  كل عميل مسجل، لأن نموذج الإعلان يطلب التحويل لبيانات المالك
+   *  قبل الإرسال). الضيف محجوب بـ JwtAuthGuard أصلًا، وموظف بدور
+   *  مخصص بلا الصلاحيتين محجوب هنا. الكتابة للمالك بس كما هي. */
+  async getOwnerPaymentDetailsFor(user: AuthedUser) {
+    const { permissions } = await effectivePermissions(this.ds, user);
+    const ok = permissions.includes('*')
+      || permissions.includes('subscriptions.view')
+      || permissions.includes('ads.create');
+    if (!ok) throw new ForbiddenException('بيانات دفع المالك تظهر لمن سيدفع اشتراكًا أو إعلانًا بس');
+    return this.getOwnerPaymentDetails();
+  }
+
   async getOwnerPaymentDetails() {
     const row = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
     const v = (row?.value ?? {}) as Record<string, any>;
@@ -6898,9 +6912,10 @@ export class SubscriptionsController {
    *  InstaPay) a merchant pays his subscription TO. Any signed-in
    *  vendor can read them (subscriptions.view); only the owner can
    *  change them. */
-  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
-  @Get('owner-payment-details') ownerPaymentDetails() {
-    return this.svc.getOwnerPaymentDetails();
+  // بلا RequirePermissions هنا عمدًا: البوابة OR (subscriptions.view
+  // أو ads.create) والحارس يفرض AND — الفحص في الخدمة.
+  @Get('owner-payment-details') ownerPaymentDetails(@CurrentUser() u: AuthedUser) {
+    return this.svc.getOwnerPaymentDetailsFor(u);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Patch('owner-payment-details') setOwnerPaymentDetails(

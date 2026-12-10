@@ -19,6 +19,9 @@
 // مكرر داخل الملف يُرفض كصف فاشل — فإعادة رفع نفس الملف لا تكرر
 // شيئًا. التاجر يقدر يفعّل «إضافة حتى لو الاسم مكرر» صراحةً.
 import { inflateRawSync } from 'zlib';
+import {
+  PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, QuantityType,
+} from '../product-quantity';
 
 export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const PRODUCT_IMPORT_MAX_ROWS = 500;
@@ -29,6 +32,7 @@ export const PRODUCT_IMPORT_HEADERS = [
   'السعر (ج.م) *',
   'السعر قبل الخصم (ج.م)',
   'الوصف',
+  'نوع الكمية',
   'الكمية بالمخزون',
   'وحدة البيع',
   'رابط الصورة',
@@ -43,6 +47,8 @@ export interface ImportedProductData {
   price: number;
   oldPrice: number | null;
   description: string;
+  /** محدودة/مفتوحة — نفس عقد النموذج (product-quantity.ts). */
+  quantityType: QuantityType;
   stock: number;
   unit: string;
   imageUrl: string;
@@ -391,20 +397,21 @@ export function buildProductTemplateXlsx(): Buffer {
     ['إزاي تملا القالب؟'],
     ['١) اكتب كل منتج في صف واحد في ورقة «المنتجات»، ومتغيّرش أسماء الأعمدة في الصف الأول.'],
     ['٢) الأعمدة اللي عليها نجمة (*) إجبارية: اسم المنتج والسعر. باقي الأعمدة اختيارية.'],
-    ['٣) الكمية بالمخزون: عدد صحيح (٠ أو أكتر). لو سيبتها فاضية هتتحسب صفر.'],
-    ['٤) وحدة البيع: قطعة أو كيلو أو لتر أو عبوة (الفاضي = قطعة).'],
-    ['٥) رابط الصورة: رابط إنترنت كامل يبدأ بـ https:// — أو سيبه فاضي وارفع الصورة بعدين من اللوحة.'],
-    ['٦) المقاسات: للملابس بس، افصل بينها بفاصلة عربية (،) زي: S، M، L'],
-    ['٧) النوع: منتج (يتباع من السلة) أو خدمة (تتحجز) — الفاضي = منتج.'],
-    ['٨) متاح للبيع؟: نعم أو لا — الفاضي = نعم.'],
-    ['٩) القسم: منتجاتك كلها في قسم نشاطك تلقائيًا — سيب العمود فاضي، أو اكتب اسم قسمك بالظبط.'],
-    ['١٠) بعد الرفع هنقولك كل صف نجح ولا فشل وليه. الصفوف السليمة تدخل حتى لو غيرها فشل، وتصلّح الفاشل وترفعه لوحده.'],
-    ['١١) منتج بنفس اسم منتج موجود عندك مش هيتضاف تاني (عشان إعادة الرفع ما تكررش) إلا لو فعّلت اختيار التكرار في اللوحة.'],
+    ['٣) نوع الكمية: اكتب «محدودة» لو عندك مخزون حقيقي بينقص مع البيع ويقف عند الصفر (صيدلية/محل)، أو «مفتوحة» لو المنتج بيُجهَّز عند الطلب بلا حد (مطعم). الفاضي = محدودة.'],
+    ['٤) الكمية بالمخزون (للمحدودة بس): عدد صحيح (٠ أو أكتر). لو سيبتها فاضية مع «محدودة» هتتحسب صفر ويظهر تحذير. مع «مفتوحة» سيبها فاضية — مش هتتحسب ولا هتوقف البيع.'], 
+    ['٥) وحدة البيع: قطعة أو كيلو أو لتر أو عبوة (الفاضي = قطعة).'],
+    ['٦) رابط الصورة: رابط إنترنت كامل يبدأ بـ https:// — أو سيبه فاضي وارفع الصورة بعدين من اللوحة.'],
+    ['٧) المقاسات: للملابس بس، افصل بينها بفاصلة عربية (،) زي: S، M، L'],
+    ['٨) النوع: منتج (يتباع من السلة) أو خدمة (تتحجز) — الفاضي = منتج.'],
+    ['٩) متاح للبيع؟: نعم أو لا — الفاضي = نعم.'],
+    ['١٠) القسم: منتجاتك كلها في قسم نشاطك تلقائيًا — سيب العمود فاضي، أو اكتب اسم قسمك بالظبط.'],
+    ['١١) بعد الرفع هنقولك كل صف نجح ولا فشل وليه. الصفوف السليمة تدخل حتى لو غيرها فشل، وتصلّح الفاشل وترفعه لوحده.'],
+    ['١٢) منتج بنفس اسم منتج موجود عندك مش هيتضاف تاني (عشان إعادة الرفع ما تكررش) إلا لو فعّلت اختيار التكرار في اللوحة.'],
     [''],
     ['مثال لصف منتج (انسخ الشكل ده في ورقة «المنتجات»):'],
     [...PRODUCT_IMPORT_HEADERS],
-    ['كفتة مشوية (كيلو)', '320', '380', 'كفتة بلدي على الفحم', '25', 'كيلو', '', '', 'منتج', 'نعم', ''],
-    ['عباية سوداء', '650', '', 'عباية خليجي بتطريز خفيف', '12', 'قطعة', '', '52، 54، 56', 'منتج', 'نعم', ''],
+    ['كفتة مشوية (كيلو)', '320', '380', 'كفتة بلدي على الفحم', 'مفتوحة', '', 'كيلو', '', '', 'منتج', 'نعم', ''],
+    ['عباية سوداء', '650', '', 'عباية خليجي بتطريز خفيف', 'محدودة', '12', 'قطعة', '', '52، 54، 56', 'منتج', 'نعم', ''],
   ];
   const files: Array<{ name: string; data: Buffer }> = [
     { name: '[Content_Types].xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -418,7 +425,7 @@ export function buildProductTemplateXlsx(): Buffer {
     { name: 'xl/styles.xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF11603F"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`) },
     { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml(
-      [[...PRODUCT_IMPORT_HEADERS]], [28, 14, 18, 36, 16, 14, 30, 18, 12, 14, 16], true)) },
+      [[...PRODUCT_IMPORT_HEADERS]], [28, 14, 18, 36, 14, 16, 14, 30, 18, 12, 14, 16], true)) },
     { name: 'xl/worksheets/sheet2.xml', data: Buffer.from(sheetXml(help, [110])) },
   ];
   return zipStore(files);
@@ -426,7 +433,7 @@ export function buildProductTemplateXlsx(): Buffer {
 
 /* ---------------- تحقق الصفوف ---------------- */
 
-type Field = 'nameAr' | 'price' | 'oldPrice' | 'description' | 'stock'
+type Field = 'nameAr' | 'price' | 'oldPrice' | 'description' | 'quantityType' | 'stock'
   | 'unit' | 'imageUrl' | 'sizes' | 'kind' | 'isAvailable' | 'category';
 
 const HEADER_ALIASES: Record<string, Field> = {};
@@ -437,6 +444,7 @@ alias('nameAr', ['اسم المنتج', 'الاسم', 'المنتج', 'name', 'p
 alias('price', ['السعر', 'سعر البيع', 'price']);
 alias('oldPrice', ['السعر قبل الخصم', 'السعر القديم', 'قبل الخصم', 'old price']);
 alias('description', ['الوصف', 'وصف المنتج', 'description', 'desc']);
+alias('quantityType', ['نوع الكمية', 'الكمية مفتوحة ولا محدودة', 'quantity type', 'quantitytype']);
 alias('stock', ['الكمية بالمخزون', 'الكمية', 'المخزون', 'العدد', 'stock', 'quantity', 'qty']);
 alias('unit', ['وحدة البيع', 'الوحدة', 'unit']);
 alias('imageUrl', ['رابط الصورة', 'الصورة', 'image', 'image url', 'imageurl']);
@@ -502,7 +510,7 @@ export function validateProductImport(
     const warns: string[] = [];
     const nameAr = cell(cells, 'nameAr');
     if (!nameAr) errs.push('اسم المنتج فاضي — اكتب اسم المنتج.');
-    else if (nameAr.length > 255) errs.push('اسم المنتج طويل أوي (أكتر من 255 حرف) — اختصره.');
+    else if (nameAr.length > PRODUCT_NAME_MAX) errs.push(`اسم المنتج طويل أوي (أكتر من ${PRODUCT_NAME_MAX} حرف) — اختصره.`);
 
     const priceRaw = cell(cells, 'price');
     const price = parseArNumber(priceRaw);
@@ -522,12 +530,26 @@ export function validateProductImport(
     }
 
     const description = cell(cells, 'description');
-    if (description.length > 255) errs.push('الوصف طويل أوي (أكتر من 255 حرف) — اختصره.');
+    if (description.length > PRODUCT_DESCRIPTION_MAX) errs.push(`الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
 
+    // نوع الكمية: «مفتوحة» بلا رقم ولا حجب؛ «محدودة» (أو فاضي)
+    // تتطلب مخزونًا صحيحًا >= 0، والفراغ = صفر مع تحذير ظاهر.
+    let quantityType: QuantityType = 'limited';
+    const qtRaw = cell(cells, 'quantityType');
+    if (qtRaw) {
+      const q = normalizeAr(qtRaw);
+      if (q === normalizeAr('مفتوحة') || q === normalizeAr('مفتوح') || q === 'open') quantityType = 'open';
+      else if (q === normalizeAr('محدودة') || q === normalizeAr('محدود') || q === 'limited') quantityType = 'limited';
+      else errs.push(`نوع الكمية «${qtRaw}» مش معروف — اكتب «محدودة» أو «مفتوحة» (أو سيبه فاضي = محدودة).`);
+    }
     let stock = 0;
     const stockRaw = cell(cells, 'stock');
-    if (!stockRaw) warns.push('الكمية بالمخزون فاضية فاتحسبت صفر — عدّلها من اللوحة أو في الملف.');
-    else {
+    if (!stockRaw && quantityType === 'limited') warns.push('الكمية بالمخزون فاضية فاتحسبت صفر — عدّلها من اللوحة أو في الملف، أو اكتب نوع الكمية «مفتوحة» لو المنتج بيُجهَّز عند الطلب.');
+    else if (quantityType === 'open') {
+      // مفتوحة: رقم المخزون لا يُطلب ولا يحجب — يُحفظ لو سليم ويُتجاهل غيره.
+      const parsed = parseArNumber(stockRaw);
+      if (parsed !== null && Number.isInteger(parsed) && parsed >= 0 && parsed <= 1000000) stock = parsed;
+    } else {
       const parsed = parseArNumber(stockRaw);
       if (parsed === null || !Number.isInteger(parsed)) errs.push(`الكمية «${stockRaw}» لازم تكون عددًا صحيحًا (٠، ١، ٢…).`);
       else if (parsed < 0) errs.push('الكمية بالمخزون مينفعش تكون بالسالب.');
@@ -597,7 +619,8 @@ export function validateProductImport(
         row,
         data: {
           nameAr, price: Math.round((price as number) * 100) / 100, oldPrice,
-          description, stock, unit, imageUrl,
+          description, quantityType: kind === 'service' ? 'open' : quantityType,
+          stock, unit, imageUrl,
           sizes: sizes?.length ? sizes : null, kind, isAvailable,
         },
       });

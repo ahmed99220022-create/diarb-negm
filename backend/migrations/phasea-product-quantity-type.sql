@@ -21,6 +21,13 @@ ALTER TABLE products
 ALTER TABLE order_items
   ADD COLUMN IF NOT EXISTS "quantityType" varchar NOT NULL DEFAULT 'limited';
 
+-- توسيع وصف المنتج لحد العقد الموحد 2000 (كان varchar(255) الافتراضي
+-- بينما DTO يقبل 2000 — وصف 256..2000 كان يفشل بخطأ DB). إعادة
+-- التشغيل آمنة (نفس النوع). عند الإقلاع يطبّقه synchronize من
+-- تعريف الكيان أصلًا؛ هذا الملف توثيق/احتياط يدوي فقط.
+ALTER TABLE products
+  ALTER COLUMN description TYPE varchar(2000);
+
 DO $$
 BEGIN
   IF NOT EXISTS (

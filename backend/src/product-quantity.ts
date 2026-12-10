@@ -17,6 +17,13 @@
  * وstock عدد صحيح >= 0 (معناه مخزون فقط عند limited)، وdescription
  * نص الوصف المعروض للعميل (null/فارغ = بلا وصف).
  */
+/** حدود طول المنتج الموحدة (إنشاء واحد + تعديل + استيراد Excel):
+ *  الاسم بحد عموده varchar(255)، والوصف varchar(2000) — العمود
+ *  وُسّع من 255 الافتراضي ليوافق حد DTO/الواجهة (كان وصف 256–2000
+ *  يعدّي التحقق ثم يفشل بخطأ DB). أي تغيير هنا يلزمه العمود معه. */
+export const PRODUCT_NAME_MAX = 255;
+export const PRODUCT_DESCRIPTION_MAX = 2000;
+
 export type QuantityType = 'limited' | 'open';
 export const QUANTITY_TYPES: QuantityType[] = ['limited', 'open'];
 

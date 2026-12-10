@@ -62,7 +62,7 @@ import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
 import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
-import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity } from '../product-quantity';
+import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity, PRODUCT_NAME_MAX, PRODUCT_DESCRIPTION_MAX } from '../product-quantity';
 import type { QuantityType } from '../product-quantity';
 import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
 // Phase A-1 — استيراد منتجات التاجر من Excel/CSV (وحدة نقية + قالب).
@@ -267,9 +267,11 @@ export class PaymentDetailsDto {
   @IsOptional() @IsNumber() depositAmount?: number | null;
 }
 export class ProductDto {
-  @IsString() nameAr!: string;
-  /** وصف المنتج المعروض للعميل على البطاقة. فارغ/غياب = بلا وصف. */
-  @IsOptional() @IsString() @MaxLength(2000) description?: string | null;
+  /** حد الاسم = حد عموده (255) — نفس حد استيراد Excel. */
+  @IsString() @MaxLength(PRODUCT_NAME_MAX) nameAr!: string;
+  /** وصف المنتج المعروض للعميل على البطاقة. فارغ/غياب = بلا وصف.
+   *  حده 2000 = حد عموده بعد التوسيع — نفس حد استيراد Excel. */
+  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string | null;
   @IsString() categoryId!: string;
   @IsNumber() price!: number;
   @IsOptional() @IsNumber() oldPrice?: number;
@@ -2675,7 +2677,20 @@ export class CatalogService {
     });
     return !!row && Array.isArray(row.permissions) && row.permissions.includes(perm);
   }
+  /** حدود طول الاسم/الوصف برسالة عربية بدل خطأ DB — نفس حدود
+   *  استيراد Excel والعمودين. تُستدعى في الإنشاء والتعديل (مسار
+   *  التعديل بلا ValidationPipe فالفحص هنا هو الضمان). */
+  private assertProductTextLengths(dto: Partial<ProductDto>) {
+    if (typeof dto.nameAr === 'string' && dto.nameAr.trim().length > PRODUCT_NAME_MAX) {
+      throw new BadRequestException(`اسم المنتج طويل أوي (أكتر من ${PRODUCT_NAME_MAX} حرف) — اختصره.`);
+    }
+    if (typeof dto.description === 'string' && dto.description.trim().length > PRODUCT_DESCRIPTION_MAX) {
+      throw new BadRequestException(`الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
+    }
+  }
+
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
+    this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -2905,6 +2920,7 @@ export class CatalogService {
     return flagged;
   }
   async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
+    this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
     const p = await this.products.findOne({ where: { id } });
