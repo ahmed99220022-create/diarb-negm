@@ -16,7 +16,7 @@ function fixtureReport(): ExportReportInput {
     {
       kind: 'order', no: 'DN-1001', date: '2026-12-08', time: '10:30',
       item: 'فراخ مشوية', vendorName: 'مطعم الشيف', customerName: 'عميل اختبار',
-      customerPhone: '01000000997', quantity: 2, itemsAmount: 240, deliveryFee: 15,
+      customerPhone: '01000000997', quantity: 2, itemsAmount: 240, discount: 24, couponCode: 'DIARB10', deliveryFee: 15,
       amount: 255, paymentMethod: 'فودافون كاش', status: 'مؤكد', bucket: 'sold',
       paid: 240, supplied: 240, hold: 0, refunded: 0, commission: 24, gross: 255, netSales: 240,
     },
@@ -120,7 +120,8 @@ describe('budget-export — التقرير المالي', () => {
     expect(csv).toContain('التاريخ,الوقت,النوع,رقم الطلب/الحجز,الصنف,النشاط');
     expect(csv).toContain('DN-1001');
     expect(csv).toContain('فراخ مشوية');
-    expect(csv).toContain('240.00,15.00,255.00');
+    expect(csv).toContain('البضاعة (ج.م),خصم (ج.م),كود الكوبون,التوصيل (ج.م)');
+    expect(csv).toContain('240.00,24.00,DIARB10,15.00,255.00');
     expect(csv).toContain('فودافون كاش');
   });
   it('فلتر المسار يصفّي السطور فقط — الإجماليات تبقى إجماليات الفترة', () => {
