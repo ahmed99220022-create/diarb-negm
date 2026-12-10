@@ -139,3 +139,57 @@ describe('owner commissions tab — loading + ghost toast', () => {
     expect(r.toasts.some((t) => t.includes('تم حفظ النسبة العامة 12.5%'))).toBe(true);
   });
 });
+
+// فحص حي 2026-12-10 (أ): «النسبة العامة الأساسية …%» وحقل فاضي.
+// النسبة مضبوطة أصلًا على الخادم (seed ‏global_commission_rate=10
+// وكل قارئ باك إند يرجع 10 عند الغياب) — العطل إن مزامنة ناجحة
+// بلا المفتاح كانت تسيب commissionRate ‏null للأبد في الواجهة.
+// الاختبار ينفّذ w4SyncConfig فعلًا (vm) بقوائم إعدادات مختلفة.
+describe('w4SyncConfig — global commission rate resolution', () => {
+  async function syncRate(list: any[]) {
+    const sandbox: any = {
+      console, setTimeout, Promise, Date,
+      w4IsOwner: () => true,
+      apiGet: () => Promise.resolve(list),
+      w4LogErr: () => undefined,
+      applyCitySettings: () => undefined,
+      loyaltySettings: () => ({}),
+      W4: { config: {}, configLoaded: false },
+      S: { settings: {}, cats: [] },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(slice('function w4SyncConfig()', 'function w4SyncDeliveryFees()'), sandbox);
+    await sandbox.w4SyncConfig();
+    return sandbox;
+  }
+
+  it('canonical key wins over the legacy key', async () => {
+    const s = await syncRate([
+      { key: 'commission_global', value: { percent: 7 } },
+      { key: 'global_commission_rate', value: { percent: 12.5 } },
+    ]);
+    expect(s.S.settings.commissionRate).toBe(12.5);
+    expect(s.W4.configLoaded).toBe(true);
+  });
+
+  it('a server 0 is a real 0, never the default', async () => {
+    const s = await syncRate([{ key: 'global_commission_rate', value: { percent: 0 } }]);
+    expect(s.S.settings.commissionRate).toBe(0);
+  });
+
+  it('legacy key alone still resolves', async () => {
+    const s = await syncRate([{ key: 'commission_global', value: { percent: 7 } }]);
+    expect(s.S.settings.commissionRate).toBe(7);
+  });
+
+  it('successful sync with NO rate key resolves to the server default 10 (not … forever)', async () => {
+    const s = await syncRate([{ key: 'news_visible', value: { visible: false } }]);
+    expect(s.W4.configLoaded).toBe(true);
+    expect(s.S.settings.commissionRate).toBe(10);
+  });
+
+  it('corrupt rate value resolves to the server default 10', async () => {
+    const s = await syncRate([{ key: 'global_commission_rate', value: { percent: 'x' } }]);
+    expect(s.S.settings.commissionRate).toBe(10);
+  });
+});

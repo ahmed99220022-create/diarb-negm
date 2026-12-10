@@ -29379,12 +29379,21 @@ function w4SyncConfig(){
     try{
       /* R35 (Ordering D5 / C-D2) — the global commission rate, from the
          server (AppConfig global_commission_rate {percent}). This is
-         the value every «||10» fallback below used to hardcode. */
+         the value every «||10» fallback below used to hardcode.
+         فحص حي 2026-12-10: المزامنة نجحت بس المفتاح غايب/فاسد (قاعدة
+         لسه ما اتزرعتش أو صف اتمسح) كانت تسيب النسبة null للأبد —
+         «النسبة العامة الأساسية …%» وحقل فاضي مفعّل في «العمولات
+         والمتابعة» رغم إن الخادم نفسه بيحسب بالافتراضي 10% في
+         الحالة دي (seed + parseGlobalCommissionRate + admin reader).
+         المزامنة الناجحة مرجع: غياب المفتاحين = الافتراضي 10 زي
+         الخادم بالظبط، والمفتاح القديم commission_global احتياطي. */
+      if(!S.settings) S.settings = {};
       var gcr = W4.config.global_commission_rate;
-      if(gcr && gcr.percent !== undefined && gcr.percent !== null && !isNaN(Number(gcr.percent))){
-        if(!S.settings) S.settings = {};
-        S.settings.commissionRate = Number(gcr.percent);
-      }
+      var legacyGcr = W4.config.commission_global;
+      var pctOk = function(x){ return x && x.percent !== undefined && x.percent !== null && !isNaN(Number(x.percent)) && Number(x.percent) >= 0 && Number(x.percent) <= 100; };
+      if(pctOk(gcr)) S.settings.commissionRate = Number(gcr.percent);
+      else if(pctOk(legacyGcr)) S.settings.commissionRate = Number(legacyGcr.percent);
+      else S.settings.commissionRate = 10;
     }catch(e){}
     return W4.config;
   }).catch(function(e){ w4LogErr('config', e); return {}; });
