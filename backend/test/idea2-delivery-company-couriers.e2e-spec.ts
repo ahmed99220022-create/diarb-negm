@@ -141,7 +141,7 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     });
     expect([200, 201]).toContain(dbl.status);
     const subDbl = await req('PATCH', `/admin/delivery-companies/${company.id}`, admin, {
-      revenueModel: 'subscription', amountMonthly: 100,
+      revenueModel: 'subscription', subscriptionAmountMonthly: 100,
     });
     expect(subDbl.status).toBe(400);
     const view = await req('GET', `/vendors/${companyVendor.id}/delivery-company`, companyOwner.token);

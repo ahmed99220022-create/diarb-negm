@@ -69,13 +69,11 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
       `SELECT COALESCE(SUM("totalPrice"),0)::float AS s, COUNT(*)::int AS n FROM bookings WHERE "vendorId"=$1::text AND "paymentStatus"='paid'`, [vid]);
     const dbPending = await q(
       `SELECT COALESCE(SUM(amount),0)::float AS s, COUNT(*)::int AS n FROM payment_receipts WHERE "vendorId"=$1::text AND status='pending'`, [vid]);
-    // تدقيق 2026-12-10: العمولة على المحصّل من الطلبات والحجوزات معًا
-    // (bookingMoney/orderMoney) — الحجز الملغي المسترد خارج الأساس.
+    // R1-D203/D301: العمولة على طلبات الأونلاين بس هنا (حجز الخدمة
+    // مش تأجير سيارات فعمولته صفر) — الأساس طلبات مدفوعة غير ملغية.
     const dbCommBase = await q(
-      `SELECT (SELECT COALESCE(SUM(total),0) FROM orders
-                WHERE "vendorId"=$1::text AND status<>'cancelled' AND "paymentStatus"='paid')
-            + (SELECT COALESCE(SUM("totalPrice"),0) FROM bookings
-                WHERE "vendorId"=$1::text AND status<>'cancelled' AND "paymentStatus"='paid') AS s`, [vid]);
+      `SELECT COALESCE(SUM(total),0) AS s FROM orders
+        WHERE "vendorId"=$1::text AND status<>'cancelled' AND "paymentStatus"='paid'`, [vid]);
     const dbSubPay = await q(
       `SELECT COALESCE(SUM(amount) FILTER (WHERE kind='subscription'),0)::float AS sub,
               COALESCE(SUM(amount) FILTER (WHERE kind='commission'),0)::float AS comm
@@ -285,22 +283,22 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     expect(rcRow.status).toBe('rejected');
   });
 
-  it('(3) الموظف يؤكد إيصال حجز + يعيد جدولته — المبيعات والعمولة تزيد (حجوزات داخلة في العمولة)', async () => {
+  it('(3) الموظف يؤكد إيصال حجز + يعيد جدولته — المبيعات تزيد والعمولة ثابتة (حجز خدمة بلا عمولة R1-D203)', async () => {
     const bk = await bookingWithReceipt(30, '15:00');
     await checkpoint('booking1-pending', { ...ZERO, paidSales: 100, paidCount: 1, pending: 100, pendingCount: 1, commissionAccrued: 10, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     const cf = await req('POST', `/bookings/${bk.id}/confirm-receipt`, emp.token, {});
     expect([200, 201]).toContain(cf.status);
-    await checkpoint('booking1-confirmed-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 20, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
+    await checkpoint('booking1-confirmed-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     const rs = await req('POST', `/bookings/${bk.id}/reschedule`, emp.token, { date: datePlus(31), timeSlot: '16:00' });
     expect([200, 201]).toContain(rs.status);
-    await checkpoint('booking1-rescheduled-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 20, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
+    await checkpoint('booking1-rescheduled-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
   });
 
   it('(4) الموظف يلغي حجزًا مدفوعًا — استرداد معتمد معلّق برقمه في كل التقارير', async () => {
     const bk = await bookingWithReceipt(32, '15:00');
     const cf = await req('POST', `/bookings/${bk.id}/confirm-receipt`, emp.token, {});
     expect([200, 201]).toContain(cf.status);
-    await checkpoint('booking2-confirmed', { ...ZERO, paidSales: 300, paidCount: 3, commissionAccrued: 30, revenueAll: 400, ordersAll: 2, bookingsAll: 2 });
+    await checkpoint('booking2-confirmed', { ...ZERO, paidSales: 300, paidCount: 3, commissionAccrued: 10, revenueAll: 400, ordersAll: 2, bookingsAll: 2 });
     const cx = await req('POST', `/bookings/${bk.id}/cancel`, emp.token, { reason: 'المركز قفل اليوم ده' });
     expect([200, 201]).toContain(cx.status);
     expect(Number(cx.body.refund.amount)).toBe(100);
@@ -308,7 +306,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     // الإلغاء بيقلب الحجز refunded: بيخرج من المبيعات المدفوعة
     // (200) ومن إيراد المالك غير الملغي (300: طلبان + حجز حي)،
     // والاسترداد المعلّق 100 سطر مستقل في كل التقارير.
-    await checkpoint('booking2-cancelled-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 20, refundPending: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
+    await checkpoint('booking2-cancelled-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, refundPending: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     (globalThis as any).__refundId = cx.body.refund.refundRequestId;
   });
 
@@ -322,10 +320,10 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     const proof = await req('POST', `/refunds/${refundId}/payout-proof`, emp.token,
       { receiptNumber: 'FIN-PAYOUT-1', payoutMethod: 'instapay' });
     expect([200, 201]).toContain(proof.status);
-    await checkpoint('refund-payout-proof-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 20, refundPending: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
+    await checkpoint('refund-payout-proof-by-emp', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, refundPending: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     const got = await req('POST', `/refunds/${refundId}/confirm-received`, customer.token, {});
     expect([200, 201]).toContain(got.status);
-    await checkpoint('refund-settled-customer', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 20, refundSettledCustomer: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
+    await checkpoint('refund-settled-customer', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, refundSettledCustomer: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     const wallet = await q(`SELECT COALESCE(SUM(amount),0)::float AS s FROM wallet_ledger WHERE "vendorId"=$1::text AND "userId"=$2::text`, [vendor.id, customer.id]);
     expect(r2(wallet.s)).toBe(0);
   });
@@ -336,27 +334,27 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     expect([200, 201]).toContain(run.status);
     const mine = (run.body.statements as any[]).filter((s) => s.vendorId === vendor.id);
     expect(mine.length).toBe(1);
-    expect(r2(mine[0].amount)).toBe(20);
+    expect(r2(mine[0].amount)).toBe(10);
     for (const tok of [owner.token, emp.token]) {
       const list = await req('GET', `/subscriptions/vendor/${vendor.id}/commission-statements`, tok);
       expect(list.status).toBe(200);
       const st = (list.body as any[]).find((s) => s.period === period);
       expect(st).toBeTruthy();
-      expect(r2(st.amount)).toBe(20);
+      expect(r2(st.amount)).toBe(10);
       expect(r2(st.paidAmount)).toBe(0);
       expect(st.status).toBe('pending');
     }
     const dbSt = await q(`SELECT amount::float AS a, "paidAmount"::float AS p, status FROM commission_statements WHERE "vendorId"=$1::text AND period=$2::text`, [vendor.id, period]);
-    expect(r2(dbSt.a)).toBe(20); expect(r2(dbSt.p)).toBe(0); expect(dbSt.status).toBe('pending');
+    expect(r2(dbSt.a)).toBe(10); expect(r2(dbSt.p)).toBe(0); expect(dbSt.status).toBe('pending');
     // التاجر يدفع العمولة بإيصال والمالك يؤكد الاستلام
     const rc = await req('POST', `/subscriptions/vendor/${vendor.id}/submit-commission-receipt`, owner.token, {
-      method: 'instapay', receiptNumber: `FIN-COMM-${vendor.id.slice(0, 8)}`, amount: 20,
+      method: 'instapay', receiptNumber: `FIN-COMM-${vendor.id.slice(0, 8)}`, amount: 10,
     });
     expect([200, 201]).toContain(rc.status);
     const cf = await req('POST', `/subscriptions/receipts/${rc.body.id}/confirm`, admin, {});
     expect([200, 201]).toContain(cf.status);
-    await checkpoint('commission-paid', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 20, commissionPaid: 20, refundSettledCustomer: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
+    await checkpoint('commission-paid', { ...ZERO, paidSales: 200, paidCount: 2, commissionAccrued: 10, commissionPaid: 10, refundSettledCustomer: 100, revenueAll: 300, ordersAll: 2, bookingsAll: 1 });
     const dbSt2 = await q(`SELECT "paidAmount"::float AS p, status FROM commission_statements WHERE "vendorId"=$1::text AND period=$2::text`, [vendor.id, period]);
-    expect(r2(dbSt2.p)).toBe(20); expect(dbSt2.status).toBe('paid');
+    expect(r2(dbSt2.p)).toBe(10); expect(dbSt2.status).toBe('paid');
   });
 });
