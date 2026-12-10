@@ -1,0 +1,291 @@
+// Phase A-1 (2026-12-10) — استيراد منتجات التاجر من Excel/CSV.
+// وحدة نقية + خدمة بمستودعات وهمية: بلا قاعدة بيانات وبلا HTTP.
+// التغطية: قالب .xlsx حقيقي (roundtrip)، ملف Excel بأسلوب Excel
+// نفسه (sharedStrings + ضغط deflate)، CSV، صفوف سليمة/فاسدة،
+// تكرار، حدود، وصلاحيات/بوابات الخدمة (موظف بلا صلاحية، قسم
+// ممنوع، موقوف، بوابة التفعيل).
+import * as fs from 'fs';
+import * as path from 'path';
+import { deflateRawSync } from 'zlib';
+import {
+  buildProductTemplateXlsx, parseProductImportFile, parseXlsx,
+  validateProductImport, normalizeAr, parseArNumber,
+  PRODUCT_IMPORT_HEADERS, ProductImportFileError,
+} from './product-excel';
+import { CatalogService } from './catalog.module';
+
+const CTX = {
+  categoryName: 'مطاعم', categorySlug: 'restaurants',
+  existingNames: new Set<string>(), allowDuplicates: false,
+};
+const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
+
+/** ZIP مضغوط deflate زي ما Excel بيكتب فعلًا (قارئنا لا يفحص CRC). */
+function zipDeflate(entries: Array<{ name: string; data: string }>): Buffer {
+  const locals: Buffer[] = []; const centrals: Buffer[] = []; let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name); const raw = Buffer.from(e.data);
+    const comp = deflateRawSync(raw);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt32LE(comp.length, 18); local.writeUInt32LE(raw.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, comp);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6); central.writeUInt16LE(8, 10);
+    central.writeUInt32LE(comp.length, 20); central.writeUInt32LE(raw.length, 24);
+    central.writeUInt16LE(name.length, 28); central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += 30 + name.length + comp.length;
+  }
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centrals.reduce((a, b) => a + b.length, 0), 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, end]);
+}
+
+/** ملف .xlsx بأسلوب Excel: sharedStrings + أرقام خام + deflate. */
+function excelStyleFile(): Buffer {
+  const shared = ['اسم المنتج *', 'السعر (ج.م) *', 'الكمية بالمخزون', 'وحدة البيع',
+    'كفتة مشوية', 'كيلو', 'عصير قصب'];
+  const sst = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="7" uniqueCount="7">${shared.map((s) => `<si><t>${s}</t></si>`).join('')}</sst>`;
+  const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`
+    + `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>`
+    + `<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2"><v>320.5</v></c><c r="C2"><v>25</v></c><c r="D2" t="s"><v>5</v></c></row>`
+    + `<row r="3"><c r="A3" t="s"><v>6</v></c><c r="B3"><f>10+5</f><v>15</v></c><c r="C3"><v>0</v></c></row>`
+    + `</sheetData></worksheet>`;
+  return zipDeflate([
+    { name: '[Content_Types].xml', data: '<Types/>' },
+    { name: 'xl/workbook.xml', data: `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>` },
+    { name: 'xl/_rels/workbook.xml.rels', data: `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="x/worksheet" Target="worksheets/sheet1.xml"/></Relationships>` },
+    { name: 'xl/sharedStrings.xml', data: sst },
+    { name: 'xl/worksheets/sheet1.xml', data: sheet },
+  ]);
+}
+
+describe('قالب Excel', () => {
+  it('قالب .xlsx حقيقي: ورقة المنتجات بالعناوين العربية وتتقري تاني', () => {
+    const buf = buildProductTemplateXlsx();
+    expect(buf.subarray(0, 2).toString()).toBe('PK');
+    const grid = parseXlsx(buf);
+    expect(grid[0]).toEqual([...PRODUCT_IMPORT_HEADERS]);
+  });
+  it('رفع القالب زي ما هو (عناوين بس) يترفض برسالة عربية — مفيش منتج وهمي', () => {
+    const grid = parseXlsx(buildProductTemplateXlsx());
+    expect(() => validateProductImport(grid, CTX))
+      .toThrow(/مفيهوش منتجات/);
+  });
+});
+
+describe('قراءة الملفات', () => {
+  it('ملف Excel بأسلوب Excel (sharedStrings + deflate + معادلة مخزنة)', () => {
+    const grid = parseProductImportFile(excelStyleFile(), 'products.xlsx');
+    const out = validateProductImport(grid, CTX);
+    expect(out.errors).toEqual([]);
+    expect(out.valid.map((v) => [v.data.nameAr, v.data.price, v.data.stock, v.data.unit]))
+      .toEqual([['كفتة مشوية', 320.5, 25, 'kilo'], ['عصير قصب', 15, 0, 'piece']]);
+  });
+  it('CSV بفاصلة منقوطة واقتباس وأرقام عربية', () => {
+    const csv = 'اسم المنتج;السعر;الوصف\n"شاورما; كبيرة";١٥٠٫٥;"وصف ""مقتبس"""\n';
+    const out = validateProductImport(
+      parseProductImportFile(Buffer.from(csv), 'p.csv'), CTX);
+    expect(out.errors).toEqual([]);
+    expect(out.valid[0].data).toMatchObject({ nameAr: 'شاورما; كبيرة', price: 150.5 });
+  });
+  it('ملف فاضي / نوع غلط / xls قديم / xlsx تالف — رسائل عربية', () => {
+    expect(() => parseProductImportFile(Buffer.alloc(0), 'p.xlsx'))
+      .toThrow(ProductImportFileError);
+    expect(() => parseProductImportFile(Buffer.from('x'), 'p.pdf'))
+      .toThrow(/مش مدعوم/);
+    expect(() => parseProductImportFile(Buffer.from('x'), 'p.xls'))
+      .toThrow(/\.xls/);
+    expect(() => parseProductImportFile(Buffer.from('not zip'), 'p.xlsx'))
+      .toThrow(/مش Excel سليم/);
+  });
+  it('عناوين غلط (بلا اسم/سعر) تترفض قبل أي صف', () => {
+    expect(() => validateProductImport([['أ', 'ب'], ['١', '٢']], CTX))
+      .toThrow(/اسم المنتج/);
+  });
+  it('أكتر من ٥٠٠ صف يترفض كله برسالة الحد', () => {
+    const rows = [[...PRODUCT_IMPORT_HEADERS],
+      ...Array.from({ length: 501 }, (_, i) => [`منتج ${i}`, '10'])];
+    expect(() => validateProductImport(rows, CTX)).toThrow(/500/);
+  });
+});
+
+describe('تحقق الصفوف — جزئي وبأخطاء لكل صف', () => {
+  const csv = [
+    HEADER,
+    'كفتة مشوية,320,380,على الفحم,25,كيلو,,,منتج,نعم,',
+    ',100,,,,,,,,,',                                   // بلا اسم
+    'عصير,مش رقم,,,,,,,,,',                           // سعر فاسد
+    'سلطة,50,40,,,,,,,,',                             // قبل الخصم أصغر
+    'رز,60,, ,2.5,,,,,,',                             // كمية كسرية
+    'فراخ,200,,,10,طن,,,,,',                          // وحدة غريبة
+    'سمك,300,,,5,كيلو,مش-رابط,,,,',                   // صورة فاسدة
+    'كفته مشويه,330,,,5,كيلو,,,,,',                   // مكرر داخل الملف (تطبيع ة/ه)
+    'خدمة توصيل خاص,50,,,0,,,,خدمة,لا,',
+    'منتج قسم غلط,10,,,1,,,,,,حكومي',
+  ].join('\n');
+  const out = validateProductImport(
+    parseProductImportFile(Buffer.from(csv), 'p.csv'), CTX);
+
+  it('السليم يدخل والفاشل يرجع برقم صفه وسببه بالعربي', () => {
+    expect(out.totalRows).toBe(10);
+    expect(out.valid.map((v) => v.data.nameAr)).toEqual(['كفتة مشوية', 'خدمة توصيل خاص']);
+    expect(out.valid[1].data).toMatchObject({ kind: 'service', isAvailable: false });
+    expect(out.errors.map((e) => e.row)).toEqual([3, 4, 5, 6, 7, 8, 9, 11]);
+    for (const e of out.errors) expect(e.errors.join(' ')).toMatch(/[؀-ۿ]/);
+    expect(out.errors.find((e) => e.row === 9)?.errors.join(' ')).toMatch(/مكرر/);
+    expect(out.errors.find((e) => e.row === 11)?.errors.join(' ')).toMatch(/قسم نشاطك/);
+  });
+  it('منتج موجود عند التاجر بنفس الاسم يترفض — وإعادة الرفع لا تكرر', () => {
+    const again = validateProductImport(
+      parseProductImportFile(Buffer.from(csv), 'p.csv'),
+      { ...CTX, existingNames: new Set([normalizeAr('كفتة مشوية')]) });
+    expect(again.valid.map((v) => v.data.nameAr)).toEqual(['خدمة توصيل خاص']);
+    expect(again.errors.find((e) => e.row === 2)?.errors.join(' ')).toMatch(/بالفعل/);
+  });
+  it('allowDuplicates الصريح يسمح بالمكرر', () => {
+    const out2 = validateProductImport(
+      parseProductImportFile(Buffer.from(csv), 'p.csv'),
+      { ...CTX, allowDuplicates: true });
+    expect(out2.valid.map((v) => v.data.nameAr)).toContain('كفته مشويه');
+  });
+  it('كمية فاضية = صفر مع تحذير، مش خطأ', () => {
+    const o = validateProductImport(
+      parseProductImportFile(Buffer.from(`${HEADER}\nشاي,20,,,,,,,,,`), 'p.csv'), CTX);
+    expect(o.valid[0].data.stock).toBe(0);
+    expect(o.warnings[0].warnings.join(' ')).toMatch(/صفر/);
+  });
+  it('أرقام عربية وفواصل آلاف وعشرية بالفاصلة', () => {
+    expect(parseArNumber('١٬٢٥٠٫٧٥')).toBe(1250.75);
+    expect(parseArNumber('12,5')).toBe(12.5);
+    expect(parseArNumber('1,250')).toBe(1250);
+    expect(parseArNumber('150 ج.م')).toBe(150);
+    expect(parseArNumber('abc')).toBeNull();
+  });
+});
+
+/* -------- خدمة الاستيراد: صلاحيات وبوابات -------- */
+
+const VENDOR_ID = '11111111-1111-4111-8111-111111111111';
+function makeService(opts: {
+  vendor?: any; cat?: any; teamPerms?: string[] | null;
+  existing?: Array<{ nameAr: string }>; activationError?: Error;
+} = {}) {
+  const saved: any[] = [];
+  const vendor = opts.vendor ?? {
+    id: VENDOR_ID, ownerId: 'owner-1', categoryId: 'cat-1', status: 'approved',
+  };
+  const ds: any = {
+    getRepository: () => ({
+      findOne: async () => (opts.teamPerms
+        ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }
+        : null),
+    }),
+    transaction: async (cb: any) => cb({
+      getRepository: () => ({
+        create: (x: any) => x,
+        save: async (rows: any[]) => {
+          const withIds = rows.map((r, i) => ({ ...r, id: `p-${saved.length + i}` }));
+          saved.push(...withIds);
+          return withIds;
+        },
+      }),
+    }),
+  };
+  const people: any = {
+    assertFirstSubscriptionPaid: async () => {
+      if (opts.activationError) throw opts.activationError;
+    },
+  };
+  const svc = new CatalogService(
+    {} as any,
+    { findOne: async () => opts.cat ?? { id: 'cat-1', slug: 'restaurants', nameAr: 'مطاعم' } } as any,
+    { findOne: async () => vendor } as any,
+    { find: async () => opts.existing ?? [] } as any,
+    {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+    ds, people, {} as any, {} as any, {} as any,
+  );
+  return { svc, saved };
+}
+const FILE = (csv: string) => ({
+  buffer: Buffer.from(csv), originalname: 'p.csv', size: Buffer.byteLength(csv),
+});
+const GOOD = `${HEADER}\nكفتة,320,,,25,كيلو,,,,\n,50,,,,,,,,,`;
+
+describe('خدمة الاستيراد', () => {
+  it('صاحب النشاط: السليم يدخل في قسم نشاطه والفاشل يرجع', async () => {
+    const { svc, saved } = makeService();
+    const out = await svc.importProducts(VENDOR_ID, 'owner-1', FILE(GOOD), false);
+    expect(out).toMatchObject({ totalRows: 2, createdCount: 1, failedCount: 1 });
+    expect(saved[0]).toMatchObject({
+      nameAr: 'كفتة', vendorId: VENDOR_ID, categoryId: 'cat-1', unit: 'kilo',
+    });
+  });
+  it('موظف فريق بلا products.create يترفض 403، وبها يدخل', async () => {
+    const no = makeService({ teamPerms: ['orders.view'] });
+    await expect(no.svc.importProducts(VENDOR_ID, 'emp-1', FILE(GOOD), false))
+      .rejects.toMatchObject({ status: 403 });
+    const yes = makeService({ teamPerms: ['products.create'] });
+    const out = await yes.svc.importProducts(VENDOR_ID, 'emp-1', FILE(GOOD), false);
+    expect(out.createdCount).toBe(1);
+  });
+  it('غريب عن النشاط يترفض', async () => {
+    const { svc } = makeService();
+    await expect(svc.importProducts(VENDOR_ID, 'stranger', FILE(GOOD), false))
+      .rejects.toMatchObject({ status: 403 });
+  });
+  it('قسم ممنوع (حكومي) يترفض قبل قراءة الملف', async () => {
+    const { svc } = makeService({ cat: { id: 'cat-1', slug: 'government', nameAr: 'حكومي' } });
+    await expect(svc.importProducts(VENDOR_ID, 'owner-1', FILE(GOOD), false))
+      .rejects.toThrow(/لا يمكن نشر منتجات/);
+    await expect(svc.productImportTemplate(VENDOR_ID, 'owner-1'))
+      .rejects.toThrow(/لا يمكن نشر منتجات/);
+  });
+  it('موقوف وبوابة التفعيل تنطبق زي المنتج الواحد', async () => {
+    const susp = makeService({
+      vendor: { id: VENDOR_ID, ownerId: 'owner-1', categoryId: 'cat-1', status: 'suspended' },
+    });
+    await expect(susp.svc.importProducts(VENDOR_ID, 'owner-1', FILE(GOOD), false))
+      .rejects.toThrow(/suspended/);
+    const gate = makeService({ activationError: new Error('ادفع الاشتراك الأول') });
+    await expect(gate.svc.importProducts(VENDOR_ID, 'owner-1', FILE(GOOD), false))
+      .rejects.toThrow(/الاشتراك/);
+  });
+  it('بلا ملف أو ملف أكبر من ٢ ميجا — 400 عربي', async () => {
+    const { svc } = makeService();
+    await expect(svc.importProducts(VENDOR_ID, 'owner-1', undefined, false))
+      .rejects.toMatchObject({ status: 400 });
+    const big = { buffer: Buffer.alloc(3), originalname: 'p.csv', size: 3 * 1024 * 1024 };
+    await expect(svc.importProducts(VENDOR_ID, 'owner-1', big, false))
+      .rejects.toThrow(/٢ ميجا/);
+  });
+  it('القالب للمالك يرجع xlsx، وللغريب 403', async () => {
+    const { svc } = makeService();
+    const buf = await svc.productImportTemplate(VENDOR_ID, 'owner-1');
+    expect(buf.subarray(0, 2).toString()).toBe('PK');
+    await expect(svc.productImportTemplate(VENDOR_ID, 'stranger'))
+      .rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('واجهة الاستيراد في index.html', () => {
+  const html = fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'), 'utf-8');
+  it('شرح الطريقتين + تنزيل قالب + رفع + نتيجة لكل صف', () => {
+    expect(html).toContain('أو ضيف منتجاتك كلها مرة واحدة من ملف Excel');
+    expect(html).toContain('منتج منتج');
+    expect(html).toContain('downloadProductTemplate()');
+    expect(html).toContain('importProductsExcel()');
+    expect(html).toContain('/products/import-template');
+    expect(html).toContain('/products/import');
+    expect(html).toContain('prodImportResultHTML');
+    expect(html).toContain('pf-import-dup');
+  });
+});
