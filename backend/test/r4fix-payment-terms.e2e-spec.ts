@@ -18,6 +18,10 @@
 // case needs the suite process to reach the same DB the server uses:
 // CI must export DATABASE_URL (or E2E_DB_URL) to jest; without it
 // that one case is skipped, never silently passed.
+// R4-D452: grant-trial/change-fees now take the same advisory lock
+// as agree (cross-process agree x grant/change serialisation, all
+// work on the transaction manager incl. subscriptionSummary); the
+// four D452 cases below use the same external-client pattern.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -370,6 +374,138 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
       await db.query('ROLLBACK').catch(() => null);
       await db.end().catch(() => null);
     }
+  });
+
+  // R4-D452 — agree x grant-trial / change-fees serialise
+  // CROSS-PROCESS on `vendor-terms:<vendorId>`. An external PG
+  // client plays the winner in another process: it holds the
+  // advisory lock, the server request must queue on it
+  // (deterministic pg_locks wait, no guessed sleep), the winner
+  // commits, and only then does the queued request apply —
+  // sequentially on the committed state, never overwriting it.
+  // Before D452 grant/change took no advisory lock, so they never
+  // queued and could overwrite the winner's pendingTerms.
+  async function queuedBehindExternalLock(
+    vendorId: string,
+    fire: () => Promise<{ status: number; body: any }>,
+    mutate: (db: any) => Promise<void>,
+  ) {
+    const { Client } = require('pg');
+    const db = new Client({ connectionString: e2eDbUrl });
+    await db.connect();
+    try {
+      await db.query('BEGIN');
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`vendor-terms:${vendorId}`]);
+      const pending = fire();
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting < 1; i++) {
+        const q = await db.query(
+          "SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        waiting = q.rows[0].c;
+        if (waiting < 1) await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(waiting).toBeGreaterThanOrEqual(1);
+      await mutate(db);
+      await db.query('COMMIT');
+      return await pending;
+    } finally {
+      await db.query('ROLLBACK').catch(() => null);
+      await db.end().catch(() => null);
+    }
+  }
+  const futureDay = (days: number) =>
+    new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  async function agreedPending(vendor: any, owner: any) {
+    const view = await req('GET', `/subscriptions/vendor/${vendor.id}/activation`, owner.token);
+    expect(view.status).toBe(200);
+    return { ...view.body.pendingTerms, agreedAt: new Date().toISOString() };
+  }
+
+  itDb('D452: grant-trial blocked by another process agree — trial applies on agreed terms, agreedAt preserved, one trial bell', async () => {
+    const { owner, vendor } = await subVendor(190, false);
+    const pendingTerms = await agreedPending(vendor, owner);
+    const grant = await queuedBehindExternalLock(vendor.id,
+      () => req('POST', `/subscriptions/vendor/${vendor.id}/grant-trial`, admin, { days: 7 }),
+      async (db) => {
+        await db.query(
+          'UPDATE vendors SET "pendingTerms" = $1::jsonb, "termsAgreedAt" = now(), "activationState" = $2 WHERE id = $3',
+          [JSON.stringify(pendingTerms), 'pending_payment', vendor.id]);
+      });
+    expect([200, 201]).toContain(grant.status);
+    expect(grant.body.activationState).toBe('trial');
+    expect(grant.body.pendingTerms.kind).toBe('trial');
+    expect(grant.body.pendingTerms.amountMonthly).toBe(190);
+    expect(grant.body.pendingTerms.agreedAt).toBeTruthy();
+    const notices = await bell(owner.token);
+    expect(notices.filter((n) => n.titleAr === 'بدأت فترة تجربتك كتاجر')).toHaveLength(1);
+    expect(notices.filter((n) => n.titleAr === 'وافقت على الشروط — ادفع الاشتراك')).toHaveLength(0);
+  });
+
+  itDb('D452: change-fees blocked by another process agree — new terms supersede sequentially, one fee-change bell', async () => {
+    const { owner, vendor } = await subVendor(190, false);
+    const pendingTerms = await agreedPending(vendor, owner);
+    const change = await queuedBehindExternalLock(vendor.id,
+      () => req('POST', `/subscriptions/vendor/${vendor.id}/change-fees`, admin, {
+        amountMonthly: 240, effectiveDate: futureDay(30),
+      }),
+      async (db) => {
+        await db.query(
+          'UPDATE vendors SET "pendingTerms" = $1::jsonb, "termsAgreedAt" = now(), "activationState" = $2 WHERE id = $3',
+          [JSON.stringify(pendingTerms), 'pending_payment', vendor.id]);
+      });
+    expect([200, 201]).toContain(change.status);
+    expect(change.body.pendingTerms.kind).toBe('fee_change');
+    expect(change.body.pendingTerms.amountMonthly).toBe(240);
+    expect(change.body.pendingTerms.agreedAt).toBeFalsy();
+    const notices = await bell(owner.token);
+    expect(notices.filter((n) => n.titleAr === 'رسوم جديدة لنشاطك — راجعها واضغط موافق')).toHaveLength(1);
+  });
+
+  itDb('D452: agree blocked by another process grant-trial — agrees inside trial, trialEndsAt unchanged, one agreed bell', async () => {
+    const { owner, vendor } = await subVendor(190, false);
+    const view = await req('GET', `/subscriptions/vendor/${vendor.id}/activation`, owner.token);
+    expect(view.status).toBe(200);
+    const pendingTerms = { ...view.body.pendingTerms, kind: 'trial', agreedAt: null };
+    const trialEndsAt = futureDay(6);
+    const agree = await queuedBehindExternalLock(vendor.id,
+      () => req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {}),
+      async (db) => {
+        await db.query(
+          'UPDATE vendors SET "pendingTerms" = $1::jsonb, "activationState" = $2, "trialEndsAt" = $3, "trialDays" = 7 WHERE id = $4',
+          [JSON.stringify(pendingTerms), 'trial', trialEndsAt, vendor.id]);
+      });
+    expect([200, 201]).toContain(agree.status);
+    expect(agree.body.activationState).toBe('trial');
+    expect(agree.body.trialEndsAt).toBe(trialEndsAt);
+    expect(agree.body.pendingTerms.kind).toBe('trial');
+    expect(agree.body.pendingTerms.agreedAt).toBeTruthy();
+    const notices = await bell(owner.token);
+    expect(notices.filter((n) => n.titleAr === 'وافقت على الشروط')).toHaveLength(1);
+    expect(notices.filter((n) => n.titleAr === 'بدأت فترة تجربتك كتاجر')).toHaveLength(0);
+  });
+
+  itDb('D452: agree blocked by another process change-fees — agrees to the NEW terms, never overwrites them', async () => {
+    const { owner, vendor } = await subVendor(190, false);
+    const view = await req('GET', `/subscriptions/vendor/${vendor.id}/activation`, owner.token);
+    expect(view.status).toBe(200);
+    const pendingTerms = {
+      ...view.body.pendingTerms, kind: 'fee_change', amountMonthly: 260,
+      effectiveDate: futureDay(30), agreedAt: null, paidConfirmedAt: null,
+    };
+    const agree = await queuedBehindExternalLock(vendor.id,
+      () => req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {}),
+      async (db) => {
+        await db.query(
+          'UPDATE vendors SET "pendingTerms" = $1::jsonb, "activationState" = $2, "termsAgreedAt" = NULL WHERE id = $3',
+          [JSON.stringify(pendingTerms), 'active', vendor.id]);
+      });
+    expect([200, 201]).toContain(agree.status);
+    expect(agree.body.needsPayment).toBe(true);
+    expect(agree.body.pendingTerms.kind).toBe('fee_change');
+    expect(agree.body.pendingTerms.amountMonthly).toBe(260);
+    expect(agree.body.pendingTerms.agreedAt).toBeTruthy();
+    const notices = await bell(owner.token);
+    expect(notices.filter((n) => n.titleAr === 'وافقت على الرسوم الجديدة')).toHaveLength(1);
   });
 
   it('D409: commission receipt first, then order/ad same method+reference — Arabic 409; order first, then commission — Arabic 409', async () => {

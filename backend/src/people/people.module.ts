@@ -3158,15 +3158,15 @@ export class PeopleService {
    *  `subscriptionSummary` (single) and `subscriptionSummariesBatch`
    *  (lists) share `buildSubscriptionSummary` — the computation below
    *  is unchanged, only its inputs are preloaded. */
-  async subscriptionSummary(v: Vendor, from: Date | null, to: Date | null) {
-    const ctx = await this.loadSubscriptionContext([v]);
+  async subscriptionSummary(v: Vendor, from: Date | null, to: Date | null, tx?: TermsTx) {
+    const ctx = await this.loadSubscriptionContext([v], tx);
     return this.buildSubscriptionSummary(v, ctx, from, to);
   }
   async subscriptionSummariesBatch(vendors: Vendor[], from: Date | null, to: Date | null) {
     const ctx = await this.loadSubscriptionContext(vendors);
     return vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to));
   }
-  private async loadSubscriptionContext(vendors: Vendor[]): Promise<SubscriptionContext> {
+  private async loadSubscriptionContext(vendors: Vendor[], tx?: TermsTx): Promise<SubscriptionContext> {
     const owners = new Map<string, User>();
     const catNames = new Map<string, string | null>();
     const catSlugs = new Map<string, string | null>();
@@ -3180,22 +3180,28 @@ export class PeopleService {
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
-    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, orderRows, bookingRows, globalCfg] = await Promise.all([      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
-      catIds.length
-        ? this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
+    // R4-D452: داخل معاملة شروط النشاط كل القراءات على mgr نفسه
+    // (اتصال واحد — درس D440) وبالتسلسل لا بالتوازي على اتصال
+    // واحد؛ بلا tx نفس التوازي والمستودعات القائمة حرفيًا.
+    const repo = (entity: any, fallback: () => any): any =>
+      (tx ? tx.mgr.getRepository(entity) : fallback());
+    const loads: Array<() => Promise<any>> = [
+      () => ownerIds.length ? repo(User, () => this.users).find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
+      () => catIds.length
+        ? repo(Category, () => this.vendors.manager.getRepository(Category)).find({ where: catIds.map((id) => ({ id })) })
         : Promise.resolve([] as Category[]),
-      this.subs.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
-      this.plans.find(),
-      this.payments.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { paidAt: 'ASC' } }),
+      () => repo(Subscription, () => this.subs).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
+      () => repo(SubscriptionPlan, () => this.plans).find(),
+      () => repo(SubscriptionPayment, () => this.payments).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { paidAt: 'ASC' } }),
       // Fix round 14 (note 5): approved refunds still owed per business
       // (approved + cash-proof-pending). Remaining = ledger sum per
       // request (credit minus its spend/cash debits) — a settled request
       // contributes 0 by construction.
-      this.refunds.find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      this.walletLedger.find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      () => repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
-      this.priceHistory.find(),
+      () => repo(PlanPriceHistory, () => this.priceHistory).find(),
       // تدقيق التقارير المالية (2026-12-10): العمولة المستحقة بنفس
       // حساب GET /finance/report حرفيًا (orderMoney/bookingMoney):
       // لقطة الطلب/الحجز تغلب النسبة الحالية، والنسبة العامة احتياطي
@@ -3203,11 +3209,15 @@ export class PeopleService {
       // المحصّل الصافي (مدفوع − مسترد معتمد) للمباع فقط. الحساب
       // القديم (SQL بنسبة التاجر الحالية على الطلبات بس) كان يخالف
       // التقرير في اللقطة/العام/التأجير فتطلع المستحقات والكشوف غلط.
-      this.vendors.manager.getRepository(Order).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      this.vendors.manager.getRepository(Booking).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      this.appConfig.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
-        .then((r) => r ?? this.appConfig.findOne({ where: { key: 'commission_global' } })),
-    ]);
+      () => repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+        .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
+    ];
+    const loaded: any[] = [];
+    if (tx) { for (const load of loads) loaded.push(await load()); }
+    else loaded.push(...await Promise.all(loads.map((load) => load())));
+    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, orderRows, bookingRows, globalCfg] = loaded;
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
     (cats as any[]).forEach((c: any) => catSlugs.set(c.id, c?.slug ?? null));
@@ -3268,8 +3278,13 @@ export class PeopleService {
       .filter((b) => !b.resourceType && b.resourceId).map((b) => b.resourceId as string))];
     const bookingResTypeById = new Map<string, string>();
     if (bookingResIds.length) {
-      const resRows = await this.vendors.manager.getRepository(BookableResource)
-        .find({ where: bookingResIds.map((id) => ({ id })) }).catch(() => [] as BookableResource[]);
+      // R4-D452: «جهد إضافي» يبتلع فشله — داخل معاملة تحت
+      // SAVEPOINT حتى لا يُجهض خطأ SQL جانبي المعاملة كلها.
+      const resRows = tx
+        ? await this.termsSavepoint(tx, (t) => t.mgr.getRepository(BookableResource)
+          .find({ where: bookingResIds.map((id) => ({ id })) })).catch(() => [] as BookableResource[])
+        : await this.vendors.manager.getRepository(BookableResource)
+          .find({ where: bookingResIds.map((id) => ({ id })) }).catch(() => [] as BookableResource[]);
       for (const r of resRows as BookableResource[]) bookingResTypeById.set(r.id, r.type);
     }
     const addAccrued = (vid: string | null | undefined, amount: number) => {
@@ -4516,21 +4531,25 @@ export class PeopleService {
    *  تفعيل فوري. اشتراك > 0 -> تظهر بيانات دفع المالك ويستنى
    *  الدفع + «تم الاستلام». أثناء التجربة الموافقة بتتسجل
    *  والتجربة تكمل لنهايتها. */
-  async agreeVendorTerms(user: AuthedUser, vendorId: string) {
-    // R4-D410 — موافقة الشروط انتقال مرة واحدة: تسلسل داخل العملية
-    // على مفتاح النشاط (نفس مفتاح تغيير الرسوم/منح التجربة حتى لا
-    // تتقاطع كتابة الشروط المعلقة) + قفل advisory عبر العمليات
-    // محتفظ به طوال الانتقال وإشعاراته. الفائز وحده يغيّر الحالة
-    // ويُشعر؛ المتزامن الخاسر 409 عربي، والتكرار التسلسلي بعد
-    // اكتمال الموافقة idempotent بلا إشعار جديد (العقد القائم).
+  /** R4-D452 — تسلسل مسارات شروط النشاط الثلاثة (موافقة/تجربة/
+   *  تغيير رسوم) عبر العمليات على نفس النشاط: تسلسل in-process
+   *  على مفتاح النشاط + قفل advisory بنفس المفتاح
+   *  `vendor-terms:<vendorId>` محتفظ به طوال الانتقال وإشعاراته،
+   *  وكل العمل على mgr المعاملة (اتصال واحد — درس D440: لا
+   *  احتجاز اتصال pool أثناء عمل على اتصالات أخرى). القفل أول
+   *  ما يؤخذ داخل المعاملة وقبل أي قفل صف، فلا دورة أقفال بين
+   *  المسارات الثلاثة. `contended`: النداء زاحم انتقالًا آخر
+   *  لنفس النشاط (in-process عند الوصول، أو try-lock فاشل يعني
+   *  عملية أخرى تحمل القفل الآن ثم انتظار حاجب) — الموافقة
+   *  وحدها تستعمله لعقد خاسر D410؛ التجربة/الرسوم فعلا مالك
+   *  يُطبَّقان تسلسليًا على الحالة الملتزمة بعد الانتظار. */
+  private async withVendorTermsTx<T>(
+    vendorId: string,
+    fn: (tx: TermsTx, contended: boolean) => Promise<T>,
+  ): Promise<T> {
     return runReceiptSerialized([`vendor-terms:${vendorId}`], async (contended) => {
       const afterCommit: Array<() => Promise<void>> = [];
       const result = await this.ds.transaction(async (mgr) => {
-        // R4-D410 عبر العمليات: try أولًا — فشله يعني أن عملية أخرى
-        // تحمل القفل الآن، فهذا النداء خاسر متزامن (contended) حتى
-        // لو لم تره خريطة أقفال هذه العملية؛ ثم الانتظار الحاجب
-        // كالمعتاد. داخل عملية واحدة ينجح الـtry دائمًا عند الوصول
-        // هنا (التسلسل in-process سلّم الدور)، فلا يتغير سلوكها.
         const key = `vendor-terms:${vendorId}`;
         const rows = await mgr.query(
           'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [key]);
@@ -4538,15 +4557,22 @@ export class PeopleService {
         if (!got) {
           await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
         }
-        // R4-D440: الانتقال كله على mgr — اتصال واحد لكل موافقة.
-        return this.agreeVendorTermsLocked(contended || !got, user, vendorId,
-          { mgr, afterCommit });
+        return fn({ mgr, afterCommit }, contended || !got);
       });
       // push/مرآة بعد الالتزام وتحرير الاتصال؛ جهد إضافي لا يفشل
       // ردًا التزم خلاص (وعند إجهاض المعاملة لا تُنفَّذ أصلًا).
-      for (const fn of afterCommit) { try { await fn(); } catch { /* best-effort */ } }
+      for (const fn2 of afterCommit) { try { await fn2(); } catch { /* best-effort */ } }
       return result;
     });
+  }
+
+  async agreeVendorTerms(user: AuthedUser, vendorId: string) {
+    // R4-D410 — موافقة الشروط انتقال مرة واحدة: الفائز وحده
+    // يغيّر الحالة ويُشعر؛ المتزامن الخاسر 409 عربي، والتكرار
+    // التسلسلي بعد اكتمال الموافقة idempotent بلا إشعار جديد
+    // (العقد القائم). التسلسل عبر العمليات في withVendorTermsTx.
+    return this.withVendorTermsTx(vendorId, (tx, contended) =>
+      this.agreeVendorTermsLocked(contended, user, vendorId, tx));
   }
   private async agreeVendorTermsLocked(contended: boolean, user: AuthedUser, vendorId: string, tx: TermsTx) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
@@ -4635,20 +4661,19 @@ export class PeopleService {
    *  لتاجر معلّق أو واقف — تدخّل المالك المشروع بدل سماح النشر
    *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
   async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
-    // R4-D440 فحص مجاور: منح التجربة وتغيير الرسوم بلا advisory
-    // وبلا معاملة محتجزة — كل استعلام checkout/release، فلا عيب
-    // احتجاز اتصالين ولا جمود pool هنا. التسلسل in-process على
-    // نفس مفتاح agree يكفي النسخة الواحدة الحالية؛ عبر العمليات
-    // سباق agree×grant/change غير مُسلسَل (فجوة كامنة أقدم من
-    // D410، تُرقَّم وتُصلح قبل أي نسخة ثانية — لا توسع صامت هنا
-    // لأن تمرير mgr عبر subscriptionSummary دلتا مستقلة).
-    return runReceiptSerialized([`vendor-terms:${vendorId}`],
-      () => this.grantVendorTrialLocked(admin, vendorId, dto));
+    // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
+    // حتى لا يكتب منح التجربة فوق شروط ملتزمة من موافقة/تغيير
+    // رسوم في عملية أخرى (آخر كاتب يفوز على صف النشاط). كل العمل
+    // على mgr — بما فيه subscriptionSummary — فلا احتجاز اتصالين.
+    return this.withVendorTermsTx(vendorId, (tx) =>
+      this.grantVendorTrialLocked(admin, vendorId, dto, tx));
   }
-  private async grantVendorTrialLocked(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
-    await this.assertOwner(admin, 'subscriptions.manage');
+  private async grantVendorTrialLocked(admin: AuthedUser, vendorId: string, dto: { days?: number }, tx: TermsTx) {
+    await this.assertOwnerTx(tx, admin, 'subscriptions.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    const vendors = tx.mgr.getRepository(Vendor);
+    const audit = tx.mgr.getRepository(AuditLog);
+    const v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const days = Number(dto?.days);
     if (!Number.isInteger(days) || days < 1 || days > 365) {
@@ -4660,7 +4685,7 @@ export class PeopleService {
     const trialEndsAt = end.toISOString().slice(0, 10);
     let p = normalizePendingTerms(v.pendingTerms);
     if (!p) {
-      const s: any = await this.subscriptionSummary(v, null, null);
+      const s: any = await this.subscriptionSummary(v, null, null, tx);
       p = {
         kind: 'trial',
         amountMonthly: Number(s.amountMonthly ?? 0),
@@ -4675,15 +4700,15 @@ export class PeopleService {
     v.trialDays = days;
     v.trialEndsAt = trialEndsAt;
     v.pendingTerms = p as unknown as Record<string, unknown>;
-    await this.vendors.save(v);
+    await vendors.save(v);
     await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
       `ادّاك المالك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(p)}.`,
-      { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' });
-    await this.audit.save(this.audit.create({
+      { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' }, tx);
+    await audit.save(audit.create({
       actorId: admin.id, action: 'vendor.trial_granted', resourceType: 'vendor', resourceId: v.id,
       details: { vendorId: v.id, trialDays: days, trialEndsAt },
     }));
-    return this.vendorActivationView(v.id);
+    return this.vendorActivationView(v.id, undefined, tx);
   }
 
   /** تغيير رسوم الاشتراك/العمولة بتاريخ تنفيذ (أحمد 2026-12-10):
@@ -4694,22 +4719,29 @@ export class PeopleService {
   async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
   }) {
-    return runReceiptSerialized([`vendor-terms:${vendorId}`],
-      () => this.changeVendorFeesLocked(admin, vendorId, dto));
+    // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
+    // حتى لا يستبدل تغيير الرسوم شروطًا وافق عليها التاجر للتو في
+    // عملية أخرى ولا العكس. كل العمل على mgr — بما فيه
+    // subscriptionSummary والانتقال المستحق — فلا احتجاز اتصالين.
+    // رفض D501 (noop/null) داخل المعاملة يتراجع بلا أي أثر.
+    return this.withVendorTermsTx(vendorId, (tx) =>
+      this.changeVendorFeesLocked(admin, vendorId, dto, tx));
   }
   private async changeVendorFeesLocked(admin: AuthedUser, vendorId: string, dto: {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
-  }) {
-    await this.assertOwner(admin, 'subscriptions.manage', 'vendors.manage');
+  }, tx: TermsTx) {
+    await this.assertOwnerTx(tx, admin, 'subscriptions.manage', 'vendors.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
-    let v = await this.vendors.findOne({ where: { id: vendorId } });
+    const vendors = tx.mgr.getRepository(Vendor);
+    const audit = tx.mgr.getRepository(AuditLog);
+    let v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // R1-D304: التاريخ يتحقق قبل أي انتقال/تغيير — الماضي مرفوض
     // عربيًا ولا يوقف النشاط ولا يستبدل شروطًا معلقة قائمة.
     const effectiveDate = String(dto?.effectiveDate ?? '').slice(0, 10);
     const dateError = feeEffectiveDateError(effectiveDate, dayStr(new Date())!);
     if (dateError) throw new BadRequestException(dateError);
-    v = await this.applyDueActivationTransition(v);
+    v = await this.applyDueActivationTransition(v, undefined, tx);
     const revenueModel = dto.revenueModel ?? v.revenueModel ?? 'subscription';
     if (!isRevenueModel(revenueModel)) {
       throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
@@ -4719,7 +4751,7 @@ export class PeopleService {
     // الفعالة من ملخص الاشتراك (خطة الاشتراك + العمولة الفعالة
     // شاملة الافتراضي العام). التصفير بإرسال 0 صراحة بس.
     const pendingBase = normalizePendingTerms(v.pendingTerms);
-    const summaryBase: any = pendingBase ? null : await this.subscriptionSummary(v, null, null);
+    const summaryBase: any = pendingBase ? null : await this.subscriptionSummary(v, null, null, tx);
     const baseTerms = pendingBase
       ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
       : {
@@ -4762,22 +4794,22 @@ export class PeopleService {
     // التاجر الشغال يفضل شغال بالرسوم القديمة لحد التاريخ؛ المعلّق
     // أو الواقف أصلًا يفضل على حالته بالشروط الجديدة.
     if (v.activationState === 'trial') v.activationState = 'active';
-    await this.vendors.save(v);
+    await vendors.save(v);
     await this.notify(v.ownerId, 'vendor_fee_change', 'رسوم جديدة لنشاطك — راجعها واضغط موافق',
       `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
-      { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' });
+      { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' }, tx);
     await this.notifyTeamPaymentsView(v, 'vendor_fee_change', 'رسوم جديدة لنشاطكم',
       `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)} من ${effectiveDate} — مستنية موافقة صاحب النشاط.`,
-      { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' });
-    await this.audit.save(this.audit.create({
+      { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' }, tx);
+    await audit.save(audit.create({
       actorId: admin.id, action: 'vendor.fee_change_requested', resourceType: 'vendor', resourceId: v.id,
       details: { vendorId: v.id, ...p },
     }));
     // تاريخ تنفيذ النهاردة أو عدى والتاجر شغال: الوقف يسري فورًا
     // لو ما كملش (الانتقال الكسول هيطبقه في أول فحص).
-    const fresh = await this.vendors.findOne({ where: { id: v.id } });
-    if (fresh) await this.applyDueActivationTransition(fresh);
-    return this.vendorActivationView(v.id);
+    const fresh = await vendors.findOne({ where: { id: v.id } });
+    if (fresh) await this.applyDueActivationTransition(fresh, undefined, tx);
+    return this.vendorActivationView(v.id, undefined, tx);
   }
 
   /** بعد تأكيد دفع اشتراك («تم الاستلام»/كاش/تسجيل يدوي): لو
