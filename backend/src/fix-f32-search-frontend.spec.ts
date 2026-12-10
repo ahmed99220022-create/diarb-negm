@@ -154,7 +154,7 @@ describe('F32 restored — members directory «عرض المزيد» paging', ()
   it('pages 50 at a time with offset, appends deduped, show-all resets state', async () => {
     const users = (n: number, start: number) => Array.from({ length: n }, (_, k) => ({ id: `u${start + k}`, fullName: `مستخدم ${start + k}` }));
     const box = { innerHTML: '' };
-    const inputs: Record<string, { value: string; innerHTML?: string }> = {
+    const inputs: Record<string, { value?: string; innerHTML?: string }> = {
       'w4-dir-q': { value: 'احمد' },
       'w4-dir-from': { value: '' },
       'w4-dir-to': { value: '' },

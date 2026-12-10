@@ -344,8 +344,9 @@ export class FinanceService {
     if (from > to) throw new BadRequestException('from must be <= to');
     // الدفتر بالنطاق الكامل (resolveScope يمنح حامل budget النطاق
     // الكامل) — صفوفه هي مصدر السلسلة الوحيد.
-    const ledgerRows = await this.ledger(user, { from, to });
-    const daily = cashflowDailySeries(ledgerRows.items, from, to);
+    // F32: ledgerRows بلا سقف صفحة — شهر بأكثر من 500 حركة لا يُقطع صامتًا.
+    const rows = await this.ledgerRows(user, { from, to });
+    const daily = cashflowDailySeries(rows, from, to);
     const totals = cashflowTotals(daily);
     const weekly = cashflowWeeklySeries(daily);
     // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
