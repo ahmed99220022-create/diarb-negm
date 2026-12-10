@@ -1200,8 +1200,13 @@ expect403("D8b customer cannot reset another user's password", "POST", f"/admin/
 # R65: the order must accrue >= 50 commission (10% of a 500 total) AND
 # the vendor must be a commission-accruing model ('both' keeps the 500
 # subscription too) — commission cash is capped at owed (400 if over).
+# Financial-reports audit (2026-12-10): the order SNAPSHOT governs
+# accrual (no retroactivity) — flip to 'both' BEFORE the order, or its
+# subscription-era snapshot accrues 0 even after the flip.
 s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج نقدي", "categoryId": cats[1]["id"], "price": 500, "stock": 10})
 check("D8c test product on vendor", s in (200, 201) and jvp.get("id"), jvp)
+s, jv_both = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"revenueModel": "both"})
+check("D8c vendor flipped to both so commission accrues (R65)", s == 200 and (jv_both.get("vendor") or {}).get("revenueModel") == "both", jv_both)
 s, cash_order = call("POST", "/orders", customer, {
     "vendorId": jv_id, "items": [{"productId": jvp["id"], "quantity": 1}],
     "deliveryType": "pickup", "paymentMethod": "cash_on_delivery",
@@ -1213,8 +1218,6 @@ check("D8c vendor confirms cash order -> delivery task created", s == 200 and b.
 # so deliver the cash order before asserting commission owed.
 s, b = call("PATCH", f"/orders/{cash_order['id']}/status", customer, {"status": "delivered"})
 check("D8c vendor marks cash order delivered (COD collected)", s == 200 and b.get("status") == "delivered", b.get("status"))
-s, jv_both = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"revenueModel": "both"})
-check("D8c vendor flipped to both so commission accrues (R65)", s == 200 and (jv_both.get("vendor") or {}).get("revenueModel") == "both", jv_both)
 s, comm = call("POST", f"/subscriptions/vendor/{jv_id}/commission-cash-paid", admin, {"amount": 50, "method": "cash"})
 check("D8c merchant->owner commission cash recorded", s in (200, 201) and float(comm.get("amount")) == 50 and comm.get("method") == "cash", comm)
 
@@ -11199,16 +11202,20 @@ check("R65 dues byModel: both + subscription buckets populated", s == 200 and (_
 # terms switch flips the gate both ways (on the subscription-only vendor).
 s, _r65_sw1 = call("PATCH", f"/vendors/{_r65_vd['id']}/terms", _r65_admin, {"revenueModel": "commission"})
 check("R65 terms switch to commission", s == 200 and (_r65_sw1.get("vendor") or {}).get("revenueModel") == "commission", _r65_sw1.get("vendor"))
-_r65_exp_d = round(float(_r65_od["total"]) * 10) / 100
+# Financial-reports audit (2026-12-10): the order SNAPSHOT governs
+# accrual (no retroactivity, same as finance/report) — orders from the
+# subscription-only era accrue 0 after the switch; commission starts
+# with new orders under their own snapshot.
+_r65_exp_d = 0
 s, _r65_cd2 = call("GET", f"/subscriptions/vendor/{_r65_vd['id']}/commission", _r65_admin)
-check("R65 after switch to commission: commission accrues from existing orders", s == 200 and abs(float(_r65_cd2.get("accrued")) - _r65_exp_d) < 0.01, _r65_cd2)
+check("R65 after switch to commission: no retroactive accrual on subscription-era orders (snapshot)", s == 200 and abs(float(_r65_cd2.get("accrued")) - _r65_exp_d) < 0.01, _r65_cd2)
 s, _r65_subs4 = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
 check("R65 after switch to commission: vendor leaves subscribers", s == 200 and not any(r.get("vendorId") == _r65_vd["id"] for r in (_r65_subs4.get("subscribers") or [])), len(_r65_subs4.get("subscribers") or []))
 s, _r65_sw2 = call("PATCH", f"/vendors/{_r65_vd['id']}/terms", _r65_admin, {"revenueModel": "both"})
 check("R65 terms switch to both", s == 200 and (_r65_sw2.get("vendor") or {}).get("revenueModel") == "both", _r65_sw2.get("vendor"))
 s, _r65_subs5 = call("GET", "/subscriptions/admin/subscribers", _r65_admin)
 _r65_row_d2 = next((r for r in (_r65_subs5.get("subscribers") or []) if r.get("vendorId") == _r65_vd["id"]), None)
-check("R65 after switch to both: dues 500 + commission back", _r65_row_d2 is not None and float(_r65_row_d2.get("owedAmount")) == 500 and abs(float(_r65_row_d2.get("commissionOwed")) - _r65_exp_d) < 0.01, _r65_row_d2)
+check("R65 after switch to both: dues 500 + commission still 0 on old orders (snapshot)", _r65_row_d2 is not None and float(_r65_row_d2.get("owedAmount")) == 500 and abs(float(_r65_row_d2.get("commissionOwed")) - _r65_exp_d) < 0.01, _r65_row_d2)
 s, _r65_sw3 = call("PATCH", f"/vendors/{_r65_vd['id']}/terms", _r65_admin, {"revenueModel": "subscription"})
 check("R65 terms switch back to subscription", s == 200 and (_r65_sw3.get("vendor") or {}).get("revenueModel") == "subscription", _r65_sw3.get("vendor"))
 s, _r65_cd3 = call("GET", f"/subscriptions/vendor/{_r65_vd['id']}/commission", _r65_admin)
