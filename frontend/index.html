@@ -32936,7 +32936,17 @@ resetTeamPass = function(memberId){
 /* ---- ربط مزامنة المستخدمين في التحديث العام (لأدوار الموظفين) ---- */
 var __w4orig_refreshAll = w4RefreshAll;
 w4RefreshAll = function(){
-  if(!w4IsAuthed()) return Promise.resolve();
+  /* إصلاح شريط «جاري الاتصال بالمنصة…» للضيف: الغلاف ده كان بيرجع
+     للضيف من غير ما يمرّ على الأصل، والأصل هو اللي بيختم
+     W4.lastSync للضيف (مافيش مزامنة W4 أصلًا من غير حساب) — ففضل
+     lastSync صفرًا للأبد، وفضلت w6BootPhase() شايفة «لسه بنقلع»
+     فظهر الشريط الكامل مع كل طلب API طول التصفح رغم تحميل
+     البيانات. اختم هنا زي الأصل وأعد فحص الشريط لإخفائه. */
+  if(!w4IsAuthed()){
+    try{ W4.lastSync = Date.now(); }catch(e){}
+    try{ if(typeof window.w6LoadingSync === 'function') window.w6LoadingSync(); }catch(e){}
+    return Promise.resolve();
+  }
   if(W4._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
   return __w4orig_refreshAll().then(function(){
     if(w4IsOwner()) return w4SyncUsers().then(function(){});
@@ -34170,6 +34180,11 @@ function mineUnifiedHTML(){
   function w6BootPhase(){
     try{
       if(!window.__bootDone) return true;
+      /* الضيف مالوش مزامنة W4 ينتظرها: اكتمال الإقلاع (__bootDone)
+         هو تأكيد الاتصال وتحميل البيانات الأول عنده، فلا يبقى
+         الشريط الكامل معلّقًا على W4.lastSync لو اتصفّر بأي مسار
+         (خروج/تبديل جلسة) قبل ما يعدّي عليه w4RefreshAll. */
+      if(typeof getToken === 'function' && !getToken()) return false;
       if(typeof W4 !== 'undefined' && W4 && !W4.lastSync) return true;
       return false;
     }catch(e){ return false; }
