@@ -31266,6 +31266,7 @@ adminSettings = function(){
     + '<p class="small muted" style="margin:0 0 12px">بيانات الدفع الخاصة بك أنت (مالك المنصة) — التي يحوّل إليها أصحاب الأنشطة الاشتراكات والعمولات. بتظهر في شاشة دفع الاشتراك عند صاحب النشاط بس، ولا تظهر لأي مستخدم عادي. اترك أي حقل فارغ لو ماعندكش الحساب ده.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="w4-opd-bank">رقم الحساب البنكي</label><input id="w4-opd-bank" dir="ltr" value="'+esc(typeof opd.bankAccount === 'string' ? opd.bankAccount : '')+'" /></div>'
+    + '<div class="field"><label for="w4-opd-bank-name">اسم البنك</label><input id="w4-opd-bank-name" value="'+esc(typeof opd.bankName === 'string' ? opd.bankName : '')+'" placeholder="مثال: البنك الأهلي المصري" /></div>'
     + '<div class="field"><label for="w4-opd-insta">إنستاباي (رقم الهاتف أو اسم الحساب)</label><input id="w4-opd-insta" dir="ltr" value="'+esc(typeof opd.instapay === 'string' ? opd.instapay : '')+'" /></div>'
     + '<div class="field"><label for="w4-opd-voda">محفظة فودافون كاش</label><input id="w4-opd-voda" dir="ltr" value="'+esc(typeof opdW.vodafone === 'string' ? opdW.vodafone : '')+'" /></div>'
     + '<div class="field"><label for="w4-opd-etis">محفظة اتصالات كاش</label><input id="w4-opd-etis" dir="ltr" value="'+esc(typeof opdW.etisalat === 'string' ? opdW.etisalat : '')+'" /></div>'
@@ -31341,10 +31342,9 @@ function w4SaveFee(feeId){
 function w4SaveOwnerPay(){
   if(guardOwnerOnly('تعديل بيانات استلام الاشتراكات والعمولات')) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  /* F20 (role-audit): نموذج الإعدادات بلا حقل «البنك» — احتفظ باسم البنك
-     المحفوظ سابقًا وإلا مسحه الحفظ من الإعدادات. */
-  var __prev = (typeof W4_OWNER_PAY_DETAILS === 'object' && W4_OWNER_PAY_DETAILS) || ((W4.config && W4.config.owner_payment_details) || {});
-  var val = {bankAccount: v('w4-opd-bank'), bankName: (typeof __prev.bankName === 'string' ? __prev.bankName : ''), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
+  /* F32 payments-deep: نموذج الإعدادات فيه حقل «اسم البنك» زي تبويب
+     الاشتراكات — الحفظ يقرأه بدل ما يحتفظ بالقيمة القديمة. */
+  var val = {bankAccount: v('w4-opd-bank'), bankName: v('w4-opd-bank-name'), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
   apiPost('/admin/config', {key: 'owner_payment_details', value: val}).then(function(){
     /* F20: الحفظ من الإعدادات يجب أن ينعكس في تبويب الاشتراكات ونافذة
        دفع التاجر أيضًا — أسقط نسخهما المخزنة. */
