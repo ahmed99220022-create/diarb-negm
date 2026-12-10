@@ -30,7 +30,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max, IsInt, MaxLength } from 'class-validator';
 import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
@@ -59,6 +59,8 @@ import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
 import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
+import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity } from '../product-quantity';
+import type { QuantityType } from '../product-quantity';
 import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -258,12 +260,19 @@ export class PaymentDetailsDto {
 }
 export class ProductDto {
   @IsString() nameAr!: string;
-  @IsOptional() @IsString() description?: string;
+  /** وصف المنتج المعروض للعميل على البطاقة. فارغ/غياب = بلا وصف. */
+  @IsOptional() @IsString() @MaxLength(2000) description?: string | null;
   @IsString() categoryId!: string;
   @IsNumber() price!: number;
   @IsOptional() @IsNumber() oldPrice?: number;
   @IsOptional() @IsString() unit?: string;
-  @IsOptional() @IsNumber() stock?: number;
+  /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
+   *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
+  @IsOptional() @IsInt() @Min(0) stock?: number;
+  /** نوع الكمية: 'limited' (مخزون ينقص ويقف عند الصفر) أو 'open'
+   *  (بلا حد — مطعم). غيابه عند الإنشاء = 'limited' (الافتراضي
+   *  الآمن المتوافق مع البيانات القديمة)؛ الخدمات تُخزَّن 'open'. */
+  @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;
   @IsOptional() @IsString() imageUrl?: string;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   /** Fix round 10 follow-up (2026-11-29) — 'service' | 'product'
@@ -2696,6 +2705,8 @@ export class CatalogService {
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
     return this.products.save(this.products.create({
       ...rest, vendorId, sizes: normalizeSizes(sizes),
+      description: rest.description?.trim() ? rest.description.trim() : null,
+      quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
     }));
   }
   /** F32 DISCOVERY — star + bell state on product rows: isFavorite
@@ -2818,6 +2829,13 @@ export class CatalogService {
     const oldAvailable = p.isAvailable;
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
     Object.assign(p, rest);
+    if (rest.description !== undefined) {
+      p.description = rest.description?.trim() ? rest.description.trim() : undefined;
+    }
+    // نوع الكمية النهائي: خدمة = مفتوحة دائمًا؛ منتج بلا قيمة في
+    // التعديل يحتفظ بنوعه الحالي (لا يرجع للافتراضي).
+    p.quantityType = normalizeQuantityType(
+      rest.quantityType !== undefined ? rest.quantityType : p.quantityType, p.kind);
     // An explicit sizes value (array, comma text, or null) replaces
     // the stored sizes; omitting the key leaves them untouched.
     if (sizes !== undefined) p.sizes = normalizeSizes(sizes);
@@ -2914,7 +2932,10 @@ export class CatalogService {
       id: p.id, name: p.nameAr, price: Number(p.price),
       oldPrice: p.oldPrice != null ? Number(p.oldPrice) : null,
       pharmacyName: byId.get(p.vendorId)?.nameAr ?? null,
-      vendorId: p.vendorId, inStock: p.stock > 0 && p.isAvailable,
+      vendorId: p.vendorId,
+      inStock: p.isAvailable && (isOpenQuantity(p) || p.stock > 0),
+      quantityType: p.quantityType ?? 'limited', stock: p.stock,
+      description: p.description ?? null,
       /* R35 (item 51) — drug search results carry the product image
          (the seed carries one per drug); the UI renders it. */
       imageUrl: p.imageUrl ?? null,
@@ -3104,6 +3125,7 @@ export class CatalogService {
         oldPrice: p.oldPrice ?? null, unit: 'piece',
         stock: p.stock ?? 0, isAvailable: p.isAvailable ?? true,
         imageUrl: p.imageUrl, kind: p.kind ?? 'product',
+        quantityType: normalizeQuantityType(undefined, p.kind ?? 'product'),
       }));
       out.productsInserted++;
     }

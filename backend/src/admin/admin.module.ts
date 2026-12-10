@@ -1269,7 +1269,7 @@ export class AdminService {
           // out of scope here, and the grouped UPDATE preserves it
           // rather than silently changing it).
           const grouped = await tx.query(
-            'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) GROUP BY "productId"',
+            'SELECT "productId", SUM(quantity) AS qty FROM order_items WHERE "orderId" = ANY($1) AND COALESCE("quantityType", \'limited\') <> \'open\' GROUP BY "productId"',
             [myOrderIds],
           );
           for (const row of grouped as { productId: string; qty: string }[]) {

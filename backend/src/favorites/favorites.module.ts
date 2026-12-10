@@ -120,7 +120,7 @@ export class FavoritesService {
     const vendorById = new Map([...vendors, ...productVendors].map((v) => [v.id, v]));
     const productById = new Map(products.map((p) => [p.id, p]));
     const outVendors: Array<{ id: string; nameAr: string; categoryId: string; area: string | null; city: string | null; status: VendorStatus; imageUrl: string | null; pinnedAt: Date }> = [];
-    const outProducts: Array<{ id: string; nameAr: string; price: number; stock: number; isAvailable: boolean; vendorId: string; vendorName: string | null; imageUrl: string | null; pinnedAt: Date }> = [];
+    const outProducts: Array<{ id: string; nameAr: string; description: string | null; price: number; stock: number; quantityType: string; isAvailable: boolean; vendorId: string; vendorName: string | null; imageUrl: string | null; pinnedAt: Date }> = [];
     for (const r of rows) {
       if (r.targetType === 'vendor') {
         const v = vendorById.get(r.targetId);
@@ -134,8 +134,8 @@ export class FavoritesService {
         if (!p) continue;
         const v = vendorById.get(p.vendorId);
         outProducts.push({
-          id: p.id, nameAr: p.nameAr, price: Number(p.price),
-          stock: p.stock, isAvailable: p.isAvailable,
+          id: p.id, nameAr: p.nameAr, description: p.description ?? null, price: Number(p.price),
+          stock: p.stock, quantityType: p.quantityType ?? 'limited', isAvailable: p.isAvailable,
           vendorId: p.vendorId, vendorName: v?.nameAr ?? null,
           imageUrl: p.imageUrl ?? null, pinnedAt: r.createdAt,
         });

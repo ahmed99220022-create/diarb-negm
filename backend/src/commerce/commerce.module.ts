@@ -67,6 +67,7 @@ import { PushModule, PushService } from '../push/push.module';
 // best-effort مثل الـ push تمامًا.
 import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
 import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
+import { applyStockDelta, canFulfillQuantity, isOpenQuantity } from '../product-quantity';
 // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 // Fix round 2 (D7) — server-side coupons: discount validated +
@@ -2777,8 +2778,15 @@ export class CommerceService {
       for (const it of dto.items) {
         // R55: a non-UUID productId must 404 (same message as an unknown product UUID), never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
-        const p = await tx.findOne(Product, { where: { id: it.productId, vendorId: vendor.id } });
+        // قفل صف المنتج داخل المعاملة: طلبان متزامنان على آخر قطعة
+        // يتسلسلان هنا — الثاني يقرأ المخزون بعد خصم الأول فيُرفض،
+        // بدل ما الاتنين يعدّوا فحص stock>=quantity على نفس القيمة.
+        const p = await tx.findOne(Product, {
+          where: { id: it.productId, vendorId: vendor.id },
+          lock: { mode: 'pessimistic_write' },
+        });
         if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        if (!p.isAvailable) throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
         // R35 fix (S1-D3) — a supplied size must exist on the product.
         const itemSize = typeof it.size === 'string' ? it.size.trim() : '';
         if (itemSize && Array.isArray((p as Product & { sizes?: string[] }).sizes)
@@ -2786,20 +2794,22 @@ export class CommerceService {
           && !(p as Product & { sizes?: string[] }).sizes!.includes(itemSize)) {
           throw new BadRequestException(`Size ${itemSize} is not available for ${p.nameAr}`);
         }
-        if (p.stock < it.quantity) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
-        p.stock -= it.quantity;
+        // كمية محدودة: حجز عند إنشاء الطلب ويقف عند الصفر. مفتوحة:
+        // لا فحص ولا خصم — stock يفضل كما هو مهما اتطلب.
+        if (!canFulfillQuantity(p, it.quantity)) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
+        p.stock = applyStockDelta(p, it.quantity) as number;
         // F32 DISCOVERY — a sell-out by purchase arms the stockout
         // event (lastStockoutAt) so the next restock notifies the
         // product's «notify me» watchers. Stock was >0 here (the
         // check above), so hitting 0 is always a fresh sell-out.
-        if (p.stock === 0) p.lastStockoutAt = new Date();
+        if (!isOpenQuantity(p) && p.stock === 0) p.lastStockoutAt = new Date();
         await tx.save(p);
         const total = Number(p.price) * it.quantity;
         subtotal += total;
         items.push(tx.create(OrderItem, {
           productId: p.id, nameSnapshot: p.nameAr,
           priceSnapshot: Number(p.price), quantity: it.quantity, total,
-          size: itemSize || null,
+          size: itemSize || null, quantityType: p.quantityType ?? 'limited',
         }));
       }
       // قرار منتج 3 — لقطة شروط عمولة التاجر وقت الإنشاء (النسبة
@@ -3784,7 +3794,10 @@ export class CommerceService {
       for (const it of dto.items) {
         // R55: a non-UUID productId must 404, never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
-        const p = await tx.findOne(Product, { where: { id: it.productId, vendorId: v.id } });
+        const p = await tx.findOne(Product, {
+          where: { id: it.productId, vendorId: v.id },
+          lock: { mode: 'pessimistic_write' },
+        });
         if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
         const size = (it.size ?? '').trim();
         const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
@@ -3793,8 +3806,14 @@ export class CommerceService {
         }
         // الزيادة تُخصم من المخزون الحالي (المتاح بعد حجز الكمية
         // الأصلية) — النقصان يرجّع الفرق.
-        const oldQty = oldByKey.get(keyOf(it.productId, size))?.quantity ?? 0;
-        const delta = it.quantity - oldQty;
+        const oldLine = oldByKey.get(keyOf(it.productId, size));
+        const oldQty = oldLine?.quantity ?? 0;
+        // حركة المخزون الصافية: إرجاع الحجز القديم لو كان محدودًا
+        // (لقطة البند) وخصم الجديد لو المنتج محدود دلوقتي. المفتوح
+        // في أي طرف لا يحرّك مخزونًا.
+        const release = oldLine && oldLine.quantityType !== 'open' ? oldQty : 0;
+        const reserve = isOpenQuantity(p) ? 0 : it.quantity;
+        const delta = reserve - release;
         if (delta > 0 && p.stock < delta) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
         subtotal += Number(p.price) * it.quantity;
         lines.push({ p, quantity: it.quantity, size, delta });
@@ -3806,7 +3825,7 @@ export class CommerceService {
       }
       const newKeys = new Set(lines.map((l) => keyOf(l.p.id, l.size)));
       for (const oldIt of oldInTx) {
-        if (!newKeys.has(keyOf(oldIt.productId, oldIt.size))) {
+        if (!newKeys.has(keyOf(oldIt.productId, oldIt.size)) && oldIt.quantityType !== 'open') {
           const p = await tx.findOne(Product, { where: { id: oldIt.productId } });
           if (p) { p.stock += oldIt.quantity; await tx.save(p); }
         }
@@ -3817,6 +3836,7 @@ export class CommerceService {
         orderId: o.id, productId: l.p.id, nameSnapshot: l.p.nameAr,
         priceSnapshot: Number(l.p.price), quantity: l.quantity,
         total: Number(l.p.price) * l.quantity, size: l.size || null,
+        quantityType: l.p.quantityType ?? 'limited',
       }));
       await tx.save(newItems);
       // إعادة حساب الخصم: الكوبون يُعاد التحقق منه على الـ subtotal
@@ -3915,6 +3935,9 @@ export class CommerceService {
     if (o.stockRestored) return;
     const items = await this.orderItems.find({ where: { orderId: o.id } });
     for (const it of items) {
+      // بند مفتوح الكمية لم يحجز مخزونًا أصلًا — لا إرجاع له حتى لو
+      // المنتج بقى محدودًا بعد الطلب (اللقطة هي الحكم).
+      if (it.quantityType === 'open') continue;
       const p = await this.products.findOne({ where: { id: it.productId } });
       if (p) {
         const oldStock = p.stock;
@@ -4112,6 +4135,7 @@ export class CommerceService {
       if (!o.stockRestored) {
         const items = await tx.find(OrderItem, { where: { orderId } });
         for (const it of items) {
+          if (it.quantityType === 'open') continue;
           const p = await tx.findOne(Product, { where: { id: it.productId } });
           if (p) {
             restocked.push({ id: p.id, oldStock: p.stock, available: p.isAvailable });
