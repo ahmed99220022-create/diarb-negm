@@ -33,6 +33,7 @@ later file before an earlier one.
 | 16 | `r3fix-order-idempotency-fingerprint.sql` | `orders.idempotencyFingerprint` varchar(64) (R3-D503 content fingerprint; column only, orders already has RLS) | Round 3 fix F3 |
 | 17 | `r3fix-commission-statement-last-reminded.sql` | `commission_statements.lastRemindedOn` varchar(10) (R3-D129 daily reminder claim; column only) | Round 3 fix F1a |
 | 18 | `r3fix-settlement-unique.sql` | Unique `UQ_settlements_vendor_period` on `settlements(vendorId, period)` — created ONLY when no legacy duplicates exist; duplicates print a WARNING and skip (never a silent delete; resolve by hand, re-run). Advisory lock in code is the primary guard (R3-D120) | Round 3 fix F1b |
+| 19 | `r4-payment-reference-claims-rls.sql` | RLS على جدول `payment_reference_claims` الجديد (مطالبات مرجع الدفع عبر الأنواع) — سجل/backstop فقط؛ البوت نفسه يفرض الـ RLS على كل الجداول من `src/rls.ts` | Round 4 (2026-12-10) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).

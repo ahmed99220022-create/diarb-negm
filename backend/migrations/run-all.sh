@@ -43,6 +43,7 @@ FILES=(
   r3fix-order-idempotency-fingerprint.sql
   r3fix-commission-statement-last-reminded.sql
   r3fix-settlement-unique.sql
+  r4-payment-reference-claims-rls.sql
 )
 
 q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());" || exit 1
