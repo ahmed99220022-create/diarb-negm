@@ -180,8 +180,8 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     const cfB = await req('POST', `/orders/${o.id}/confirm-receipt`, empB.token, {});
     expect([200, 201]).toContain(cfB.status);
     expect(cfB.body.status).toBe('confirmed');
-    // إشعار مزدوج للقرار: الموظف والتاجر
-    expect((await bell(empB.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع')).toBe(true);
+    // R4-D401: لا نسخة مرآة للموظف الفاعل؛ صاحب النشاط يأخذ نسخته
+    expect((await bell(empB.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع')).toBe(false);
     expect((await bell(vendorOwner.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع')).toBe(true);
   });
 
@@ -191,7 +191,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     expect(rjA.status).toBe(403);
     const rjB = await req('POST', `/orders/${o.id}/reject-receipt`, empB.token, { reason: 'المبلغ مش واصل' });
     expect([200, 201]).toContain(rjB.status);
-    expect((await bell(empB.token)).some((n) => n.titleAr === 'تم رفض إيصال دفع')).toBe(true);
+    expect((await bell(empB.token)).some((n) => n.titleAr === 'تم رفض إيصال دفع')).toBe(false); // R4-D402
     expect((await bell(vendorOwner.token)).some((n) => n.titleAr === 'تم رفض إيصال دفع')).toBe(true);
   });
 
@@ -222,7 +222,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     const cfB = await req('POST', `/bookings/${bk.body.id}/confirm-receipt`, empB.token, {});
     expect([200, 201]).toContain(cfB.status);
     expect(cfB.body.status).toBe('confirmed');
-    expect((await bell(empB.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع حجز')).toBe(true);
+    expect((await bell(empB.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع حجز')).toBe(false); // R4-D401/D405
     expect((await bell(eduOwner.token)).some((n) => n.titleAr === 'تم تأكيد إيصال دفع حجز')).toBe(true);
   });
 

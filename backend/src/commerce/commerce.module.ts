@@ -27,7 +27,7 @@ import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, M
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
-  Delivery, Courier, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,
+  Delivery, Courier, DeliveryCompany, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
   User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
@@ -1203,19 +1203,33 @@ export class CommerceService {
     if (await this.teamMemberHasPerm(user.id, v.id, perm)) return 'team';
     return null;
   }
-  /** إشعار مزدوج لقرار إيصال نفّذه موظف: الموظف والتاجر معًا
-   *  (نوع payment — مش من أنواع الشغل الممسوخة، فلا تكرار). */
+  /** R4-D401/D402/D405 — قرار إيصال (تأكيد/رفض): لا نسخة مرآة
+   *  للفاعل نفسه. صاحب النشاط يأخذ نسخته لو الفاعل موظف، وباقي
+   *  موظفي النشاط أصحاب صلاحية الحدث يأخذون نسختهم (الموظف
+   *  الشامل ضمنهم) باستبعاد الفاعل والصاحب — طلبات:
+   *  orders.confirm_payment؛ حجوزات: bookings.view أو
+   *  bookings.confirm_payment (موظف الحجوزات يعرف تأكيد حجزه).
+   *  نوع payment — مش من أنواع الشغل الممسوخة، فلا تكرار مرآة. */
   private async notifyReceiptDecisionDual(
     v: Vendor, user: AuthedUser, actorKind: string | null,
     titleAr: string, bodyAr: string, data: Record<string, unknown>,
   ): Promise<void> {
-    if (actorKind !== 'team') return;
     const actorName = await this.auditActorName(user.id);
-    const payload = { ...data, vendorId: v.id, merchantName: v.nameAr, actorId: user.id, actorName, viaTeamMember: true };
-    await this.notify(v.ownerId, 'payment', titleAr,
-      `موظفك «${actorName ?? ''}» ${bodyAr}`, payload);
-    await this.notify(user.id, 'payment', titleAr,
-      `انت ${bodyAr} في نشاط «${v.nameAr}»`, payload);
+    const payload = { ...data, vendorId: v.id, merchantName: v.nameAr, actorId: user.id, actorName, viaTeamMember: actorKind === 'team' };
+    if (actorKind !== 'owner' && v.ownerId !== user.id) {
+      await this.notify(v.ownerId, 'payment', titleAr,
+        actorKind === 'team'
+          ? `موظفك «${actorName ?? ''}» ${bodyAr}`
+          : `«${actorName ?? 'إدارة المنصة'}» ${bodyAr}`, payload);
+    }
+    const perms = data.bookingId
+      ? ['bookings.view', 'bookings.confirm_payment']
+      : ['orders.confirm_payment'];
+    await this.notifyVendorTeamWithPerm(v, perms, 'payment', titleAr,
+      actorKind === 'team'
+        ? `موظف «${actorName ?? ''}» ${bodyAr} في نشاط «${v.nameAr}»`
+        : `${bodyAr} في نشاط «${v.nameAr}»`,
+      payload, user.id);
   }
   /** فكرة 1 — إشعارات الشغل المزدوجة: حدث شغل عند نشاط (طلب/حجز/
    *  إيصال جديد) يوصل التاجر (موجود أصلًا) وموظفينه النشطين اللي
@@ -1223,16 +1237,18 @@ export class CommerceService {
    *  نوع payment/order/booking: order/booking تتمسّخ للمالك عبر
    *  mirrorOwners، فبنحط actorId=المالك عشان النسخة ما تتكررش. */
   private async notifyVendorTeamWithPerm(
-    vendor: Vendor, perm: string, type: string, titleAr: string,
-    bodyAr: string, data: Record<string, unknown>,
+    vendor: Vendor, perm: string | string[], type: string, titleAr: string,
+    bodyAr: string, data: Record<string, unknown>, excludeUserId?: string,
   ): Promise<void> {
     try {
+      const perms = Array.isArray(perm) ? perm : [perm];
       const rows = await this.ds.getRepository(VendorTeamMember).find({
         where: { vendorId: vendor.id, status: 'active' },
       });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
-        if (!Array.isArray(row.permissions) || !row.permissions.includes(perm)) continue;
+        if (excludeUserId && row.userId === excludeUserId) continue;
+        if (!Array.isArray(row.permissions) || !perms.some((x) => row.permissions.includes(x))) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
           { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
       }
@@ -3866,6 +3882,15 @@ export class CommerceService {
     // لا يمر بهما فلا ازدواج. والإلغاء عبر PATCH كذلك يُشعِر العميل.
     if (status === 'confirmed' && statusBefore !== 'confirmed') {
       await this.notify(o.userId, 'order', 'تم تأكيد طلبك', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» أكّد طلبك ${o.orderNumber} — جارٍ تجهيزه`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
+    }
+    // R4-D403 — بدء التجهيز كان صامتًا تمامًا: العميل يعرف إن طلبه
+    // دخل التجهيز، وصاحب النشاط يعرف لو موظفه هو اللي حرّك الحالة
+    // (بلا نسخة مرآة للفاعل لو هو الصاحب نفسه).
+    if (status === 'preparing' && statusBefore !== 'preparing') {
+      await this.notify(o.userId, 'order', 'جارٍ تجهيز طلبك', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» بدأ تجهيز طلبك ${o.orderNumber}`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id, actorId: user.id });
+      if (v.ownerId !== user.id) {
+        await this.notify(v.ownerId, 'order', 'بدأ تجهيز طلب', `بدأ تجهيز الطلب ${o.orderNumber} في نشاط «${v.nameAr}»`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, actorId: user.id });
+      }
     }
     if (status === 'cancelled' && statusBefore !== 'cancelled') {
       await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}${patchCancelRefund ? ` — طلب الاسترداد ${patchCancelRefund.requestNumber} بقيمة ${Number(patchCancelRefund.amount)} جنيه` : ''}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
@@ -11132,6 +11157,14 @@ export class CommerceService {
       ...(v ? [v.ownerId] : []),
       ...(user.role === 'admin' ? [user.id] : []),
     ]);
+    // R4-D406 — موظف الحجوزات (bookings.view) يعرف إلغاء حجز نشاطه
+    // زي ما عرف الحجز الجديد؛ الفاعل نفسه والصاحب مستبعدان هنا
+    // (الصاحب أخذ نسخته فوق، وطلب الاسترداد نسخته التانية).
+    if (v) {
+      await this.notifyVendorTeamWithPerm(v, 'bookings.view', 'booking', 'تم إلغاء حجز',
+        `أُلغي الحجز ${b.bookingNumber} في نشاط «${v.nameAr}»${_cbRefund}`,
+        { ..._cbData, actorId: user.id }, user.id);
+    }
     const presented = await this.presentBookingLoaded(b);
     return {
       ...presented,
@@ -12034,14 +12067,26 @@ export class CommerceService {
     // R35 (D-58): acceptance notifies the vendor(s) + owner — mirror
     // of the reject notification. AFTER the transaction commits.
     await this.notifyDeliveryAcceptReject(accepted.d, 'accepted');
-    // بطاقة مهمة المندوب (أحمد 2026-12-08): المندوب نفسه يُشعَر
-    // «تم قبول الطلب» (لم يكن يصله أي إشعار بقبوله هو)، وكود التسليم
-    // يُولد للعميل من لحظة القبول ليراه في طلبه قبل وصول المندوب.
-    // القبول قبل وقت الجاهزية مسموح تمامًا — لا قيد هنا على readyAt.
+    // R4-D404 — لا نسخة مرآة للمندوب الفاعل عن قبوله هو؛ شركة
+    // التوصيل التابع لها تأخذ نسخة «تم قبول الطلب» مباشرة (كانت
+    // تصلها مرآةً من نسخة المندوب). المندوب الحر بلا شركة = بلا
+    // نسخة إضافية. كود التسليم يُولد للعميل من لحظة القبول،
+    // والقبول قبل وقت الجاهزية مسموح تمامًا — لا قيد على readyAt.
     const { order: _accO, groupVendors: _accV } = await this.deliveryVendors(accepted.d);
-    await this.notify(accepted.courierUserId, 'delivery', 'تم قبول الطلب',
-      `قبلت مهمة توصيل الطلب ${_accO?.orderNumber ?? ''} من «${_accV[0]?.nameAr ?? 'النشاط'}» — المهمة مسندة إليك الآن`,
-      { deliveryId: accepted.d.id, orderId: accepted.d.orderId, courierId: accepted.courierId, merchantName: _accV[0]?.nameAr ?? null, vendorId: _accV[0]?.id ?? null, actionKind: 'delivery_review' });
+    try {
+      const _accCourier = await this.couriers.findOne({ where: { id: accepted.courierId } });
+      const _accCompany = _accCourier?.companyId
+        ? await this.ds.getRepository(DeliveryCompany).findOne({ where: { id: _accCourier.companyId } })
+        : null;
+      const _accCompanyOwner = _accCompany?.ownerUserId ?? null;
+      if (_accCompanyOwner && _accCompanyOwner !== accepted.courierUserId
+        && !_accV.some((x) => x.ownerId === _accCompanyOwner)) {
+        const _accCourierName = await this.customerNameOf(accepted.courierUserId);
+        await this.notify(_accCompanyOwner, 'delivery', 'تم قبول الطلب',
+          `قبل مندوبك «${_accCourierName ?? 'مسؤول التوصيل'}» مهمة توصيل الطلب ${_accO?.orderNumber ?? ''} من «${_accV[0]?.nameAr ?? 'النشاط'}»`,
+          { deliveryId: accepted.d.id, orderId: accepted.d.orderId, courierId: accepted.courierId, courierName: _accCourierName, merchantName: _accV[0]?.nameAr ?? null, vendorId: _accV[0]?.id ?? null, actionKind: 'delivery_review', actorId: accepted.courierUserId });
+      }
+    } catch { /* نسخة الشركة جهد إضافي — فشلها ما يكسرش القبول */ }
     await this.issueDeliveryCode(accepted.d);
     // «اطلب أي حاجة»: قبول المندوب ينقل الطلب المفتوح من 'new'
     // (مفتوح بلا مندوب) إلى 'with_courier' — الطلب كده محجوز له

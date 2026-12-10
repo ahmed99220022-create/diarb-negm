@@ -117,8 +117,9 @@ describe('R2 F2 concurrency — invitation atomicity + order idempotency', () =>
     expect(ownerBell.filter((n) => n.titleAr === 'قُبلت دعوة انضمام'
       && n.data?.invitationId === inv.body.id)).toHaveLength(1);
     const empBell = await bell(emp.token);
+    // R4-D407: لا نسخة مرآة للمدعو الفاعل عند القبول.
     expect(empBell.filter((n) => n.titleAr === 'أُضفت إلى فريق نشاط'
-      && n.data?.invitationId === inv.body.id)).toHaveLength(1);
+      && n.data?.invitationId === inv.body.id)).toHaveLength(0);
     // A late sequential re-accept is the same clear 409.
     const again = await req('POST', `/team-invitations/${inv.body.id}/accept`, emp.token, {});
     expect(again.status).toBe(409);

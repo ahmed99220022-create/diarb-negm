@@ -1573,14 +1573,8 @@ export class PeopleService {
     await this.notify(vendor.ownerId, 'team_invitation', 'قُبلت دعوة انضمام',
       `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${inv.role}» وبقى تابعًا له.`,
       { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
-    await this.notify(user.id, inv.role === 'courier' ? 'courier_company' : 'team',
-      inv.role === 'courier' ? 'بقيت مندوبًا تابعًا لشركة توصيل' : 'أُضفت إلى فريق نشاط',
-      inv.role === 'courier'
-        ? (courierCreated || courier?.status === 'pending_approval'
-          ? `قبلت دعوة شركة «${vendor.nameAr}» وبقيت مندوبًا تابعًا لها. أكمل بيانات التوصيل (إقرار الموقع GPS ووسيلة النقل ومناطق التغطية) وانتظر اعتماد مالك المنصة، وبعدها توصلك مهام التوصيل وإشعاراتها زي أي مندوب.`
-          : `قبلت دعوة شركة «${vendor.nameAr}» وبقيت مندوبًا تابعًا لها — انتماؤك الظاهر بقى باسمها، ومهامك وإشعاراتك زي ما هي.`)
-        : `قبلت دعوة نشاط «${vendor.nameAr}» وبقيت عضوًا في فريقه بدور «${inv.role}».`,
-      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role: inv.role, courierId: courier?.id ?? null, teamMemberId: teamRow!.id, senderName: vendor.nameAr, actorId: vendor.ownerId });
+    // R4-D407 — لا نسخة مرآة للمدعو الفاعل عن قبوله هو؛ صاحب
+    // النشاط أخذ إشعار القبول فوق، والمدعو عرف بالدعوة أصلًا.
     if (inv.role === 'courier' && (courierCreated || courier?.status === 'pending_approval')) {
       await this.notifyAdmins('courier', 'طلب انضمام مسؤول توصيل جديد',
         `قبل «${me?.fullName ?? 'المندوب'}» دعوة شركة «${vendor.nameAr}» مندوبًا تابعًا لها — راجع طلبه وفعّل حسابه`,
