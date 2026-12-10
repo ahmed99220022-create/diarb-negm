@@ -8,6 +8,16 @@
 // D410: agree-terms x4 was 4x201 + 3-4 identical notifications.
 // Contract now: one winner + Arabic 409 losers + exactly one
 // notification; a sequential repeat stays idempotent, no new notice.
+// R4-D440 delta: the advisory transaction held a pool connection
+// while the transition worked on OTHER connections (2 conns/agree,
+// pool max 10, 5s checkout) — a burst of 12 different-activity
+// approvals could self-deadlock into 500s. Now the whole transition
+// runs on the transaction manager (1 conn/agree) and a cross-process
+// loser is marked contended via pg_try_advisory_xact_lock, so it
+// gets the same Arabic 409 as an in-process loser. The cross-process
+// case needs the suite process to reach the same DB the server uses:
+// CI must export DATABASE_URL (or E2E_DB_URL) to jest; without it
+// that one case is skipped, never silently passed.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -76,8 +86,10 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
         instapay: `r4pt-${seq++}@instapay`, instapayName: 'أحمد محمد علي حسن',
         wallets: { vodafone: '01031009999', etisalat: '01131009999' },
         walletNames: { vodafone: 'أحمد محمد علي حسن', etisalat: 'أحمد محمد علي حسن' },
+        bankAccount: '1234567890123456', bankName: 'بنك مصر',
+        bankAccountName: 'أحمد محمد علي حسن',
       },
-      enabledPaymentMethods: ['instapay', 'vodafone_cash', 'etisalat_cash', 'cash_on_delivery'],
+      enabledPaymentMethods: ['instapay', 'vodafone_cash', 'etisalat_cash', 'bank_transfer', 'cash_on_delivery'],
       paymentMode: 'online_full',
     });
     expect([200, 201]).toContain(r.status);
@@ -133,6 +145,46 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     expect(r.status).toBe(200);
     return (Array.isArray(r.body) ? r.body : (r.body.items ?? [])) as any[];
   }
+
+  const commissionReceipt = (owner: any, vendor: any, rn: string, amount: number, method = 'instapay') =>
+    req('POST', `/subscriptions/vendor/${vendor.id}/submit-commission-receipt`, owner.token,
+      { method, receiptNumber: rn, amount });
+  /** Commission vendor with real accrued/owed commission (paid order). */
+  async function commissionVendorWithOwed() {
+    const owner = await freshUser('صاحب عمولة مرجع دفع الأول');
+    const vendor = await makeVendor(owner, 'supermarkets', uniq('نشاط عمولة مرجع'), {
+      revenueModel: 'commission', amountMonthly: 0, commissionPercent: 10,
+    });
+    const a = await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+    expect([200, 201]).toContain(a.status);
+    await setPay(owner, vendor.id);
+    const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
+      description: 'وصف منتج عمولة مرجع', nameAr: uniq('منتج عمولة'),
+      categoryId: cats['supermarkets'], price: 1000, stock: 100, kind: 'product',
+    });
+    expect([200, 201]).toContain(p.status);
+    const cust = await freshUser('عميل عمولة مرجع الأول');
+    const o = await req('POST', '/orders', cust.token, {
+      vendorId: vendor.id, items: [{ productId: p.body.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(o.status);
+    const rc = await req('POST', `/orders/${o.body.id}/receipt`, cust.token, {
+      method: 'instapay', receiptNumber: ref(),
+      amount: Number(o.body.onlinePayableTotal ?? o.body.total),
+    });
+    expect([200, 201]).toContain(rc.status);
+    const conf = await req('POST', `/orders/${o.body.id}/confirm-receipt`, owner.token);
+    expect([200, 201]).toContain(conf.status);
+    const detail = await req('GET', `/subscriptions/vendor/${vendor.id}/commission`, admin);
+    expect(detail.status).toBe(200);
+    const owed = Number(detail.body.owed);
+    expect(owed).toBeGreaterThan(0);
+    return { owner, vendor, owed };
+  }
+  const markPaid = (customer: any, bk: any, rn: string) =>
+    req('POST', `/bookings/${bk.id}/mark-paid`, customer.token,
+      { receiptNumber: rn, amount: Number(bk.totalPrice) });
 
   beforeAll(async () => {
     const login = await req('POST', '/auth/login', undefined,
@@ -257,5 +309,177 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
     const notices = (await bell(owner.token))
       .filter((n) => n.titleAr === 'تم الموافقة على كونك تاجر');
     expect(notices).toHaveLength(1);
+  });
+
+  it('D440: burst of 12 concurrent agree-terms for different vendors — zero 500, all succeed, one notification each', async () => {
+    const pending: { owner: any; vendor: any }[] = [];
+    for (let i = 0; i < 12; i++) pending.push(await subVendor(150 + i, false));
+    const results = await Promise.all(pending.map(({ owner, vendor }) =>
+      req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {})));
+    expect(results.some((r) => r.status >= 500)).toBe(false);
+    for (const r of results) expect([200, 201]).toContain(r.status);
+    for (const { owner } of pending) {
+      const notices = (await bell(owner.token))
+        .filter((n) => n.titleAr === 'وافقت على الشروط — ادفع الاشتراك');
+      expect(notices).toHaveLength(1);
+    }
+  });
+
+  const e2eDbUrl = process.env.DATABASE_URL || process.env.E2E_DB_URL;
+  const itDb = e2eDbUrl ? it : it.skip;
+  itDb('D410: agree blocked by another process advisory lock — loser gets Arabic 409, no second notification', async () => {
+    const { Client } = require('pg');
+    const { owner, vendor } = await subVendor(190, false);
+    const view = await req('GET', `/subscriptions/vendor/${vendor.id}/activation`, owner.token);
+    expect(view.status).toBe(200);
+    const pendingTerms = { ...view.body.pendingTerms, agreedAt: new Date().toISOString() };
+    const db = new Client({ connectionString: e2eDbUrl });
+    await db.connect();
+    try {
+      // Simulate the winner in ANOTHER process: hold the advisory
+      // lock, then commit agreedAt and release it.
+      await db.query('BEGIN');
+      await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`vendor-terms:${vendor.id}`]);
+      const agreePromise = req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+      // Deterministic: wait until the server is actually queued on
+      // the advisory lock (try failed => contended) before releasing.
+      let waiting = 0;
+      for (let i = 0; i < 100 && waiting < 1; i++) {
+        const q = await db.query(
+          "SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+        waiting = q.rows[0].c;
+        if (waiting < 1) await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(waiting).toBeGreaterThanOrEqual(1);
+      await db.query('UPDATE vendors SET "pendingTerms" = $1::jsonb, "termsAgreedAt" = now() WHERE id = $2',
+        [JSON.stringify(pendingTerms), vendor.id]);
+      await db.query('COMMIT');
+      const loser = await agreePromise;
+      expect(loser.status).toBe(409);
+      expect(msgOf(loser)).toMatch(ARABIC);
+      const notices = (await bell(owner.token))
+        .filter((n) => n.titleAr === 'وافقت على الشروط — ادفع الاشتراك');
+      expect(notices).toHaveLength(0);
+      // Sequential repeat afterwards stays idempotent, still no bell.
+      const again = await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+      expect([200, 201]).toContain(again.status);
+      const notices2 = (await bell(owner.token))
+        .filter((n) => n.titleAr === 'وافقت على الشروط — ادفع الاشتراك');
+      expect(notices2).toHaveLength(0);
+    } finally {
+      await db.query('ROLLBACK').catch(() => null);
+      await db.end().catch(() => null);
+    }
+  });
+
+  it('D409: commission receipt first, then order/ad same method+reference — Arabic 409; order first, then commission — Arabic 409', async () => {
+    const rn = ref();
+    const first = await commissionVendorWithOwed();
+    expect([200, 201]).toContain(
+      (await commissionReceipt(first.owner, first.vendor, rn, first.owed)).status);
+    const cust = await freshUser('عميل بعد عمولة مرجع الأول');
+    const order = await makeOrder(cust);
+    const dupOrder = await orderReceipt(cust, order, rn);
+    expect(dupOrder.status).toBe(409);
+    expect(msgOf(dupOrder)).toMatch(ARABIC);
+    const dupAd = await adCreate(cust, rn);
+    expect(dupAd.status).toBe(409);
+    expect(msgOf(dupAd)).toMatch(ARABIC);
+    // Reverse direction with a second accrued commission vendor.
+    const rn2 = ref();
+    const cust2 = await freshUser('عميل قبل عمولة مرجع الأول');
+    const order2 = await makeOrder(cust2);
+    expect([200, 201]).toContain((await orderReceipt(cust2, order2, rn2)).status);
+    const second = await commissionVendorWithOwed();
+    const dupComm = await commissionReceipt(second.owner, second.vendor, rn2, second.owed);
+    expect(dupComm.status).toBe(409);
+    expect(msgOf(dupComm)).toMatch(ARABIC);
+  });
+
+  it('D409: booking mark-paid with reference already used by subscription/ad — Arabic 409; mark-paid first, then order same reference — Arabic 409', async () => {
+    const rn = ref();
+    const { owner, vendor } = await subVendor(150);
+    expect([200, 201]).toContain((await subReceipt(owner, vendor, rn)).status);
+    const cust = await freshUser('عميل تأكيد دفع مرجع الأول');
+    const bk = await makeBooking(cust);
+    const dupMark = await markPaid(cust, bk, rn);
+    expect(dupMark.status).toBe(409);
+    expect(msgOf(dupMark)).toMatch(ARABIC);
+    const rnAd = ref();
+    expect([200, 201]).toContain((await adCreate(cust, rnAd)).status);
+    const bkAd = await makeBooking(cust);
+    expect((await markPaid(cust, bkAd, rnAd)).status).toBe(409);
+    // Reverse: mark-paid first wins, order with same reference loses.
+    const rn2 = ref();
+    const cust2 = await freshUser('عميل تأكيد دفع مرجع الثاني');
+    const bk2 = await makeBooking(cust2);
+    expect([200, 201]).toContain((await markPaid(cust2, bk2, rn2)).status);
+    const order = await makeOrder(cust2);
+    const dupOrder = await orderReceipt(cust2, order, rn2);
+    expect(dupOrder.status).toBe(409);
+    expect(msgOf(dupOrder)).toMatch(ARABIC);
+  });
+
+  it('D409: bank ad vs bank_transfer order/subscription same reference — one winner, Arabic 409 both directions', async () => {
+    const rn = ref();
+    const cust = await freshUser('معلن بنكي مرجع الأول');
+    expect([200, 201]).toContain((await adCreate(cust, rn, 'bank')).status);
+    const cust2 = await freshUser('عميل تحويل بنكي مرجع الأول');
+    const order = await makeOrder(cust2, 'bank_transfer');
+    const dupOrder = await orderReceipt(cust2, order, rn, 'bank_transfer');
+    expect(dupOrder.status).toBe(409);
+    expect(msgOf(dupOrder)).toMatch(ARABIC);
+    const { owner, vendor } = await subVendor(150);
+    const dupSub = await subReceipt(owner, vendor, rn, 150, 'bank_transfer');
+    expect(dupSub.status).toBe(409);
+    expect(msgOf(dupSub)).toMatch(ARABIC);
+    // Reverse: bank_transfer order first, bank ad loses.
+    const rn2 = ref();
+    const order2 = await makeOrder(cust2, 'bank_transfer');
+    expect([200, 201]).toContain((await orderReceipt(cust2, order2, rn2, 'bank_transfer')).status);
+    const dupAd = await adCreate(cust, rn2, 'bank');
+    expect(dupAd.status).toBe(409);
+    expect(msgOf(dupAd)).toMatch(ARABIC);
+  });
+
+  it('D409: rejected subscription receipt frees reference for its owner across types (order resubmit OK), never for another user (409)', async () => {
+    const rn = ref();
+    const { owner, vendor } = await subVendor(150);
+    const submitted = await subReceipt(owner, vendor, rn);
+    expect([200, 201]).toContain(submitted.status);
+    const rejected = await req('POST', `/subscriptions/receipts/${submitted.body.id}/reject`,
+      admin, { reason: 'رقم غير واضح' });
+    expect([200, 201]).toContain(rejected.status);
+    // Another user first: still blocked — rejected frees owner only.
+    const other = await freshUser('عميل مرفوض مرجع غيره الأول');
+    const otherOrder = await makeOrder(other);
+    const dupOther = await orderReceipt(other, otherOrder, rn);
+    expect(dupOther.status).toBe(409);
+    expect(msgOf(dupOther)).toMatch(ARABIC);
+    // The owner himself resubmits the same reference on an order.
+    const ownOrder = await makeOrder(owner);
+    expect([200, 201]).toContain((await orderReceipt(owner, ownOrder, rn)).status);
+  });
+
+  it('D410: agree-terms during trial x4 — one winner, 3 Arabic 409, exactly one vendor_terms_agreed bell, trialEndsAt unchanged, sequential repeat idempotent with no new bell', async () => {
+    const { owner, vendor } = await subVendor(170, false);
+    const trial = await req('POST', `/subscriptions/vendor/${vendor.id}/grant-trial`, admin, { days: 7 });
+    expect([200, 201]).toContain(trial.status);
+    expect(trial.body.activationState).toBe('trial');
+    const trialEndsAt = trial.body.trialEndsAt;
+    expect(trialEndsAt).toBeTruthy();
+    const results = await Promise.all(Array.from({ length: 4 }, () =>
+      req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {})));
+    expectOneWinner(results, 4);
+    const agreed = (await bell(owner.token)).filter((n) => n.titleAr === 'وافقت على الشروط');
+    expect(agreed).toHaveLength(1);
+    const view = await req('GET', `/subscriptions/vendor/${vendor.id}/activation`, owner.token);
+    expect(view.status).toBe(200);
+    expect(view.body.activationState).toBe('trial');
+    expect(view.body.trialEndsAt).toBe(trialEndsAt);
+    const again = await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+    expect([200, 201]).toContain(again.status);
+    const agreed2 = (await bell(owner.token)).filter((n) => n.titleAr === 'وافقت على الشروط');
+    expect(agreed2).toHaveLength(1);
   });
 });

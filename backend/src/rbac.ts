@@ -20,7 +20,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest } from './entities';
 import type { AuthedUser } from './common';
 
@@ -209,7 +209,9 @@ export async function hasActiveEmployeeRecord(ds: DataSource, userId: string): P
  *  The `role` column stays as the display/primary role only; it no
  *  longer gates capabilities. */
 export async function effectivePermissions(
-  ds: DataSource, user: AuthedUser,
+  // R4-D440: EntityManager مقبول — كل الاستعلامات getRepository،
+  // فيعمل الفحص على اتصال معاملة قائمة بدل احتجاز اتصال ثانٍ.
+  ds: DataSource | EntityManager, user: AuthedUser,
 ): Promise<{ permissions: string[]; scopeVendorId: string | null; customRoleId: string | null }> {
   // The DB user is the single source of truth — the JWT only identifies the
   // user (id). The role MUST come from the DB: a token issued before Ahmed
@@ -346,7 +348,7 @@ export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
  *  المالك لنفسه (isProtectedUser) — دول ما اتلمسوش.
  *  بلا صلاحيات مسماة = مالك بس زي ما كان (مسارات بلا كود منح). */
 export async function assertOwnerOrGranted(
-  ds: DataSource, user: AuthedUser, grantedPermissions: string[] = [],
+  ds: DataSource | EntityManager, user: AuthedUser, grantedPermissions: string[] = [],
 ): Promise<void> {
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (db?.role === 'admin') return;
