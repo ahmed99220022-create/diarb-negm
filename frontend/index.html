@@ -1311,6 +1311,27 @@ function dnSubmitLock(key){
   return false;
 }
 function dnSubmitUnlock(key){ try{ if(window.__dnSubmitLocks) window.__dnSubmitLocks[key] = false; }catch(e){} }
+/* R2-OBS-DOUBLE-SUBMIT — مفتاح idempotency لنية شراء واحدة: العميل
+   يولّد مفتاحًا لكل نية (scope + بصمة محتوى النية) ويعيد إرساله
+   كما هو عند النقر المزدوج أو إعادة المحاولة بعد فشل/انقطاع رد —
+   الخادم يرجّع الطلب الأصلي بدل إنشاء طلب ثانٍ. تغيّرت البصمة
+   (نية مختلفة فعلًا) = مفتاح جديد؛ والنجاح المؤكد يمسح المفتاح
+   (dnIdemClear) فطلب شرعي تالٍ بنفس المحتوى يبقى طلبًا جديدًا. */
+function dnNewIdemKey(){
+  try{
+    if(window.crypto && crypto.randomUUID) return 'idem-' + crypto.randomUUID();
+  }catch(e){}
+  return 'idem-' + Date.now().toString(36) + '-' + Math.floor(Math.random()*1e12).toString(36) + '-' + Math.floor(Math.random()*1e12).toString(36);
+}
+function dnIdemKey(scope, fingerprint){
+  window.__dnIdemKeys = window.__dnIdemKeys || {};
+  var cur = window.__dnIdemKeys[scope];
+  if(cur && cur.fp === fingerprint) return cur.key;
+  var key = dnNewIdemKey();
+  window.__dnIdemKeys[scope] = {fp: fingerprint, key: key};
+  return key;
+}
+function dnIdemClear(scope){ try{ if(window.__dnIdemKeys) delete window.__dnIdemKeys[scope]; }catch(e){} }
 
 /* خريطة أقسام الخادم (slug) إلى معرّفات الواجهة المحلية — والباقي مطابق كما هو */
 var SLUG_TO_LOCAL = {'restaurants':'food','pharmacies':'pharmacy','supermarkets':'grocery','real-estate':'estate','education':'edu','home-services':'homesvc','government':'gov','classifieds':'classified'};
@@ -12366,13 +12387,15 @@ function submitRx(){
      الرقم الأول وبعدين يُعاد إرسال الروشتة (النموذج باقٍ في الصفحة). */
   if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ closeModal(); }catch(e){} try{ submitRx(); }catch(e){} }); return; }
   var place = w3AddressPlace(addr);
+  if(dnSubmitLock('rx-submit')){ toast('جاري إرسال الروشتة — انتظر لحظة.', true); return; }
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId};
+    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', biz + '|' + note + '|' + img.length)};
     if(img) body.rxImageDataUrl = img;
     return dnCreatePost('/orders', body);  }).then(function(o){
+    dnSubmitUnlock('rx-submit'); dnIdemClear('rx');
     var r = w3MirrorRxOrder(o);
     if(r){ r.kind = 'rx'; r.label = 'روشتة مرفوعة'; r.note = note||'بانتظار مراجعة الصيدلي لتحديد الأدوية والسعر'; r.status = 'received'; r.price = 0; }
     pushHistory(r, r.status, 'اتبعتت الروشتة — بانتظار تحديد الصيدلي للسعر');
@@ -12383,7 +12406,7 @@ function submitRx(){
     if(typeof w8RefreshAndRender === 'function') w8RefreshAndRender('mine');
     else render();
     toast('تم إرسال الروشتة '+(r && r.no ? r.no : '')+' — سيحدّد الصيدلي السعر، وبعدين تدفع مقدّم قبل التوصيل. تابع حالتها هنا.');
-  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نبعت الروشتة إلى المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ dnSubmitUnlock('rx-submit'); toast(srvErrMsg(err, 'ماقدرناش نبعت الروشتة إلى المنصة — حاول مرة أخرى.'), true); });
 }
 /* ---------- 2. Education ---------- */
 var EDUF = {subject:'', subtype:'', stage:'', max:'', biz:''};
@@ -16546,13 +16569,15 @@ function confirmMedOrder(mid){
      الرقم الأول وبعدين تُعاد نافذة الدواء من جديد. */
   if(!w3AccountPhone()){ w3PromptAccountPhone(function(){ try{ orderMed(mid); }catch(e){} }); return; }
   var place = w3AddressPlace(addr);
+  if(dnSubmitLock('med-order')){ toast('جاري إنشاء طلب الدواء — انتظر لحظة.', true); return; }
   w3EnsureServerAddress(addr).then(function(serverAddrId){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the medicine order anyway with no address. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId};
+    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId, idempotencyKey: dnIdemKey('med', m.biz + '|' + m.id + '|' + method)};
     return dnCreatePost('/orders', body);
   }).then(function(o){
+    dnSubmitUnlock('med-order'); dnIdemClear('med');
     var r = w3MirrorRxOrder(o);
     closeModal();
     saveState();
@@ -16561,7 +16586,7 @@ function confirmMedOrder(mid){
     toast('اتعمل طلبك '+(r && r.no ? r.no : '')+' — أكمل الدفع المسبق الآن ليتم تأكيده وإرساله للصيدلية.');
     if(r && r.vendorPaymentDetail && typeof w3PayDetailHTML==='function') openModal(w3PayDetailHTML(r, 'تم إنشاء الطلب — بيانات الدفع'));
     else if(r) openPayment({refType:'rx', refIds:[r.id], amount:m.price, codFee:fee, label:'طلب دواء '+(r.no||'')+' — '+m.name, biz:m.biz, mine:true, customer:((S.account&&S.account.name)||'أنت'), prepaid:true});
-  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نإنشاء طلب الدواء على المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ dnSubmitUnlock('med-order'); toast(srvErrMsg(err, 'ماقدرناش نإنشاء طلب الدواء على المنصة — حاول مرة أخرى.'), true); });
 }
 function payRxNow(id){
   var r = null; S.rxOrders.forEach(function(x){ if(x.id===id) r=x; });
@@ -27002,8 +27027,12 @@ function w3CheckoutFeeUpdate(){
 }
 function w3SubmitCheckout(){
   var ctx = window.__w3checkout;
-  /* R14/F7 (تكييف E): معرّف مجموعة توصيل واحد لكل عملية شراء — الطلبات التي تشاركه تُعد شراءً واحدًا ويشارك القريبون منها مشوارًا ومسؤول توصيل واحدًا على الخادم. */
-  var groupId = 'dg-' + Date.now() + '-' + Math.floor(Math.random()*100000);
+  /* R14/F7 + R2-OBS-DOUBLE-SUBMIT: معرّف مجموعة توصيل واحد لكل
+     عملية شراء — يولَّد مرة واحدة على سياق نافذة الشراء ويُعاد
+     استخدامه عند إعادة الإرسال (كان يولَّد من جديد كل نقرة،
+     فالنقر المزدوج يصنع مجموعتين وطلبين). */
+  if(ctx && !ctx.__groupId) ctx.__groupId = 'dg-' + Date.now() + '-' + Math.floor(Math.random()*100000);
+  var groupId = ctx ? ctx.__groupId : ('dg-' + Date.now() + '-' + Math.floor(Math.random()*100000));
   /* Fix round 2 (D7): the validated coupon rides on the first order
      actually posted (reset per checkout attempt). */
   window.__w3couponSent = false;
@@ -27031,6 +27060,12 @@ function w3SubmitCheckout(){
   /* R35 (D-56/D4): مكان التوصيل مشتق من العنوان المختار نفسه، لا من
      قائمة الأماكن (المقفلة الآن) — والخادم يفرض الشيء نفسه. */
   var place = ctx.addr ? w3AddressPlace(ctx.addr) : null;
+  /* R2-OBS-DOUBLE-SUBMIT: نقرة ثانية أثناء الإرسال تُتجاهل —
+     الحارس الأول في الواجهة، ومفتاح idempotency + الخادم هما
+     الضمان عند أي إعادة إرسال بعدها. */
+  if(dnSubmitLock('checkout')){ toast('جاري إنشاء طلباتك — انتظر لحظة.', true); return; }
+  var _confirmBtn = document.getElementById('w3-confirm-btn');
+  if(_confirmBtn) _confirmBtn.disabled = true;
   var failed = [];
   var done = [];
   var chain = w3EnsureServerAddress(ctx.addr);
@@ -27059,7 +27094,11 @@ function w3SubmitCheckout(){
            addressId يرفضه الخادم أو يصل بلا عنوان توصيل. */
         if(!isPickup && !serverAddrId){ failed.push({biz:bid, err:'ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.'}); return; }
         /* R14/F7: لا تُرسل رسوم توصيل محسوبة محليًا — الخادم يحسبها من place + vendorId           (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
-        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:notesParts.join(' | ')||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined)};
+        /* R2-OBS-DOUBLE-SUBMIT: مفتاح نية شراء لكل نشاط (توصيلًا
+           أو استلامًا) — بصمته محتوى النية، فيثبت عبر النقر
+           المزدوج وإعادة المحاولة ويتغير بتغير النية. */
+        var _idemFp = bid + '|' + (isPickup ? 'pickup' : 'delivery') + '|' + method + '|' + items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || ''); }).join(',');
+        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:notesParts.join(' | ')||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
         /* Fix round 2 (D7): the validated coupon rides on the FIRST
            order that is actually posted (a fixed coupon must not
            multiply across vendors; a pct coupon is identical either
@@ -27067,6 +27106,9 @@ function w3SubmitCheckout(){
            discount from that order's own subtotal. */
         if(!window.__w3couponSent && S.cartCoupon){ body.couponCode = S.cartCoupon; window.__w3couponSent = true; }
         return dnCreatePost('/orders', body).then(function(o){
+          /* R2-OBS-DOUBLE-SUBMIT: نجاح مؤكد = النية اكتملت،
+             المفتاح يُمسح فشراء تالٍ بنفس المحتوى طلب جديد. */
+          dnIdemClear('checkout:' + bid);
           /* R15 (R-14): مسح فوري بمجرّد نجاح الإنشاء — بمعرّف النشاط من
              الرد الخام نفسه، لا من المرآة؛ وبمعرّفات المنتجات من سياق
              إتمام الشراء نفسه، لا من prodOf. */
@@ -27103,6 +27145,7 @@ function w3SubmitCheckout(){
     });
   });
   seq.then(function(){
+    dnSubmitUnlock('checkout');
     /* السلة: تُمسح أصناف الناجح بس — الفاشل يبقى لتعيد المحاولة.
        R15 (R-14): المسح بمجموعة معرّفات المنتجات التي اتعملت طلباتها
        فعلًا (من _checkoutPids) — لا يعتمد على prodOf إطلاقًا. */
@@ -27493,7 +27536,9 @@ function submitOpenRequest(){
   if(text.length < 3){ toast('اكتب اللي عاوزه (3 حروف على الأقل).', true); return; }
   if(shop.length < 2){ toast('اكتب اسم المحل أو المكان.', true); return; }
   if(!addressId){ toast('اختار عنوان التوصيل.', true); return; }
-  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined}).then(function(res){
+  if(dnSubmitLock('open-request')){ toast('جاري إرسال طلبك — انتظر لحظة.', true); return; }
+  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined, idempotencyKey: dnIdemKey('open-request', text + '|' + shop + '|' + addressId)}).then(function(res){
+    dnSubmitUnlock('open-request'); dnIdemClear('open-request');
     closeModal();
     toast('اتسجّل طلبك المفتوح — المندوب المتاح هيقبله ويشتري بفلوسه، وتدفع كاش عند التسليم.');
     var m = w3MirrorOrder(res);
@@ -27501,7 +27546,7 @@ function submitOpenRequest(){
     goMine();
     if(typeof w4ReloadMyOrdersForView === 'function') w4ReloadMyOrdersForView();
     else if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); });
-  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نبعت الطلب.', true); });
+  }).catch(function(e){ dnSubmitUnlock('open-request'); toast((e&&e.message)||'ماقدرناش نبعت الطلب.', true); });
 }
 /* سطر المبلغ في بطاقة «طلباتي» للطلب المفتوح: ثمن الشراء يظهر للعميل
    قبل التسليم عشان مفيش مفاجأة — قبل الشراء تُقال الحقيقة صراحة. */
