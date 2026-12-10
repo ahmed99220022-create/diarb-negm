@@ -28,6 +28,7 @@ import {
   Banner, Settlement,
 } from '../entities';
 import type { AuthedUser } from '../common';
+import { assertOwnerOrGranted } from '../rbac';
 import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
 import { healMergedAdsActivity } from '../seed';
 import { inflightUserDeletes, resetFlight } from '../single-flight';
@@ -224,9 +225,8 @@ export class ResetService {
 
   /** DB-role check — نفس قاعدة AdminService.assertOwner: الدور في
    *  قاعدة البيانات admin، لا ادعاء الـ JWT ولا صلاحية دور مخصص. */
-  private async assertOwner(admin: AuthedUser) {
-    const db = await this.ds.getRepository(User).findOne({ where: { id: admin.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  private async assertOwner(admin: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, admin, granted);
   }
 
   private async audit(admin: AuthedUser, action: string, resourceType: string, resourceId: string | null, resourceName: string | null, details: Record<string, unknown>) {
@@ -718,7 +718,7 @@ export class ResetService {
    *  التحديد الافتراضي حسب الوضع) + قاعدة الحسابات القائمة في
    *  سطر واحد. بلا كلمة مرور (قراءة فقط). */
   async preview(admin: AuthedUser, mode: ResetMode = 'demo') {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'admin.reset');
     if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
     const plan = await this.computeResetPlan({ mode });
     return {
@@ -758,7 +758,7 @@ export class ResetService {
    *  الآمن عبر POST /admin/seed-demo الذي يتقارب إلى خط الأساس
    *  نفسه مهما أُعيد تشغيله. */
   async reset(admin: AuthedUser, dto: { mode: ResetMode; password: string; keepIds?: string[]; requestId: string }) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'admin.reset');
     const mode = dto.mode;
     if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
     const requestId = String(dto.requestId ?? '').trim();
@@ -1051,7 +1051,7 @@ export class ResetService {
 
   // ---------- حذف كائن تخزين واحد (D19) ----------
   async deleteStorageObject(path: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'admin.storage');
     const clean = (path ?? '').trim().replace(/^\/+/, '');
     if (!clean || clean.includes('..')) {
       throw new BadRequestException('Invalid storage path.');
@@ -1063,7 +1063,7 @@ export class ResetService {
 
   // ---------- حذف مهمة شركة (D21-B7، D1 #9) ----------
   async deleteCompanyTask(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'company_tasks.delete');
     if (!UUID_RE.test(id)) throw new NotFoundException('Company task not found');
     const t = await this.ds.getRepository(CompanyTask).findOne({ where: { id } });
     if (!t) throw new NotFoundException('Company task not found');
@@ -1074,7 +1074,7 @@ export class ResetService {
 
   // ---------- حذف بلاغ مستخدم (D21-B7، D1 #10) ----------
   async deleteUserReport(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'user_reports.delete');
     if (!UUID_RE.test(id)) throw new NotFoundException('User report not found');
     const r = await this.ds.getRepository(Report).findOne({ where: { id } });
     if (!r) throw new NotFoundException('User report not found');
@@ -1302,7 +1302,7 @@ export class ResetService {
    *  آخر جاريًا) لأن بذرتين متزامنتين قد تمسح إحداهما أقسام
    *  الأخرى المنشأة للتو. */
   async demoSeed(admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'admin.seed_demo');
     if (demoSeedRunning) {
       throw new ConflictException('A demo seed is already in progress — wait for it to finish');
     }

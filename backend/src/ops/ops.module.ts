@@ -32,7 +32,7 @@ import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -401,8 +401,15 @@ export class OpsService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
-    return v;
+    if (v.ownerId === user.id || user.role === 'admin') return v;
+    // تفويض كامل: موظف فريق معاه vendor_team.manage يدير الفريق فعليًا،
+    // وموظف منصة معاه vendors.manage ممنوحة من المالك كمان.
+    const team = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { vendorId: v.id, userId: user.id, status: 'active' },
+    });
+    if (team && Array.isArray(team.permissions) && team.permissions.includes('vendor_team.manage')) return v;
+    if (await this.hasPerm(user, 'vendors.manage')) return v;
+    throw new ForbiddenException('Not your vendor');
   }
   private async verificationFor(vendorId: string) {
     let v = await this.verifs.findOne({ where: { vendorId } });
@@ -1152,9 +1159,8 @@ export class OpsService {
       });
     }
   }
-  private async assertOwner(user: AuthedUser) {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can confirm listing-fee receipts');
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
   /** R35 F-Ads (D9): the server's ad-package store — AppConfig key
    *  'ad_packages'. Ahmed 2026-12-09 («رسوم باقة الاعلانات خليها
@@ -1471,7 +1477,7 @@ export class OpsService {
   async deleteNews(id: string, user: AuthedUser) {
     // R64 (D4) — حذف الخبر للمالك وحده (DB role أول سطر).
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    await assertOwnerOrGranted(this.ds, user, ['news.delete']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('News not found');
     const n = await this.news.findOne({ where: { id } });
@@ -1716,7 +1722,7 @@ export class OpsService {
     adType?: unknown; contactPhone?: unknown; sizeSqm?: unknown; features?: unknown; imageUrl?: unknown;
   }) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can edit ads');
+    await assertOwnerOrGranted(this.ds, user, ['ads.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
@@ -1755,7 +1761,7 @@ export class OpsService {
     // R64 (D4) — حذف الإعلان للمالك وحده (DB role أول سطر؛ كان يعتمد
     // على إذن المسار فقط).
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    await assertOwnerOrGranted(this.ds, user, ['ads.delete']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Ad not found');
     const a = await this.ads.findOne({ where: { id } });
@@ -1785,7 +1791,7 @@ export class OpsService {
    *  role that somehow holds the permission can delete. */
   async deleteTicket(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    await assertOwnerOrGranted(this.ds, user, ['tickets.delete']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Ticket not found');
     const t = await this.tickets.findOne({ where: { id } });
@@ -2101,7 +2107,7 @@ export class OpsService {
   async deleteDepartment(id: string, user: AuthedUser) {
     // R64 (D4) — حذف القسم للمالك وحده (DB role أول سطر).
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    await assertOwnerOrGranted(this.ds, user, ['departments.delete']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Department not found');
     const d = await this.departments.findOne({ where: { id } });
@@ -2205,6 +2211,9 @@ export class OpsService {
     if (dto.accountStatus === 'terminated') {
       const linked = await this.users.findOne({ where: { id: e.userId } });
       if (linked?.role === 'admin') throw new ForbiddenException('The platform owner cannot be terminated');
+      if (await isManagerOf(this.ds, user.id, e.userId)) {
+        throw new ForbiddenException('ممنوع تنهي خدمة مديرك — حماية التسلسل');
+      }
     }
     if (dto.departmentId) {
       // R55: a non-UUID departmentId must 404, never reach Postgres as a uuid cast and 500.
@@ -2269,7 +2278,7 @@ export class OpsService {
    *  entry (`employee.deleted`); the audit log itself is NEVER deleted. */
   async deleteEmployee(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
@@ -2277,6 +2286,9 @@ export class OpsService {
     if (e.accountStatus !== 'terminated') throw new ConflictException('Only a terminated employee record can be deleted');
     const linked = await this.users.findOne({ where: { id: e.userId } });
     if (linked?.role === 'admin') throw new ForbiddenException('The platform owner cannot be deleted');
+    if (await isManagerOf(this.ds, user.id, e.userId)) {
+      throw new ForbiddenException('ممنوع تمسح سجل مديرك — حماية التسلسل');
+    }
     const activity = await this.empActivity.delete({ employeeId: id });
     await this.employees.remove(e);
     // Fix round 26 (W7) — the deleted record was the ONLY thing that
@@ -2417,13 +2429,17 @@ export class OpsService {
    *  kills every already-issued token for the account at once. */
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
     const caller = await this.users.findOne({ where: { id: user.id } });
-    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('Employee user not found');
+    if (u.role === 'admin' && user.role !== 'admin') throw new ForbiddenException('The platform owner cannot be reset by an employee');
+    if (await isManagerOf(this.ds, user.id, u.id)) {
+      throw new ForbiddenException('ممنوع تغيّر كلمة مرور مديرك — حماية التسلسل');
+    }
     const tempPassword = this.makeTempPassword();
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
     u.mustChangePassword = true;
@@ -2449,13 +2465,17 @@ export class OpsService {
     // tempPasswordForEmployee above — a grantable `employees.manage`
     // must never be enough to set another person's password.
     const caller = await this.users.findOne({ where: { id: user.id } });
-    if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Employee not found');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('Employee not found');
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('Employee user not found');
+    if (u.role === 'admin' && user.role !== 'admin') throw new ForbiddenException('The platform owner cannot be reset by an employee');
+    if (await isManagerOf(this.ds, user.id, u.id)) {
+      throw new ForbiddenException('ممنوع تغيّر كلمة مرور مديرك — حماية التسلسل');
+    }
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = true;
     await this.users.save(u);
@@ -2501,7 +2521,7 @@ export class OpsService {
   /** المالك بس: تعيين/تغيير الموظف اللي جاب التاجر (تصحيح بعد
    *  الاعتماد). employeeId null = «مباشر / مفيش موظف». تدقيق. */
   async setVendorRecruiter(vendorId: string, employeeId: string | null | undefined, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'vendors.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
@@ -2518,7 +2538,7 @@ export class OpsService {
   /** المالك بس: نسبة عمولة موظف (0–100). سطر تاريخ جديد يسري من
    *  الآن لقدام؛ السطور القديمة تبقى لتاريخها (مش بأثر رجعي). تدقيق. */
   async setEmployeeCommissionRate(employeeId: string, ratePercent: number, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
     const rate = Number(ratePercent);
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
@@ -2778,7 +2798,7 @@ export class OpsService {
   /** المالك بس: تعليم فترة موظف «اتدفعت» (من-إلى). الدفع نفسه برّه
    *  التطبيق — هذا سجل إثبات فقط. تكرار نفس الفترة بالضبط 409. */
   async markEmployeeCommissionPaid(employeeId: string, from: string, to: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
       throw new BadRequestException('from and to must be YYYY-MM-DD dates');

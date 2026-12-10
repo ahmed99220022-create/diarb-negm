@@ -220,7 +220,7 @@ describe('role permissions — matrix save must not strip invisible powers', () 
     expect(merged).toEqual(['orders.confirm_payment']);
   });
   it('an invalid map still throws instead of silently dropping', () => {
-    expect(() => mergeRolePermissionsFromMap([], { 'admin.users': { r: 1 } }))
+    expect(() => mergeRolePermissionsFromMap([], { 'foo.view': { r: 1 } }))
       .toThrow(/not grantable/);
   });
   it('an explicit empty map clears the role (same contract as permsOf)', () => {
@@ -230,21 +230,24 @@ describe('role permissions — matrix save must not strip invisible powers', () 
   });
 });
 describe('role permissions — R35 whitelist (D-65)', () => {
-  it('owner-only admin.* codes and the * wildcard are not grantable', () => {
+  it('تفويض كامل (2026-12-10): admin.* قابلة للمنح، و* وحدها لا', () => {
+    for (const ok of [
+      'admin.users', 'admin.config', 'admin.roles', 'admin.audit',
+      'admin.delivery_fees', 'admin.reset', 'admin.seed_demo', 'admin.storage',
+    ]) {
+      expect(isGrantablePermission(ok)).toBe(true);
+    }
     for (const bad of [
-      '*', 'admin.users', 'admin.config', 'admin.roles', 'admin.audit',
-      'admin.delivery_fees', 'admin.view', 'vendors.frobnicate',
+      '*', 'admin.view', 'vendors.frobnicate',
       'foo.view', 'orders.execute', 'payments.frobnicate',
     ]) {
       expect(isGrantablePermission(bad)).toBe(false);
       expect(() => normalizeRolePermissions([bad])).toThrow(/not grantable/);
     }
   });
-  it('the editor map path rejects admin.* too', () => {
-    expect(() => rolePermissionsFromMap({ 'admin.users': { r: 1 } }))
-      .toThrow(/not grantable/);
-    expect(() => rolePermissionsFromMap({ 'admin.config': { r: 1 } }))
-      .toThrow(/not grantable/);
+  it('the editor map path accepts granted admin.* (تفويض كامل)', () => {
+    expect(rolePermissionsFromMap({ 'admin.users': { r: 1 } })).toContain('admin.users');
+    expect(rolePermissionsFromMap({ 'admin.config': { r: 1 } })).toContain('admin.config');
   });
   it('budget/expenses view+manage are grantable; invented suffixes are not', () => {
     for (const c of ['budget.view', 'budget.manage', 'expenses.view', 'expenses.manage']) {

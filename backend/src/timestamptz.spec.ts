@@ -79,7 +79,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // (Order.reviewSubmittedAt) = 181.
     // + 3 for VendorTeamInvitation.respondedAt/createdAt/updatedAt
     // (idea1 vendor employees, 2026-12-10) = 184.
-    expect(timestamptz).toBe(184);
+    // + 1 for Vendor.termsAgreedAt (vendor activation flow,
+    // 2026-12-10) = 185.
+    expect(timestamptz).toBe(185);
     await ds.destroy().catch(() => undefined);
   });
 });

@@ -104,7 +104,7 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
   // الاختبار ده معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
   // الأول عشان اختبارات القسم الواحد تختبر القسم مش البوابة.
   async function allowFirstListing(vendorId: string) {
-    const res = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, owner, { allowed: true });
+    const res = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, owner, { days: 365 });
     expect([200, 201]).toContain(res.status);
   }
 

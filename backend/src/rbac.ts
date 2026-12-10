@@ -335,6 +335,62 @@ export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
   [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
     .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
 );
+/** تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
+ *  يمنحها لموظف منصة لازم تشتغل فعليًا في الـAPI. قيود
+ *  owner-assertions من إصلاح F32 الأمني (assertOwner: دور admin في
+ *  قاعدة البيانات بس) كانت بتلغي المنح عمليًا — الموظف الممنوح
+ *  vendors.approve/subscriptions.manage/admin.users كان بياخد 403
+ *  من الخدمة رغم إن الحارس عدّاه. القيد ده اتشال من كل مسار له
+ *  صلاحية مسماة: المالك أو من يحمل الصلاحية الممنوحة صراحةً.
+ *  الحماية الباقية: حماية التسلسل (موظف ما يمسحش مديره) وحماية
+ *  المالك لنفسه (isProtectedUser) — دول ما اتلمسوش.
+ *  بلا صلاحيات مسماة = مالك بس زي ما كان (مسارات بلا كود منح). */
+export async function assertOwnerOrGranted(
+  ds: DataSource, user: AuthedUser, grantedPermissions: string[] = [],
+): Promise<void> {
+  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  if (db?.role === 'admin') return;
+  if (grantedPermissions.length) {
+    const { permissions } = await effectivePermissions(ds, user);
+    if (permissions.includes('*') || grantedPermissions.some((p) => permissions.includes(p))) return;
+  }
+  throw new ForbiddenException('Only the owner can do this');
+}
+
+/** حماية التسلسل (أحمد 2026-12-10): هل الهدف مدير للفاعل؟
+ *  - موظف تاجر: صاحب النشاط اللي هو عضو فريقه مديره.
+ *  - موظف منصة: مديره في سلسلة Employee.managerId (لحد آخرها)
+ *    مديره، ومالك المنصة مدير الكل.
+ *  المالك نفسه ما لوش مدير (وحمايته الذاتية في isProtectedUser). */
+export async function isManagerOf(ds: DataSource, actorId: string, targetUserId: string): Promise<boolean> {
+  if (!actorId || !targetUserId || actorId === targetUserId) return false;
+  const actor = await ds.getRepository(User).findOne({ where: { id: actorId } });
+  if (!actor || actor.role === 'admin') return false;
+  const target = await ds.getRepository(User).findOne({ where: { id: targetUserId } });
+  if (target?.role === 'admin') return true;
+  // موظف تاجر -> صاحب النشاط مديره.
+  const teamRows = await ds.getRepository(VendorTeamMember).find({
+    where: { userId: actorId, status: 'active' },
+  });
+  if (teamRows.length) {
+    const vendors = await ds.getRepository(Vendor).find({
+      where: teamRows.map((r) => ({ id: r.vendorId })),
+    });
+    if (vendors.some((v) => v.ownerId === targetUserId)) return true;
+  }
+  // موظف منصة -> سلسلة المديرين.
+  let emp = await ds.getRepository(Employee).findOne({ where: { userId: actorId } });
+  const seen = new Set<string>();
+  while (emp?.managerId && !seen.has(emp.managerId)) {
+    seen.add(emp.managerId);
+    const mgr = await ds.getRepository(Employee).findOne({ where: { id: emp.managerId } });
+    if (!mgr) break;
+    if (mgr.userId === targetUserId) return true;
+    emp = mgr;
+  }
+  return false;
+}
+
 export function validateTeamPermissions(permissions: unknown): string[] {
   if (permissions === undefined || permissions === null) return [];
   if (!Array.isArray(permissions)) throw new Error('permissions must be an array');

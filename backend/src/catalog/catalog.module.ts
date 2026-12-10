@@ -43,7 +43,8 @@ import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entiti
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
-import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
+import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
 import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCustomerName } from '../vendor-titles';
@@ -149,6 +150,11 @@ export class OwnerVendorDto extends VendorDto {
    *  الاعتماد؛ غيابه = «مباشر / مفيش موظف» (NULL). يُتحقق منه في
    *  approveVendorJoin (موظف نشط موجود). */
   @IsOptional() @IsString() recruitedByEmployeeId?: string;
+  /** تدفق التفعيل (أحمد 2026-12-10): اختيار المالك عند الاعتماد —
+   *  'terms' «موافق ونطبق عليه الشروط» (الافتراضي) أو 'trial'
+   *  «موافق ونديله فترة تجربة» مع trialDays. */
+  @IsOptional() @IsIn(['terms', 'trial']) activationMode?: string;
+  @IsOptional() @IsNumber() trialDays?: number;
 }
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
@@ -176,6 +182,10 @@ export class VendorTermsDto {
    *  Default for used/new/workshop cars is 'subscription' with
    *  commission 0. Omitted = keep the vendor's current model. */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
+  /** تغيير الرسوم بتاريخ تنفيذ (أحمد 2026-12-10): لو اتبعت،
+   *  التعديل يمشي تدفق الرسوم الجديدة (إشعار -> موافقة -> دفع)
+   *  بدل التطبيق الفوري. */
+  @IsOptional() @IsString() effectiveDate?: string;
 }
 /** Fix round 5, H6 — one-call join approval (atomic): approve the
  *  pending vendor AND set its terms in a single owner call, optionally
@@ -215,6 +225,11 @@ export class VendorApproveDto {
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
    *  الموظف اللي جاب التاجر (Employee.id)؛ غيابه = «مباشر». */
   @IsOptional() @IsString() recruitedByEmployeeId?: string;
+  /** تدفق التفعيل (أحمد 2026-12-10): اختيار المالك عند الاعتماد —
+   *  'terms' «موافق ونطبق عليه الشروط» (الافتراضي) أو 'trial'
+   *  «موافق ونديله فترة تجربة» مع trialDays. */
+  @IsOptional() @IsIn(['terms', 'trial']) activationMode?: string;
+  @IsOptional() @IsNumber() trialDays?: number;
 }
 /** Fix round 5, H6 — the business activation toggle, persisted.
  *  The frontend toggle used to flip a LOCAL `active` flag only, so a
@@ -519,7 +534,13 @@ async function enrichVendor(
     // `active`) فبتركب على كل قراءة تاجر — بطاقة التاجر بترسم شارة
     // «فاتح/مغلق» منها، وفلتر ?openNow=1 بيصفّي بيها.
     closedStatus: vendorClosedStatus(v, new Date()),
-    active: v.status === 'approved',
+    // تدفق التفعيل (2026-12-10): نشط = معتمَد وصلاحياته شغالة
+    // (مفعّل أو في تجربة) — المعلّق/الواقف مش نشط.
+    active: v.status === 'approved' && activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(new Date())!),
+    activationState: (v as Vendor).activationState ?? 'active',
+    trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
+    trialDays: (v as Vendor).trialDays ?? null,
+    pendingTerms: full ? normalizePendingTerms((v as Vendor).pendingTerms) : undefined,
     // Zone-to-zone (2026-12-08) — location completeness + directions:
     // the vendor's registered place (GPS pin + area) is the delivery-
     // fee origin and the customer's directions target. `false` for
@@ -680,20 +701,14 @@ export class CatalogService {
     return emp;
   }
 
-  /** R35 (D-65) — owner-only guard for vendor approve/suspend/terms:
-   *  the DB role must be admin (same hardening as deleteUser, R17) —
-   *  a route guard's permission check alone is not the check. */
-  private async assertOwner(user: AuthedUser) {
-    const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  /** تفويض كامل (أحمد 2026-12-10): المالك أو ممنوح الصلاحية
+   *  المسماة — قيد F32 (admin بس) اتشال من مسارات المنح. */
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
-  /** Same guard for the service methods that receive a bare admin id
-   *  (setVendorStatus is called with `admin.id` by the grant/approve
-   *  paths as well as by its own controller). */
-  private async assertOwnerById(adminId?: string) {
+  private async assertOwnerById(adminId?: string, ...granted: string[]) {
     if (!adminId) throw new ForbiddenException('Only the owner can do this');
-    const db = await this.users.findOne({ where: { id: adminId } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    await assertOwnerOrGranted(this.ds, { id: adminId } as AuthedUser, granted);
   }
 
   /** Vendor titles: category slug by UUID (one query for the set),
@@ -892,7 +907,7 @@ export class CatalogService {
   /** R64 (D4) — حذف التصنيف للمالك وحده (DB role، لا يكفي إذن
    *  المسار). */
   async deleteCategory(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'categories.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
     const c = await this.cats.findOne({ where: { id } });
@@ -1061,8 +1076,7 @@ export class CatalogService {
    *  «مدفوع»). 404 when the owner user or the category does not exist;
    *  403 for anyone but the owner (DB role check, not just the JWT). */
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
-    const dbAdmin = await this.users.findOne({ where: { id: admin.id } });
-    if (!dbAdmin || dbAdmin.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
     // عمولة الموظف على التجار اللي جابهم — الجالب الممرر مع الإنشاء
     // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».
     await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
@@ -1087,7 +1101,7 @@ export class CatalogService {
     } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
       throw new BadRequestException('carsKind is only allowed for the cars section');
     }
-    const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, ...business } = dto as OwnerVendorDto & { ownerId: string };
+    const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, activationMode, trialDays, recruitedByEmployeeId: _rec, ...business } = dto as OwnerVendorDto & { ownerId: string };
     // R43 — owner-created rows are approved immediately, so the twin
     // guard belongs here too (same rule as the join-request path).
     await this.assertNoApprovedNameTwin(dto.categoryId, dto.nameAr);
@@ -1122,6 +1136,16 @@ export class CatalogService {
       actorId: admin.id, action: 'vendor.owner_created', resourceType: 'vendor',
       resourceId: saved.id, details: { nameAr: saved.nameAr, ownerId: dto.ownerId, amountMonthly: amountMonthly ?? null, revenueModel: revenueModel ?? 'subscription' },
     }));
+    // تدفق التفعيل: إنشاء المالك المباشر مفعّل افتراضيًا (المالك
+    // نفسه أنشأه)؛ لو اختار صراحةً شروط/تجربة يمشي التدفق العادي.
+    if (activationMode) {
+      const sum: any = await this.summaryFor(saved.id);
+      await this.people.beginVendorActivation(saved.id, {
+        amountMonthly: Number(sum?.amountMonthly ?? 0),
+        commissionPercent: Number(sum?.commissionPercent ?? 0),
+        revenueModel: sum?.revenueModel ?? revenueModel ?? 'subscription',
+      }, { mode: activationMode, trialDays, actorId: admin.id });
+    }
     const fresh = (await this.vendors.findOne({ where: { id: saved.id } }))!;
     return this.enrichVendorRow(fresh, true, await this.summaryFor(saved.id));
   }
@@ -1461,7 +1485,10 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your vendor');
+      if ((!me || me.role !== 'admin')
+        && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
+        throw new ForbiddenException('Not your vendor');
+      }
     }
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
@@ -1615,7 +1642,10 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your vendor');
+      if ((!me || me.role !== 'admin')
+        && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
+        throw new ForbiddenException('Not your vendor');
+      }
     }
     let clean;
     try {
@@ -1659,7 +1689,10 @@ export class CatalogService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your vendor');
+      if ((!me || me.role !== 'admin')
+        && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
+        throw new ForbiddenException('Not your vendor');
+      }
     }
     const asInt = (key: string, val: unknown, min: number, max: number): number | null => {
       if (val === undefined) return null;
@@ -1766,11 +1799,12 @@ export class CatalogService {
     // DB role must be admin (route guard alone is not the check). Every
     // caller passes the owner's id (controller, approveVendorJoin,
     // grant/revoke, setVendorActive).
-    await this.assertOwnerById(adminId);
+    await this.assertOwnerById(adminId, 'vendors.approve', 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    const prevStatus = v.status;
     // Fix round 15 (R-31a): the owner's publishing-section choice may
     // ride along with the status call (the two-step approve flow is
     // PATCH status + PATCH terms). Apply it FIRST so the G1 auto-terms
@@ -1887,6 +1921,18 @@ export class CatalogService {
     // summary + enrich is pure waste there. Return the saved row —
     // the approve caller only needs ownerId off it.
     if (opts?.skipEnrich) return saved;
+    // اعتماد مستقل (PATCH status من pending): نفس تدفق التفعيل —
+    // الشروط من الملخص بعد ensureTerms، وبلا صلاحيات قبل الإكمال.
+    if (prevStatus === 'pending' && status === 'approved') {
+      const sum: any = await this.summaryFor(id);
+      await this.people.beginVendorActivation(id, {
+        amountMonthly: Number(sum?.amountMonthly ?? 0),
+        commissionPercent: Number(sum?.commissionPercent ?? 0),
+        revenueModel: sum?.revenueModel ?? 'subscription',
+      }, { actorId: adminId });
+      const fresh = await this.vendors.findOne({ where: { id } });
+      return this.enrichVendorRow(fresh ?? saved, true, await this.summaryFor(id));
+    }
     return this.enrichVendorRow(saved, true, await this.summaryFor(id));
   }
 
@@ -1912,7 +1958,7 @@ export class CatalogService {
    *  when the vendor is not pending (already decided). */
   async approveVendorJoin(id: string, dto: VendorApproveDto, admin: AuthedUser) {
     // R35 (S7-D4) — see setVendorStatus.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'vendors.approve', 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
@@ -1987,6 +2033,12 @@ export class CatalogService {
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
       throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
     }
+    if (dto.activationMode !== undefined && !['terms', 'trial'].includes(dto.activationMode)) {
+      throw new BadRequestException('activationMode must be terms or trial');
+    }
+    if (dto.activationMode === 'trial' && (!Number.isInteger(Number(dto.trialDays)) || Number(dto.trialDays) < 1 || Number(dto.trialDays) > 365)) {
+      throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+    }
     if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
       throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
     }
@@ -2059,28 +2111,20 @@ export class CatalogService {
     const freshVendor = freshRow
       ? await this.enrichVendorRow(freshRow, true, summaryRow)
       : vendor;
-    // «ادفع الاشتراك الأول قبل النشر» — الدورة الكاملة (أحمد
-    // 2026-12-09): لحظة الموافقة يصل التاجر إشعار فوري بدفع الاشتراك
-    // الأول (push + جرس عبر notify) — بالمبلغ وبيانات دفع المالك
-    // وطريقة إرسال الإيصال. اشتراك 0 أو عمولة-بس = سكوت (amountMonthly
-    // null حين لا يستحق الاشتراك، فلا «عليك صفر» أبدًا). إشعار
-    // القبول العام («تم قبول طلب انضمام نشاطك») يأتي من setVendorStatus
-    // أعلاه؛ وهذا إشعار دفع مستقل عنه.
-    {
-      const amt = Number((summaryRow as any)?.amountMonthly ?? 0);
-      if (amt > 0) {
-        const pay = await this.people.getOwnerPaymentDetails().catch(() => null);
-        const bits: string[] = [];
-        if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
-        if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
-        const walletEntries = pay?.wallets ? Object.entries(pay.wallets) : [];
-        for (const [k, n] of walletEntries) bits.push(`محفظة ${k} ${n}`);
-        const details = bits.length ? bits.join('، ') : 'تواصل مع المالك لبيانات الدفع';
-        await this.notify(v.ownerId, 'subscription_first_payment_due', 'ادفع اشتراكك الأول عشان تنشر',
-          `وافق المالك على نشاط «${v.nameAr}» — اشتراكك الشهري ${amt} جنيه. ادفع الأول عشان النشر يتفتح: حوّل ${details} من تبويب «الاشتراك الشهري» وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» يتفعّل لك شهر من وقتها.`,
-          { vendorId: id, amount: amt, subscriptionId: (summaryRow as any)?.subscriptionId ?? null, senderName: 'مالك المنصة' });
-      }
-    }
+    // تدفق اعتماد/تفعيل التاجر (أحمد 2026-12-10): اختيار المالك
+    // «موافق ونطبق عليه الشروط» (افتراضي) أو «موافق ونديله فترة
+    // تجربة» بعدد أيام. صفر/صفر تفعيل فوري؛ عمولة بس موافقة
+    // التاجر تفعّل؛ اشتراك > 0 موافقة ثم دفع ثم «تم الاستلام».
+    // قبل إكمال التدفق مفيش صلاحيات تاجر (403) — ومفيش سماح نشر.
+    const activation = await this.people.beginVendorActivation(id, {
+      amountMonthly: Number((summaryRow as any)?.amountMonthly ?? 0),
+      commissionPercent: Number((summaryRow as any)?.commissionPercent ?? 0),
+      revenueModel: (summaryRow as any)?.revenueModel ?? 'subscription',
+    }, { mode: dto.activationMode, trialDays: dto.trialDays, actorId: admin.id });
+    const activatedRow = await this.vendors.findOne({ where: { id } });
+    const activatedVendor = activatedRow
+      ? await this.enrichVendorRow(activatedRow, true, await this.summaryFor(id))
+      : freshVendor;
     // فكرة 2 (أحمد 2026-12-10): الشركة تسجّل كعميل وتطلب تكون تاجر —
     // اعتماد نشاط «النقل والتوصيل» ينشئ/يربط صف شركة التوصيل
     // بالنشاط وصاحبه فورًا، فصاحبها يقدر يضيف مناديبه بنفسه من
@@ -2094,7 +2138,8 @@ export class CatalogService {
       }
     }
     return {
-      vendor: freshVendor,
+      vendor: activatedVendor,
+      activation,
       owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
       subscription: terms.subscription,
       plan: terms.plan,
@@ -2115,7 +2160,7 @@ export class CatalogService {
    *  vendor (active + status + ownerName). */
   async setVendorActive(id: string, active: boolean, admin: AuthedUser) {
     // R35 (S7-D4) — see setVendorStatus.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2192,11 +2237,22 @@ export class CatalogService {
     opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean }) {
     // R35 (S7-D4) — setting subscription/commission terms is
     // Ahmed-alone (route guard alone is not the check).
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'vendors.manage', 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // تغيير رسوم بتاريخ تنفيذ: تدفق الرسوم الجديدة، مش تطبيق فوري.
+    if (dto.effectiveDate) {
+      const sum: any = await this.summaryFor(id);
+      const activation = await this.people.changeVendorFees(admin, id, {
+        amountMonthly: dto.amountMonthly ?? Number(sum?.amountMonthly ?? 0),
+        commissionPercent: dto.commissionPercent ?? Number(sum?.commissionPercent ?? 0),
+        revenueModel: dto.revenueModel ?? sum?.revenueModel ?? v.revenueModel,
+        effectiveDate: dto.effectiveDate,
+      });
+      return { vendor: await this.enrichVendorRow(v, true, sum), subscription: null, plan: null, activation };
+    }
     // R35 (Ordering D5) — first-assignment marker for the commission
     // default below: a vendor WITH a subscription row is getting a
     // terms EDIT (an omitted % must leave his stored % alone); a
@@ -2413,11 +2469,15 @@ export class CatalogService {
   async deleteVendor(id: string, admin: AuthedUser) {
     // R35 (S7-D4) — hard-deleting a business is Ahmed-alone (same
     // hardening as the other vendor setters here).
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('Vendor not found');
+    // حماية التسلسل (2026-12-10): موظف ما يمسحش نشاط مديره.
+    if (await isManagerOf(this.ds, admin.id, v.ownerId)) {
+      throw new ForbiddenException('ممنوع تمسح حساب/نشاط مديرك — حماية التسلسل');
+    }
     const nameAr = v.nameAr;
     const ownerId = v.ownerId;
     // R64-followup W1 — حارس الهوية المحمية المسماة فقط: نشاط
@@ -2610,11 +2670,10 @@ export class CatalogService {
     }
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
-    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
-    // الجديد لا ينشر منتجًا قبل تأكيد دفع أول اشتراك — المالك (admin)
-    // مستثنى: هو من يمنح السماح أصلًا.
+    // تدفق التفعيل (2026-12-10): قبل الموافقة/الدفع مفيش صلاحيات
+    // تاجر (403) — البوابة قبل فحص الإيقاف عشان الرسالة تبقى واضحة.
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
     if (dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');

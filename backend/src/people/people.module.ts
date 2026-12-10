@@ -23,7 +23,11 @@ import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestinati
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted } from '../rbac';
+import {
+  normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
+  dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
+} from '../vendor-activation';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
@@ -617,11 +621,11 @@ export class PeopleService {
         : null,
     };
   }
-  /** Owner-only guard (F6/F16): the DB role must be admin — a JWT claim
-   *  alone is not trusted, and no custom role may hold these powers. */
-  private async assertOwner(user: AuthedUser) {
-    const u = await this.users.findOne({ where: { id: user.id } });
-    if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  /** تفويض كامل (أحمد 2026-12-10): المالك، أو موظف منصة ممنوح
+   *  الصلاحية المسماة صراحةً — قيد F32 (admin بس) اتشال من كل
+   *  مسار له كود منح. بلا كود = مالك بس. */
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
   /** Resolve a courier affiliation input to the stored pair
    *  (companyId, company name) — courier-affiliation billing,
@@ -747,7 +751,7 @@ export class PeopleService {
    *  Fix round 14: the owner may also correct the vehicle (tuk-tuk
    *  included) and the coverage-area list. */
   async updateCourier(id: string, admin: AuthedUser, dto: CourierUpdateDto) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'couriers.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
@@ -833,7 +837,7 @@ export class PeopleService {
   }
   /** قائمة المالك: كل شركة + عدد مناديبها + مستحقاتها الحالية. */
   async listDeliveryCompaniesAdmin(admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'couriers.manage');
     const rows = await this.companies.find({ order: { createdAt: 'DESC' } });
     const out: any[] = [];
     for (const c of rows) {
@@ -853,7 +857,7 @@ export class PeopleService {
    *  يُفتح صف شروط أول (validFrom = الآن). مناديب قدامى يحملون
    *  الاسم نفسه كنص حر يُربطون تلقائيًا بالشركة الجديدة. */
   async createDeliveryCompany(admin: AuthedUser, dto: DeliveryCompanyCreateDto) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('Company name is required');
     if (!isRevenueModel(dto.revenueModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
@@ -896,7 +900,7 @@ export class PeopleService {
    *  الشهور والطلبات القديمة تحتفظ بسعرها (لا رجعية). تغيير الاسم
    *  يزامن نص الانتماء عند مناديب الشركة. */
   async updateDeliveryCompany(id: string, admin: AuthedUser, dto: DeliveryCompanyUpdateDto) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'couriers.manage');
     if (!UUID_RE.test(id)) throw new NotFoundException('Delivery company not found');
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Delivery company not found');
@@ -961,7 +965,7 @@ export class PeopleService {
   /** المالك يحذف شركة: مناديبها يصبحون «حر» (بلا انتماء وبلا رابط)،
    *  وتُحذف شروطها ودفعاتها معها. حسابات المناديب نفسها لا تُحذف. */
   async deleteDeliveryCompany(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'couriers.manage');
     if (!UUID_RE.test(id)) throw new NotFoundException('Delivery company not found');
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Delivery company not found');
@@ -989,7 +993,7 @@ export class PeopleService {
   /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
    *  الدفعات. `from`/`to` بصيغة YYYY-MM-DD تضيّق النطاق. المالك فقط. */
   async getDeliveryCompanyBilling(companyId: string, admin: AuthedUser, from: string | null, to: string | null) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('Delivery company not found');
@@ -1043,7 +1047,7 @@ export class PeopleService {
    *  شركة بلا نموذج محاسبة (أو بمبالغ صفر) لا تُحاسَب — 400.
    *  دفع اشتراك يسمّي شهره (periodStart)؛ دفع شهر مدفوع مسبقًا 409. */
   async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
     const c = await this.companies.findOne({ where: { id: companyId } });
     if (!c) throw new NotFoundException('Delivery company not found');
@@ -1247,16 +1251,22 @@ export class PeopleService {
     const target = byPhone && teamNameMatches(name, byPhone.fullName) ? byPhone : null;
     return target;
   }
-  /** بوابة صاحب النشاط العام (أي قسم): النشاط موجود والطالب صاحبه
-   *  أو مالك المنصة. */
+  /** بوابة إدارة فريق النشاط: صاحب النشاط، أو مالك المنصة/ممنوح
+   *  vendors.manage، أو موظف فريق ممنوح vendor_team.manage من
+   *  التاجر نفسه (تفويض كامل 2026-12-10 — أي صلاحية عند التاجر
+   *  يقدر يديها لموظف وتنفذ). حماية التسلسل: الموظف ما يقدرش
+   *  يمسح حساب مديره (deleteUser) ولا يشيل صاحب النشاط من فريقه
+   *  (صاحب النشاط مش صف فريق أصلًا). */
   private async vendorOwnerOrAdmin(vendorId: string, user: AuthedUser) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    if (vendor.ownerId === user.id) return vendor;
     const me = await this.users.findOne({ where: { id: user.id } });
-    if (!me || (me.role !== 'admin' && vendor.ownerId !== user.id)) {
-      throw new ForbiddenException('صاحب النشاط بس هو اللي يدير فريقه');
-    }
+    if (me?.role === 'admin') return vendor;
+    const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } });
+    if (Array.isArray(teamRow?.permissions) && teamRow.permissions.includes('vendor_team.manage')) return vendor;
+    await this.assertOwner(user, 'vendors.manage');
     return vendor;
   }
   /** بحث آمن عن عميل مسجّل بالاسم + الموبايل بالظبط. النتيجة الاسم
@@ -1724,7 +1734,7 @@ export class PeopleService {
   async deleteCourier(id: string, admin: AuthedUser) {
     // R64 (D4) — حذف مسؤول التوصيل للمالك وحده (DB role أول سطر؛
     // كان يعتمد على إذن المسار فقط).
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'couriers.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
     const c = await this.couriers.findOne({ where: { id } });
@@ -2112,7 +2122,7 @@ export class PeopleService {
    *  (`subscriptions.manage`); one audit row summarises the run. */
   async healPlanBindings(admin: AuthedUser) {
     // R35 (D-65) — see markCashPaid: rewrites subscription bindings.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     const catRepo = this.vendors.manager.getRepository(Category);
     const cats = await catRepo.find();
     const catById = new Map(cats.map((c: any) => [c.id, c]));
@@ -2479,7 +2489,7 @@ export class PeopleService {
   // R35 (D-65) — plan creation is a money setter (a plan price re-prices
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
   async createPlan(dto: PlanDto, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // Finish-line DATA — no new duplicate package names (see
     // assertPlanNameFree): the same name at a different price used
     // to be creatable from the owner panel with no check at all.
@@ -2515,7 +2525,7 @@ export class PeopleService {
   async updatePlan(id: string, dto: Partial<PlanDto>, admin: AuthedUser) {
     // R35 (D-65) — see createPlan: a plan price re-prices every
     // subscription on it, so the edit is Ahmed-alone.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Plan not found');
     const plan = await this.plans.findOne({ where: { id } });
@@ -2576,7 +2586,7 @@ export class PeopleService {
    *  subscriptions table (entities.ts), so the subscription count is
    *  the complete reference check. */
   async deletePlan(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Plan not found');
 
@@ -2605,7 +2615,7 @@ export class PeopleService {
    *  (التاجر) يبقى، وحالة الاشتراك تُشتق من السجل فلا يبقى خلفها
    *  شيء معلّق. */
   async deleteSubscription(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
     const s = await this.subs.findOne({ where: { id } });
@@ -2703,6 +2713,7 @@ export class PeopleService {
         firstSubscriptionPaid: !!(s0 as any).firstSubscriptionPaid,
         firstListingAllowed: !!(s0 as any).firstListingAllowed,
         firstListingBlocked: !!(s0 as any).firstListingBlocked,
+        activationState: (s0 as any).activationState ?? 'active', trialEndsAt: (s0 as any).trialEndsAt ?? null, trialDays: (s0 as any).trialDays ?? null, pendingTerms: (s0 as any).pendingTerms ?? null, activationPowersOn: (s0 as any).activationPowersOn ?? true,
         // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
         // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
         subscriptionPaidUntil: (s0 as any).subscriptionPaidUntil ?? null,
@@ -2738,6 +2749,7 @@ export class PeopleService {
       firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
       firstListingAllowed: !!(s as any).firstListingAllowed,
       firstListingBlocked: !!(s as any).firstListingBlocked,
+      activationState: (s as any).activationState ?? 'active', trialEndsAt: (s as any).trialEndsAt ?? null, trialDays: (s as any).trialDays ?? null, pendingTerms: (s as any).pendingTerms ?? null, activationPowersOn: (s as any).activationPowersOn ?? true,
       // النموذج المتدحرج: نهاية الشهر المفعّل الحالي (null إن لم
       // يدفع بعد) — يقرؤها تبويب «الاشتراك الشهري» («شغال لحد»).
       subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
@@ -2818,6 +2830,7 @@ export class PeopleService {
           firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
           firstListingAllowed: !!(s as any).firstListingAllowed,
           firstListingBlocked: !!(s as any).firstListingBlocked,
+      activationState: (s as any).activationState ?? 'active', trialEndsAt: (s as any).trialEndsAt ?? null, trialDays: (s as any).trialDays ?? null, pendingTerms: (s as any).pendingTerms ?? null, activationPowersOn: (s as any).activationPowersOn ?? true,
           subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
         };
       }
@@ -2844,6 +2857,7 @@ export class PeopleService {
         firstSubscriptionPaid: !!(s as any).firstSubscriptionPaid,
         firstListingAllowed: !!(s as any).firstListingAllowed,
         firstListingBlocked: !!(s as any).firstListingBlocked,
+      activationState: (s as any).activationState ?? 'active', trialEndsAt: (s as any).trialEndsAt ?? null, trialDays: (s as any).trialDays ?? null, pendingTerms: (s as any).pendingTerms ?? null, activationPowersOn: (s as any).activationPowersOn ?? true,
         subscriptionPaidUntil: (s as any).subscriptionPaidUntil ?? null,
       };
     });
@@ -3355,15 +3369,18 @@ export class PeopleService {
       // subscription months/amount (see the status gate above).
       owedMonths: subAccrues ? owedMonths : 0,
       owedAmount: subAccrues ? owedAmount : 0,
-      // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): هل دفع
-      // التاجر أي اشتراك من قبل؟ — الحكم من الدفتر (paidMonths)، لا
-      // من حقل يدوي. البوابة تقفل النشر فقط حين: النموذج فيه اشتراك
-      // بمبلغ > 0، ولم يدفع أي اشتراك بعد، ولم يمنحه المالك سماحًا
-      // صريحًا (firstListingAllowed). عمولة-بس أو اشتراك 0 = بلا بوابة.
+      // تدفق التفعيل (أحمد 2026-12-10) حل محل بوابة الدفع الأول:
+      // الصلاحيات مقفولة ما دام التاجر معلّق موافقة/دفع أو واقف
+      // مؤقتًا؛ التجربة والنشط شغالين. firstListingBlocked اسم
+      // توافق قديم = نفس قفل التفعيل، وسماح النشر الأول اتلغى.
       firstSubscriptionPaid: paidMonths.length > 0,
-      firstListingAllowed: !!(v as Vendor).firstListingAllowed,
-      firstListingBlocked: subAccrues && (amountMonthly ?? 0) > 0
-        && !(v as Vendor).firstListingAllowed && paidMonths.length === 0,
+      firstListingAllowed: false,
+      activationState: (v as Vendor).activationState ?? 'active',
+      trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
+      trialDays: (v as Vendor).trialDays ?? null,
+      pendingTerms: normalizePendingTerms((v as Vendor).pendingTerms),
+      activationPowersOn: activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!),
+      firstListingBlocked: !activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!),
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -4029,7 +4046,7 @@ export class PeopleService {
   async createSubscription(vendorId: string, planId: string, admin: AuthedUser) {
     // R35 (D-65) — creating a subscription row is a money setter:
     // Ahmed-alone (route guard alone is not the check).
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: vendorId is varchar on the subscription row (an unknown UUID
     // still creates the row, 201) — only the plan lookup below and the
     // v0 lookup on the new-row path cast to uuid; both are guarded.
@@ -4075,69 +4092,502 @@ export class PeopleService {
       { subscriptionId: saved.id, vendorId, merchantName: vendor?.nameAr ?? null });
     return saved;
   }
-  /** «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
-   *  الجديد المعتمَد لا ينشر أي منتج (بما فيه الخدمة)/إعلان/مورد
-   *  قابل للحجز قبل أن يُؤكَّد دفع أول اشتراك — بشرط أن نموذج
-   *  إيراده فيه اشتراك بمبلغ > 0. الحكم من الدفتر
-   *  (buildSubscriptionSummary): هل دفع أي اشتراك من قبل
-   *  (paidMonths)؟ عمولة-بس أو اشتراك 0 = بلا بوابة.
-   *  يعيد الحالة كاملة ليستخدمها الحارس والواجهة معًا. */
-  async firstSubscriptionGate(vendorId: string) {
+  // ----------------------------------------------------------------
+  // تدفق اعتماد/تفعيل التاجر الجديد + فترة التجربة + تغيير الرسوم
+  // (أحمد 2026-12-10) — بيحل محل «ادفع الاشتراك الأول قبل النشر»
+  // وزر «سماح بالنشر الأول» (اتشال: التفعيل هو البوابة، مفيش
+  // استثناء نشر قبل الموافقة/الدفع). القرارات النقية في
+  // vendor-activation.ts؛ هنا الانتقالات والإشعارات والتدقيق.
+  // ----------------------------------------------------------------
+
+  /** بيانات دفع المالك كنص عربي للإشعارات (فاضي = تواصل مع المالك). */
+  private async ownerPaymentDetailsAr(): Promise<string> {
+    const pay = await this.getOwnerPaymentDetails().catch(() => null);
+    const bits: string[] = [];
+    if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
+    if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
+    for (const [k, n] of Object.entries(pay?.wallets ?? {})) bits.push(`محفظة ${k} ${n}`);
+    return bits.length ? bits.join('، ') : 'تواصل مع المالك لبيانات الدفع';
+  }
+
+  /** عرض حالة التفعيل للواجهة والبوابة معًا. بيانات دفع المالك
+   *  بتظهر بس بعد ضغطة «موافق» (pending_payment / وقف وافق ولسه
+   *  مدفعش) — قبلها التفاصيل بس. */
+  async vendorActivationView(vendorId: string, caller?: AuthedUser) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
-    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    let v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    const s: any = await this.subscriptionSummary(v, null, null);
-    const blocked = !!s.firstListingBlocked;
+    if (caller) {
+      const me = await this.users.findOne({ where: { id: caller.id } });
+      const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
+      const teamOk = Array.isArray(teamRow?.permissions)
+        && (teamRow.permissions.includes('payments.view') || teamRow.permissions.includes('subscriptions.view'));
+      if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
+        // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
+        await this.assertOwner(caller, 'subscriptions.manage');
+      }
+    }
+    v = await this.applyDueActivationTransition(v);
+    const p = normalizePendingTerms(v.pendingTerms);
+    const today = dayStr(new Date())!;
+    const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today);
+    const needsAgreement = !!p && !p.agreedAt && v.activationState !== 'active';
+    const needsPayment = !!p && p.amountMonthly > 0 && !p.paidConfirmedAt
+      && (v.activationState === 'pending_payment' || v.activationState === 'paused_terms');
     return {
       vendorId: v.id,
-      blocked,
-      reason: blocked ? 'never_paid_first_subscription' : null,
-      amountMonthly: s.amountMonthly ?? null,
-      revenueModel: s.revenueModel ?? 'subscription',
-      firstSubscriptionPaid: !!s.firstSubscriptionPaid,
-      firstListingAllowed: !!s.firstListingAllowed,
+      activationState: v.activationState ?? 'active',
+      powersOn,
+      blocked: !powersOn,
+      trialEndsAt: v.trialEndsAt ? String(v.trialEndsAt).slice(0, 10) : null,
+      trialDays: v.trialDays ?? null,
+      pendingTerms: p,
+      termsDetailsAr: p ? termsDetailsAr(p) : null,
+      needsAgreement,
+      needsPayment,
+      ownerPaymentDetails: needsPayment ? await this.getOwnerPaymentDetails() : null,
     };
   }
 
-  /** حارس النشر: يرفض 400 برسالة مصرية واضحة ما دام أول اشتراك
-   *  غير مدفوع ولم يمنح المالك سماحًا صريحًا. يُستدعى من
-   *  createProduct / createAd / createResource (لا من مسارات
-   *  العميل: الحجز نفسه للعميل، والمورد هو ما يُنشئه التاجر). */
-  async assertFirstSubscriptionPaid(vendorId: string): Promise<void> {
-    const g = await this.firstSubscriptionGate(vendorId);
-    if (!g.blocked) return;
-    throw new BadRequestException(
-      `ادفع الاشتراك الأول (${g.amountMonthly} جنيه) قبل النشر — حوّل للمالك وأرسل الإيصال من تبويب «الاشتراك الشهري»، وبعد تأكيده تقدر تنشر. أو اطلب من المالك سماحًا بالنشر الأول.`,
-    );
+  /** انتقالات مستحقة اليوم: انتهاء تجربة / تاريخ تنفيذ رسوم.
+   *  كسول (البوابة والعرض) + المهمة اليومية — الحالة نفسها هي
+   *  مانع التكرار، فالإشعار يتبعت مرة واحدة عند الانتقال بس. */
+  async applyDueActivationTransition(v: Vendor, todayOverride?: string): Promise<Vendor> {
+    const today = todayOverride || dayStr(new Date())!;
+    const p = normalizePendingTerms(v.pendingTerms);
+    const t = dueActivationTransition({
+      state: v.activationState, trialEndsAt: v.trialEndsAt, pendingTerms: p, today,
+    });
+    if (!t) return v;
+    if (t === 'apply_fee_change' && p) {
+      await this.applyPendingTerms(v, p);
+      v.activationState = 'active';
+      v.pendingTerms = null;
+      v.trialEndsAt = null;
+      await this.vendors.save(v);
+      await this.notify(v.ownerId, 'vendor_terms_applied', 'اتطبقت الرسوم الجديدة',
+        `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.audit.save(this.audit.create({
+        action: 'vendor.fee_change_applied', resourceType: 'vendor', resourceId: v.id,
+        details: { vendorId: v.id, ...p },
+      }));
+      return v;
+    }
+    if (t === 'trial_expired_active') {
+      v.activationState = 'active';
+      v.pendingTerms = null;
+      v.trialEndsAt = null;
+      await this.vendors.save(v);
+      await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
+        `خلصت فترة تجربة نشاط «${v.nameAr}» وحسابك شغال بصلاحيات التاجر كاملة.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+      return v;
+    }
+    // وقف مؤقت: تجربة خلصت أو تاريخ رسوم عدى بلا إكمال.
+    v.activationState = 'paused_terms';
+    if (p) v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() } as unknown as Record<string, unknown>;
+    await this.vendors.save(v);
+    const why = t === 'trial_expired_paused'
+      ? `خلصت فترة تجربة نشاط «${v.nameAr}»`
+      : `جه تاريخ تنفيذ الرسوم الجديدة على نشاط «${v.nameAr}»`;
+    await this.notify(v.ownerId, 'vendor_terms_paused', 'نشاطك واقف مؤقتًا — كمّل الموافقة على الشروط',
+      `${why} — الشروط: ${p ? termsDetailsAr(p) : ''}. اضغط «موافق»${p && p.amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام»' : ''} عشان نشاطك يرجع يشتغل على طول.`,
+      { vendorId: v.id, amountMonthly: p?.amountMonthly ?? 0, commissionPercent: p?.commissionPercent ?? 0, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'vendor_terms_paused', 'نشاطكم واقف مؤقتًا — مستني موافقة صاحب النشاط على الشروط',
+      `${why} — النشاط واقف مؤقتًا لحد ما صاحب النشاط يوافق على الشروط${p && p.amountMonthly > 0 ? ' ويدفع الاشتراك' : ''}.`,
+      { vendorId: v.id, senderName: 'مالك المنصة' });
+    await this.audit.save(this.audit.create({
+      action: 'vendor.activation_paused', resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, reason: t, pendingTerms: p },
+    }));
+    return v;
   }
 
-  /** «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): المالك
-   *  وحده يمنح سماحًا صريحًا بنشر أول منتج/إعلان/مورد قبل دفع أول
-   *  اشتراك — أو يسحبه. السماح لا يدفع شيئًا ولا يغيّر الدفتر؛
-   *  أول دفعة اشتراك فعلية تفتح النشر نهائيًا من نفسها. يُسجَّل
-   *  في التدقيق ويُشعَر التاجر. */
-  async allowFirstListing(admin: AuthedUser, vendorId: string, dto: { allowed?: boolean; reason?: string }) {
-    await this.assertOwner(admin);
+  /** تطبيق الشروط المعلّقة فعليًا: ربط خطة الاشتراك بالمبلغ
+   *  الجديد + نسبة العمولة + النموذج. (الرسوم القديمة تفضل شغالة
+   *  لحد لحظة التطبيق دي — تاريخ التنفيذ أو إكمال التدفق بعده.) */
+  private async applyPendingTerms(v: Vendor, p: PendingTerms): Promise<void> {
+    v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel) as Vendor['revenueModel'];
+    v.commissionPercent = p.commissionPercent;
+    v.commissionExplicit = true;
+    await this.vendors.save(v);
+    if (subscriptionAccrues(v.revenueModel)) {
+      const plan = await this.planForCategoryAmount(v.categoryId, p.amountMonthly);
+      const existing = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      if (existing) {
+        existing.planId = plan.id;
+        await this.subs.save(existing);
+      } else {
+        const now = new Date();
+        const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
+        await this.subs.save(this.subs.create({
+          vendorId: v.id, planId: plan.id,
+          startsAt: dayStr(now)!, endsAt: dayStr(ends)!, status: 'active',
+        }));
+      }
+    }
+  }
+
+  /** بداية التدفق عند اعتماد التاجر (من catalog.approveVendorJoin
+   *  بعد ما الشروط اتطبقت على الصفوف): اختيار المالك «شروط» أو
+   *  «تجربة N يوم». صفر/صفر = تفعيل فوري + «تم الموافقة على كونك
+   *  تاجر». غير كده إشعار بالتفاصيل ومفيش صلاحيات تاجر (403)
+   *  لحد الموافقة/الدفع — والتجربة صلاحيات كاملة قبل الدفع. */
+  async beginVendorActivation(vendorId: string, terms: {
+    amountMonthly: number; commissionPercent: number; revenueModel: string;
+  }, opts: { mode?: string; trialDays?: number; actorId?: string } = {}) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    const today = dayStr(new Date())!;
+    const mode = opts.mode === 'trial' ? 'trial' : 'terms';
+    if (mode === 'trial') {
+      const days = Number(opts.trialDays);
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+      }
+      const end = new Date(today + 'T12:00:00Z');
+      end.setUTCDate(end.getUTCDate() + days - 1);
+      const trialEndsAt = end.toISOString().slice(0, 10);
+      const p: PendingTerms = {
+        kind: 'trial', amountMonthly: terms.amountMonthly,
+        commissionPercent: terms.commissionPercent, revenueModel: terms.revenueModel,
+        effectiveDate: null, agreedAt: null, paidConfirmedAt: null,
+      };
+      v.activationState = 'trial';
+      v.trialDays = days;
+      v.trialEndsAt = trialEndsAt;
+      v.pendingTerms = p as unknown as Record<string, unknown>;
+      v.termsAgreedAt = null;
+      await this.vendors.save(v);
+      await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
+        `وافق المالك على كونك تاجر وادّاك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(terms)} — هنبعتلك التفاصيل وقتها وتضغط «موافق»${terms.amountMonthly > 0 ? ' وتدفع الاشتراك' : ''} عشان تكمل.`,
+        { vendorId: v.id, trialDays: days, trialEndsAt, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
+      await this.audit.save(this.audit.create({
+        actorId: opts.actorId, action: 'vendor.trial_started', resourceType: 'vendor', resourceId: v.id,
+        details: { vendorId: v.id, trialDays: days, trialEndsAt, ...terms },
+      }));
+      return this.vendorActivationView(v.id);
+    }
+    const state = initialActivationState(terms);
+    if (state === 'active') {
+      v.activationState = 'active';
+      v.pendingTerms = null;
+      v.trialEndsAt = null;
+      v.trialDays = null;
+      await this.vendors.save(v);
+      await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
+        `تم الموافقة على كونك تاجر — نشاط «${v.nameAr}» شغال بصلاحيات التاجر كاملة، من غير اشتراك ولا عمولة.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.audit.save(this.audit.create({
+        actorId: opts.actorId, action: 'vendor.activated', resourceType: 'vendor', resourceId: v.id,
+        details: { vendorId: v.id, ...terms },
+      }));
+      return this.vendorActivationView(v.id);
+    }
+    const p: PendingTerms = {
+      kind: 'initial', amountMonthly: terms.amountMonthly,
+      commissionPercent: terms.commissionPercent, revenueModel: terms.revenueModel,
+      effectiveDate: null, agreedAt: null, paidConfirmedAt: null,
+    };
+    v.activationState = state;
+    v.pendingTerms = p as unknown as Record<string, unknown>;
+    v.trialEndsAt = null;
+    v.trialDays = null;
+    v.termsAgreedAt = null;
+    await this.vendors.save(v);
+    await this.notify(v.ownerId, 'vendor_terms_pending', 'تمت الموافقة على نشاطك — راجع الشروط واضغط موافق',
+      `وافق المالك على كونك تاجر لنشاط «${v.nameAr}». الشروط: ${termsDetailsAr(terms)}. اضغط «موافق»${terms.amountMonthly > 0 ? ' وهتظهرلك بيانات دفع المالك، ادفع وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل' : ' وصلاحياتك تتفعّل على طول'}. قبل كده مفيش صلاحيات تاجر.`,
+      { vendorId: v.id, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
+    // توافق مع إشعار الدفع الأول القديم (اشتراك > 0 بس — صمت الصفر).
+    if (terms.amountMonthly > 0) {
+      await this.notify(v.ownerId, 'subscription_first_payment_due', 'وافق على الشروط وادفع اشتراكك الأول',
+        `اشتراكك الشهري ${terms.amountMonthly} جنيه لنشاط «${v.nameAr}» — اضغط «موافق» الأول وهتظهرلك بيانات الدفع، وبعد تأكيد المالك «تم الاستلام» يتفعّل لك شهر من وقتها.`,
+        { vendorId: v.id, amount: terms.amountMonthly, senderName: 'مالك المنصة' });
+    }
+    await this.audit.save(this.audit.create({
+      actorId: opts.actorId, action: 'vendor.terms_pending', resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, ...terms },
+    }));
+    return this.vendorActivationView(v.id);
+  }
+
+  /** ضغطة «موافق» من التاجر على الشروط المعلّقة. عمولة بس ->
+   *  تفعيل فوري. اشتراك > 0 -> تظهر بيانات دفع المالك ويستنى
+   *  الدفع + «تم الاستلام». أثناء التجربة الموافقة بتتسجل
+   *  والتجربة تكمل لنهايتها. */
+  async agreeVendorTerms(user: AuthedUser, vendorId: string) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    let v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== user.id) throw new ForbiddenException('صاحب النشاط بس هو اللي يوافق على شروطه');
+    v = await this.applyDueActivationTransition(v);
+    const p = normalizePendingTerms(v.pendingTerms);
+    if (!p) throw new ConflictException('مفيش شروط معلّقة مستنية موافقتك');
+    if (p.agreedAt && v.activationState !== 'trial') {
+      return this.vendorActivationView(v.id, user);
+    }
+    const today = dayStr(new Date())!;
+    p.agreedAt = new Date().toISOString();
+    v.termsAgreedAt = new Date();
+    if (v.activationState === 'trial') {
+      v.pendingTerms = p as unknown as Record<string, unknown>;
+      await this.vendors.save(v);
+      await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الشروط',
+        p.amountMonthly > 0
+          ? `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} — ادفع الاشتراك وأرسل الإيصال قبل نهايتها عشان تكمل من غير وقف. بيانات الدفع: ${await this.ownerPaymentDetailsAr()}.`
+          : `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} وبعدها حسابك يكمل مفعّل على طول.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+    } else {
+      const next = stateAfterAgreement({ pendingTerms: p, today });
+      if (next === 'active' && p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate
+        && p.amountMonthly > 0 && !p.paidConfirmedAt) {
+        // وافق على رسوم مستقبلية ولسه هيدفع: شغال بالقديم، والدفع
+        // قبل التاريخ يكمّل التدفق (بيانات الدفع تظهر دلوقتي).
+        v.activationState = 'active';
+        v.pendingTerms = p as unknown as Record<string, unknown>;
+        await this.vendors.save(v);
+        await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الرسوم الجديدة',
+          `وافقت على رسوم نشاط «${v.nameAr}» الجديدة (${termsDetailsAr(p)}) اللي هتبتدي ${p.effectiveDate}. ادفع الاشتراك وأرسل الإيصال قبل التاريخ ده عشان نشاطك ما يقفش. بيانات الدفع: ${await this.ownerPaymentDetailsAr()}.`,
+          { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
+      } else if (next === 'active') {
+        // اكتمل التدفق: طبّق الشروط (رسوم جديدة وصل تاريخها أو
+        // عمولة بس) وفعّل.
+        if (p.kind === 'fee_change') await this.applyPendingTerms(v, p);
+        v.activationState = 'active';
+        v.pendingTerms = null;
+        v.trialEndsAt = null;
+        await this.vendors.save(v);
+        await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
+          `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}) وصلاحيات التاجر اتفعّلت كاملة${p.commissionPercent > 0 ? ' — العمولة بتتحسب وتدفع نهاية كل شهر' : ''}.`,
+          { vendorId: v.id, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+          `وافق صاحب نشاط «${v.nameAr}» على الشروط والنشاط بقى شغال بصلاحيات كاملة.`,
+          { vendorId: v.id, senderName: 'مالك المنصة' });
+      } else {
+        v.activationState = 'pending_payment';
+        v.pendingTerms = p as unknown as Record<string, unknown>;
+        await this.vendors.save(v);
+        await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الشروط — ادفع الاشتراك',
+          `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). ادفع ${p.amountMonthly} جنيه على: ${await this.ownerPaymentDetailsAr()}، وأرسل الإيصال (رقم أو صورة) من تبويب «الاشتراك الشهري» — وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل وشهرك يبتدي من وقتها.`,
+          { vendorId: v.id, amountMonthly: p.amountMonthly, senderName: 'مالك المنصة' });
+      }
+    }
+    await this.audit.save(this.audit.create({
+      actorId: user.id, action: 'vendor.terms_agreed', resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, pendingTerms: p, activationState: v.activationState },
+    }));
+    const view = await this.vendorActivationView(v.id, user);
+    // بيانات الدفع تظهر بعد الموافقة حتى لو لسه في التجربة/قبل
+    // تاريخ الرسوم — التاجر يقدر يدفع بدري ويكمّل.
+    if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
+      return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(), needsPayment: true };
+    }
+    return view;
+  }
+
+  /** المالك (أو ممنوح subscriptions.manage) يمنح/يمد فترة تجربة
+   *  لتاجر معلّق أو واقف — تدخّل المالك المشروع بدل سماح النشر
+   *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
+  async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
+    await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    const allowed = dto?.allowed !== false;
-    v.firstListingAllowed = allowed;
+    const days = Number(dto?.days);
+    if (!Number.isInteger(days) || days < 1 || days > 365) {
+      throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+    }
+    const today = dayStr(new Date())!;
+    const end = new Date(today + 'T12:00:00Z');
+    end.setUTCDate(end.getUTCDate() + days - 1);
+    const trialEndsAt = end.toISOString().slice(0, 10);
+    let p = normalizePendingTerms(v.pendingTerms);
+    if (!p) {
+      const s: any = await this.subscriptionSummary(v, null, null);
+      p = {
+        kind: 'trial',
+        amountMonthly: Number(s.amountMonthly ?? 0),
+        commissionPercent: Number(s.commissionPercent ?? 0),
+        revenueModel: s.revenueModel ?? v.revenueModel ?? 'subscription',
+        effectiveDate: null, agreedAt: null, paidConfirmedAt: null,
+      };
+    } else if (p.kind === 'initial') {
+      p = { ...p, kind: 'trial' };
+    }
+    v.activationState = 'trial';
+    v.trialDays = days;
+    v.trialEndsAt = trialEndsAt;
+    v.pendingTerms = p as unknown as Record<string, unknown>;
     await this.vendors.save(v);
+    await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
+      `ادّاك المالك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(p)}.`,
+      { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' });
     await this.audit.save(this.audit.create({
-      actorId: admin.id,
-      action: allowed ? 'subscription.first_listing_allowed' : 'subscription.first_listing_revoked',
-      resourceType: 'vendor', resourceId: v.id,
-      details: { vendorId: v.id, reason: dto?.reason?.trim() || null },
+      actorId: admin.id, action: 'vendor.trial_granted', resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, trialDays: days, trialEndsAt },
     }));
-    await this.notify(v.ownerId, 'subscription',
-      allowed ? 'المالك سمح لك بالنشر الأول' : 'المالك ألغى سماح النشر الأول',
-      allowed
-        ? `سمح لك مالك المنصة بنشر أول منتج/إعلان/مورد لنشاط «${v.nameAr}» قبل دفع أول اشتراك — ادفع اشتراكك الأول في أقرب وقت عشان النشر يفضل مفتوح.`
-        : `ألغى مالك المنصة سماح النشر الأول لنشاط «${v.nameAr}» — ادفع الاشتراك الأول عشان تقدر تنشر.`,
-      { vendorId: v.id, senderName: 'مالك المنصة' });
-    return { vendorId: v.id, firstListingAllowed: v.firstListingAllowed };
+    return this.vendorActivationView(v.id);
   }
+
+  /** تغيير رسوم الاشتراك/العمولة بتاريخ تنفيذ (أحمد 2026-12-10):
+   *  إشعار للتاجر بالتفاصيل وامتى هيبتدي التطبيق، ونفس التدفق
+   *  (تفاصيل -> «موافق» -> دفع/إيصال/«تم الاستلام» لو اشتراك > 0).
+   *  اللي ما يكملش لحد تاريخ التنفيذ نشاطه يقف مؤقتًا (مش يتمسح)
+   *  لحد ما يكمل، والمالك يقدر يتدخل (تجربة/تفعيل يدوي). */
+  async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
+    amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
+  }) {
+    await this.assertOwner(admin, 'subscriptions.manage', 'vendors.manage');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    let v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    v = await this.applyDueActivationTransition(v);
+    const effectiveDate = String(dto?.effectiveDate ?? '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+      throw new BadRequestException('تاريخ تنفيذ الرسوم الجديدة إجباري (YYYY-MM-DD)');
+    }
+    const revenueModel = dto.revenueModel ?? v.revenueModel ?? 'subscription';
+    if (!isRevenueModel(revenueModel)) {
+      throw new BadRequestException('revenueModel must be one of: subscription, commission, both');
+    }
+    const amountMonthly = subscriptionAccrues(revenueModel) ? Number(dto.amountMonthly ?? 0) : 0;
+    const commissionPercent = commissionAccrues(revenueModel) ? Number(dto.commissionPercent ?? 0) : 0;
+    if (!Number.isFinite(amountMonthly) || amountMonthly < 0) throw new BadRequestException('قيمة الاشتراك لازم تكون رقم صفر أو أكتر');
+    if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
+      throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    }
+    const p: PendingTerms = {
+      kind: 'fee_change', amountMonthly, commissionPercent, revenueModel,
+      effectiveDate, agreedAt: null, paidConfirmedAt: null,
+    };
+    v.pendingTerms = p as unknown as Record<string, unknown>;
+    v.termsAgreedAt = null;
+    // التاجر الشغال يفضل شغال بالرسوم القديمة لحد التاريخ؛ المعلّق
+    // أو الواقف أصلًا يفضل على حالته بالشروط الجديدة.
+    if (v.activationState === 'trial') v.activationState = 'active';
+    await this.vendors.save(v);
+    await this.notify(v.ownerId, 'vendor_fee_change', 'رسوم جديدة لنشاطك — راجعها واضغط موافق',
+      `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
+      { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'vendor_fee_change', 'رسوم جديدة لنشاطكم',
+      `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)} من ${effectiveDate} — مستنية موافقة صاحب النشاط.`,
+      { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' });
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'vendor.fee_change_requested', resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, ...p },
+    }));
+    // تاريخ تنفيذ النهاردة أو عدى والتاجر شغال: الوقف يسري فورًا
+    // لو ما كملش (الانتقال الكسول هيطبقه في أول فحص).
+    const fresh = await this.vendors.findOne({ where: { id: v.id } });
+    if (fresh) await this.applyDueActivationTransition(fresh);
+    return this.vendorActivationView(v.id);
+  }
+
+  /** بعد تأكيد دفع اشتراك («تم الاستلام»/كاش/تسجيل يدوي): لو
+   *  التاجر كان معلّق/واقف على دفع، يتفعّل دلوقتي (وشهره المتدحرج
+   *  اتكتب في الدفتر من مسار الدفع نفسه). رسوم مستقبلية مدفوعة
+   *  بدري: تتسجل مدفوعة وتتطبق في تاريخها. */
+  async onSubscriptionPaymentConfirmed(vendorId: string, actorId?: string): Promise<void> {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) return;
+    const p = normalizePendingTerms(v.pendingTerms);
+    if (!p || p.amountMonthly <= 0) return;
+    const today = dayStr(new Date())!;
+    p.paidConfirmedAt = new Date().toISOString();
+    if (!p.agreedAt) {
+      // إرسال الإيصال/الدفع نفسه موافقة عملية على الشروط (سهلة
+      // ولذيذة — ضغطة واحدة حيث أمكن)؛ الواجهة بتعرض «موافق»
+      // الأول وبيانات الدفع بعدها.
+      p.agreedAt = p.paidConfirmedAt;
+      v.termsAgreedAt = new Date();
+    }
+    if (p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate) {
+      v.pendingTerms = p as unknown as Record<string, unknown>;
+      if (v.activationState !== 'trial') v.activationState = 'active';
+      await this.vendors.save(v);
+      await this.notify(v.ownerId, 'vendor_terms_agreed', 'تم استلام دفع الرسوم الجديدة',
+        `استلم المالك دفع اشتراك نشاط «${v.nameAr}» بالرسوم الجديدة (${termsDetailsAr(p)}) — هتبتدي من ${p.effectiveDate} ونشاطك شغال عادي.`,
+        { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
+      return;
+    }
+    if (p.kind === 'fee_change') await this.applyPendingTerms(v, p);
+    const wasBlocked = !activationPowersOn(v.activationState, v.trialEndsAt, today);
+    v.activationState = 'active';
+    v.pendingTerms = null;
+    v.trialEndsAt = null;
+    await this.vendors.save(v);
+    if (wasBlocked) {
+      await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر — حسابك اتفعّل',
+        `استلم المالك دفع اشتراك نشاط «${v.nameAr}» وصلاحيات التاجر اتفعّلت كاملة.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+        `استلم المالك دفع اشتراك نشاط «${v.nameAr}» والنشاط بقى شغال بصلاحيات كاملة.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+    }
+    await this.audit.save(this.audit.create({
+      actorId, action: 'vendor.activated_by_payment', resourceType: 'vendor', resourceId: v.id,
+      details: { vendorId: v.id, pendingTerms: p },
+    }));
+  }
+
+  /** سويب التفعيل اليومي: تجارب خلصت ورسوم جه تاريخها — نفس
+   *  الانتقال الكسول، بس استباقيًا عشان الإشعار يوصل في يومه. */
+  async runActivationSweep(todayOverride?: string) {
+    const vendors = await this.vendors.find();
+    let transitioned = 0;
+    for (const v of vendors) {
+      if (v.activationState === 'active' && !normalizePendingTerms(v.pendingTerms)) continue;
+      const before = v.activationState;
+      const after = await this.applyDueActivationTransition(v, todayOverride);
+      if (after.activationState !== before || (before === 'active' && !after.pendingTerms)) transitioned++;
+    }
+    return { transitioned };
+  }
+
+  /** بوابة صلاحيات التاجر: قبل الموافقة/الدفع (أو بعد وقف
+   *  التجربة/الرسوم) مفيش صلاحيات تاجر — 403 برسالة مصرية.
+   *  تُستدعى من إنشاء منتج/إعلان/مورد وطلبات العملاء وتأكيد
+   *  الدفع. المالك مستثنى عند المستدعي. */
+  async assertVendorActivated(vendorId: string): Promise<void> {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    let v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    v = await this.applyDueActivationTransition(v);
+    const today = dayStr(new Date())!;
+    if (activationPowersOn(v.activationState, v.trialEndsAt, today)) return;
+    const p = normalizePendingTerms(v.pendingTerms);
+    const msg = v.activationState === 'pending_agreement'
+      ? `راجع شروط نشاط «${v.nameAr}» (${p ? termsDetailsAr(p) : ''}) واضغط «موافق» الأول — قبل الموافقة مفيش صلاحيات تاجر.`
+      : v.activationState === 'pending_payment'
+        ? `وافقت على الشروط — ادفع اشتراك نشاط «${v.nameAr}» (${p?.amountMonthly ?? ''} جنيه) وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل.`
+        : `نشاط «${v.nameAr}» واقف مؤقتًا — كمّل الموافقة على الشروط (${p ? termsDetailsAr(p) : ''})${p && p.amountMonthly > 0 ? ' وادفع الاشتراك' : ''} عشان يرجع يشتغل.`;
+    throw new ForbiddenException(msg);
+  }
+
+  /** توافق خلفي: نفس بوابة التفعيل (الاسم القديم لبوابة النشر). */
+  async assertFirstSubscriptionPaid(vendorId: string): Promise<void> {
+    return this.assertVendorActivated(vendorId);
+  }
+
+  async firstSubscriptionGate(vendorId: string) {
+    const view = await this.vendorActivationView(vendorId);
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    const s: any = v ? await this.subscriptionSummary(v, null, null) : {};
+    return {
+      vendorId,
+      blocked: view.blocked,
+      reason: view.blocked ? view.activationState : null,
+      amountMonthly: s.amountMonthly ?? view.pendingTerms?.amountMonthly ?? null,
+      revenueModel: s.revenueModel ?? 'subscription',
+      firstSubscriptionPaid: !!s.firstSubscriptionPaid,
+      firstListingAllowed: false,
+      activationState: view.activationState,
+      trialEndsAt: view.trialEndsAt,
+      pendingTerms: view.pendingTerms,
+    };
+  }
+
 
   /** Admin marks a subscription paid in CASH — one of the four real
    *  payment methods (cash, wallet, InstaPay, bank account). Cash is a
@@ -4163,7 +4613,7 @@ export class PeopleService {
     // R35 (D-65) — marking a subscription paid is a money setter:
     // only the DB-role owner (Ahmed-alone; route guard alone is not
     // the check).
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
     const s = await this.subs.findOne({ where: { id } });
@@ -4304,6 +4754,7 @@ export class PeopleService {
           { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
       }
     }
+    if (freshTotal > 0) await this.onSubscriptionPaymentConfirmed(s.vendorId, admin.id);
     return { ...s, settled: fresh, totalAmount: freshTotal };
   }
 
@@ -4384,6 +4835,8 @@ export class PeopleService {
         `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط، واشتراكك شغال لحد ${endDay}.`,
         { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null, paidUntil: endDay });
     }
+    // تدفق التفعيل: «تم الاستلام» دي هي اللي بتفعّل التاجر المعلّق.
+    await this.onSubscriptionPaymentConfirmed(s.vendorId, opts.admin.id);
     return s;
   }
 
@@ -4401,7 +4854,7 @@ export class PeopleService {
     // every sibling money setter in this family (markCashPaid,
     // markCommissionCashPaid, extendGrace, suspendVendor, reactivate)
     // already re-checks the DB role — this one did not.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     const method = dto?.method ?? 'cash';
     if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
       throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
@@ -4435,7 +4888,7 @@ export class PeopleService {
    *  matching method name. */
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
     // R35 (D-65) — see markCashPaid.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -4608,7 +5061,7 @@ export class PeopleService {
     return { userId, user: { id: u.id, fullName: u.fullName, phone: u.phone, role: u.role } };
   }
   async setCommissionEscalationDelegate(admin: AuthedUser, dto: { userId?: string | null }) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     const userId = typeof dto?.userId === 'string' ? dto.userId.trim() : '';
     if (userId) {
       if (!UUID_RE.test(userId)) throw new BadRequestException('userId must be a user id');
@@ -4725,7 +5178,7 @@ export class PeopleService {
   /** Owner-only: register / replace Ahmed's payment details. Blanks
    *  are dropped (never stored); unknown keys are ignored. */
   async setOwnerPaymentDetails(admin: AuthedUser, dto: OwnerPaymentDetailsDto) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
@@ -4877,8 +5330,15 @@ export class PeopleService {
       throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
     }
     const s = await this.vendorSubscription(vendorId);
-    if (!s) throw new BadRequestException('This vendor has no subscription to pay for');
-    const amountMonthly = Number((s as any).amountMonthly ?? 0);
+    // تدفق التفعيل/الرسوم: المبلغ المطلوب هو مبلغ الشروط المعلّقة
+    // لو فيه (رسوم جديدة لسه ما اتطبقتش على الخطة)، وإلا سعر الخطة.
+    const pendingTerms = normalizePendingTerms(v.pendingTerms);
+    const planAmount = Number((s as any)?.amountMonthly ?? 0);
+    const amountMonthly = pendingTerms && pendingTerms.amountMonthly > 0
+      ? pendingTerms.amountMonthly : planAmount;
+    if (!s && !(pendingTerms && pendingTerms.amountMonthly > 0)) {
+      throw new BadRequestException('This vendor has no subscription to pay for');
+    }
     if (!amountMonthly || amountMonthly <= 0) {
       throw new BadRequestException('This subscription has no monthly amount to pay');
     }
@@ -4908,7 +5368,7 @@ export class PeopleService {
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
     const saved = await this.subReceipts.save(this.subReceipts.create({
-      vendorId, subscriptionId: (s as any).id ?? null, kind: 'subscription', amount: amountMonthly, method,
+      vendorId, subscriptionId: (s as any)?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
@@ -5015,8 +5475,7 @@ export class PeopleService {
    *  يلغيه بلا مال محصّل. collected = ما حُصّل فعلًا من دفتر
    *  المدفوعات (اشتراك/عمولة، كل الوقت والشهر الحالي). المالك فقط. */
   async ownerWallet(user: AuthedUser) {
-    const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can view the owner wallet');
+    await this.assertOwner(user, 'subscriptions.manage');
     const pending = await this.listPendingSubscriptionReceipts();
     const pendingTotal = pending.reduce((a, r) => a + Number((r as any).amount ?? 0), 0);
     const all = await this.payments.find();
@@ -5080,7 +5539,7 @@ export class PeopleService {
     // receipt writes money to the ledger (finalizeSubscriptionPayment)
     // and re-activates the vendor: owner-only, like markCashPaid.
     // The route guard (`subscriptions.manage`) is grantable to staff.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
@@ -5200,12 +5659,41 @@ export class PeopleService {
           `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
           { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true, senderName: 'مالك المنصة' });
       }
+      await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
       return { ...r, alreadySettled: true };
     }
     const s = r.subscriptionId
       ? await this.subs.findOne({ where: { id: r.subscriptionId } })
       : await this.vendorSubscription(r.vendorId).then((x: any) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
     if (!s) throw new NotFoundException('Subscription not found');
+    // تدفق التفعيل/الرسوم: إيصال بمبلغ الشروط المعلّقة يطبّقها قبل
+    // كتابة الدفتر عشان المبلغ المسجل يكون الجديد؛ ورسوم مستقبلية
+    // مدفوعة بدري شهرها يبتدي من تاريخ التنفيذ، والقديم شغال لحدّه.
+    {
+      const vrow = await this.vendors.findOne({ where: { id: r.vendorId } });
+      const p = vrow ? normalizePendingTerms(vrow.pendingTerms) : null;
+      const today = dayStr(new Date())!;
+      if (vrow && p && p.amountMonthly > 0 && Math.abs(p.amountMonthly - Number(r.amount)) <= 0.009) {
+        if (p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate) {
+          r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
+          await this.subReceipts.save(r);
+          await this.recordPayment({
+            vendorId: r.vendorId, subscriptionId: s.id, kind: 'subscription',
+            amount: Number(r.amount), method: r.method, paidAt: new Date(),
+            period: { first: p.effectiveDate, last: addCalendarMonth(p.effectiveDate, 1) },
+          });
+          await this.audit.save(this.audit.create({
+            actorId: admin.id, actorName: await this.auditActorName(admin.id),
+            action: 'subscription.receipt_confirmed', resourceType: 'subscription_payment_receipt',
+            resourceId: r.id, resourceName: vrow.nameAr,
+            details: { vendorId: r.vendorId, amount: Number(r.amount), method: r.method, receiptNumber: r.receiptNumber ?? null, feeChangeEffectiveDate: p.effectiveDate },
+          }));
+          await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
+          return { ...r };
+        }
+        await this.applyPendingTerms(vrow, p);
+      }
+    }
     r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
     await this.subReceipts.save(r);
     await this.finalizeSubscriptionPayment(s, {
@@ -5221,7 +5709,7 @@ export class PeopleService {
     // Security finish-32 (2026-12-08) — R35 (D-65): same owner-only
     // rule as confirmSubscriptionReceipt above (the route guard
     // `subscriptions.manage` is grantable to staff).
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
@@ -5255,7 +5743,7 @@ export class PeopleService {
    *  Idempotent — calling it on an already-active vendor is a no-op. */
   async reactivateVendor(vendorId: string, admin: AuthedUser, tz?: string | null) {
     // R35 (D-65) — see markCashPaid.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -5333,7 +5821,7 @@ export class PeopleService {
    *  the store keeps operating (D3: ordering must not stay blocked). */
   async extendGrace(id: string, admin: AuthedUser, days: number) {
     // R35 (D-65) — see markCashPaid.
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
     const s = await this.subs.findOne({ where: { id } });
@@ -5376,7 +5864,7 @@ export class PeopleService {
     // R35 (D-65) — manual suspension is a money setter: only the
     // DB-role owner. (The daily job calls suspendVendorInternal
     // directly with actorId null and bypasses this check.)
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
@@ -5391,7 +5879,7 @@ export class PeopleService {
    *  extendGrace 409 on them, so a termination can never be silently
    *  undone by a payment or a sweep. 409 when already cancelled. */
   async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -5614,7 +6102,7 @@ export class PeopleService {
     // force-suspend vendors (force=true bypasses the hourly throttle).
     // Internal callers (owner reads, best-effort) pass no actor and
     // are unaffected.
-    if (opts.actor) await this.assertOwner(opts.actor);
+    if (opts.actor) await this.assertOwner(opts.actor, 'subscriptions.manage');
     const nowMs = Date.now();
     const single = !!opts.vendorId;
     if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
@@ -5849,8 +6337,7 @@ export class PeopleService {
    *  owner runs this (the bell's lazy sweep below calls the same code
    *  for the owner's own list). */
   async cleanupOrphanNotifications(admin: AuthedUser) {
-    const dbUser = await this.users.findOne({ where: { id: admin.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can clean notifications');
+    await this.assertOwner(admin, 'admin.users');
     const all = await this.notifications.find();
     const vendorRefs = [...new Set(all.map((n) => (n.data as any)?.vendorId).filter((x): x is string => !!x))];
     const ticketRefs = [...new Set(all.map((n) => (n.data as any)?.ticketId).filter((x): x is string => !!x))];
@@ -6244,7 +6731,10 @@ export class SubscriptionsController {
    *  suspension, due reminders, registered daily tasks. Returns the
    *  run report. The job also runs on a 24h timer from boot. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Post('admin/run-daily-job') runDailyJob() { return this.scheduler.runDailyJob(); }
+  @Post('admin/run-daily-job') runDailyJob(@Body() b?: { date?: string }) {
+    const d = b?.date && /^\d{4}-\d{2}-\d{2}$/.test(b.date) ? new Date(b.date + 'T12:00:00') : undefined;
+    return this.scheduler.runDailyJob(d);
+  }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('admin/daily-job') dailyJob() { return { lastRun: this.scheduler.getLastRun() }; }
   /** R35 (P1-5) — send one due reminder to a vendor NOW (owner
@@ -6253,15 +6743,28 @@ export class SubscriptionsController {
   @Post('vendor/:vendorId/send-reminder') sendReminder(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.sendDueReminder(id, { force: true, actorId: u.id });
   }
-  /** «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): المالك
-   *  يمنح سماحًا صريحًا بنشر أول منتج/إعلان/مورد قبل دفع أول اشتراك
-   *  — أو يسحبه. {allowed: true} للمنح (الافتراضي)، {allowed: false}
-   *  للسحب. يُسجَّل في التدقيق ويُشعَر التاجر. */
+  /** تدفق التفعيل (أحمد 2026-12-10): حالة تفعيل تاجر (لصاحبه/
+   *  المالك/موظف payments.view)، ضغطة «موافق» من التاجر، منح
+   *  فترة تجربة من المالك، وتغيير الرسوم بتاريخ تنفيذ. زر «سماح
+   *  بالنشر الأول» ومساره اتشالوا — التفعيل هو البوابة. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.view')
+  @Get('vendor/:vendorId/activation') activation(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.vendorActivationView(id, u);
+  }
+  @Post('vendor/:vendorId/agree-terms') agreeTerms(@Param('vendorId') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.agreeVendorTerms(u, id);
+  }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('vendor/:vendorId/allow-first-listing') allowFirstListing(
+  @Post('vendor/:vendorId/grant-trial') grantTrial(
     @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() dto: { allowed?: boolean; reason?: string }) {
-    return this.svc.allowFirstListing(u, id, dto ?? {});
+    @Body() dto: { days?: number }) {
+    return this.svc.grantVendorTrial(u, id, dto ?? {});
+  }
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/change-fees') changeFees(
+    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
+    @Body() dto: { amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string }) {
+    return this.svc.changeVendorFees(u, id, dto ?? {});
   }
   /** كشف العمولة الشهري (أحمد 2026-12-09): تسوية عمولة شهر — كشف
    *  + إشعار لكل تاجر عليه عمولة > 0. {period: 'YYYY-MM'} اختياري

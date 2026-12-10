@@ -130,6 +130,7 @@ describe('multi-activity vendor — one account, separate terms + reports (Ahmed
     vendorA = await approveVendor(a.id, {
       categoryId: cats['restaurants'], revenueModel: 'commission', commissionPercent: 10,
     });
+    await req('POST', `/subscriptions/vendor/${vendorA.id}/agree-terms`, vendorUser.token, {});
     expect(vendorA.status).toBe('approved');
     expect(vendorA.revenueModel).toBe('commission');
     expect(Number(vendorA.commissionPercent)).toBe(10);
@@ -144,7 +145,7 @@ describe('multi-activity vendor — one account, separate terms + reports (Ahmed
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): نشاط
     // العقارات لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
     // عشان M6 يختبر نسبة الإعلان للنشاط مش البوابة.
-    const allowB = await req('PATCH', `/subscriptions/vendor/${vendorB.id}/allow-first-listing`, owner, { allowed: true });
+    const allowB = await req('POST', `/subscriptions/vendor/${vendorB.id}/grant-trial`, owner, { days: 365 });
     expect([200, 201]).toContain(allowB.status);
 
     expect(vendorA.id).not.toBe(vendorB.id);

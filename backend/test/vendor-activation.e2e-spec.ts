@@ -1,9 +1,9 @@
-// «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد
-// المعتمَد بنموذج فيه اشتراك بمبلغ > 0 مينشرش أي حاجة (منتج/إعلان/
-// مورد) قبل ما يتأكد دفع أول اشتراك — الحكم من الدفتر (paidMonths)،
-// مش من حقل يدوي. عمولة-بس أو اشتراك 0 = مفيش بوابة. والمالك يقدر
-// يمنح سماح صريح بالنشر الأول (أو يسحبه)، ويتسجل في التدقيق.
-// E2E over HTTP, harness from vendor-dues-payment.e2e-spec.ts.
+// تدفق اعتماد/تفعيل التاجر (أحمد 2026-12-10) — بيحل محل pay-first:
+// الاعتماد اختيار المالك (شروط/تجربة)، 0/0 تفعيل فوري، عمولة بس
+// موافقة «موافق» ثم صلاحيات، اشتراك > 0 موافقة ثم دفع وإيصال و
+// «تم الاستلام» ثم صلاحيات، تجربة بصلاحيات كاملة ثم نفس التدفق،
+// تغيير رسوم بتاريخ تنفيذ، تفويض كامل وحماية تسلسل.
+// قبل البوابة مفيش صلاحيات تاجر (403). E2E over HTTP.
 import * as http from 'http';
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -64,7 +64,7 @@ async function login(phone: string): Promise<string> {
 let nameSeq = 0;
 const uniqName = (base: string) => `${base} PFIRST ${Date.now()}-${nameSeq++}`;
 
-describe('Pay-first subscription — no publishing before the first subscription is paid', () => {
+describe('Vendor activation flow — approval, terms, trial, fee change, delegation, hierarchy', () => {
   let admin: string;
   let restCat: any;
   let estateCat: any;
@@ -137,6 +137,16 @@ describe('Pay-first subscription — no publishing before the first subscription
     return d.body as any;
   }
 
+  async function activationView(vendorId: string, token: string) {
+    const d = await req('GET', `/subscriptions/vendor/${vendorId}/activation`, token);
+    expect(d.status).toBe(200);
+    return d.body as any;
+  }
+  async function agreeTerms(vendorId: string, token: string) {
+    const d = await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, token, {});
+    expect([200, 201]).toContain(d.status);
+    return d.body as any;
+  }
   async function payFirstByReceipt(v: { id: string; ownerToken: string }, amount = 500) {
     const submitted = await req('POST', `/subscriptions/vendor/${v.id}/submit-receipt`, v.ownerToken, {
       method: 'cash', amount,
@@ -215,6 +225,7 @@ describe('Pay-first subscription — no publishing before the first subscription
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('commission');
     const ownerTok = await login(owner.phone);
+    await agreeTerms(pending.id, ownerTok);
     await registerInstapay(ownerTok, pending.id);
     const product = await makeProduct(ownerTok, pending.id, price);
     const order = await makeOrder(pending.id, product.id);
@@ -288,24 +299,24 @@ describe('Pay-first subscription — no publishing before the first subscription
     return d.toISOString().slice(0, 10);
   }
 
-  it('P1 — تاجر جديد باشتراك > 0 بلا دفع أول: المنتج 400 برسالة مصرية، والإعلان والمورد 400', async () => {
+  it('P1 — تاجر جديد باشتراك > 0 قبل الموافقة/الدفع: المنتج والإعلان والمورد 403', async () => {
     const v = await makeSubVendor(restCat.id, 'مطعم اشتراك أول');
     const view = await vendorSubView(v.id);
     expect(view.firstSubscriptionPaid).toBe(false);
     expect(view.firstListingBlocked).toBe(true);
     const p = await tryProduct(v.ownerToken, v.id, restCat.id);
-    expect(p.status).toBe(400);
-    expect(String(p.body.message || '')).toContain('ادفع الاشتراك الأول');
+    expect(p.status).toBe(403);
+    expect(String(p.body.message || '')).toContain('موافق');
     // إعلان عقارات لتاجر عقارات معتمَد بلا دفع أول — البوابة نفسها.
     const ev = await makeSubVendor(estateCat.id, 'مكتب عقارات اشتراك أول');
     const ad = await tryEstateAd(ev.ownerToken, ev.id);
-    expect(ad.status).toBe(400);
-    expect(String(ad.body.message || '')).toContain('ادفع الاشتراك الأول');
+    expect(ad.status).toBe(403);
+    expect(String(ad.body.message || '')).toContain('صلاحيات');
     // مورد خروجات لتاجر خروجات معتمَد بلا دفع أول — البوابة نفسها.
     const ov = await makeSubVendor(outingsCat.id, 'مكان ألعاب اشتراك أول');
     const r = await tryOutingsResource(ov.ownerToken, ov.id);
-    expect(r.status).toBe(400);
-    expect(String(r.body.message || '')).toContain('ادفع الاشتراك الأول');
+    expect(r.status).toBe(403);
+    expect(String(r.body.message || '')).toContain('صلاحيات');
   });
 
   it('P2 — بعد تأكيد إيصال أول اشتراك: النشر يشتغل (منتج 201) والأعلام بتتقلب', async () => {
@@ -321,7 +332,7 @@ describe('Pay-first subscription — no publishing before the first subscription
     expect(p.body.id).toBeTruthy();
   });
 
-  it('P3 — عمولة-بس: بلا بوابة — المنتج 201 من غير أي دفع', async () => {
+  it('P3 — عمولة-بس: قبل «موافق» 403، وبعدها المنتج 201 من غير دفع', async () => {
     const owner = await freshUser();
     const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم عمولة فقط'));
     const { status } = await approveVendor(pending.id, owner.id, {
@@ -330,7 +341,13 @@ describe('Pay-first subscription — no publishing before the first subscription
     expect([200, 201]).toContain(status);
     const ownerTok = await login(owner.phone);
     const view = await vendorSubView(pending.id);
-    expect(view.firstListingBlocked).toBe(false);
+    expect(view.firstListingBlocked).toBe(true);
+    expect(view.activationState).toBe('pending_agreement');
+    const blocked = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect(blocked.status).toBe(403);
+    const agreed = await agreeTerms(pending.id, ownerTok);
+    expect(agreed.activationState).toBe('active');
+    expect(agreed.powersOn).toBe(true);
     const p = await tryProduct(ownerTok, pending.id, restCat.id);
     expect([200, 201]).toContain(p.status);
     expect(p.body.id).toBeTruthy();
@@ -345,42 +362,30 @@ describe('Pay-first subscription — no publishing before the first subscription
     expect(p.body.id).toBeTruthy();
   });
 
-  it('P5 — سماح المالك بيفتح النشر، وسحبه بيقفله تاني (ويتسجل في التدقيق)', async () => {
-    const v = await makeSubVendor(restCat.id, 'مطعم سماح أول');
+  it('P5 — مفيش سماح نشر أول؛ تدخّل المالك = فترة تجربة بصلاحيات كاملة', async () => {
+    const v = await makeSubVendor(restCat.id, 'مطعم تجربة مالك');
     const blocked = await tryProduct(v.ownerToken, v.id, restCat.id);
-    expect(blocked.status).toBe(400);
-    // المنح: المالك بس — التاجر نفسه ياخد 403.
-    const selfAllow = await req('PATCH', `/subscriptions/vendor/${v.id}/allow-first-listing`, v.ownerToken, { allowed: true });
-    expect(selfAllow.status).toBe(403);
-    const allow = await req('PATCH', `/subscriptions/vendor/${v.id}/allow-first-listing`, admin, { allowed: true, reason: 'سماح تجريبي' });
-    expect([200, 201]).toContain(allow.status);
-    expect(allow.body.firstListingAllowed).toBe(true);
-    const viewAllowed = await vendorSubView(v.id);
-    expect(viewAllowed.firstListingAllowed).toBe(true);
-    expect(viewAllowed.firstListingBlocked).toBe(false);
+    expect(blocked.status).toBe(403);
+    // زر/مسار السماح القديم اتشال.
+    const gone = await req('PATCH', `/subscriptions/vendor/${v.id}/allow-first-listing`, admin, { allowed: true });
+    expect(gone.status).toBe(404);
+    // التاجر نفسه ما يقدرش يمنح نفسه تجربة.
+    const selfTrial = await req('POST', `/subscriptions/vendor/${v.id}/grant-trial`, v.ownerToken, { days: 7 });
+    expect(selfTrial.status).toBe(403);
+    const trial = await req('POST', `/subscriptions/vendor/${v.id}/grant-trial`, admin, { days: 7 });
+    expect([200, 201]).toContain(trial.status);
+    expect(trial.body.activationState).toBe('trial');
+    expect(trial.body.powersOn).toBe(true);
+    expect(trial.body.trialEndsAt).toBeTruthy();
     const p = await tryProduct(v.ownerToken, v.id, restCat.id);
     expect([200, 201]).toContain(p.status);
-    // السحب: النشر بيتقفل تاني — لأنه لسه مدفعش أول اشتراك.
-    const revoke = await req('PATCH', `/subscriptions/vendor/${v.id}/allow-first-listing`, admin, { allowed: false, reason: 'سحب تجريبي' });
-    expect([200, 201]).toContain(revoke.status);
-    expect(revoke.body.firstListingAllowed).toBe(false);
-    const p2 = await tryProduct(v.ownerToken, v.id, restCat.id);
-    expect(p2.status).toBe(400);
-    // التدقيق: خطا المنح والسحب موجودان (فلترة بالفعل الدقيق).
-    const allowedRows = await req('GET', '/admin/audit-log?action=subscription.first_listing_allowed&limit=100', admin);
-    expect(allowedRows.status).toBe(200);
-    const allowedList = Array.isArray(allowedRows.body) ? allowedRows.body : [];
-    expect(allowedList.some((r: any) => r.resourceId === v.id)).toBe(true);
-    const revokedRows = await req('GET', '/admin/audit-log?action=subscription.first_listing_revoked&limit=100', admin);
-    expect(revokedRows.status).toBe(200);
-    const revokedList = Array.isArray(revokedRows.body) ? revokedRows.body : [];
-    expect(revokedList.some((r: any) => r.resourceId === v.id)).toBe(true);
+    expect(hasBell(await bells(v.ownerToken), 'vendor_trial_started', v.id)).toBe(true);
   });
 
   it('P6 — «مدفوع كاش» من المالك بيفتح النشر (دفع فعلي، مش سماح)', async () => {
     const v = await makeSubVendor(restCat.id, 'مطعم كاش أول');
     const blocked = await tryProduct(v.ownerToken, v.id, restCat.id);
-    expect(blocked.status).toBe(400);
+    expect(blocked.status).toBe(403);
     const view = await vendorSubView(v.id);
     expect(view.id).toBeTruthy();
     const paid = await req('POST', `/subscriptions/${view.id}/mark-cash-paid`, admin, { method: 'cash' });
@@ -547,6 +552,15 @@ describe('Pay-first subscription — no publishing before the first subscription
     const period = cairoToday().slice(0, 7);
     const v = await makeBothVendor();
     expect(hasBell(await bells(v.ownerToken), 'subscription_first_payment_due', v.id)).toBe(true);
+    const beforeAgree = await activationView(v.id, v.ownerToken);
+    expect(beforeAgree.needsAgreement).toBe(true);
+    expect(beforeAgree.ownerPaymentDetails).toBeFalsy();
+    const agreed = await agreeTerms(v.id, v.ownerToken);
+    expect(agreed.activationState).toBe('pending_payment');
+    expect(agreed.needsPayment).toBe(true);
+    expect(agreed.ownerPaymentDetails).toBeTruthy();
+    const stillBlocked = await tryProduct(v.ownerToken, v.id, restCat.id);
+    expect(stillBlocked.status).toBe(403);
     await payFirstByReceipt(v, 500);
     const paidUntil = (await vendorSubView(v.id)).subscriptionPaidUntil as string;
     expect(paidUntil).toBeTruthy();
@@ -579,4 +593,238 @@ describe('Pay-first subscription — no publishing before the first subscription
     expect(second).toBe(addCalMonth(first, 1));
     expect(second).toBe(addCalMonth(today, 2));
   });
+
+  // ——— مصفوفة التفعيل الكاملة (أحمد 2026-12-10) ———
+  it('A1 — 0/0: «تم الموافقة على كونك تاجر» وصلاحيات فورية بلا إشعار دفع', async () => {
+    const v = await makeSubVendor(restCat.id, 'مطعم صفر صفر', 0);
+    const a = await activationView(v.id, v.ownerToken);
+    expect(a.activationState).toBe('active');
+    expect(a.powersOn).toBe(true);
+    const list = await bells(v.ownerToken);
+    expect(hasBell(list, 'vendor_activated', v.id)).toBe(true);
+    expect(hasBell(list, 'subscription_first_payment_due', v.id)).toBe(false);
+    const p = await tryProduct(v.ownerToken, v.id, restCat.id);
+    expect([200, 201]).toContain(p.status);
+  });
+
+  it('A2 — تجربة عند الاعتماد: صلاحيات كاملة، تنتهي → إشعار → موافقة/دفع → تفعيل', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم تجربة اعتماد'));
+    const { status, body } = await approveVendor(pending.id, owner.id, {
+      amountMonthly: 500, commissionPercent: 0, categoryId: restCat.id,
+      activationMode: 'trial', trialDays: 3,
+    });
+    expect([200, 201]).toContain(status);
+    expect(body.activation.activationState).toBe('trial');
+    const ownerTok = await login(owner.phone);
+    expect(hasBell(await bells(ownerTok), 'vendor_trial_started', pending.id)).toBe(true);
+    const p = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect([200, 201]).toContain(p.status);
+    // انتهاء التجربة (المهمة اليومية بتاريخ بعد النهاية).
+    const after = shiftDays(cairoToday(), 4);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, { date: after });
+    expect([200, 201]).toContain(job.status);
+    const a = await activationView(pending.id, ownerTok);
+    expect(a.activationState).toBe('paused_terms');
+    expect(a.powersOn).toBe(false);
+    expect(hasBell(await bells(ownerTok), 'vendor_terms_paused', pending.id)).toBe(true);
+    const blocked = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect(blocked.status).toBe(403);
+    const agreed = await agreeTerms(pending.id, ownerTok);
+    expect(agreed.needsPayment).toBe(true);
+    expect(agreed.ownerPaymentDetails).toBeTruthy();
+    await payFirstByReceipt({ id: pending.id, ownerToken: ownerTok }, 500);
+    const done = await activationView(pending.id, ownerTok);
+    expect(done.activationState).toBe('active');
+    expect(done.powersOn).toBe(true);
+    const p2 = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect([200, 201]).toContain(p2.status);
+  }, 180000);
+
+  it('A3 — تجربة عمولة بس تنتهي بلا موافقة → وقف مؤقت، ثم موافقة → تفعيل', async () => {
+    const owner = await freshUser();
+    const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم تجربة عمولة'));
+    const { status } = await approveVendor(pending.id, owner.id, {
+      revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
+      activationMode: 'trial', trialDays: 2,
+    });
+    expect([200, 201]).toContain(status);
+    const ownerTok = await login(owner.phone);
+    const p = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect([200, 201]).toContain(p.status);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, { date: shiftDays(cairoToday(), 3) });
+    expect([200, 201]).toContain(job.status);
+    const a = await activationView(pending.id, ownerTok);
+    expect(a.activationState).toBe('paused_terms');
+    const blocked = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect(blocked.status).toBe(403);
+    const agreed = await agreeTerms(pending.id, ownerTok);
+    expect(agreed.activationState).toBe('active');
+    const p2 = await tryProduct(ownerTok, pending.id, restCat.id);
+    expect([200, 201]).toContain(p2.status);
+  }, 180000);
+
+  it('A4 — تغيير رسوم بتاريخ تنفيذ مستقبلي: إشعار، موافقة ودفع مبكر، تطبيق في التاريخ', async () => {
+    const v = await makeSubVendor(restCat.id, 'مطعم تغيير رسوم', 0);
+    const eff = shiftDays(cairoToday(), 5);
+    const ch = await req('POST', `/subscriptions/vendor/${v.id}/change-fees`, admin, {
+      amountMonthly: 300, commissionPercent: 5, effectiveDate: eff,
+    });
+    expect([200, 201]).toContain(ch.status);
+    expect(hasBell(await bells(v.ownerToken), 'vendor_fee_change', v.id)).toBe(true);
+    // لسه شغال بالرسوم القديمة قبل التاريخ.
+    const p = await tryProduct(v.ownerToken, v.id, restCat.id);
+    expect([200, 201]).toContain(p.status);
+    const agreed = await agreeTerms(v.id, v.ownerToken);
+    expect(agreed.needsPayment).toBe(true);
+    await payFirstByReceipt(v, 300);
+    // الدفع المبكر: الشهر يبدأ من تاريخ التنفيذ.
+    const view = await vendorSubView(v.id);
+    expect(String(view.subscriptionPaidUntil || '')).toBe(addCalMonth(eff, 1));
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, { date: eff });
+    expect([200, 201]).toContain(job.status);
+    const a = await activationView(v.id, v.ownerToken);
+    expect(a.activationState).toBe('active');
+    expect(a.pendingTerms).toBeFalsy();
+    expect(hasBell(await bells(v.ownerToken), 'vendor_terms_applied', v.id)).toBe(true);
+  }, 180000);
+
+  it('A5 — تغيير رسوم يعدّي تاريخه بلا موافقة → وقف مؤقت لحد الموافقة/الدفع', async () => {
+    const v = await makeSubVendor(restCat.id, 'مطعم رسوم وقف', 0);
+    const eff = shiftDays(cairoToday(), 2);
+    const ch = await req('POST', `/subscriptions/vendor/${v.id}/change-fees`, admin, {
+      amountMonthly: 200, commissionPercent: 0, effectiveDate: eff,
+    });
+    expect([200, 201]).toContain(ch.status);
+    const job = await req('POST', '/subscriptions/admin/run-daily-job', admin, { date: shiftDays(eff, 1) });
+    expect([200, 201]).toContain(job.status);
+    const a = await activationView(v.id, v.ownerToken);
+    expect(a.activationState).toBe('paused_terms');
+    const blocked = await tryProduct(v.ownerToken, v.id, restCat.id);
+    expect(blocked.status).toBe(403);
+    await agreeTerms(v.id, v.ownerToken);
+    await payFirstByReceipt(v, 200);
+    const done = await activationView(v.id, v.ownerToken);
+    expect(done.activationState).toBe('active');
+    const p = await tryProduct(v.ownerToken, v.id, restCat.id);
+    expect([200, 201]).toContain(p.status);
+  }, 180000);
+
+  it('A6 — سيناريو كامل: عميل يشتري ويدفع، تاجر يورّد، مندوب يوصّل، عمولة تتفحص', async () => {
+    const v = await makeBothVendor();
+    await agreeTerms(v.id, v.ownerToken);
+    await payFirstByReceipt(v, 500);
+    await registerInstapay(v.ownerToken, v.id);
+    await req('PATCH', `/vendors/${v.id}/prep`, v.ownerToken, { prepMinutes: 0, pickupWindowMinutes: 5 });
+    const product = await makeProduct(v.ownerToken, v.id, 200);
+    const order = await makeOrder(v.id, product.id);
+    await payOrder(order, v.ownerToken);
+    expect(Number((await commissionView(v.id)).owed)).toBeCloseTo(20, 2);
+    // مندوب حر معتمد يستلم المهمة ويوصّل بكود العميل.
+    const courierUser = await freshUser();
+    const reg = await req('POST', '/couriers/register', courierUser.token, {
+      vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], gpsAcknowledged: true,
+    });
+    expect([200, 201]).toContain(reg.status);
+    const ap = await req('PATCH', `/couriers/${reg.body.id}/approve`, admin, {});
+    expect(ap.status).toBe(200);
+    const dels = await req('GET', '/deliveries?limit=100', admin);
+    const task = (Array.isArray(dels.body) ? dels.body : (dels.body.items ?? []))
+      .find((d: any) => d.orderId === order.id);
+    expect(task).toBeTruthy();
+    const acc = await req('POST', `/deliveries/${task.id}/accept`, courierUser.token);
+    expect([200, 201]).toContain(acc.status);
+    for (const st of ['picked_up', 'on_way', 'delivered']) {
+      const r = await req('PATCH', `/deliveries/${task.id}/status`, courierUser.token, { status: st });
+      expect([200, 201]).toContain(r.status);
+    }
+    const mine = await req('GET', '/deliveries/my-orders', customer.token);
+    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const conf = await req('POST', `/deliveries/${task.id}/confirm-code`, customer.token, { code: String(myD.deliveryCode) });
+    expect([200, 201]).toContain(conf.status);
+    const ord = await req('GET', `/orders/${order.id}`, admin);
+    expect(ord.body.status).toBe('delivered');
+    // عمولة نهاية الشهر على الطلب المدفوع الموصّل.
+    await runSettlement(cairoToday().slice(0, 7));
+    const stmts = await listStatements(v.id);
+    expect(stmts).toHaveLength(1);
+    expect(Number(stmts[0].amount)).toBeCloseTo(20, 2);
+  }, 180000);
+
+  it('A7 — تفويض كامل: موظف تاجر بصلاحيات ممنوحة ينفّذ، وadmin-only محجوبة عن الفريق', async () => {
+    const v = await makeSubVendor(restCat.id, 'مطعم تفويض فريق', 0);
+    const emp = await freshUser();
+    const inv = await req('POST', `/vendors/${v.id}/team-invitations`, v.ownerToken, {
+      name: 'PFIRST test user عام', phone: emp.phone, role: 'staff',
+      permissions: ['products.create', 'vendor_team.manage', 'orders.confirm_payment'],
+    });
+    expect([200, 201]).toContain(inv.status);
+    const acc = await req('POST', `/team-invitations/${inv.body.id}/accept`, emp.token, {});
+    expect([200, 201]).toContain(acc.status);
+    // منتج بصلاحية ممنوحة ينفّذ فعليًا.
+    const p = await tryProduct(emp.token, v.id, restCat.id);
+    expect([200, 201]).toContain(p.status);
+    // إدارة الفريق بصلاحية ممنوحة تنفّذ (قراءة الفريق).
+    const team = await req('GET', `/vendors/${v.id}/team`, emp.token);
+    expect(team.status).toBe(200);
+    // admin-only ما تتديش للفريق أصلًا.
+    const bad = await req('POST', `/vendors/${v.id}/team-invitations`, v.ownerToken, {
+      name: 'PFIRST test user عام', phone: (await freshUser()).phone, role: 'staff',
+      permissions: ['admin.users'],
+    });
+    expect(bad.status).toBe(400);
+  }, 180000);
+
+  it('A8 — حماية التسلسل: موظف ما يمسحش مديره، والمدير يشيل الموظف فيرجع عميل', async () => {
+    const v = await makeSubVendor(restCat.id, 'مطعم تسلسل', 0);
+    const emp = await freshUser();
+    const inv = await req('POST', `/vendors/${v.id}/team-invitations`, v.ownerToken, {
+      name: 'PFIRST test user عام', phone: emp.phone, role: 'staff',
+      permissions: ['products.create', 'vendor_team.manage'],
+    });
+    expect([200, 201]).toContain(inv.status);
+    await req('POST', `/team-invitations/${inv.body.id}/accept`, emp.token, {});
+    // محاولة حذف حساب المدير (التاجر) مرفوضة.
+    const delMgr = await req('DELETE', `/admin/users/${v.owner.id}`, emp.token);
+    expect(delMgr.status).toBe(403);
+    // محاولة حذف نشاط المدير مرفوضة.
+    const delVendor = await req('DELETE', `/vendors/${v.id}`, emp.token);
+    expect(delVendor.status).toBe(403);
+    // المدير يشيل الموظف → يرجع عميل عادي فورًا وحسابه شغال.
+    const team = await req('GET', `/vendors/${v.id}/team`, v.ownerToken);
+    const row = (team.body as any[]).find((m) => m.userId === emp.id);
+    expect(row).toBeTruthy();
+    const rm = await req('DELETE', `/vendors/${v.id}/team/${row.id}`, v.ownerToken);
+    expect([200, 201]).toContain(rm.status);
+    const after = await tryProduct(emp.token, v.id, restCat.id);
+    expect(after.status).toBe(403);
+    const me = await req('GET', '/auth/me', emp.token);
+    expect(me.status).toBe(200);
+    expect(me.body.id).toBe(emp.id);
+  }, 180000);
+
+  it('A9 — تفويض منصة كامل: موظف بصلاحية admin.users ممنوحة ينفّذ، وما يمسحش المالك', async () => {
+    // دور مخصص بصلاحية كانت owner-only قبل كده.
+    const role = await req('POST', '/admin/roles', admin, {
+      name: uniqName('دور تفويض كامل'), permissions: ['admin.users', 'admin.config'],
+      description: 'vendor-activation delegation',
+    });
+    expect([200, 201]).toContain(role.status);
+    const staff = await freshUser();
+    const assign = await req('POST', `/admin/users/${staff.id}/assign-role`, admin, {
+      customRoleId: role.body.id,
+    });
+    expect([200, 201]).toContain(assign.status);
+    // تنفيذ فعلي: قائمة المستخدمين بصلاحية ممنوحة.
+    const users = await req('GET', '/admin/users?limit=5', staff.token);
+    expect(users.status).toBe(200);
+    // حماية التسلسل/المالك: حذف المالك مرفوض حتى بالصلاحية.
+    const me = await req('GET', '/auth/me', admin);
+    const delOwner = await req('DELETE', `/admin/users/${me.body.id}`, staff.token);
+    expect(delOwner.status).toBe(403);
+    // حذف نفسه مرفوض كمان (حماية ذاتية/تسلسل).
+    const delSelf = await req('DELETE', `/admin/users/${staff.id}`, staff.token);
+    expect(delSelf.status).toBe(403);
+  }, 180000);
 });

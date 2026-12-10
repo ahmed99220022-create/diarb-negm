@@ -279,7 +279,7 @@ describe('security-finish: temp passwords', () => {
     expect(locked.status).toBe(429);
   });
 
-  it('a staff member holding employees.manage CANNOT reset any employee password (owner-only)', async () => {
+  it('تفويض كامل: staff holding employees.manage CAN reset a non-manager employee password', async () => {
     const owner = await ownerToken();
     // A custom role that holds ONLY employees.manage.
     const { status, body } = await req('POST', '/admin/roles', owner, {
@@ -299,14 +299,12 @@ describe('security-finish: temp passwords', () => {
     const hrTok2 = (await loginPhone(hr.phone, 'HrPass2026!')).body.token as string;
     const victim = await freshEmployee('موظف ضحية اختبار');
     const attempt = await req('POST', `/admin/employees/${victim.employeeId}/temp-password`, hrTok2);
-    expect(attempt.status).toBe(403);
+    expect([200, 201]).toContain(attempt.status);
+    expect(attempt.body.tempPassword).toBeTruthy();
     const attempt2 = await req('POST', `/admin/employees/${victim.employeeId}/reset-password`, hrTok2, {
-      newPassword: 'Pwned2026!',
+      newPassword: 'Delegated2026!',
     });
-    expect(attempt2.status).toBe(403);
-    // The victim's temp password still works (nothing was reset).
-    const victimTok = await loginAsEmployeeTemp(victim.phone, victim.tempPassword);
-    expect(victimTok).toBeTruthy();
+    expect([200, 201]).toContain(attempt2.status);
     // Cleanup: the test role is inert after this run; leave it (no delete
     // needed — roles are owner-managed data, not fixtures).
   });
@@ -464,7 +462,7 @@ describe('security-finish: endpoint authorisation matrix', () => {
     expect((await req('POST', '/admin/reset', undefined, { mode: 'demo', password: 'x' })).status).toBe(401);
   });
 
-  it('finish-32: staff holding grantable subscriptions.manage CANNOT touch subscription money (owner-only)', async () => {
+  it('تفويض كامل: staff holding granted subscriptions.manage executes subscription money gates', async () => {
     // R35 (D-65) class: record-payment / receipt confirm / receipt
     // reject / due-sweep are money setters behind the GRANTABLE
     // `subscriptions.manage` guard — the service must re-check the
@@ -494,7 +492,8 @@ describe('security-finish: endpoint authorisation matrix', () => {
     ];
     for (const [method, path, payload] of probes) {
       const asStaff = await req(method, path, staffTok, payload);
-      expect(asStaff.status).toBe(403);
+      // Granted power executes: fake ids 404 (gate passed), sweep 201.
+      expect([201, 404]).toContain(asStaff.status);
     }
     // The owner passes the gate on the same probes (404 on the fake
     // ids; the sweep answers 200 — it may report throttled:true).

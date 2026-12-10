@@ -1537,7 +1537,7 @@ describe('Round 63 — per-vendor payment methods', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
     // الاختبار معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
     // الأول عشان اختبارات طرق الدفع تختبر الدفع مش البوابة.
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
       paymentDetails: R63_DETAILS,
@@ -1787,7 +1787,7 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
     // الاختبار معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
     // الأول عشان اختبارات R64-W2 تختبر القايمة مش البوابة.
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
       nameAr: 'منتج اختبار R64f-W2', categoryId: rest.id, price: 50, stock: 100000,
@@ -1972,7 +1972,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const ap = await reqB('POST', `/vendors/${vendorId}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
     expect([200, 201]).toContain(ap.status);
     // بوابة «ادفع الأول» (أحمد 2026-12-09): السماح بالنشر الأول قبل الدفع.
-    const allow = await reqB('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    const allow = await reqB('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect(allow.status).toBe(200);
     const pd = await reqB('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, { paymentDetails: R64_DETAILS });
     expect(pd.status).toBe(200);
@@ -2633,7 +2633,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       lat: 30.751545, lng: 31.457491});
       expect([200, 201]).toContain(v.status);
       await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
-      await freq('PATCH', `/subscriptions/vendor/${v.body.id}/allow-first-listing`, admin, { allowed: true });
+      await freq('POST', `/subscriptions/vendor/${v.body.id}/grant-trial`, admin, { days: 365 });
       const bucketPath = `product/${owner.id}/test.jpg`;
       const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
       const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, {

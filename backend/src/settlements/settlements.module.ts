@@ -15,13 +15,13 @@ import {
   ForbiddenException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsNumber, MinLength } from 'class-validator';
 import { Settlement, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -54,13 +54,13 @@ export class SettlementsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectDataSource() private ds: DataSource,
   ) {}
 
   /** R64 (D1-7) — owner-only guard (F6): the DB role must be admin —
    *  a route permission alone is not the check. */
-  private async assertOwner(user: AuthedUser) {
-    const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
 
   list() {
@@ -117,7 +117,7 @@ export class SettlementsService {
    *    المستحقات صُرفت فعلًا) — 409، تاريخ الدفع لا يُحذف أبدًا،
    *    نفس مبدأ سجل المحفظة وسجل التدقيق (D7). */
   async deleteSettlement(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'settlements.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Settlement not found');
     const s = await this.settlements.findOne({ where: { id } });

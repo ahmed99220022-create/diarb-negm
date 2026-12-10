@@ -1,0 +1,96 @@
+// مصفوفة تدفق اعتماد/تفعيل التاجر (أحمد 2026-12-10) — قرارات نقية.
+import {
+  initialActivationState, activationPowersOn, dueActivationTransition,
+  stateAfterAgreement, termsDetailsAr, PendingTerms,
+} from './vendor-activation';
+
+const pt = (over: Partial<PendingTerms>): PendingTerms => ({
+  kind: 'initial', amountMonthly: 0, commissionPercent: 0,
+  revenueModel: 'subscription', effectiveDate: null,
+  agreedAt: null, paidConfirmedAt: null, ...over,
+});
+
+describe('مصفوفة الاعتماد 0/0، 0/>0، >0/0، >0/>0', () => {
+  it('0/0 يتفعّل فورًا', () => {
+    expect(initialActivationState({ amountMonthly: 0, commissionPercent: 0 })).toBe('active');
+  });
+  it('0/عمولة مستني موافقة', () => {
+    expect(initialActivationState({ amountMonthly: 0, commissionPercent: 10 })).toBe('pending_agreement');
+  });
+  it('اشتراك/0 مستني موافقة ثم دفع', () => {
+    expect(initialActivationState({ amountMonthly: 500, commissionPercent: 0 })).toBe('pending_agreement');
+  });
+  it('اشتراك+عمولة مستني موافقة ثم دفع', () => {
+    expect(initialActivationState({ amountMonthly: 500, commissionPercent: 10 })).toBe('pending_agreement');
+  });
+});
+
+describe('الصلاحيات قبل/بعد كل بوابة', () => {
+  it('pending/paused مقفولة، active/trial شغالة', () => {
+    expect(activationPowersOn('pending_agreement', null, '2026-12-10')).toBe(false);
+    expect(activationPowersOn('pending_payment', null, '2026-12-10')).toBe(false);
+    expect(activationPowersOn('paused_terms', null, '2026-12-10')).toBe(false);
+    expect(activationPowersOn('active', null, '2026-12-10')).toBe(true);
+    expect(activationPowersOn('trial', '2026-12-17', '2026-12-17')).toBe(true);
+    expect(activationPowersOn('trial', '2026-12-17', '2026-12-18')).toBe(false);
+    expect(activationPowersOn(null, null, '2026-12-10')).toBe(true);
+  });
+});
+
+describe('بعد ضغطة موافق', () => {
+  it('عمولة بس -> تفعيل', () => {
+    expect(stateAfterAgreement({ pendingTerms: pt({ commissionPercent: 10, agreedAt: 'x' }), today: '2026-12-10' })).toBe('active');
+  });
+  it('اشتراك >0 -> مستني دفع', () => {
+    expect(stateAfterAgreement({ pendingTerms: pt({ amountMonthly: 500, agreedAt: 'x' }), today: '2026-12-10' })).toBe('pending_payment');
+  });
+  it('رسوم مستقبلية وافق ولسه مدفعش -> شغال بالقديم لحد التاريخ', () => {
+    expect(stateAfterAgreement({
+      pendingTerms: pt({ kind: 'fee_change', amountMonthly: 700, effectiveDate: '2027-01-01', agreedAt: 'x' }),
+      today: '2026-12-10',
+    })).toBe('active');
+  });
+});
+
+describe('انتهاء التجربة وتاريخ تنفيذ الرسوم', () => {
+  it('تجربة خلصت بلا إكمال -> وقف', () => {
+    expect(dueActivationTransition({
+      state: 'trial', trialEndsAt: '2026-12-17',
+      pendingTerms: pt({ kind: 'trial', amountMonthly: 500 }), today: '2026-12-18',
+    })).toBe('trial_expired_paused');
+  });
+  it('تجربة صفر/صفر خلصت -> تفعيل', () => {
+    expect(dueActivationTransition({
+      state: 'trial', trialEndsAt: '2026-12-17',
+      pendingTerms: pt({ kind: 'trial' }), today: '2026-12-18',
+    })).toBe('trial_expired_active');
+  });
+  it('تجربة وافق ودفع أثناءها -> تفعيل مش وقف', () => {
+    expect(dueActivationTransition({
+      state: 'trial', trialEndsAt: '2026-12-17',
+      pendingTerms: pt({ kind: 'trial', amountMonthly: 500, agreedAt: 'x', paidConfirmedAt: 'y' }),
+      today: '2026-12-18',
+    })).toBe('trial_expired_active');
+  });
+  it('رسوم وصل تاريخها بلا إكمال -> وقف؛ مكتملة -> تطبيق', () => {
+    const base = { state: 'active', trialEndsAt: null, today: '2027-01-01' };
+    expect(dueActivationTransition({
+      ...base, pendingTerms: pt({ kind: 'fee_change', amountMonthly: 700, effectiveDate: '2027-01-01' }),
+    })).toBe('fee_change_pause');
+    expect(dueActivationTransition({
+      ...base, pendingTerms: pt({ kind: 'fee_change', amountMonthly: 700, effectiveDate: '2027-01-01', agreedAt: 'x', paidConfirmedAt: 'y' }),
+    })).toBe('apply_fee_change');
+    expect(dueActivationTransition({
+      ...base, today: '2026-12-31',
+      pendingTerms: pt({ kind: 'fee_change', amountMonthly: 700, effectiveDate: '2027-01-01' }),
+    })).toBeNull();
+  });
+});
+
+describe('صمت الصفر في نص التفاصيل', () => {
+  it('الصفر ما يظهرش كمبلغ مستحق', () => {
+    expect(termsDetailsAr({ amountMonthly: 0, commissionPercent: 0 })).not.toContain('0 جنيه');
+    expect(termsDetailsAr({ amountMonthly: 0, commissionPercent: 10 })).toContain('عمولة 10');
+    expect(termsDetailsAr({ amountMonthly: 500, commissionPercent: 0 })).not.toContain('عمولة');
+  });
+});

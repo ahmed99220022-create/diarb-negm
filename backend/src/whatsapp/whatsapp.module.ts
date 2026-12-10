@@ -26,15 +26,15 @@ import {
   UseGuards, ForbiddenException, BadRequestException, Optional, Inject,
   HttpCode,
 } from '@nestjs/common';
-import { TypeOrmModule, InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
 import { IsString } from 'class-validator';
 import { randomBytes } from 'crypto';
 import type { Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard } from '../rbac';
+import { PermissionsGuard, assertOwnerOrGranted } from '../rbac';
 import {
   WHATSAPP_SETTINGS_KEY, WHATSAPP_DEFAULT_SENDER, WHATSAPP_GRAPH_BASE,
   WHATSAPP_GRAPH_VERSION, WHATSAPP_SEND_TIMEOUT_MS, WHATSAPP_TEMPLATES,
@@ -76,6 +76,7 @@ export class WhatsappService {
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(User) private users: Repository<User>,
+    @InjectDataSource() private ds: DataSource,
     @Optional() @Inject(WHATSAPP_SENDER_TOKEN) private sender?: WhatsappSenderFn,
   ) {}
 
@@ -86,11 +87,8 @@ export class WhatsappService {
   }
 
   /** المالك وحده (الدور admin في قاعدة البيانات) — نفس قاعدة setConfig. */
-  private async assertOwner(user: AuthedUser): Promise<void> {
-    const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') {
-      throw new ForbiddenException('Only the owner can do this');
-    }
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
 
   private async readSettings(): Promise<WhatsappSettings> {
@@ -140,7 +138,7 @@ export class WhatsappService {
 
   /** GET /admin/whatsapp/status — الحالة + حزمة التفعيل الجاهزة. */
   async getStatus(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'admin.config');
     const s = await this.ensureVerifyToken(await this.readSettings());
     return { enabled: s.enabled, ...this.activationPackage(s) };
   }
@@ -150,7 +148,7 @@ export class WhatsappService {
    *  التفعيل فيفتحها الفرونت في تبويب جديد — الضغطة نفسها هي التي
    *  تفتح صفحة التفعيل. لو متربط: يفعّل فورًا ويُسجَّل في التدقيق. */
   async enable(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'admin.config');
     const s = await this.ensureVerifyToken(await this.readSettings());
     const pkg = this.activationPackage(s);
     if (!pkg.connected) {
@@ -170,7 +168,7 @@ export class WhatsappService {
 
   /** POST /admin/whatsapp/disable — عدم تفعيل فورًا. */
   async disable(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'admin.config');
     const s = await this.ensureVerifyToken(await this.readSettings());
     if (s.enabled) {
       await this.writeSettings({ ...s, enabled: false });
@@ -182,7 +180,7 @@ export class WhatsappService {
 
   /** POST /admin/whatsapp/sender-number — تغيير رقم الإرسال (المالك بس). */
   async setSenderNumber(user: AuthedUser, number: string) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'admin.config');
     const clean = String(number || '').replace(/[^0-9+]/g, '');
     if (!/^01[0-9]{9}$/.test(clean)) {
       throw new BadRequestException('senderNumber must be an 11-digit Egyptian mobile (01XXXXXXXXX)');
@@ -196,7 +194,7 @@ export class WhatsappService {
 
   /** POST /admin/whatsapp/check-connection — أعد قراءة البيئة (زر «تحقق من الربط»). */
   async checkConnection(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'admin.config');
     const s = await this.ensureVerifyToken(await this.readSettings());
     return { enabled: s.enabled, ...this.activationPackage(s) };
   }

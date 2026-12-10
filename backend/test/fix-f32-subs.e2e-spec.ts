@@ -85,6 +85,7 @@ describe('F32 — paid commission is not subscription money (finance report)', (
       ownerId: owner.id, revenueModel: 'commission', commissionPercent: 10, categoryId: restCat.id,
     });
     expect([200, 201]).toContain(ap.status);
+    await req('POST', `/subscriptions/vendor/${body.id}/agree-terms`, owner.token, {});
     const pd = await req('PATCH', `/vendors/${body.id}/payment-details`, owner.token, {
       paymentDetails: { instapay: 'f32@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
     });

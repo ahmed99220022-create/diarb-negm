@@ -147,6 +147,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     const ownerTok = await login(owner.phone);
     const v = { id: pending.id, owner, ownerToken: ownerTok, approveBody: body };
     if ((opts.amountMonthly ?? 0) > 0) await payFirstSub(v, opts.amountMonthly as number);
+    else if ((opts.commissionPercent ?? 0) > 0) await req('POST', `/subscriptions/vendor/${pending.id}/agree-terms`, ownerTok, {});
     await registerInstapay(ownerTok, pending.id);
     const prod = await tryProduct(ownerTok, pending.id, cats[section].id, opts.price ?? 120);
     expect([200, 201]).toContain(prod.status);
@@ -313,7 +314,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     const v = freshVendor['education'];
     const tok = await login(freshOwner['education'].phone);
     const blocked = await tryProduct(tok, v.id, cats['education'].id);
-    expect(blocked.status).toBe(400);
+    expect(blocked.status).toBe(403);
     await payFirstSub(v, 300);
     const ok = await tryProduct(tok, v.id, cats['education'].id);
     expect([200, 201]).toContain(ok.status);
@@ -334,7 +335,7 @@ describe('Audit R1 team C — sections 11-15', () => {
       const v = freshVendor[s];
       const tok = await login(freshOwner[s].phone);
       const blocked = await tryProduct(tok, v.id, cats[s].id);
-      expect(blocked.status).toBe(400);
+      expect(blocked.status).toBe(403);
     }
   });
 

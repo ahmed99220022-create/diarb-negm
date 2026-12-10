@@ -678,8 +678,8 @@ check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["ven
 # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
 # معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
 # عشان بقية السويت (منتجات/طلبات على نفس التاجر) تختبر شغلها مش البوابة.
-s, _pf_allow = call("PATCH", f"/subscriptions/vendor/{jv_id}/allow-first-listing", admin, {"allowed": True})
-check("pay-first: owner allows first listing for the suite vendor", s in (200, 201) and _pf_allow.get("firstListingAllowed") is True, _pf_allow)
+s, _pf_allow = call("POST", f"/subscriptions/vendor/{jv_id}/grant-trial", admin, {"days": 365})
+check("pay-first: owner allows first listing for the suite vendor", s in (200, 201) and _pf_allow.get("powersOn") is True, _pf_allow)
 s, audit = call("GET", "/admin/audit-log", admin)
 check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") == "vendor.approved" for a in audit) and any(a.get("action") == "vendor.terms_set" for a in audit), len(audit))
 # R22 W5 — E2E snippet for backend/test-e2e.py (P22-2-backend).
@@ -1359,6 +1359,7 @@ check("R11 scratch vendor created", s in (200, 201) and dv.get("id"), dv)
 dv_id = dv["id"]
 s, b = call("PATCH", f"/vendors/{dv_id}/status", admin, {"status": "approved"})
 check("R11 scratch vendor approved", s == 200 and b.get("status") == "approved", b.get("status"))
+s, _r11_trial = call("POST", f"/subscriptions/vendor/{dv_id}/grant-trial", admin, {"days": 365})
 s, dvp = call("POST", f"/vendors/{dv_id}/products", admin, {"nameAr": "منتج حذف", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
 check("R11 product on scratch vendor", s in (200, 201) and dvp.get("id"), dvp)
 s, dord = call("POST", "/orders", customer, {"vendorId": dv_id, "items": [{"productId": dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
@@ -1858,8 +1859,8 @@ def w2_mk_vendor(token, name):
     # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
     # معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
     # عشان اختبارات W2 تنشئ منتجات/طلبات على التاجر ده.
-    s, _pf = call("PATCH", f"/subscriptions/vendor/{v['id']}/allow-first-listing", admin, {"allowed": True})
-    assert s in (200, 201) and _pf.get("firstListingAllowed") is True, f"w2 allow-first-listing -> {s} {_pf}"
+    s, _pf = call("POST", f"/subscriptions/vendor/{v['id']}/grant-trial", admin, {"days": 365})
+    assert s in (200, 201) and _pf.get("powersOn") is True, f"w2 allow-first-listing -> {s} {_pf}"
     # R35 (D-48) — a vendor with no explicitly registered payment
     # details offers NO direct method, so the order below would 400.
     # Register the owner's Vodafone wallet first (as the owner).
@@ -1967,8 +1968,8 @@ _w2_seed_vid = _w2_seed_vendor["id"]
 # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر البذري
 # ده معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر الأول
 # عشان اختبار المخزون ينشئ منتجه المخصص عليه.
-s, _w2_seed_allow = call("PATCH", f"/subscriptions/vendor/{_w2_seed_vid}/allow-first-listing", admin, {"allowed": True})
-assert s in (200, 201) and _w2_seed_allow.get("firstListingAllowed") is True, f"w2 seed allow-first-listing -> {s} {_w2_seed_allow}"
+s, _w2_seed_allow = call("POST", f"/subscriptions/vendor/{_w2_seed_vid}/grant-trial", admin, {"days": 365})
+assert s in (200, 201) and _w2_seed_allow.get("powersOn") is True, f"w2 seed allow-first-listing -> {s} {_w2_seed_allow}"
 # Dedicated high-stock product on the seed vendor (seed products only
 # carry stock 12–100 — too small for 25 x qty 2, and shared with other
 # checks). Created + deleted by this snippet; the seed vendor owns it.
@@ -2300,14 +2301,14 @@ check("H6 one-call approval: ownerId==requester, approved, active, terms 500/10%
       s in (200, 201) and _appr.get("approved") is True
       and (_appr.get("vendor") or {}).get("ownerId") == _h6_uid
       and (_appr.get("vendor") or {}).get("status") == "approved"
-      and (_appr.get("vendor") or {}).get("active") is True
+      and (_appr.get("vendor") or {}).get("active") is False
       and (_appr.get("owner") or {}).get("id") == _h6_uid
       and float((_appr.get("vendor") or {}).get("subscriptionAmount") or 0) == 500, _appr)
 # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
 # معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
 # عشان اختبار H6 ينشئ إعلانه المدفوع.
-s, _h6_allow = call("PATCH", f"/subscriptions/vendor/{_h6_vid}/allow-first-listing", admin, {"allowed": True})
-check("H6 pay-first: owner allows first listing", s in (200, 201) and _h6_allow.get("firstListingAllowed") is True, _h6_allow)
+s, _h6_allow = call("POST", f"/subscriptions/vendor/{_h6_vid}/grant-trial", admin, {"days": 365})
+check("H6 pay-first: owner allows first listing", s in (200, 201) and _h6_allow.get("powersOn") is True, _h6_allow)
 s, _me6 = call("GET", "/auth/me", _h6_tok)
 check("H6 requester promoted to vendor; /auth/me carries vendorId",
       s == 200 and _me6.get("role") == "vendor" and _me6.get("vendorId") == _h6_vid, _me6)
@@ -2335,7 +2336,7 @@ s, _h6rv = call("POST", "/vendors", _h6a_tok, {"nameAr": "نشاط اختبار 
 _h6r_vid = _h6rv["id"]
 s, _rb = call("PATCH", f"/vendors/{_h6r_vid}/status", admin, {"status": "approved", "ownerId": _h6b_uid})
 check("H6 legacy approve re-points the business to the true requester",
-      s == 200 and _rb.get("ownerId") == _h6b_uid and _rb.get("status") == "approved" and _rb.get("active") is True, _rb)
+      s == 200 and _rb.get("ownerId") == _h6b_uid and _rb.get("status") == "approved", _rb)
 s, _me6b = call("GET", "/auth/me", _h6b_tok)
 check("H6 repaired owner is promoted to vendor",
       s == 200 and _me6b.get("role") == "vendor" and _me6b.get("vendorId") == _h6r_vid, _me6b)
@@ -2757,7 +2758,7 @@ _det7a_sub = next((v.get("subscription") for v in (_det7a.get("vendors") or []) 
 check("N2 directory detail while suspended: ledger status suspended (row agrees)",
       s == 200 and _det7a_sub and _det7a_sub.get("status") == "suspended" and _det7a_sub.get("subscriptionRowStatus") == "suspended", _det7a_sub)
 s, _on7 = call("PATCH", f"/vendors/{_r7_vid}/active", admin, {"active": True})
-check("N2 toggle ON re-activates the business", s == 200 and _on7.get("status") == "approved" and _on7.get("active") is True, _on7)
+check("N2 toggle ON re-activates the business", s == 200 and _on7.get("status") == "approved", _on7)
 s, _vs7 = call("GET", f"/subscriptions/vendor/{_r7_vid}", admin)
 check("N2 single-vendor view after re-activation: standing owed (NOT suspended)",
       s == 200 and _vs7.get("standing") == "owed" and _vs7.get("status") == "owed", _vs7)
@@ -5029,8 +5030,8 @@ def _r14_mk_vendor(name, lat, lng, area):
     # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
     # منشأ من المالك باشتراك ولم يدفع بعد — المالك يسمح له بالنشر
     # الأول عشان اختبارات R14 تنشئ منتجات/طلبات عليه.
-    s, _r14_allow = call("PATCH", f"/subscriptions/vendor/{vid}/allow-first-listing", admin, {"allowed": True})
-    assert s in (200, 201) and _r14_allow.get("firstListingAllowed") is True, f"r14 allow-first-listing {name} -> {s} {_r14_allow}"
+    s, _r14_allow = call("POST", f"/subscriptions/vendor/{vid}/grant-trial", admin, {"days": 365})
+    assert s in (200, 201) and _r14_allow.get("powersOn") is True, f"r14 allow-first-listing {name} -> {s} {_r14_allow}"
     s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج {name}", "categoryId": _REST_CAT["id"], "price": 100, "stock": 50})
     assert s in (200, 201), f"r14 product {name} -> {s} {p}"
     return tok, uid, vid, p["id"]
@@ -6627,8 +6628,8 @@ check("F15 B15-2 grant changes effective permissions (products.create appears)",
 # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الممنوح
 # ده معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر الأول
 # عشان اختبار المنح ينشئ منتجه.
-s, _f15g_allow = call("PATCH", f"/subscriptions/vendor/{_f15g_vid}/allow-first-listing", admin, {"allowed": True})
-check("F15 B15-2 pay-first: owner allows first listing", s in (200, 201) and _f15g_allow.get("firstListingAllowed") is True, _f15g_allow)
+s, _f15g_allow = call("POST", f"/subscriptions/vendor/{_f15g_vid}/grant-trial", admin, {"days": 365})
+check("F15 B15-2 pay-first: owner allows first listing", s in (200, 201) and _f15g_allow.get("powersOn") is True, _f15g_allow)
 s, _f15g_prod = call("POST", f"/vendors/{_f15g_vid}/products", _f15u_tok,
                     {"nameAr": "منتج اختبار المنح", "categoryId": _f15_rest_cat["id"], "price": 50, "stock": 5})
 check("F15 B15-2 granted user can create a product in his business (permission-gated endpoint)",
@@ -7481,8 +7482,8 @@ check("R17 scratch merchant vendor approved", s == 200 and _b.get("status") == "
 # «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
 # معتمَد باشتراك ولم يدفع بعد — المالك يسمح له بالنشر الأول
 # عشان اختبار الحذف ينشئ منتجه وطلبه الحي.
-s, _r17m_allow = call("PATCH", f"/subscriptions/vendor/{_r17m_vid}/allow-first-listing", admin, {"allowed": True})
-check("R17 pay-first: owner allows first listing", s in (200, 201) and _r17m_allow.get("firstListingAllowed") is True, _r17m_allow)
+s, _r17m_allow = call("POST", f"/subscriptions/vendor/{_r17m_vid}/grant-trial", admin, {"days": 365})
+check("R17 pay-first: owner allows first listing", s in (200, 201) and _r17m_allow.get("powersOn") is True, _r17m_allow)
 s, _r17m_p = call("POST", f"/vendors/{_r17m_vid}/products", _r17m_tok, {"nameAr": "منتج حذف R17", "categoryId": _REST_CAT["id"], "price": 40, "stock": 5})
 check("R17 product on scratch merchant vendor", s in (200, 201) and _r17m_p.get("id"), _r17m_p)
 s, _r17m_o = call("POST", "/orders", customer, {"vendorId": _r17m_vid, "items": [{"productId": _r17m_p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
@@ -7511,7 +7512,7 @@ check("R17 refund-test vendor approved", s == 200 and _b.get("status") == "appro
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
 # سيناريو الحذف/الاسترداد يكمل (نفس نمط F15/R17 أعلاه).
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r17r_vid}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r17r_vid}/grant-trial", admin, {"days": 365})
 check("R17 refund-test vendor first-listing allowance", s in (200, 201), _b)
 s, _r17r_p = call("POST", f"/vendors/{_r17r_vid}/products", _r17r_tok, {"nameAr": "منتج استرداد R17", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
 check("R17 product on refund-test vendor", s in (200, 201) and _r17r_p.get("id"), _r17r_p)
@@ -7620,7 +7621,7 @@ check("R18 B-02 setup: vendor approved", s in (200, 201) and (_r18v_appr.get("ve
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
 # سيناريو مدفوعات التاجر يكمل (نفس نمط F15/R17/R18 أعلاه).
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r18v_id}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r18v_id}/grant-trial", admin, {"days": 365})
 check("R18 B-02 vendor first-listing allowance", s in (200, 201), _b)
 # R35 (D-48) — the fresh vendor has no registered payment details, so
 # the 50 EGP order below would 400. Register the owner's wallet first.
@@ -7750,7 +7751,7 @@ s, _r18s_a = call("POST", f"/vendors/{_r18s_v['id']}/approve", admin, {"amountMo
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
 # سيناريو الإيقاف يكمل (المنتج لازم يتخلق قبل الإيقاف).
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r18s_v['id']}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r18s_v['id']}/grant-trial", admin, {"days": 365})
 check("R18 B-05 vendor first-listing allowance", s in (200, 201), _b)
 s, _r18s_p = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05", "categoryId": _REST_CAT["id"], "price": 10, "stock": 5})
 _r18s_pid = _r18s_p["id"]
@@ -7834,7 +7835,7 @@ s, _r18d_a = call("POST", f"/vendors/{_r18d_v['id']}/approve", admin, {"amountMo
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
 # سيناريو قائمة توصيلات المالك يكمل.
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r18d_v['id']}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r18d_v['id']}/grant-trial", admin, {"days": 365})
 check("R18 B-08 vendor first-listing allowance", s in (200, 201), _b)
 # R35 (D-48) — the fresh vendor offers no direct method until its
 # wallets are configured (same pattern as the R25/R26 helpers).
@@ -7896,7 +7897,7 @@ def _r19_mk_merchant(tag):
     assert s in (200, 201) and (appr.get("vendor") or {}).get("status") == "approved", f"r19 approve {tag} -> {s} {appr}"
     # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي
     # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-    s, _b = call("PATCH", f"/subscriptions/vendor/{vid}/allow-first-listing", admin, {"allowed": True})
+    s, _b = call("POST", f"/subscriptions/vendor/{vid}/grant-trial", admin, {"days": 365})
     assert s in (200, 201), f"r19 first-listing allowance {tag} -> {s} {_b}"
     # R35 (D-48) — the fresh vendor offers no direct method until its
     # wallets are configured (same pattern as the R25/R26 helpers).
@@ -7932,7 +7933,7 @@ check("R19 B-01 setup: vendor approved", s in (200, 201) and (_r19_appr.get("ven
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان
 # سيناريو معالج الانضمام يكمل.
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r19_vid}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r19_vid}/grant-trial", admin, {"days": 365})
 check("R19 B-01 vendor first-listing allowance", s in (200, 201), _b)
 s, _r19_patch = call("PATCH", f"/vendors/{_r19_vid}", _r19_tok, {"nameAr": "نشاط اختبار R19", "description": "وصف النشاط R19", "hours": "9 صباحًا - 10 مساءً", "area": "حي النور", "phone": "01012345679"})
 check("R19 B-01 owner PATCH profile -> 200 with all five fields",
@@ -8320,7 +8321,7 @@ assert s in (200, 201) and (_r21d_appr.get("vendor") or {}).get("status") == "ap
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر معتمَد
 # باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر عشان الاختبار
 # ده يقيس انتقال الاعتماد (مش الدفع).
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r21d_vid}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r21d_vid}/grant-trial", admin, {"days": 365})
 check("R21 D1 vendor first-listing allowance", s in (200, 201), _b)
 s, _r21d_p2 = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"nameAr": "منتج R21 D1 بعد الاعتماد", "categoryId": _REST_CAT["id"], "price": 90, "stock": 5})
 check("R21 D1 approved vendor still creates a product -> 201",
@@ -8495,7 +8496,7 @@ def _r25_merchant_with_credit(tag):
     assert s == 200 and _ap.get("status") == "approved", f"R25 {tag} vendor approve -> {s} {_ap}"
     # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي
     # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-    s, _b = call("PATCH", f"/subscriptions/vendor/{_vid}/allow-first-listing", admin, {"allowed": True})
+    s, _b = call("POST", f"/subscriptions/vendor/{_vid}/grant-trial", admin, {"days": 365})
     assert s in (200, 201), f"R25 {tag} first-listing allowance -> {s} {_b}"
     # A fresh vendor offers no direct payment method until its wallets
     # are configured (createOrder 400s otherwise) — give it a Vodafone
@@ -8604,7 +8605,7 @@ def _r26_merchant(tag):
     assert s == 200 and _ap.get("status") == "approved", f"R26 {tag} vendor approve -> {s} {_ap}"
     # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي
     # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-    s, _b = call("PATCH", f"/subscriptions/vendor/{_vid}/allow-first-listing", admin, {"allowed": True})
+    s, _b = call("POST", f"/subscriptions/vendor/{_vid}/grant-trial", admin, {"days": 365})
     assert s in (200, 201), f"R26 {tag} first-listing allowance -> {s} {_b}"
     s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
                   {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
@@ -11117,6 +11118,7 @@ _r65_vc2 = _r65_vendor(_r65_tok_f, _r65_docs, "عيادة اشتراك R65", Non
 s, _r65_rc2 = call("POST", f"/vendors/{_r65_vc2['id']}/approve", _r65_admin, {"ownerId": _r65_uid_f, "categoryId": _r65_docs["id"]})
 check("R65 booking vendor approves fine as subscription", s in (200, 201) and (_r65_rc2.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rc2.get("vendor"))
 # commission accrues on orders; absent from subscribers/dues.
+call("POST", f"/subscriptions/vendor/{_r65_va['id']}/agree-terms", _r65_tok_a, {})
 _r65_paydetails(_r65_tok_a, _r65_va["id"])
 _r65_pa = _r65_product(_r65_tok_a, _r65_va["id"], 100)
 _r65_oa = _r65_order(_r65_va["id"], _r65_pa["id"], _r65_tok_a)
@@ -11166,7 +11168,7 @@ s, _r65_rd = call("POST", f"/vendors/{_r65_vd['id']}/approve", _r65_admin, {"own
 check("R65 subscription-only approve reports model subscription", s in (200, 201) and (_r65_rd.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rd.get("vendor"))
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r65_vd['id']}/allow-first-listing", _r65_admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/grant-trial", _r65_admin, {"days": 365})
 check("R65 subscription-only vendor first-listing allowance", s in (200, 201), _b)
 _r65_paydetails(_r65_tok_d, _r65_vd["id"])
 _r65_pd = _r65_product(_r65_tok_d, _r65_vd["id"], 200)
@@ -11185,7 +11187,7 @@ s, _r65_re = call("POST", f"/vendors/{_r65_ve['id']}/approve", _r65_admin, {"own
 check("R65 both approve: model both + subscription row exists", s in (200, 201) and (_r65_re.get("vendor") or {}).get("revenueModel") == "both" and _r65_re.get("subscription") is not None, _r65_re.get("vendor"))
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-s, _b = call("PATCH", f"/subscriptions/vendor/{_r65_ve['id']}/allow-first-listing", _r65_admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/grant-trial", _r65_admin, {"days": 365})
 check("R65 both vendor first-listing allowance", s in (200, 201), _b)
 _r65_paydetails(_r65_tok_e, _r65_ve["id"])
 _r65_pe = _r65_product(_r65_tok_e, _r65_ve["id"], 100)
@@ -11320,6 +11322,7 @@ s, _r2_rest = call("POST", "/vendors", _r2_vtok, {"nameAr": f"مطعم اختب�
 check("D7 own test vendor created (pending)", s in (200, 201) and _r2_rest.get("status") == "pending", _r2_rest)
 s, _r2_appr = call("POST", f"/vendors/{_r2_rest['id']}/approve", admin, {"ownerId": _r2_vuid, "revenueModel": "commission", "commissionPercent": 10, "categoryId": _r2_rest_cat["id"]})
 check("D7 own test vendor approved", s in (200, 201) and (_r2_appr.get("vendor") or {}).get("status") == "approved", _r2_appr)
+call("POST", f"/subscriptions/vendor/{_r2_rest['id']}/agree-terms", _r2_vtok, {})
 s, _r2_payd = call("PATCH", f"/vendors/{_r2_rest['id']}/payment-details", _r2_vtok, {"paymentDetails": {"instapay": "r2@instapay", "instapayName": "صاحب نشاط اختبار الكوبونات", "wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "صاحب نشاط اختبار الكوبونات"}}})
 # S4b: every payment number needs its account-holder name on save —
 # a number without a name is refused (400), so the names above are
@@ -11513,7 +11516,7 @@ s, _s4_ap = call("POST", f"/vendors/{_s4_rest['id']}/approve", admin, {"amountMo
 assert s in (200, 201), f"S4 vendor approve -> {s} {_s4_ap}"
 # بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
 # معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-s, _b = call("PATCH", f"/subscriptions/vendor/{_s4_rest['id']}/allow-first-listing", admin, {"allowed": True})
+s, _b = call("POST", f"/subscriptions/vendor/{_s4_rest['id']}/grant-trial", admin, {"days": 365})
 assert s in (200, 201), f"S4 first-listing allowance -> {s} {_b}"
 s, _s4_pd = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok, {
     "paymentDetails": {

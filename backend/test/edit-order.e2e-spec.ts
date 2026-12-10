@@ -88,7 +88,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر البذري لم يدفع
     // اشتراكًا بعد — المالك يسمح له بالنشر الأول عشان الاختبار يختبر تعديل
     // الطلبات مش البوابة (نفس النمط في fix-f32-api-contract).
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, adminToken, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, adminToken, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const otherVendor = (vendors as any[]).find((v) => (v.nameAr as string).includes('النور'));
     expect(otherVendor).toBeTruthy();

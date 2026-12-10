@@ -194,6 +194,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect([200, 201]).toContain(status);
     expect(body.vendor.revenueModel).toBe('commission');
     const ownerTok = await login(owner.phone);
+    await req('POST', `/subscriptions/vendor/${pending.id}/agree-terms`, ownerTok, {});
     await registerInstapay(ownerTok, pending.id);
     const product = await makeProduct(ownerTok, pending.id, price);
     const order = await makeOrder(pending.id, product.id);

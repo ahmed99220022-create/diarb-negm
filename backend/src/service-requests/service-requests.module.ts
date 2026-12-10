@@ -40,7 +40,7 @@ import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -103,9 +103,8 @@ export class ServiceRequestsService {
 
   /** R64 (D1-6) — owner-only guard (F6): the DB role must be admin —
    *  a route permission alone is not the check. */
-  private async assertOwner(user: AuthedUser) {
-    const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
 
 
@@ -605,7 +604,7 @@ export class ServiceRequestsService {
    *  a chosen quote's booking (if one was created) survives — the
    *  booking is its own record with its own delete. */
   async deleteServiceRequest(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'service_requests.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
     const r = await this.requests.findOne({ where: { id } });

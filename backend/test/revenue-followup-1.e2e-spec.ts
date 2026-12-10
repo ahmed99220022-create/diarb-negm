@@ -94,7 +94,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
     // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
     // الاختبار يختبر العمولة مش البوابة (السماح idempotent).
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
       nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,

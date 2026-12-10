@@ -112,7 +112,7 @@ describe('three changes (Ahmed 2026-12-09)', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): تاجر
     // العقارات البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر
     // الأول عشان T5/T6 يختبرا قواعد القسم (بلا دفع/بلا حجز) مش البوابة.
-    const allowEstate = await req('PATCH', `/subscriptions/vendor/${estateVendor.id}/allow-first-listing`, owner, { allowed: true });
+    const allowEstate = await req('POST', `/subscriptions/vendor/${estateVendor.id}/grant-trial`, owner, { days: 365 });
     expect([200, 201]).toContain(allowEstate.status);
 
     const carProds = await req('GET', `/vendors/${carSaleVendor.id}/products`, customer);

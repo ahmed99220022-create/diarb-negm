@@ -62,7 +62,8 @@ function emptyPermsRow(): { r: number; w: number; a: number; d: number; m: numbe
 const GRANTABLE_DOMAINS: ReadonlySet<string> = new Set([
   'addresses', 'ads', 'badges', 'bookings', 'categories', 'couriers',
   'deliveries', 'departments', 'employee_commissions', 'employees', 'expenses', 'hall-pricing', 'hosting', 'jobs',
-  'budget',
+  'budget', 'payments', 'settlements', 'reviews', 'receipts',
+  'company_tasks', 'user_reports', 'news',
   'myorders', 'notifications', 'ops', 'orders', 'products', 'refunds',
   'resources', 'seekers', 'service_requests', 'stale_orders', 'subscriptions', 'tasks',
   'tickets', 'vendor_team', 'vendors', 'viewing', 'wallet',
@@ -76,7 +77,15 @@ const GRANTABLE_ACTIONS: ReadonlySet<string> = new Set([
   'reschedule',
 ]);
 const GRANTABLE_FULL_CODES: ReadonlySet<string> = new Set([
-  'admin.reports',
+  // تفويض الصلاحيات الكامل (أحمد 2026-12-10): أي صلاحية عند المالك
+  // يقدر يمنحها لموظف منصة وتنفذ فعليًا — بما فيها admin.* كلها.
+  // الحماية الباقية هي حماية التسلسل (موظف ما يمسحش مديره/المالك)
+  // وحماية المالك لنفسه، مش حجب الكود من المنح. '*' بس اللي يفضل
+  // غير قابل للمنح (هو هوية المالك نفسه، مش صلاحية).
+  'admin.reports', 'admin.users', 'admin.config', 'admin.roles',
+  'admin.audit', 'admin.delivery_fees', 'admin.reset',
+  'admin.seed_demo', 'admin.storage',
+  'company_tasks.delete', 'user_reports.delete',
   'tickets.assign',
   'vendors.update_own',
   'orders.confirm_payment', 'bookings.confirm_payment',

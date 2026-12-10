@@ -96,7 +96,7 @@ async function freshVendorWithProduct() {
   // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
   // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
   // الاختبار يختبر مسار الطلب مش البوابة.
-  const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+  const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
   expect([200, 201]).toContain(allow.status);
   const pr = await req('POST', `/vendors/${vendorId}/products`, u.token, {
     nameAr: 'منتج البوابة الأول', price: 50, stock: 10, categoryId: catId,

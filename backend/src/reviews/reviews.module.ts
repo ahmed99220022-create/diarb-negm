@@ -21,14 +21,14 @@ import {
   BadRequestException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, In, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
 import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification, Delivery } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { isOrderReviewComplete, isReviewPromptEligible } from '../review-prompt';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -75,6 +75,7 @@ export class ReviewsService {
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(Delivery) private deliveries: Repository<Delivery>,
+    @InjectDataSource() private ds: DataSource,
   ) {}
 
   /** R64 (D1-1) — owner-only guard (F6): the DB role must be admin —
@@ -99,9 +100,8 @@ export class ReviewsService {
     }
   }
 
-  private async assertOwner(user: AuthedUser) {
-    const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
 
   /** R64 (D1-1) — owner-only hard delete of one review (no delete
@@ -110,7 +110,7 @@ export class ReviewsService {
    *  is recomputed afterwards, so a deleted review stops counting
    *  at once. No status guard. */
   async deleteReview(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'reviews.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Review not found');
     const r = await this.reviews.findOne({ where: { id } });
@@ -176,7 +176,7 @@ export class ReviewsService {
    *  deleteReview — no route permission exists for this maintenance
    *  action) and audit-logged with before/after values. */
   async recomputeVendorRatingForOwner(admin: AuthedUser, vendorId: string) {
-    await this.assertOwner(admin);
+    await this.assertOwner(admin, 'reviews.delete', 'admin.reports');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });

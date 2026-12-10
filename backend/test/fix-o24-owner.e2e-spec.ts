@@ -166,7 +166,7 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
     // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
     // الاختبار يختبر سكوب المالك مش البوابة.
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorAId}/allow-first-listing`, token, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorAId}/grant-trial`, token, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     // Vendor A accepts Vodafone Cash so the customer can pay online and
     // the vendor can confirm the receipt (the approval row under test).

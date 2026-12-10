@@ -174,7 +174,7 @@ describe('f32-api-contract: public ad reads carry no payment evidence', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
     // عشان الاختبار يختبر إخفاء حقول الإيصال مش البوابة.
-    const allow = await patch(`/subscriptions/vendor/${v.id}/allow-first-listing`, owner, { allowed: true });
+    const allow = await post(`/subscriptions/vendor/${v.id}/grant-trial`, owner, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const ad = await post('/ads', vendorTok, {
       vendorId: v.id, package: 'monthly', titleAr: 'إعلان اختبار عقد API',

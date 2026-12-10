@@ -53,7 +53,7 @@ import type { AuthedUser } from '../common';
  *  the phone fallbacks (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayStr } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
 /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
@@ -1303,9 +1303,8 @@ export class CommerceService {
    *  delete ANYTHING, even a confirmed order. The DB role is checked
    *  here (not just the JWT claim, which can be stale) so no custom role
    *  that somehow holds the permission can delete. */
-  private async assertOwner(user: AuthedUser) {
-    const u = await this.users.findOne({ where: { id: user.id } });
-    if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+  private async assertOwner(user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(this.ds, user, granted);
   }
 
   /** R35 courier fix (S9-D8) + R36 (Decision 9) — the ONE full
@@ -2536,6 +2535,9 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
     if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    // تدفق التفعيل: نشاط معلّق/واقف مؤقتًا ما يستقبلش طلبات.
+    try { await this.people.assertVendorActivated(vendor.id); }
+    catch { throw new BadRequestException('النشاط واقف مؤقتًا ومش بيستقبل طلبات دلوقتي'); }
     // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
     // المحل المقفول (خارج الدوام أو في إجازة) ميتطلبش منه خالص:
     // فلتر «فاتح دلوقتي» بيخفيه من نتايج البحث بس، أما الطلب نفسه
@@ -3339,6 +3341,7 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
+    if (actorKind !== 'admin') await this.people.assertVendorActivated(v.id);
     if (o.status !== 'awaiting_payment_confirmation') {
       throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
@@ -4089,7 +4092,7 @@ export class CommerceService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
 
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'orders.delete');
     const o = await this.orders.findOne({ where: { id: orderId }, relations: { items: true } });
     if (!o) throw new NotFoundException('Order not found');
     const orderNumber = o.orderNumber;
@@ -5248,7 +5251,7 @@ export class CommerceService {
    *  Part-B D5: قرارات إيصالات الحجوزات (booking.receipt_*) كانت
    *  مستبعدة — رفض إيصال حجز فعلي لم يظهر في القائمة أبدًا. */
   async receiptRejectReview(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'admin.reports');
     const rows = await this.audit.find({
       where: { action: In(['order.receipt_confirmed', 'order.receipt_rejected', 'booking.receipt_confirmed', 'booking.receipt_rejected']) },
       order: { createdAt: 'DESC' },
@@ -5789,7 +5792,7 @@ export class CommerceService {
   /** تشغيل يدوي لفحص الطلبات المتأخرة (المالك بس — نفس نمط
    *  runStaleBookingExpiry؛ وللاختبارات بدل انتظار 6 ساعات). */
   async runStaleOrderSweep(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'stale_orders.manage');
     return this.sweepStaleOrders();
   }
 
@@ -8721,7 +8724,7 @@ export class CommerceService {
    *  فقط). Deleting frees the slot (the unique index covers
    *  pending/confirmed rows only); the requester is notified. */
   async deleteViewingRequest(user: AuthedUser, id: string) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'viewing.delete');
     if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('Viewing request not found');
@@ -10723,7 +10726,7 @@ export class CommerceService {
    *  owner panel). Same rule, same method — the scheduler path calls
    *  expireStaleAwaitingBookings() directly, without a user. */
   async runStaleBookingExpiry(user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'stale_orders.manage');
     return this.expireStaleAwaitingBookings();
   }
 
@@ -10815,7 +10818,7 @@ export class CommerceService {
   async deleteBooking(bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'bookings.delete');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
     if (!b) throw new NotFoundException('Booking not found');
     await this.bookings.remove(b);
@@ -10843,7 +10846,7 @@ export class CommerceService {
    *  لم يُسند إليها أحد بعد (العرض لا يقلب التوافر)، والمنتهية
    *  حرّرته أصلًا. */
   async deleteDelivery(id: string, user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'deliveries.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Delivery not found');
     const d = await this.deliveries.findOne({ where: { id } });
@@ -10871,7 +10874,7 @@ export class CommerceService {
    *  settled_cash / settled_wallet) تُحذف مباشرة؛ سطور سجل المحفظة
    *  تبقى (المال الذي تحرك فعلًا يظل مسجلًا — مبدأ D5). */
   async deleteRefund(id: string, user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'refunds.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
@@ -10899,7 +10902,7 @@ export class CommerceService {
    *  تنظيف إيصال يتيم). التدقيق لا يحمل أرقام إيصالات ولا مبالغ أبدًا
    *  (D12) — النوع والحالة والروابط فقط. */
   async deleteReceipt(id: string, user: AuthedUser) {
-    await this.assertOwner(user);
+    await this.assertOwner(user, 'receipts.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Payment receipt not found');
     const r = await this.receipts.findOne({ where: { id } });

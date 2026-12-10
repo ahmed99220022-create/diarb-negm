@@ -66,6 +66,8 @@ export type DailyJobReport = {
    *  العمولة اليومي (الحالة ج من مصفوفة الدفع). */
   commissionSettlement?: { period: string; created: number; notified: number; skippedZero: number; skippedExisting: number } | null;
   commissionReminders?: { date: string; reminded: number; escalated: number; skipped: number } | null;
+  /** تدفق التفعيل (2026-12-10): انتقالات تجربة/رسوم مستحقة اليوم. */
+  activationTransitions?: number;
   tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
   errors: string[];
 };
@@ -300,6 +302,12 @@ export class SubscriptionSchedulerService {
         report.commissionReminders = { date: r.date, reminded: r.reminded, escalated: r.escalated, skipped: r.skipped };
       } catch (e: unknown) {
         report.errors.push(`commission-reminders: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      try {
+        const a = await this.people.runActivationSweep(today);
+        report.activationTransitions = a.transitioned;
+      } catch (e: unknown) {
+        report.errors.push(`activation-sweep: ${e instanceof Error ? e.message : String(e)}`);
       }
       // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
       for (const [name, fn] of this.tasks) {

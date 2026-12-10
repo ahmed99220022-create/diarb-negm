@@ -1,0 +1,119 @@
+// تدفق اعتماد/تفعيل التاجر الجديد (أحمد 2026-12-10) — دوال نقية
+// بلا imports عشان اختبارات الوحدة تغطيها (نفس قاعدة
+// subscription-math.ts). الخدمة (people.module) هي اللي بتنفذ
+// الانتقالات والإشعارات؛ هنا القرار بس.
+//
+// المصفوفة عند الاعتماد باختيار «موافق ونطبق عليه الشروط»:
+//   اشتراك 0 + عمولة 0  -> active فورًا + رسالة «تم الموافقة»
+//   اشتراك 0 + عمولة >0 -> pending_agreement (موافقة التاجر تفعّل)
+//   اشتراك >0 (أي عمولة) -> pending_agreement ثم pending_payment
+//                            (موافقة -> دفع -> «تم الاستلام» يفعّل)
+// وباختيار «فترة تجربة»: trial بصلاحيات كاملة، وبانتهائها نفس
+// التدفق، وبلا موافقة/دفع النشاط يقف مؤقتًا (paused_terms).
+
+export type ActivationState =
+  | 'active' | 'pending_agreement' | 'pending_payment' | 'trial' | 'paused_terms';
+
+export interface PendingTerms {
+  kind: 'initial' | 'trial' | 'fee_change';
+  amountMonthly: number;
+  commissionPercent: number;
+  revenueModel: string;
+  effectiveDate: string | null;
+  agreedAt: string | null;
+  paidConfirmedAt: string | null;
+  pausedNotifiedAt?: string | null;
+}
+
+export function normalizePendingTerms(raw: unknown): PendingTerms | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  return {
+    kind: (r.kind === 'trial' || r.kind === 'fee_change') ? r.kind : 'initial',
+    amountMonthly: Number(r.amountMonthly ?? 0) || 0,
+    commissionPercent: Number(r.commissionPercent ?? 0) || 0,
+    revenueModel: String(r.revenueModel ?? 'subscription'),
+    effectiveDate: r.effectiveDate ? String(r.effectiveDate).slice(0, 10) : null,
+    agreedAt: r.agreedAt ? String(r.agreedAt) : null,
+    paidConfirmedAt: r.paidConfirmedAt ? String(r.paidConfirmedAt) : null,
+    pausedNotifiedAt: r.pausedNotifiedAt ? String(r.pausedNotifiedAt) : null,
+  };
+}
+
+/** الشروط صفر/صفر؟ (مفيش موافقة ولا دفع — تفعيل فوري، وصمت الصفر:
+ *  مفيش إشعار دفع أبدًا). */
+export function termsAreZero(t: { amountMonthly: number; commissionPercent: number }): boolean {
+  return !(Number(t.amountMonthly) > 0) && !(Number(t.commissionPercent) > 0);
+}
+
+/** حالة البداية عند الاعتماد بلا تجربة. */
+export function initialActivationState(t: { amountMonthly: number; commissionPercent: number }): ActivationState {
+  return termsAreZero(t) ? 'active' : 'pending_agreement';
+}
+
+/** هل صلاحيات التاجر شغالة دلوقتي؟ التجربة شغالة لحد يوم نهايتها
+ *  شامل؛ وبعدها تقف لحد ما يكمل التدفق. */
+export function activationPowersOn(
+  state: string | null | undefined,
+  trialEndsAt: string | null | undefined,
+  today: string,
+): boolean {
+  const s = state ?? 'active';
+  if (s === 'active') return true;
+  if (s === 'trial') return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
+  return false;
+}
+
+/** انتقال مستحق عند فحص اليوم (كسول في البوابة + المهمة اليومية):
+ *  - تجربة خلصت: صفر/صفر -> active؛ غير كده -> paused_terms
+ *    (إشعار انتهاء بالتفاصيل، والتدفق يكمل من هناك).
+ *  - رسوم جديدة تاريخ تنفيذها وصل ولسه ما اكتملتش (موافقة/دفع)
+ *    والتاجر كان شغال -> paused_terms.
+ *  - رسوم جديدة اكتملت وتاريخها وصل -> 'apply_fee_change'.
+ *  null = مفيش انتقال. */
+export function dueActivationTransition(input: {
+  state: string | null | undefined;
+  trialEndsAt: string | null | undefined;
+  pendingTerms: PendingTerms | null;
+  today: string;
+}): 'trial_expired_active' | 'trial_expired_paused' | 'fee_change_pause' | 'apply_fee_change' | null {
+  const { state, trialEndsAt, pendingTerms: p, today } = input;
+  if (state === 'trial' && trialEndsAt && today > String(trialEndsAt).slice(0, 10)) {
+    if (!p || termsAreZero(p)) return 'trial_expired_active';
+    // وافق ودفع أثناء التجربة خلاص -> يتفعّل، ما يقفش.
+    if (p.agreedAt && (p.amountMonthly <= 0 || p.paidConfirmedAt)) return 'trial_expired_active';
+    return 'trial_expired_paused';
+  }
+  if (p?.kind === 'fee_change' && p.effectiveDate && today >= p.effectiveDate) {
+    const completed = !!p.agreedAt && (p.amountMonthly <= 0 || !!p.paidConfirmedAt);
+    if (completed) return 'apply_fee_change';
+    if (state === 'active' || state === 'trial') return 'fee_change_pause';
+  }
+  return null;
+}
+
+/** بعد ضغطة «موافق»: اشتراك > 0 لسه محتاج دفع وتأكيد مالك،
+ *  غير كده التفعيل/التطبيق يتم (رسوم مستقبلية تتطبق في تاريخها
+ *  ويفضل شغال بالقديم لحدها). */
+export function stateAfterAgreement(input: {
+  pendingTerms: PendingTerms;
+  today: string;
+}): ActivationState {
+  const p = input.pendingTerms;
+  if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
+    // رسوم جديدة لسه تاريخها مجاش: يفضل شغال بالرسوم القديمة
+    // لحد ما يدفع أو التاريخ ييجي (الوقف عند التاريخ بس).
+    if (p.kind === 'fee_change' && p.effectiveDate && input.today < p.effectiveDate) return 'active';
+    return 'pending_payment';
+  }
+  return 'active';
+}
+
+/** نص تفاصيل الشروط بالعربي للإشعارات والواجهة — الصفر ما
+ *  يتقالش كدفع مستحق (صمت الصفر). */
+export function termsDetailsAr(t: { amountMonthly: number; commissionPercent: number }): string {
+  const bits: string[] = [];
+  if (Number(t.amountMonthly) > 0) bits.push(`اشتراك شهري ${Number(t.amountMonthly)} جنيه`);
+  if (Number(t.commissionPercent) > 0) bits.push(`عمولة ${Number(t.commissionPercent)}٪ من المبيعات أونلاين تُدفع نهاية كل شهر`);
+  return bits.length ? bits.join(' + ') : 'من غير اشتراك ولا عمولة';
+}

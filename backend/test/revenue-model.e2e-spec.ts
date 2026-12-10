@@ -116,7 +116,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
     // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
     // الاختبار يختبر العمولة والاشتراك مش البوابة (السماح idempotent).
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
       // Stock MUST be set: a product without stock defaults to 0 and

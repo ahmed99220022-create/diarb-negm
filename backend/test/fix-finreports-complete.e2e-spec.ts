@@ -122,6 +122,7 @@ describe('fix-finance-reports-complete', () => {
       revenueModel: 'commission', commissionPercent: 10,
     });
     expect([200, 201]).toContain(ap.status);
+    await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, vu.token, {});
     const pr = await req('POST', `/vendors/${vendorId}/products`, vu.token, {
       nameAr: 'منتج العمولة', price: 100, stock: 10, categoryId: restCat.id,
     });

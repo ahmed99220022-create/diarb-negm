@@ -633,11 +633,30 @@ export class Vendor {
    *  toggles it back on. A real approval (status 'approved') clears it.
    *  Added by synchronize (default false for all pre-existing rows). */
   @Column({ default: false }) manuallySuspended!: boolean;
-  // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): سماح صريح من
-  // المالك بنشر أول منتج/إعلان/مورد قبل دفع أول اشتراك — بلا سماح،
-  // التاجر الجديد المعتمَد بنموذج فيه اشتراك بمبلغ > 0 لا ينشر شيئًا
-  // حتى يُؤكَّد دفع أول اشتراك (الدفتر هو الحكم، لا هذا الحقل).
+  // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09) — أُلغي
+  // 2026-12-10 وحلّ محله تدفق اعتماد/تفعيل التاجر تحت: مفيش سماح
+  // نشر قبل التفعيل. العمود باقي للتوافق مع الصفوف القديمة بس،
+  // ومفيش مسار بيقرأه كبوابة بعد اليوم.
   @Column({ default: false }) firstListingAllowed!: boolean;
+  /** تدفق اعتماد/تفعيل التاجر الجديد (أحمد 2026-12-10):
+   *  'active' صلاحيات كاملة؛ 'pending_agreement' مستني ضغطة
+   *  «موافق» على الشروط؛ 'pending_payment' وافق ومستني دفع
+   *  الاشتراك + «تم الاستلام» من المالك؛ 'trial' فترة تجربة
+   *  بصلاحيات كاملة لحد trialEndsAt؛ 'paused_terms' وقف مؤقت
+   *  (تجربة خلصت أو تاريخ تنفيذ رسوم عدى بلا موافقة/دفع).
+   *  الافتراضي 'active' لكل الصفوف القديمة — التجار الشغالين
+   *  ما يتوقفوش فجأة عند النشر. Added by synchronize. */
+  @Column({ type: 'varchar', default: 'active' }) activationState!: string;
+  /** نهاية فترة التجربة (YYYY-MM-DD، شامل اليوم ده) أو null. */
+  @Column({ type: 'date', nullable: true }) trialEndsAt?: string | null;
+  @Column({ type: 'int', nullable: true }) trialDays?: number | null;
+  /** الشروط المعلّقة اللي التاجر لازم يوافق عليها (ويدفع لو
+   *  اشتراكها > 0): {kind:'initial'|'trial'|'fee_change',
+   *  amountMonthly, commissionPercent, revenueModel,
+   *  effectiveDate, agreedAt, paidConfirmedAt}. null = مفيش
+   *  شروط معلّقة. jsonb صريح (درس R60). */
+  @Column({ type: 'jsonb', nullable: true }) pendingTerms?: Record<string, unknown> | null;
+  @Column({ type: 'timestamptz', nullable: true }) termsAgreedAt?: Date | null;
   /** بطاقة مهمة المندوب + قفل القبول (أحمد 2026-12-08): وقت تجهيز
    *  الطلب الافتراضي بالدقائق — الطلب يكون جاهزًا بعد هذه المدة من
    *  تأكيد التاجر. يحدده التاجر بنفسه من لوحته (PATCH /vendors/:id/prep)

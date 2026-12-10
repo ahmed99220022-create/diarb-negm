@@ -207,7 +207,7 @@ describe('cars subtypes (Ahmed 2026-12-09)', () => {
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
     // عشان الـ400 في المحاولة بلا دفع يبقى سببه D-05 فعلًا، مش البوابة.
-    const allow = await req('PATCH', `/subscriptions/vendor/${rentalId}/allow-first-listing`, owner, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${rentalId}/grant-trial`, owner, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     // بلا دفع عند الإنشاء -> 400 (D-05 وقت الإنشاء: السعر لازم يبقى
     // سعر الباقة + paidAmount مساوٍ + إيصال + طريقة).

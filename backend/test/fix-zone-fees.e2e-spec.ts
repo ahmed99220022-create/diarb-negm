@@ -122,7 +122,7 @@ async function makeZoneVendor(
   // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
   // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
   // الاختبار يختبر رسوم المناطق مش البوابة.
-  const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true }, base);
+  const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 }, base);
   expect([200, 201]).toContain(allow.status);
   const pd = await req('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, {
     paymentDetails: ZONE_DETAILS,

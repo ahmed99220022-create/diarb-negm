@@ -49,7 +49,7 @@ describe('WhatsappService', () => {
       findOne: jest.fn(async ({ where }: any) => users.find((u) => u.id === where.id) ?? null),
     };
     const sender = jest.fn(async (args: any) => { senderCalls.push(args); return { ok: true, status: 200 }; });
-    svc = new WhatsappService(config, audit, usersRepo, sender as any);
+    svc = new WhatsappService(config, audit, usersRepo, { getRepository: () => usersRepo } as any, sender as any);
   });
 
   afterEach(() => {
@@ -169,7 +169,7 @@ describe('WhatsappService', () => {
     const config: any = fakeConfigRepo(store);
     const audit: any = { create: jest.fn((d: any) => d), save: jest.fn(async (r: any) => r) };
     const usersRepo: any = { findOne: jest.fn(async ({ where }: any) => users.find((u) => u.id === where.id) ?? null) };
-    const failing = new WhatsappService(config, audit, usersRepo, (async () => { throw new Error('boom'); }) as any);
+    const failing = new WhatsappService(config, audit, usersRepo, { getRepository: () => usersRepo } as any, (async () => { throw new Error('boom'); }) as any);
     await failing.enable(owner);
     const r: any = await failing.sendNotification('cust-1', 'عنوان', 'نص');
     expect(r.ok).toBe(false);

@@ -4,6 +4,7 @@
 // overwritten. Unit-level: AdminService with stub repositories
 // (no DB, no HTTP).
 import { AdminService } from './admin.module';
+import { User } from '../entities';
 
 const ADMIN_ID = '00000000-0000-4000-8000-000000000001';
 const TARGET_ID = '00000000-0000-4000-8000-000000000002';
@@ -46,7 +47,7 @@ function makeService(rowsById: Map<string, Row>) {
   };
   // F32: AdminService now takes PushService first and notifyUser writes
   // the bell row through the shared DataSource — stub both.
-  const ds = { getRepository: jest.fn(() => notifications) };
+  const ds = { getRepository: jest.fn((e: unknown) => (e === User ? users : notifications)) };
   const svc = new AdminService(
     {} as never, {} as never, users as never, {} as never, {} as never, audit as never,
     {} as never, {} as never, {} as never, {} as never, ds as never,

@@ -107,7 +107,7 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // البذري لم يدفع اشتراكًا بعد — المالك يسمح له بالنشر الأول
     // عشان الاختبار يختبر رسم النشر مش البوابة.
-    const allow = await req('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const title = `شقة اختبار بلا رسم R35 ${Date.now()}`;
 

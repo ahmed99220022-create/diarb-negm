@@ -52,6 +52,7 @@ function makeSvc(opts: {
     repos.audit as any,
     {} as any, // F32: notifications repo (submitReview notify)
     repos.deliveries as any, // order-anything: deliveries repo
+    { getRepository: () => repos.users } as any, // ds (تفويض كامل)
   );
   return { svc, repos, qb, vendorUpdate, auditSave };
 }

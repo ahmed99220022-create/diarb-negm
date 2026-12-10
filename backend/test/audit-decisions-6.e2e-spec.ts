@@ -155,6 +155,7 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     });
     expect([200, 201]).toContain(appr.status);
     const ownerTok = await login(owner.phone);
+    await req('POST', `/subscriptions/vendor/${body.id}/agree-terms`, ownerTok, {});
     const pd = await req('PATCH', `/vendors/${body.id}/payment-details`, ownerTok, {
       paymentDetails: { instapay: 'ad6@instapay', instapayName: 'محمد أحمد علي حسن', wallets: { vodafone: '01001234567' }, walletNames: { vodafone: 'محمد أحمد علي حسن' } },
     });
@@ -185,7 +186,7 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
     // «ادفع الاشتراك الأول قبل النشر»: التاجر البذري لم يدفع بعد —
     // نفس سماح المالك في three-changes beforeAll، عشان الاختبار
     // يقيس حارس D-16-01 مش بوابة الاشتراك.
-    const allow = await req('PATCH', `/subscriptions/vendor/${estate.id}/allow-first-listing`, admin, { allowed: true });
+    const allow = await req('POST', `/subscriptions/vendor/${estate.id}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
     const ownerTok = await seedLogin('01000000010'); // owner2 مالك العقارات
     const res = await makeProduct(ownerTok, estate.id, 250000, estateCat.id);
