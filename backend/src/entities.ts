@@ -940,6 +940,12 @@ export class Order {
    *  الإلغاء/الدفع/الاكتمال يخرج الطلب من قاعدة «متأخر» فيوقف
    *  التذكير وحده. Added by synchronize (NULL/0 للصفوف السابقة). */
   @Column({ type: 'timestamptz', nullable: true }) staleRemindedAt?: Date | null;
+  /** F32 delivery (restored 2026-12-10) — automatic rating prompt:
+   *  stamped when the customer submits the vendor review FROM this
+   *  delivered order's prompt, so the prompt shows once per order.
+   *  A later delivered order prompts again and updates the same
+   *  single Review row. Added by synchronize (NULL for old rows). */
+  @Column({ type: 'timestamptz', nullable: true }) reviewSubmittedAt?: Date | null;
   @Column({ default: 0 }) staleReminderCount!: number;
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) refundAmount?: number | null;
   @Column({ nullable: true }) refundReason?: string;

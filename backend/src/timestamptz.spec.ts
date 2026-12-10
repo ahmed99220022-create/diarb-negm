@@ -72,7 +72,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // 2026-12-09 per Ahmed «شيلها من الكود»), + 3 for the monthly
     // commission statement (CommissionStatement.createdAt/updatedAt/
     // escalatedAt — كشف العمولة الشهري، أحمد 2026-12-09) = 176.
-    expect(timestamptz).toBe(176);
+    // + 1 for the restored F32 delivery rating prompt
+    // (Order.reviewSubmittedAt) = 177.
+    expect(timestamptz).toBe(177);
     await ds.destroy().catch(() => undefined);
   });
 });
