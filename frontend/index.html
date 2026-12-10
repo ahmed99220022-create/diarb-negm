@@ -2488,7 +2488,7 @@ var searchOpenNowOnly = false;
 var vendorTab = 'products';
 var adminTab = 'dash';
 var editingProd = null;
-function enterApp(){ document.getElementById('splash').classList.add('hide'); window.scrollTo(0,0); }
+function enterApp(){ document.getElementById('splash').classList.add('hide'); window.scrollTo(0,0); /* رابط عميق متشارك (#cat/cars): بعد شاشة البداية وجّه للهاش المطلوب بدل الرئيسية */ try{ if(typeof applyNavHash==='function') applyNavHash(true); }catch(e){} }
 function setRole(r){
   try{ closeModal(); }catch(e){}
   if(r === 'vendor') VENDOR_AS_CUSTOMER = false;
@@ -2689,7 +2689,10 @@ function doSearch(){
 function quickSearch(q){ saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState(); window.scrollTo(0,0); }
 /* D6: history integration — كل تنقّل يدفع حالة للمتصفح، فيرجع زر «رجوع»
    بين صفحات التطبيق بدل الخروج منه. التبويبات وتبديلات الأدوار/اللوحات
-   ليست تنقّلًا فلا تدفع حالة. عند التحميل يُتجاهل الهاش (لا تغيير في سلوك الفتح). */
+   ليست تنقّلًا فلا تدفع حالة. عند الفتح على رابط عميق متشارك
+   (#cat/cars مثلًا) يُوجَّه للهاش المطلوب بعد شاشة البداية
+   (applyNavHash من enterApp) — قبل كده كان الهاش يُتجاهل فتظهر
+   الرئيسية والـ URL لسه #cat/cars (فحص حي 2026-12-10 على 0fc6475). */
 function navHash(){
   try{
     if(!view) return '#home';
@@ -2704,6 +2707,43 @@ function navHash(){
 function pushNavState(){
   try{ history.pushState({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
 }
+/* عكس navHash: هاش الرابط المتشارك -> view. هاش فاضي/غير معروف = null
+   (لا توجيه، سلوك الفتح العادي). */
+function parseNavHash(h){
+  try{
+    h = String(h || '');
+    if(h.charAt(0) === '#') h = h.slice(1);
+    if(!h) return null;
+    if(h === 'home') return {page:'home', cat:null, biz:null, q:''};
+    var m = h.match(/^cat\/(.+)$/);
+    if(m) return {page:'cat', cat:decodeURIComponent(m[1]), biz:null, q:''};
+    m = h.match(/^biz\/(.+)$/);
+    if(m) return {page:'biz', biz:decodeURIComponent(m[1]), cat:null, q:''};
+    m = h.match(/^search\?q=(.*)$/);
+    if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
+    if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
+    if(h === 'mine') return {page:'mine', cat:null, biz:null, q:''};
+    return null;
+  }catch(e){ return null; }
+}
+/* تطبيق هاش الرابط الحالي على الـ view (فتح مباشر/إعادة تحميل/لصق
+   رابط أثناء التشغيل). replace=true يربط الحالة بالدخول الحالي في
+   التاريخ بدل دفع دخول جديد، فزر «رجوع» يفضل سليم. */
+function applyNavHash(replace){
+  try{
+    var v = parseNavHash(location.hash);
+    if(!v) return false;
+    if(v.page === 'cat'){ try{ if(typeof S !== 'undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){} }
+    view = v;
+    render();
+    try{ history[replace ? 'replaceState' : 'pushState']({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+    window.scrollTo(0,0);
+    return true;
+  }catch(e){ return false; }
+}
+window.addEventListener('hashchange', function(){
+  try{ if(location.hash && location.hash !== '#' && navHash() !== location.hash) applyNavHash(true); }catch(e){}
+});
 window.addEventListener('popstate', function(ev){
   try{
     var st = ev.state;
