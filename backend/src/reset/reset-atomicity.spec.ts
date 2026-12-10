@@ -207,7 +207,7 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
   it('concurrent demoSeed: the second call is refused 409 while the first runs (WGF2 GAP-1 guard)', async () => {
     const h = makeHarness();
     const first = h.svc.demoSeed(ADMIN);
-    await expect(h.svc.demoSeed(ADMIN)).rejects.toThrow('already in progress');
+    await expect(h.svc.demoSeed(ADMIN)).rejects.toThrow('في بذر تجريبي شغال دلوقتي');
     // The first (mock-backed) seed fails for lack of categories — that
     // is the harness, not the guard: the flag must clear so a later
     // seed can run again.

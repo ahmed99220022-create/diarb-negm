@@ -222,7 +222,7 @@ describe('role permissions — matrix save must not strip invisible powers', () 
   });
   it('an invalid map still throws instead of silently dropping', () => {
     expect(() => mergeRolePermissionsFromMap([], { 'foo.view': { r: 1 } }))
-      .toThrow(/not grantable/);
+      .toThrow(/ماينفعش تتاخد لدور مخصص/);
   });
   it('an explicit empty map clears the role (same contract as permsOf)', () => {
     expect(mergeRolePermissionsFromMap(
@@ -243,7 +243,7 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       'foo.view', 'orders.execute', 'payments.frobnicate',
     ]) {
       expect(isGrantablePermission(bad)).toBe(false);
-      expect(() => normalizeRolePermissions([bad])).toThrow(/not grantable/);
+      expect(() => normalizeRolePermissions([bad])).toThrow(/ماينفعش تتاخد لدور مخصص/);
     }
   });
   it('the editor map path accepts granted admin.* (تفويض كامل)', () => {
@@ -306,7 +306,7 @@ describe('role permissions — R35 whitelist (D-65)', () => {
     }
     for (const bad of ['budget.frobnicate', 'expenses.frobnicate', 'budget.view2']) {
       expect(isGrantablePermission(bad)).toBe(false);
-      expect(() => normalizeRolePermissions([bad])).toThrow(/not grantable/);
+      expect(() => normalizeRolePermissions([bad])).toThrow(/ماينفعش تتاخد لدور مخصص/);
     }
   });
   it('every seeded staff-role code and every guard code is grantable', () => {
