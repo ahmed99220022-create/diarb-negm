@@ -1971,6 +1971,9 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const admin = await ownerTokenB();
     const ap = await reqB('POST', `/vendors/${vendorId}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
     expect([200, 201]).toContain(ap.status);
+    // بوابة «ادفع الأول» (أحمد 2026-12-09): السماح بالنشر الأول قبل الدفع.
+    const allow = await reqB('PATCH', `/subscriptions/vendor/${vendorId}/allow-first-listing`, admin, { allowed: true });
+    expect(allow.status).toBe(200);
     const pd = await reqB('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, { paymentDetails: R64_DETAILS });
     expect(pd.status).toBe(200);
     const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, {
@@ -2630,6 +2633,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       lat: 30.751545, lng: 31.457491});
       expect([200, 201]).toContain(v.status);
       await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
+      await freq('PATCH', `/subscriptions/vendor/${v.body.id}/allow-first-listing`, admin, { allowed: true });
       const bucketPath = `product/${owner.id}/test.jpg`;
       const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
       const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, {

@@ -9762,7 +9762,6 @@ _r35_near_time = _r35_near_dt.strftime("%H:%M")
 s, _r35_bk_near = call("POST", "/bookings/service", customer, {
     "vendorId": _hsv1["id"], "productId": _svc_prod["id"], "date": _r35_near_date,
     "timeSlot": _r35_near_time, "paymentMethod": "vodafone_cash"})
->>>>>>> d8f0b0b (F32 bookings-deep: Cairo-time refunds, orphan product leg, unresolvable-refund review)
 assert s in (200, 201), f"R35 near service booking -> {s} {_r35_bk_near}"
 s, _r35_mp2 = call("POST", f"/bookings/{_r35_bk_near['id']}/mark-paid", customer, {"receiptNumber": _r15_receipt()})
 assert s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", f"R35 mark-paid 2 -> {s} {_r35_mp2}"
@@ -9917,7 +9916,7 @@ check("R35 FE vendor quotes a price on a request; customer chooses a quote (D-46
       and _r35_has("chooseQuote", "homesvcExtraHTML")
       and not _r35_has("matchAr(pName, type)", "submitSvcRequest"))
 check("R35 FE news syncs from the server; save/delete are server-first (D-44)",
-      _r35_has("apiGet('/news')", "w4SyncNews") and _r35_has("dnCreatePost('/news'", "saveNews")
+      _r35_has("apiGet(_adminNews ? '/news/admin' : '/news')", "w4SyncNews") and _r35_has("dnCreatePost('/news'", "saveNews")
       and _r35_has("apiDelete('/news/'", "deleteNews") and _r35_has("w4SyncNews", "w3RefreshAll"))
 check("R35 FE mobile-repair services get a booking picker (D-27)",
       _r35_has("openMobSvcBooking", "w8RequestService") and _r35_has("function openMobSvcBooking"))

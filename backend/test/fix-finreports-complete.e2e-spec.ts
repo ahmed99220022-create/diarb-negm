@@ -247,7 +247,7 @@ describe('fix-finance-reports-complete', () => {
     expect(sumField(d.byVendor, 'subscription')).toBe(Number(t.subscription));
     expect(sumField(d.byVendor, 'commissionPaid')).toBe(Number(t.commissionSettled));
     // سطرا النوعين يحملان subKind الصحيح.
-    const commLine = (d.lines as any[]).find((l) => l.kind === 'subscription' && l.subKind === 'commission');
+    const commLine = (d.lines as any[]).find((l) => l.kind === 'commission' && l.subKind === 'commission');
     expect(commLine).toBeTruthy();
     expect(commLine.status).toBe('عمولة مسددة');
     expect(Number(commLine.gross)).toBe(commissionPaidAmount);
