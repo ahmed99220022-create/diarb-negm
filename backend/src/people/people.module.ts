@@ -1403,16 +1403,33 @@ export class PeopleService {
     const nameById = new Map(users.map((u) => [u.id, u.fullName]));
     return rows.map((r) => this.invitationView(r, nameById.get(r.inviteeUserId) ?? null, vendor.nameAr));
   }
-  /** صاحب النشاط يلغي دعوة معلّقة، ويوصل المدعو إشعار بالإلغاء. */
+  /** R2-D201 — اسم حالة الدعوة بالعربي لرسالة التعارض (لا كلمة
+   *  إنجليزية خام في وجه المستخدم). */
+  private invitationStatusAr(status: string): string {
+    return { pending: 'معلّقة', accepted: 'مقبولة', rejected: 'مرفوضة', cancelled: 'ملغية' }[status] ?? status;
+  }
+  private invitationConflict(inv: VendorTeamInvitation): ConflictException {
+    return new ConflictException(
+      `الدعوة دي ${this.invitationStatusAr(inv.status)} خلاص — الرد والإلغاء للدعوة المعلّقة بس، ومفيش إجراء تاني عليها`);
+  }
+  /** صاحب النشاط يلغي دعوة معلّقة، ويوصل المدعو إشعار بالإلغاء.
+   *  R2-D201: الانتقال pending→cancelled ذرّي داخل معاملة تقفل صف
+   *  الدعوة — إلغاء وقبول متزامنان لا ينجحان معًا أبدًا؛ الخاسر 409
+   *  عربي واضح، وإشعار الإلغاء يطلع مرة واحدة من الفائز بعد الالتزام. */
   async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
     const vendor = await this.vendorOwnerOrAdmin(vendorId, user);
     if (!UUID_RE.test(invitationId)) throw new NotFoundException('Invitation not found');
-    const inv = await this.invitations.findOne({ where: { id: invitationId, vendorId: vendor.id } });
-    if (!inv) throw new NotFoundException('Invitation not found');
-    if (inv.status !== 'pending') throw new ConflictException(`الدعوة ${inv.status} — الإلغاء للمعلّقة بس`);
-    inv.status = 'cancelled';
-    inv.respondedAt = new Date();
-    await this.invitations.save(inv);
+    const inv = await this.ds.transaction(async (tx) => {
+      const row = await tx.findOne(VendorTeamInvitation, {
+        where: { id: invitationId, vendorId: vendor.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!row) throw new NotFoundException('Invitation not found');
+      if (row.status !== 'pending') throw this.invitationConflict(row);
+      row.status = 'cancelled';
+      row.respondedAt = new Date();
+      return tx.save(row);
+    });
     await this.notify(inv.inviteeUserId, 'team_invitation', 'أُلغيت دعوة انضمام',
       `ألغى نشاط «${vendor.nameAr}» دعوة انضمامك لفريقه.`,
       { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, senderName: vendor.nameAr });
@@ -1432,67 +1449,126 @@ export class PeopleService {
   /** المدعو يقبل أو يرفض. القبول وحده هو اللي يفعّل: صف فريق
    *  بالدور والصلاحيات المعروضة، وللمندوب ربط انتمائه بالشركة
    *  (إنشاء سجل بانتظار اعتماد المالك لو بلا سجل — إقرار GPS
-   *  إقراره هو). الرفض/القبول يوصلا صاحب النشاط إشعارًا. */
+   *  إقراره هو). الرفض/القبول يوصلا صاحب النشاط إشعارًا.
+   *
+   *  R2-D201 (تزامن): الانتقال pending→accepted/rejected ذرّي.
+   *  معاملة واحدة تقفل صف الدعوة (FOR UPDATE) وتتحقق من الحالة
+   *  داخل القفل، وكل الآثار (صف الفريق، ربط المندوب، سجل
+   *  التدقيق) داخل نفس المعاملة — قبولات متزامنة لنفس الدعوة:
+   *  واحد بس ينجح، والباقي 409 عربي واضح (لا 500 ولا نجاح
+   *  مكرر). قفل استشاري على المدعو يسلّسل قبوله لدعوات مختلفة
+   *  في نفس اللحظة فلا يتكرر صف الفريق ولا سجل المندوب. إشعارات
+   *  القبول/الرفض تطلع بعد التزام المعاملة ومن الفائز وحده —
+   *  إشعار قبول واحد بالظبط مهما تزامنت النقرات. تعارض ربط
+   *  المندوب بشركة تانية يفضل 409 والدعوة معلّقة (المعاملة
+   *  تتراجع كلها). */
   async respondInvitation(invitationId: string, user: AuthedUser, accept: boolean) {
     if (!UUID_RE.test(invitationId)) throw new NotFoundException('Invitation not found');
-    const inv = await this.invitations.findOne({ where: { id: invitationId } });
-    if (!inv) throw new NotFoundException('Invitation not found');
-    if (inv.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
-    if (inv.status !== 'pending') throw new ConflictException(`الدعوة ${inv.status} — الرد للمعلّقة بس`);
-    const vendor = await this.vendors.findOne({ where: { id: inv.vendorId } });
+    // قراءة تمهيدية بلا قفل: لمعرفة النشاط والدور وتجهيز سجل
+    // الشركة (للمندوب) قبل المعاملة — الحكم النهائي على الحالة
+    // والملكية داخل المعاملة على الصف المقفول.
+    const pre = await this.invitations.findOne({ where: { id: invitationId } });
+    if (!pre) throw new NotFoundException('Invitation not found');
+    if (pre.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
+    const vendor = await this.vendors.findOne({ where: { id: pre.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
-    const me = await this.users.findOne({ where: { id: user.id } });
-    if (!accept) {
-      inv.status = 'rejected';
+    const company = accept && pre.role === 'courier'
+      ? await this.ensureDeliveryCompanyForVendor(vendor)
+      : null;
+
+    const outcome = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [`team-invitation-respond:${user.id}`]);
+      const inv = await tx.findOne(VendorTeamInvitation, {
+        where: { id: invitationId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!inv) throw new NotFoundException('Invitation not found');
+      if (inv.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
+      if (inv.status !== 'pending') throw this.invitationConflict(inv);
+      const me = await tx.findOne(User, { where: { id: user.id } });
+      if (!accept) {
+        inv.status = 'rejected';
+        inv.respondedAt = new Date();
+        await tx.save(inv);
+        await tx.save(tx.create(AuditLog, {
+          actorId: user.id, action: 'vendor_team.invitation_rejected',
+          resourceType: 'vendor_team_invitation', resourceId: inv.id,
+          details: { vendorId: vendor.id, role: inv.role },
+        }));
+        return { inv, me, courier: null as Courier | null, courierCreated: false, teamRow: null as VendorTeamMember | null, permissions: [] as string[] };
+      }
+      // القبول: للمندوب إعادة فحص الربط لحظة القبول على صف مقفول
+      // (ممكن يكون ارتبط بشركة تانية بعد الدعوة) — التعارض 409
+      // والمعاملة تتراجع فالدعوة تفضل معلّقة.
+      let courier: Courier | null = null;
+      let courierCreated = false;
+      if (inv.role === 'courier') {
+        const existing = await tx.findOne(Courier, {
+          where: { userId: user.id },
+          lock: { mode: 'pessimistic_write' },
+        });
+        if (existing) {
+          if (existing.companyId && existing.companyId !== company!.id) {
+            throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+          }
+          if (!existing.companyId && existing.company?.trim()
+            && existing.company.trim().toLowerCase() !== company!.name.trim().toLowerCase()) {
+            throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+          }
+          if (existing.status === 'suspended') {
+            throw new ConflictException('المندوب موقوف من مالك المنصة — الدعوة ما تلغيش الإيقاف');
+          }
+          existing.companyId = company!.id;
+          existing.company = company!.name;
+          existing.affiliationSource = 'company';
+          if (existing.status === 'rejected') existing.status = 'pending_approval';
+          courier = await tx.save(existing);
+        } else {
+          courier = await tx.save(tx.create(Courier, {
+            userId: user.id, coverageAreas: [], status: 'pending_approval',
+            company: company!.name, companyId: company!.id, affiliationSource: 'company',
+            gpsAcknowledged: false,
+          }));
+          courierCreated = true;
+        }
+      }
+      const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
+      let teamRow = await tx.findOne(VendorTeamMember, {
+        where: { vendorId: vendor.id, userId: user.id },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (teamRow) {
+        teamRow.role = inv.role;
+        teamRow.permissions = permissions;
+        teamRow.status = 'active';
+        teamRow = await tx.save(teamRow);
+      } else {
+        teamRow = await tx.save(tx.create(VendorTeamMember, {
+          vendorId: vendor.id, userId: user.id, role: inv.role,
+          permissions, status: 'active', addedBy: inv.invitedBy,
+        }));
+      }
+      inv.status = 'accepted';
       inv.respondedAt = new Date();
-      await this.invitations.save(inv);
+      await tx.save(inv);
+      await tx.save(tx.create(AuditLog, {
+        actorId: user.id, actorName: me?.fullName ?? null,
+        action: 'vendor_team.invitation_accepted', resourceType: 'vendor_team_invitation',
+        resourceId: inv.id, resourceName: vendor.nameAr,
+        details: { vendorId: vendor.id, role: inv.role, permissions, courierId: courier?.id ?? null, courierCreated },
+      }));
+      return { inv, me, courier, courierCreated, teamRow, permissions };
+    });
+
+    // الإشعارات بعد الالتزام، من الفائز وحده — مرة واحدة بالظبط.
+    const { inv, me, courier, courierCreated, teamRow } = outcome;
+    if (!accept) {
       await this.notify(vendor.ownerId, 'team_invitation', 'رُفضت دعوة انضمام',
         `رفض «${me?.fullName ?? 'العميل'}» دعوة الانضمام لفريق نشاط «${vendor.nameAr}» بدور «${inv.role}».`,
         { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
-      await this.audit.save(this.audit.create({
-        actorId: user.id, action: 'vendor_team.invitation_rejected',
-        resourceType: 'vendor_team_invitation', resourceId: inv.id,
-        details: { vendorId: vendor.id, role: inv.role },
-      }));
       return this.invitationView(inv, me?.fullName ?? null, vendor.nameAr);
     }
-    // القبول: للمندوب إعادة فحص الربط لحظة القبول (ممكن يكون ارتبط
-    // بشركة تانية بعد الدعوة) — التعارض 409 والدعوة تفضل معلّقة.
-    let courier: Courier | null = null;
-    let courierCreated = false;
-    if (inv.role === 'courier') {
-      const { company, courier: existing } = await this.assertCourierAttachable(vendor, me!);
-      if (existing) {
-        existing.companyId = company.id;
-        existing.company = company.name;
-        existing.affiliationSource = 'company';
-        if (existing.status === 'rejected') existing.status = 'pending_approval';
-        courier = await this.couriers.save(existing);
-      } else {
-        courier = await this.couriers.save(this.couriers.create({
-          userId: user.id, coverageAreas: [], status: 'pending_approval',
-          company: company.name, companyId: company.id, affiliationSource: 'company',
-          gpsAcknowledged: false,
-        }));
-        courierCreated = true;
-      }
-    }
-    const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
-    let teamRow = await this.team.findOne({ where: { vendorId: vendor.id, userId: user.id } });
-    if (teamRow) {
-      teamRow.role = inv.role;
-      teamRow.permissions = permissions;
-      teamRow.status = 'active';
-      teamRow = await this.team.save(teamRow);
-    } else {
-      teamRow = await this.team.save(this.team.create({
-        vendorId: vendor.id, userId: user.id, role: inv.role,
-        permissions, status: 'active', addedBy: inv.invitedBy,
-      }));
-    }
-    inv.status = 'accepted';
-    inv.respondedAt = new Date();
-    await this.invitations.save(inv);
     await this.notify(vendor.ownerId, 'team_invitation', 'قُبلت دعوة انضمام',
       `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${inv.role}» وبقى تابعًا له.`,
       { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
@@ -1503,18 +1579,12 @@ export class PeopleService {
           ? `قبلت دعوة شركة «${vendor.nameAr}» وبقيت مندوبًا تابعًا لها. أكمل بيانات التوصيل (إقرار الموقع GPS ووسيلة النقل ومناطق التغطية) وانتظر اعتماد مالك المنصة، وبعدها توصلك مهام التوصيل وإشعاراتها زي أي مندوب.`
           : `قبلت دعوة شركة «${vendor.nameAr}» وبقيت مندوبًا تابعًا لها — انتماؤك الظاهر بقى باسمها، ومهامك وإشعاراتك زي ما هي.`)
         : `قبلت دعوة نشاط «${vendor.nameAr}» وبقيت عضوًا في فريقه بدور «${inv.role}».`,
-      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role: inv.role, courierId: courier?.id ?? null, teamMemberId: teamRow.id, senderName: vendor.nameAr, actorId: vendor.ownerId });
+      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role: inv.role, courierId: courier?.id ?? null, teamMemberId: teamRow!.id, senderName: vendor.nameAr, actorId: vendor.ownerId });
     if (inv.role === 'courier' && (courierCreated || courier?.status === 'pending_approval')) {
       await this.notifyAdmins('courier', 'طلب انضمام مسؤول توصيل جديد',
         `قبل «${me?.fullName ?? 'المندوب'}» دعوة شركة «${vendor.nameAr}» مندوبًا تابعًا لها — راجع طلبه وفعّل حسابه`,
         { courierId: courier?.id, actionKind: 'courier_approval', customerId: user.id, customerName: me?.fullName ?? null, userId: user.id });
     }
-    await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: me?.fullName ?? null,
-      action: 'vendor_team.invitation_accepted', resourceType: 'vendor_team_invitation',
-      resourceId: inv.id, resourceName: vendor.nameAr,
-      details: { vendorId: vendor.id, role: inv.role, permissions, courierId: courier?.id ?? null, courierCreated },
-    }));
     return {
       ...this.invitationView(inv, me?.fullName ?? null, vendor.nameAr),
       courier: courier ? this.courierView(courier) : null,

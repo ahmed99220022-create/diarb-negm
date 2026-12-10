@@ -824,6 +824,15 @@ export class CreateOrderDto {
    *  and keeps the balance for later. The delivery fee is cash on
    *  delivery and is never covered by wallet credit. */
   @IsOptional() @IsBoolean() useWalletCredit?: boolean;
+  /** R2-OBS-DOUBLE-SUBMIT — مفتاح idempotency لنية الشراء هذه:
+   *  العميل يولّد مفتاحًا واحدًا لكل نية شراء (لكل نشاط داخل
+   *  عملية الشراء) ويعيد إرساله كما هو عند النقر المزدوج أو
+   *  إعادة المحاولة بعد انقطاع الرد؛ نية جديدة = مفتاح جديد.
+   *  الخادم يعيد الطلب الأصلي عند تكرار نفس المفتاح لنفس
+   *  العميل بدل إنشاء طلب ثانٍ — متزامنًا كان الإرسال أم
+   *  متتاليًا، توصيلًا كان أم استلامًا. اختياري للتوافق مع
+   *  العملاء القدامى (يحميهم deliveryGroupId للتوصيل). */
+  @IsOptional() @IsString() idempotencyKey?: string;
 }
 /** «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل (مقترح المميزات (ب)
  *  فكرة 1): العميل يكتب اللي عاوزه + اسم المحل/المكان؛ بلا vendorId
@@ -838,6 +847,8 @@ export class CreateOpenRequestDto {
   /** R61 — موبايل المستلم لهذا الطلب (اختياري؛ لازم موبايل مصري
    *  صالح لو اتبعت، زي createOrder). */
   @IsOptional() @IsString() deliveryPhone?: string;
+  /** R2-OBS-DOUBLE-SUBMIT — نفس عقد idempotencyKey في CreateOrderDto. */
+  @IsOptional() @IsString() idempotencyKey?: string;
 }
 /** «اطلب أي حاجة» — المندوب يسجّل المبلغ اللي دفعه فعلًا من جيبه
  *  عند الشراء (+ صورة إيصال المحل اختياريًا). المبلغ يظهر للعميل
@@ -2528,11 +2539,42 @@ export class CommerceService {
   }
 
   // ---------------- ORDERS ----------------
+  /** R2-OBS-DOUBLE-SUBMIT — تطبيع مفتاح idempotency والتحقق من
+   *  شكله: فارغ/غائب = بلا مفتاح (null)؛ شكل غير صالح = 400 عربي
+   *  صريح بدل تخزين مفتاح لا يمكن الوثوق به. */
+  private normalizeIdempotencyKey(raw: unknown): string | null {
+    if (raw === undefined || raw === null || String(raw).trim() === '') return null;
+    const key = String(raw).trim();
+    if (!/^[A-Za-z0-9._:-]{8,128}$/.test(key)) {
+      throw new BadRequestException('مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق');
+    }
+    return key;
+  }
+  /** R2-OBS-DOUBLE-SUBMIT — طلب سابق بنفس مفتاح نية الشراء لنفس
+   *  العميل، إن وجد. إعادة استخدام المفتاح لنشاط مختلف ليست
+   *  إعادة إرسال بل خطأ عميل: 409 عربي صريح ولا طلب جديد. */
+  private async priorOrderByIdempotencyKey(userId: string, key: string, vendorId: string | null) {
+    const prior = await this.orders.findOne({ where: { userId, idempotencyKey: key } });
+    if (prior && (prior.vendorId ?? null) !== vendorId) {
+      throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
+    }
+    return prior;
+  }
+
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    // R2-OBS-DOUBLE-SUBMIT: إعادة إرسال نية شراء وصلت قبل كده
+    // ترجع الطلب الأصلي فورًا — قبل فحوص الإغلاق/التفعيل، فلا
+    // يتحول نجاح سابق لخطأ لأن المحل قفل بعدها. الفحص الحاسم
+    // ضد التزامن داخل معاملة الإنشاء تحت قفل استشاري (تحت).
+    const idemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
+    if (idemKey) {
+      const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, vendor.id);
+      if (prior) return this.getOrder(prior.id, user);
+    }
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
@@ -2749,31 +2791,46 @@ export class CommerceService {
     }
     const finalDeliveryFee = groupLegFee ?? deliveryFee;
 
-    // Finish-32 edge-cases (duplicate submits): a replayed checkout —
-    // double-click / double-tap on «تأكيد الطلبات», or a retried POST
-    // whose first attempt already landed — re-sends the SAME
-    // deliveryGroupId for the same customer + vendor. The frontend
-    // generates one group id per checkout modal (not per submit) and
-    // guards the button, but the server is the last line of defence:
-    // return the ORIGINAL order instead of creating a second one
-    // (same idempotent-replay contract as confirmPayment/refundOrder).
-    // Cancelled orders don't count — a re-order after a cancellation
-    // is a genuinely new order, and it gets a fresh group id anyway.
-    if (dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup') {
-      const prior = await this.orders.findOne({
-        where: {
-          deliveryGroupId: dto.deliveryGroupId.trim(),
-          userId: user.id,
-          vendorId: vendor.id,
-        },
-        order: { createdAt: 'DESC' },
-      });
-      if (prior && prior.status !== 'cancelled') {
-        return this.getOrder(prior.id, user);
+    // Finish-32 edge-cases (duplicate submits) + R2-OBS-DOUBLE-SUBMIT:
+    // a replayed checkout — double-click / double-tap on «تأكيد
+    // الطلبات», or a retried POST whose first attempt already
+    // landed — re-sends the SAME idempotencyKey (per purchase
+    // intent, delivery AND pickup) and/or the SAME deliveryGroupId
+    // for the same customer + vendor. The server is the last line
+    // of defence: return the ORIGINAL order instead of creating a
+    // second one. The check that matters runs INSIDE the creation
+    // transaction under advisory locks keyed by the intent, so two
+    // CONCURRENT submits serialise: the loser blocks on the lock,
+    // then sees the winner's committed order and replays it — no
+    // duplicate order, no second stock decrement, no second
+    // notification. A different key/group is a genuinely new order
+    // (two legitimate consecutive orders are never blocked).
+    // Cancelled orders don't count for the GROUP guard — a re-order
+    // after a cancellation is a genuinely new order with a fresh
+    // group id anyway; the idempotency KEY always replays its
+    // original order (a new intent must mint a new key).
+    const groupId = dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null;
+    const created = await this.ds.transaction(async (tx) => {
+      if (idemKey) {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`order-idem:${user.id}:${idemKey}`]);
+        const prior = await tx.findOne(Order, { where: { userId: user.id, idempotencyKey: idemKey } });
+        if (prior) {
+          if ((prior.vendorId ?? null) !== vendor.id) {
+            throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
+          }
+          return { order: prior, replayed: true };
+        }
       }
-    }
-
-    const order = await this.ds.transaction(async (tx) => {
+      if (groupId) {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`order-group:${user.id}:${vendor.id}:${groupId}`]);
+        const prior = await tx.findOne(Order, {
+          where: { deliveryGroupId: groupId, userId: user.id, vendorId: vendor.id },
+          order: { createdAt: 'DESC' },
+        });
+        if (prior && prior.status !== 'cancelled') return { order: prior, replayed: true };
+      }
       let subtotal = 0;
       const items: OrderItem[] = [];
       for (const it of dto.items) {
@@ -2868,7 +2925,8 @@ export class CommerceService {
         discount: coupon ? computeCouponDiscount(coupon, subtotal) : 0,
         couponCode: coupon ? coupon.code : null,
         total: coupon ? subtotal - computeCouponDiscount(coupon, subtotal) : subtotal,
-        deliveryGroupId: dto.deliveryGroupId?.trim() ? dto.deliveryGroupId.trim() : null,
+        deliveryGroupId: groupId,
+        idempotencyKey: idemKey,
         notes: dto.notes, place: effectivePlace,
         rxImageDataUrl,        items,
       });
@@ -2892,8 +2950,23 @@ export class CommerceService {
           await tx.save(o);
         }
       }
-      return o;
+      return { order: o, replayed: false };
+    }).catch(async (e: any) => {
+      // R2-OBS-DOUBLE-SUBMIT backstop: the unique (userId,
+      // idempotencyKey) index is the last line if a writer ever
+      // bypasses the advisory lock — replay the winner's order
+      // instead of surfacing a 500. The loser's transaction (stock
+      // included) has already rolled back.
+      if (idemKey && e?.code === '23505') {
+        const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, vendor.id);
+        if (prior) return { order: prior, replayed: true };
+      }
+      throw e;
     });
+    const order = created.order;
+    // إعادة إرسال: الطلب الأصلي كما هو — بلا إعادة تسعير مجموعة
+    // وبلا إشعارات ثانية وبلا تأكيد تلقائي ثانٍ.
+    if (created.replayed) return this.getOrder(order.id, user);
 
     const _r16group = dto.deliveryGroupId?.trim() && dto.deliveryType !== 'pickup';
     if (_r16group) {
@@ -2948,6 +3021,14 @@ export class CommerceService {
    *  والقبول نفسه يحجزها (accept يقفلها بقفل كتابة). الطلب يتتبع زي
    *  أي طلب (نفس presentOrder ونفس سجل الحالات). */
   async createOpenRequest(user: AuthedUser, dto: CreateOpenRequestDto) {
+    // R2-OBS-DOUBLE-SUBMIT: نفس عقد createOrder — إعادة إرسال نية
+    // الشراء المفتوحة ترجع الطلب الأصلي؛ الفحص الحاسم تحت قفل
+    // استشاري داخل معاملة الإنشاء.
+    const idemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
+    if (idemKey) {
+      const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, null);
+      if (prior) return this.getOrder(prior.id, user);
+    }
     const requestText = typeof dto.requestText === 'string' ? dto.requestText.trim() : '';
     const shopName = typeof dto.shopName === 'string' ? dto.shopName.trim() : '';
     if (!isValidOpenRequestText(requestText)) {
@@ -2986,7 +3067,18 @@ export class CommerceService {
     }
     // الأجرة الثابتة حسب المنطقة — نفس مصدر رسوم التوصيل لكل الطلبات.
     const fee = await this.deliveryFeeFor(effectivePlace);
-    const order = await this.ds.transaction(async (tx) => {
+    const created = await this.ds.transaction(async (tx) => {
+      if (idemKey) {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`order-idem:${user.id}:${idemKey}`]);
+        const prior = await tx.findOne(Order, { where: { userId: user.id, idempotencyKey: idemKey } });
+        if (prior) {
+          if ((prior.vendorId ?? null) !== null) {
+            throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
+          }
+          return { order: prior, replayed: true };
+        }
+      }
       const o = tx.create(Order, {
         orderNumber: orderNumber('DN'),
         userId: user.id, vendorId: null,
@@ -3000,6 +3092,7 @@ export class CommerceService {
         deliveryFee: fee, cashOnDeliveryFee: fee,
         walletCreditApplied: 0,
         place: effectivePlace,
+        idempotencyKey: idemKey,
         isOpenRequest: true,
         openRequestText: requestText,
         shopName,
@@ -3024,8 +3117,16 @@ export class CommerceService {
         fee, groupOrderIds: [o.id],
         pickupAddress: shopName, deliveryAddress, deliveryPhone: deliveryPhoneStored,
       }));
-      return o;
+      return { order: o, replayed: false };
+    }).catch(async (e: any) => {
+      if (idemKey && e?.code === '23505') {
+        const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, null);
+        if (prior) return { order: prior, replayed: true };
+      }
+      throw e;
     });
+    const order = created.order;
+    if (created.replayed) return this.getOrder(order.id, user);
     const cust = await this.customerPersonOf(order.userId);
     await this.notifyAdmins('order', 'طلب مفتوح جديد «اطلب أي حاجة»',
       `طلب مفتوح جديد من «${titledCustomerNameStandalone(cust.gender, cust.name)}» ${order.orderNumber} — «${requestText}» من «${shopName}» — أجرة التوصيل ${fee} جنيه كاش`,

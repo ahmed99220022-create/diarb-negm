@@ -838,6 +838,11 @@ export class Address {
 
 @Entity('orders')
 @Index(['orderNumber'], { unique: true })
+// R2-OBS-DOUBLE-SUBMIT — مفتاح عدم تكرار نية الشراء: فريد لكل عميل
+// (NULL للطلبات القديمة وبلا مفتاح — Postgres يسمح بتعدد NULL في
+// الفهرس الفريد). الاسم صريح ليتطابق إنشاء synchronize مع هجرة
+// backend/migrations/r2fix-order-idempotency.sql.
+@Index('IDX_orders_user_idempotency', ['userId', 'idempotencyKey'], { unique: true })
 @Index(['vendorId'])
 @Index(['userId'])
 // Finish-line perf slice (2026-12-07): the report/list hot paths filter
@@ -942,6 +947,14 @@ export class Order {
    *  checkout; when their merchants are near each other they are served
    *  by ONE courier on ONE delivery job (see Delivery.groupOrderIds). */
   @Column({ type: 'varchar', nullable: true }) deliveryGroupId?: string | null;
+  /** R2-OBS-DOUBLE-SUBMIT — مفتاح idempotency من العميل لنية شراء
+   *  واحدة (POST /orders `idempotencyKey`): نفس العميل + نفس
+   *  المفتاح = نفس الطلب دائمًا، مهما تكرر الإرسال أو تزامن.
+   *  نية شراء جديدة = مفتاح جديد. NULL = طلب قديم أو عميل لم
+   *  يرسل مفتاحًا (يظل محميًا بحارس deliveryGroupId إن أرسله).
+   *  Added by synchronize; backend/migrations/
+   *  r2fix-order-idempotency.sql is the DB_SYNCHRONIZE=false backstop. */
+  @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
   @Column({ nullable: true }) notes?: string;
   /** R35 (D-13) — the prescription photo itself, as a resized data URL
