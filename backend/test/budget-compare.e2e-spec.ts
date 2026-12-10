@@ -230,27 +230,29 @@ describe('budget-compare — مقارنة الفترات (حالية مقابل 
 
     const ct = (curRep.body as any).totals as Record<string, number>;
     const pt = (prevRep.body as any).totals as Record<string, number>;
-    // معادلة الربح الثابتة صامدة في الفترتين على رد التقرير نفسه.
+    // معادلة الربح الثابتة صامدة في الفترتين على رد التقرير نفسه:
+    // عمولة التجار شريحة معلوماتية من المدفوع (لا تُطرح)، والمصروف
+    // الوحيد من العمولات هو عمولة الموظفين (قرار 2026-12-08).
     for (const t of [ct, pt]) {
-      expect(r2(t.paid + t.subscription + t.adRevenue - t.commission - t.refunded - t.costs)).toBe(r2(t.profit));
-      expect(t.profitFormula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
+      expect(r2(t.paid + t.subscription + t.adRevenue - t.employeeCommission - t.refunded - t.costs)).toBe(r2(t.profit));
+      expect(t.profitFormula).toBe('paid + subscription + adRevenue - refunded - costs - employeeCommission');
     }
     const c = d.compare as Record<string, Record<string, number | null>>;
     // كل بند: الحالي والسابق والفرق والنسبة معاد حسابها هنا.
-    for (const key of ['paid', 'subscription', 'adRevenue', 'commission', 'refunded', 'costs']) {
+    for (const key of ['paid', 'subscription', 'adRevenue', 'commission', 'employeeCommission', 'refunded', 'costs']) {
       expect(c[key].current).toBe(r2(ct[key]));
       expect(c[key].previous).toBe(r2(pt[key]));
       expect(c[key].diff).toBe(r2(ct[key] - pt[key]));
       expect(c[key].pct).toBe(pct(ct[key], pt[key]));
     }
     expect(c.revenueTotal.current).toBe(r2(ct.paid + ct.subscription + ct.adRevenue));
-    expect(c.expensesTotal.current).toBe(r2(ct.commission + ct.refunded + ct.costs));
+    expect(c.expensesTotal.current).toBe(r2(ct.employeeCommission + ct.refunded + ct.costs));
     expect(c.net.current).toBe(r2(ct.profit));
     expect(c.net.previous).toBe(r2(pt.profit));
     expect(c.net.diff).toBe(r2(ct.profit - pt.profit));
     expect(c.net.diff).toBe(Number(c.revenueTotal.diff) - Number(c.expensesTotal.diff));
     expect(c.matchesServerProfit).toBe(true);
-    expect(c.formula).toBe('paid + subscription + adRevenue - commission - refunded - costs');
+    expect(c.formula).toBe('paid + subscription + adRevenue - refunded - costs - employeeCommission');
   });
 
   test('الافتراضي بلا بارامترات: الحالية الشهر الحالي والسابقة ما يعادلها', async () => {
