@@ -257,6 +257,43 @@ describe('role permissions — R35 whitelist (D-65)', () => {
       .toEqual(['coupons.manage']);
     expect(TEAM_GRANTABLE_PERMISSIONS.has('coupons.manage')).toBe(false);
   });
+  it('R2-D501: حفظ المصفوفة لا يمسح أي كود مخزن، والمنح/السحب من الشاشة يعملان', () => {
+    // حفظ خانة أخرى (ads) بخريطة لا تذكر الكوبونات: لا مسح صامت لأي كود
+    const kept = mergeRolePermissionsFromMap(
+      ['ads.view', 'coupons.manage', 'couriers.manage', 'orders.view', 'reviews.manage'],
+      { ads: { r: 1, w: 1, a: 0, d: 0, m: 0 }, orders: { r: 1, w: 0, a: 0, d: 0, m: 0 } },
+    );
+    expect(kept).toEqual(expect.arrayContaining([
+      'coupons.manage', 'couriers.manage', 'reviews.manage',
+    ]));
+    // منح من المصفوفة: خانة «إدارة» في صف الكوبونات
+    const granted = mergeRolePermissionsFromMap(
+      ['orders.view', 'reviews.manage'],
+      { orders: { r: 1, w: 0, a: 0, d: 0, m: 0 }, coupons: { r: 0, w: 0, a: 0, d: 0, m: 1 } },
+    );
+    expect(granted).toEqual(['coupons.manage', 'orders.view', 'reviews.manage']);
+    // سحب من المصفوفة: صف كوبونات مذكور صراحةً بلا خانة إدارة
+    const revoked = mergeRolePermissionsFromMap(
+      ['coupons.manage', 'orders.view', 'reviews.manage'],
+      { orders: { r: 1, w: 0, a: 0, d: 0, m: 0 }, coupons: { r: 0, w: 0, a: 0, d: 0, m: 0 } },
+    );
+    expect(revoked).toEqual(['orders.view', 'reviews.manage']);
+    // كود كامل مذكور كمفتاح يُسحب بخانته، والغائب عن الخريطة يُحفظ
+    expect(mergeRolePermissionsFromMap(
+      ['admin.reports', 'orders.view'],
+      { orders: { r: 1, w: 0, a: 0, d: 0, m: 0 }, 'admin.reports': { r: 0, w: 0, a: 0, d: 0, m: 0 } },
+    )).toEqual(['orders.view']);
+    expect(mergeRolePermissionsFromMap(
+      ['admin.reports', 'orders.view'],
+      { orders: { r: 1, w: 0, a: 0, d: 0, m: 0 } },
+    )).toContain('admin.reports');
+    // عدّاد الخانات: coupons.manage خانة واحدة، وroleCan يفتح أفعالها
+    expect(roleMatrixTickCount(['coupons.manage'])).toBe(1);
+    expect(roleCan(['coupons.manage'], 'coupons', 'm')).toBe(true);
+    expect(roleCan(['coupons.manage'], 'coupons', 'w')).toBe(true);
+    expect(roleCan(['coupons.manage'], 'coupons', 'd')).toBe(true);
+    expect(roleCan([], 'coupons', 'm')).toBe(false);
+  });
   it('R1-D401: كل صلاحيات المالك (ADMIN_PERMISSIONS) قابلة للمنح، و* وحدها لا', () => {
     for (const c of ADMIN_PERMISSIONS) {
       expect(isGrantablePermission(c)).toBe(true);
