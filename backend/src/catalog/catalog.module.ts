@@ -42,6 +42,7 @@ import {
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
@@ -875,6 +876,10 @@ export class CatalogService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // R4-D417: مرآة الشغل (موظف→تاجر/مندوب→شركة) — كانت الوحدة بلا مرآة.
+    await dispatchWorkMirror(this.ds, this.notifications,
+      (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+      userId, type, titleAr, bodyAr, d);
   }
   /** The owner's bell: every admin user is notified of join requests. */
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -1182,7 +1187,8 @@ export class CatalogService {
       await this.users.save(owner);
     }
     if (amountMonthly !== undefined || commissionPercent !== undefined || revenueModel !== undefined) {
-      await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent, revenueModel }, admin);
+      await this.setVendorTerms(saved.id, { amountMonthly, commissionPercent, revenueModel }, admin,
+        { suppressTermsNotification: !!activationMode });
     } else {
       await this.people.ensureTermsForVendor(saved.id);
       // R35 (Ordering D5) — owner-created with no terms typed: same
@@ -1984,12 +1990,10 @@ export class CatalogService {
     // تاجر» من beginVendorActivation): نسخة قبول الانضمام هنا
     // ونسخة الشروط في setVendorTerms متداخلتان معه فتُكتم في
     // مسار الاعتماد صفر/صفر، وصفر رسوم = صفر إشعار دفع أصلًا.
-    let suppressApprovalNotification = !!opts?.suppressApprovalNotification;
-    if (!suppressApprovalNotification && prevStatus === 'pending' && status === 'approved' && !opts?.skipEnrich) {
-      const sum0: any = await this.summaryFor(id);
-      suppressApprovalNotification = Number(sum0?.amountMonthly ?? 0) === 0
-        && Number(sum0?.commissionPercent ?? 0) === 0;
-    }
+    // R4-D416: الاعتماد المستقل بيتبعه beginVendorActivation
+    // بإشعاره — قبول الانضمام متداخل فوقه في كل الحالات.
+    const suppressApprovalNotification = !!opts?.suppressApprovalNotification
+      || (prevStatus === 'pending' && status === 'approved' && !opts?.skipEnrich);
     if (!suppressApprovalNotification) await this.notify(v.ownerId, 'vendor',
       status === 'approved' ? 'تم قبول طلب انضمام نشاطك' : 'تحديث على طلب انضمام نشاطك',
       status === 'approved'
@@ -2147,8 +2151,10 @@ export class CatalogService {
     // BEFORE setVendorTerms writes the model onto the row, so the
     // G1 heal cannot see 'commission' yet and would materialise a
     // subscription row for a vendor that must never have one.
-    const zeroZeroTerms = Number(dto.commissionPercent ?? NaN) === 0
-      && (Number(dto.amountMonthly ?? NaN) === 0 || dto.revenueModel === 'commission');
+    // R4-D416: beginVendorActivation بيبعت إشعار الاعتماد القابل
+    // للتنفيذ دايمًا — قبول الانضمام وتحديد الشروط نسختان متداخلتان
+    // فوقه (أربع نسخ للمدفوع) فبيتكتموا دايمًا مش صفر/صفر بس.
+    const zeroZeroTerms = true;
     const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId, undefined,
       { skipEnrich: true, skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission',
         suppressApprovalNotification: zeroZeroTerms });
@@ -2539,10 +2545,17 @@ export class CatalogService {
         categoryId: v.categoryId, categoryChanged,
       },
     }));
-    if (!opts?.suppressTermsNotification) await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
-      `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
-      // F3 — the vendor's own notification carries NO action metadata.
-      { vendorId: id, senderName: 'مالك المنصة' });
+    if (!opts?.suppressTermsNotification) {
+      await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
+        `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
+        // F3 — the vendor's own notification carries NO action metadata.
+        { vendorId: id, senderName: 'مالك المنصة' });
+      await notifyVendorTeamWithPermShared(this.ds,
+        (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+        v, ['payments.view'], 'vendor', 'اتحددت شروط نشاطكم',
+        `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
+        { vendorId: id, senderName: 'مالك المنصة' });
+    }
     // Fix round 34 (R34) — skipEnrich: the approve caller re-reads
     // the vendor after the terms land, so this intermediate summary +
     // enrich is pure waste there. Return the saved row (approve

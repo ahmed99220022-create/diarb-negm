@@ -172,14 +172,14 @@ describe('r4fix notifications D401-D408', () => {
     expect(d.counts).toEqual({ owner: 1, rcpt: 0, full: 1, statusEmp: 0, customer: 1 });
   });
 
-  it('D403: preparing بموظف حالة — العميل والصاحب فقط', async () => {
+  it('D403/D412: preparing بموظف حالة — العميل والصاحب وموظف orders.view الشامل', async () => {
     const people = { owner: vendorOwner, rcpt, full, statusEmp, customer };
     const before = await snap(people);
     const st = await req('PATCH', `/orders/${confirmedOrderId}/status`, statusEmp.token,
       { status: 'preparing', prepMinutes: 10 });
     expect(st.status).toBe(200);
     const d = await delta(people, before);
-    expect(d.counts).toEqual({ owner: 1, rcpt: 0, full: 0, statusEmp: 0, customer: 1 });
+    expect(d.counts).toEqual({ owner: 1, rcpt: 0, full: 1, statusEmp: 0, customer: 1 });
   });
 
   it('D404: قبول مندوب شركة — الشركة والتاجر والعميل، وصفر للمندوب الفاعل', async () => {

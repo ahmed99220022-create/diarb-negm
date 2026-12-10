@@ -1642,6 +1642,15 @@ export class PeopleService {
     await this.notify(courier.userId, 'courier_company', 'تمت إزالتك من شركة توصيل',
       `شالتك شركة «${company.name}» من مناديبها — بقيت مندوبًا حرًا، ومهامك وإشعاراتك وكشفك المنفصل زي ما هم.`,
       { courierId: courier.id, companyId: company.id, companyName: company.name, vendorId: vendor.id, senderName: company.name, actorId: user.id });
+    // R4-D418: الإزالة قطعت الانتماء قبل الإشعار فلا مرآة — صاحب
+    // الشركة يأخذ نسخته صراحةً لو الفاعل أدمن/غيره.
+    if (company.ownerUserId && company.ownerUserId !== user.id
+      && company.ownerUserId !== courier.userId) {
+      const _rmName = await this.auditActorName(courier.userId);
+      await this.notify(company.ownerUserId, 'courier_company', 'أُزيل مندوب من شركتك',
+        `أُزيل المندوب «${_rmName ?? 'مسؤول التوصيل'}» من شركة «${company.name}» — بقى مندوبًا حرًا`,
+        { courierId: courier.id, companyId: company.id, companyName: company.name, vendorId: vendor.id, actorId: user.id });
+    }
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'delivery_company.courier_removed', resourceType: 'delivery_company',
@@ -1798,6 +1807,18 @@ export class PeopleService {
         'أوقف مالك المنصة حساب التوصيل الخاص بك مؤقتًا — لن تصلك مهام جديدة حتى يعيد تفعيله.',
         { courierId: c.id, senderName: 'مالك المنصة' });
     }
+    // R4-D415: الرفض وفك الإيقاف كانا صامتين — المندوب يعرف،
+    // وشركته تأخذ مرآة نوع courier (انتماؤه باقٍ في الحالتين).
+    if (status === 'rejected' && prevStatus !== 'rejected') {
+      await this.notify(c.userId, 'courier', 'لم يُعتمد حساب التوصيل',
+        'راجع مالك المنصة طلب انضمامك كمسؤول توصيل ولم يعتمده — تواصل مع الإدارة لو عندك استفسار.',
+        { courierId: c.id, senderName: 'مالك المنصة' });
+    }
+    if (status === 'approved' && prevStatus === 'suspended') {
+      await this.notify(c.userId, 'courier', 'اتفعّل حساب التوصيل من جديد',
+        'فكّ مالك المنصة إيقاف حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك من جديد.',
+        { courierId: c.id, senderName: 'مالك المنصة' });
+    }
     return this.courierView(c);
   }
   /** Fix round 18 (B-03, D-ROL-8) — suspend a courier. 409 when already
@@ -1847,6 +1868,7 @@ export class PeopleService {
       throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     }
     const userId = c.userId;
+    const _delCompanyId = c.companyId ?? null;
     await this.deliveries.update({ courierId: id }, { courierId: null });
     await this.couriers.remove(c);
     await this.audit.save(this.audit.create({
@@ -1863,6 +1885,16 @@ export class PeopleService {
     // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
     await this.notify(userId, 'courier', 'تم حذف حساب التوصيل',
       'حذف مالك المنصة حساب التوصيل الخاص بك نهائيًا.', { courierId: id, senderName: 'مالك المنصة' });
+    // R4-D418: حذف مندوب شركة يقطع المرآة — شركته تُشعَر صراحةً.
+    if (_delCompanyId) {
+      const _delCompany = await this.companies.findOne({ where: { id: _delCompanyId } });
+      if (_delCompany?.ownerUserId && _delCompany.ownerUserId !== userId
+        && _delCompany.ownerUserId !== admin.id) {
+        await this.notify(_delCompany.ownerUserId, 'courier', 'اتحذف مندوب من شركتك',
+          `حذف مالك المنصة حساب مندوب تابع لشركة «${_delCompany.name}» نهائيًا.`,
+          { courierId: id, companyId: _delCompany.id, senderName: 'مالك المنصة', actorId: admin.id });
+      }
+    }
     return { deleted: true, courierId: id };
   }
   async setAvailability(userId: string, availability: 'available' | 'busy') {
@@ -4319,6 +4351,9 @@ export class PeopleService {
       await this.notify(v.ownerId, 'vendor_terms_applied', 'اتطبقت الرسوم الجديدة',
         `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
         { vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_terms_applied', 'اتطبقت الرسوم الجديدة',
+        `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
       await this.audit.save(this.audit.create({
         action: 'vendor.fee_change_applied', resourceType: 'vendor', resourceId: v.id,
         details: { vendorId: v.id, ...p },
@@ -4332,6 +4367,9 @@ export class PeopleService {
       await this.vendors.save(v);
       await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
         `خلصت فترة تجربة نشاط «${v.nameAr}» وحسابك شغال بصلاحيات التاجر كاملة.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+        `خلصت فترة تجربة نشاط «${v.nameAr}» والنشاط شغال بصلاحيات كاملة.`,
         { vendorId: v.id, senderName: 'مالك المنصة' });
       return v;
     }
@@ -4414,6 +4452,9 @@ export class PeopleService {
       await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
         `وافق المالك على كونك تاجر وادّاك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(terms)} — هنبعتلك التفاصيل وقتها وتضغط «موافق»${terms.amountMonthly > 0 ? ' وتدفع الاشتراك' : ''} عشان تكمل.`,
         { vendorId: v.id, trialDays: days, trialEndsAt, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_trial_started', 'بدأت فترة تجربة نشاطكم',
+        `بدأت فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة.`,
+        { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' });
       await this.audit.save(this.audit.create({
         actorId: opts.actorId, action: 'vendor.trial_started', resourceType: 'vendor', resourceId: v.id,
         details: { vendorId: v.id, trialDays: days, trialEndsAt, ...terms },
@@ -4429,6 +4470,9 @@ export class PeopleService {
       await this.vendors.save(v);
       await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
         `تم الموافقة على كونك تاجر — نشاط «${v.nameAr}» شغال بصلاحيات التاجر كاملة، من غير اشتراك ولا عمولة.`,
+        { vendorId: v.id, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
+        `اتفعّل نشاط «${v.nameAr}» بصلاحيات كاملة.`,
         { vendorId: v.id, senderName: 'مالك المنصة' });
       await this.audit.save(this.audit.create({
         actorId: opts.actorId, action: 'vendor.activated', resourceType: 'vendor', resourceId: v.id,
@@ -4447,15 +4491,24 @@ export class PeopleService {
     v.trialDays = null;
     v.termsAgreedAt = null;
     await this.vendors.save(v);
-    await this.notify(v.ownerId, 'vendor_terms_pending', 'تمت الموافقة على نشاطك — راجع الشروط واضغط موافق',
-      `وافق المالك على كونك تاجر لنشاط «${v.nameAr}». الشروط: ${termsDetailsAr(terms)}. اضغط «موافق»${terms.amountMonthly > 0 ? ' وهتظهرلك بيانات دفع المالك، ادفع وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل' : ' وصلاحياتك تتفعّل على طول'}. قبل كده مفيش صلاحيات تاجر.`,
-      { vendorId: v.id, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
-    // توافق مع إشعار الدفع الأول القديم (اشتراك > 0 بس — صمت الصفر).
-    if (terms.amountMonthly > 0) {
-      await this.notify(v.ownerId, 'subscription_first_payment_due', 'وافق على الشروط وادفع اشتراكك الأول',
-        `اشتراكك الشهري ${terms.amountMonthly} جنيه لنشاط «${v.nameAr}» — اضغط «موافق» الأول وهتظهرلك بيانات الدفع، وبعد تأكيد المالك «تم الاستلام» يتفعّل لك شهر من وقتها.`,
-        { vendorId: v.id, amount: terms.amountMonthly, senderName: 'مالك المنصة' });
-    }
+    // R4-D416: إشعار اعتماد واحد قابل للتنفيذ — كان «راجع الشروط»
+    // و«وافق وادفع اشتراكك الأول» نسختين متداخلتين فوق قبول
+    // الانضمام وتحديد الشروط (أربع نسخ للمدفوع). النوع يفضل
+    // subscription_first_payment_due عند اشتراك > 0 (عقد الواجهة/
+    // الاختبارات) بنفس مضمون الشروط كاملًا؛ عمولة بس يفضل
+    // vendor_terms_pending وبلا أي إشعار دفع.
+    await this.notify(v.ownerId,
+      terms.amountMonthly > 0 ? 'subscription_first_payment_due' : 'vendor_terms_pending',
+      terms.amountMonthly > 0
+        ? 'تمت الموافقة على نشاطك — وافق على الشروط وادفع اشتراكك الأول'
+        : 'تمت الموافقة على نشاطك — راجع الشروط واضغط موافق',
+      `وافق المالك على كونك تاجر لنشاط «${v.nameAr}». الشروط: ${termsDetailsAr(terms)}. اضغط «موافق»${terms.amountMonthly > 0 ? ' وهتظهرلك بيانات دفع المالك، ادفع وأرسل الإيصال (رقم أو صورة)، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل وشهرك يبتدي من وقتها' : ' وصلاحياتك تتفعّل على طول'}. قبل كده مفيش صلاحيات تاجر.`,
+      { vendorId: v.id, amountMonthly: terms.amountMonthly, amount: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v,
+      terms.amountMonthly > 0 ? 'subscription_first_payment_due' : 'vendor_terms_pending',
+      'اتعتمد نشاطكم — مستني موافقة صاحب النشاط على الشروط',
+      `اتعتمد نشاط «${v.nameAr}» بالشروط: ${termsDetailsAr(terms)} — مستني موافقة صاحب النشاط${terms.amountMonthly > 0 ? ' ودفع الاشتراك' : ''}.`,
+      { vendorId: v.id, amountMonthly: terms.amountMonthly, senderName: 'مالك المنصة' });
     await this.audit.save(this.audit.create({
       actorId: opts.actorId, action: 'vendor.terms_pending', resourceType: 'vendor', resourceId: v.id,
       details: { vendorId: v.id, ...terms },
@@ -4573,6 +4626,9 @@ export class PeopleService {
     await this.vendors.save(v);
     await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
       `ادّاك المالك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(p)}.`,
+      { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'vendor_trial_started', 'بدأت فترة تجربة نشاطكم',
+      `بدأت فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة.`,
       { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' });
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.trial_granted', resourceType: 'vendor', resourceId: v.id,
@@ -4693,6 +4749,9 @@ export class PeopleService {
       await this.vendors.save(v);
       await this.notify(v.ownerId, 'vendor_terms_agreed', 'تم استلام دفع الرسوم الجديدة',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» بالرسوم الجديدة (${termsDetailsAr(p)}) — هتبتدي من ${p.effectiveDate} ونشاطك شغال عادي.`,
+        { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_terms_agreed', 'تم استلام دفع الرسوم الجديدة',
+        `استلم المالك دفع اشتراك نشاط «${v.nameAr}» بالرسوم الجديدة — هتبتدي من ${p.effectiveDate}.`,
         { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
       return;
     }
@@ -4953,6 +5012,9 @@ export class PeopleService {
         await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
           `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
           { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
+          `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
+          { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
       }
     }
     if (freshTotal > 0) await this.onSubscriptionPaymentConfirmed(s.vendorId, admin.id);
@@ -5035,6 +5097,9 @@ export class PeopleService {
       await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
         `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط، واشتراكك شغال لحد ${endDay}.`,
         { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null, paidUntil: endDay });
+      await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفعة اشتراك نشاطكم',
+        `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — الاشتراك شغال لحد ${endDay}.`,
+        { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', paidUntil: endDay });
     }
     // تدفق التفعيل: «تم الاستلام» دي هي اللي بتفعّل التاجر المعلّق.
     await this.onSubscriptionPaymentConfirmed(s.vendorId, opts.admin.id);
@@ -5401,6 +5466,9 @@ export class PeopleService {
         await this.notify(v.ownerId, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
           `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء أسبوع التذكير.`,
           { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
+          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه.`,
+          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
         reminded++;
         remindedStatements.push(st.id);
       } else if (!st.escalatedAt) {
@@ -5425,6 +5493,14 @@ export class PeopleService {
             `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
             { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
         }
+        // R4-D419: التاجر المتأخر نفسه وفريقه المالي يعرفون التصعيد
+        // (كان للمفوَّض/المالك بس بلا نسخة لصاحب الشأن).
+        await this.notify(v.ownerId, 'commission_late_escalation', 'تأخرت عمولتك واتصعّدت للإدارة',
+          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} (${remaining} جنيه) متأخرة ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير واتصعّدت لمالك المنصة — ادفعها وأرسل الإيصال من تبويب «العمولة» (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
+          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'commission_late_escalation', 'تأخرت عمولة نشاطكم واتصعّدت للإدارة',
+          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} (${remaining} جنيه) متأخرة واتصعّدت لمالك المنصة.`,
+          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
         await this.audit.save(this.audit.create({
           actorId: target ?? undefined, action: 'commission.late_escalated', resourceType: 'commission_statement',
           resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, escalatedTo: target ?? 'owner' },
@@ -5967,6 +6043,9 @@ export class PeopleService {
         await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
           `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
           { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'commission', 'تم تأكيد إيصال عمولة نشاطكم',
+          `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+          { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
         return { ...r, alreadySettled: true };
       }
       await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
@@ -5987,6 +6066,9 @@ export class PeopleService {
       }));
       // F32: via notify() — adds sender + best-effort push.
       await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
+        `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+        { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'commission', 'تم تأكيد إيصال عمولة نشاطكم',
         `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
         { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
       return { ...r };
@@ -6027,6 +6109,9 @@ export class PeopleService {
         await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
           `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
           { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفعة اشتراك نشاطكم',
+          `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}).`,
+          { vendorId: v.id, method: r.method, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
       }
       await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
       return { ...r, alreadySettled: true };
@@ -6101,6 +6186,10 @@ export class PeopleService {
         isCommission
           ? `لم يعتمد المالك إيصال دفع عمولة «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`
           : `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
+        { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, isCommission ? 'commission' : 'subscription',
+        isCommission ? 'إيصال عمولة نشاطكم لم يُعتمد' : 'إيصال اشتراك نشاطكم لم يُعتمد',
+        `لم يعتمد المالك إيصال دفع ${isCommission ? 'عمولة' : 'اشتراك'} «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''}.`,
         { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
     }
     await this.audit.save(this.audit.create({
@@ -6180,6 +6269,17 @@ export class PeopleService {
       actorId: admin.id, action: 'vendor.reactivated', resourceType: 'vendor',
       resourceId: vendorId, details: { subscriptionId: s?.id ?? null, manuallySuspended: manualOff, graceUntil: reactivationGraceUntil },
     }));
+    // R4-D414: إعادة التفعيل كانت صامتة — التاجر وفريقه المالي
+    // يعرفون إن النشاط رجع يشتغل ومهلة السماح لو موجودة. لو
+    // الإيقاف يدوي من المالك والنشاط لسه واقف، مفيش «رجع يشتغل».
+    if (!(manualOff && v.status === 'suspended')) {
+      await this.notify(v.ownerId, 'vendor_reactivated', 'رجع نشاطك يشتغل',
+        `أعاد مالك المنصة تفعيل نشاط «${v.nameAr}»${reactivationGraceUntil ? ` — عندك مهلة سماح لحد ${reactivationGraceUntil} لسداد المستحق` : ''} — النشاط شغال من جديد.`,
+        { vendorId: v.id, graceUntil: reactivationGraceUntil, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_reactivated', 'رجع نشاطكم يشتغل',
+        `أعاد مالك المنصة تفعيل نشاط «${v.nameAr}»${reactivationGraceUntil ? ` — مهلة سماح لحد ${reactivationGraceUntil}` : ''}.`,
+        { vendorId: v.id, graceUntil: reactivationGraceUntil, senderName: 'مالك المنصة' });
+    }
     // Fix round 6, I2 — the caller can tell the toggle is still off.
     // Fix round 8 (ratings honesty) — the raw vendor row carries
     // ratingAvg 4.x with ratingCount 0; the returned copy nulls it.
@@ -6226,6 +6326,9 @@ export class PeopleService {
       await this.notify(v.ownerId, 'subscription', 'تم تمديد مهلة السداد',
         `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
         { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'subscription', 'تم تمديد مهلة السداد',
+        `مدّد المالك مهلة سداد اشتراك نشاط «${v.nameAr}» ${days} يوم — حتى ${s.graceUntil}`,
+        { subscriptionId: s.id, vendorId: s.vendorId, days, graceUntil: s.graceUntil, senderName: 'مالك المنصة' });
     }
     return s;
   }
@@ -6270,6 +6373,9 @@ export class PeopleService {
       resourceName: v.nameAr, details: { vendorId, endsAt: today },
     }));
     // F32: via notify() — adds sender + best-effort push.
+    await this.notifyTeamPaymentsView(v, 'subscription', 'تم إنهاء اشتراك نشاطكم',
+      `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}».`,
+      { vendorId, senderName: 'مالك المنصة' });
     await this.notify(v.ownerId, 'subscription', 'تم إنهاء اشتراك نشاطك',
       `أنهى مالك المنصة اشتراك نشاط «${v.nameAr}» — تواصل مع الإدارة إن أردت اشتراكًا جديدًا.`,
       { vendorId, senderName: 'مالك المنصة' });
@@ -6291,6 +6397,9 @@ export class PeopleService {
     // F32: via notify()/notifyAdmins — adds sender + best-effort push.
     await this.notify(v.ownerId, 'subscription_suspended', 'تم تعليق نشاطك مؤقتًا',
       `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
+      { vendorId, reason, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'subscription_suspended', 'تم تعليق نشاطكم مؤقتًا',
+      `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري.`,
       { vendorId, reason, senderName: 'مالك المنصة' });
     await this.notifyAdmins('subscription_suspended', 'تم تعليق نشاط بسبب تأخر السداد',
       `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري (${reason}).`,
@@ -6364,6 +6473,9 @@ export class PeopleService {
           : `اشتراك نشاط «${v.nameAr}» ينتهي ${endsAt} — ${amountMonthly} جنيه شهريًا — جدّد قبل انتهاء الفترة.`;
     // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
     await this.notify(v.ownerId, 'subscription_due_reminder', 'تذكير بدفع الاشتراك الشهري',
+      body,
+      { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, paidUntil, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'subscription_due_reminder', 'تذكير بدفع الاشتراك الشهري',
       body,
       { vendorId, subscriptionId: sub.id, owedMonths, owedAmount, endsAt, paidUntil, senderName: 'مالك المنصة' });
     // R36 (D-2) — keep Subscription.lastReminderAt truthful: it is
@@ -6595,6 +6707,9 @@ export class PeopleService {
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(v.ownerId, 'subscription', 'تم تعطيل نشاطك مؤقتًا لعدم دفع الاشتراك',
           `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه — ادفع الاشتراك بأي من الطرق الأربع ليُعاد تفعيل حسابك فورًا.`,
+          { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'subscription', 'تم تعطيل نشاطكم مؤقتًا لعدم دفع الاشتراك',
+          `عُطّل نشاط «${v.nameAr}» مؤقتًا لأن اشتراك ${owedAmount} جنيه لم يُدفع بعد مرور أسبوع على استحقاقه.`,
           { vendorId: v.id, owedAmount, oldestUnpaidMonth: oldestUnpaid, senderName: 'مالك المنصة' });
         suspended++; suspendedVendors.push(v.id);
       }

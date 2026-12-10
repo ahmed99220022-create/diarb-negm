@@ -891,6 +891,14 @@ export class OpsService {
     await this.notify(m.userId, 'team', 'تمت إزالتك من فريق نشاط',
       `أزالك «${_f32v?.nameAr ?? 'صاحب النشاط'}» من فريق نشاطه`,
       { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط', actorId: user.id });
+    // R4-D418: الحذف قبل الإشعار قطع المرآة — صاحب النشاط يعرف
+    // إزالة عضو فريقه صراحةً لو الفاعل أدمن/مدير موظف مش هو.
+    if (_f32v?.ownerId && _f32v.ownerId !== user.id && _f32v.ownerId !== m.userId) {
+      const _rmUser = await this.users.findOne({ where: { id: m.userId } });
+      await this.notify(_f32v.ownerId, 'team', 'اتشال عضو من فريق نشاطك',
+        `اتشال «${_rmUser?.fullName ?? 'عضو الفريق'}» من فريق نشاط «${_f32v.nameAr}»`,
+        { vendorId, merchantName: _f32v.nameAr, teamMemberId: memberId, actorId: user.id });
+    }
     return { deleted: true };
   }
 

@@ -36,6 +36,7 @@ import {
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category, Notification,
   ServiceRequestQuote, AuditLog } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
@@ -138,6 +139,11 @@ export class ServiceRequestsService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // R4-D417: مرآة الشغل — الوحدة كانت بلا مرآة فإشعارات الموظف/
+    // المندوب لا تصل تاجره/شركته.
+    await dispatchWorkMirror(this.ds, this.notifications,
+      (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+      userId, type, titleAr, bodyAr, d);
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -359,7 +365,12 @@ export class ServiceRequestsService {
             notified.add(v.ownerId);
             await this.notify(v.ownerId, 'service_request', 'طلب خدمة جديد في تخصصك',
               `طلب خدمة جديد (${saved.type}) من «${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» — ${saved.area} — ${saved.requestNumber}`,
-              reqData);
+              { ...reqData, vendorId: v.id, actorId: user.id });
+            await notifyVendorTeamWithPermShared(this.ds,
+              (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+              v, ['service_requests.view', 'service_requests.manage'], 'service_request', 'طلب خدمة جديد في تخصصكم',
+              `طلب خدمة جديد (${saved.type}) — ${saved.area} — ${saved.requestNumber}`,
+              { ...reqData, vendorId: v.id }, user.id);
           }
         }
       }
@@ -564,18 +575,40 @@ export class ServiceRequestsService {
         if (isMine && dto.status === 'cancelled') {
           if (_f32vendorRow) {
             await this.notify(_f32vendorRow.ownerId, 'service_request', 'ألغى العميل طلب خدمة',
-              `ألغى العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`, { ..._f32base, vendorId: _f32vid, merchantName: _f32vname });
+              `ألغى العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`, { ..._f32base, vendorId: _f32vid, merchantName: _f32vname, actorId: user.id });
+            await notifyVendorTeamWithPermShared(this.ds,
+              (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+              _f32vendorRow, ['service_requests.view', 'service_requests.manage'], 'service_request', 'ألغى العميل طلب خدمة',
+              `ألغى العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`,
+              { ..._f32base, vendorId: _f32vid, merchantName: _f32vname }, user.id);
           }
           await this.notifyAdmins('service_request', 'ألغى عميل طلب خدمة',
             `ألغى العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`, _f32base);
         } else if (isMine && dto.status === 'confirmed') {
           if (_f32vendorRow) {
             await this.notify(_f32vendorRow.ownerId, 'service_request', 'أكّد العميل طلب الخدمة',
-              `أكّد العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}» — تم اختيار عرضك`, { ..._f32base, vendorId: _f32vid, merchantName: _f32vname });
+              `أكّد العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}» — تم اختيار عرضك`, { ..._f32base, vendorId: _f32vid, merchantName: _f32vname, actorId: user.id });
+            await notifyVendorTeamWithPermShared(this.ds,
+              (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+              _f32vendorRow, ['service_requests.view', 'service_requests.manage'], 'service_request', 'أكّد العميل طلب الخدمة',
+              `أكّد العميل «${_f32cust?.fullName ?? 'عميل'}» طلب الخدمة «${r.type}»`,
+              { ..._f32base, vendorId: _f32vid, merchantName: _f32vname }, user.id);
           }
         } else if (isOwner) {
           await this.notify(r.userId, 'service_request', 'تحديث على طلب الخدمة',
-            `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${dto.status}`, { ..._f32base, senderName: 'مالك المنصة' });
+            `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${dto.status}`, { ..._f32base, senderName: 'مالك المنصة', actorId: user.id });
+          if (_f32vendorRow && _f32vendorRow.ownerId !== user.id) {
+            await this.notify(_f32vendorRow.ownerId, 'service_request', 'تحديث على طلب خدمة',
+              `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${dto.status}`,
+              { ..._f32base, vendorId: _f32vid, merchantName: _f32vname, actorId: user.id });
+          }
+          if (_f32vendorRow) {
+            await notifyVendorTeamWithPermShared(this.ds,
+              (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+              _f32vendorRow, ['service_requests.view', 'service_requests.manage'], 'service_request', 'تحديث على طلب خدمة',
+              `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${dto.status}`,
+              { ..._f32base, vendorId: _f32vid, merchantName: _f32vname }, user.id);
+          }
         }
       } else {
         // A vendor moved it: the customer hears the outcome, FROM the business.
@@ -591,7 +624,19 @@ export class ServiceRequestsService {
           : dto.status === 'cancelled' ? `اعتذر «${_f32actor?.nameAr ?? 'صاحب النشاط'}» عن طلب الخدمة «${r.type}» — يمكنك طلب خدمة من نشاط آخر`
           : `حدّث «${_f32actor?.nameAr ?? 'صاحب النشاط'}» طلب الخدمة «${r.type}» إلى: ${dto.status}`;
         await this.notify(r.userId, 'service_request', _f32title, _f32body,
-          { ..._f32base, merchantName: _f32actor?.nameAr ?? _f32target?.nameAr ?? null, vendorId: _f32actor?.id ?? r.vendorId ?? null });
+          { ..._f32base, merchantName: _f32actor?.nameAr ?? _f32target?.nameAr ?? null, vendorId: _f32actor?.id ?? r.vendorId ?? null, actorId: user.id });
+        if (_f32actor) {
+          if (_f32actor.ownerId !== user.id) {
+            await this.notify(_f32actor.ownerId, 'service_request', 'تحديث على طلب خدمة',
+              `اتحدّث طلب الخدمة «${r.type}» إلى: ${dto.status}`,
+              { ..._f32base, vendorId: _f32actor.id, merchantName: _f32actor.nameAr, actorId: user.id });
+          }
+          await notifyVendorTeamWithPermShared(this.ds,
+            (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+            _f32actor, ['service_requests.view', 'service_requests.manage'], 'service_request', 'تحديث على طلب خدمة',
+            `اتحدّث طلب الخدمة «${r.type}» إلى: ${dto.status}`,
+            { ..._f32base, vendorId: _f32actor.id, merchantName: _f32actor.nameAr }, user.id);
+        }
       }
     } catch { /* best-effort only — the status change already landed */ }
     return this.present(saved);
