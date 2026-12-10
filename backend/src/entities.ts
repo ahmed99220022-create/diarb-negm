@@ -114,17 +114,22 @@ export type EmployeeAccountStatus = 'active' | 'suspended' | 'terminated';
  *  S4b (Ahmed) — every method carries TWO fields: the NUMBER and the
  *  NAME as it appears on the wallet/account (the account-holder name
  *  the payer sees when paying). The name is required with the number:
- *  the system checks the OCR-read recipient name against it. The name
- *  NEVER leaves the server for a customer — customer-facing reads
- *  return numbers only (see paymentDetailForMethod: {method,label,value}).
+ *  the system checks the OCR-read recipient name against it.
+ *  فكرة 3 (أحمد 2026-12-10): «اسم صاحب الحساب لازم يظهر للعميل لان
+ *  العميل لما بييجي يدفع بيكتب اول اسمين م اسم صاحب الحساب دا لو
+ *  تحويل بنكي» — the BANK account-holder name (bankAccountName) IS
+ *  shown to the paying customer with the bank name + account number.
+ *  Wallet / InstaPay holder names stay private (never returned to a
+ *  customer — see paymentDetailForMethod).
  *  Legacy rows with a number but no name skip the name check quietly
  *  (no false warning) and the vendor is nudged to complete the name. */
 export interface PaymentDetails {
   bankAccount?: string;
   /** اسم البنك (مثال: البنك الأهلي المصري) — يكتبه التاجر مع رقم
    *  الحساب واسم صاحب الحساب (أحمد 2026-12-08). يظهر للعميل مع رقم
-   *  الحساب في شاشة الدفع عشان يعرف يحوّل على أنهو بنك. ده مش اسم
-   *  صاحب الحساب؛ الاسم (bankAccountName) لا يظهر للعملاء أبدًا. */
+   *  الحساب في شاشة الدفع عشان يعرف يحوّل على أنهو بنك. واسم صاحب
+   *  الحساب (bankAccountName) يظهر للعميل معاه كمان (أحمد 2026-12-10
+   *  فكرة 3) عشان يكتب أول اسمين منه وهو بيحوّل. */
   bankName?: string;
   bankAccountName?: string;
   wallets?: { vodafone?: string; etisalat?: string; orange?: string };
@@ -222,7 +227,7 @@ export function paymentDetailForMethod(
    *  disabled returns null even when its number is still stored
    *  (D2: disabling keeps the number). */
   enabled?: PaymentMethod[] | null,
-): { method: PaymentMethod; label: string; value: string; bankName?: string } | null {
+): { method: PaymentMethod; label: string; value: string; bankName?: string; bankAccountName?: string } | null {
   if (!d) return null;
   if (enabled && !enabled.includes(method)) return null;
   switch (method) {
@@ -231,19 +236,23 @@ export function paymentDetailForMethod(
     case 'orange_cash': return d.wallets?.orange ? { method, label: 'Orange Cash', value: d.wallets.orange } : null;
     case 'instapay': return d.instapay ? { method, label: 'InstaPay', value: d.instapay } : null;
     case 'bank_transfer': {
-      // اسم البنك يرجع مع الرقم (أحمد 2026-12-08) — العميل يشوف
-      // «البنك + رقم الحساب» في شاشة الدفع. اسم صاحب الحساب لا يرجع
-      // هنا أبدًا (انظر paymentDetailNameForMethod).
+      // اسم البنك + اسم صاحب الحساب يرجعوا مع الرقم — العميل يشوف
+      // «البنك + رقم الحساب + اسم صاحب الحساب» في شاشة الدفع (اسم
+      // البنك: أحمد 2026-12-08؛ اسم صاحب الحساب: أحمد 2026-12-10
+      // فكرة 3 — بيكتب أول اسمين منه وهو بيحوّل).
       // Audit R1-A (F-A1): a legacy NESTED bankAccount object must
-      // never be returned as `value` — it carries accountHolderName.
-      // Emit only the account-number string (+ bank name).
+      // never be returned as `value`. Emit only the account-number
+      // string (+ bank name + holder name as flat fields).
       const raw: any = (d as any).bankAccount;
       const num = typeof raw === 'string' ? raw : (raw && typeof raw === 'object' ? raw.accountNumber : null);
       if (!num || typeof num !== 'string') return null;
-      const out: { method: PaymentMethod; label: string; value: string; bankName?: string } =
+      const out: { method: PaymentMethod; label: string; value: string; bankName?: string; bankAccountName?: string } =
         { method, label: 'Bank account', value: num };
       const bn = (d.bankName?.trim()) || (raw && typeof raw === 'object' && typeof raw.bankName === 'string' ? raw.bankName.trim() : '');
       if (bn) out.bankName = bn;
+      const holder = (d.bankAccountName?.trim())
+        || (raw && typeof raw === 'object' && typeof raw.accountHolderName === 'string' ? raw.accountHolderName.trim() : '');
+      if (holder) out.bankAccountName = holder;
       return out;
     }
     default: return null;
@@ -252,8 +261,10 @@ export function paymentDetailForMethod(
 
 /** S4b — the REGISTERED account-holder name for one method, or null
  *  when the vendor never recorded it (legacy rows) or the method is
- *  explicitly disabled. Used ONLY by the vendor himself, the owner,
- *  and the server-side OCR payee check — never returned to a customer. */
+ *  explicitly disabled. Used by the vendor himself, the owner, and
+ *  the server-side OCR payee check. (The BANK holder name is ALSO
+ *  shown to the paying customer — فكرة 3، أحمد 2026-12-10 — via
+ *  paymentDetailForMethod; wallet/InstaPay names never are.) */
 export function paymentDetailNameForMethod(
   method: PaymentMethod,
   d: PaymentDetails | null | undefined,
@@ -266,7 +277,12 @@ export function paymentDetailNameForMethod(
     case 'etisalat_cash': return d.walletNames?.etisalat?.trim() || null;
     case 'orange_cash': return d.walletNames?.orange?.trim() || null;
     case 'instapay': return d.instapayName?.trim() || null;
-    case 'bank_transfer': return d.bankAccountName?.trim() || null;
+    case 'bank_transfer': {
+      const raw: any = (d as any).bankAccount;
+      return d.bankAccountName?.trim()
+        || (raw && typeof raw === 'object' && typeof raw.accountHolderName === 'string'
+          ? raw.accountHolderName.trim() || null : null);
+    }
     default: return null;
   }
 }
@@ -856,7 +872,7 @@ export class Order {
   @Column({ type: 'varchar', nullable: true }) paymentMethod?: PaymentMethod | null;
   @Column({ type: 'varchar', default: 'awaiting_payment_confirmation' }) paymentStatus!: PaymentStatus;
   /** Snapshot of ONLY the chosen method's vendor payment detail (audit + re-display). */
-  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string; bankName?: string } | null;
+  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string; bankName?: string; bankAccountName?: string } | null;
   /** S4b — full snapshot of the vendor's payment setup at ORDER time:
    *  `{ details: PaymentDetails, enabled: PaymentMethod[] | null }`.
    *  The pay modal compares the vendor's CURRENT details against
@@ -1250,7 +1266,7 @@ export class Booking {
   @Column({ type: 'varchar', nullable: true }) receiptStatus?: 'pending' | 'confirmed' | 'rejected' | null;
   @Column({ type: 'timestamptz', nullable: true }) receiptSubmittedAt?: Date | null;
   @Column({ type: 'timestamptz', nullable: true }) receiptConfirmedAt?: Date | null;
-  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string; bankName?: string } | null;
+  @Column({ type: 'jsonb', nullable: true }) vendorPaymentDetail?: { method: string; label: string; value: string; bankName?: string; bankAccountName?: string } | null;
   /** S4b — full snapshot of the vendor's payment setup at BOOKING
    *  time (same purpose as Order.payDetailsSnapshot: warn the
    *  customer if the vendor changed his payment details after the

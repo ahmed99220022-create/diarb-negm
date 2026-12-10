@@ -4,8 +4,7 @@
 // store any object raw, so a legacy NESTED payload
 //   {bankAccount: {accountNumber, bankName, accountHolderName}}
 // was persisted as-is; then (a) stripPaymentDetailNames copied the
-// nested object whole, leaking accountHolderName to live customers
-// (Ahmed: the name NEVER appears to customers), (b) PATCH
+// nested object whole as the account value, (b) PATCH
 // /payment-details silently wiped the details to {} (sanitize
 // trim(object) === ''), and (c) paymentDetailForMethod returned the
 // object as the bank `value`. Unit-level: pure functions only —
@@ -23,9 +22,9 @@ const FLAT: any = {
   bankName: 'البنك الأهلي المصري',
   bankAccountName: 'أحمد نجاح فرج',
   wallets: { vodafone: '01011111111' },
-  walletNames: { vodafone: 'أحمد نجاح فرج' },
+  walletNames: { vodafone: 'اسم محفظة سري' },
   instapay: 'ahmed@instapay',
-  instapayName: 'أحمد نجاح فرج',
+  instapayName: 'اسم إنستاباي سري',
 };
 
 describe('normalizePaymentDetails (audit R1-A F-A2)', () => {
@@ -49,20 +48,25 @@ describe('normalizePaymentDetails (audit R1-A F-A2)', () => {
   });
 });
 
-describe('stripPaymentDetailNames (audit R1-A F-A1)', () => {
-  it('never exposes the holder name for a flat object', () => {
+describe('stripPaymentDetailNames (فكرة 3 — أحمد 2026-12-10)', () => {
+  it('exposes bank name + number + BANK holder name; wallet/InstaPay names stay hidden', () => {
     const out = stripPaymentDetailNames(FLAT);
-    expect(JSON.stringify(out)).not.toContain('أحمد نجاح فرج');
     expect(out.bankAccount).toBe('1234567890123456');
     expect(out.bankName).toBe('البنك الأهلي المصري');
+    expect(out.bankAccountName).toBe('أحمد نجاح فرج');
+    expect(JSON.stringify(out)).not.toContain('اسم محفظة سري');
+    expect(JSON.stringify(out)).not.toContain('اسم إنستاباي سري');
+    expect(out.walletNames).toBeUndefined();
+    expect(out.instapayName).toBeUndefined();
     expect(out.wallets).toEqual({ vodafone: '01011111111' });
     expect(out.instapay).toBe('ahmed@instapay');
   });
-  it('never exposes the holder name for a LEGACY nested object', () => {
+  it('flattens a LEGACY nested object into number + bank + holder name', () => {
     const out = stripPaymentDetailNames(NESTED);
-    expect(JSON.stringify(out)).not.toContain('أحمد نجاح فرج');
+    expect(typeof out.bankAccount).toBe('string');
     expect(out.bankAccount).toBe('1234567890123456');
     expect(out.bankName).toBe('البنك الأهلي المصري');
+    expect(out.bankAccountName).toBe('أحمد نجاح فرج');
   });
   it('does not mutate the input row', () => {
     const copy = JSON.parse(JSON.stringify(NESTED));
@@ -71,18 +75,22 @@ describe('stripPaymentDetailNames (audit R1-A F-A1)', () => {
   });
 });
 
-describe('paymentDetailForMethod bank_transfer (audit R1-A F-A1)', () => {
-  it('returns the number string (never the object, never the name) for a nested row', () => {
+describe('paymentDetailForMethod bank_transfer (فكرة 3 — أحمد 2026-12-10)', () => {
+  it('returns number string + bank name + holder name for a nested row', () => {
     const d = paymentDetailForMethod('bank_transfer', NESTED);
     expect(d).not.toBeNull();
     expect(d!.value).toBe('1234567890123456');
     expect(typeof d!.value).toBe('string');
     expect(d!.bankName).toBe('البنك الأهلي المصري');
-    expect(JSON.stringify(d)).not.toContain('أحمد نجاح فرج');
+    expect(d!.bankAccountName).toBe('أحمد نجاح فرج');
   });
-  it('returns the number string for a flat row', () => {
+  it('returns number + bank name + holder name for a flat row', () => {
     const d = paymentDetailForMethod('bank_transfer', FLAT);
     expect(d!.value).toBe('1234567890123456');
-    expect(JSON.stringify(d)).not.toContain('أحمد نجاح فرج');
+    expect(d!.bankName).toBe('البنك الأهلي المصري');
+    expect(d!.bankAccountName).toBe('أحمد نجاح فرج');
+    // Wallet/InstaPay holder names never ride on any detail.
+    expect(JSON.stringify(paymentDetailForMethod('vodafone_cash', FLAT))).not.toContain('اسم محفظة سري');
+    expect(JSON.stringify(paymentDetailForMethod('instapay', FLAT))).not.toContain('اسم إنستاباي سري');
   });
 });

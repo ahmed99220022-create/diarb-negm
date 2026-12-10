@@ -5332,8 +5332,10 @@ function r63PayFieldsHTML(b, prefix){
     var val = r63StoredValue(b, m.input);
     var hintShow = (!on && val) ? '' : 'none';
     /* S4b — حقل الاسم إجباري مع الرقم: اسم صاحب الحساب كما يظهر على
-       المحفظة/الحساب عند الدفع (العميل يرى الرقم بس — الاسم لا يظهر
-       له أبدًا؛ النظام يقارن به اسم المستلم في الإيصال كتأكيد إضافي). */
+       المحفظة/الحساب عند الدفع. اسم صاحب الحساب البنكي يظهر للعميل
+       مع البنك والرقم (أحمد 2026-12-10 فكرة 3 — بيكتب أول اسمين منه
+       وهو بيحوّل)؛ أسماء المحافظ/إنستاباي لا تظهر له. النظام يقارن
+       بالاسم اسم المستلم في الإيصال كتأكيد إضافي. */
     var nm = r63StoredName(b, m.input);
     return '<div class="field">' + cb
       + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '"' + (on ? '' : ' disabled') + ' />'
@@ -5511,7 +5513,7 @@ function vendorPayDetailsTab(b){
     /* S4b — تنبيه هادئ: طريقة مسجلة برقم من غير اسم (بيانات قديمة) —
        المطابقة تتخطاها، فكمّل الاسم عشان النظام يقدر يطابق اسم
        المستلم في الإيصالات. */
-    + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (الاسم بيظهر لك وللمالك بس، والعميل بيشوف الرقم بس).</span></div>' : ''; })()
+    + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (اسم صاحب الحساب البنكي بيظهر للعميل مع البنك والرقم عشان يحوّل؛ أسماء المحافظ/إنستاباي بتظهر لك وللمالك بس).</span></div>' : ''; })()
     /* اسم البنك ناقص (أحمد 2026-12-08): رقم بنكي مسجّل بلا اسم بنك. */
     + (function(){ if(enabled.indexOf('bank_transfer') === -1 || !r63StoredValue(b, 'bank') || r63StoredBankName(b)) return ''; return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل <b>اسم البنك</b> للتحويل البنكي — من غيره العميل هيشوف رقم الحساب بس ومش هيعرف يحوّل على أنهو بنك.</span></div>'; })()
     + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يقدروا المستخدمين يدفعوا مقدمًا عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — مش هيقدروا المستخدمين يكملوا أي دفع مقدم ليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
@@ -26144,9 +26146,11 @@ function w3PayDetailHTML(ent, title){
       + ((typeof S !== 'undefined' && S.onlinePayLocked) ? '<div class="notice notice-red">'+icon('x')+'<span><b>الدفع أونلاين مقفول مؤقت على حسابك</b> — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك.</span></div>' : '')
       + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(W3_METHOD_AR[d.method]||d.method)+'</b></div>'
       + '<div class="kv"><span>'+esc(d.label||'بيانات التحويل')+'</span><b dir="ltr" style="font-size:1.15rem">'+esc(d.value||'')+'</b></div>'
-      /* اسم البنك مع رقم الحساب (أحمد 2026-12-08) — العميل يشوف البنك
-         اللي هيحوّل عليه؛ اسم صاحب الحساب لا يظهر هنا أبدًا. */
+      /* اسم البنك + اسم صاحب الحساب مع رقم الحساب (أحمد 2026-12-08
+         و2026-12-10 فكرة 3) — العميل بيكتب أول اسمين من اسم صاحب
+         الحساب وهو بيحوّل بنكي، فلازم يشوف التلاتة. */
       + ((d.method === 'bank_transfer' && d.bankName) ? '<div class="kv"><span>البنك</span><b>'+esc(d.bankName)+'</b></div>' : '')
+      + ((d.method === 'bank_transfer' && d.bankAccountName) ? '<div class="kv"><span>اسم صاحب الحساب</span><b>'+esc(d.bankAccountName)+'</b></div>' : '')
       + '<div class="kv"><span>رقم الطلب / الحجز</span><b>'+esc(ent.no||'')+'</b></div>'
       + ((ent.visitReason) ? '<div class="kv"><span>سبب الزيارة</span><b>'+esc(ent.visitReason==='followup' ? ('إعادة رقم '+(ent.followupIndex||'؟')) : 'كشف جديد')+'</b></div>' : '')
       + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price" style="font-size:1.15rem">'+egp(online)+'</b></div>'
@@ -26769,6 +26773,10 @@ function w3SubmitCheckout(){
       if(m.vendorPaymentDetail){
         h += '<div class="kv"><span>طريقة الدفع</span><b>'+esc(W3_METHOD_AR[m.vendorPaymentDetail.method]||m.vendorPaymentDetail.method)+'</b></div>'
           + '<div class="kv"><span>'+esc(m.vendorPaymentDetail.label||'بيانات التحويل')+'</span><b dir="ltr" style="font-size:1.15rem">'+esc(m.vendorPaymentDetail.value||'')+'</b></div>'
+          /* اسم البنك + اسم صاحب الحساب (أحمد 2026-12-10 فكرة 3) —
+             العميل بيكتب أول اسمين من اسم صاحب الحساب وهو بيحوّل. */
+          + ((m.vendorPaymentDetail.method === 'bank_transfer' && m.vendorPaymentDetail.bankName) ? '<div class="kv"><span>البنك</span><b>'+esc(m.vendorPaymentDetail.bankName)+'</b></div>' : '')
+          + ((m.vendorPaymentDetail.method === 'bank_transfer' && m.vendorPaymentDetail.bankAccountName) ? '<div class="kv"><span>اسم صاحب الحساب</span><b>'+esc(m.vendorPaymentDetail.bankAccountName)+'</b></div>' : '')
           + '<p class="small muted">حوّل المبلغ من تطبيقك الخاص إلى هذه البيانات — وسيؤكد صاحب النشاط الاستلام فيبدأ التجهيز والتوصيل.</p>';
       } else {
         h += '<p class="small muted">الدفع عند الاستلام — يُحصَّل المبلغ كاش عند التسليم.</p>';

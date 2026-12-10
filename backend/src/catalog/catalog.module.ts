@@ -13,11 +13,13 @@
 // reads method names, so checkout is unaffected.
 // S4b (N1/N5, fix-s4-n1): a live customer is NOT the vendor himself —
 // the full read gives him the payment NUMBERS (he pays to them) but
-// NEVER the registered account-holder NAMES (walletNames /
-// instapayName / bankAccountName) and NEVER the subscription money
-// (commissionPercent / subscriptionAmount / owed totals). Names and
-// money are for the vendor himself and the platform owner only (see
-// seesVendorPrivate).
+// NEVER the wallet/InstaPay holder names (walletNames / instapayName)
+// and NEVER the subscription money (commissionPercent /
+// subscriptionAmount / owed totals). Wallet/InstaPay names and money
+// are for the vendor himself and the platform owner only (see
+// seesVendorPrivate). فكرة 3 (أحمد 2026-12-10): the BANK holder name
+// (bankAccountName) DOES reach the live customer with the bank name +
+// account number — he writes the first two names when transferring.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
@@ -317,8 +319,8 @@ function hasPaymentDetail(d?: PaymentDetails | null): boolean {
  *  was persisted as-is; sanitizePaymentDetails then dropped it on
  *  the next PATCH (trim(object) === '' -> whole paymentDetails
  *  silently wiped to {}), and stripPaymentDetailNames copied the
- *  nested object whole — leaking accountHolderName to live
- *  customers. Normalize nested -> flat FIRST, on every write path
+ *  nested object whole as the account value. Normalize nested ->
+ *  flat FIRST, on every write path
  *  (sanitize + vendor creation), and strip defensively on read. */
 export function normalizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   if (!d) return {};
@@ -366,29 +368,36 @@ function sanitizePaymentDetails(d?: PaymentDetails | null): PaymentDetails {
   return out;
 }
 
-/** S4b (N1, fix-s4-n1) — strip the REGISTERED account-holder names
- *  from a PaymentDetails object, keeping the numbers: a live customer
- *  pays TO these numbers but must never see the names (Ahmed: «العميل
- *  ميشوفش الاسم أبدًا، الرقم بس»). Returns a NEW object; the input is
- *  never mutated (the vendor row's nested object must stay intact). */
+/** S4b (N1, fix-s4-n1) — strip the PRIVATE registered names from a
+ *  PaymentDetails object for a live customer, keeping the numbers.
+ *  فكرة 3 (أحمد 2026-12-10): «اسم صاحب الحساب لازم يظهر للعميل لان
+ *  العميل لما بييجي يدفع بيكتب اول اسمين م اسم صاحب الحساب دا لو
+ *  تحويل بنكي» — so the BANK holder name (bankAccountName) stays,
+ *  with the bank name + account number. Wallet/InstaPay holder
+ *  names (walletNames / instapayName) are still stripped. Returns a
+ *  NEW object; the input is never mutated. */
 export function stripPaymentDetailNames(d?: PaymentDetails | null): PaymentDetails {
   if (!d) return {};
   const out: PaymentDetails = {};
   if (d.wallets) out.wallets = d.wallets;
   if (d.instapay) out.instapay = d.instapay;
   // Audit R1-A (F-A1): a LEGACY nested bankAccount object must never
-  // pass through whole — it carries accountHolderName. Emit only the
-  // account number string (+ bank name below).
+  // pass through whole as the value. Emit the account-number string
+  // + bank name + holder name as flat fields (فكرة 3).
   if (typeof d.bankAccount === 'string') out.bankAccount = d.bankAccount;
   else if (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string') {
     out.bankAccount = (d.bankAccount as any).accountNumber;
     if (typeof (d.bankAccount as any).bankName === 'string' && !d.bankName) {
       out.bankName = (d.bankAccount as any).bankName;
     }
+    if (typeof (d.bankAccount as any).accountHolderName === 'string' && !d.bankAccountName) {
+      out.bankAccountName = (d.bankAccount as any).accountHolderName;
+    }
   }
-  // اسم البنك يفضل (أحمد 2026-12-08) — ده اسم البنك نفسه مش اسم
-  // صاحب الحساب، والعميل محتاجه مع الرقم عشان يعرف يحوّل على أنهو بنك.
+  // اسم البنك + اسم صاحب الحساب يفضلوا مع الرقم (أحمد 2026-12-08
+  // و2026-12-10 فكرة 3) — العميل محتاج التلاتة عشان يحوّل بنكي.
   if (d.bankName) out.bankName = d.bankName;
+  if (d.bankAccountName) out.bankAccountName = d.bankAccountName;
   return out;
 }
 
@@ -430,10 +439,11 @@ async function enrichVendor(
    *  3 queries per vendor). Single reads omit it and load as before. */
   preload?: { sub?: Subscription | null; plan?: SubscriptionPlan | null; owner?: User | null; categorySlug?: string | null },
   /** S4b (N1/N5, fix-s4-n1) — visibility of the PRIVATE parts of a
-   *  full read: the registered account-holder names and the
+   *  full read: the wallet/InstaPay holder names and the
    *  subscription money. Defaults to true (every pre-existing caller
    *  keeps its shape); getVendor / listVendors pass false for a live
-   *  customer, who sees the payment NUMBERS only.
+   *  customer, who sees the payment numbers (+ bank name + bank
+   *  holder name, فكرة 3 أحمد 2026-12-10) only.
    *  أحمد 2026-12-09 (أرقام للمسجلين بس): `phoneVisible` — true
    *  يعني القارئ مسجَّل فيشوف رقم التواصل؛ الضيف ياخد null. */
   visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean },
@@ -446,8 +456,8 @@ async function enrichVendor(
   // paid totals. Status words (subscriptionStatus / standing / plan
   // name) and the owner's public name stay — they are storefront data.
   // S4b (N1/N5) — a live customer is full but NOT private: he sees
-  // the payment NUMBERS (he pays to them) but never the registered
-  // account-holder names and never the subscription money.
+  // the payment numbers (+ bank name + bank holder name, فكرة 3) but
+  // never the wallet/InstaPay names and never the subscription money.
   const namesVisible = visibility?.namesVisible !== false;
   const moneyVisible = visibility?.moneyVisible !== false;
   const base = full ? { ...v } : publicVendor(v, visibility?.phoneVisible === true);
@@ -622,7 +632,8 @@ async function enrichVendors(
     const sub = latestByVendor.get(v.id) ?? null;
     const full = fullIds === null ? true : !!fullIds?.has(v.id);
     // S4b (N1/N5) — a live customer is full but NOT private: numbers
-    // yes, names and subscription money no.
+    // (+ bank holder name, فكرة 3) yes, wallet/InstaPay names and
+    // subscription money no.
     const priv = privateIds === undefined ? true : privateIds === null ? true : privateIds.has(v.id);
     return enrichVendor(subs, plans, v, full, summaries?.[v.id], users, {
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
@@ -1698,11 +1709,12 @@ export class CatalogService {
         details: [],
       };
     }
-    // S4b (privacy) — the account-holder NAMES are for the vendor
+    // S4b (privacy) — wallet/InstaPay holder names are for the vendor
     // himself and the platform owner only. A live customer (an order/
-    // booking with this vendor) sees the NUMBERS — he pays to them —
-    // but never the registered name. canSeeVendorFull is true for him,
-    // so strip the name fields from his copy of the details.
+    // booking with this vendor) sees the numbers — he pays to them —
+    // plus the bank name + BANK holder name (فكرة 3، أحمد 2026-12-10).
+    // canSeeVendorFull is true for him, so strip the private name
+    // fields from his copy of the details.
     const namesVisible = await this.seesVendorPrivate(v, requester, fullIds);
     const visible: PaymentDetails = namesVisible ? d : stripPaymentDetailNames(d);
     return {

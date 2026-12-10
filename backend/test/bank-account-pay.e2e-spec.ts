@@ -14,8 +14,11 @@
 //   2. PATCH with all three -> 200; the vendor himself reads the
 //      bank name AND the holder name back.
 //   3. A customer with a LIVE bank_transfer order reads bank name +
-//      number, and NEVER the holder name (S4 privacy, unchanged).
-//   4. The order itself carries vendorPaymentDetail with bankName.
+//      number + BANK holder name (فكرة 3، أحمد 2026-12-10 — he
+//      writes the first two names when transferring); wallet/InstaPay
+//      holder names stay hidden.
+//   4. The order itself carries vendorPaymentDetail with bankName +
+//      bankAccountName, and payDetailsSnapshot likewise.
 //   5. Blank / 1-char bank name -> 400; number without holder name
 //      -> 400 (S4b guard, unchanged).
 jest.setTimeout(30000);
@@ -24,6 +27,8 @@ const BASE = process.env.API_BASE || 'http://localhost:3000';
 const BANK = 'EG001234567890123456789';
 const BANK_NAME = 'البنك الأهلي المصري';
 const HOLDER = 'محمد أحمد علي حسن';
+const WALLET_HOLDER = 'اسم محفظة سري للاختبار';
+const INSTAPAY_HOLDER = 'اسم إنستاباي سري للاختبار';
 
 async function get(path: string) {
   const res = await fetch(BASE + path);
@@ -114,9 +119,9 @@ async function makeOrder(token: string, vendorId: string, productId: string, met
 function fullPaymentDetails(): Record<string, unknown> {
   return {
     wallets: { vodafone: '01001234567', etisalat: '01111234567' },
-    walletNames: { vodafone: HOLDER, etisalat: HOLDER },
+    walletNames: { vodafone: WALLET_HOLDER, etisalat: WALLET_HOLDER },
     instapay: 'chef@instapay',
-    instapayName: HOLDER,
+    instapayName: INSTAPAY_HOLDER,
     bankAccount: BANK,
     bankName: BANK_NAME,
     bankAccountName: HOLDER,
@@ -181,11 +186,12 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
     expect(detail).toBeTruthy();
     expect(detail.value).toBe(BANK);
     expect(detail.bankName).toBe(BANK_NAME);
+    expect(detail.bankAccountName).toBe(HOLDER);
     expect((pm.body.paymentDetails as Record<string, unknown>).bankName).toBe(BANK_NAME);
     expect((pm.body.paymentDetails as Record<string, unknown>).bankAccountName).toBe(HOLDER);
   });
 
-  it('5. customer with a live bank_transfer order sees bank + number, never the holder name', async () => {
+  it('5. customer with a live bank_transfer order sees bank + number + holder name (فكرة 3)', async () => {
     const { vendor, product } = await seededRestaurant();
     const vTok = await vendorToken();
     const saved = await req('PATCH', `/vendors/${vendor.id}/payment-details`, vTok, {
@@ -194,22 +200,36 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
     expect([200, 201]).toContain(saved.status);
     const customer = await freshCustomer();
     const order = await makeOrder(customer.token, vendor.id, product.id, 'bank_transfer');
-    // Live-order read: numbers + bank name visible, holder name never leaks.
+    // Live-order read: bank + number + BANK holder name visible
+    // (فكرة 3); wallet/InstaPay holder names never leak.
     const livePm = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
     expect(livePm.status).toBe(200);
     const detail = (livePm.body.details as any[]).find((d) => d.method === 'bank_transfer');
     expect(detail).toBeTruthy();
     expect(detail.value).toBe(BANK);
     expect(detail.bankName).toBe(BANK_NAME);
-    expect(JSON.stringify(livePm.body)).not.toContain(HOLDER);
+    expect(detail.bankAccountName).toBe(HOLDER);
+    expect(JSON.stringify(livePm.body)).not.toContain(WALLET_HOLDER);
+    expect(JSON.stringify(livePm.body)).not.toContain(INSTAPAY_HOLDER);
     expect((livePm.body.paymentDetails as Record<string, unknown>).bankName).toBe(BANK_NAME);
-    expect((livePm.body.paymentDetails as Record<string, unknown>).bankAccountName).toBeUndefined();
-    // The order itself carries the bank name in vendorPaymentDetail.
+    expect((livePm.body.paymentDetails as Record<string, unknown>).bankAccountName).toBe(HOLDER);
+    // Vendor page read (live customer) carries the bank holder too.
+    const liveVendor = await req('GET', `/vendors/${vendor.id}`, customer.token);
+    expect(liveVendor.status).toBe(200);
+    expect((liveVendor.body as any).paymentDetails?.bankAccountName).toBe(HOLDER);
+    expect(JSON.stringify(liveVendor.body)).not.toContain(WALLET_HOLDER);
+    expect(JSON.stringify(liveVendor.body)).not.toContain(INSTAPAY_HOLDER);
+    // The order itself carries bank + holder in vendorPaymentDetail
+    // and in the payDetailsSnapshot.
     const orderRead = await req('GET', `/orders/${order.id}`, customer.token);
     expect(orderRead.status).toBe(200);
     expect((orderRead.body as { vendorPaymentDetail?: Record<string, unknown> }).vendorPaymentDetail).toBeTruthy();
     expect((orderRead.body as { vendorPaymentDetail: Record<string, unknown> }).vendorPaymentDetail.value).toBe(BANK);
     expect((orderRead.body as { vendorPaymentDetail: Record<string, unknown> }).vendorPaymentDetail.bankName).toBe(BANK_NAME);
-    expect(JSON.stringify(orderRead.body)).not.toContain(HOLDER);
+    expect((orderRead.body as { vendorPaymentDetail: Record<string, unknown> }).vendorPaymentDetail.bankAccountName).toBe(HOLDER);
+    expect((orderRead.body as any).payDetailsSnapshot?.bankAccountName).toBe(HOLDER);
+    expect((orderRead.body as any).payDetailsSnapshot?.bankName).toBe(BANK_NAME);
+    expect(JSON.stringify(orderRead.body)).not.toContain(WALLET_HOLDER);
+    expect(JSON.stringify(orderRead.body)).not.toContain(INSTAPAY_HOLDER);
   });
 });
