@@ -18,6 +18,11 @@
 #     comment and in checkAppVersion's unstamped-build guard — those MUST
 #     keep the placeholder, so the replacement is anchored to the assignment
 #     line; replacing them would silently disable the version check.
+#   - copies the stamped index.html verbatim to 404.html in the gh-pages
+#     worktree (GitHub Pages SPA fallback for deep links) — 404.html must
+#     ALWAYS be identical to the current index.html; before this step it
+#     was never written and stayed at the 2026-11-29 build, so deep links
+#     served a stale app.
 #   - writes version.json {build, builtAt} into the gh-pages worktree
 #   - copies frontend/sw.js (R55 Web Push service worker) and
 #     frontend/manifest.webmanifest (R55 PWA manifest) verbatim into the
@@ -42,6 +47,9 @@ BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.html" || true)"
 [ "$ASSIGN_COUNT" = "1" ] || { echo "expected exactly 1 DN_BUILD assignment line in source, found $ASSIGN_COUNT" >&2; exit 1; }
 sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$PAGES/index.html"
+# SPA fallback: 404.html is ALWAYS a verbatim copy of the stamped index.html
+# just produced, so deep links serve the current app, never a stale one.
+cp "$PAGES/index.html" "$PAGES/404.html"
 # R55 — privacy page: same copy rule as index.html (frontend/ is the source,
 # gh-pages root is what GitHub Pages serves). Without this line the page
 # never reaches the live site.
@@ -58,6 +66,7 @@ echo "placeholder left in published index.html (comment + guard = 2): $(grep -c 
 echo "localhost refs in published index.html: $(grep -c 'localhost' "$PAGES/index.html" || true)"
 echo "onrender refs in published index.html: $(grep -c 'onrender.com' "$PAGES/index.html" || true)"
 echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"
+echo "sha256 404.html: $(sha256sum "$PAGES/404.html" | cut -d' ' -f1) (must match index.html)"
 echo "sw.js copied: $(grep -c "addEventListener('push'" "$PAGES/sw.js" || true) (push handler, expect 1)"
 echo "manifest copied: $(grep -c '"name"' "$PAGES/manifest.webmanifest" || true) (name field, expect 1)"
 echo "version.json: $(cat "$PAGES/version.json" | tr -d '\n ')"
