@@ -4732,9 +4732,11 @@ export class PeopleService {
     // R3-D133: الموقوف صلاحياته مقفولة فعلًا — بنفس عقد 400
     // القائم «Vendor is suspended» في مسارات الطلب/المنتج.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    if (v.status !== 'approved') {
-      throw new ForbiddenException(`نشاط «${v.nameAr}» لسه مش معتمد — مفيش صلاحيات تاجر قبل الاعتماد.`);
+    if (v.status === 'rejected') {
+      throw new ForbiddenException(`نشاط «${v.nameAr}» مرفوض — مفيش صلاحيات تاجر لنشاط مرفوض.`);
     }
+    // «pending» يعدّي هنا لعقد تجهيز الكتالوج قبل الاعتماد
+    // (R21 D1) — بوابة حالة التفعيل تحت هي الحكم له.
     const p = normalizePendingTerms(v.pendingTerms);
     const msg = v.activationState === 'pending_agreement'
       ? `راجع شروط نشاط «${v.nameAr}» (${p ? termsDetailsAr(p) : ''}) واضغط «موافق» الأول — قبل الموافقة مفيش صلاحيات تاجر.`

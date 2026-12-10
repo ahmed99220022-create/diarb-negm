@@ -50,7 +50,10 @@ describe('R3-D133 الموقوف صلاحياته مقفولة في كل سطح'
   it('active + suspended = powersOn false', () => {
     expect(activationPowersOn('active', null, '2026-12-10', 'suspended')).toBe(false);
     expect(activationPowersOn('trial', '2026-12-17', '2026-12-10', 'suspended')).toBe(false);
-    expect(activationPowersOn('active', null, '2026-12-10', 'pending')).toBe(false);
+    // pending keeps the pre-approval catalog-preparation contract
+    // (Python R21 D1); rejected is locked like suspended.
+    expect(activationPowersOn('active', null, '2026-12-10', 'pending')).toBe(true);
+    expect(activationPowersOn('active', null, '2026-12-10', 'rejected')).toBe(false);
     expect(activationPowersOn('active', null, '2026-12-10', 'approved')).toBe(true);
     expect(activationPowersOn('active', null, '2026-12-10')).toBe(true);
   });

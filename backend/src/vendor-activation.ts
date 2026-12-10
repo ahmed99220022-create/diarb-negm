@@ -59,11 +59,14 @@ export function activationPowersOn(
   today: string,
   vendorStatus?: string | null,
 ): boolean {
-  // R3-D133: حالة النشاط نفسها جزء من الحقيقة — موقوف (تعليق يوم 8
-  // أو يدوي) أو لسه مش معتمد صلاحياته مقفولة مهما كانت حالة
-  // التفعيل، فالسطح ما يقولش powersOn=true لموقوف. الغياب = سلوك
-  // قديم (حالة التفعيل بس) لمواقع لا تحمل صف التاجر.
-  if (vendorStatus != null && vendorStatus !== 'approved') return false;
+  // R3-D133: حالة النشاط نفسها جزء من الحقيقة — الموقوف (تعليق
+  // يوم 8 أو يدوي) والمرفوض صلاحياتهما مقفولة مهما كانت حالة
+  // التفعيل، فالسطح ما يقولش powersOn=true لموقوف. «pending»
+  // (لسه بانتظار اعتماد المالك) يحتفظ بعقده القائم: صاحب النشاط
+  // يجهّز كتالوجه قبل الاعتماد (Python R21 D1/R22/R24) والمنتجات
+  // لا تظهر للجمهور قبل الاعتماد. الغياب = سلوك قديم (حالة
+  // التفعيل بس) لمواقع لا تحمل صف التاجر.
+  if (vendorStatus === 'suspended' || vendorStatus === 'rejected') return false;
   const s = state ?? 'active';
   if (s === 'active') return true;
   if (s === 'trial') return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
