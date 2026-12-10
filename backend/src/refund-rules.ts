@@ -366,3 +366,16 @@ export function computeOrderRefund(input: ComputeOrderRefundInput): RefundComput
   // already-cancelled order whose history shows no dispatch: full.
   return { amount: full, rule: 'order_preparing_full', ruleLabelAr: REFUND_RULE_LABELS.order_preparing_full, deliveryFeeIncluded: feeIncluded, hoursUntilAppointment: null };
 }
+
+/** R3-D203 — هل مال الطلب محصّل فعلًا وقابل للاسترداد؟ المدفوع
+ *  أونلاين ('paid')، أو COD مسلَّم: النقد اتحصّل عند الاستلام
+ *  وpaymentStatus يبقى 'pending_cod' بالتصميم (لا انتقال لـ
+ *  'paid') والعمولة تستحق عندها — فالاسترداد (جزئي/كلي، محفظة،
+ *  عمولة على الصافي) يسري عليه كالأونلاين. COD غير مسلَّم لم
+ *  يُحصَّل منه شيء: لا استرداد ولا عمولة قبل التحصيل. */
+export function orderMoneyCollected(o: {
+  status?: string | null; paymentStatus?: string | null;
+}): boolean {
+  if (o.paymentStatus === 'paid') return true;
+  return o.paymentStatus === 'pending_cod' && o.status === 'delivered';
+}

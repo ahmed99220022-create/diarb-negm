@@ -57,7 +57,13 @@ export function activationPowersOn(
   state: string | null | undefined,
   trialEndsAt: string | null | undefined,
   today: string,
+  vendorStatus?: string | null,
 ): boolean {
+  // R3-D133: حالة النشاط نفسها جزء من الحقيقة — موقوف (تعليق يوم 8
+  // أو يدوي) أو لسه مش معتمد صلاحياته مقفولة مهما كانت حالة
+  // التفعيل، فالسطح ما يقولش powersOn=true لموقوف. الغياب = سلوك
+  // قديم (حالة التفعيل بس) لمواقع لا تحمل صف التاجر.
+  if (vendorStatus != null && vendorStatus !== 'approved') return false;
   const s = state ?? 'active';
   if (s === 'active') return true;
   if (s === 'trial') return !trialEndsAt || today <= String(trialEndsAt).slice(0, 10);
@@ -135,4 +141,27 @@ export function termsDetailsAr(t: { amountMonthly: number; commissionPercent: nu
   if (Number(t.amountMonthly) > 0) bits.push(`اشتراك شهري ${Number(t.amountMonthly)} جنيه`);
   if (Number(t.commissionPercent) > 0) bits.push(`عمولة ${Number(t.commissionPercent)}٪ من المبيعات أونلاين تُدفع نهاية كل شهر`);
   return bits.length ? bits.join(' + ') : 'من غير اشتراك ولا عمولة';
+}
+
+/** R3-D202 — دمج تغيير الرسوم: المكوّن غير المرسل يفضل كما هو
+ *  (الأساس = الشروط المعلّقة إن وجدت وإلا الحالية الفعالة)،
+ *  والتصفير المقصود يكون بإرسال 0 صراحة. النموذج الجديد يصفّر
+ *  المكوّن غير المستحق فيه (اشتراك فقط = عمولة 0 والعكس) كما قبل.
+ *  القيم المرسلة الفاسدة (NaN/نص) تمر كما هي للتحقق عند المستدعي
+ *  فترفض عربيًا ولا تتحول صامتًا لصفر. */
+export function mergeFeeChangeTerms(input: {
+  base: { amountMonthly: number; commissionPercent: number };
+  dto: { amountMonthly?: number | null; commissionPercent?: number | null };
+  subscriptionAccrues: boolean;
+  commissionAccrues: boolean;
+}): { amountMonthly: number; commissionPercent: number } {
+  const amountMonthly = !input.subscriptionAccrues ? 0
+    : input.dto.amountMonthly === undefined || input.dto.amountMonthly === null
+      ? Number(input.base.amountMonthly ?? 0)
+      : Number(input.dto.amountMonthly);
+  const commissionPercent = !input.commissionAccrues ? 0
+    : input.dto.commissionPercent === undefined || input.dto.commissionPercent === null
+      ? Number(input.base.commissionPercent ?? 0)
+      : Number(input.dto.commissionPercent);
+  return { amountMonthly, commissionPercent };
 }

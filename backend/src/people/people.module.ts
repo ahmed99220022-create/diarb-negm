@@ -27,7 +27,7 @@ import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOw
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
-  feeEffectiveDateError,
+  feeEffectiveDateError, mergeFeeChangeTerms,
 } from '../vendor-activation';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
@@ -3505,8 +3505,8 @@ export class PeopleService {
       trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
       trialDays: (v as Vendor).trialDays ?? null,
       pendingTerms: normalizePendingTerms((v as Vendor).pendingTerms),
-      activationPowersOn: activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!),
-      firstListingBlocked: !activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!),
+      activationPowersOn: activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status),
+      firstListingBlocked: !activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status),
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -4285,12 +4285,13 @@ export class PeopleService {
     v = await this.applyDueActivationTransition(v);
     const p = normalizePendingTerms(v.pendingTerms);
     const today = dayStr(new Date())!;
-    const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today);
+    const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today, v.status);
     const needsAgreement = !!p && !p.agreedAt && v.activationState !== 'active';
     const needsPayment = !!p && p.amountMonthly > 0 && !p.paidConfirmedAt
       && (v.activationState === 'pending_payment' || v.activationState === 'paused_terms');
     return {
       vendorId: v.id,
+      vendorStatus: v.status,
       activationState: v.activationState ?? 'active',
       powersOn,
       blocked: !powersOn,
@@ -4607,8 +4608,23 @@ export class PeopleService {
     if (!isRevenueModel(revenueModel)) {
       throw new BadRequestException('revenueModel must be one of: subscription, commission, both');
     }
-    const amountMonthly = subscriptionAccrues(revenueModel) ? Number(dto.amountMonthly ?? 0) : 0;
-    const commissionPercent = commissionAccrues(revenueModel) ? Number(dto.commissionPercent ?? 0) : 0;
+    // R3-D202: مكوّن غير مرسل يفضل كما هو — الأساس الشروط
+    // المعلّقة القائمة إن وجدت (آخر قصد للمالك) وإلا الحالية
+    // الفعالة من ملخص الاشتراك (خطة الاشتراك + العمولة الفعالة
+    // شاملة الافتراضي العام). التصفير بإرسال 0 صراحة بس.
+    const pendingBase = normalizePendingTerms(v.pendingTerms);
+    const summaryBase: any = pendingBase ? null : await this.subscriptionSummary(v, null, null);
+    const { amountMonthly, commissionPercent } = mergeFeeChangeTerms({
+      base: pendingBase
+        ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
+        : {
+          amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
+          commissionPercent: Number(summaryBase?.commissionPercent ?? v.commissionPercent ?? 0),
+        },
+      dto,
+      subscriptionAccrues: subscriptionAccrues(revenueModel),
+      commissionAccrues: commissionAccrues(revenueModel),
+    });
     if (!Number.isFinite(amountMonthly) || amountMonthly < 0) throw new BadRequestException('قيمة الاشتراك لازم تكون رقم صفر أو أكتر');
     if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
@@ -4673,7 +4689,7 @@ export class PeopleService {
     v.pendingTerms = null;
     v.trialEndsAt = null;
     await this.vendors.save(v);
-    if (wasBlocked) {
+    if (wasBlocked && activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)) {
       await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر — حسابك اتفعّل',
         `استلم المالك دفع اشتراك نشاط «${v.nameAr}» وصلاحيات التاجر اتفعّلت كاملة.`,
         { vendorId: v.id, senderName: 'مالك المنصة' });
@@ -4711,7 +4727,13 @@ export class PeopleService {
     if (!v) throw new NotFoundException('Vendor not found');
     v = await this.applyDueActivationTransition(v);
     const today = dayStr(new Date())!;
-    if (activationPowersOn(v.activationState, v.trialEndsAt, today)) return;
+    if (activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)) return;
+    // R3-D133: الموقوف صلاحياته مقفولة فعلًا — بنفس عقد 400
+    // القائم «Vendor is suspended» في مسارات الطلب/المنتج.
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (v.status !== 'approved') {
+      throw new ForbiddenException(`نشاط «${v.nameAr}» لسه مش معتمد — مفيش صلاحيات تاجر قبل الاعتماد.`);
+    }
     const p = normalizePendingTerms(v.pendingTerms);
     const msg = v.activationState === 'pending_agreement'
       ? `راجع شروط نشاط «${v.nameAr}» (${p ? termsDetailsAr(p) : ''}) واضغط «موافق» الأول — قبل الموافقة مفيش صلاحيات تاجر.`

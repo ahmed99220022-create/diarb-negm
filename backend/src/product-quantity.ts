@@ -25,6 +25,20 @@ export const PRODUCT_NAME_MAX = 255;
 export const PRODUCT_DESCRIPTION_MAX = 2000;
 
 export type QuantityType = 'limited' | 'open';
+/** R3-D201 — حد الكمية الموحّد: نفس حد مخزون Excel القائم
+ *  (1,000,000) يسري على كمية بند الطلب والمخزون اليدوي، فلا
+ *  كمية خيالية تصل لقاعدة البيانات وتنفجر numeric overflow 500. */
+export const MAX_QUANTITY = 1000000;
+/** سقف إجمالي الطلب = سقف عمود numeric(10,2) نفسه؛ فوقه رفض
+ *  عربي 400 قبل أي كتابة (كمية ضمن الحد × سعر كبير). */
+export const MAX_ORDER_TOTAL_EGP = 99999999.99;
+export function quantityWithinLimit(quantity: unknown): boolean {
+  return Number.isInteger(quantity) && (quantity as number) >= 1
+    && (quantity as number) <= MAX_QUANTITY;
+}
+export function orderTotalWithinLimit(total: number): boolean {
+  return Number.isFinite(total) && total >= 0 && total <= MAX_ORDER_TOTAL_EGP;
+}
 export const QUANTITY_TYPES: QuantityType[] = ['limited', 'open'];
 
 export function normalizeQuantityType(

@@ -62,7 +62,7 @@ import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
 import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
-import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity, PRODUCT_NAME_MAX, PRODUCT_DESCRIPTION_MAX } from '../product-quantity';
+import { QUANTITY_TYPES, normalizeQuantityType, isOpenQuantity, PRODUCT_NAME_MAX, PRODUCT_DESCRIPTION_MAX, MAX_QUANTITY } from '../product-quantity';
 import type { QuantityType } from '../product-quantity';
 import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
 // Phase A-1 — استيراد منتجات التاجر من Excel/CSV (وحدة نقية + قالب).
@@ -291,7 +291,7 @@ export class ProductDto {
   @IsOptional() @IsString() unit?: string;
   /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
    *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
-  @IsOptional() @IsInt() @Min(0) stock?: number;
+  @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
   /** نوع الكمية: 'limited' (مخزون ينقص ويقف عند الصفر) أو 'open'
    *  (بلا حد — مطعم). غيابه عند الإنشاء = 'limited' (الافتراضي
    *  الآمن المتوافق مع البيانات القديمة)؛ الخدمات تُخزَّن 'open'. */
@@ -2320,10 +2320,13 @@ export class CatalogService {
     // تغيير رسوم بتاريخ تنفيذ: تدفق الرسوم الجديدة، مش تطبيق فوري.
     if (dto.effectiveDate) {
       const sum: any = await this.summaryFor(id);
+      // R3-D202: الغياب يمر كما هو — changeVendorFees يحفظ
+      // المكوّن غير المرسل من الشروط القائمة؛ التعويض هنا من
+      // ملخص قديم كان يصفّر/يرجّع مكوّنًا لم يقصده المالك.
       const activation = await this.people.changeVendorFees(admin, id, {
-        amountMonthly: dto.amountMonthly ?? Number(sum?.amountMonthly ?? 0),
-        commissionPercent: dto.commissionPercent ?? Number(sum?.commissionPercent ?? 0),
-        revenueModel: dto.revenueModel ?? sum?.revenueModel ?? v.revenueModel,
+        amountMonthly: dto.amountMonthly,
+        commissionPercent: dto.commissionPercent,
+        revenueModel: dto.revenueModel,
         effectiveDate: dto.effectiveDate,
       });
       return { vendor: await this.enrichVendorRow(v, true, sum), subscription: null, plan: null, activation };
