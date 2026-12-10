@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest } from './entities';
 import type { AuthedUser } from './common';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -424,6 +424,13 @@ export class PermissionsGuard implements CanActivate {
         if (product?.vendorId) vendorId = product.vendorId;
       }
       if (!vendorId) {
+        // فكرة 1 (تحقق مالي 2026-12-10): مسارات تسوية الاسترداد
+        // (/refunds/:id/cash-hold|payout-proof) — نشاط طلب الاسترداد
+        // هو النطاق، وصلاحية refunds.cash_proof في صف الفريق تفتحها.
+        const refund = await this.ds.getRepository(RefundRequest).findOne({ where: { id }, select: { vendorId: true } });
+        if (refund?.vendorId) vendorId = refund.vendorId;
+      }
+      if (!vendorId) {
         const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
         if (vendor) vendorId = vendor.id;
       }
@@ -432,6 +439,12 @@ export class PermissionsGuard implements CanActivate {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId, status: 'active' },
     });
-    return !!row && Array.isArray(row.permissions) && required.every((p) => row.permissions.includes(p));
+    // فكرة 1 (تحقق مالي 2026-12-10): موظف payments.view عند النشاط
+    // يقرأ دفتر اشتراك/عمولة نشاطه (تبويب المدفوعات يعرض العمولة
+    // منه) — subscriptions.view في صف الفريق أو payments.view
+    // تكفي للحارس، والخدمة تعيد فحص العضوية والصلاحية بنفسها.
+    return !!row && Array.isArray(row.permissions) && required.every((p) =>
+      row.permissions.includes(p)
+      || (p === 'subscriptions.view' && row.permissions.includes('payments.view')));
   }
 }

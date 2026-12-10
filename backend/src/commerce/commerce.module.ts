@@ -1232,6 +1232,24 @@ export class CommerceService {
     // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
     return !!customRoleId;
   }
+  /** فكرة 1 (تحقق مالي 2026-12-10): تسوية الاسترداد فعل جانب تاجر
+   *  بصلاحية refunds.cash_proof الصريحة — صاحب النشاط أو المالك أو
+   *  موظف النشاط صاحب الصلاحية. كانت الخدمة تقفلها على صاحب النشاط
+   *  بس رغم إن الصلاحية قابلة للمنح والحارس بيعدّيها. */
+  private async assertRefundSettlementActor(r: { vendorId: string }, user: AuthedUser, what: string) {
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v) throw new ForbiddenException(what);
+    if (v.ownerId === user.id || user.role === 'admin') return v;
+    if (await this.employeeMayActOnVendor(user, r.vendorId, 'refunds.cash_proof')) return v;
+    throw new ForbiddenException(what);
+  }
+  /** إشعار مزدوج: صاحب النشاط يعرف إن موظفه سوّى استردادًا. */
+  private async notifyVendorOwnerOfSettlement(v: { id: string; ownerId: string; nameAr: string },
+    user: AuthedUser, titleAr: string, bodyAr: string, data: Record<string, unknown>) {
+    if (user.id === v.ownerId) return;
+    await this.notify(v.ownerId, 'refund', titleAr, bodyAr,
+      { ...data, vendorId: v.id, merchantName: v.nameAr, actorId: user.id });
+  }
   /** F16 — قراءة المنصة الكاملة لموظف بلا نطاق: حامل دور موظفين مخصّص
    *  (customRoleId) بلا scopeVendorId، وصلاحياته الفعلية تشمل صلاحية
    *  القراءة، يقرأ صفوف المنصة كلها — نفس قاعدة عدّادات لوحة المعلومات
@@ -6971,10 +6989,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the business can submit cash proof');
-    }
+    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can submit cash proof');
     if (r.status !== 'approved') {
       throw new BadRequestException(`Refund request is ${r.status} — cash proof needs an approved request`);
     }
@@ -7004,6 +7019,7 @@ export class CommerceService {
     const _r15mn4 = await this.merchantNameOf(r.vendorId);
     await this.notifyAdmins('refund', 'إثبات استرداد نقدي بانتظار الاعتماد',
       `النشاط «${_r15mn4 ?? ''}» أرفق إثبات دفع نقدي للاسترداد ${r.requestNumber} لـ«${titledCustomerNameStandalone(_r15cn4P.gender, _r15cn4)}» بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id, actionKind: 'refund_review', customerId: r.userId, customerName: _r15cn4, customerTitle: titledCustomerName(_r15cn4P.gender, _r15cn4) || null, merchantName: _r15mn4, vendorId: r.vendorId });
+    await this.notifyVendorOwnerOfSettlement(v, user, 'أُرفق إثبات استرداد نقدي', `أرفق موظفك إثبات دفع نقدي للاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه — بانتظار اعتماد الإدارة`, { refundRequestId: r.id });
     return this.presentRefund(r);
   }
 
@@ -7021,10 +7037,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the business can hold a refund for cash payout');
-    }
+    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can hold a refund for cash payout');
     if (r.status !== 'approved') {
       throw new BadRequestException(`Refund request is ${r.status} — only an approved request can be held for cash payout`);
     }
@@ -7038,6 +7051,7 @@ export class CommerceService {
     const _r15mn6 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'هندفع الاسترداد نقدًا',
       `النشاط «${_r15mn6 ?? ''}» حجز الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه للدفع النقدي — لن يُخصم من فاتورتك التالية`, { refundRequestId: r.id, merchantName: _r15mn6, vendorId: r.vendorId });
+    await this.notifyVendorOwnerOfSettlement(v, user, 'حُجز استرداد للدفع النقدي', `حجز موظفك الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه للدفع النقدي`, { refundRequestId: r.id });
     return this.presentRefund(r);
   }
 
@@ -7051,10 +7065,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the business can release a cash hold');
-    }
+    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can release a cash hold');
     if (r.status !== 'approved') {
       throw new BadRequestException(`Refund request is ${r.status} — only an approved request can have its hold released`);
     }
@@ -7068,6 +7079,7 @@ export class CommerceService {
     const _r15mn7 = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'أُلغي حجز الدفع النقدي',
       `أُلغي حجز الدفع النقدي للاسترداد ${r.requestNumber} من «${_r15mn7 ?? 'النشاط'}» — رصيدك متاح للخصم من فاتورتك التالية كالمعتاد`, { refundRequestId: r.id, merchantName: _r15mn7, vendorId: r.vendorId });
+    await this.notifyVendorOwnerOfSettlement(v, user, 'أُلغي حجز دفع نقدي', `ألغى موظفك حجز الدفع النقدي للاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه`, { refundRequestId: r.id });
     return this.presentRefund(r);
   }
 
@@ -7168,10 +7180,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Refund request not found');
-    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the business can submit payout proof');
-    }
+    const v = await this.assertRefundSettlementActor(r, user, 'Only the business can submit payout proof');
     if (r.status !== 'approved') {
       throw new BadRequestException(`Refund request is ${r.status} — payout proof needs an approved request`);
     }
@@ -7224,6 +7233,7 @@ export class CommerceService {
     const _ppMn = await this.merchantNameOf(r.vendorId);
     await this.notify(r.userId, 'refund', 'التاجر أرفق إثبات تحويل الاسترداد',
       `النشاط «${_ppMn ?? ''}» أرفق إثبات تحويل ${Number(r.amount)} جنيه للاسترداد ${r.requestNumber}${receiptNumber ? ` — رقم الإيصال: ${receiptNumber}` : ''} — شيّك إن الفلوس وصلتك واضغط «تم الاستلام»، أو «مستلمتش» لو موصلتش`, { refundRequestId: r.id, merchantName: _ppMn, vendorId: r.vendorId });
+    await this.notifyVendorOwnerOfSettlement(v, user, 'أُرفق إثبات تحويل استرداد', `أرفق موظفك إثبات تحويل ${Number(r.amount)} جنيه للاسترداد ${r.requestNumber} — بانتظار تأكيد العميل الاستلام`, { refundRequestId: r.id });
     return this.presentRefund(r);
   }
 

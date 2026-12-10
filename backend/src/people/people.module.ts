@@ -2649,6 +2649,12 @@ export class PeopleService {
     if (!me) throw new ForbiddenException('Not your subscription');
     if (me.role === 'admin') return;
     if (me.scopeVendorId && me.scopeVendorId === vendorId) return;
+    // فكرة 1 (تحقق مالي 2026-12-10): موظف النشاط صاحب payments.view
+    // الصريحة يقرأ دفتر نشاطه (عمولة/اشتراك/استردادات معلّقة) —
+    // من غيرها 403، وبلا عضوية عند النشاط ده بالذات 403 برضه.
+    const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
+    const perms = Array.isArray(teamRow?.permissions) ? teamRow.permissions : [];
+    if (perms.includes('payments.view') || perms.includes('subscriptions.view')) return;
     throw new ForbiddenException('Not your subscription');
   }
 
@@ -2764,8 +2770,15 @@ export class PeopleService {
       const me = await this.users.findOne({ where: { id: caller.id } });
       if (!me || me.role !== 'admin') {
         const found = await this.vendors.find({ where: ids.map((id) => ({ id })) });
+        // فكرة 1: عضوية payments.view عند النشاط تفتح صفه في الدفعة
+        // زي القراءة المفردة بالظبط.
+        const teamRows = await this.team.find({ where: { userId: caller.id, status: 'active' } });
+        const teamOk = new Set(teamRows
+          .filter((r) => Array.isArray(r.permissions)
+            && (r.permissions.includes('payments.view') || r.permissions.includes('subscriptions.view')))
+          .map((r) => r.vendorId));
         const ok = new Set(found
-          .filter((v) => v.ownerId === caller.id || (me?.scopeVendorId && me.scopeVendorId === v.id))
+          .filter((v) => v.ownerId === caller.id || (me?.scopeVendorId && me.scopeVendorId === v.id) || teamOk.has(v.id))
           .map((v) => v.id));
         allowed = ids.filter((id) => ok.has(id));
         if (!allowed.length) return [];
@@ -4507,7 +4520,13 @@ export class PeopleService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('Not your vendor');
+      // فكرة 1: موظف payments.view يقرأ كشوف عمولة نشاطه (إشعاراتها
+      // بتوصله أصلًا) — نفس قاعدة دفتر الاشتراك.
+      const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } });
+      const perms = Array.isArray(teamRow?.permissions) ? teamRow.permissions : [];
+      if (!perms.includes('payments.view') && !perms.includes('subscriptions.view')) {
+        throw new ForbiddenException('Not your vendor');
+      }
     }
     return this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
   }
