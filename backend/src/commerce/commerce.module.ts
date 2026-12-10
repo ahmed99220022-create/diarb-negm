@@ -2101,21 +2101,47 @@ export class CommerceService {
    *  suite's «order shows ONLY vodafone detail» check caught it:
    *  an order paid by Vodafone must not carry the Etisalat/InstaPay/
    *  bank numbers anywhere in its JSON). */
+  /** Audit R1-A (F-A1) — a stored vendorPaymentDetail computed before
+   *  the flat-shape fix may carry a legacy nested `value` object (with
+   *  accountHolderName). Normalize on READ so old rows never leak the
+   *  name: value becomes the account-number string only. Applied in
+   *  presentOrder / presentBooking (both spread the stored row). */
+  private normalizeStoredPaymentDetail(d: any): any {
+    if (!d || typeof d !== 'object') return d;
+    const v: any = (d as any).value;
+    if (v && typeof v === 'object') {
+      const out: any = { ...d, value: typeof v.accountNumber === 'string' ? v.accountNumber : '' };
+      if (typeof v.bankName === 'string' && !out.bankName) out.bankName = v.bankName;
+      return out;
+    }
+    return d;
+  }
+
   private stripPaymentDetailNames(d: PaymentDetails | null | undefined, method?: string | null): PaymentDetails | null {
     if (!d) return null;
+    // Audit R1-A (F-A1): a LEGACY nested bankAccount object must never
+    // pass through whole — it carries accountHolderName. Emit only the
+    // account-number string (+ bank name).
+    const bankNum = typeof d.bankAccount === 'string'
+      ? d.bankAccount
+      : (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string'
+        ? (d.bankAccount as any).accountNumber : null);
+    const bankName = d.bankName
+      || (d.bankAccount && typeof (d.bankAccount as any).bankName === 'string'
+        ? (d.bankAccount as any).bankName : null);
     if (!method) {
       const out: PaymentDetails = {};
-      if (d.bankAccount) out.bankAccount = d.bankAccount;
+      if (bankNum) out.bankAccount = bankNum;
       // اسم البنك يفضل مع الرقم (أحمد 2026-12-08) — مش اسم صاحب الحساب.
-      if (d.bankName) out.bankName = d.bankName;
+      if (bankName) out.bankName = bankName;
       if (d.wallets) out.wallets = { ...d.wallets };
       if (d.instapay) out.instapay = d.instapay;
       return out;
     }
     const out: PaymentDetails = {};
-    if (method === 'bank_transfer' && d.bankAccount) {
-      out.bankAccount = d.bankAccount;
-      if (d.bankName) out.bankName = d.bankName;
+    if (method === 'bank_transfer' && bankNum) {
+      out.bankAccount = bankNum;
+      if (bankName) out.bankName = bankName;
     }
     if (method === 'instapay' && d.instapay) out.instapay = d.instapay;
     if (method === 'vodafone_cash' && d.wallets?.vodafone) out.wallets = { vodafone: d.wallets.vodafone };
@@ -2196,6 +2222,9 @@ export class CommerceService {
     const fullAddress = this.formatDeliveryAddress(address ?? null) ?? null;
     return {
       ...o,
+      // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
+      // (nested `value` object) on read — never leak the holder name.
+      vendorPaymentDetail: this.normalizeStoredPaymentDetail((o as any).vendorPaymentDetail),
       address: address ? {
         id: address.id, label: address.label, governorate: address.governorate ?? null,
         city: address.city ?? null, area: address.area ?? null, street: address.street,
@@ -8543,6 +8572,9 @@ export class CommerceService {
     const contact = resolveBookingContact(customerPhone, customerAddressPhone, customerAddress);
     return {
       ...b,
+      // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
+      // (nested `value` object) on read — never leak the holder name.
+      vendorPaymentDetail: this.normalizeStoredPaymentDetail((b as any).vendorPaymentDetail),
       endTime,
       durationMinutes,
       slotMinutes,
