@@ -153,16 +153,30 @@ describe('كشف العمولة الشهري — لا تكرار (تدقيق 202
   it('الشهر الثاني بلا مبلغ جديد لا ينشئ كشفًا مكررًا؛ والجديد بس يُكشَّف', async () => {
     const statements: any[] = [];
     let owed = 610;
+    const commissionStatements = {
+      find: jest.fn(async () => statements.filter((s) => s.status === 'pending' || s.status === 'partial')),
+      findOne: jest.fn(async ({ where }: any) => statements.find((s) => s.vendorId === where.vendorId && s.period === where.period) ?? null),
+      create: (x: any) => ({ id: `st-${statements.length + 1}`, paidAmount: 0, status: 'pending', ...x }),
+      save: jest.fn(async (x: any) => { statements.push(x); return x; }),
+    };
     const svc = peopleSvc({
       vendors: { find: jest.fn(async () => [{ id: 'v1', nameAr: 'تاجر', ownerId: 'u1', revenueModel: 'both', status: 'approved' }]) },
-      commissionStatements: {
-        find: jest.fn(async () => statements.filter((s) => s.status === 'pending' || s.status === 'partial')),
-        findOne: jest.fn(async ({ where }: any) => statements.find((s) => s.vendorId === where.vendorId && s.period === where.period) ?? null),
-        create: (x: any) => ({ id: `st-${statements.length + 1}`, paidAmount: 0, status: 'pending', ...x }),
-        save: jest.fn(async (x: any) => { statements.push(x); return x; }),
+      commissionStatements,
+      // R3-D122/D205: settlement create now runs inside a ds
+      // transaction under a per-vendor advisory lock — the mock
+      // manager delegates to the same in-memory statement store.
+      ds: {
+        transaction: jest.fn(async (cb: any) => cb({
+          query: jest.fn(async () => []),
+          find: (_e: any, q: any) => commissionStatements.find(q),
+          findOne: (_e: any, q: any) => commissionStatements.findOne(q),
+          create: (_e: any, x: any) => commissionStatements.create(x),
+          save: (x: any) => commissionStatements.save(x),
+        })),
       },
       audit: { create: (x: any) => x, save: jest.fn(async () => ({})) },
       notify: jest.fn(async () => ({})),
+      notifyTeamPaymentsView: jest.fn(async () => ({})),
     });
     (svc as any).subscriptionSummariesBatch = jest.fn(async () => [{ commissionOwed: owed }]);
     const nov = await svc.runMonthlyCommissionSettlement('2026-11');
