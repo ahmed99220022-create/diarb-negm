@@ -2423,8 +2423,16 @@ export class CommerceService {
     // تواصل فقط زي العقارات) وكل أقسام بلا دفع (عقارات/وظائف/
     // حكومية/مبوبة/أخبار)؛ أقسام الحجز (ملاعب/أطباء/مناسبات/
     // خروجات/تعليم/خدمات/نقل) بتتباع عبر الحجز مش السلة.
-    if (!isOrderCategorySlug(await vendorCategorySlug(vendor, this.categories))) {
-      throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+    // Audit R1 team C (F-C2): the two cases need DIFFERENT messages —
+    // a booking-section customer was told "هذا القسم بلا دفع داخل
+    // التطبيق" although the section DOES take in-app payment via
+    // booking. No-payment sections keep the contact-only message.
+    const _orderSlug = await vendorCategorySlug(vendor, this.categories);
+    if (!isOrderCategorySlug(_orderSlug)) {
+      if (isNoPaymentCategorySlug(_orderSlug)) {
+        throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+      }
+      throw new BadRequestException('هذا القسم يبيع عن طريق الحجز وليس السلة — احجز الخدمة مباشرة من صفحة النشاط');
     }
     // R61 — an order needs a reachable mobile: the ACCOUNT phone must
     // exist to create an order (legacy email-only accounts have none).
