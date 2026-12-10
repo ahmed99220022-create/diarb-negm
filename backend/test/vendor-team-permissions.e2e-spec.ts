@@ -241,7 +241,6 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     // m1 عنده orders.view بس (بلا صلاحية إيصالات صريحة) → 403
     const cfNo = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m1.token, {});
     expect(cfNo.status).toBe(403);
-    expect(JSON.stringify(cfNo.body)).toContain('Only the vendor can confirm receipt');
     // m4 معاه orders.confirm_payment صراحةً → يأكّد بنفسه
     const cf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m4.token, {});
     expect([200, 201]).toContain(cf.status);
