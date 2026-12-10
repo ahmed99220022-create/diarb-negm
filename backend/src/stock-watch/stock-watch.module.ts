@@ -33,9 +33,11 @@ import { StockWatcher, Product, Notification, Vendor } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PushService, PushModule } from '../push/push.module';
+import { isQuantityOut } from '../product-quantity';
 
-export function isOutOfStock(p: { stock: number; isAvailable: boolean }): boolean {
-  return p.stock <= 0 || !p.isAvailable;
+export function isOutOfStock(p: { stock: number; isAvailable: boolean; quantityType?: string | null }): boolean {
+  // الكمية المفتوحة لا تنفد بالمخزون أبدًا — النفاد لها هو الإيقاف بس.
+  return isQuantityOut(p);
 }
 
 @Injectable()
@@ -107,7 +109,7 @@ export class StockWatchService {
   ): Promise<{ restocked: boolean; notified: number; stockedOut: boolean }> {
     const p = await this.products.findOne({ where: { id: productId } });
     if (!p) return { restocked: false, notified: 0, stockedOut: false };
-    const wasOut = oldStock <= 0 || !oldAvailable;
+    const wasOut = isQuantityOut({ stock: oldStock, isAvailable: oldAvailable, quantityType: p.quantityType });
     const isOut = isOutOfStock(p);
     if (!wasOut && isOut) {
       p.lastStockoutAt = new Date();

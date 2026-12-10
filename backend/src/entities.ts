@@ -757,13 +757,19 @@ export class Product {
   @Column() vendorId!: string;
   @Column() categoryId!: string;
   @Column() nameAr!: string;
-  @Column({ nullable: true }) description?: string;
+  @Column({ nullable: true }) description?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   /** Price before discount (shown struck through on the product card). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) oldPrice?: number | null;
   @Column({ nullable: true }) imageUrl?: string;
   @Column({ default: 'piece' }) unit!: string;
   @Column({ default: 0 }) stock!: number;
+  /** نوع الكمية (أحمد 2026-12-10): 'limited' مخزون حقيقي ينقص مع
+   *  الطلب ويقف عند الصفر (صيدلية)؛ 'open' بلا حد — stock محفوظ
+   *  لكنه لا ينقص ولا يحجب (مطعم). الافتراضي 'limited' يحفظ سلوك
+   *  كل البيانات القديمة حرفيًا. الخدمات تُخزَّن 'open' (سعتها من
+   *  الحجوزات). انظر product-quantity.ts لعقد API/Excel. */
+  @Column({ type: 'varchar', default: 'limited' }) quantityType!: 'limited' | 'open';
   @Column({ default: true }) isAvailable!: boolean;
   /** F32 DISCOVERY — back-in-stock notify-me: the moment this product
    *  last went out of stock (stock hit 0, or isAvailable flipped
@@ -1026,6 +1032,11 @@ export class OrderItem {
   /** R35 fix (S1-D3) — chosen size for sized (fashion) products;
    *  null when the product has no sizes. Swapped by the exchange flow. */
   @Column({ type: 'varchar', nullable: true }) size?: string | null;
+  /** لقطة نوع كمية المنتج وقت إنشاء البند: الإلغاء/الاسترداد يرجّع
+   *  المخزون فقط لو البند اتحجز من مخزون محدود فعلًا — حتى لو
+   *  التاجر غيّر نوع المنتج بعد الطلب. الافتراضي 'limited' لأن كل
+   *  الطلبات القديمة حجزت من المخزون. */
+  @Column({ type: 'varchar', default: 'limited' }) quantityType!: 'limited' | 'open';
 }
 
 @Entity('order_status_history')

@@ -141,6 +141,8 @@ export interface TryAlsoProductSummary {
   imageUrl: string | null;
   unit: string;
   stock: number;
+  quantityType: string;
+  description: string | null;
   kind: string;
 }
 
@@ -164,6 +166,8 @@ function presentProduct(p: Product): TryAlsoProductSummary {
     imageUrl: p.imageUrl ?? null,
     unit: p.unit,
     stock: p.stock,
+    quantityType: p.quantityType ?? 'limited',
+    description: p.description ?? null,
     kind: p.kind,
   };
 }
@@ -174,7 +178,7 @@ function presentProduct(p: Product): TryAlsoProductSummary {
 // هل المنتج ده يصلح يظهر في «جرّب كمان» (متاح، ولو سلعة فمخزونه > 0)؟
 export function isSuggestibleProduct(p: Product): boolean {
   if (!p || !p.isAvailable) return false;
-  if (p.kind === 'service') return true;
+  if (p.kind === 'service' || p.quantityType === 'open') return true;
   return (p.stock ?? 0) > 0;
 }
 
