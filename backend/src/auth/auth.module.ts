@@ -6,7 +6,7 @@
 import {
   Module, Injectable, Controller, Post, Patch, Get, Body, Query, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
-  UseGuards, ValidationPipe, HttpException, HttpStatus,} from '@nestjs/common';
+  UseGuards, ValidationPipe, HttpException, HttpStatus, Optional,} from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, IsNull, Not } from 'typeorm';
@@ -15,7 +15,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
-import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -50,6 +50,13 @@ export interface SessionBinding {
   } | null;
   vendorId: string | null;
   vendorIds: string[];
+  /** فكرة 1 (موظفين التاجر): الأنشطة اللي الحساب موظف نشط فيها
+   *  وصلاحياته في كل نشاط — مدخل الموظف للوحة النشاط من حسابه،
+   *  والواجهة تخفي ما لا صلاحية له. فاضية لغير الموظفين. */
+  teamMemberships: Array<{
+    id: string; vendorId: string; vendorName: string | null;
+    role: string; permissions: string[];
+  }>;
   courier: { id: string; status: string; availability: string;
     lat: number | null; lng: number | null; lastLocationAt: Date | null;
     vehicleType: string | null; coverageAreas: string[]; company: string | null;
@@ -164,6 +171,8 @@ export class AuthService {
     @InjectRepository(RoleEntity) private roles: Repository<RoleEntity>,
     private jwt: JwtService,
     private mailer: MailerService,
+    // فكرة 1: في الآخر عشان mocks الاختبارات الموضعية ما تتكسرش.
+    @Optional() @InjectRepository(VendorTeamMember) private teamMembers?: Repository<VendorTeamMember>,
   ) {}
 
   /** Resolve the session binding for a user: employee record, owned
@@ -185,12 +194,18 @@ export class AuthService {
    *  the frontend's employee UI all derive from this one place, so
    *  they can never disagree. */
   async sessionBinding(userId: string): Promise<SessionBinding> {
-    const [user, emp, mine, cour] = await Promise.all([
+    const [user, emp, mine, cour, teamRows] = await Promise.all([
       this.users.findOne({ where: { id: userId } }),
       this.employees.findOne({ where: { userId } }),
       this.vendors.find({ where: { ownerId: userId } }),
       this.couriers.findOne({ where: { userId } }),
+      this.teamMembers?.find({ where: { userId, status: 'active' }, order: { createdAt: 'ASC' } }) ?? Promise.resolve([]),
     ]);
+    const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
+    const teamVendors = teamVendorIds.length
+      ? await this.vendors.find({ where: teamVendorIds.map((id) => ({ id })) })
+      : [];
+    const teamVendorName = new Map(teamVendors.map((v) => [v.id, v.nameAr]));
     const isOwner = user?.role === 'admin';
     const approved = mine.filter((v) => v.status === 'approved');
     const primary = approved[0] ?? mine[0] ?? null;
@@ -202,6 +217,11 @@ export class AuthService {
       } : null,
       vendorId: primary ? primary.id : null,
       vendorIds: mine.map((v) => v.id),
+      teamMemberships: isOwner ? [] : teamRows.map((r) => ({
+        id: r.id, vendorId: r.vendorId,
+        vendorName: teamVendorName.get(r.vendorId) ?? null,
+        role: r.role, permissions: Array.isArray(r.permissions) ? r.permissions : [],
+      })),
       courier: cour ? {
         id: cour.id, status: cour.status, availability: cour.availability,
         /* R56 (NEW-2/NEW-4): the session courier used to carry only id/
@@ -1106,7 +1126,7 @@ export class AuthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember]),
     MailModule,
     PushModule,
     JwtModule.registerAsync({      global: true,

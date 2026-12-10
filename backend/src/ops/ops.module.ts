@@ -803,7 +803,18 @@ export class OpsService {
   // ---------------- VENDOR TEAM (§27.8) ----------------
   async listTeam(vendorId: string, user: AuthedUser) {
     await this.vendorOrAdmin(vendorId, user);
-    return this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
+    const rows = await this.team.find({ where: { vendorId }, order: { createdAt: 'ASC' } });
+    // فكرة 1: اسم الموظف يتحل ويظهر في قائمة الفريق — مش UUID.
+    const users = rows.length
+      ? await this.users.find({ where: rows.map((r) => ({ id: r.userId })) })
+      : [];
+    const byId = new Map(users.map((u) => [u.id, u]));
+    return rows.map((r) => ({
+      ...r,
+      name: byId.get(r.userId)?.fullName ?? null,
+      fullName: byId.get(r.userId)?.fullName ?? null,
+      phone: byId.get(r.userId)?.phone ?? null,
+    }));
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
     await this.vendorOrAdmin(vendorId, user);
@@ -834,10 +845,11 @@ export class OpsService {
     if (dto.role !== undefined) m.role = dto.role;
     if (dto.status !== undefined) m.status = dto.status;
     const saved = await this.team.save(m);
+    const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
       `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${saved.role}).`,
       { vendorId, teamMemberId: saved.id, actorId: user.id });
-    return saved;
+    return { ...saved, name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     await this.vendorOrAdmin(vendorId, user);

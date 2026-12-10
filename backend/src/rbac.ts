@@ -67,7 +67,11 @@ export const BASE_ROLE_PERMISSIONS: Record<string, string[]> = {
   vendor: [
     'vendors.create', 'resources.create',
     'orders.create', 'orders.view', 'orders.confirm_payment', 'orders.update_status', 'orders.cancel',
-    'bookings.create', 'bookings.view', 'bookings.confirm_payment', 'bookings.cancel',
+    'bookings.create', 'bookings.view', 'bookings.confirm_payment', 'bookings.cancel', 'bookings.reschedule',
+    // فكرة 1 (موظفين التاجر): عرض مدفوعات النشاط صلاحية جانب تاجر
+    // قابلة للمنح للموظف صراحةً — بلا منحها تبويب المدفوعات مخفي
+    // عنه والـ API يرفضه (listVendorPayments/listPendingReceipts).
+    'payments.view',
     'products.view', 'products.create', 'products.update', 'products.delete',
     'vendors.view', 'vendors.update_own', 'categories.view',
     'addresses.manage', 'notifications.view',

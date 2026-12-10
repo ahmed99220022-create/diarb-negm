@@ -25,6 +25,7 @@ import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, daySt
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
+import { teamNameMatches } from '../team-candidate-match';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import { computeCourierStatement } from './courier-statement';
@@ -1228,19 +1229,19 @@ export class PeopleService {
     else if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2);
     return d;
   }
-  private normalizeNameExact(name: string): string {
-    return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
-  }
-  /** حلّ مرشح بالاسم + الموبايل بالظبط معًا — الاتنين لازم يطابقوا
-   *  نفس الحساب المسجّل. لا بحث جزئي ولا قايمة. */
+  /** حلّ مرشح لإضافة موظف/مندوب (أحمد 2026-12-10 11:23):
+   *  «الاسم يكون مطابق ٧٠٪ بس رقم الموبايل مطابق ١٠٠٪» — الرقم
+   *  شرط تام: أي اختلاف فيه = لا نتيجة مهما كان الاسم (البحث
+   *  بالرقم نفسه، وصيغتا +20/0020 نفس الرقم). والاسم يكفي
+   *  تشابهه مع المسجّل ≥70٪ بعد تطبيع عربي (team-candidate-match).
+   *  الاتنين إجباري معًا، ولا قايمة عملاء أبدًا. */
   private async resolveTeamCandidate(name?: string, phone?: string): Promise<User | null> {
     if (!name?.trim() || !phone?.trim()) {
-      throw new BadRequestException('البحث بالاسم ورقم الموبايل معًا بالظبط — الاتنين إجباري');
+      throw new BadRequestException('البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري');
     }
     const wantedPhone = this.normalizePhoneExact(phone);
-    const wantedName = this.normalizeNameExact(name);
     const byPhone = await this.users.findOne({ where: { phone: wantedPhone } });
-    const target = byPhone && this.normalizeNameExact(byPhone.fullName) === wantedName ? byPhone : null;
+    const target = byPhone && teamNameMatches(name, byPhone.fullName) ? byPhone : null;
     return target;
   }
   /** بوابة صاحب النشاط العام (أي قسم): النشاط موجود والطالب صاحبه
@@ -1299,7 +1300,7 @@ export class PeopleService {
       target = await this.resolveTeamCandidate(dto.name, dto.phone);
     }
     if (!target) {
-      throw new NotFoundException('مفيش حساب مسجّل بالاسم ورقم الموبايل دول بالظبط — الموظف/المندوب يسجّل كعميل الأول');
+      throw new NotFoundException('مفيش حساب مسجّل برقم الموبايل ده واسم قريب منه — اتأكد من الرقم (لازم يطابق ١٠٠٪) والاسم، والموظف/المندوب يسجّل كعميل الأول');
     }
     if (target.id === vendor.ownerId) throw new BadRequestException('صاحب النشاط ما يدعيش نفسه لفريقه');
     if (target.role === 'admin') throw new BadRequestException('حساب مالك المنصة ما يبقاش موظف نشاط');
