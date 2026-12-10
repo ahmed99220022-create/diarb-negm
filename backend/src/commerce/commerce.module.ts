@@ -1151,6 +1151,34 @@ export class CommerceService {
     });
     return !!row && Array.isArray(row.permissions) && row.permissions.includes(perm);
   }
+  /** فكرة 1 (حسم أحمد 2026-12-10): تأكيد/رفض إيصال الدفع صلاحية
+   *  موظف صريحة يمنحها التاجر (orders.confirm_payment /
+   *  bookings.confirm_payment) — مش تلقائية مع أي صلاحية تانية،
+   *  وadmin-only تفضل محجوبة عن مسار الفريق. بيرجع نوع الفاعل
+   *  عشان الإشعار المزدوج وسجل التدقيق يفرّقوا فعل الموظف. */
+  private async receiptActorKind(
+    v: Vendor | null, user: AuthedUser, perm: string,
+  ): Promise<'owner' | 'admin' | 'team' | null> {
+    if (!v) return null;
+    if (v.ownerId === user.id) return 'owner';
+    if (user.role === 'admin') return 'admin';
+    if (await this.teamMemberHasPerm(user.id, v.id, perm)) return 'team';
+    return null;
+  }
+  /** إشعار مزدوج لقرار إيصال نفّذه موظف: الموظف والتاجر معًا
+   *  (نوع payment — مش من أنواع الشغل الممسوخة، فلا تكرار). */
+  private async notifyReceiptDecisionDual(
+    v: Vendor, user: AuthedUser, actorKind: string | null,
+    titleAr: string, bodyAr: string, data: Record<string, unknown>,
+  ): Promise<void> {
+    if (actorKind !== 'team') return;
+    const actorName = await this.auditActorName(user.id);
+    const payload = { ...data, vendorId: v.id, merchantName: v.nameAr, actorId: user.id, actorName, viaTeamMember: true };
+    await this.notify(v.ownerId, 'payment', titleAr,
+      `موظفك «${actorName ?? ''}» ${bodyAr}`, payload);
+    await this.notify(user.id, 'payment', titleAr,
+      `انت ${bodyAr} في نشاط «${v.nameAr}»`, payload);
+  }
   private async employeeMayReadVendor(user: AuthedUser, vendorId: string | null, viewPerm: string): Promise<boolean> {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
@@ -3261,7 +3289,8 @@ export class CommerceService {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (o.status !== 'awaiting_payment_confirmation') {
@@ -3303,7 +3332,7 @@ export class CommerceService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'order.payment_confirmed', resourceType: 'order',
       resourceId: o.id, resourceName: o.orderNumber,
-      details: { orderNumber: o.orderNumber, amount: Number(o.total) },
+      details: { orderNumber: o.orderNumber, amount: Number(o.total), viaTeamMember: actorKind === 'team' },
     }));
     // Paid order goes straight to the vendor + courier pool — NO admin review.
     // Fix round 14: a NEAR multi-merchant group joins ONE job (one
@@ -3319,6 +3348,8 @@ export class CommerceService {
     // itself. Same named notice to every active admin (skip the vendor
     // owner when he is also an admin).
     await this.notifyAdmins('payment', 'تم تأكيد دفع طلب', `تم تأكيد دفع الطلب ${o.orderNumber} — العميل: «${(await this.customerNameOf(o.userId)) ?? ''}» — النشاط: «${v.nameAr}» — ${Number(o.total)} جنيه`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, amount: Number(o.total) }, [v.ownerId]);
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم تأكيد إيصال دفع',
+      `أكّد إيصال دفع الطلب ${o.orderNumber} بقيمة ${Number(o.total)} جنيه`, { orderId: o.id, amount: Number(o.total) });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -3329,7 +3360,15 @@ export class CommerceService {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    // فكرة 1: موظف بصلاحية orders.update_status يحدّث حالة طلبات
+    // نشاطه؛ الإلغاء عبر PATCH (بيحرّك استرداد) يحتاج orders.cancel
+    // كمان — الصلاحية الصريحة لكل فعل.
+    const statusActorKind = await this.receiptActorKind(v, user, 'orders.update_status');
+    if (!v || !statusActorKind) {
+      throw new ForbiddenException('Only the vendor can update this order');
+    }
+    if (statusActorKind === 'team' && status === 'cancelled'
+      && !(await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))) {
       throw new ForbiddenException('Only the vendor can update this order');
     }
     if (!status || typeof status !== 'string') {
@@ -5034,7 +5073,8 @@ export class CommerceService {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (o.paymentStatus === 'paid' && o.receiptStatus === 'confirmed') {
@@ -5075,7 +5115,7 @@ export class CommerceService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'order.receipt_confirmed', resourceType: 'order',
       resourceId: o.id, resourceName: o.orderNumber,
-      details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total) },
+      details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, method: o.receiptMethod, amount: Number(o.receiptAmount ?? o.total), viaTeamMember: actorKind === 'team' },
     }));
     await this.createDeliveryForOrder(o, v);
     // R60 (D2) — product orders: «استلم المبلغ وجاري تجهيز طلبك»
@@ -5084,6 +5124,8 @@ export class CommerceService {
     // F32 (notifs-matrix): receipt confirmed — the owner hears the
     // confirmation itself, not just the submission (see confirmPayment).
     await this.notifyAdmins('payment', 'تم تأكيد دفع طلب', `تم تأكيد دفع الطلب ${o.orderNumber} — العميل: «${(await this.customerNameOf(o.userId)) ?? ''}» — النشاط: «${v.nameAr}» — ${Number(o.receiptAmount ?? o.total)} جنيه`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, amount: Number(o.receiptAmount ?? o.total), receiptNumber: o.receiptNumber ?? null, method: o.receiptMethod ?? null }, [v.ownerId]);
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم تأكيد إيصال دفع',
+      `أكّد إيصال دفع الطلب ${o.orderNumber} بقيمة ${Number(o.receiptAmount ?? o.total)} جنيه`, { orderId: o.id, amount: Number(o.receiptAmount ?? o.total) });
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrderLoaded(fresh ?? o);
   }
@@ -5102,7 +5144,8 @@ export class CommerceService {
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
     }
     // R38 — a receipt may only be rejected while the order is still
@@ -5125,8 +5168,9 @@ export class CommerceService {
       reason ? { status: 'rejected', rejectReason: reason } : { status: 'rejected' },
     );
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'order.receipt_rejected', resourceType: 'order',
-      resourceId: o.id, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null },
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'order.receipt_rejected', resourceType: 'order',
+      resourceId: o.id, resourceName: o.orderNumber, details: { orderNumber: o.orderNumber, receiptNumber: o.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null, viaTeamMember: actorKind === 'team' },
     }));
     // S4b — a 'fake' rejection strikes the customer (2 = flagged,
     // 3 = online payment locked, cash only). Other reasons never
@@ -5141,6 +5185,8 @@ export class CommerceService {
     // rejection decides the order's fate and can start the S4 strike
     // chain). Skip the vendor owner when he is also an admin.
     await this.notifyAdmins('payment', 'تم رفض إيصال دفع', `رفض «${v.nameAr}» إيصال الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''} — العميل: «${(await this.customerNameOf(o.userId)) ?? ''}»`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, reason: reason ?? null, reasonCode: reasonCode ?? null }, [v.ownerId]);
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم رفض إيصال دفع',
+      `رفض إيصال دفع الطلب ${o.orderNumber}${reason ? ` — ${reason}` : ''}`, { orderId: o.id, reason: reason ?? null });
     return this.presentOrderLoaded(o);
   }
 
@@ -5227,7 +5273,8 @@ export class CommerceService {
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (b.paymentStatus === 'paid' && b.receiptStatus === 'confirmed') {
@@ -5281,7 +5328,7 @@ export class CommerceService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'booking.receipt_confirmed', resourceType: 'booking',
       resourceId: b.id, resourceName: b.bookingNumber,
-      details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, method: b.receiptMethod, amount: Number(b.receiptAmount ?? b.totalPrice) },
+      details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, method: b.receiptMethod, amount: Number(b.receiptAmount ?? b.totalPrice), viaTeamMember: actorKind === 'team' },
     }));
     // R60 (D2) — bookings are neutral: never «التجهيز والتوصيل» for
     // a doctor / field / hall — a booking is confirmed, not prepared.
@@ -5289,6 +5336,8 @@ export class CommerceService {
     // F32 (notifs-matrix): receipt confirmed — the owner hears the
     // confirmation itself, not just the submission (see confirmPayment).
     await this.notifyAdmins('booking', 'تم تأكيد دفع حجز', `تم تأكيد دفع الحجز ${b.bookingNumber} — العميل: «${(await this.customerNameOf(b.userId)) ?? ''}» — النشاط: «${v?.nameAr ?? ''}» — ${Number(b.receiptAmount ?? b.totalPrice)} جنيه`, { bookingId: b.id, customerId: b.userId, customerName: await this.customerNameOf(b.userId), merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null, amount: Number(b.receiptAmount ?? b.totalPrice), receiptNumber: b.receiptNumber ?? null, method: b.receiptMethod ?? null }, v ? [v.ownerId] : []);
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم تأكيد إيصال دفع حجز',
+      `أكّد إيصال دفع الحجز ${b.bookingNumber} بقيمة ${Number(b.receiptAmount ?? b.totalPrice)} جنيه`, { bookingId: b.id, amount: Number(b.receiptAmount ?? b.totalPrice) });
     return this.presentBookingLoaded(b);
   }
 
@@ -5303,7 +5352,8 @@ export class CommerceService {
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can reject a receipt');
     }
     // R38 — same gate shape as confirmBookingReceipt's refined gate
@@ -5334,8 +5384,9 @@ export class CommerceService {
       reason ? { status: 'rejected', rejectReason: reason } : { status: 'rejected' },
     );
     await this.audit.save(this.audit.create({
-      actorId: user.id, action: 'booking.receipt_rejected', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null },
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'booking.receipt_rejected', resourceType: 'booking',
+      resourceId: b.id, resourceName: b.bookingNumber, details: { bookingNumber: b.bookingNumber, receiptNumber: b.receiptNumber, reason: reason ?? null, reasonCode: reasonCode ?? null, viaTeamMember: actorKind === 'team' },
     }));
     // S4b — 'fake' rejection strikes the customer (2 = flagged,
     // 3 = online locked). Other reasons never strike.
@@ -5347,6 +5398,8 @@ export class CommerceService {
     // F32 (notifs-matrix): a rejected booking receipt is a money event
     // the owner must see too (see rejectOrderReceipt).
     await this.notifyAdmins('booking', 'تم رفض إيصال دفع', `رفض «${v?.nameAr ?? 'النشاط'}» إيصال الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''} — العميل: «${(await this.customerNameOf(b.userId)) ?? ''}»`, { bookingId: b.id, customerId: b.userId, customerName: await this.customerNameOf(b.userId), merchantName: v?.nameAr ?? null, vendorId: vendorId ?? null, reason: reason ?? null, reasonCode: reasonCode ?? null }, v ? [v.ownerId] : []);
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم رفض إيصال دفع حجز',
+      `رفض إيصال دفع الحجز ${b.bookingNumber}${reason ? ` — ${reason}` : ''}`, { bookingId: b.id, reason: reason ?? null });
     return this.presentBookingLoaded(b);
   }
 
@@ -5357,15 +5410,39 @@ export class CommerceService {
    *  Admin sees every pending receipt. */
   async listPendingReceipts(user: AuthedUser) {
     let vendorIds: string[] | null = null;
+    // فكرة 1: موظف الإيصالات يشوف المعلّق عند نشاطه حسب نوعه —
+    // orders.confirm_payment لإيصالات الطلبات و
+    // bookings.confirm_payment لإيصالات الحجوزات، كلٌّ على حدة.
+    const teamKinds = new Map<string, Set<string>>();
     if (user.role !== 'admin') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       vendorIds = mine.map((v) => v.id);
+      const teamRows = await this.ds.getRepository(VendorTeamMember).find({
+        where: { userId: user.id, status: 'active' },
+      });
+      for (const row of teamRows) {
+        const perms = Array.isArray(row.permissions) ? row.permissions : [];
+        const kinds = new Set<string>();
+        if (perms.includes('orders.confirm_payment')) kinds.add('order');
+        if (perms.includes('bookings.confirm_payment')) kinds.add('booking');
+        if (kinds.size) {
+          teamKinds.set(row.vendorId, kinds);
+          if (!vendorIds.includes(row.vendorId)) vendorIds.push(row.vendorId);
+        }
+      }
       if (!vendorIds.length) return [];
     }
-    const rows = await this.receipts.find({
+    const allRows = await this.receipts.find({
       where: vendorIds ? vendorIds.map((id) => ({ vendorId: id, status: 'pending' as const })) : { status: 'pending' as const },
       order: { createdAt: 'ASC' },
     });
+    const ownedIds = new Set<string>();
+    if (user.role !== 'admin') {
+      const mine = await this.vendors.find({ where: { ownerId: user.id } });
+      for (const v of mine) ownedIds.add(v.id);
+    }
+    const rows = user.role === 'admin' ? allRows : allRows.filter((r) =>
+      ownedIds.has(r.vendorId) || (teamKinds.get(r.vendorId)?.has(r.kind) ?? false));
     if (!rows.length) return [];
     const uids = [...new Set(rows.map((r) => r.userId))];
     const users = await this.users.find({ where: uids.map((id) => ({ id })) });
@@ -9620,7 +9697,11 @@ export class CommerceService {
     if (!v) throw new NotFoundException('Vendor not found');
     if (user.role !== 'admin') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
-      if (!mine.some((x) => x.id === vendorId)) throw new ForbiddenException('Not your vendor');
+      // فكرة 1: موظف بصلاحية payments.view الصريحة عند النشاط ده.
+      if (!mine.some((x) => x.id === vendorId)
+        && !(await this.teamMemberHasPerm(user.id, vendorId, 'payments.view'))) {
+        throw new ForbiddenException('Not your vendor');
+      }
     }
     // Resource bookings carry vendorId NULL — their vendor is the
     // resource's vendor. Both legs are paid-only, same as listMyPayments.
@@ -10264,7 +10345,8 @@ export class CommerceService {
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (b.status !== 'awaiting_payment_confirmation') {
@@ -10295,7 +10377,7 @@ export class CommerceService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'booking.payment_confirmed', resourceType: 'booking',
       resourceId: b.id, resourceName: b.bookingNumber,
-      details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice) },
+      details: { bookingNumber: b.bookingNumber, amount: Number(b.totalPrice), viaTeamMember: actorKind === 'team' },
     }));
     // R60 (D2) — bookings are neutral (same wording as
     // confirmBookingReceipt above): no «التجهيز والتوصيل».
@@ -10303,6 +10385,8 @@ export class CommerceService {
     // F32 (notifs-matrix): legacy booking payment confirmation — the
     // owner hears the confirmation itself (see confirmBookingReceipt).
     await this.notifyAdmins('booking', 'تم تأكيد دفع حجز', `تم تأكيد دفع الحجز ${b.bookingNumber} — العميل: «${(await this.customerNameOf(b.userId)) ?? ''}» — النشاط: «${v.nameAr}» — ${Number(b.totalPrice)} جنيه`, { bookingId: b.id, customerId: b.userId, customerName: await this.customerNameOf(b.userId), merchantName: v.nameAr, vendorId: vendorId ?? null, amount: Number(b.totalPrice) }, [v.ownerId]);
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم تأكيد إيصال دفع حجز',
+      `أكّد إيصال دفع الحجز ${b.bookingNumber} بقيمة ${Number(b.totalPrice)} جنيه`, { bookingId: b.id, amount: Number(b.totalPrice) });
     // Fix round 6, I3 — the confirm response used to return the RAW row
     // (no endTime enrichment: no durationMinutes/slotMinutes/endHour),
     // while create/list/single all return the enriched shape.
@@ -10328,7 +10412,8 @@ export class CommerceService {
     if (!b) throw new NotFoundException('Booking not found');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
+    const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm cash payment');
     }
     if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
@@ -10362,9 +10447,11 @@ export class CommerceService {
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'booking.cash_confirmed', resourceType: 'booking',
       resourceId: b.id, resourceName: b.bookingNumber,
-      details: { bookingNumber: b.bookingNumber, amount: total, cashAmount: Number(b.paidCashAmount ?? 0), mode },
+      details: { bookingNumber: b.bookingNumber, amount: total, cashAmount: Number(b.paidCashAmount ?? 0), mode, viaTeamMember: actorKind === 'team' },
     }));
     await this.notify(b.userId, 'booking', 'تم تأكيد الدفع نقدًا', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» أكّد استلام المبلغ نقدًا — حجزك ${b.bookingNumber} مدفوع بالكامل`, { bookingId: b.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: vendorId ?? null });
+    await this.notifyReceiptDecisionDual(v, user, actorKind, 'تم تأكيد استلام كاش حجز',
+      `أكّد استلام كاش الحجز ${b.bookingNumber} بقيمة ${total} جنيه`, { bookingId: b.id, amount: total });
     return this.presentBookingLoaded(b);
   }
 
@@ -12366,7 +12453,11 @@ export class PaymentsController {
    *  each with customer name + phone + amount + receipt number +
    *  method. Admin sees all pending receipts. Requires BOTH confirm
    *  permissions (the vendor role holds both; customers 403). */
-  @RequirePermissions('orders.confirm_payment', 'bookings.confirm_payment')
+  // فكرة 1: الحارس كان بيطلب صلاحيتي تأكيد الطلبات والحجوزات معًا،
+  // فموظف بصلاحية واحدة بس اترفض. الخدمة هي اللي بتفلتر حسب
+  // الملكية/صلاحية الفريق لكل نوع — الحارس يكفيه bookings.view
+  // (عند كل حساب مسجّل) والفلترة الحقيقية في listPendingReceipts.
+  @RequirePermissions('bookings.view')
   @Get('pending-receipts') pendingReceipts(@CurrentUser() u: AuthedUser) { return this.svc.listPendingReceipts(u); }
   /** S4b — owner-only manual sweep of the 1-hour escalation: escalate
    *  every still-pending receipt older than `olderThanHours` (default

@@ -33,7 +33,7 @@ import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
   paymentDetailForMethod, validateVendorPaymentSave, validateVendorPaymentPolicy,
-  BookableResource, Order, Booking, RefundRequest, Employee,
+  BookableResource, Order, Booking, RefundRequest, Employee, VendorTeamMember,
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
@@ -2572,6 +2572,13 @@ export class CatalogService {
   }
 
   // products
+  /** فكرة 1: موظف فريق بصلاحية منتجات صريحة عند النشاط ده. */
+  private async teamHasProductPerm(userId: string, vendorId: string, perm: string): Promise<boolean> {
+    const row = await this.ds.getRepository(VendorTeamMember).findOne({
+      where: { userId, vendorId, status: 'active' },
+    });
+    return !!row && Array.isArray(row.permissions) && row.permissions.includes(perm);
+  }
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
@@ -2582,7 +2589,10 @@ export class CatalogService {
     // '*'), so the service refusing them with 'Not your vendor' was a
     // guard/service contradiction. The vendor himself still may only
     // stock his own business.
-    if (v.ownerId !== ownerId && !isAdmin) throw new ForbiddenException('Not your vendor');
+    if (v.ownerId !== ownerId && !isAdmin
+      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
+      throw new ForbiddenException('Not your vendor');
+    }
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -2715,7 +2725,10 @@ export class CatalogService {
     if (!v) throw new ForbiddenException('Not your product');
     if (v.ownerId !== ownerId) {
       const me = await this.users.findOne({ where: { id: ownerId } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your product');
+      if ((!me || me.role !== 'admin')
+        && !(await this.teamHasProductPerm(ownerId, v.id, 'products.update'))) {
+        throw new ForbiddenException('Not your product');
+      }
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -2751,7 +2764,10 @@ export class CatalogService {
     if (!v) throw new ForbiddenException('Not your product');
     if (v.ownerId !== ownerId) {
       const me = await this.users.findOne({ where: { id: ownerId } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Not your product');
+      if ((!me || me.role !== 'admin')
+        && !(await this.teamHasProductPerm(ownerId, v.id, 'products.delete'))) {
+        throw new ForbiddenException('Not your product');
+      }
     }
     await this.products.remove(p);
     // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج
@@ -3211,6 +3227,11 @@ export class CreateProductGuard implements CanActivate {
     if (vendorId && UUID_RE.test(vendorId)) {
       const v = await this.ds.getRepository(Vendor).findOne({ where: { id: vendorId } });
       if (v && v.ownerId === user.id && v.status === 'pending') return true;
+      // فكرة 1: موظف فريق بصلاحية products.create عند النشاط ده.
+      const row = await this.ds.getRepository(VendorTeamMember).findOne({
+        where: { userId: user.id, vendorId, status: 'active' },
+      });
+      if (row && Array.isArray(row.permissions) && row.permissions.includes('products.create')) return true;
     }
     throw new ForbiddenException(
       `Missing permission(s): products.create (role: ${user.role})`,

@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product } from './entities';
 import type { AuthedUser } from './common';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -417,6 +417,11 @@ export class PermissionsGuard implements CanActivate {
       if (!vendorId) {
         const resource = await this.ds.getRepository(BookableResource).findOne({ where: { id }, select: { vendorId: true } });
         if (resource?.vendorId) vendorId = resource.vendorId;
+      }
+      if (!vendorId) {
+        // فكرة 1: PATCH/DELETE /products/:id — نشاط المنتج هو النطاق.
+        const product = await this.ds.getRepository(Product).findOne({ where: { id }, select: { vendorId: true } });
+        if (product?.vendorId) vendorId = product.vendorId;
       }
       if (!vendorId) {
         const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
