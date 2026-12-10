@@ -63,6 +63,24 @@ describe('R4-D445 تعريب القيم الخام', () => {
     expect(out).toContain('Wallet Case');
     expect(out).toContain('Open Mall');
   });
+  it('دلتا: بريد/اقتباس/نطاق بشكل مفتاح صلاحية يبقى كما هو', () => {
+    // بريد تسجيل auth يحمل contact — لا يصير «عرض الطلبات@example.com».
+    expect(cleanNotificationText('تسجيل جديد: orders.view@example.com'))
+      .toContain('orders.view@example.com');
+    expect(cleanNotificationText('منتج «orders.view» وصل')).toContain('«orders.view»');
+    expect(cleanNotificationText('راجع orders.view.com للطلب')).toContain('orders.view.com');
+    expect(cleanNotificationText('تواصل: support@orders.view')).toContain('support@orders.view');
+    // المفتاح الحقيقي العاري في قائمة صلاحيات يُترجم كالمعتاد.
+    const perms = cleanNotificationText('صلاحياتك: orders.view، bookings.confirm_payment');
+    expect(perms).toContain('عرض الطلبات');
+    expect(perms).not.toMatch(/orders\.|bookings\./);
+  });
+  it('دلتا: نمط الحالة لمفاتيح معروفة فقط — كلمة حرة بعد «إلى:» تبقى', () => {
+    expect(cleanNotificationText('حوّل المبلغ إلى: instapay')).toContain('إلى: instapay');
+    expect(cleanNotificationText('الحالة: something_else')).toContain('الحالة: something_else');
+    expect(cleanNotificationText('أصبحت: rejected')).toContain('أصبحت: مرفوض');
+    expect(cleanNotificationText('إلى: assigned')).toContain('إلى: تم إسناده');
+  });
 });
 
 describe('R4-D448 فراغات وundefined وUUID ومرسل وLTR', () => {
@@ -123,7 +141,11 @@ describe('R4-D446 وجهة push وactionKind', () => {
     expect(notificationDestination('order', { orderId: 'https://evil.example' })).toBeNull();
     expect(notificationDestinationUrl(null)).toBe('/');
     expect(prepareNotification('u1', 'budget_alert', 'ميزانية', 'نص', {}).url)
-      .toBe('./#notif/finance/alerts');
+      .toBe('./#notif/finance/budget-alerts');
+    expect(prepareNotification('u1', 'receivable_alert', 'مستحقات', 'نص', {}).url)
+      .toBe('./#notif/finance/receivables');
+    expect(prepareNotification('u1', 'recurring_reminder', 'مصروف', 'نص', {}).url)
+      .toBe('./#notif/finance/recurring');
   });
 });
 
@@ -198,5 +220,38 @@ describe('R4-D445..D450 مسح ثابت للمصدر', () => {
     expect(html).toContain('notifKind');
     expect(html).toContain('function openNotifDestination');
     expect(html).toContain("'open_destination'");
+  });
+  it('دلتا D446: توجيه service_request/ad/report/product/finance بحسب الدور/الصلاحية', () => {
+    const html = fs.readFileSync(
+      path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+    const fn = html.slice(html.indexOf('function openNotifDestination'));
+    const body = fn.slice(0, fn.indexOf('function w4BellOpenDelivery'));
+    // كل نوع معلن له فرع توجيه حقيقي لا سقوط عام.
+    expect(body).toContain("kind === 'service_request'");
+    expect(body).toContain("'svcreq'");
+    expect(body).toContain("'ownerops'");
+    expect(body).toContain("kind === 'ad'");
+    expect(body).toContain("'adsreview'");
+    expect(body).toContain("kind === 'report'");
+    expect(body).toContain("adminTabGo('reports')");
+    expect(body).toContain("kind === 'product'");
+    expect(body).toContain('goBiz(prod.biz)');
+    // finance لأصحاب budget/المالك — لا مدفوعات العميل أبدًا.
+    expect(body).toContain("kind === 'finance'");
+    expect(body).toContain('budgetCanView');
+    expect(body).toContain("'budget-alerts'");
+    expect(body).not.toContain("mineTab = 'payments'");
+    // وجهة غير قابلة للفتح تبقى في الجرس بصدق.
+    expect(body).toContain('stayInBell');
+    expect(body).not.toMatch(/\n  mineTab = 'orders'; goMine\(\);\n\}/);
+  });
+  it('دلتا D448: نسخة فريق الإيصال تحمل تحذيرات عدم التطابق وصورة الإيصال', () => {
+    const commerce = src('commerce/commerce.module.ts');
+    // طلب: لصاحب orders.confirm_payment وحده، بنفس حقائق الصاحب.
+    expect(commerce).toMatch(
+      /notifyVendorTeamWithPerm\(v, 'orders\.confirm_payment'.*payeeAlert.*senderAlert.*crossMethodDuplicate.*receiptPhotoUrl.*payeeMismatch.*senderMismatch/);
+    // حجز: لصاحب bookings.confirm_payment وحده، بنفس الحقائق.
+    expect(commerce).toMatch(
+      /notifyVendorTeamWithPerm\(v, 'bookings\.confirm_payment'.*bkPayeeAlert.*bkSenderAlert.*bkCrossMethodDuplicate.*receiptPhotoUrl.*payeeMismatch.*senderMismatch/);
   });
 });

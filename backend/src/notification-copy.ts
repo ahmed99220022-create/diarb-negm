@@ -211,8 +211,12 @@ export function cleanNotificationText(text: string | null | undefined): string {
   s = s.replace(/\(([a-z][a-z_]{1,30})\)/g, (whole, key: string) =>
     PAREN_ENUM_AR[key] ? `(${PAREN_ENUM_AR[key]})` : whole);
   // حالة بعد نقطتين: «أصبحت: rejected» / «إلى: open» / «الحالة: pending»
+  // مفاتيح STATUS_AR المعروفة فقط — كلمة حرة بعد «إلى:» (طريقة دفع
+  // instapay أو اسم) ليست حالة ولا تصير «حالة أخرى»؛ المصدر يترجم
+  // الحالات الحقيقية أصلًا، وهذه شبكة أمان للمفاتيح المعروفة بس.
   s = s.replace(/(أصبحت|إلى|الحالة|حالة الطلب|حالة الحجز):\s*([a-z][a-z_]{1,40})\b/g,
-    (_w, label: string, key: string) => `${label}: ${statusAr(key)}`);
+    (whole, label: string, key: string) =>
+      STATUS_AR[key] ? `${label}: ${STATUS_AR[key]}` : whole);
   // دور: «(الدور: staff)» / «بدور «courier»» / «دورك: employee»
   s = s.replace(/(الدور|دورك):\s*([a-z][a-z_]{1,30})\b/g,
     (_w, label: string, key: string) => `${label}: ${roleAr(key)}`);
@@ -222,9 +226,20 @@ export function cleanNotificationText(text: string | null | undefined): string {
   s = s.replace(/محفظة\s+(vodafone_cash|etisalat_cash|orange_cash|vodafone|etisalat|orange|instapay)\b/g,
     (_w, key: string) => walletProviderAr(key));
   // مفاتيح صلاحيات معروفة القسم (orders.view …) — لا نطاقات حرة.
-  s = s.replace(/\b([a-z][a-z_-]*)\.([a-z][a-z_]*)\b/g, (whole, section: string, action: string) =>
-    PERMISSION_SECTION_AR[section] && PERMISSION_ACTION_AR[action]
-      ? permissionAr(`${section}.${action}`) : whole);
+  // حارس نص حر: بريد orders.view@example.com (قبل/بعد @)، واسم مقتبس
+  // «orders.view» أو (orders.view)، ونطاق orders.view.com — كلها تبقى
+  // كما هي؛ المفتاح الحقيقي يأتي عاريًا في قائمة صلاحيات.
+  s = s.replace(/\b([a-z][a-z_-]*)\.([a-z][a-z_]*)\b/g,
+    (whole, section: string, action: string, offset: number, full: string) => {
+      if (!PERMISSION_SECTION_AR[section] || !PERMISSION_ACTION_AR[action]) return whole;
+      const before = offset > 0 ? full[offset - 1] : '';
+      const after = full[offset + whole.length] ?? '';
+      const afterNext = full[offset + whole.length + 1] ?? '';
+      if ('@«"\'(.'.includes(before)) return whole;
+      if ('@»"\')'.includes(after)) return whole;
+      if (after === '.' && /[A-Za-z0-9]/.test(afterNext)) return whole;
+      return permissionAr(`${section}.${action}`);
+    });
   // مبالغ/نسب/تواريخ موحدة.
   s = s.replace(/(\d+(?:\.\d+)?)\s*ج\.م/g, (_w, n: string) => moneyAr(n));
   s = s.replace(/(\d+(?:\.\d+)?)\s*EGP\b/g, (_w, n: string) => moneyAr(n));
@@ -262,8 +277,12 @@ export function notificationDestination(
     ?? pick('report', data.reportId)
     ?? pick('product', data.productId)
     ?? pick('vendor', data.vendorId)
-    ?? (['budget_alert', 'recurring_reminder', 'receivable_alert'].includes(type)
-      ? { kind: 'finance', id: 'alerts' } : null)
+    // تنبيهات مالية: المعرّف يسمّي تبويب الإدارة المعني نفسه (ميزانية/
+    // مستحقات/مصروفات متكررة) لا «alerts» عامة — الواجهة تفتحه لأصحاب
+    // صلاحية budget والمالك فقط، لا مدفوعات العميل.
+    ?? (type === 'budget_alert' ? { kind: 'finance', id: 'budget-alerts' } : null)
+    ?? (type === 'receivable_alert' ? { kind: 'finance', id: 'receivables' } : null)
+    ?? (type === 'recurring_reminder' ? { kind: 'finance', id: 'recurring' } : null)
     ?? (type === 'registration' ? { kind: 'admin', id: 'users' } : null)
     ?? null;
 }
