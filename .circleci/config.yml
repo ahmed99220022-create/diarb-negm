@@ -2,10 +2,9 @@
 #
 # Prepared WITHOUT a CircleCI account: no deploy, no contexts, no real
 # secrets (every value below is a fake CI-only value, same as the GitHub
-# workflow). Triggers are deliberately narrow, same policy as GitHub
-# Actions: only pushes to the ci-circleci-prep branch run anything.
-# Widening to main pushes is a later coordinator decision (edit the
-# branch filters below after this lands on main).
+# workflow). Triggers are deliberately narrow: only pushes to main and
+# to ci-verify-* branches run anything (every job's branch filter
+# below); all other branches create a pipeline with no workflows.
 #
 # DEPENDENCY: the frontend / e2e / python-full jobs reuse the shared
 # harness scripts in .github/ci/ (run-e2e.sh, stack.sh, fake-storage.py,
@@ -304,11 +303,15 @@ workflows:
       - unit:
           filters:
             branches:
-              only: ci-circleci-prep
+              only:
+                - main
+                - /^ci-verify-.*/
       - frontend:
           filters:
             branches:
-              only: ci-circleci-prep
+              only:
+                - main
+                - /^ci-verify-.*/
       # 4 parallel shard jobs, each on its own executor + Postgres.
       # No `requires`: unit, frontend and all shards start together.
       - e2e:
@@ -318,7 +321,9 @@ workflows:
               shard: [0, 1, 2, 3]
           filters:
             branches:
-              only: ci-circleci-prep
+              only:
+                - main
+                - /^ci-verify-.*/
 
   # Separate workflow, only on explicit manual trigger with
   # run-python-full=true (CircleCI UI "Trigger Pipeline" or API).
@@ -329,4 +334,6 @@ workflows:
       - python-full:
           filters:
             branches:
-              only: ci-circleci-prep
+              only:
+                - main
+                - /^ci-verify-.*/
