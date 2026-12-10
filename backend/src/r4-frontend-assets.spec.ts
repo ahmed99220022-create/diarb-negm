@@ -35,7 +35,13 @@ describe('R4-D427 vendor document: no fake upload, no false success', () => {
     const server = slice('submitVendorDoc = function(){', 'adminTrust = function(){');
     for (const src of [local, server]) {
       expect(src).not.toContain('apiPost');
-      expect(src).not.toContain('fileUrl');
+      // The word fileUrl may appear in an explanatory comment («no fake
+      // fileUrl»); what must never return is code sending one. Strip
+      // block comments, then require zero fileUrl in the remaining code,
+      // and no fileUrl payload/assignment even inside comments' reach.
+      const code = src.replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(code).not.toContain('fileUrl');
+      expect(src).not.toMatch(/fileUrl\s*[:=]/);
       expect(src).toContain('رفع مستندات التوثيق غير متاح');
     }
   });
@@ -104,6 +110,34 @@ describe('R4-D428 dynamic URL scheme allowlist', () => {
   it('no bare rel="noopener" remains (all upgraded to noopener noreferrer)', () => {
     expect(HTML).not.toContain('rel="noopener"');
     expect(HTML).toContain('rel="noopener noreferrer"');
+  });
+  it('billing link falls back to the official Railway URL, never href="" (delta)', () => {
+    // Regression: `'<a href="' + safeHref(u) || fallback + '"'` parses as
+    // `('<a href="' + safeHref(u)) || (fallback + '"')`, so an invalid
+    // billingUrl rendered href="" (page reload) and the fallback was dead.
+    // Extract the actual href expression from adminHosting and run it.
+    const at = HTML.indexOf('safeHref(H.payResult.billingUrl)');
+    expect(at).toBeGreaterThan(-1);
+    // The href literal is the tail of a longer string ('…<br /><a href="'),
+    // so anchor on the '(' of the parenthesised fallback itself.
+    expect(HTML[at - 1]).toBe('(');
+    const endMark = '\'" target="_blank"';
+    const end = HTML.indexOf(endMark, at);
+    expect(end).toBeGreaterThan(at);
+    // …through the '" that closes the href value; the source literal
+    // continues ('" target=…'), so close the extracted literal ourselves.
+    const expr = "'<a href=\"' + " + HTML.slice(at - 1, end + 2) + "'";
+    expect(expr).toContain("(safeHref(H.payResult.billingUrl) || 'https://railway.com/account/billing')");
+    const render = (billingUrl: unknown): string => {
+      (sandbox as Record<string, unknown>).H = { payResult: { billingUrl } };
+      return vm.runInContext(expr, ctx) as string;
+    };
+    for (const bad of ['javascript:alert(1)', 'http://evil.example/x', '', null, undefined]) {
+      expect(render(bad)).toBe('<a href="https://railway.com/account/billing"');
+    }
+    expect(render('https://railway.com/account/billing?x=1')).toBe(
+      '<a href="https://railway.com/account/billing?x=1"',
+    );
   });
   it('CV open refuses non-pdf/image data URLs', () => {
     const cv = slice('function w8OpenCv(id){', 'function w8LoadVendorApplications(){');

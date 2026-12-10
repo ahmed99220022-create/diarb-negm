@@ -34,7 +34,19 @@ function runExpenses(canManage: boolean, data: any) {
     uploadPhotoFile: () => Promise.resolve(''),
     w6ConfirmDo: () => undefined,
     toast: () => undefined,
+    // R4-D428: adminExpenses() guards the receipt link with the page's
+    // safeUrl/safeHref helpers (defined before this slice in the real
+    // page). Stub them with the same allowlist semantics — https, plus
+    // data:image/(png|jpeg|webp|gif) for {image:true} — not a pass-through,
+    // so a poisoned receiptUrl stays unlinked here exactly as live.
+    safeUrl: (u: any, opts?: any) => {
+      const v = String(u == null ? '' : u).trim();
+      if (/^https:\/\/[^\s"'<>]+$/i.test(v)) return v;
+      if (opts && opts.image && /^data:image\/(png|jpe?g|webp|gif);/i.test(v)) return v;
+      return '';
+    },
   };
+  sandbox.safeHref = (u: any, opts?: any) => sandbox.esc(sandbox.safeUrl(u, opts));
   vm.createContext(sandbox);
   vm.runInContext(expenseSlice(), sandbox);
   sandbox.EXPENSES.data = data;

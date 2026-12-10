@@ -21888,7 +21888,7 @@ function adminHosting(){
   if(canPay){
     h += '<div class="form-actions"><button class="btn btn-green" onclick="wHostInitiatePayment()" ' + ((H.payBusy) ? 'disabled' : '') + '>' + (H.payBusy ? 'جاري التسجيل…' : 'تسجيل طلب ترقية إلى Hobby (5 دولار/شهر)') + '</button></div>';
     if(H.payResult){
-      h += '<p style="margin:10px 0 0">طُلبت الترقية بتاريخ ' + esc((H.payResult.requestedAt || '').slice(0, 10)) + ' — رقم الطلب: <b>' + esc(H.payResult.id || '') + '</b><br /><a href="' + safeHref(H.payResult.billingUrl) || 'https://railway.com/account/billing' + '" target="_blank" rel="noopener noreferrer">فتح صفحة فوترة Railway</a> <span class="small muted">(الدفع هناك محتاج بطاقة — غير مسموح دلوقتي)</span></p>';
+      h += '<p style="margin:10px 0 0">طُلبت الترقية بتاريخ ' + esc((H.payResult.requestedAt || '').slice(0, 10)) + ' — رقم الطلب: <b>' + esc(H.payResult.id || '') + '</b><br /><a href="' + (safeHref(H.payResult.billingUrl) || 'https://railway.com/account/billing') + '" target="_blank" rel="noopener noreferrer">فتح صفحة فوترة Railway</a> <span class="small muted">(الدفع هناك محتاج بطاقة — غير مسموح دلوقتي)</span></p>';
     }
   } else {
     h += '<p class="small muted" style="margin:10px 0 0">أنت بصلاحية متابعة بس — طلب الترقية/الدفع يحتاج صلاحية «الدفع وتغيير مزود الاستضافة» من المالك.</p>';
