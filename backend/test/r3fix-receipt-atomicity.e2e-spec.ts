@@ -65,10 +65,14 @@ describe('R3 F1a receipt atomicity', () => {
       city: 'ديرب نجم', area: 'وسط البلد', lat: 30.751545, lng: 31.457491,
     });
     expect([200, 201]).toContain(join.status);
-    const ap = await req('POST', `/vendors/${join.body.id}/approve`, admin, {
+    const approveBody: any = {
       ownerId: owner.id, categoryId: cats[slug],
       revenueModel: 'subscription', amountMonthly: 0, commissionPercent: 0, ...approve,
-    });
+    };
+    if (approveBody.revenueModel === 'commission' && approve.amountMonthly === undefined) {
+      delete approveBody.amountMonthly;
+    }
+    const ap = await req('POST', `/vendors/${join.body.id}/approve`, admin, approveBody);
     expect([200, 201]).toContain(ap.status);
     const login = await req('POST', '/auth/login', undefined,
       { phone: owner.phone, password: 'TestPass2026!' });
@@ -360,5 +364,78 @@ describe('R3 F1a receipt atomicity', () => {
     const rows = await req('GET', `/subscriptions/vendor/${vendor.id}/receipts`, admin);
     const row = (rows.body as any[]).find((r) => r.id === rid);
     expect(row.status).toBe(winner.kind === 'confirm' ? 'confirmed' : 'rejected');
+  });
+
+  // ---------------------------------------------------------- R3-D129
+  async function commissionVendorWithStatement() {
+    const owner = await freshUser('صاحب نشاط عمولة ذرية الأول');
+    const vendor = await makeVendor(owner, 'restaurants', uniq('نشاط عمولة ذرية'), {
+      revenueModel: 'commission', commissionPercent: 10,
+    });
+    await req('POST', `/subscriptions/vendor/${vendor.id}/agree-terms`, owner.token, {});
+    await setPay(owner, vendor.id);
+    const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
+      description: 'وصف منتج عمولة ذرية', nameAr: uniq('منتج عمولة'),
+      categoryId: cats['restaurants'], price: 1000, stock: 100, kind: 'product',
+    });
+    expect([200, 201]).toContain(p.status);
+    const customer = await freshUser('عميل عمولة ذرية الأول الثاني');
+    const order = await req('POST', '/orders', customer.token, {
+      vendorId: vendor.id, items: [{ productId: p.body.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(order.status);
+    const sub = await req('POST', `/orders/${order.body.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: ref(),
+      amount: Number(order.body.onlinePayableTotal ?? order.body.total),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req('POST', `/orders/${order.body.id}/confirm-receipt`, owner.token, {});
+    expect([200, 201]).toContain(conf.status);
+    const period = new Date().toISOString().slice(0, 7);
+    const settle = await req('POST', '/subscriptions/admin/run-commission-settlement',
+      admin, { period });
+    expect([200, 201]).toContain(settle.status);
+    const stmts = await req('GET',
+      `/subscriptions/vendor/${vendor.id}/commission-statements`, admin);
+    expect(stmts.status).toBe(200);
+    const stmt = (stmts.body as any[]).find((x) => x.period === period);
+    expect(stmt).toBeTruthy();
+    expect(Number(stmt.amount)).toBe(100);
+    return { owner, vendor, stmt };
+  }
+
+  it('D129: concurrent commission cash-paid x4 — one payment recorded, statement applied exactly once', async () => {
+    const { vendor, stmt } = await commissionVendorWithStatement();
+    const results = await Promise.all(Array.from({ length: 4 }, () =>
+      req('POST', `/subscriptions/vendor/${vendor.id}/commission-cash-paid`, admin,
+        { amount: 100, method: 'cash' })));
+    expect(results.some((r) => r.status >= 500)).toBe(false);
+    expect(results.filter((r) => [200, 201].includes(r.status))).toHaveLength(1);
+    const stmts = await req('GET',
+      `/subscriptions/vendor/${vendor.id}/commission-statements`, admin);
+    const after = (stmts.body as any[]).find((x) => x.id === stmt.id);
+    expect(Number(after.paidAmount)).toBe(100);
+    expect(after.status).toBe('paid');
+    const owed = await req('GET', `/subscriptions/vendor/${vendor.id}/commission`, admin);
+    expect(Number(owed.body.owed ?? owed.body.commissionOwed ?? 0)).toBe(0);
+  });
+
+  it('D129: concurrent reminder sweeps x4 — one reminder; concurrent escalation sweeps x4 — one escalation', async () => {
+    const { owner, stmt } = await commissionVendorWithStatement();
+    const today = new Date().toISOString().slice(0, 10);
+    const reminders = await Promise.all(Array.from({ length: 4 }, () =>
+      req('POST', '/subscriptions/admin/run-commission-reminders', admin, { date: today })));
+    for (const r of reminders) expect([200, 201]).toContain(r.status);
+    const ownerBell = await bell(owner.token);
+    expect(ownerBell.filter((n) => n.type === 'commission_due_reminder'
+      && n.data?.statementId === stmt.id)).toHaveLength(1);
+    const late = new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10);
+    const escalations = await Promise.all(Array.from({ length: 4 }, () =>
+      req('POST', '/subscriptions/admin/run-commission-reminders', admin, { date: late })));
+    for (const r of escalations) expect([200, 201]).toContain(r.status);
+    const adminBell = await bell(admin);
+    expect(adminBell.filter((n) => n.type === 'commission_late_escalation'
+      && n.data?.statementId === stmt.id)).toHaveLength(1);
   });
 });

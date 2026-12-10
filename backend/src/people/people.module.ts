@@ -4767,6 +4767,14 @@ export class PeopleService {
    *  the last settled month (never earlier than the end of the
    *  current calendar month, D-06/D-16). */
   async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
+    // R3 F1a — serialised with receipt confirms for the same vendor
+    // (a manual cash-paid racing a receipt confirm must not buy the
+    // same month twice; the already-settled logic then decides).
+    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
+    return runReceiptSerialized(keys, () => this.markCashPaidLocked(id, admin, opts));
+  }
+  private async markCashPaidLocked(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
     // R35 (D-65) — marking a subscription paid is a money setter:
     // only the DB-role owner (Ahmed-alone; route guard alone is not
     // the check).
@@ -5004,6 +5012,11 @@ export class PeopleService {
    *  vendor notification. Amount is always the plan price — never a
    *  typed amount — so the ledger can never disagree with the plan. */
   async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
+    return runReceiptSerialized(keys, () => this.recordSubscriptionPaymentLocked(id, admin, dto));
+  }
+  private async recordSubscriptionPaymentLocked(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
     // Security finish-32 (2026-12-08) — R35 (D-65): recording a
     // subscription paid is a money setter (ledger row + status active
     // + suspension cleared): only the DB-role owner. The route guard
@@ -5044,6 +5057,13 @@ export class PeopleService {
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
+    // R3-D129 — the owed-cap check + ledger write + statement apply
+    // are one serialised unit per vendor (concurrent cash-paid used
+    // to pass the cap twice and double-record the payment).
+    return runReceiptSerialized([`commission-pay:${vendorId}`],
+      () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method));
+  }
+  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -5114,6 +5134,16 @@ export class PeopleService {
    *  يُستدعى من كل مسار يكتب دفعة عمولة في الدفتر (تأكيد إيصال
    *  عمولة، تسجيل كاش). يرجع ما طُبّق على كل كشف. */
   async applyCommissionPaymentToStatements(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
+    // R3-D129 — read-then-save lost updates under concurrency (two
+    // commission payments for one vendor both read the same
+    // paidAmount; the second save overwrote the first, so a paid
+    // statement stayed pending). Serialised per vendor, and each
+    // statement move is a conditional claim on the paidAmount it
+    // read (retry on a fresh row) as the multi-instance backstop.
+    return runReceiptSerialized([`commission-apply:${vendorId}`],
+      () => this.applyCommissionPaymentToStatementsLocked(vendorId, amount));
+  }
+  private async applyCommissionPaymentToStatementsLocked(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
     if (!amount || amount <= 0) return [];
     const open = await this.commissionStatements.find({
       where: { vendorId, status: In(['pending', 'partial']) },
@@ -5121,16 +5151,27 @@ export class PeopleService {
     });
     let remaining = round2(amount);
     const applied: { statementId: string; applied: number; status: string }[] = [];
-    for (const st of open) {
+    for (const initial of open) {
       if (remaining <= 0.009) break;
-      const due = round2(Number(st.amount) - Number(st.paidAmount));
-      if (due <= 0.009) continue;
-      const take = Math.min(due, remaining);
-      st.paidAmount = round2(Number(st.paidAmount) + take);
-      st.status = st.paidAmount + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
-      await this.commissionStatements.save(st);
-      applied.push({ statementId: st.id, applied: round2(take), status: st.status });
-      remaining = round2(remaining - take);
+      let st = initial;
+      for (let attempt = 0; attempt < 5 && remaining > 0.009; attempt++) {
+        const due = round2(Number(st.amount) - Number(st.paidAmount));
+        if (due <= 0.009) break;
+        const take = Math.min(due, remaining);
+        const newPaid = round2(Number(st.paidAmount) + take);
+        const newStatus = newPaid + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
+        const claim = await this.commissionStatements.update(
+          { id: st.id, paidAmount: st.paidAmount, status: In(['pending', 'partial']) },
+          { paidAmount: newPaid, status: newStatus });
+        if (claim.affected) {
+          applied.push({ statementId: st.id, applied: round2(take), status: newStatus });
+          remaining = round2(remaining - take);
+          break;
+        }
+        const fresh = await this.commissionStatements.findOne({ where: { id: st.id } });
+        if (!fresh || fresh.status === 'paid') break;
+        st = fresh;
+      }
     }
     return applied;
   }
@@ -5253,6 +5294,14 @@ export class PeopleService {
    *    (قرار بشري — بلا إيقاف ولا بوابة)، ويُعلَّم escalatedAt.
    *  الكشف «المعلّق» هنا = المتبقي منه > 0 (pending أو partial). */
   async runCommissionReminderSweep(todayStr?: string) {
+    // R3-D129 — concurrent sweeps (daily job + owner button) both
+    // passed the check-then-notify gates and duplicated reminders /
+    // escalations. One sweep at a time in-process; the per-statement
+    // claims below are the multi-instance backstop.
+    return runReceiptSerialized(['commission-reminder-sweep'],
+      () => this.runCommissionReminderSweepLocked(todayStr));
+  }
+  private async runCommissionReminderSweepLocked(todayStr?: string) {
     const today = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : dayStr(new Date())!;
     const open = await this.commissionStatements.find({
       where: { status: In(['pending', 'partial']) },
@@ -5277,12 +5326,30 @@ export class PeopleService {
           .andWhere('n."createdAt" >= :since', { since: startOfDay })
           .getMany();
         if (recent.some((n) => (n.data as any)?.statementId === st.id)) { skipped++; continue; }
+        // R3-D129 — claim today's reminder slot on the statement row
+        // itself (only while money is still due): one winner notifies.
+        const [claimedRows]: [{ id: string }[], number] = await this.ds.query(
+          `UPDATE commission_statements SET "lastRemindedOn" = $2
+           WHERE id = $1 AND status IN ('pending', 'partial')
+             AND "paidAmount" < amount
+             AND ("lastRemindedOn" IS NULL OR "lastRemindedOn" < $2)
+           RETURNING id`, [st.id, today]);
+        if (!claimedRows?.length) { skipped++; continue; }
         await this.notify(v.ownerId, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
           `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء أسبوع التذكير.`,
           { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
         reminded++;
         remindedStatements.push(st.id);
       } else if (!st.escalatedAt) {
+        // R3-D129 — claim the escalation BEFORE notifying (only
+        // while money is still due): exactly one escalation notice.
+        const [escRows]: [{ id: string }[], number] = await this.ds.query(
+          `UPDATE commission_statements SET "escalatedAt" = now()
+           WHERE id = $1 AND "escalatedAt" IS NULL
+             AND status IN ('pending', 'partial') AND "paidAmount" < amount
+           RETURNING id`, [st.id]);
+        if (!escRows?.length) { skipped++; continue; }
+        st.escalatedAt = new Date();
         // التصعيد: إشعار واحد للمالك أو المفوَّض — قرار بشري.
         const target = await this.commissionEscalationTarget();
         const daysLate = ageDays - 7;
@@ -5295,8 +5362,6 @@ export class PeopleService {
             `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
             { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
         }
-        st.escalatedAt = new Date();
-        await this.commissionStatements.save(st);
         await this.audit.save(this.audit.create({
           actorId: target ?? undefined, action: 'commission.late_escalated', resourceType: 'commission_statement',
           resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, escalatedTo: target ?? 'owner' },
@@ -5764,7 +5829,15 @@ export class PeopleService {
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
     // R3 F1a (D117/D204) — serialised per receipt; one winner
     // extends paidUntil by exactly one month, losers Arabic 409.
-    return runReceiptSerialized([`sub-receipt:${id}`],
+    // Also serialised per vendor against manual cash-paid /
+    // commission cash-paid (same money, other door).
+    const pre = UUID_RE.test(id) ? await this.subReceipts.findOne({ where: { id } }) : null;
+    const keys = [`sub-receipt:${id}`];
+    if (pre) {
+      keys.push(pre.kind === 'commission'
+        ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`);
+    }
+    return runReceiptSerialized(keys,
       () => this.confirmSubscriptionReceiptLocked(admin, id));
   }
   private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string) {
