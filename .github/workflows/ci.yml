@@ -2,12 +2,17 @@ name: CI heavy suites
 
 # Heavy test suites on GitHub-hosted runners (free for this public repo)
 # so local machines are not the bottleneck. Triggers are deliberately
-# narrow: manual dispatch, plus pushes to the ci-github-actions branch
-# only. Widening to main pushes is a later coordinator decision.
+# narrow: manual dispatch, plus pushes to ci-github-actions (the
+# full-gate branch) and to explicit verification branches ci-verify-*
+# only — never main or fix branches automatically. Widening to main
+# pushes is a later coordinator decision.
 # NOTE: GitHub only registers workflow_dispatch from the default branch,
-# so until this file lands on main the working trigger is push to
-# ci-github-actions (rebase/merge the commit under test onto it and
-# push). After it lands on main, dispatch can target any ref.
+# so until this file lands on main the working triggers are pushes:
+# full gate = push ci-github-actions carrying the commit under test;
+# partial gate = push a ci-verify-* branch carrying the commit under
+# test + these CI files + .github/ci/only-e2e-suites.txt (see
+# resolve-only-suites.sh; that file is never merged). After this file
+# lands on main, dispatch can target any ref with only_e2e_suite.
 on:
   workflow_dispatch:
     inputs:
@@ -16,11 +21,11 @@ on:
         type: boolean
         default: false
       only_e2e_suite:
-        description: "Run only this one Jest e2e suite (e.g. app, security-finish). Empty = all suites, sharded."
+        description: "PARTIAL gate: run only these Jest e2e suites, comma-separated (e.g. receipt-antifraud,vendor-activation). security-finish forced last. Empty = all discovered suites, sharded (full gate). A partial run is never a full gate."
         type: string
         default: ""
   push:
-    branches: [ci-github-actions]
+    branches: [ci-github-actions, "ci-verify-*"]
 
 permissions:
   contents: read
@@ -133,13 +138,24 @@ jobs:
         working-directory: backend
         run: |
           node -e "const k=require('web-push').generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey);console.log('VAPID_PRIVATE_KEY='+k.privateKey)" >> "$GITHUB_ENV"
-      - name: Run e2e shard (fresh DB per suite, security-finish last)
+      - name: Resolve partial suite list (empty = full gate)
         env:
-          ONLY_SUITE: ${{ inputs.only_e2e_suite }}
+          ONLY_SUITE_INPUT: ${{ inputs.only_e2e_suite }}
         run: |
-          # Single-suite mode: only shard 0 runs it.
-          if [ -n "$ONLY_SUITE" ] && [ "${{ matrix.shard }}" != "0" ]; then
-            echo "skipping shard ${{ matrix.shard }} (single-suite mode)"
+          resolved="$(bash .github/ci/resolve-only-suites.sh "${{ github.ref_name }}" "${{ github.event_name }}")"
+          echo "ONLY_SUITE=$resolved" >> "$GITHUB_ENV"
+          if [ -n "$resolved" ]; then
+            echo "PARTIAL RUN (only_e2e_suite=$resolved) — تشغيل جزئي، ليس بوابة كاملة"
+          else
+            echo "FULL RUN: all discovered e2e suites, sharded"
+          fi
+      - name: Run e2e shard (fresh DB per suite, security-finish last)
+        run: |
+          # Partial mode: only shard 0 runs the requested suites; the
+          # other shards skip explicitly and the summary labels the
+          # whole run PARTIAL (never a full gate).
+          if [ -n "${ONLY_SUITE:-}" ] && [ "${{ matrix.shard }}" != "0" ]; then
+            echo "PARTIAL: skipping shard ${{ matrix.shard }} (partial mode, shard 0 only)"
             exit 0
           fi
           bash .github/ci/run-e2e.sh ${{ matrix.shard }} 16
@@ -153,10 +169,13 @@ jobs:
           if-no-files-found: ignore
 
   # Sequential aggregator (not a test job): verifies the 16 shards together
-  # covered every suite exactly once (security-finish once/last) and sums
-  # the per-suite TSV rows. 18 jobs run in parallel on push (unit +
-  # frontend + 16 e2e), 19 with Python FULL; with this summary the
-  # workflow total is 20 jobs max. 16 shards = max useful parallelism
+  # covered every discovered suite exactly once in assigned and in
+  # results, in its own shard and run order (security-finish once/last
+  # incl. last result row; expected count derived from discovery at
+  # this SHA, never hard-coded) and sums the per-suite TSV rows.
+  # 18 jobs run in parallel on push (unit + frontend + 16 e2e), 19 with
+  # Python FULL; with this summary the workflow total is 20 jobs max.
+  # 16 shards = max useful parallelism
   # measured on run 48644989120 (per-shard setup 32-48s; slowest suite
   # recurring-orders 156.6s floors any shard containing it).
   summary:
@@ -173,9 +192,19 @@ jobs:
           pattern: e2e-logs-shard*
           path: summary-input
           merge-multiple: true
+      - name: Resolve partial suite list (empty = full gate)
+        env:
+          ONLY_SUITE_INPUT: ${{ inputs.only_e2e_suite }}
+        run: |
+          resolved="$(bash .github/ci/resolve-only-suites.sh "${{ github.ref_name }}" "${{ github.event_name }}")"
+          echo "ONLY_SUITE=$resolved" >> "$GITHUB_ENV"
+          if [ -n "$resolved" ]; then
+            echo "PARTIAL RUN (only_e2e_suite=$resolved) — تشغيل جزئي، ليس بوابة كاملة"
+          else
+            echo "FULL RUN: verifying complete discovered-suite coverage"
+          fi
       - name: Verify coverage and aggregate results
         env:
-          ONLY_SUITE: ${{ inputs.only_e2e_suite }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: bash .github/ci/run-summary.sh summary-input 16
 

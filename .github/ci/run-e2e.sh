@@ -4,7 +4,11 @@
 # 15 min, so nothing may run after it on the same DB; fresh-DB-per-suite
 # plus last-in-shard keeps that invariant), maxWorkers=1 per shard.
 # Usage: run-e2e.sh <shard_index> <shard_count>
-# ONLY_SUITE=<name> runs a single suite (debugging / targeted re-check).
+# ONLY_SUITE=<name>[,<name>...] runs only those suites, in the given
+# order with security-finish forced last (PARTIAL targeted gate, never
+# a full gate — the summary job labels it PARTIAL). Empty = full mode:
+# every discovered suite, count derived from backend/test filenames at
+# this SHA (never a hard-coded number).
 # Adapted from the round-4 regression harness run-e2e.sh.
 # Also writes, into $LOG_DIR (uploaded as the shard artifact):
 #   assigned-shard<SHARD>.txt — suites assigned to this shard, run order
@@ -36,17 +40,49 @@ export LEGACY_PASSWORD="${LEGACY_PASSWORD:-ci-fake-legacy-password}"
 export NODE_TLS_REJECT_UNAUTHORIZED=0
 PSQL="psql -h $E2E_DB_HOST -p $E2E_DB_PORT -U $E2E_DB_USER -v ON_ERROR_STOP=1"
 
+case "$SHARD" in ''|*[!0-9]*) echo "bad shard index: $SHARD" >&2; exit 1;; esac
+case "$SHARDS" in ''|*[!0-9]*|0) echo "bad shard count: $SHARDS" >&2; exit 1;; esac
+if [ "$SHARD" -ge "$SHARDS" ]; then
+  echo "shard index $SHARD >= shard count $SHARDS" >&2; exit 1
+fi
+
 cd "$BACKEND_DIR" || exit 1
 HASH="$(node -e "require('bcrypt').hash(process.env.LEGACY_PASSWORD,10).then(h=>console.log(h))")" || exit 1
 
-ALL="$(ls test/*.e2e-spec.ts | xargs -n1 basename | sed 's/\.e2e-spec\.ts$//' | grep -v '^security-finish$' | sort)"
+ALL="$(ls test/*.e2e-spec.ts 2>/dev/null | xargs -n1 basename | sed 's/\.e2e-spec\.ts$//' | grep -v '^security-finish$' | sort)"
+if [ -z "$ALL" ]; then
+  echo "discovery found no e2e suites in test/ — refusing to pass empty" >&2
+  exit 1
+fi
 if [ -n "${ONLY_SUITE:-}" ]; then
-  if [ ! -f "test/$ONLY_SUITE.e2e-spec.ts" ]; then
-    echo "ONLY_SUITE=$ONLY_SUITE: test/$ONLY_SUITE.e2e-spec.ts does not exist" >&2
+  # Partial list: comma/space separated, validated, no duplicates,
+  # security-finish forced last.
+  SUITES=""
+  for s in $(printf '%s' "$ONLY_SUITE" | tr ',' ' '); do
+    case "$s" in
+      *[!A-Za-z0-9._-]*|*..*|'')
+        echo "ONLY_SUITE: invalid suite name: $s" >&2; exit 1;;
+    esac
+    if [ ! -f "test/$s.e2e-spec.ts" ]; then
+      echo "ONLY_SUITE=$ONLY_SUITE: test/$s.e2e-spec.ts does not exist" >&2
+      exit 1
+    fi
+    case " $SUITES " in
+      *" $s "*) echo "ONLY_SUITE: duplicate suite: $s" >&2; exit 1;;
+    esac
+    SUITES="$SUITES $s"
+  done
+  case " $SUITES " in
+    *" security-finish "*)
+      SUITES="$(printf '%s' "$SUITES" | sed 's/ security-finish//') security-finish"
+      echo "PARTIAL: security-finish forced last";;
+  esac
+  echo "PARTIAL RUN (only_e2e_suite=$ONLY_SUITE) — تشغيل جزئي، ليس بوابة كاملة"
+else
+  if [ ! -f "test/security-finish.e2e-spec.ts" ]; then
+    echo "security-finish.e2e-spec.ts missing — full gate refuses a smaller union" >&2
     exit 1
   fi
-  SUITES="$ONLY_SUITE"
-else
   SUITES=""
   i=0
   for s in $ALL; do
@@ -55,9 +91,14 @@ else
   done
   if [ "$SHARD" -eq $((SHARDS - 1)) ]; then SUITES="$SUITES security-finish"; fi
 fi
+SUITES="$(printf '%s' "$SUITES" | sed 's/^ *//')"
+if [ -z "$SUITES" ]; then
+  echo "shard $SHARD/$SHARDS has no suites — empty shard never passes silently" >&2
+  exit 1
+fi
 echo "shard $SHARD/$SHARDS suites:$SUITES"
-# Assigned list in run order (full mode; in ONLY_SUITE mode this shard's
-# single suite — the summary job treats that run as partial, not a gate).
+# Assigned list in run order (full mode; in ONLY_SUITE mode the
+# requested suites — the summary job treats that run as partial).
 printf '%s\n' $SUITES > "$LOG_DIR/assigned-shard$SHARD.txt"
 RESULTS="$LOG_DIR/results-shard$SHARD.tsv"
 printf 'suite\texit\tpassed\tfailed\ttotal\tseconds\n' > "$RESULTS"

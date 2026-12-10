@@ -8,12 +8,15 @@ into verify_results so they deny the gate itself.
 
 Mirrors .github/ci/run-e2e.sh distribution exactly (read-only reference):
   - all backend/test/*.e2e-spec.ts names, excluding security-finish,
-    sorted alphabetically (95 names today)
+    sorted alphabetically
   - round-robin: suite at index i goes to shard i % SHARDS
   - security-finish appended LAST to the LAST shard
 
-With 96 suites / 16 shards that yields 6 per shard exactly
-(95 = 6*15 + 5, last shard 5 + security-finish = 6).
+The expected suite count is DERIVED from discovery (the filenames in
+--test-dir at the checked-out SHA), never a hard-coded number: when a
+fix branch adds suites, the union check grows with it, and a dropped
+or duplicated suite still fails. security-finish must be discovered
+exactly once; its absence is a failure, not a smaller union.
 
 Runs in the summary job over shard artifacts; also usable locally
 for dry-runs. It runs no tests and touches no DB/stack.
@@ -29,9 +32,11 @@ CLI usage (summary-job shape):
   # (one row per suite: suite<TAB>exit<TAB>passed<TAB>failed<TAB>total<TAB>seconds)
   python3 verify_shards.py verify-results --assigned-dir assigned/ \
       --shards 16 --results results.tsv
-  # partial single-suite run: labelled partial, never a full gate (exit 2)
+  # partial run (one suite, or a comma-separated list): labelled
+  # partial, never a full gate (exit 2)
   python3 verify_shards.py verify-results --assigned-dir assigned/ \
-      --shards 16 --results results.tsv --only-e2e-suite app
+      --shards 16 --results-dir results/ \
+      --only-e2e-suite r4fix-payment-terms,receipt-antifraud
 Exit codes: 0 = all checks pass and (for verify-results) no failing suite;
 1 = at least one named failure; 2 = structurally sound PARTIAL run
 (only_e2e_suite), explicitly not accepted as a full gate.
@@ -69,22 +74,37 @@ def verify(shard_lists, expected_names, shards):
     """Return a list of human-readable errors; empty list means PASS.
 
     Checks (per ci-matrix-plan.md summary-job spec):
-      1. exactly `shards` shard lists
+      1. exactly `shards` shard lists, none of them empty (an empty
+         shard must never pass silently)
       2. balanced sizes: every shard has total/shards suites when the
-         total divides evenly (96/16 = 6); otherwise sizes differ by <=1
+         total divides evenly; otherwise sizes differ by <=1
          with the special suite's shard not exceeding the max
       3. union of shard lists == expected suite set (nothing dropped,
-         nothing invented)
+         nothing invented); `expected` is derived from discovery at
+         the checked-out SHA, so the count is never hard-coded
       4. pairwise intersections empty (no suite in two shards / twice)
-      5. security-finish appears exactly once, in the last shard,
-         as its last element
+      5. security-finish is discovered, appears exactly once, in the
+         last shard, as its last element
+      6. each shard list equals the deterministic distribution exactly
+         (membership AND run order) — a suite running in the wrong
+         shard or out of order is a failure, not a pass
     """
     errors = []
     expected = sorted(expected_names)
     total = len(expected)
 
+    if total == 0:
+        errors.append("discovery found no e2e suites (empty test dir?)")
+    if SPECIAL not in expected:
+        errors.append(
+            f"{SPECIAL} not discovered in test dir — it must exist "
+            "exactly once; a missing special suite is not a smaller union"
+        )
     if len(shard_lists) != shards:
         errors.append(f"shard count: got {len(shard_lists)}, expected {shards}")
+    for idx, lst in enumerate(shard_lists):
+        if lst is not None and len(lst) == 0:
+            errors.append(f"shard {idx} is empty (empty shards never pass)")
 
     # 2) sizes
     if total % shards == 0:
@@ -135,6 +155,17 @@ def verify(shard_lists, expected_names, shards):
                 errors.append(
                     f"{SPECIAL} at position {pos} of shard {shard_idx} "
                     f"(size {len(shard_lists[shard_idx])}), expected last position"
+                )
+
+    # 6) exact distribution (membership + order per shard)
+    if len(shard_lists) == shards and all(
+            lst is not None for lst in shard_lists):
+        want_lists = distribute(expected, shards)
+        for idx, (got, want) in enumerate(zip(shard_lists, want_lists)):
+            if list(got) != want:
+                errors.append(
+                    f"shard {idx} assignment mismatch: got {list(got)}, "
+                    f"expected {want} (deterministic distribution)"
                 )
     return errors
 
@@ -196,6 +227,32 @@ def parse_results_tsv(text, source="<tsv>"):
     return rows, errors
 
 
+def parse_only_suites(value):
+    """Normalize an only_e2e_suite value (comma/space separated names)
+    into a list, or None for a full run. Raises ValueError on empty
+    tokens, duplicates, or names that cannot be suite names."""
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        names = [str(v).strip() for v in value]
+    else:
+        names = [t.strip() for t in re.split(r"[,\s]+", str(value).strip())
+                 if t.strip()]
+    if not names:
+        return None
+    for name in names:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name) \
+                or ".." in name:
+            raise ValueError(f"invalid suite name in only list: {name!r}")
+    dupes = [n for n, c in Counter(names).items() if c > 1]
+    if dupes:
+        raise ValueError(f"duplicate suite(s) in only list: {dupes}")
+    # security-finish always runs last, even in a partial list.
+    if SPECIAL in names and names[-1] != SPECIAL:
+        names = [n for n in names if n != SPECIAL] + [SPECIAL]
+    return names
+
+
 def verify_results(rows, assigned_names, only_e2e_suite=None,
                    parse_errors=()):
     """Verify result rows against the assigned suite list.
@@ -210,15 +267,26 @@ def verify_results(rows, assigned_names, only_e2e_suite=None,
     True alongside a parse error; only the CLI exit code caught it).
 
     Full mode (only_e2e_suite=None): exactly one row per assigned suite
-    (96 today), no more, no less.
-    Partial mode (only_e2e_suite=<name>): exactly one row, for that suite;
+    (count derived from discovery, never hard-coded), no more, no less.
+    Partial mode (only_e2e_suite=<name> or comma-separated names):
+    exactly one row per requested suite and no others;
     summary["partial"] is True and gate_accepted is always False — a
     partial run is labelled as such and never accepted as a full gate,
-    however clean its single row is.
+    however clean its rows are.
     """
     errors = list(parse_errors)
     assigned = list(assigned_names)
-    partial = only_e2e_suite is not None
+    try:
+        only_names = parse_only_suites(only_e2e_suite)
+    except ValueError as exc:
+        only_names = []
+        errors.append(str(exc))
+    partial = only_names is not None
+    only_label = ",".join(only_names) if only_names else None
+
+    assigned_dupes = [n for n, c in Counter(assigned).items() if c > 1]
+    for name in sorted(assigned_dupes):
+        errors.append(f"assigned suite duplicated: {name}")
 
     counts = Counter(r["suite"] for r in rows)
     for name, c in sorted(counts.items()):
@@ -226,19 +294,25 @@ def verify_results(rows, assigned_names, only_e2e_suite=None,
             errors.append(f"result row duplicated x{c}: {name}")
 
     if partial:
-        if only_e2e_suite not in assigned:
+        for name in only_names:
+            if name not in assigned:
+                errors.append(
+                    f"only_e2e_suite {name!r} is not an assigned suite"
+                )
+            if name not in counts:
+                errors.append(
+                    f"partial run (only_e2e_suite={only_label}) has no "
+                    f"result row for {name}"
+                )
+        for name in sorted(set(counts) - set(only_names)):
             errors.append(
-                f"only_e2e_suite {only_e2e_suite!r} is not an assigned suite"
-            )
-        for name in sorted(set(counts) - {only_e2e_suite}):
-            errors.append(
-                f"partial run (only_e2e_suite={only_e2e_suite}) has a row "
+                f"partial run (only_e2e_suite={only_label}) has a row "
                 f"for another suite: {name}"
             )
-        if only_e2e_suite not in counts:
+        if len(rows) != len(only_names):
             errors.append(
-                f"partial run (only_e2e_suite={only_e2e_suite}) has no "
-                f"result row for {only_e2e_suite}"
+                f"partial result row count: got {len(rows)}, "
+                f"expected {len(only_names)}"
             )
     else:
         for name in sorted(set(assigned) - set(counts)):
@@ -289,9 +363,9 @@ def verify_results(rows, assigned_names, only_e2e_suite=None,
     ]
     summary = {
         "partial": partial,
-        "only_e2e_suite": only_e2e_suite,
+        "only_e2e_suite": only_label,
         "rows": len(rows),
-        "expected_rows": 1 if partial else len(assigned),
+        "expected_rows": len(only_names) if partial else len(assigned),
         "passed": sum(r["passed"] for r in rows),
         "failed": sum(r["failed"] for r in rows),
         "total": sum(r["total"] for r in rows),
@@ -328,12 +402,72 @@ def format_results_summary(summary, errors):
         lines.append("RESULTS VERIFY: FAIL")
         lines += [f"  - {e}" for e in errors]
     elif summary["partial"]:
-        lines.append("RESULTS VERIFY: PARTIAL (sound row, NOT a full gate)")
+        lines.append("RESULTS VERIFY: PARTIAL (sound rows, NOT a full gate)")
     elif summary["failing"]:
         lines.append("RESULTS VERIFY: FAIL (failing suites present)")
     else:
         lines.append("RESULTS VERIFY: PASS (full gate)")
     return lines
+
+
+def verify_shard_results(results_dir, shard_lists, only_names=None):
+    """Per-shard result-file check: results-shard<N>.tsv must contain
+    exactly shard N's assigned suites, in run order — so every
+    discovered suite appears once in assigned and once in results, in
+    its own shard, and security-finish is the last result row of the
+    last shard. Partial mode: only results-shard0.tsv may carry rows,
+    exactly the requested suites in order (security-finish last); any
+    other shard result file with rows is an error.
+    Returns a list of errors (empty = PASS)."""
+    errors = []
+    shards = len(shard_lists)
+    if only_names is not None:
+        want = {0: list(only_names)}
+    else:
+        want = {i: list(lst) for i, lst in enumerate(shard_lists)}
+    for idx in range(shards):
+        path = os.path.join(results_dir, f"results-shard{idx}.tsv")
+        if idx not in want:
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as fh:
+                    rows, perr = parse_results_tsv(fh.read(), source=path)
+                if rows or perr:
+                    errors.append(
+                        f"partial run: {path} has result rows but only "
+                        "shard 0 may run suites"
+                    )
+            continue
+        if not os.path.exists(path):
+            errors.append(f"missing result file for shard {idx}: {path}")
+            continue
+        with open(path, encoding="utf-8") as fh:
+            rows, perr = parse_results_tsv(fh.read(), source=path)
+        errors += perr
+        got = [r["suite"] for r in rows]
+        if got != want[idx]:
+            errors.append(
+                f"shard {idx} result rows mismatch: got {got}, "
+                f"expected assigned order {want[idx]}"
+            )
+    if only_names is None and shards:
+        last_path = os.path.join(
+            results_dir, f"results-shard{shards - 1}.tsv")
+        if os.path.exists(last_path):
+            with open(last_path, encoding="utf-8") as fh:
+                rows, _ = parse_results_tsv(fh.read(), source=last_path)
+            last = rows[-1]["suite"] if rows else None
+            if last != SPECIAL:
+                errors.append(
+                    f"{SPECIAL} is not the last result row of shard "
+                    f"{shards - 1} (last row: {last!r})"
+                )
+            if [r["suite"] for r in rows].count(SPECIAL) != 1:
+                errors.append(
+                    f"{SPECIAL} result rows in shard {shards - 1}: "
+                    f"got {[r['suite'] for r in rows].count(SPECIAL)}, "
+                    "expected 1"
+                )
+    return errors
 
 
 def write_assigned(shard_lists, out_dir):
@@ -390,8 +524,8 @@ def main(argv=None):
     p.add_argument("--results-dir",
                    help="dir whose *.tsv files are all read (sorted)")
     p.add_argument("--only-e2e-suite",
-                   help="partial single-suite run: labelled partial, "
-                        "exit 2, never a full gate")
+                   help="partial run, one suite or comma-separated list: "
+                        "labelled partial, exit 2, never a full gate")
     args = ap.parse_args(argv)
 
     if args.cmd == "verify-results":
@@ -419,6 +553,20 @@ def main(argv=None):
         errors, summary = verify_results(
             rows, assigned, only_e2e_suite=args.only_e2e_suite,
             parse_errors=errors)
+        if args.results_dir:
+            # Per-shard binding: each shard's result file must carry
+            # exactly its assigned suites in run order (partial: only
+            # shard 0, exactly the requested suites).
+            try:
+                only_names = parse_only_suites(args.only_e2e_suite)
+            except ValueError:
+                only_names = []
+            shard_errors = verify_shard_results(
+                args.results_dir, lists, only_names=only_names)
+            # Parse errors already counted above; keep only new ones.
+            errors += [e for e in shard_errors if e not in errors]
+            if errors:
+                summary["gate_accepted"] = False
         for line in format_results_summary(summary, errors):
             print(line)
         if errors or summary["failing"]:

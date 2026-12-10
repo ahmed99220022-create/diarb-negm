@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Summary job: verify sharded e2e coverage + aggregate per-suite TSV rows.
 # Usage: run-summary.sh <artifacts_dir> <shard_count>
-# Env: ONLY_SUITE (partial single-suite run), E2E_RESULT (needs.e2e.result)
+# Env: ONLY_SUITE (partial run: one suite or comma-separated list,
+# resolved by resolve-only-suites.sh), E2E_RESULT (needs.e2e.result)
 # Full mode fails explicitly on any dropped/duplicated suite, missing or
-# malformed result row, failing suite, or security-finish misplacement —
-# a partial-coverage run can never read as a green full gate.
+# malformed result row, failing suite, empty shard, wrong-shard/order
+# assignment or results, or security-finish misplacement — the expected
+# count is derived from discovery at this SHA, never hard-coded, and a
+# partial-coverage run can never read as a green full gate.
 # Partial mode (ONLY_SUITE set) is labelled PARTIAL and is never a gate;
-# it succeeds only if the single suite's row is sound and passing.
+# it succeeds only if every requested suite's row is sound and passing.
 set -u
 INPUT_DIR="${1:?artifacts dir required}"
 SHARDS="${2:?shard count required}"
@@ -25,15 +28,18 @@ if [ -n "$ONLY_SUITE" ]; then
   # Assigned lists are deterministic from the checkout; generate them to
   # check the requested suite is a real assigned suite.
   gen_dir="$(mktemp -d)"
-  python3 "$VERIFY" generate --test-dir "$REPO_DIR/backend/test" \
-    --shards "$SHARDS" --out "$gen_dir" >> "$out" 2>&1
+  if ! python3 "$VERIFY" generate --test-dir "$REPO_DIR/backend/test" \
+    --shards "$SHARDS" --out "$gen_dir" >> "$out" 2>&1; then
+    echo "discovery/generate failed — partial run cannot be verified" >> "$out"
+    status=1
+  fi
   python3 "$VERIFY" verify-results --assigned-dir "$gen_dir" \
     --shards "$SHARDS" --results-dir "$INPUT_DIR" \
     --only-e2e-suite "$ONLY_SUITE" >> "$out" 2>&1
   code=$?
   rm -rf "$gen_dir"
-  # verify-results exit 2 = sound partial row, explicitly not a gate.
-  if [ "$code" -eq 2 ]; then status=0; else status=1; fi
+  # verify-results exit 2 = sound partial rows, explicitly not a gate.
+  if [ "$code" -eq 2 ] && [ "$status" -eq 0 ]; then status=0; else status=1; fi
 else
   python3 "$VERIFY" verify --test-dir "$REPO_DIR/backend/test" \
     --shards "$SHARDS" --assigned-dir "$INPUT_DIR" >> "$out" 2>&1 || status=1
