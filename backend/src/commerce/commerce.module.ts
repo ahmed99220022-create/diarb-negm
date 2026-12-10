@@ -1179,6 +1179,27 @@ export class CommerceService {
     await this.notify(user.id, 'payment', titleAr,
       `انت ${bodyAr} في نشاط «${v.nameAr}»`, payload);
   }
+  /** فكرة 1 — إشعارات الشغل المزدوجة: حدث شغل عند نشاط (طلب/حجز/
+   *  إيصال جديد) يوصل التاجر (موجود أصلًا) وموظفينه النشطين اللي
+   *  معاهم صلاحية الشغل ده معًا — بلا تكرار لصاحب النشاط نفسه.
+   *  نوع payment/order/booking: order/booking تتمسّخ للمالك عبر
+   *  mirrorOwners، فبنحط actorId=المالك عشان النسخة ما تتكررش. */
+  private async notifyVendorTeamWithPerm(
+    vendor: Vendor, perm: string, type: string, titleAr: string,
+    bodyAr: string, data: Record<string, unknown>,
+  ): Promise<void> {
+    try {
+      const rows = await this.ds.getRepository(VendorTeamMember).find({
+        where: { vendorId: vendor.id, status: 'active' },
+      });
+      for (const row of rows) {
+        if (row.userId === vendor.ownerId) continue;
+        if (!Array.isArray(row.permissions) || !row.permissions.includes(perm)) continue;
+        await this.notify(row.userId, type, titleAr, bodyAr,
+          { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
+      }
+    } catch { /* إشعار الموظف جهد إضافي — فشله ما يكسرش الحدث */ }
+  }
   private async employeeMayReadVendor(user: AuthedUser, vendorId: string | null, viewPerm: string): Promise<boolean> {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
@@ -2849,6 +2870,7 @@ export class CommerceService {
     const _r15cust = _r15custP.name;
     const _r15custT = titledCustomerName(_r15custP.gender, _r15cust);
     await this.notify(vendor.ownerId, 'order', 'طلب جديد', `طلب جديد من «${titledCustomerNameStandalone(_r15custP.gender, _r15cust)}» ${order.orderNumber} بقيمة ${order.total} جنيه`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, customerTitle: _r15custT || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' });
+    await this.notifyVendorTeamWithPerm(vendor, 'orders.view', 'order', 'طلب جديد', `طلب جديد ${order.orderNumber} بقيمة ${order.total} جنيه في نشاط «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, actionKind: 'order_review' });
     // Fix round 16 (R-33): the owner never saw orders — only the vendor
     // owner was notified. Same named notification to every admin.
     await this.notifyAdmins('order', 'طلب جديد', `طلب جديد من «${titledCustomerNameStandalone(_r15custP.gender, _r15cust)}» ${order.orderNumber} بقيمة ${order.total} جنيه — النشاط: «${vendor.nameAr}»`, { orderId: order.id, customerId: order.userId, customerName: _r15cust, customerTitle: _r15custT || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'order_review' }, [vendor.ownerId]);
@@ -4756,6 +4778,7 @@ export class CommerceService {
         // amount + reference + method + customer name + phone in `data`
         // too, not just in the body — the bell / pending queue read data.
         { orderId: o.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: payee.mismatch, payeeMismatchDetail: payee.detail, senderMismatch: sender.mismatch, senderMismatchDetail: sender.senderName, crossMethodDuplicate, actionKind: 'receipt_review' });
+        await this.notifyVendorTeamWithPerm(v, 'orders.confirm_payment', 'payment', 'إيصال دفع جديد', `إيصال دفع جديد للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام`, { orderId: o.id, amount: input.amount, actionKind: 'receipt_review' });
       // Fix round 16 (R-33): the owner never saw payment receipts either.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
         `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للطلب ${o.orderNumber} بقيمة ${input.amount} جنيه ${evidence.paren} — النشاط: «${v.nameAr}»${payee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${sender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${sender.senderName}» مختلف عن اسم حساب العميل` : ''}${crossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
@@ -5037,6 +5060,7 @@ export class CommerceService {
           // F32 (notifs-matrix): same payload rule as orders — amount +
           // reference + method + customer name + phone in `data` too.
           { bookingId: bk.id, customerId: user.id, customerName: customer?.fullName ?? null, customerPhone: customer?.phone ?? null, customerTitle: titledCustomerName(normalizeGender(customer?.gender), customer?.fullName) || null, merchantName: v.nameAr, vendorId: v.id, amount: input.amount, method: input.method, receiptNumber: input.receiptNumber ?? null, receiptPhotoUrl: input.receiptPhotoUrl ?? null, payeeMismatch: bkPayee.mismatch, payeeMismatchDetail: bkPayee.detail, senderMismatch: bkSender.mismatch, senderMismatchDetail: bkSender.senderName, crossMethodDuplicate: bkCrossMethodDuplicate, actionKind: 'receipt_review' });
+          await this.notifyVendorTeamWithPerm(v, 'bookings.confirm_payment', 'payment', 'إيصال دفع جديد', `إيصال دفع جديد للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام`, { bookingId: bk.id, amount: input.amount, actionKind: 'receipt_review' });
         // Fix round 16 (R-33): the owner never saw booking receipts either.
         await this.notifyAdmins('payment', 'إيصال دفع جديد',
           `«${titledCustomerNameStandalone(normalizeGender(customer?.gender), customer?.fullName)}» أرسل إيصال دفع للحجز ${bk.bookingNumber} بقيمة ${input.amount} جنيه ${bkEvidence.paren} — النشاط: «${v.nameAr}»${bkPayee.mismatch ? ' — ⚠️ تنبيه: اسم/رقم المستلم في الإيصال مختلف عن بيانات الدفع المسجلة' : ''}${bkSender.mismatch ? ` — ⚠️ تنبيه: اسم المرسل في الإيصال «${bkSender.senderName}» مختلف عن اسم حساب العميل` : ''}${bkCrossMethodDuplicate ? ' — الرقم ده ظهر قبل كده مع وسيلة دفع تانية — راجع الإيصال' : ''}`,
@@ -9375,6 +9399,7 @@ export class CommerceService {
       const _r16bcn = _r16bcnP.name;
       const _r16bkData = { bookingId: presented.id, customerId: user.id, customerName: _r16bcn, customerTitle: titledCustomerName(_r16bcnP.gender, _r16bcn) || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
       await this.notify(vendor.ownerId, 'booking', 'حجز جديد', `حجز جديد من «${titledCustomerNameStandalone(_r16bcnP.gender, _r16bcn)}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, _r16bkData);
+      await this.notifyVendorTeamWithPerm(vendor, 'bookings.view', 'booking', 'حجز جديد', `حجز جديد ${presented.bookingNumber} في نشاط «${vendor.nameAr}» بقيمة ${Number(presented.totalPrice)} جنيه`, { bookingId: presented.id });
       await this.notifyAdmins('booking', 'حجز جديد', `حجز جديد من «${titledCustomerNameStandalone(_r16bcnP.gender, _r16bcn)}» ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16bkData, [vendor.ownerId]);
       // جولة إصلاح تدقيق الأدوار (F24): إنشاء الحجز حدثٌ للعميل أيضًا —
       // كان الإشعار يذهب للتاجر والمالك فقط (سبب فراغ مركز إشعارات
@@ -9598,6 +9623,7 @@ export class CommerceService {
     const _r16sbcn = _r16sbcnP.name;
     const _r16sbData = { bookingId: created.id, customerId: user.id, customerName: _r16sbcn, customerTitle: titledCustomerName(_r16sbcnP.gender, _r16sbcn) || null, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'booking_review' };
     await this.notify(vendor.ownerId, 'booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, _r16sbData);
+    await this.notifyVendorTeamWithPerm(vendor, 'bookings.view', 'booking', 'حجز خدمة جديد', `حجز خدمة جديد ${created.bookingNumber} في نشاط «${vendor.nameAr}» بقيمة ${Number(created.totalPrice)} جنيه`, { bookingId: created.id });
     await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
     // جولة إصلاح تدقيق الأدوار (F24): إنشاء حجز الخدمة حدثٌ للعميل أيضًا.
     await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, { bookingId: created.id, merchantName: vendor.nameAr, vendorId: vendor.id });
