@@ -150,10 +150,10 @@ describe('R63 validateVendorPaymentSave', () => {
       bankAccountName: 'محمد أحمد علي حسن',
     };
     expect(validateVendorPaymentSave(noBankName, ['bank_transfer', 'cash_on_delivery']))
-      .toMatch(/bank_transfer.*requires the bank name/);
+      .toMatch(/bank_transfer.*تحتاج اسم البنك/);
     // Legacy derive mode (null list) also requires it on a fresh save.
     expect(validateVendorPaymentSave(noBankName, null))
-      .toMatch(/bank_transfer.*requires the bank name/);
+      .toMatch(/bank_transfer.*تحتاج اسم البنك/);
     // With the bank name the same save passes.
     expect(validateVendorPaymentSave({ ...noBankName, bankName: 'البنك الأهلي المصري' }, ['bank_transfer', 'cash_on_delivery'])).toBeNull();
     expect(validateVendorPaymentSave({ ...noBankName, bankName: 'البنك الأهلي المصري' }, null)).toBeNull();
@@ -165,11 +165,11 @@ describe('R63 validateVendorPaymentSave', () => {
       bankAccountName: 'محمد أحمد علي حسن',
     };
     expect(validateVendorPaymentSave({ ...base, bankName: ' ' }, ['bank_transfer']))
-      .toMatch(/bank_transfer.*requires the bank name/);
+      .toMatch(/bank_transfer.*تحتاج اسم البنك/);
     expect(validateVendorPaymentSave({ ...base, bankName: 'ب' }, ['bank_transfer']))
-      .toMatch(/Invalid bank name.*bank_transfer/);
+      .toMatch(/اسم البنك غير صحيح.*bank_transfer/);
     expect(validateVendorPaymentSave({ ...base, bankName: 'ب'.repeat(61) }, ['bank_transfer']))
-      .toMatch(/Invalid bank name.*bank_transfer/);
+      .toMatch(/اسم البنك غير صحيح.*bank_transfer/);
     // Disabled method: no number offered, no bank-name check (D2).
     expect(validateVendorPaymentSave(base, ['cash_on_delivery'])).toBeNull();
   });

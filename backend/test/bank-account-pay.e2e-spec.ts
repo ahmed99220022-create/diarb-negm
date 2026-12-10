@@ -134,7 +134,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: pd, enabledPaymentMethods: ENABLED,
     });
     expect(res.status).toBe(400);
-    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*bank name/);
+    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم البنك/);
   });
 
   it('2. blank / 1-char bank name -> 400', async () => {
@@ -144,12 +144,12 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: { ...fullPaymentDetails(), bankName: ' ' }, enabledPaymentMethods: ENABLED,
     });
     expect(blank.status).toBe(400);
-    expect(String((blank.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*bank name/);
+    expect(String((blank.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم البنك/);
     const short = await req('PATCH', `/vendors/${vendor.id}/payment-details`, vTok, {
       paymentDetails: { ...fullPaymentDetails(), bankName: 'ب' }, enabledPaymentMethods: ENABLED,
     });
     expect(short.status).toBe(400);
-    expect(String((short.body as { message?: unknown }).message || '')).toMatch(/Invalid bank name.*bank_transfer/);
+    expect(String((short.body as { message?: unknown }).message || '')).toMatch(/اسم البنك غير صحيح.*bank_transfer/);
   });
 
   it('3. number without holder name -> 400 (S4b guard, unchanged)', async () => {
@@ -161,7 +161,9 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: pd, enabledPaymentMethods: ENABLED,
     });
     expect(res.status).toBe(400);
-    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*account-holder name/);
+    // F-I1 (audit-decisions-6): الرسالة عربي أصلًا في المصدر
+    // («تحتاج اسم صاحب الحساب») — التوقع الإنجليزي القديم كان غلطًا.
+    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم صاحب الحساب/);
   });
 
   it('4. full triple saves; the vendor reads bank name AND holder name back', async () => {

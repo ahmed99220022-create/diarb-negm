@@ -310,12 +310,15 @@ export type SubscriptionContext = {
    *  month is priced from the price in effect during that month. */
   priceHistoryByPlan: Map<string, PlanPriceHistory[]>;
   /** R35 (settings C-D1) — accrued commission per vendor (EGP): Σ
-   *  non-cancelled order totals × the vendor's STORED commission % —
-   *  the SAME definition the admin reports use (admin.module
-   *  bookingsCounts / revenueReport), so the subscribers/dues figures
-   *  and the reports can never disagree. Commission PAID is already
-   *  in paymentsByVendor (ledger kind='commission'); owed = accrued
-   *  − paid, computed in buildSubscriptionSummary. */
+   *  COLLECTED amounts of non-cancelled orders × the vendor's STORED
+   *  commission % — the SAME definition the admin reports use (admin
+   *  module bookingsCounts / revenueReport), so the subscribers/dues
+   *  figures and the reports can never disagree. Collected = paid
+   *  orders at total, COD orders at delivery, everything else 0
+   *  (audit-decisions-6 — Ahmed: commission accrues with each
+   *  collected payment, never on an unpaid total). Commission PAID
+   *  is already in paymentsByVendor (ledger kind='commission');
+   *  owed = accrued − paid, computed in buildSubscriptionSummary. */
   commissionAccruedByVendor: Map<string, number>;};
 
 @Injectable()
@@ -2426,12 +2429,16 @@ export class PeopleService {
       this.priceHistory.find(),
       // R35 (settings C-D1) — accrued commission, ONE aggregate query
       // for the whole list (see the SubscriptionContext comment).
+      // audit-decisions-6 — أساس العمولة هو المحصّل بس (المدفوع
+      // بإجماليه + COD عند التسليم؛ غير المدفوع صفر)، مش إجمالي
+      // كل الطلبات غير الملغاة — قاعدة أحمد: العمولة تتراكم مع كل
+      // دفعة محصّلة.
       this.vendors.manager.getRepository(Order).createQueryBuilder('o')
         // R35 fix: Order.vendorId is varchar while Vendor.id is uuid —
         // Postgres refuses `uuid = varchar`, so compare as text.
         .innerJoin(Vendor, 'v', 'v.id::text = o.vendorId')
         .select('o.vendorId', 'vendorId')
-        .addSelect('SUM(o.total * v.commissionPercent / 100)', 'accrued')
+        .addSelect(`SUM((CASE WHEN o."paymentStatus" = 'refunded' THEN 0 WHEN o."paymentStatus" = 'paid' THEN o.total WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) * v.commissionPercent / 100)`, 'accrued')
         .where('o.vendorId IN (:...ids)', { ids: vendorIds })
         .andWhere("o.status <> 'cancelled'")
         .groupBy('o.vendorId')
@@ -3153,18 +3160,18 @@ export class PeopleService {
    *  the owner can see WHICH orders the commission came from:
    *  { vendorId, revenueModel, commissionPercent, accrued, paid,
    *    owed, orders: [{ orderId, orderNumber, total, commission }] }.
-   *  - accrued = Σ non-cancelled buy-online order totals × the
-   *    vendor's STORED % (the SAME aggregate
-   *    loadSubscriptionContext computes, so this figure and the
-   *    subscribers/dues lists can never disagree); 0 for a
-   *    subscription-only vendor (the model gate).
+   *  - accrued = Σ المحصّل من الطلبات غير الملغاة × the vendor's
+   *    STORED % (the SAME aggregate loadSubscriptionContext
+   *    computes, so this figure and the subscribers/dues lists can
+   *    never disagree) — audit-decisions-6: المحصّل بس، مش إجمالي
+   *    الطلبات؛ 0 for a subscription-only vendor (the model gate).
    *  - paid = ledger kind='commission' sum; owed = max(0, accrued −
    *    paid). Orders carry every non-cancelled order (a vendor in an
    *    order section only ever has buy-online orders); each order's
-   *    commission is its total × the effective % rounded to 2dp for
-   *    display — the per-order rows are display-rounded, so their sum
-   *    can differ from the aggregate `accrued` by a few piasters;
-   *    `accrued` is the figure the owner acts on.
+   *    commission is its COLLECTED amount × the effective % rounded
+   *    to 2dp for display — the per-order rows are display-rounded,
+   *    so their sum can differ from the aggregate `accrued` by a few
+   *    piasters; `accrued` is the figure the owner acts on.
    *  - commissionPercent is the EFFECTIVE % used here: 0 for a
    *    subscription-only vendor, the stored % otherwise. */
   async commissionDetailFor(vendorId: string, caller?: AuthedUser) {
@@ -3180,13 +3187,23 @@ export class PeopleService {
     const orders = await this.vendors.manager.getRepository(Order).find({
       where: { vendorId }, order: { createdAt: 'ASC' },
     });
+    // audit-decisions-6 — عمولة كل طلب على المحصّل منه بس (نفس
+    // قاعدة التجميع أعلاه): المدفوع بإجماليه، وCOD المسلَّم
+    // بإجماليه، وغير المدفوع صفر — فالطلبات غير المدفوعة تظهر
+    // بعمولة صفر بدل عمولة على الإجمالي.
+    const collectedOf = (o: Order): number => {
+      if (o.paymentStatus === 'refunded') return 0;
+      if (o.paymentStatus === 'paid') return Number(o.total ?? 0);
+      if ((o.paymentMethod === 'cash_on_delivery' || o.paymentMethod === 'cash_on_site') && o.status === 'delivered') return Number(o.total ?? 0);
+      return 0;
+    };
     const orderRows = orders
       .filter((o) => o.status !== 'cancelled')
       .map((o) => ({
         orderId: o.id,
         orderNumber: o.orderNumber,
         total: Number(o.total ?? 0),
-        commission: Math.round(Number(o.total ?? 0) * pct) / 100,
+        commission: Math.round(collectedOf(o) * pct) / 100,
       }));
     return {
       vendorId: v.id,

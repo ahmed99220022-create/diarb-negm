@@ -62,6 +62,19 @@ async function login(phone: string): Promise<string> {
   return body.token as string;
 }
 
+function seedPassword(): string {
+  const pw = process.env.SEED_DEFAULT_PASSWORD;
+  if (!pw) throw new Error('SEED_DEFAULT_PASSWORD env var is required');
+  return pw;
+}
+
+async function seedLogin(phone: string): Promise<string> {
+  const { status, body } = await req('POST', '/auth/login', undefined, { phone, password: seedPassword() });
+  expect([200, 201]).toContain(status);
+  expect(body.token).toBeTruthy();
+  return body.token as string;
+}
+
 let nameSeq = 0;
 const uniqName = (base: string) => `${base} R65 ${Date.now()}-${nameSeq++}`;
 
@@ -133,6 +146,19 @@ describe('R65 — per-vendor revenue-model choice', () => {
     return body;
   }
 
+  // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
+  // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
+  async function payOrder(order: any, vendorOwnerToken: string) {
+    const sub = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+      amount: Number(order.onlinePayableTotal ?? order.total),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vendorOwnerToken);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.paymentStatus).toBe('paid');
+  }
+
   it('commission-only approve creates NO subscription row and reports the model', async () => {
     const owner = await freshUser();
     const pending = await makePendingVendor(owner, restCat.id, uniqName('مطعم عمولة فقط'));
@@ -198,6 +224,13 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const order = await makeOrder(comm.id, product.id);
     comm.orderTotal = Number(order.total);
     const expected = Math.round(comm.orderTotal * 10) / 100;
+    // audit-decisions-6 (قرار 5 — الإثبات): الطلب لسه ما اتدفعش،
+    // فعمولته صفر — العمولة على المحصّل بس، مش على الإجمالي.
+    const unpaid = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
+    expect(Number(unpaid.body.accrued)).toBe(0);
+    expect(Number(unpaid.body.owed)).toBe(0);
+    expect(((unpaid.body.orders as any[]) ?? []).find((o) => o.orderId === order.id)?.commission ?? 0).toBe(0);
+    await payOrder(order, comm.ownerToken);
     const detail = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
     expect(detail.status).toBe(200);
     expect(detail.body.revenueModel).toBe('commission');
@@ -269,6 +302,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
     // One more order accrues fresh commission to reject against.
     const product = await makeProduct(comm.ownerToken, comm.id, 50);
     const order = await makeOrder(comm.id, product.id);
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع الطلب الأول.
+    await payOrder(order, comm.ownerToken);
     const detail = await req('GET', `/subscriptions/vendor/${comm.id}/commission`, admin);
     const owed = Number(detail.body.owed);
     // `paid` is cumulative across tests (the confirm test already paid
@@ -302,6 +337,9 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const product = await makeProduct(ownerTok, sub.id, 200);
     const order = await makeOrder(sub.id, product.id);
     sub.orderTotal = Number(order.total);
+    // audit-decisions-6: ادفع الطلب — اختبار «terms switch» اللاحق
+    // يعتمد أن عمولة هذا الطلب متراكمة بعد التحويل لنموذج عمولة.
+    await payOrder(order, ownerTok);
     const detail = await req('GET', `/subscriptions/vendor/${sub.id}/commission`, admin);
     expect(detail.status).toBe(200);
     expect(detail.body.revenueModel).toBe('subscription');
@@ -338,6 +376,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const order = await makeOrder(both.id, product.id);
     both.orderTotal = Number(order.total);
     const expected = Math.round(both.orderTotal * 10) / 100;
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع الطلب الأول.
+    await payOrder(order, ownerTok);
     const detail = await req('GET', `/subscriptions/vendor/${both.id}/commission`, admin);
     expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
@@ -424,7 +464,9 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const owner15Token = await login(owner15.phone);
     await registerInstapay(owner15Token, pending15.id);
     const prod15 = await makeProduct(owner15Token, pending15.id, 100);
-    await makeOrder(pending15.id, prod15.id);
+    const order15 = await makeOrder(pending15.id, prod15.id);
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع الطلب الأول.
+    await payOrder(order15, owner15Token);
     const comm15a = await req('GET', `/subscriptions/vendor/${pending15.id}/commission`, admin);
     expect(Number(comm15a.body.accrued)).toBeCloseTo(15, 2);
     const bare15 = await req('PATCH', `/vendors/${pending15.id}/terms`, admin, {});
@@ -547,6 +589,9 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(vitamin).toBeTruthy();
     const order = await makeOrder(pharm.id, vitamin.id);
     const expected = Math.round(Number(order.total) * 10) / 100;
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع طلب الصيدلية
+    // (مالكها vendorOwner 01000000001) قبل قياس الدلتا.
+    await payOrder(order, await seedLogin('01000000001'));
     const detail = await req('GET', `/subscriptions/vendor/${pharm.id}/commission`, admin);
     expect(Number(detail.body.accrued) - accruedBefore).toBeCloseTo(expected, 2);
     expect(Number(detail.body.owed) - owedBefore).toBeCloseTo(expected, 2);

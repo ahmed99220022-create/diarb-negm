@@ -72,8 +72,10 @@ export function isCodPaymentMethod(method: string | null | undefined): boolean {
  *  - hold: ما ينتظر تأكيد الدفع — إيصال مُقدَّم أو بانتظار التأكيد
  *    أو COD لم يُوصَّل بعد؛ الملغي صفر.
  *  - refunded: مبلغ الاسترداد المعتمد للسطر.
- *  - commission: نسبة العمولة الفعالة من total، للطلبات المباعة
- *    الأونلاين فقط (طريقة مباشرة + نموذج يسمح بالعمولة).
+ *  - commission: نسبة العمولة الفعالة من المحصّل الصافي
+ *    (paid − refunded)، للطلبات المباعة الأونلاين فقط (طريقة
+ *    مباشرة + نموذج يسمح بالعمولة) — audit-decisions-6: العمولة
+ *    تتراكم مع كل دفعة محصّلة، فطلب مباع بلا تحصيل عمولته صفر.
  *  - gross: إجمالي السطر (بضاعة + رسم توصيل حيث ينطبق). */
 export interface OrderMoneyInput {
   status: string;
@@ -156,9 +158,14 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
   // قرار منتج 2 (Subs F2): عمولة الدفع عند الاستلام تستحق عند
   // التسليم لا عند الإنشاء — طلب COD ملغي لا عمولة عليه، والمسلَّم
   // عمولته كالمدفوع أونلاين تمامًا (نفس النسبة وعلى الإجمالي).
+  // audit-decisions-6 (قاعدة أحمد: العمولة تتراكم مع كل دفعة
+  // محصّلة): أساس العمولة هو المحصّل الصافي (paid − refunded) مش
+  // الإجمالي — طلب مباع لسه ما اتدفعش (paid=0) عمولته صفر،
+  // والمدفوع كاملًا عمولته زي قبل بالظبط (paid=total).
+  const collected = Math.max(0, round2(paid - refunded));
   const commission = sold && o.commissionAccrues
     && (!cod ? isDirectPaymentMethod(o.paymentMethod) : o.status === 'delivered')
-    ? round2((total * Number(o.commissionRate || 0)) / 100)
+    ? round2((collected * Number(o.commissionRate || 0)) / 100)
     : 0;
   return { paid, supplied, hold, refunded, commission, gross: round2(total + fee), paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }
@@ -179,7 +186,8 @@ export function orderMoney(o: OrderMoneyInput): LineMoney {
  *  - commission: صفر لكل الحجوزات ما عدا تأجير السيارات (أحمد
  *  2026-12-09 — باشتراك وعمولة): عمولته من لقطة الحجز (النسبة
  *  الفعالة + هل تستحق)، بنفس قاعدة الطلبات — أونلاين عند البيع،
- *  وكاش عند الإتمام ('completed'). باقي الحجوزات اشتراك فقط. */
+ *  وكاش عند الإتمام ('completed') — وعلى المحصّل الصافي
+ *  (paid − refunded) مش الإجمالي (audit-decisions-6). باقي الحجوزات اشتراك فقط. */
 export interface BookingMoneyInput {
   status: string;
   paymentStatus: string;
@@ -278,9 +286,23 @@ export function bookingMoney(b: BookingMoneyInput): LineMoney {
   // ملغي/لسه متنفذش لا عمولة عليه؛ والأونلاين عمولته كالطلبات
   // الأونلاين (مباع + طريقة مباشرة). باقي الحجوزات (ملاعب/
   // قاعات/دروس/...) اشتراك فقط بلا عمولة — لقطتها 0/لا تستحق.
+  // audit-decisions-6 (قاعدة أحمد: العمولة تتراكم مع كل دفعة
+  // محصّلة): أساس العمولة هو المحصّل الصافي مش الإجمالي — حجز
+  // مؤكد بعربون بس (partially_paid) عمولته على العربون المحصّل
+  // بس، والمدفوع كاملًا عمولته زي قبل بالظبط. الأساس هو
+  // paidAmount المتتبع (لا `paid` أعلاه: أثناء انتظار تأكيد إيصال
+  // الباقي — receipt_submitted — يرجع `paid` صفرًا رغم أن العربون
+  // محصّل فعلًا، فالعمولة على العربون كانت ستختفي وتعود؛ أما
+  // paidAmount فيبقى العربون حتى يُؤكَّد الباقي). صف قديم بلا
+  // تتبع (paidAmount=0) وحالته paid/refunded يعود للإجمالي كما
+  // يفعل `paid`. ناقص المسترد: عمولة الجزء المرتجع لا تستحق.
+  const paidForCommission = paidSoFar > 0
+    ? paidSoFar
+    : (b.paymentStatus === 'paid' || b.paymentStatus === 'refunded' ? total : 0);
+  const collected = Math.max(0, round2(paidForCommission - refunded));
   const commission = sold && (b.commissionAccrues ?? false)
     && (!cod ? isDirectPaymentMethod(b.paymentMethod) : b.status === 'completed')
-    ? round2((total * Number(b.commissionRate || 0)) / 100)
+    ? round2((collected * Number(b.commissionRate || 0)) / 100)
     : 0;
   return { paid, supplied, hold, refunded, commission, gross: total, paidOnline, paidCash, holdOnline, holdCash, netSales: round2(paid - refunded) };
 }

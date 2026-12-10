@@ -40879,10 +40879,11 @@ function w14ReportsDetailsHTML(r){
     orders: Number(t.orders != null ? t.orders : (r ? (r.ordersTotal || 0) : 0)) || 0,
     revenue: Number(t.revenue || 0) || 0,
     commissions: Number(t.commissions || 0) || 0,
-    refunds: Number(t.refunds || 0) || 0
+    refunds: Number(t.refunds || 0) || 0,
+    pendingOwed: Number(t.pendingOwed || 0) || 0
   };
   var h = '<div class="sec-head" style="margin-top:16px"><h2>التفاصيل حسب النشاط وصاحبه</h2><span class="line"></span></div>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>نموذج الإيراد</th><th>الحجوزات</th><th>الطلبات</th><th>الإيرادات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>نموذج الإيراد</th><th>الحجوزات</th><th>الطلبات</th><th>إجمالي قيمة الطلبات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th><th>مستحق معلّق (ج.م)</th></tr></thead><tbody>';
   rows.forEach(function(row){
     var vName = row.vendorName || '';
     var oName = row.ownerName || '';
@@ -40892,10 +40893,11 @@ function w14ReportsDetailsHTML(r){
     if(!oName && bb){ try{ oName = (typeof w4BizOwnerName === 'function') ? (w4BizOwnerName(bb) || '') : ''; }catch(e){} }
     var actName = row.categoryName || w4CatName(w4LocalCat(row.category || ''));
     var oTitle = row.ownerTitle || (bb ? w4VendorTitleFor(bb) : null);
-    h += '<tr><td>' + w14RowTitle(vName || 'نشاط غير معروف', actName, '') + '</td><td>' + (oTitle ? esc(oTitle) + ' ' + esc(oName) : esc(oName || '—')) + '</td><td>' + esc(actName) + '</td><td>' + revModelLabel(row.revenueModel || (bb ? bizRevenueModel(bb) : 'subscription')) + '</td><td>' + fmt(row.bookings || 0) + '</td><td>' + fmt(row.orders || 0) + '</td><td>' + egp(Number(row.revenue || 0) || 0) + '</td><td>' + egp(Number(row.commissions || 0) || 0) + '</td><td>' + egp(Number(row.refunds || 0) || 0) + '</td></tr>';
+    h += '<tr><td>' + w14RowTitle(vName || 'نشاط غير معروف', actName, '') + '</td><td>' + (oTitle ? esc(oTitle) + ' ' + esc(oName) : esc(oName || '—')) + '</td><td>' + esc(actName) + '</td><td>' + revModelLabel(row.revenueModel || (bb ? bizRevenueModel(bb) : 'subscription')) + '</td><td>' + fmt(row.bookings || 0) + '</td><td>' + fmt(row.orders || 0) + '</td><td>' + egp(Number(row.revenue || 0) || 0) + '</td><td>' + egp(Number(row.commissions || 0) || 0) + '</td><td>' + egp(Number(row.refunds || 0) || 0) + '</td><td>' + egp(Number(row.pendingOwed || 0) || 0) + '</td></tr>';
   });
-  h += '</tbody><tfoot><tr><td colspan="4"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td></tr></tfoot></table></div>';
+  h += '</tbody><tfoot><tr><td colspan="4"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td><td><b>' + egp(tot.pendingOwed) + '</b></td></tr></tfoot></table></div>';
   (function(){ var _c = {subscription: 0, commission: 0, both: 0}; rows.forEach(function(_rw){ var _bb2 = null; try{ if(_rw.vendorId) _bb2 = bizOf(_rw.vendorId); }catch(e){} var _mm = revNormModel(_rw.revenueModel || (_bb2 ? bizRevenueModel(_bb2) : 'subscription')); _c[_mm] = (_c[_mm] || 0) + 1; }); h += '<p class="small muted" style="margin:8px 0 0">حسب نموذج الإيراد: اشتراك بس <b>' + _c.subscription + '</b> نشاط — عمولة بس <b>' + _c.commission + '</b> — الاتنين <b>' + _c.both + '</b>.</p>'; })();
+  h += '<p class="small muted" style="margin:8px 0 0">«إجمالي قيمة الطلبات» هو قيمة الطلبات والحجوزات غير الملغاة بما فيها غير المدفوعة — الإيراد القانوني هو المدفوع فقط (بطاقات المدفوع في تقرير الإيراد). «مستحق معلّق» طلبات استرداد لسه بلا قرار — سطر مستقل، غير محسوبة في المستردات.</p>';
   if(!rows.length) h += '<div class="empty" style="margin-top:10px">لا توجد بيانات مطابقة للفلاتر</div>';
   return h;
 }

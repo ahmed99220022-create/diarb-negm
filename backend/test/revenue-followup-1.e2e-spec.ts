@@ -122,6 +122,19 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     return body;
   }
 
+  // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
+  // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
+  async function payOrder(order: any, vendorOwnerToken: string) {
+    const sub = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+      amount: Number(order.onlinePayableTotal ?? order.total),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vendorOwnerToken);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.paymentStatus).toBe('paid');
+  }
+
   async function commissionOwed(vendorId: string) {
     const d = await req('GET', `/subscriptions/vendor/${vendorId}/commission`, admin);
     expect(d.status).toBe(200);
@@ -147,7 +160,10 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     comm = { id: pending.id, owner, ownerToken, owed: 0, receiptId: '' };
     await registerInstapay(ownerToken, comm.id);
     const product = await makeProduct(ownerToken, comm.id, 100);
-    await makeOrder(comm.id, product.id);
+    const order = await makeOrder(comm.id, product.id);
+    // audit-decisions-6: طلب غير مدفوع عمولته صفر — ادفعه الأول.
+    expect(await commissionOwed(comm.id)).toBe(0);
+    await payOrder(order, ownerToken);
     comm.owed = await commissionOwed(comm.id);
     expect(comm.owed).toBeGreaterThan(0);
     // D3 precondition: no ledger row for this vendor before any settlement.
@@ -207,7 +223,9 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
 
   it('D3: the manual commission-cash-paid settlement also lands in the ledger', async () => {
     const product = await makeProduct(comm.ownerToken, comm.id, 100);
-    await makeOrder(comm.id, product.id);
+    const order = await makeOrder(comm.id, product.id);
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع الطلب الأول.
+    await payOrder(order, comm.ownerToken);
     const owed2 = await commissionOwed(comm.id);
     expect(owed2).toBeGreaterThan(0);
     const paid = await req('POST', `/subscriptions/vendor/${comm.id}/commission-cash-paid`, admin, {
@@ -276,7 +294,9 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     both = { id: pending.id, owner, ownerToken: ownerTok };
     await registerInstapay(ownerTok, both.id);
     const product = await makeProduct(ownerTok, both.id, 100);
-    await makeOrder(both.id, product.id);
+    const order = await makeOrder(both.id, product.id);
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع الطلب الأول.
+    await payOrder(order, ownerTok);
     const owed = await commissionOwed(both.id);
     expect(owed).toBeGreaterThan(0);
     const submitted = await req('POST', `/subscriptions/vendor/${both.id}/submit-commission-receipt`, ownerTok, {

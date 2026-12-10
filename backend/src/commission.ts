@@ -114,6 +114,22 @@ export function isNoPaymentCategorySlug(slug?: string | null): boolean {
   return !!slug && (NO_PAYMENT_CATEGORY_SLUGS as readonly string[]).includes(slug);
 }
 
+/** D-16-01 (audit-decisions-6، أحمد — قرار محسوم): نشر المنتجات
+ *  محظور في قسمي الحكومي والأخبار فقط — مش في كل أقسام بلا دفع.
+ *  الحارس ده أضيق عمدًا من isNoPaymentCategorySlug: العقارات
+ *  والوظائف والمبوبة والسيارات (بيع/صيانة) بلا دفع داخل التطبيق
+ *  لكن نشر المنتجات فيها مسموح — العقارات بالذات لازم تفضل
+ *  مسموحة (three-changes T5 بيتعمد 201 لإنشاء منتج عقاري).
+ *  الحكومي والأخبار دليل/قراءة بس، فمفيش منتجات تُنشر فيهم أصلًا. */
+// نشر المنتجات محظور في الحكومي والأخبار بس — مش كل أقسام بلا دفع.
+export const NO_PRODUCT_PUBLISH_CATEGORY_SLUGS = ['government', 'news'] as const;
+
+/** True when products may NOT be published in this section (government / news only). */
+// هل نشر المنتجات محظور في هذا القسم؟ (حكومي/أخبار بس)
+export function isNoProductPublishCategorySlug(slug?: string | null): boolean {
+  return !!slug && (NO_PRODUCT_PUBLISH_CATEGORY_SLUGS as readonly string[]).includes(slug);
+}
+
 /** قسم السيارات — الأنواع الفرعية الأربعة (أحمد 2026-12-09):
  *  مستعملة للبيع / جديدة للبيع / تأجير / ورش صيانة. التاجر صف
  *  واحد لكل نشاط، فالنوع على صف التاجر نفسه (Vendor.carsKind).
