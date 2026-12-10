@@ -35,6 +35,17 @@ export E2E_DB_USER="${DB_USER:-diarbnegm}"
 export E2E_DB_NAME="diarbnegm_ci_e2e"
 export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-ci-fake-pg-password}}"
 export IDEA1FIN_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/$E2E_DB_NAME"
+# Cross-process e2e cases (payment-terms/agree-race) open their own PG
+# client from DATABASE_URL/E2E_DB_URL in the jest process and skip
+# explicitly when neither is set — so both must reach jest, pointing at
+# this job's ephemeral Postgres service DB (same target as above, fake
+# CI credentials only). Deliberately NOT exported from this shell and
+# NOT set in the workflow env: stack.sh starts the backend as a child
+# of this script, and the backend treats a set DATABASE_URL as hosted
+# Postgres (SSL mode in app.module.ts/main.ts), which the local service
+# is not. The value is passed only as a per-command prefix on the jest
+# invocation below (and on the presence check), never printed.
+JEST_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/$E2E_DB_NAME"
 export LEGACY_EMAIL="${LEGACY_EMAIL:-legacy-ci@example.com}"
 export LEGACY_PASSWORD="${LEGACY_PASSWORD:-ci-fake-legacy-password}"
 export NODE_TLS_REJECT_UNAUTHORIZED=0
@@ -105,6 +116,34 @@ printf 'suite\texit\tpassed\tfailed\ttotal\tseconds\n' > "$RESULTS"
 # Seconds between two `date +%s.%N` stamps, plain ASCII decimal.
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
 
+# Presence proof for the jest-only DB env (booleans only — the URL and
+# its fake password are never printed): both names set, identical, and
+# targeting this job's ephemeral DB (host/port/name match E2E_DB_*).
+# Runs with the exact env prefix the jest invocation below uses; a
+# mismatch fails the shard instead of silently skipping cross-process
+# cases. Also asserts this shell itself does not export them, so the
+# backend child started via stack.sh cannot inherit DATABASE_URL.
+if [ -n "${DATABASE_URL:-}" ] || [ -n "${E2E_DB_URL:-}" ]; then
+  echo "DATABASE_URL/E2E_DB_URL leaked into run-e2e.sh shell env — must be jest-only" >&2
+  exit 1
+fi
+DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" node -e '
+  const a = process.env.DATABASE_URL || "";
+  const b = process.env.E2E_DB_URL || "";
+  let ok = a.length > 0 && a === b;
+  try {
+    const u = new URL(a);
+    ok = ok && u.hostname === process.env.E2E_DB_HOST
+      && u.port === process.env.E2E_DB_PORT
+      && u.pathname === "/" + process.env.E2E_DB_NAME;
+  } catch { ok = false; }
+  console.log("jest DB env: DATABASE_URL=" + (a ? "present" : "MISSING")
+    + " E2E_DB_URL=" + (b ? "present" : "MISSING")
+    + " same-ephemeral-target=" + (ok ? "yes" : "NO")
+    + " (values not printed)");
+  if (!ok) process.exit(1);
+' || exit 1
+
 "$SCRIPT_DIR/stack.sh" start-storage
 SUMMARY="$LOG_DIR/e2e-summary-shard$SHARD.txt"
 : > "$SUMMARY"
@@ -123,6 +162,9 @@ for s in $SUITES; do
   $PSQL -d "$E2E_DB_NAME" -q -c "INSERT INTO users (id, phone, \"passwordHash\", \"fullName\", role, status, email, \"emailVerified\", \"phoneVerified\") VALUES (gen_random_uuid(), NULL, '$HASH', 'Legacy CI User Test', 'customer', 'active', '$LEGACY_EMAIL', true, false) ON CONFLICT DO NOTHING"
   # app.e2e-spec starts its own fake storage on FAKE_STORAGE_PORT.
   if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" stop-storage; fi
+  # DATABASE_URL/E2E_DB_URL only on this jest process (see JEST_DB_URL
+  # above) — cross-process cases read them here; backend never sees them.
+  DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" \
   NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
     npx jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1

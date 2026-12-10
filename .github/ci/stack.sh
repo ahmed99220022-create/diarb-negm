@@ -5,6 +5,10 @@
 # Usage: stack.sh fresh <dbname> | start-backend <dbname> | stop-backend
 #        | start-storage | stop-storage
 # All secrets are fake CI values supplied via env by the workflow.
+# start-backend unsets DATABASE_URL/E2E_DB_URL for the backend process:
+# those names are jest-only in run-e2e.sh (cross-process e2e cases), and
+# a set DATABASE_URL would switch the backend to hosted-Postgres SSL
+# mode against this job's plain local Postgres service.
 set -u
 ROOT="${CI_RUN_DIR:-/tmp/dn-ci-run}"
 mkdir -p "$ROOT"
@@ -62,6 +66,7 @@ start-backend)
   SUPABASE_URL="http://127.0.0.1:$STORAGE_PORT" \
   SUPABASE_SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-aaa.bbb.ccc}" \
   NODE_OPTIONS=--max-old-space-size=2048 \
+  env -u DATABASE_URL -u E2E_DB_URL \
   nohup node dist/main.js > "$ROOT/backend.log" 2>&1 < /dev/null &
   echo $! > "$ROOT/backend.pid"
   for _ in $(seq 1 90); do

@@ -36,6 +36,12 @@ concurrency:
 
 env:
   # Fake CI-only values. Never put real credentials here.
+  # NOTE: DATABASE_URL/E2E_DB_URL are deliberately NOT set here or at
+  # job/step level. run-e2e.sh derives them from DB_HOST/DB_PORT/
+  # DB_USER + the fake password below and passes them only to the jest
+  # e2e process (cross-process cases skip without them); the backend
+  # must never see DATABASE_URL (it would switch to hosted-Postgres
+  # SSL mode against the job's plain local Postgres service).
   OWNER_PASSWORD: ci-fake-owner-password
   SEED_DEFAULT_PASSWORD: ci-fake-seed-password
   JWT_SECRET: ci-fake-jwt-secret-not-real
