@@ -191,6 +191,20 @@ describe('Pay-first subscription — no publishing before the first subscription
     expect(body.status).not.toBe('cancelled');
     return body;
   }
+  /** قرارات التدقيق 6 (عمولة على المحصّل فقط): الطلب غير المدفوع
+      عمولته صفر — لازم يدفع الأول (إيصال العميل + تأكيد التاجر)
+      عشان العمولة تستحق. */
+  async function payOrder(order: any, vendorToken: string) {
+    const rc = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
+      method: 'instapay',
+      receiptNumber: `RCPT-PAYFIRST-${Date.now()}-${String(order.id).slice(0, 8)}`,
+      amount: Number(order.amountDueOnline ?? order.total),
+    });
+    expect([200, 201]).toContain(rc.status);
+    const cf = await req('POST', `/orders/${order.id}/confirm-payment`, vendorToken);
+    expect([200, 201]).toContain(cf.status);
+    expect(cf.body.status).toBe('confirmed');
+  }
   /** تاجر عمولة-بس + منتج 100 جنيه + طلب واحد → عمولة مستحقة 10. */
   async function makeCommissionVendor(price = 100) {
     const owner = await freshUser();
@@ -203,7 +217,8 @@ describe('Pay-first subscription — no publishing before the first subscription
     const ownerTok = await login(owner.phone);
     await registerInstapay(ownerTok, pending.id);
     const product = await makeProduct(ownerTok, pending.id, price);
-    await makeOrder(pending.id, product.id);
+    const order = await makeOrder(pending.id, product.id);
+    await payOrder(order, ownerTok);
     const owed = Number((await commissionView(pending.id)).owed);
     expect(owed).toBeGreaterThan(0);
     return { id: pending.id, owner, ownerToken: ownerTok, owed };
@@ -538,7 +553,8 @@ describe('Pay-first subscription — no publishing before the first subscription
     // بعد الدفع: النشر يتفتح → منتج + طلب → عمولة 10.
     await registerInstapay(v.ownerToken, v.id);
     const product = await makeProduct(v.ownerToken, v.id, 100);
-    await makeOrder(v.id, product.id);
+    const order17 = await makeOrder(v.id, product.id);
+    await payOrder(order17, v.ownerToken);
     expect(Number((await commissionView(v.id)).owed)).toBeCloseTo(10, 2);
     await runSettlement(period);
     const stmts = await listStatements(v.id);
