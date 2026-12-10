@@ -165,6 +165,20 @@ export type BalanceMethod = 'cash_on_delivery' | 'online';
  *  (يمنع عربون رمزي بجنيه)، و100000 حد أعلى (يمنع غلطة كتابة). */
 export const VENDOR_DEPOSIT_MIN_EGP = 10;
 export const VENDOR_DEPOSIT_MAX_EGP = 100000;
+/** R3-D206 — قرار السقف لا الرفض: العربون المضبوط (10–100000)
+ *  قد يفوق إجمالي حجز بعينه (خدمة رخيصة عند تاجر عربونه كبير
+ *  لحجوزات أغلى)؛ الرفض عند الإعداد مستحيل بلا إجمالي، وعند
+ *  الحجز يعاقب العميل على ضبط التاجر ويكسر سابقة القاعة
+ *  المسقوفة. فالعربون الفعلي لأي حجز = min(المضبوط، الإجمالي)
+ *  في اللقطة والعرض وتوقع الإيصال — لا مستحق أونلاين فوق
+ *  الإجمالي أبدًا، وعند التساوي يصير الدفع كاملًا بلا باقٍ. */
+export function cappedDepositAmount(deposit: unknown, total: unknown): number {
+  const dep = Number(deposit ?? 0);
+  const tot = Number(total ?? 0);
+  if (!Number.isFinite(dep) || dep <= 0) return 0;
+  if (!Number.isFinite(tot) || tot <= 0) return 0;
+  return Math.min(dep, tot);
+}
 /** الوضع الافتراضي لتاجر لسه محددش سياسته: كله أونلاين. */
 export const DEFAULT_VENDOR_PAYMENT_MODE: VendorPaymentMode = 'online_full';
 /** الوضع الفعلي لتاجر: NULL (لسه محددش) = الافتراضي. */

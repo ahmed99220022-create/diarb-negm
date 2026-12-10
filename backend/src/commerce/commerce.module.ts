@@ -32,7 +32,7 @@ import {
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer, RoleEntity,
   VendorTeamMember,
-  vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES,
+  vendorPaymentMode, isSplitPaymentMode, balanceMethodForMode, VENDOR_PAYMENT_MODES, cappedDepositAmount,
   normalizeOutingsSubtype, OUTINGS_SUBTYPE_MAX_LEN,
 } from '../entities';
 import {
@@ -43,7 +43,7 @@ import {
 } from '../receipt-antifraud';
 import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, REFUND_RULE_LABELS, hoursUntil,
-  cairoAppointmentInstant,
+  cairoAppointmentInstant, orderMoneyCollected,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails, VendorPaymentMode } from '../entities';
@@ -68,7 +68,7 @@ import { PushModule, PushService } from '../push/push.module';
 // best-effort مثل الـ push تمامًا.
 import { WhatsappModule, WhatsappService } from '../whatsapp/whatsapp.module';
 import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
-import { applyStockDelta, canFulfillQuantity, isOpenQuantity } from '../product-quantity';
+import { applyStockDelta, canFulfillQuantity, isOpenQuantity, MAX_QUANTITY, quantityWithinLimit, orderTotalWithinLimit } from '../product-quantity';
 // R64 Path A (D19) — حذف صورة الإيصال من الدلو مع حذف الإيصال.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 // Fix round 2 (D7) — server-side coupons: discount validated +
@@ -178,6 +178,24 @@ function cairoTodayStr(): string {
 function cairoNowMinutes(): number {
   const n = new Date();
   return n.getHours() * 60 + n.getMinutes();
+}
+/** R3-D401 — حارس الماضي الموحّد لكل مسارات الحجز (مورد/خدمة/
+ *  إعادة جدولة) بتوقيت القاهرة: تاريخ قبل النهاردة أو وقت النهاردة
+ *  فات = رفض عربي 400. حجز النهاردة بوقت لسه جاي والمستقبل
+ *  يعدّيان كما هما. يرجع رسالة الخطأ أو null. */
+export function bookingPastError(date: string, startTime: string, today: string, nowMinutes: number): string | null {
+  if (date < today) return 'مينفعش تحجز في تاريخ فات — اختر تاريخ النهاردة أو بعده';
+  if (date === today && minutesOf(startTime) <= nowMinutes) {
+    return 'الوقت ده فات النهاردة — اختر وقتًا لسه جاي أو يوم تاني';
+  }
+  return null;
+}
+/** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي). */
+export function isRealDateStr(date: unknown): boolean {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
 /** R35 fix (S9-D3) — the only order statuses PATCH /orders/:id/status
  *  may set. Anything else (incl. arbitrary strings) is a 400.
@@ -750,7 +768,7 @@ export function presentHallPricing(
 
 export class OrderItemDto {
   @IsString() productId!: string;
-  @IsInt() @Min(1) quantity!: number;
+  @IsInt() @Min(1) @Max(MAX_QUANTITY, { message: 'كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.' }) quantity!: number;
   /** R35 fix (S1-D3) — chosen size for sized products (fashion).
    *  Validated against the product's sizes list in createOrder and
    *  stored on the order item, so a size exchange can swap it later. */
@@ -1022,7 +1040,7 @@ export class PartialOfferDto {
 }
 export class PartialOfferItemDto {
   @IsString() @IsNotEmpty() productId!: string;
-  @IsOptional() @IsInt() @Min(1) quantity?: number;
+  @IsOptional() @IsInt() @Min(1) @Max(MAX_QUANTITY, { message: 'كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.' }) quantity?: number;
 }
 
 // ---------------- Fix round 14 (B4) DTOs ----------------
@@ -2586,6 +2604,14 @@ export class CommerceService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
+    // R3-D201: حد الكمية الموحّد (1,000,000 = حد مخزون Excel)
+    // قبل أي فحص/حركة — كمية خيالية 400 عربي لا 500 overflow.
+    // الحارس هنا ثانٍ بعد DTO لمن ينادي الخدمة بلا أنبوب تحقق.
+    for (const it of dto.items ?? []) {
+      if (!quantityWithinLimit(it.quantity)) {
+        throw new BadRequestException('كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.');
+      }
+    }
     // R2-OBS-DOUBLE-SUBMIT: إعادة إرسال نية شراء وصلت قبل كده
     // ترجع الطلب الأصلي فورًا — قبل فحوص الإغلاق/التفعيل، فلا
     // يتحول نجاح سابق لخطأ لأن المحل قفل بعدها. الفحص الحاسم
@@ -2882,8 +2908,13 @@ export class CommerceService {
         // check above), so hitting 0 is always a fresh sell-out.
         if (!isOpenQuantity(p) && p.stock === 0) p.lastStockoutAt = new Date();
         await tx.save(p);
-        const total = Number(p.price) * it.quantity;
-        subtotal += total;
+        const total = round2(Number(p.price) * it.quantity);
+        subtotal = round2(subtotal + total);
+        // R3-D201: إجمالي فوق سقف numeric(10,2) رفض عربي قبل
+        // الكتابة (المعاملة تتراجع والمخزون يرجع كما كان).
+        if (!orderTotalWithinLimit(total) || !orderTotalWithinLimit(subtotal)) {
+          throw new BadRequestException('إجمالي الطلب كبير أوي — قلّل الكمية أو قسّم الطلب على طلبين.');
+        }
         items.push(tx.create(OrderItem, {
           productId: p.id, nameSnapshot: p.nameAr,
           priceSnapshot: Number(p.price), quantity: it.quantity, total,
@@ -3904,6 +3935,12 @@ export class CommerceService {
    *  - إشعار (جرس + push عبر notify) لصاحب النشاط بكل تعديل، وسجل
    *    تدقيق 'order.edited' + سطر في سجل حالة الطلب. */
   async editOrder(orderId: string, user: AuthedUser, dto: EditOrderDto) {
+    // R3-D201: نفس حد الكمية الموحّد في تعديل الطلب.
+    for (const it of dto.items ?? []) {
+      if (!quantityWithinLimit(it.quantity)) {
+        throw new BadRequestException('كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.');
+      }
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -3977,7 +4014,10 @@ export class CommerceService {
         const reserve = isOpenQuantity(p) ? 0 : it.quantity;
         const delta = reserve - release;
         if (delta > 0 && p.stock < delta) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
-        subtotal += Number(p.price) * it.quantity;
+        subtotal = round2(subtotal + Number(p.price) * it.quantity);
+        if (!orderTotalWithinLimit(round2(Number(p.price) * it.quantity)) || !orderTotalWithinLimit(subtotal)) {
+          throw new BadRequestException('إجمالي الطلب كبير أوي — قلّل الكمية أو قسّم الطلب على طلبين.');
+        }
         lines.push({ p, quantity: it.quantity, size, delta });
       }
       // طبّق حركة المخزون: زيادة/نقصان للبنود الباقية، واسترجاع كامل
@@ -4428,9 +4468,18 @@ export class CommerceService {
         });
         if (!locked) throw new NotFoundException('Order not found');
         o = locked;
-        if (o.paymentStatus !== 'paid') {
-          throw new BadRequestException(`Order payment is ${o.paymentStatus} — only paid orders can be refunded`);
+        // R3-D203: COD المسلَّم محصَّل نقدًا عند الاستلام رغم بقاء
+        // paymentStatus='pending_cod' بالتصميم والعمولة مستحقة —
+        // قابل للاسترداد جزئيًا وكليًا كالأونلاين (محفظة + عمولة
+        // على الصافي عبر orderMoney). غير المسلَّم لم يُحصَّل: لا
+        // استرداد. الجزئي يبقي pending_cod كما هي (النقد لسه
+        // بحوزة المندوب/التاجر) والكلي يصير refunded.
+        if (!orderMoneyCollected(o)) {
+          throw new BadRequestException(o.paymentStatus === 'pending_cod'
+            ? 'طلب الدفع عند الاستلام لسه ما اتسلّمش — مفيش مبلغ اتحصّل عشان يتسترد'
+            : 'الطلب ده لسه ما اتدفعش — الاسترداد للطلبات المدفوعة أو المسلّمة كاش بس');
         }
+        const collectedPaymentStatus = o.paymentStatus;
         const total = round2(Number(o.total));
         const priorRows = await em.find(RefundRequest, { where: { orderId: o.id } });
         const priorApproved = round2(priorRows
@@ -4512,7 +4561,9 @@ export class CommerceService {
         const fresh = await em.findOne(Order, { where: { id: o.id } });
         if (fresh) {
           fresh.refundAmount = cumulative;
-          if (partial) fresh.paymentStatus = 'paid';
+          // الجزئي يبقي حالة التحصيل الأصلية: paid للأونلاين
+          // وpending_cod لـ COD المسلَّم (R3-D203).
+          if (partial) fresh.paymentStatus = collectedPaymentStatus;
           await em.save(Order, fresh);
           o = fresh;
         }
@@ -5102,7 +5153,8 @@ export class CommerceService {
   private vendorDepositFor(bk: Booking, r: BookableResource | null, vendor?: Vendor | null): number {
     if (r?.type === 'hall' || r?.type === 'table') return 0;
     if (!isSplitPaymentMode(this.bookingPaymentMode(bk, vendor))) return 0;
-    return Number(bk.vendorDepositAmount ?? vendor?.depositAmount ?? 0);
+    // R3-D206: العربون الفعلي مسقوف بإجمالي الحجز دائمًا.
+    return cappedDepositAmount(bk.vendorDepositAmount ?? vendor?.depositAmount ?? 0, bk.totalPrice);
   }
 
   /** R35-HALLS (D-02 staged deposit): the amount a hall booking
@@ -5150,9 +5202,9 @@ export class CommerceService {
       // القاعة: التاجر الكامل-بس بياخد الإجمالي كاملًا (العربون
       // متجاوز)؛ التاجر المقسّط بياخد عربون المورد ثم الباقي.
       if (mode === 'online_full') return { expected: total, stage: 'full' };
-      const deposit = Number(r.depositAmount ?? 0);
+      const deposit = cappedDepositAmount(r.depositAmount ?? 0, total);
       const depositPaid = Number(bk.depositPaid ?? 0);
-      if (deposit > 0 && depositPaid < deposit - 0.005) {
+      if (deposit > 0 && deposit < total - 0.005 && depositPaid < deposit - 0.005) {
         return { expected: deposit, stage: 'deposit', alsoAccepts: total };
       }
       // الباقي كاش عند الحضور (split_cash): مفيش إيصال أونلاين
@@ -5209,7 +5261,7 @@ export class CommerceService {
     b.paidOnlineAmount = round2(Number(b.paidOnlineAmount ?? 0) + receipt);
     // تتبع العربون: قاعة (منطق موجود) أو عربون التاجر.
     const dep = r?.type === 'hall'
-      ? Number(r.depositAmount ?? 0)
+      ? cappedDepositAmount(r.depositAmount ?? 0, b.totalPrice)
       : this.vendorDepositFor(b, r, vendor);
     if (dep > 0 && Number(b.depositPaid ?? 0) < dep) {
       b.depositPaid = Math.min(dep, round2(Number(b.depositPaid ?? 0) + receipt));
@@ -7100,7 +7152,8 @@ export class CommerceService {
         // order from its dispatch signal) — no second cancellation.
         const dispatched = await this.orderWasDispatched(o);
         const comp = computeOrderRefund({
-          paid: o.paymentStatus === 'paid',
+          // R3-D203: COD المسلَّم محصَّل — طلب الاسترداد يراه مدفوعًا.
+          paid: orderMoneyCollected(o),
           paidAmount: Number(o.total) - this.feePaidOnline(o),
           deliveryFeePaidOnline: this.feePaidOnline(o),
           orderStatus: o.status,
@@ -8775,12 +8828,15 @@ export class CommerceService {
         throw new BadRequestException('Resource not found for this vendor');
       }
     }
-    if (!dto.date || !/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+    if (!isRealDateStr(dto.date)) {
+      throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
       throw new BadRequestException('startTime is required as HH:MM');
     }
+    // R3-D401: المعاينة/المقابلة مسار حجز — الماضي مرفوض عربيًا.
+    const vwPastErr = bookingPastError(dto.date, dto.startTime, cairoTodayStr(), cairoNowMinutes());
+    if (vwPastErr) throw new BadRequestException(vwPastErr);
     const purpose = dto.purpose ?? 'viewing';
     const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
     const slotMinutes = hours?.slotMinutes ?? 60;
@@ -8963,8 +9019,13 @@ export class CommerceService {
     }
     const newDate = dto.date ?? vr.date;
     const newStart = dto.startTime ?? vr.startTime;
-    if (dto.date !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date)))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+    if (dto.date !== undefined && !isRealDateStr(dto.date)) {
+      throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+    }
+    // R3-D401: نقل المعاينة للماضي مرفوض عربيًا كإنشائها.
+    if (dto.date !== undefined || dto.startTime !== undefined) {
+      const vrPastErr = bookingPastError(newDate, newStart, cairoTodayStr(), cairoNowMinutes());
+      if (vrPastErr) throw new BadRequestException(vrPastErr);
     }
     if (dto.startTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
       throw new BadRequestException('startTime is required as HH:MM');
@@ -9191,9 +9252,30 @@ export class CommerceService {
       // اللقطة وباقي حقول السياسة (paymentMode / balanceMethod /
       // balancePaidMethod / paidOnlineAmount / paidCashAmount) بتيجي
       // من ...b فوق.
-      depositAmount: r?.type === 'hall'
-        ? Number(r.depositAmount ?? 0)
-        : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : (r ? Number(r.depositAmount ?? 0) : null)),
+      // R3-D206: العربون المعروض والمستحق أونلاين مسقوفان
+      // بالإجمالي — لا سطح يطلب من العميل فوق إجمالي حجزه.
+      depositAmount: (() => {
+        const raw = r?.type === 'hall'
+          ? Number(r.depositAmount ?? 0)
+          : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : (r ? Number(r.depositAmount ?? 0) : null));
+        return raw == null ? null : cappedDepositAmount(raw, b.totalPrice);
+      })(),
+      vendorDepositAmount: b.vendorDepositAmount != null
+        ? cappedDepositAmount(b.vendorDepositAmount, b.totalPrice) : b.vendorDepositAmount,
+      amountDueOnline: (() => {
+        const total = Number(b.totalPrice);
+        const paid = Number(b.paidAmount ?? 0);
+        if (!(total > 0) || paid >= total - 0.005) return 0;
+        const mode = this.bookingPaymentMode(b, vendor);
+        if (mode === 'cash_full') return 0;
+        if (b.balanceMethod === 'cash_on_delivery' && b.paymentStatus === 'partially_paid') return 0;
+        const depRaw = r?.type === 'hall' ? Number(r.depositAmount ?? 0)
+          : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : 0);
+        const dep = cappedDepositAmount(depRaw, total);
+        if (mode !== 'online_full' && dep > 0 && dep < total - 0.005
+          && Number(b.depositPaid ?? 0) < dep - 0.005) return round2(dep);
+        return Math.max(0, round2(total - paid));
+      })(),
       balanceDue: Math.max(0, round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0))),
       // S4b — same snapshot / changed-warning / 1-hour deadline as
       // presentOrder (private names stripped; bank holder shown).
@@ -9317,8 +9399,8 @@ export class CommerceService {
     // the past; startTime must be HH:MM (normalised — "9:00" becomes
     // "09:00" before anything compares it) and never in the past when
     // the date is today.
-    if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+    if (!isRealDateStr(dto.date)) {
+      throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     // R35 (D5) — normalize the start time first: a non-padded "9:00"
     // used to defeat the lexicographic working-hours comparison, and
@@ -9326,13 +9408,8 @@ export class CommerceService {
     const startTime = normalizeHHMM(dto.startTime);
     if (!startTime) throw new BadRequestException('startTime must be HH:MM (00:00–23:59)');
     dto.startTime = startTime;
-    const todayStr = cairoTodayStr();
-    if (dto.date < todayStr) {
-      throw new BadRequestException('Cannot book a date in the past');
-    }
-    if (dto.date === todayStr && minutesOf(startTime) <= cairoNowMinutes()) {
-      throw new BadRequestException('Cannot book a time that already passed today');
-    }    assertSupportedMethod(dto.paymentMethod);
+    const pastErr = bookingPastError(dto.date, startTime, cairoTodayStr(), cairoNowMinutes());
+    if (pastErr) throw new BadRequestException(pastErr);    assertSupportedMethod(dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
@@ -9729,7 +9806,7 @@ export class CommerceService {
           paymentMode: bkMode,
           balanceMethod: balanceMethodForMode(bkMode),
           vendorDepositAmount: isSplitPaymentMode(bkMode) && r.type !== 'hall' && r.type !== 'table'
-            ? Number(vendor.depositAmount ?? 0) || null
+            ? cappedDepositAmount(vendor.depositAmount ?? 0, totalPrice) || null
             : null,
           status: bkMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation',
           paymentMethod: dto.paymentMethod,
@@ -9870,14 +9947,18 @@ export class CommerceService {
     } else if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
     }
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+    if (!isRealDateStr(dto.date)) {
+      throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     const startTime = SERVICE_TIME_SLOTS[dto.timeSlot]
       ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.timeSlot) ? dto.timeSlot : null);
     if (!startTime) {
       throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
     }
+    // R3-D401: حجز الخدمة في الماضي كان يقبل 201 — نفس حارس
+    // حجز المورد بتوقيت القاهرة (أمس وحتى 2020 يرفضان عربيًا).
+    const svcPastErr = bookingPastError(dto.date, startTime, cairoTodayStr(), cairoNowMinutes());
+    if (svcPastErr) throw new BadRequestException(svcPastErr);
     // R35 (D2) — a free service (price 0) owes nothing: no vendor
     // payment detail can be required for it. الكاش بلا رقم: تفاصيل
     // الدفع تُفحص للطرق الأونلاين بس (نمط createBooking نفسه).
@@ -9936,7 +10017,7 @@ export class CommerceService {
       commissionRateSnapshot: svcSnapRate,
       commissionAccruesSnapshot: svcSnapAccrues,
       balanceMethod: balanceMethodForMode(svcMode),
-      vendorDepositAmount: isSplitPaymentMode(svcMode) ? Number(vendor.depositAmount ?? 0) || null : null,
+      vendorDepositAmount: isSplitPaymentMode(svcMode) ? cappedDepositAmount(vendor.depositAmount ?? 0, quotedPrice ?? Number(product.price)) || null : null,
       status: (svcMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation') as 'confirmed' | 'awaiting_payment_confirmation',
       paymentMethod: dto.paymentMethod,
       paymentStatus: (svcMode === 'cash_full' ? 'pending_cod' : 'awaiting_payment_confirmation') as 'pending_cod' | 'awaiting_payment_confirmation',
@@ -10457,8 +10538,8 @@ export class CommerceService {
    *  التاجر/إجازاته. فحص التعارض وساعات المورد بيحصل جوه المعاملة
    *  (applyRescheduleInTx) عشان ميتسابقش. */
   private async prepareReschedule(b: Booking, vendorId: string, newDate: string, newStart: string, vendorPre?: Vendor) {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate) || Number.isNaN(Date.parse(newDate))) {
-      throw new BadRequestException(`Booking ${b.bookingNumber}: date is required as YYYY-MM-DD`);
+    if (!isRealDateStr(newDate)) {
+      throw new BadRequestException(`حجز ${b.bookingNumber}: التاريخ لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD`);
     }
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(newStart)) {
       throw new BadRequestException(`Booking ${b.bookingNumber}: startTime is required as HH:MM`);
@@ -10466,9 +10547,9 @@ export class CommerceService {
     if (newDate === b.date && newStart === b.startTime) {
       throw new BadRequestException(`Booking ${b.bookingNumber}: nothing to change — send a new date or start time`);
     }
-    const today = cairoTodayStr();
-    if (newDate < today || (newDate === today && toMinutes(newStart) <= cairoNowMinutes())) {
-      throw new BadRequestException(`Booking ${b.bookingNumber}: the new appointment must be in the future`);
+    const reschedPastErr = bookingPastError(newDate, newStart, cairoTodayStr(), cairoNowMinutes());
+    if (reschedPastErr) {
+      throw new BadRequestException(`حجز ${b.bookingNumber}: ${reschedPastErr}`);
     }
     const vendor = vendorPre ?? await this.vendors.findOne({ where: { id: vendorId } });
     if (!vendor) throw new NotFoundException('Vendor not found');

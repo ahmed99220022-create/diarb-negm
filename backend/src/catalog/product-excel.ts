@@ -21,7 +21,7 @@
 // صفر؛ الصورة اختيارية (بلا صورة يُعيَّن افتراضي مناسب خادميًا).
 import { inflateRawSync } from 'zlib';
 import {
-  PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, QuantityType,
+  PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, QuantityType, MAX_QUANTITY,
 } from '../product-quantity';
 
 export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -547,12 +547,12 @@ export function validateProductImport(
     else if (quantityType === 'open') {
       // مفتوحة: رقم المخزون لا يُطلب ولا يحجب — يُحفظ لو سليم ويُتجاهل غيره.
       const parsed = parseArNumber(stockRaw);
-      if (parsed !== null && Number.isInteger(parsed) && parsed >= 0 && parsed <= 1000000) stock = parsed;
+      if (parsed !== null && Number.isInteger(parsed) && parsed >= 0 && parsed <= MAX_QUANTITY) stock = parsed;
     } else {
       const parsed = parseArNumber(stockRaw);
       if (parsed === null || !Number.isInteger(parsed)) errs.push(`الكمية «${stockRaw}» لازم تكون عددًا صحيحًا (٠، ١، ٢…).`);
       else if (parsed < 0) errs.push('الكمية بالمخزون مينفعش تكون بالسالب.');
-      else if (parsed > 1000000) errs.push('الكمية كبيرة أوي — راجع الرقم.');
+      else if (parsed > MAX_QUANTITY) errs.push('الكمية كبيرة أوي — راجع الرقم.');
       else stock = parsed;
     }
 

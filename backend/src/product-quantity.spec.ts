@@ -62,7 +62,7 @@ describe('نوع كمية المنتج — محدودة/مفتوحة (مرحلة
   it('الكتالوج: DTO يقبل النوعين ويرفض غيرهما، والمخزون عدد صحيح >= 0، والوصف محدود الطول', () => {
     const catalog = src('catalog/catalog.module.ts');
     expect(catalog).toContain('@IsIn(QUANTITY_TYPES) quantityType');
-    expect(catalog).toContain('@IsInt() @Min(0) stock');
+    expect(catalog).toContain('@IsInt() @Min(0) @Max(MAX_QUANTITY');
     expect(catalog).toContain('@MaxLength(PRODUCT_DESCRIPTION_MAX) description');
     // صلاحيات الموظف: نفس بوابتي products.create/update القائمتين
     expect(catalog).toContain("teamHasProductPerm(ownerId, vendorId, 'products.create')");
