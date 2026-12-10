@@ -112,7 +112,9 @@ async function makeAssignedOrder() {
   const admin = await ownerToken();
   const courier = await freshApprovedCourier();
   const order = await makeOrder(customer, vendor.id, product.id);
-  const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed' });
+  // prepMinutes: 0 — تجهيز فوري، عشان اختبار «بعد التسليم» يقدر
+  // يمشي المراحل بالترتيب (استلام ممنوع قبل وقت الجاهزية).
+  const acc = await req('PATCH', `/orders/${order.id}/status`, vTok, { status: 'confirmed', prepMinutes: 0 });
   expect([200, 201]).toContain(acc.status);
   const pool = await req('GET', '/deliveries/pool', admin);
   expect(pool.status).toBe(200);
@@ -235,8 +237,25 @@ describe('order chat', () => {
   it('بعد التسليم: الإرسال 409 والقراءة باقية للطرفين', async () => {
     const { order, task, customer, courier } = await makeAssignedOrder();
     await req('POST', `/orders/${order.id}/chat`, customer, { body: 'أنا عند البوابة' });
+    // المراحل بالترتيب ولا تخطي (أحمد 2026-12-08 §5): قبول →
+    // استلام → على الطريق → «تم التسليم» تطلب كود العميل، والتسليم
+    // يتأكد لما العميل يدخل الكود — قبلها المحادثة لسه نشطة.
+    for (const st of ['picked_up', 'on_way']) {
+      const r = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: st });
+      expect([200, 201]).toContain(r.status);
+    }
     const del = await req('PATCH', `/deliveries/${task.id}/status`, courier, { status: 'delivered' });
     expect([200, 201]).toContain(del.status);
+    expect(del.body.handoverPending).toBe(true);
+    const mine = await get('/deliveries/my-orders', customer);
+    expect(mine.status).toBe(200);
+    const myD = (mine.body as any[]).find((d) => d.id === task.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const code = String(myD.deliveryCode);
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const confirmed = await req('POST', `/deliveries/${task.id}/confirm-code`, customer, { code });
+    expect([200, 201]).toContain(confirmed.status);
+    expect(confirmed.body.status).toBe('delivered');
     expect((await req('POST', `/orders/${order.id}/chat`, customer, { body: 'شكرًا' })).status).toBe(409);
     expect((await req('POST', `/orders/${order.id}/chat`, courier, { body: 'بالهنا' })).status).toBe(409);
     const read = await get(`/orders/${order.id}/chat`, customer);
