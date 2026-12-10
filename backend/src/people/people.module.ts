@@ -5195,23 +5195,50 @@ export class PeopleService {
       if (!row || !commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) continue;
       if (v.status === 'pending' || v.status === 'rejected') continue;
       const owedTotal = round2(Number(row.commissionOwed ?? 0));
-      // تدقيق التقارير المالية (2026-12-10): الكشف الجديد بالمبلغ
-      // غير المُكشَّف بعد بس — المستحق الكلي ناقص متبقي الكشوف
-      // المفتوحة. قبل كده كل شهر كان بيكشف الرصيد كله من جديد،
-      // فمجموع متبقي الكشوف يبقى ضعف المستحق لو شهر اتأخر دفعه.
-      const openSt = await this.commissionStatements.find({
-        where: { vendorId: v.id, status: In(['pending', 'partial']) },
-      });
-      const alreadyStatemented = round2(openSt.reduce(
-        (a, st) => a + Math.max(0, Number(st.amount) - Number(st.paidAmount)), 0));
-      const owed = round2(owedTotal - alreadyStatemented);
-      // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
-      if (owed <= 0) { skippedZero++; continue; }
-      const existing = await this.commissionStatements.findOne({ where: { vendorId: v.id, period } });
-      if (existing) { skippedExisting++; continue; }
-      const st = await this.commissionStatements.save(this.commissionStatements.create({
-        vendorId: v.id, period, amount: owed, paidAmount: 0, status: 'pending',
-      }));
+      // R3-D122/D205: تشغيلان متزامنان (زر المالك + المهمة اليومية،
+      // أو نقرتان) كانا يمرّان معًا من فحص «موجود؟» فيصطدم الخاسر
+      // بقيد (vendorId, period) الفريد ويرجع 500 duplicate-key —
+      // وتشغيلان لفترتين مختلفتين كانا سيكشفان نفس المستحق مرتين
+      // لأن كلًّا منهما حسب «غير المُكشَّف» قبل إدراج الآخر. الآن
+      // حساب غير-المُكشَّف + فحص الموجود + الإدراج داخل معاملة
+      // واحدة تحت قفل استشاري لكل تاجر: المتزامنون يتسلسلون،
+      // والخاسر يرى كشف الفائز فيُتخطى بنفس دلالة إعادة التشغيل
+      // المتتالية الموثقة («كشف موجود يُتخطى»): لا كشف ثانٍ، لا
+      // إشعار ثانٍ، لا تدقيق ثانٍ، ولا 500 — الفائز وحده يُشعِر
+      // (الإشعار بعد commit). و23505 حزام أخير يُترجم لتخطٍّ أيضًا.
+      let outcome: { kind: 'created'; st: CommissionStatement; owed: number }
+        | { kind: 'zero' } | { kind: 'existing' };
+      try {
+        outcome = await this.ds.transaction(async (tx) => {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+            `commission-statement:${v.id}`,
+          ]);
+          // تدقيق التقارير المالية (2026-12-10): الكشف الجديد بالمبلغ
+          // غير المُكشَّف بعد بس — المستحق الكلي ناقص متبقي الكشوف
+          // المفتوحة. قبل كده كل شهر كان بيكشف الرصيد كله من جديد،
+          // فمجموع متبقي الكشوف يبقى ضعف المستحق لو شهر اتأخر دفعه.
+          const openSt = await tx.find(CommissionStatement, {
+            where: { vendorId: v.id, status: In(['pending', 'partial']) },
+          });
+          const alreadyStatemented = round2(openSt.reduce(
+            (a, s2) => a + Math.max(0, Number(s2.amount) - Number(s2.paidAmount)), 0));
+          const owed = round2(owedTotal - alreadyStatemented);
+          // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
+          if (owed <= 0) return { kind: 'zero' as const };
+          const existing = await tx.findOne(CommissionStatement, { where: { vendorId: v.id, period } });
+          if (existing) return { kind: 'existing' as const };
+          const st = await tx.save(tx.create(CommissionStatement, {
+            vendorId: v.id, period, amount: owed, paidAmount: 0, status: 'pending',
+          }));
+          return { kind: 'created' as const, st, owed };
+        });
+      } catch (e) {
+        if ((e as { code?: string })?.code === '23505') { skippedExisting++; continue; }
+        throw e;
+      }
+      if (outcome.kind === 'zero') { skippedZero++; continue; }
+      if (outcome.kind === 'existing') { skippedExisting++; continue; }
+      const { st, owed } = outcome;
       created++;
       statements.push({ id: st.id, vendorId: v.id, period, amount: owed, status: 'pending' });
       await this.audit.save(this.audit.create({

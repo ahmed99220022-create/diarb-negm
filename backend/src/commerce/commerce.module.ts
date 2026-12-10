@@ -11690,9 +11690,21 @@ export class CommerceService {
       if (courierProfileIncomplete(c)) throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!row) throw new NotFoundException('Delivery not found');
+      // R3-D113: أول إسناد يكسب — أي إسناد قائم (حتى لنفس المندوب)
+      // يجعل أي assign آخر 409 عربيًا واضحًا، تحت قفل صف المهمة
+      // فالسباق يتسلسل ولا إسناد صامت فوق إسناد ولا إشعار مكرر.
+      // (قبل كده تكرار نفس المندوب كان يرجع 201 «idempotent» لكن
+      // الإشعار بعد المعاملة كان يُرسل ثانية — نجاحان وإشعاران.
+      // تغيير الإسناد المقصود له مساره الصريح: reassign للإدارة
+      // بعد القبول، ورفض المندوب يعيد المهمة للمجمّع قبل القبول.)
+      if (row.status === 'pending' && row.courierId) {
+        throw new ConflictException(row.courierId === courierId
+          ? 'المهمة مسندة بالفعل إلى هذا المندوب'
+          : 'المهمة مسندة بالفعل إلى مندوب آخر — لا يمكن إسنادها مرة أخرى');
+      }
+      // مهمة مقبولة/قيد التنفيذ: قفل القبول كما هو (400) — تغييرها
+      // للإدارة فقط عبر reassign الصريح، لا عبر assign.
       if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
-      if (row.courierId && row.courierId !== courierId) throw new ConflictException('Delivery already offered to another courier');
-      if (row.courierId === courierId) return row; // already offered to him — idempotent, no second notify
       if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
       // Effective availability, in-transaction (same rule as
       // PeopleService.effectiveAvailability): an active delivery
@@ -11714,7 +11726,7 @@ export class CommerceService {
       }
       // No double-offer: he already holds a pending offer elsewhere.
       const offered = await tx.findOne(Delivery, { where: [{ courierId: c.id, status: 'pending' }] });
-      if (offered) throw new ConflictException('Courier already offered another delivery');
+      if (offered) throw new ConflictException('هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل');
       row.courierId = courierId;
       await tx.save(row);
       return row;
@@ -12025,11 +12037,16 @@ export class CommerceService {
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d0) throw new NotFoundException('Delivery not found');
     if (d0.status !== 'accepted') {
-      throw new BadRequestException(d0.status === 'pending'
-        ? 'المهمة لم تُقبل بعد — استخدم الإسناد العادي'
-        : 'لا يمكن إعادة إسناد مهمة قيد التنفيذ — تواصل مع المندوب الحالي');
+      // R3-D113: pending هنا تعارض حالة (409) لا طلب مشوّه — وهي
+      // أيضًا حالة خاسر سباق إعادة إسناد متزامنة (الفائز أعادها
+      // pending معروضة على مندوب جديد)، فيأخذ 409 عربيًا واضحًا
+      // بدل 400. قيد التنفيذ تبقى 400 كما هي.
+      if (d0.status === 'pending') {
+        throw new ConflictException('المهمة لم تُقبل بعد أو أُعيد إسنادها بالفعل — حدّث الصفحة وحاول مرة أخرى');
+      }
+      throw new BadRequestException('لا يمكن إعادة إسناد مهمة قيد التنفيذ — تواصل مع المندوب الحالي');
     }
-    if (d0.courierId === courierId) throw new BadRequestException('Courier already assigned to this delivery');
+    if (d0.courierId === courierId) throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
     const oldCourierId = d0.courierId;
     const result = await this.ds.transaction(async (tx) => {
       // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
@@ -12039,7 +12056,15 @@ export class CommerceService {
       if (courierProfileIncomplete(nc)) throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
       if (!row) throw new NotFoundException('Delivery not found');
-      if (row.status !== 'accepted') throw new BadRequestException(`Delivery is ${row.status}`);
+      // R3-D113: إعادة فحص تحت القفل — إعادة إسناد متزامنة سبقتنا
+      // غيّرت الحالة/المندوب بعد فحص d0 خارج المعاملة؛ الخاسر 409
+      // عربي واضح، لا كتابة صامتة فوق قرار الإدارة الأول.
+      if (row.status !== 'accepted') {
+        throw new ConflictException('تغيّرت حالة المهمة — أُعيد إسنادها أو تغيّرت بالفعل، حدّث الصفحة وحاول مرة أخرى');
+      }
+      if (row.courierId === courierId) {
+        throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
+      }
       if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
       const active = await tx.findOne(Delivery, {
         where: [
@@ -12056,7 +12081,7 @@ export class CommerceService {
         throw new BadRequestException('Courier not available');
       }
       const offered = await tx.findOne(Delivery, { where: [{ courierId: nc.id, status: 'pending' }] });
-      if (offered) throw new ConflictException('Courier already offered another delivery');
+      if (offered) throw new ConflictException('هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل');
       row.courierId = courierId;
       row.status = 'pending'; // عرض على المندوب الجديد — يقبل أونلاين
       row.handoverRequestedAt = null;

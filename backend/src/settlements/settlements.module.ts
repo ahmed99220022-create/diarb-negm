@@ -75,37 +75,71 @@ export class SettlementsService {
     if (!v) throw new NotFoundException('Vendor not found');
     const net = dto.net ?? 0;
     if (!(net > 0)) throw new BadRequestException('Settlement net must be greater than zero');
-    const dup = await this.settlements.findOne({
-      where: { vendorId: dto.vendorId, period: dto.period.trim() },
-    });
-    if (dup && (dup.status === 'review' || dup.status === 'paid')) {
-      throw new ConflictException(
-        `A ${dup.status === 'paid' ? 'paid' : 'pending review'} settlement already exists for this vendor and period`,
-      );
+    const period = dto.period.trim();
+    // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
+    // قفل — 6 طلبات متزامنة أنشأت 4 صفوف. الآن الفحص والإدراج داخل
+    // معاملة واحدة تحت قفل استشاري (advisory xact lock) بمفتاح
+    // التاجر+الفترة: المتزامنون يتسلسلون، الأول ينشئ والباقي يرون
+    // صفّه فيأخذون 409 عربيًا. القفل الاستشاري (لا فهرس فريد في
+    // الكيان) مقصود: synchronize عند الإقلاع كان سيحاول بناء فهرس
+    // فريد فوق أي تكرارات قديمة موجودة فعلًا في القاعدة الحية
+    // فيفشل الإقلاع كله؛ الهجرة r3fix-settlement-unique.sql تضيف
+    // الفهرس الفريد فقط إن لم توجد تكرارات (وإلا تحذّر ولا تحذف
+    // شيئًا — التنظيف قرار مالك موثق). و23505 إن وُجد الفهرس يُترجم
+    // هنا إلى نفس الـ409، لا 500 أبدًا (R3-D122 نمطًا).
+    try {
+      return await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `settlement:${dto.vendorId}:${period}`,
+        ]);
+        const dup = await tx.findOne(Settlement, {
+          where: { vendorId: dto.vendorId, period },
+        });
+        if (dup && (dup.status === 'review' || dup.status === 'paid')) {
+          throw new ConflictException(
+            dup.status === 'paid'
+              ? 'توجد تسوية مدفوعة بالفعل لهذا التاجر عن هذه الفترة'
+              : 'توجد تسوية قيد المراجعة بالفعل لهذا التاجر عن هذه الفترة',
+          );
+        }
+        const s = tx.create(Settlement, {
+          vendorId: dto.vendorId,
+          period,
+          sales: dto.sales ?? 0,
+          refundsAmt: dto.refundsAmt ?? 0,
+          net,
+          status: 'review',
+          createdBy: u.id,
+        });
+        return presentSettlement(await tx.save(s));
+      });
+    } catch (e) {
+      if ((e as { code?: string })?.code === '23505') {
+        throw new ConflictException('توجد تسوية بالفعل لهذا التاجر عن هذه الفترة');
+      }
+      throw e;
     }
-    const s = this.settlements.create({
-      vendorId: dto.vendorId,
-      period: dto.period.trim(),
-      sales: dto.sales ?? 0,
-      refundsAmt: dto.refundsAmt ?? 0,
-      net,
-      status: 'review',
-      createdBy: u.id,
-    });
-    return presentSettlement(await this.settlements.save(s));
   }
 
   async markPaid(id: string, u: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Settlement not found');
+    // R3-D121: انتقال شرطي ذرّي واحد — UPDATE ... WHERE status=
+    // 'review' فقط. كان قراءة-ثم-حفظًا فنجح mark-paid 4/4 متزامنًا.
+    // الآن فائز واحد (affected=1) والخاسرون affected=0 فيأخذون 409
+    // عربيًا بلا أي أثر مكرر (paidDate/paidBy من الفائز فقط).
+    const res = await this.settlements.update(
+      { id, status: 'review' },
+      { status: 'paid', paidDate: new Date().toISOString(), paidBy: u.id },
+    );
+    if ((res.affected ?? 0) === 1) {
+      const s = await this.settlements.findOne({ where: { id } });
+      return presentSettlement(s!);
+    }
     const s = await this.settlements.findOne({ where: { id } });
     if (!s) throw new NotFoundException('Settlement not found');
-    if (s.status === 'paid') throw new ConflictException('Settlement is already paid');
-    if (s.status !== 'review') throw new ConflictException('Only a settlement under review can be marked paid');
-    s.status = 'paid';
-    s.paidDate = new Date().toISOString();
-    s.paidBy = u.id;
-    return presentSettlement(await this.settlements.save(s));
+    if (s.status === 'paid') throw new ConflictException('هذه التسوية مدفوعة بالفعل');
+    throw new ConflictException('لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة');
   }
 
   /** R64 (D1-7) — حذف تسوية واحدة (مالك فقط، نمط F6). القرار مشروط
@@ -126,7 +160,25 @@ export class SettlementsService {
       throw new ConflictException('Cannot delete a paid settlement: it is the record of a completed payout — payout history is never deleted');
     }
     const { vendorId, period, status } = s;
-    await this.settlements.remove(s);
+    // R3-F1b (عيب مجاور اكتُشف أثناء الإصلاح): الحذف كان قراءة-ثم-
+    // إزالة — حذف متزامن مع mark-paid كان يمكن أن يمسح تسوية صارت
+    // مدفوعة للتو (تاريخ دفع يُمحى). الآن حذف شرطي ذرّي تحت نفس
+    // قفل التاجر+الفترة الذي يستخدمه create (حذف/إنشاء متزامنان
+    // يتسلسلان أيضًا): DELETE ... WHERE status='review' فقط؛ إن
+    // سبقه mark-paid فـaffected=0 و409، وإن سبق هو فـmark-paid
+    // يرى الصف غائبًا فيأخذ 404/409 — لا حالة وسطى أبدًا.
+    const deleted = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+        `settlement:${vendorId}:${period}`,
+      ]);
+      const res = await tx.delete(Settlement, { id, status: 'review' });
+      return res.affected ?? 0;
+    });
+    if (deleted !== 1) {
+      const now = await this.settlements.findOne({ where: { id } });
+      if (!now) throw new NotFoundException('Settlement not found');
+      throw new ConflictException('لا يمكن حذف تسوية مدفوعة: هي سجل دفع مكتمل — تاريخ الدفع لا يُحذف أبدًا');
+    }
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,

@@ -309,25 +309,35 @@ export class AuthService {
   private loginFailures = new Map<string, { count: number; firstAt: number }>();
   private static readonly LOGIN_MAX_ATTEMPTS = 5;
   private static readonly LOGIN_WINDOW_MS = 15 * 60 * 1000;
-  private checkLoginAttempts(key: string) {
+  /** R3-D123: حجز خانة المحاولة ذرّيًا قبل أي await. كان الفحص
+   *  (check) ثم التسجيل بعد bcrypt (record) — 10 كلمات خاطئة
+   *  متزامنة مرّت كلها من الفحص قبل أن يُسجَّل أي إخفاق، فكلها
+   *  401 بلا 429 أثناء الدفعة. الآن العدّ يزيد متزامنًا (JS أحادي
+   *  الخيط: لا await بين الفحص والزيادة) لحظة بدء المحاولة:
+   *  أول 5 محاولات في النافذة تُفحص كلماتها، والسادسة فأكثر 429
+   *  فورًا حتى وهي متزامنة. الدلالة التسلسلية كما هي بالضبط:
+   *  5 إخفاقات ثم 429، ونجاح واحد يصفّر العداد. محاولة بكلمة
+   *  صحيحة لكنها محجوبة لسبب آخر (حساب غير مفعّل/موقوف) تُحرَّر
+   *  خاناتها بـreleaseLoginAttempt فلا تُحسب إخفاقًا كما قبل. */
+  private reserveLoginAttempt(key: string) {
+    const now = Date.now();
     const rec = this.loginFailures.get(key);
-    if (!rec) return;
-    if (Date.now() - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
-      this.loginFailures.delete(key);
+    if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
+      this.loginFailures.set(key, { count: 1, firstAt: now });
       return;
     }
     if (rec.count >= AuthService.LOGIN_MAX_ATTEMPTS) {
       throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
     }
+    rec.count += 1;
   }
-  private recordLoginFailure(key: string) {
-    const now = Date.now();
+  /** تحرير خانة محاولة لم تكن إخفاق كلمة مرور (كلمة صحيحة وحساب
+   *  غير مفعّل/موقوف، أو مستخدم غير موجود في changePassword). */
+  private releaseLoginAttempt(key: string) {
     const rec = this.loginFailures.get(key);
-    if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
-      this.loginFailures.set(key, { count: 1, firstAt: now });
-    } else {
-      rec.count += 1;
-    }
+    if (!rec) return;
+    rec.count -= 1;
+    if (rec.count <= 0) this.loginFailures.delete(key);
   }
   private clearLoginFailures(key: string) { this.loginFailures.delete(key); }
 
@@ -408,10 +418,9 @@ export class AuthService {
     // for one number count together however it was typed.
     const phone = canonicalLoginPhone(dto.phone);
     const key = `phone:${phone}`;
-    this.checkLoginAttempts(key);
+    this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { phone } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
-      this.recordLoginFailure(key);
       throw new UnauthorizedException('رقم الموبايل أو كلمة المرور غير صحيحة');
     }
     // R35 (S11-D-01): mirror loginEmail — a phone login is rejected
@@ -419,9 +428,10 @@ export class AuthService {
     // verification on the same account). Unified login: an ACTIVE
     // employee record vouches for the account (see hasActiveEmployee).
     if (!u.phoneVerified && !u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
+      this.releaseLoginAttempt(key);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
     }
-    if (u.status !== 'active') throw new UnauthorizedException('حالة الحساب: ' + u.status);
+    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException('حالة الحساب: ' + u.status); }
     this.clearLoginFailures(key);
     return this.authPayload(u, 'phone');
   }
@@ -437,9 +447,8 @@ export class AuthService {
     const u = await this.users.findOne({ where: { id: adminId } });
     if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
     const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
-    this.checkLoginAttempts(key);
+    this.reserveLoginAttempt(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
-      this.recordLoginFailure(key);
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
     }
     this.clearLoginFailures(key);
@@ -675,13 +684,12 @@ export class AuthService {
     // account, one budget.
     const email = ident === 'admin' ? 'ahmed99220022@gmail.com' : ident;
     const key = `email:${email}`;
-    this.checkLoginAttempts(key);
+    this.reserveLoginAttempt(key);
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
     const u = await this.users.findOne({ where: { email } });
     if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
-      this.recordLoginFailure(key);
       throw new UnauthorizedException('البريد الإلكتروني أو كلمة المرور غير صحيحة');
     }
     // Unified login: an ACTIVE employee record vouches for the account
@@ -689,9 +697,10 @@ export class AuthService {
     // never went through email activation either. Everyone else keeps
     // the gate exactly as before.
     if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
+      this.releaseLoginAttempt(key);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
     }
-    if (u.status !== 'active') throw new UnauthorizedException('حالة الحساب: ' + u.status);
+    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException('حالة الحساب: ' + u.status); }
     this.clearLoginFailures(key);
     return this.authPayload(u, 'email');
   }
@@ -711,11 +720,10 @@ export class AuthService {
     // __r40AfterChangePanel), so a bump would log the user out right
     // after a legitimate change.
     const key = `changepw:${userId}`;
-    this.checkLoginAttempts(key);
+    this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new UnauthorizedException('المستخدم غير موجود');
+    if (!u) { this.releaseLoginAttempt(key); throw new UnauthorizedException('المستخدم غير موجود'); }
     if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
-      this.recordLoginFailure(key);
       throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
     }
     u.passwordHash = await bcrypt.hash(dto.newPassword, 10);

@@ -82,6 +82,23 @@ describe('security finish-line — loginEmail alias, change-password limit, OTP 
       .rejects.toThrow('كلمة المرور الحالية غير صحيحة');
   }, 30000);
 
+  it('R3-D123: 10 concurrent wrong passwords — 5 get 401, the rest 429 in-flight', async () => {
+    const auth = makeFullAuth();
+    const settled = await Promise.allSettled(
+      Array.from({ length: 10 }, (_, i) =>
+        auth.loginEmail({ email: 'ahmed99220022@gmail.com', password: `wrong-${i}` })),
+    );
+    const statuses = settled.map((s) => {
+      expect(s.status).toBe('rejected');
+      const e = (s as PromiseRejectedResult).reason as { getStatus?: () => number };
+      return e.getStatus?.();
+    }).sort();
+    expect(statuses).toEqual([401, 401, 401, 401, 401, 429, 429, 429, 429, 429]);
+    // Correct password afterwards is still locked out.
+    await expect(auth.loginEmail({ email: 'admin', password: 'OwnerPass2026!' }))
+      .rejects.toThrow('محاولات دخول كثيرة جدًا');
+  }, 30000);
+
   it('requestOtp: a code issued within the last 60 s blocks a second request (429)', async () => {
     const recent = { createdAt: new Date() };
     const auth = makeFullAuth(recent);
