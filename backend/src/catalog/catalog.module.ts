@@ -69,9 +69,10 @@ import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.
 import {
   buildProductTemplateXlsx, parseProductImportFile, validateProductImport,
   ProductImportFileError, PRODUCT_IMPORT_MAX_FILE_BYTES,
+  PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
 } from './product-excel';
 // عقد المنتج (جولة ١ F1): سعر>0 + وصف إجباري + oldPrice>السعر +
-// صورة http(s) آمنة أو افتراضي داخلي — انظر product-contract.ts.
+// صورة https آمنة أو افتراضي داخلي — انظر product-contract.ts.
 import {
   productContractError, resolveProductImageForWrite, presentProductImage,
   roundPrice,
@@ -2852,7 +2853,7 @@ export class CatalogService {
       throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.');
     }
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
-      throw new BadRequestException('الملف كبير أوي — الحد الأقصى ٢ ميجا. قسّم المنتجات على ملفات أصغر.');
+      throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
     }
     let grid: string[][];
     try {
@@ -2878,7 +2879,7 @@ export class CatalogService {
         return repo.save(result.valid.map(({ data }) => repo.create({
           ...data, vendorId, categoryId: v.categoryId,
           // صف بلا صورة يُقبل ويأخذ افتراضيًا مناسبًا؛ صاحب الصورة
-          // (رابط http(s) سليم في الملف) يحتفظ بها.
+          // (رابط https سليم في الملف) يحتفظ بها.
           imageUrl: resolveProductImageForWrite(data.imageUrl, {
             nameAr: data.nameAr, description: data.description,
             categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
@@ -3579,17 +3580,26 @@ export class CreateProductGuard implements CanActivate {
   }
 }
 
-/** Phase A-1 — ملف أكبر من الحد يرجع رسالة عربية واضحة بدل خطأ
- *  multer الخام (نفس نمط MulterErrorFilter في uploads). */
+/** Phase A-1 + R3-D303 — ملف أكبر من الحد يرجع رسالة عربية واضحة
+ *  تذكر حد 2MB و500 منتج، بدل 413 الإنجليزي الخام. Nest يحوّل
+ *  MulterError LIMIT_FILE_SIZE إلى PayloadTooLargeException
+ *  («File too large») ويفقد الـ code، فالفحص على الـ code وحده
+ *  (الصيغة القديمة) لم يكن يشتغل أبدًا — الفحص هنا على الثلاثة:
+ *  code، أو حالة 413، أو رسالة التحويل نفسها. الفلتر مربوط
+ *  بنقطة الاستيراد وحدها فلا يبتلع 413 من أي مسار آخر. */
 @Catch()
 export class ProductImportMulterFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse();
     const code = (exception as { code?: string })?.code;
-    if (code === 'LIMIT_FILE_SIZE') {
+    const status = exception instanceof HttpException
+      ? exception.getStatus() : null;
+    const rawMessage = exception instanceof Error ? exception.message : '';
+    if (code === 'LIMIT_FILE_SIZE' || status === 413
+      || rawMessage === 'File too large') {
       res.status(400).json({
         statusCode: 400, code: 'import-file-too-large',
-        message: 'الملف كبير أوي — الحد الأقصى ٢ ميجا. قسّم المنتجات على ملفات أصغر.',
+        message: PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR,
       });
       return;
     }

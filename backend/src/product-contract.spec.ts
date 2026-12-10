@@ -266,3 +266,58 @@ describe('واجهة GAP-UI والعقد (فحص ثابت)', () => {
     expect(html).not.toContain('pf-import-dup');
   });
 });
+
+describe('R3-D302 — http مرفوض في كل مسارات الصورة، والقديم لا ينكسر', () => {
+  it('العقد النقي: http/HTTP مرفوضان، https وHTTPS مقبولان', () => {
+    for (const imageUrl of ['http://example.com/x.jpg', 'HTTP://example.com/x.jpg']) {
+      expect(productContractError({ ...GOOD, imageUrl })).toMatch(/يبدأ بـ https:\/\//);
+      expect(isSafeProductImageUrl(imageUrl)).toBe(false);
+    }
+    expect(productContractError({ ...GOOD, imageUrl: 'HTTPS://example.com/x.jpg' })).toBeNull();
+    expect(isSafeProductImageUrl('https://example.com/x.jpg')).toBe(true);
+  });
+  it('إنشاء يدوي (تاجر وموظف) وتعديل بـ http — 400 عربي ولا حفظ', async () => {
+    const owner = makeService();
+    await expect(owner.svc.createProduct(VENDOR_ID, 'owner-1',
+      { ...GOOD, imageUrl: 'http://example.com/x.jpg' }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(owner.saved).toEqual([]);
+    const emp = makeService({ teamPerms: ['products.create'] });
+    await expect(emp.svc.createProduct(VENDOR_ID, 'emp-1',
+      { ...GOOD, imageUrl: 'http://example.com/x.jpg' }))
+      .rejects.toThrow(/يبدأ بـ https:\/\//);
+    expect(emp.saved).toEqual([]);
+    const upd = makeService();
+    await expect(upd.svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { imageUrl: 'http://example.com/edit.jpg' } as any))
+      .rejects.toMatchObject({ status: 400 });
+    expect(upd.product.imageUrl).toBe('https://example.com/k.jpg');
+  });
+  it('Excel: صف http يفشل وحده بسبب https والصف https يدخل بصورته', async () => {
+    const csv = `${HEADER}\nكفتة,320,,كفتة على الفحم,محدودة,25,كيلو,http://example.com/x.jpg,,منتج,نعم,\nعصير,30,,عصير قصب,مفتوحة,,لتر,https://example.com/j.jpg,,منتج,نعم,`;
+    const { svc, saved } = makeService();
+    const out = await svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false);
+    expect(out.createdCount).toBe(1);
+    expect(out.failedCount).toBe(1);
+    expect(out.errors[0].errors.join(' ')).toMatch(/يبدأ بـ https:\/\//);
+    expect(saved).toHaveLength(1);
+    expect(saved[0].imageUrl).toBe('https://example.com/j.jpg');
+  });
+  it('قديم بصورة http مخزنة: العرض افتراضي، والتعديل بلا مسّ الصورة ينجح ويستبدلها', async () => {
+    expect(isDefaultProductImage(presentProductImage(
+      { nameAr: 'قديم', imageUrl: 'http://example.com/old.jpg' }))).toBe(true);
+    const legacy = {
+      id: PRODUCT_ID, vendorId: VENDOR_ID, categoryId: 'cat-1',
+      nameAr: 'منتج قديم', description: 'وصف قديم', price: 100, oldPrice: null,
+      imageUrl: 'http://example.com/old.jpg', stock: 5, quantityType: 'limited',
+      kind: 'product', isAvailable: true, sizes: null,
+    };
+    const { svc } = makeService({ product: { ...legacy } });
+    const listed: any[] = await svc.listVendorProducts(VENDOR_ID);
+    expect(isDefaultProductImage(listed[0].imageUrl)).toBe(true);
+    const done: any = await svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { price: 110 } as any);
+    expect(Number(done.price)).toBe(110);
+    expect(isDefaultProductImage(done.imageUrl)).toBe(true);
+  });
+});
