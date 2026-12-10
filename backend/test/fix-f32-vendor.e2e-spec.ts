@@ -115,6 +115,10 @@ const FULL_PAYMENT_DETAILS = {
   instapay: 'f32vendor@instapay',
   instapayName: 'تاجر افتراضي إنستاباي',
   bankAccount: 'EG001234567890123456789',
+  // اسم البنك إجباري مع رقم الحساب في أي حفظ جديد (أحمد 2026-12-08) —
+  // بلا bankName الحفظ 400 «تحتاج اسم البنك». اسم البنك نفسه يظهر
+  // للعميل الدافع؛ المحجوب دائمًا هو اسم صاحب الحساب (bankAccountName).
+  bankName: 'البنك الأهلي المصري',
   bankAccountName: 'تاجر افتراضي بنكي',
 };
 const FULL_ENABLED = ['cash_on_delivery', 'vodafone_cash', 'etisalat_cash', 'instapay', 'bank_transfer'];

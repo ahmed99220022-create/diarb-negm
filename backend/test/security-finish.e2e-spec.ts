@@ -324,11 +324,26 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     });
     expect([200, 201]).toContain(changed.status);
     const staffTok = (await loginPhone(emp.phone, 'AcctPass2026!')).body.token as string;
-    // Platform-wide finance view while active (seed orders exist).
+    // The seed creates NO orders, so the platform-wide view needs a
+    // real line to freeze/restore: another customer's COD order at
+    // the seeded restaurant. The accountant must see THAT line while
+    // active, lose it on the SAME token while suspended, and regain
+    // it on the SAME token after re-activation.
+    const { vendor, product } = await seededRestaurant();
+    const buyer = await freshCustomer();
+    const placed = await req('POST', '/orders', buyer.token, {
+      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
+      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+    });
+    expect([200, 201]).toContain(placed.status);
+    const orderNumber = placed.body.orderNumber as string;
+    expect(orderNumber).toBeTruthy();
+    // Platform-wide finance view while active.
     const before = await get('/finance/report', staffTok);
     expect(before.status).toBe(200);
     const linesBefore = (before.body.lines ?? []) as any[];
     expect(linesBefore.length).toBeGreaterThan(0);
+    expect(linesBefore.some((l: any) => l.no === orderNumber)).toBe(true);
     // Suspend: the SAME token must lose the platform-wide view at once.
     const susp = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'suspended' });
     expect(susp.status).toBe(200);
@@ -336,6 +351,7 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     expect(during.status).toBe(200);
     const linesDuring = (during.body.lines ?? []) as any[];
     expect(linesDuring.length).toBe(0);
+    expect(linesDuring.some((l: any) => l.no === orderNumber)).toBe(false);
     expect(linesDuring.every((l: any) => l.customerId !== emp.userId)).toBe(true);
     // Re-activate: powers return with no re-assignment.
     const react = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'active' });
@@ -343,12 +359,14 @@ describe('security-finish: suspend / terminate revoke staff powers immediately',
     const after = await get('/finance/report', staffTok);
     expect(after.status).toBe(200);
     expect(((after.body.lines ?? []) as any[]).length).toBeGreaterThan(0);
+    expect(((after.body.lines ?? []) as any[]).some((l: any) => l.no === orderNumber)).toBe(true);
     // Terminate: role cleared permanently; platform view gone for good.
     const term = await req('PATCH', `/admin/employees/${emp.employeeId}`, owner, { accountStatus: 'terminated' });
     expect(term.status).toBe(200);
     const gone = await get('/finance/report', staffTok);
     expect(gone.status).toBe(200);
     expect(((gone.body.lines ?? []) as any[]).length).toBe(0);
+    expect(((gone.body.lines ?? []) as any[]).some((l: any) => l.no === orderNumber)).toBe(false);
     const users = await get('/admin/users', owner);
     expect(users.status).toBe(200);
     const row = (Array.isArray(users.body) ? users.body : users.body.users ?? [])

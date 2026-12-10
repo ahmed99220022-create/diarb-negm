@@ -244,11 +244,30 @@ describe('«اطلب أي حاجة» — طلب مفتوح', () => {
     const cancelAfter = await req('POST', `/orders/${order.id}/cancel`, customer.token, {});
     expect(cancelAfter.status).toBe(400);
 
-    // باقي الدورة: استلام → في الطريق (الطلب يقلب on_way) → تسليم.
-    for (const st of ['picked_up', 'on_way', 'delivered']) {
+    // باقي الدورة: استلام → في الطريق (الطلب يقلب on_way) → «تم
+    // التسليم» من المندوب لا تُتم التسليم وحدها (أحمد 2026-12-08 §5):
+    // تطلب كود العميل (handoverPending) والطلب يفضل on_way لحد ما
+    // العميل يدخل الكود في تطبيقه فيتأكد التسليم.
+    for (const st of ['picked_up', 'on_way']) {
       const { status } = await req('PATCH', `/deliveries/${delivery.id}/status`, courierA.token, { status: st });
       expect(status).toBe(200);
     }
+    const handover = await req('PATCH', `/deliveries/${delivery.id}/status`, courierA.token, { status: 'delivered' });
+    expect(handover.status).toBe(200);
+    expect(handover.body.status).toBe('on_way');
+    expect(handover.body.handoverPending).toBe(true);
+    const beforeConfirm = await req('GET', `/orders/${order.id}`, customer.token);
+    expect(beforeConfirm.body.status).toBe('on_way');
+    // كود العميل من /deliveries/my-orders (هو الوحيد اللي يشوفه).
+    const mine = await get('/deliveries/my-orders', customer.token);
+    expect(mine.status).toBe(200);
+    const myD = (mine.body as any[]).find((d) => d.id === delivery.id);
+    expect(myD?.deliveryCodeSet).toBe(true);
+    const code = String(myD.deliveryCode);
+    expect(code).toMatch(/^[0-9]{6}$/);
+    const confirmed = await req('POST', `/deliveries/${delivery.id}/confirm-code`, customer.token, { code });
+    expect([200, 201]).toContain(confirmed.status);
+    expect(confirmed.body.status).toBe('delivered');
     const { status: ds, body: done } = await req('GET', `/orders/${order.id}`, customer.token);
     expect(ds).toBe(200);
     expect(done.status).toBe('delivered');
