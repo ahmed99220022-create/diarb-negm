@@ -1171,7 +1171,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '2dbc712';
+var DN_BUILD = 'e69d000';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1521,6 +1521,17 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
     };
   });
   S = st;
+  /* سباق الإقلاع: أول مزامنة إعلانات (+1200ms) قد تسبق اكتمال الإقلاع
+     البطيء، فتملأ S.adCampaignsAdmin وترفع W4.adsSynced، وبعدين يستبدل
+     الإقلاع S بحالة هيكلية قائمتها الإدارية فارغة — فيقرأ عدّاد
+     «إدارة الإعلانات المدفوعة» صفرًا كاذبًا حتى المزامنة الدورية
+     التالية (تذبذب 2 ← 0 ← 2 عبر إعادة التحميل). القائمة الخام
+     W4.ads تنجو من الاستبدال، فأعد تحويلها إلى الحالة الجديدة. */
+  try{
+    if(typeof W4 !== 'undefined' && W4 && W4.adsSynced && Array.isArray(W4.ads) && typeof w4MapAd === 'function'){
+      S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ return null; } }).filter(Boolean);
+    }
+  }catch(e){}
 }
 /* تطبيق بيانات الحساب من رد الخادم (me / login / verify) على الجلسة المحلية —
    بلا أي كلمة مرور: الهوية والدور بس، وسجلّ مستخدم داخل الذاكرة لتعمل به بقية الشاشات. */
@@ -13990,6 +14001,22 @@ function adRevenue(){
     return s + ((a.status==='active' || a.status==='stopped') ? (a.price||0) : 0);
   }, 0);
 }
+/* إيرادات الاشتراكات لبطاقة «إدارة الإعلانات المدفوعة» — من المصدر
+   القانوني نفسه الذي تقرأه صفحة «القسم المالي» (GET /finance/report
+   totals.subscription عبر wfinState('owner'))، لا حساب محلي ثانٍ.
+   كانت الدالة مستدعاة في adminAds بلا أي تعريف في الملف كله، فكل فتح
+   للتبويب كان يسقط بـ ReferenceError ويعرض «ماقدرناش نعرض هذه
+   الصفحة». قبل وصول التقرير تُرجع null فيعرض المستدعي «…» (لا صفر
+   كاذب أبدًا)، وتُطلق التحميل مرة واحدة بنفس نمط adminFinance. */
+function subRevenue(){
+  try{
+    if(typeof wfinState !== 'function') return null;
+    var st = wfinState('owner');
+    if(!st.data && !st.loading && !st.err && typeof wfinLoad === 'function') wfinLoad('owner');
+    if(st.data && st.data.totals && st.data.totals.subscription != null) return Number(st.data.totals.subscription) || 0;
+  }catch(e){}
+  return null;
+}
 function adCtr(a){
   if(!a.impressions) return 0;
   return Math.round((a.clicks||0) / a.impressions * 100);
@@ -14024,10 +14051,11 @@ function adminAds(){
   var pkgs = adPackages();
   var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة (حسب قسم 14 من موجّه الصديق): باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». بنرات الرئيسية (bn1) وإعلانات المبوبة يبقيان في تبويبيهما ولا يُمسان هنا.</p>';
   /* فصل الإيراد: اشتراكات وعمولات مقابل إعلانات */
+  var subRev = subRevenue();
   h += '<div class="grid stat-grid">'
-    + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر — نفس قاعدة لوحة المعلومات')
+    + statCard('wallet', 'إيرادات الاشتراكات', subRev == null ? '…' : egp(subRev), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر — نفس قاعدة لوحة المعلومات')
     + statCard('tag', 'إيرادات الإعلانات', egp(adRevenue()), 'مجموع أسعار الحملات المعتمدة (نشطة أو موقوفة) — قيد المراجعة والمرفوضة = صفر')
-    + statCard('chart', 'إجمالي الإيراد', egp(subRevenue()+adRevenue()), 'اشتراكات + عمولات (حسب نموذج كل نشاط) + إعلانات')
+    + statCard('chart', 'إجمالي الإيراد', subRev == null ? '…' : egp(subRev+adRevenue()), 'اشتراكات + عمولات (حسب نموذج كل نشاط) + إعلانات')
     + '</div>';
   h += '<div class="notice notice-gold">'+icon('info')+'<span><b>العمولة موجودة حسب نموذج كل نشاط.</b> نظام الإيراد: اشتراك شهري و/أو عمولة شراء أونلاين حسب ما تعتمده لكل نشاط (اشتراك بس / عمولة بس / الاتنين)، + الإعلانات المدفوعة الاختيارية — انظر تبويب «العمولات».</span></div>';
   /* جدول الباقات (مالك بس) */
@@ -19597,7 +19625,7 @@ function w2VendorCommHTML(b){
      الكشف يظهر آخر كل شهر بإشعار؛ والصفر لا كشف له ولا إشعار. */
   var stmts = W2_VENDOR_COMM_STATEMENTS[b.id];
   if(stmts === undefined){
-    try{ w2LoadVendorCommStatements(b.id).then(function(){ try{ if(typeof vendorTab !== 'undefined' && vendorTab === 'sub') render(); }catch(e){} }); }catch(e){}
+    try{ w2LoadVendorCommStatements(b.id).then(function(){ try{ if(typeof vendorTab !== 'undefined' && (vendorTab === 'sub' || vendorTab === 'payments')) render(); }catch(e){} }); }catch(e){}
     h += '<p class="small muted" style="margin:8px 0 0">جاري تحميل كشوف العمولة الشهرية…</p>';
   } else if(stmts && stmts.length){
     h += '<h4 style="margin:14px 0 8px">كشوف العمولة الشهرية</h4><div class="grid" style="gap:8px">'
@@ -20865,6 +20893,10 @@ function doLogout(){
          (صفر كاذبًا أو رقم الجلسة السابقة) بدل «…»، ومنع إعادة إطلاق
          المزامنة D-12 التي تشترط !lastTicketSync للدخول التالي. */
       W4.lastTicketSync = 0; W4._tickKick = 0;
+      /* نفس فئة R56 للإعلانات: الخروج يُصفّر القائمة الإدارية أعلاه،
+         فلو بقي adsSynced مرفوعًا من الجلسة السابقة قرأ عدّاد القائمة
+         «0 قيد المراجعة» كذبًا بعد الدخول التالي حتى أول مزامنة. */
+      W4.adsSynced = false;
       W4.reports = null; W4.employees = []; W4.roles = []; W4.departments = []; W4.departmentsLoaded = false; W4.audit = null; W4.ops = null;
       W4.myOrders = []; W4.myOrdersLoaded = false; W4.orders = []; W4.bookings = [];
       W4.badges = {}; W4.team = {}; W4.teamLoaded = {}; W4.plans = []; W4.plansById = {}; W4.lastSync = 0;
@@ -22243,8 +22275,34 @@ function adminBudgetAlerts(){
   return h;
 }
 /* ---------- العمولات والمتابعة: صلاحية مالك بس + متابعة المبيعات والمشاهدات ---------- */
+/* النسبة العامة لسه ما وصلتش من الخادم (مزامنة الإعدادات ما خلصتش):
+   الحقل فاضي لأنه غير مهيأ، مش لأن المالك مسح قيمة. في الحالة دي
+   الحفظ معطّل أصلًا، وأي استدعاء شبحي للحفظ (Enter مفوَّض/ضغطة
+   قديمة أثناء إعادة الرسم) يرجع بصمت ويحرّك المزامنة — ممنوع
+   يطلع toast تحقق «أدخل نسبة صحيحة» لمجرد فتح القسم. التحقق
+   يشتغل بس لما النسبة الحالية معروفة والقيمة المدخلة فعلًا غلط. */
+var __cmCfgKicking = false;
+var __cmCfgLastKick = 0;
+function cmRateStillLoading(){
+  if(globalCommRate() !== null) return false;
+  return !(typeof W4 !== 'undefined' && W4 && W4.configLoaded);
+}
+function cmKickConfigSync(){
+  /* تهدئة: لو المزامنة فشلت (شبكة/429) لا تُعاد مع كل render —
+     محاولة واحدة كل 15 ثانية بالكتير، وإلا لفّت حلقة طلبات. */
+  if(__cmCfgKicking || typeof w4SyncConfig !== 'function') return;
+  if(Date.now() - __cmCfgLastKick < 15000) return;
+  __cmCfgLastKick = Date.now();
+  __cmCfgKicking = true;
+  try{
+    var p = w4SyncConfig();
+    if(p && typeof p.then === 'function') p.then(function(){ __cmCfgKicking = false; try{ render(); }catch(e){} });
+    else __cmCfgKicking = false;
+  }catch(e){ __cmCfgKicking = false; }
+}
 function saveCommSettings(){
   if(guardOwnerOnly('تعديل نسبة العمولة العامة')) return;
+  if(cmRateStillLoading()){ cmKickConfigSync(); return; }
   var v = parseFloat((document.getElementById('cm-default')||{}).value);
   if(isNaN(v) || v<0 || v>100){ toast('أدخل نسبة صحيحة من 0 إلى 100.', true); return; }
   /* R35 (Ordering D5 / C-D2 + S12-D-03) — the global rate is persisted
@@ -22293,13 +22351,18 @@ function adminComm(){
   if(_finSt && !_finSt.data && !_finSt.loading && !_finSt.err && typeof wfinLoad === 'function') wfinLoad('owner');
   var _finT = _finSt && _finSt.data ? (_finSt.data.totals || null) : null;
   var totalComm = _finT ? Number(_finT.commission || 0) : null;
+  var _finErr = (_finSt && !_finSt.data && _finSt.err) ? String(_finSt.err) : '';
+  /* النسبة الحالية لسه بتتحمّل: حرّك مزامنة الإعدادات وعطّل
+     الحقل والحفظ لحد ما توصل — لا قيمة فاضية تتفسّر كخطأ إدخال. */
+  var _cmLoading = cmRateStillLoading();
+  if(_cmLoading) cmKickConfigSync();
   var h = '<section class="card form-card" style="max-width:820px">'
     + '<h3 style="margin:0 0 6px">العمولات — صلاحية مالك المنصة بس</h3>'
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>القاعدة اللي اعتمدتها:</b> الشراء الأونلاين عليه عمولة، والحجز الأونلاين بالاشتراك الشهري بس بلا عمولة. النسبة العامة الأساسية <b>'+(globalCommRate()===null?'…':globalCommRate())+'%</b>، ولكل نشاط نسبته واشتراكه المعتمدان منك شخصيًا عند قبول طلبه (من «طلبات الانضمام» أو «منح الصلاحيات») — وحتى لو النسبة صفر، مفيش اعتماد غير منك.</span></div>'
     + '<div class="form-grid" style="margin-top:14px">'
-    + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'" /></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveCommSettings()">حفظ النسبة العامة</button></div>'
-    + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+(totalComm===null?'…':egp(Math.round(totalComm*100)/100))+'</b></div>'
+    + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'"'+(_cmLoading?' disabled placeholder="جاري تحميل النسبة الحالية…"':'')+' /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveCommSettings()"'+(_cmLoading?' disabled title="جاري تحميل النسبة الحالية من المنصة"':'')+'>'+(_cmLoading?'جاري تحميل النسبة الحالية…':'حفظ النسبة العامة')+'</button></div>'
+    + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+(totalComm!==null?egp(Math.round(totalComm*100)/100):(_finErr?'تعذّر تحميل الرقم من المنصة':'…'))+'</b></div>'
     + '</section>';
   h += '<div class="sec-head"><h2>اشتراك وعمولة كل نشاط — اعتماد المالك</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
@@ -22315,10 +22378,16 @@ function adminComm(){
      كرقم إطلاقًا؛ قبل تحميل التقرير تُعرض حالة تحميل صادقة لا صفر كاذب.
      الربط بمعرّف المنتج (UUID) لا بالاسم — أدق من الاسم+النشاط. */
   h += '<div class="sec-head"><h2>متابعة المبيعات — إيه اللي اتباع وإيه اللي لسه</h2><span class="line"></span></div>';
-  var wfinSales = null, wfinSalesLoaded = false;
-  try{ var _ws = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_ws && _ws.data){ wfinSalesLoaded = true; wfinSales = _ws.data.byProduct || []; } }catch(e){}
-  if(!wfinSalesLoaded){
-    if(typeof wfinLoad === 'function'){ try{ wfinLoad('owner'); }catch(e){} }
+  var wfinSales = null, wfinSalesLoaded = false, wfinSalesErr = '';
+  try{ var _ws = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_ws && _ws.data){ wfinSalesLoaded = true; wfinSales = _ws.data.byProduct || []; } else if(_ws && _ws.err){ wfinSalesErr = String(_ws.err); } }catch(e){}
+  if(!wfinSalesLoaded && wfinSalesErr){
+    /* فشل التقرير (مهلة/429/5xx/انقطاع): رسالة خطأ واضحة وزر
+       إعادة محاولة — ممنوع إعادة الطلب تلقائيًا من جوه الرسم.
+       النسخة القديمة كانت تنادي wfinLoad بلا شرط مع كل render،
+       وwfinRerender يعيد الرسم عند كل فشل، فتلفّ الحلقة للأبد:
+       «جاري تحميل…» أبدي وطلبات متلاحقة تُبقي 429 حيًا. */
+    h += '<div class="empty">ماقدرناش نحمّل أرقام المبيعات من المنصة (' + esc(wfinSalesErr === 'forbidden' ? 'لا تملك صلاحية عرض التقرير المالي' : wfinSalesErr) + '). <button class="btn btn-soft btn-sm" onclick="wfinLoad(\'owner\', true)">إعادة المحاولة</button></div>';
+  } else if(!wfinSalesLoaded){
     h += '<div class="empty">جاري تحميل أرقام المبيعات من المنصة…</div>';
   } else {
     var soldById = {};
@@ -29674,12 +29743,18 @@ function w4SyncAds(){
   try{ apiGet('/ads/packages').then(function(r){ if(r && r.packages && r.packages.length){ S.serverAdPackages = r.packages; if(S.settings) S.settings.adPackages = r.packages; } }).catch(function(){}); }catch(e){}
   if(!w4IsAuthed()) return Promise.resolve();
   return apiGet('/ads').then(function(list){
-    W4.ads = Array.isArray(list) ? list : [];
-    W4.adsSynced = true;
+    /* رد غير مصفوفة = مزامنة فاشلة، لا قائمة فارغة: لا نُصفّر القائمة
+       الحالية ولا نرفع علم «تمت المزامنة»، وإلا قرأ عدّاد القائمة
+       «0 قيد المراجعة» كذبًا حتى المزامنة التالية (تذبذب 2 ← 0 ← 2). */
+    if(!Array.isArray(list)) return W4.ads || [];
+    W4.ads = list;
     /* قائمتان منفصلتان دائمًا: نتيجة GET /ads (نطاق المستخدم) تذهب للقائمة
        الإدارية بس — لا تحل أبدًا محل القائمة العامة، فذلك كان يُخفي إعلانات
-       الآخرين المعتمدة عن الجمهور */
-    try{ S.adCampaignsAdmin = W4.ads.map(function(a){ return w4MapAd(a); }).filter(Boolean); }catch(e){}
+       الآخرين المعتمدة عن الجمهور. التحويل صفًا صفًا: صف تالف واحد لا
+       يُسقط القائمة كلها، وعلم المزامنة يُرفع بعد نجاح التحويل بس —
+       رفعه قبله كان يترك العدّاد على قائمة فارغة إن سقط التحويل. */
+    S.adCampaignsAdmin = W4.ads.map(function(a){ try{ return w4MapAd(a); }catch(e){ return null; } }).filter(Boolean);
+    W4.adsSynced = true;
     return W4.ads;
   }).catch(function(e){ w4LogErr('ads', e); return []; }).then(function(){
     /* R35 F-Ads (D14/N36): the public list is built from GET
@@ -30685,6 +30760,24 @@ function w4SubRow(b){
   var _w2hadComm = !!(typeof W2_VENDOR_COMM !== 'undefined' && W2_VENDOR_COMM && W2_VENDOR_COMM[b.id]);
   try{ var _w2s0 = (S.subs || {})[b.id]; if(_w2s0 && _w2s0.commissionOwed !== undefined && _w2s0.commissionOwed !== null) w2CommOwedTxt = ' — عمولة مستحقة: ' + egp(Number(_w2s0.commissionOwed) || 0); }catch(e){}
   try{ w2LoadVendorCommission(b.id).then(function(_d){ if(!_w2hadComm && _d){ try{ render(); }catch(e){} } }); }catch(e){}
+  /* كشوف العمولة الشهرية في لوحة المالك (كانت في لوحة التاجر بس):
+     تُجلب مرة لكل نشاط عمولته شغالة، وإعادة الرسم عند وصولها. */
+  var _ownStmtsHTML = '';
+  if(revHasComm(w2Model) && typeof W2_VENDOR_COMM_STATEMENTS !== 'undefined'){
+    var _ownStmts = W2_VENDOR_COMM_STATEMENTS[b.id];
+    if(_ownStmts === undefined){
+      try{ w2LoadVendorCommStatements(b.id).then(function(){ try{ if(typeof adminTab !== 'undefined' && (adminTab === 'subs' || adminTab === 'subscribers')) render(); }catch(e){} }); }catch(e){}
+    } else if(_ownStmts && _ownStmts.length){
+      _ownStmtsHTML = '<br /><span class="small"><b>كشوف العمولة الشهرية:</b> ' + _ownStmts.map(function(st){
+        var rem = Math.max(0, (Number(st.amount) || 0) - (Number(st.paidAmount) || 0));
+        var stAr = st.status === 'paid' ? 'مدفوع' : st.status === 'partial' ? 'مدفوع جزئيًا' : 'بانتظار الدفع';
+        return 'عمولة شهر ' + esc(st.period || '') + ' — ' + egp(Number(st.amount) || 0) + ' (' + esc(stAr) + (rem > 0 ? ' — المتبقي: ' + egp(rem) : '') + ')';
+      }).join('؛ ') + '</span>';
+    }
+  }
+  var _paidUntil = (sub && sub.subscriptionPaidUntil) || b.subscriptionPaidUntil || null;
+  var _firstBlocked = !!((sub && sub.firstListingBlocked) || b.firstListingBlocked);
+  var _firstAllowed = !!((sub && sub.firstListingAllowed) || b.firstListingAllowed);
   var h = '<div class="card row-card"><div class="grow"><b class="t">' + esc(b.name) + '</b> — <span class="muted">' + esc(w4CatName(b.cat)) + '</span> ' + revModelBadge(b) + ' '
     + (function(){
       var st = (b.subscriptionStanding || (sub && sub.status) || 'none');
@@ -30704,7 +30797,9 @@ function w4SubRow(b){
     })()
     + '<br /><span class="small muted">' + (revHasSub(w2Model) ? ('الاشتراك: ' + (hasTerms ? ((amt === null ? '…' : egp(amt)) + '/شهر — من ' + w4ShortDate(sub.startsAt) + ' إلى ' + w4ShortDate(sub.endsAt) + (sub.graceUntil ? ' — سماح حتى ' + w4ShortDate(sub.graceUntil) : '') + (sub.paidAt ? ' — آخر دفع: ' + w4ShortDate(sub.paidAt) + ' (' + esc(sub.paymentMethod || '') + ')' : '') + (sub.planName ? ' — الباقة: ' + esc(sub.planName) : '')) : ((amt !== null) ? (egp(amt) + '/شهر — من ' + w4ShortDate(b.subscriptionStartsAt) + ' إلى ' + w4ShortDate(b.subscriptionEndsAt) + (b.subscriptionPlanName ? ' — الباقة: ' + esc(b.subscriptionPlanName) : '')) : 'لم يُنشأ بعد'))) : 'لا اشتراك — النموذج: عمولة بس')
     + (revHasComm(w2Model) ? (' — عمولة الشراء: ' + comm + '%' + w2CommOwedTxt) : '')
-    + '</span></div>'
+    + (_paidUntil ? (' — <b>شغال لحد ' + w4ShortDate(_paidUntil) + '</b>') : '')
+    + (_firstBlocked ? ' — <b>النشر الأول مقفول لحد دفع أول اشتراك</b>' : '')
+    + '</span>' + _ownStmtsHTML + '</div>'
     + '<div class="row-actions">'
     + revModelChoiceHTML('w4', b.id, w2Model, revIsBookingCat(b.cat))
     + '<button class="btn btn-gold btn-sm" onclick="w2SetVendorModel(\'' + b.id + '\')">تغيير نموذج الإيراد</button>';
@@ -30713,8 +30808,8 @@ function w4SubRow(b){
     /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): سماح صريح
        بالنشر الأول قبل دفع أول اشتراك — يظهر بس للتاجر اللي لسه
        مدفعش أول اشتراك؛ ولو مسموح له أصلًا يظهر «إلغاء السماح». */
-    if(revHasSub(w2Model) && sub.firstListingBlocked) h += '<button class="btn btn-green btn-sm" onclick="w4AllowFirstListing(\'' + b.id + '\', true)">سماح بالنشر الأول</button>';
-    if(sub.firstListingAllowed) h += '<button class="btn btn-ghost btn-sm" onclick="w4AllowFirstListing(\'' + b.id + '\', false)">إلغاء سماح النشر الأول</button>';
+    if(revHasSub(w2Model) && _firstBlocked) h += '<button class="btn btn-green btn-sm" onclick="w4AllowFirstListing(\'' + b.id + '\', true)">سماح بالنشر الأول</button>';
+    if(_firstAllowed) h += '<button class="btn btn-ghost btn-sm" onclick="w4AllowFirstListing(\'' + b.id + '\', false)">إلغاء سماح النشر الأول</button>';
     if(revHasSub(w2Model)) h += '<label class="small muted" style="display:inline-flex;gap:6px;align-items:center">تمديد السماح <input id="w4-grace-' + sub.id + '" type="number" min="1" max="60" value="7" style="width:64px;border:1.5px solid var(--line);border-radius:9px;padding:4px 8px;background:var(--surface)" /> يوم <button class="btn btn-ghost btn-sm" onclick="w4SubExtendGrace(\'' + sub.id + '\')">تمديد</button></label>';
     if(sub.status !== 'suspended') h += '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + b.id + '\')">تعطيل مؤقت</button>';
     /* R45 (owner-options G3-1): terminate — distinct from suspend. */
@@ -32800,8 +32895,9 @@ adminAds = function(){
   var pkgs = adPackages();
   var rep = W4.adReport;
   var h = '<p class="muted" style="margin-top:0">إدارة الإعلانات التجارية المدفوعة: باقة شهرية واحدة (30 يوم — 200 جنيه)، مراجعة قبل النشر، إيقاف في أي وقت، وتمييز واضح بكلمة «إعلان» أو «ممول». كل إعلان يُدفع ثمنه عند إنشائه ولا يظهر قبل اعتماد المالك.</p>';
+  var subRev = subRevenue();
   h += '<div class="grid stat-grid">'
-    + statCard('wallet', 'إيرادات الاشتراكات', egp(subRevenue()), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر')
+    + statCard('wallet', 'إيرادات الاشتراكات', subRev == null ? '…' : egp(subRev), 'من أصحاب الأنشطة بحالة «مدفوع» هذا الشهر')
     + statCard('tag', 'إيرادات الإعلانات', rep ? egp(Number(rep.approvedCampaignsRevenue) || 0) : '…', 'مجموع أسعار الحملات المعتمدة الحية — قيد المراجعة والمرفوضة = صفر')
     + statCard('chart', 'مشاهدات / نقرات الإعلانات', rep ? (fmt(rep.totalImpressions || 0) + ' / ' + fmt(rep.totalClicks || 0)) : '…', 'من المنصة — كل المشاهدات والنقرات المسجلة')
     + '</div>';
@@ -36694,6 +36790,8 @@ function adminSubscribers(){
       + '<div class="kv"><span>إجمالي المدفوع طوال الاشتراك</span><b>' + (totalPaid === null ? '—' : egp(Number(totalPaid) || 0)) + '</b></div>'
       + '<div class="kv"><span>إجمالي العمولات</span><b>' + (totalComm === null ? '—' : egp(Number(totalComm) || 0)) + '</b></div>'
       + '<div class="kv"><span>المستحَق عليه</span><b>' + ((arrMonths === null && arrAmount === null) ? '—' : ((arrMonths !== null ? esc(arrMonths) + ' شهر' : '') + (arrAmount !== null ? ' — ' + egp(Number(arrAmount) || 0) : ''))) + '</b></div>'
+      + (it.subscriptionPaidUntil ? '<div class="kv"><span>شغال لحد</span><b>' + w4ShortDate(it.subscriptionPaidUntil) + '</b></div>' : '')
+      + (it.firstListingBlocked ? '<div class="kv"><span>النشر الأول</span><b>مقفول لحد دفع أول اشتراك</b></div>' : '')
       + (W6.subsOpen[key] ? '<div class="w6-sub-detail"><b class="small">دفعات الفترة (' + pays.length + ')</b>'
         + (pays.length ? pays.map(function(p){
             var mm = {cash: 'نقدي', wallet: 'محفظة', instapay: 'إنستا باي', bank_transfer: 'حساب بنكي', bank: 'حساب بنكي'}[p.method] || p.method || '';
@@ -36704,6 +36802,8 @@ function adminSubscribers(){
       /* R64: مسح المشترك = مسح نشاطه التجاري (الصف نشاط) — نفس معالج
          مسح النشاط في تبويب الأنشطة. التبويب نفسه __owner__ فلا حاجة
          لبوابة inline هنا؛ المعالج يفحص المالك الأول. */
+      + ((it.vendorId && it.firstListingBlocked && typeof w4AllowFirstListing === 'function') ? '<button class="btn btn-green btn-sm" onclick="w4AllowFirstListing(\'' + esc(String(it.vendorId)) + '\', true)">سماح بالنشر الأول</button>' : '')
+      + ((it.vendorId && it.firstListingAllowed && typeof w4AllowFirstListing === 'function') ? '<button class="btn btn-ghost btn-sm" onclick="w4AllowFirstListing(\'' + esc(String(it.vendorId)) + '\', false)">إلغاء سماح النشر الأول</button>' : '')
       + ((it.vendorId && typeof w6AskDeleteVendor === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\'' + esc(String(it.vendorId)) + '\')">مسح النشاط نهائي</button>' : '')
       + '</div></div>';
   });
@@ -40040,6 +40140,8 @@ function w11StandingLine(o){
   var parts = [];
   if(o.subscriptionStanding) parts.push('حالة الاشتراك: ' + w4SubStatusAr(o.subscriptionStanding));
   if(o.subscriptionStartsAt) parts.push('بداية الاشتراك: ' + w4ShortDate(o.subscriptionStartsAt));
+  if(o.subscriptionPaidUntil) parts.push('شغال لحد ' + w4ShortDate(o.subscriptionPaidUntil));
+  if(o.firstListingBlocked) parts.push('النشر الأول مقفول لحد دفع أول اشتراك');
   var w17HasTerms = !!(o.subscriptionStartsAt || o.subscriptionPlanName || (o.subscriptionAmount !== undefined && o.subscriptionAmount !== null) || o.subscriptionTotalPaid);
   var pl = w11PatternLabel(o.subscriptionPattern, w17HasTerms);
   if(pl) parts.push('النمط: ' + pl);
@@ -41177,6 +41279,13 @@ function w15FillSubsByVendor(){
           endsAt: row.endsAt || null,
           paidAt: row.lastPaidAt || null,
           graceUntil: row.graceUntil || null,
+          /* «ادفع الاشتراك الأول قبل النشر» + النموذج المتدحرج: الحقول دي
+             بتيجي في صف المشتركين من الخادم وكانت بتتسقط هنا، فزر
+             «سماح بالنشر الأول» و«شغال لحد» مبيظهروش في لوحة المالك أبدًا. */
+          firstSubscriptionPaid: !!row.firstSubscriptionPaid,
+          firstListingBlocked: !!row.firstListingBlocked,
+          firstListingAllowed: !!row.firstListingAllowed,
+          subscriptionPaidUntil: row.subscriptionPaidUntil || null,
           paymentMethod: row.lastPaymentMethod || row.paymentMethod || ''
         };
         W4.subsByVendor[row.vendorId] = entry;
@@ -42883,7 +42992,7 @@ function wfinRerender(view){
        (stats) وقسم «العمولات والمتابعة» (comm) يعرضان أرقامًا من الرد
        نفسه (متابعة المبيعات من byProduct)، فإعادة العرض عند اكتمال
        التحميل واجبة في الحالتين وإلا بقيت «جاري تحميل…» للأبد. */
-    if(view === 'owner' && typeof adminTab !== 'undefined' && (adminTab === 'stats' || adminTab === 'comm')) render();
+    if(view === 'owner' && typeof adminTab !== 'undefined' && (adminTab === 'stats' || adminTab === 'comm' || adminTab === 'adscamp')) render();
     else if(view === 'budget' && typeof adminTab !== 'undefined' && adminTab === 'budget') render();
     else if((view === 'customer' || view === 'vendor' || view === 'courier') && typeof render === 'function') render();
   }catch(e){}
