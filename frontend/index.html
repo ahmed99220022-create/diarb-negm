@@ -6495,7 +6495,7 @@ function vendorOrders(myOrders){
       /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
          يُكتب جنبه مين اللي لغاه والسبب. */
       + ((o.status==='cancelled' && (o.cancelledByName || o.cancelReason)) ? '<br /><span class="muted small">ألغاه '+esc(o.cancelledByName || '—')+(o.cancelReason ? ' — السبب: '+esc(cancelReasonLabel(o.cancelReason)) : '')+'</span>' : '')
-      + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على الشراء الأونلاين): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(moneyRound2(Math.max(0,(o.total||0)-(Number(o.refundAmount)||0))-commForOrder(o)))+'</b>' : '')
+      + ((typeof commForOrder==='function' && commForOrder(o)>0) ? '<br /><span class="muted small">عمولة المنصة ('+bizCommRate(bizOf(o.biz))+'% على المحصّل): </span><b class="price">'+egp(commForOrder(o))+'</b><span class="muted small"> — صافي مستحق النشاط من الطلب: </span><b class="price">'+egp(moneyRound2(Math.max(0,(o.total||0)-(Number(o.refundAmount)||0))-commForOrder(o)))+'</b>' : '')
       + (o.fee? '<span class="muted small"> — منها رسوم توصيل (كاش لمسؤول التوصيل عند الاستلام) </span><b class="price">'+egp(o.fee)+'</b>' : '')
       + (o.flow==='v2' ? trackSteps(o.status) : '')
       + vendorCourierBox(o)
@@ -15922,9 +15922,14 @@ function adminTabVisible(tab){
      يظهر لمن يحمل employee_commissions.view أو manage (المالك دائمًا)؛
      الخادم نفسه يفرض سكوب الموظف على القراءة. */
   if(tab === 'empcomm') return canNow('employee_commissions','r') || canNow('employee_commissions','m');
-  /* R2-D501: تبويب العروض يُفتح لمفوَّض الكوبونات (coupons.manage) أو
-     لمدير أسعار الأنشطة (merchants) — كلٌّ يرى قسمه بس داخل التبويب. */
-  if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','r') || canNow('merchants','w') || canNow('merchants','m');
+  /* R2-D501 + R3-D501: تبويب العروض يُفتح لمن له محتوى فعلي داخله
+     بس — مفوَّض الكوبونات (coupons.manage) أو مدير أسعار الأنشطة
+     (merchants.w/m) — كلٌّ يرى قسمه بس. merchants.r وحدها لا محتوى
+     لها هنا (adminOffers يشترط w/m أو coupons.m) فالتبويب يختفي
+     عنها تمامًا بدل تبويب فارغ برسالة صلاحية (قاعدة أحمد: بلا
+     صلاحية يختفي لا يُعطَّل)؛ ولو كان مفتوحًا وسُحبت الصلاحية
+     يرجع adminTab إلى 'dash' بحارس adminTabVisible القائم. */
+  if(tab === 'offers') return canNow('coupons','m') || canNow('merchants','w') || canNow('merchants','m');
   if(d === undefined) return true;
   if(d === null) return true;
   /* R36 (frontend-guards, Decision 10 follow-up) — same owner-first
@@ -19735,9 +19740,29 @@ function commForOrder(o){
   if(REV_BUY_CATS.indexOf(b.cat)===-1) return 0;
   /* REV-W2: الاشتراك بس لا يراكم عمولة أبدًا — حتى لو كانت نسبة مخزنة. */
   if(typeof revHasComm === 'function' && !revHasComm(b)) return 0;
-  /* R2-D101: العمولة على الصافي المحصّل — التراكمي المسترد
-     (refundAmount من الخادم) يُخصم، فالجزئي 50 من 200 عمولته
-     على 150 والكلي صفر. */
+  /* R3-D502: العرض يطابق مستحق الخادم (finance-buckets orderMoney)
+     بالحرف — العمولة على المحصّل فعليًا بس:
+     - ملغي/مرفوض: صفر دائمًا.
+     - غير مباع (جديد/بانتظار تأكيد الدفع): صفر — لسه ما اتحصّلش.
+     - COD/كاش موقع: صفر حتى التسليم، وبعده كالمدفوع (النقدية
+       اتحصّلت عند التسليم وpaymentStatus يفضل pending_cod).
+     - أونلاين مباشر: بس لما paymentStatus مدفوع/مسترد (أو paid
+       في مرآة قديمة) — إيصال مُقدَّم لسه مش تحصيل.
+     - R2-D101: على الصافي بعد التراكمي المسترد — الجزئي 50 من
+       200 عمولته على 150 والكلي صفر. */
+  var st = o.serverStatus || o.status || '';
+  if(st === 'cancelled' || st === 'rejected') return 0;
+  if(['confirmed','preparing','with_courier','on_way','onway','delivered'].indexOf(st) === -1) return 0;
+  var method = String(o.payMethod || o.paymentMethod || '');
+  var isCod = ['cod','cash_site','cash_on_delivery','cash_on_site'].indexOf(method) > -1;
+  var isDirect = ['vodafone','etisalat','orange','instapay','bank','vodafone_cash','etisalat_cash','orange_cash','bank_transfer'].indexOf(method) > -1;
+  if(isCod){
+    if(st !== 'delivered') return 0;
+  }else if(isDirect){
+    if(!(o.paymentStatus === 'paid' || o.paymentStatus === 'refunded' || o.paid)) return 0;
+  }else if(!(o.paid || o.paymentStatus === 'paid')){
+    return 0;
+  }
   var net = Math.max(0, moneyRound2((o.total||0) - (Number(o.refundAmount)||0)));
   return moneyRound2(net * bizCommRate(b) / 100);
 }
