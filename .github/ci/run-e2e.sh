@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Jest e2e on CI: fresh DB per suite, alphabetical round-robin sharding,
+# security-finish LAST (in the last shard — it locks the owner email for
+# 15 min, so nothing may run after it on the same DB; fresh-DB-per-suite
+# plus last-in-shard keeps that invariant), maxWorkers=1 per shard.
+# Usage: run-e2e.sh <shard_index> <shard_count>
+# ONLY_SUITE=<name>[,<name>...] runs only those suites, in the given
+# order with security-finish forced last (PARTIAL targeted gate, never
+# a full gate — the summary job labels it PARTIAL). Empty = full mode:
+# every discovered suite, count derived from backend/test filenames at
+# this SHA (never a hard-coded number).
+# Adapted from the round-4 regression harness run-e2e.sh.
+# Also writes, into $LOG_DIR (uploaded as the shard artifact):
+#   assigned-shard<SHARD>.txt — suites assigned to this shard, run order
+#   results-shard<SHARD>.tsv  — one row per suite:
+#     suite<TAB>exit<TAB>passed<TAB>failed<TAB>total<TAB>seconds
+#     total = passed+failed (executed tests; Jest "skipped" stays in the
+#     raw Tests: line in e2e-summary-shard<SHARD>.txt, not in the TSV).
+#     BOOT-FAIL / no-Tests-line rows: exit!=0 with zero counts.
+# The summary job verifies these with verify_shards.py (union complete,
+# no duplicates/drops, security-finish once/last, one row per suite).
+set -u
+SHARD="${1:-0}"
+SHARDS="${2:-1}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BACKEND_DIR="${BACKEND_DIR:-$SCRIPT_DIR/../../backend}"
+LOG_DIR="${CI_LOG_DIR:-/tmp/dn-ci-logs}"
+mkdir -p "$LOG_DIR"
+API_PORT="${API_PORT:-3000}"
+export API_BASE="http://127.0.0.1:$API_PORT"
+export FAKE_STORAGE_PORT="${FAKE_STORAGE_PORT:-3865}"
+export E2E_DB_HOST="${DB_HOST:-127.0.0.1}"
+export E2E_DB_PORT="${DB_PORT:-5432}"
+export E2E_DB_USER="${DB_USER:-diarbnegm}"
+export E2E_DB_NAME="diarbnegm_ci_e2e"
+export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-ci-fake-pg-password}}"
+export IDEA1FIN_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/$E2E_DB_NAME"
+export LEGACY_EMAIL="${LEGACY_EMAIL:-legacy-ci@example.com}"
+export LEGACY_PASSWORD="${LEGACY_PASSWORD:-ci-fake-legacy-password}"
+export NODE_TLS_REJECT_UNAUTHORIZED=0
+PSQL="psql -h $E2E_DB_HOST -p $E2E_DB_PORT -U $E2E_DB_USER -v ON_ERROR_STOP=1"
+
+case "$SHARD" in ''|*[!0-9]*) echo "bad shard index: $SHARD" >&2; exit 1;; esac
+case "$SHARDS" in ''|*[!0-9]*|0) echo "bad shard count: $SHARDS" >&2; exit 1;; esac
+if [ "$SHARD" -ge "$SHARDS" ]; then
+  echo "shard index $SHARD >= shard count $SHARDS" >&2; exit 1
+fi
+
+cd "$BACKEND_DIR" || exit 1
+HASH="$(node -e "require('bcrypt').hash(process.env.LEGACY_PASSWORD,10).then(h=>console.log(h))")" || exit 1
+
+ALL="$(ls test/*.e2e-spec.ts 2>/dev/null | xargs -n1 basename | sed 's/\.e2e-spec\.ts$//' | grep -v '^security-finish$' | sort)"
+if [ -z "$ALL" ]; then
+  echo "discovery found no e2e suites in test/ — refusing to pass empty" >&2
+  exit 1
+fi
+if [ -n "${ONLY_SUITE:-}" ]; then
+  # Partial list: comma/space separated, validated, no duplicates,
+  # security-finish forced last.
+  SUITES=""
+  for s in $(printf '%s' "$ONLY_SUITE" | tr ',' ' '); do
+    case "$s" in
+      *[!A-Za-z0-9._-]*|*..*|'')
+        echo "ONLY_SUITE: invalid suite name: $s" >&2; exit 1;;
+    esac
+    if [ ! -f "test/$s.e2e-spec.ts" ]; then
+      echo "ONLY_SUITE=$ONLY_SUITE: test/$s.e2e-spec.ts does not exist" >&2
+      exit 1
+    fi
+    case " $SUITES " in
+      *" $s "*) echo "ONLY_SUITE: duplicate suite: $s" >&2; exit 1;;
+    esac
+    SUITES="$SUITES $s"
+  done
+  case " $SUITES " in
+    *" security-finish "*)
+      SUITES="$(printf '%s' "$SUITES" | sed 's/ security-finish//') security-finish"
+      echo "PARTIAL: security-finish forced last";;
+  esac
+  echo "PARTIAL RUN (only_e2e_suite=$ONLY_SUITE) — تشغيل جزئي، ليس بوابة كاملة"
+else
+  if [ ! -f "test/security-finish.e2e-spec.ts" ]; then
+    echo "security-finish.e2e-spec.ts missing — full gate refuses a smaller union" >&2
+    exit 1
+  fi
+  SUITES=""
+  i=0
+  for s in $ALL; do
+    if [ $((i % SHARDS)) -eq "$SHARD" ]; then SUITES="$SUITES $s"; fi
+    i=$((i + 1))
+  done
+  if [ "$SHARD" -eq $((SHARDS - 1)) ]; then SUITES="$SUITES security-finish"; fi
+fi
+SUITES="$(printf '%s' "$SUITES" | sed 's/^ *//')"
+if [ -z "$SUITES" ]; then
+  echo "shard $SHARD/$SHARDS has no suites — empty shard never passes silently" >&2
+  exit 1
+fi
+echo "shard $SHARD/$SHARDS suites:$SUITES"
+# Assigned list in run order (full mode; in ONLY_SUITE mode the
+# requested suites — the summary job treats that run as partial).
+printf '%s\n' $SUITES > "$LOG_DIR/assigned-shard$SHARD.txt"
+RESULTS="$LOG_DIR/results-shard$SHARD.tsv"
+printf 'suite\texit\tpassed\tfailed\ttotal\tseconds\n' > "$RESULTS"
+# Seconds between two `date +%s.%N` stamps, plain ASCII decimal.
+elapsed() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.3f", b - a }'; }
+
+"$SCRIPT_DIR/stack.sh" start-storage
+SUMMARY="$LOG_DIR/e2e-summary-shard$SHARD.txt"
+: > "$SUMMARY"
+FAILED=""
+PASSED=0
+for s in $SUITES; do
+  echo "=== $s $(date -u +%H:%M:%S) UTC"
+  t0="$(date +%s.%N)"
+  if ! "$SCRIPT_DIR/stack.sh" fresh "$E2E_DB_NAME" > "$LOG_DIR/$s.boot.log" 2>&1; then
+    echo "$s BOOT-FAIL" | tee -a "$SUMMARY"
+    printf '%s\t1\t0\t0\t0\t%s\n' "$s" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
+    tail -n 20 "$LOG_DIR/$s.boot.log"
+    FAILED="$FAILED $s(boot)"
+    continue
+  fi
+  $PSQL -d "$E2E_DB_NAME" -q -c "INSERT INTO users (id, phone, \"passwordHash\", \"fullName\", role, status, email, \"emailVerified\", \"phoneVerified\") VALUES (gen_random_uuid(), NULL, '$HASH', 'Legacy CI User Test', 'customer', 'active', '$LEGACY_EMAIL', true, false) ON CONFLICT DO NOTHING"
+  # app.e2e-spec starts its own fake storage on FAKE_STORAGE_PORT.
+  if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" stop-storage; fi
+  NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
+    npx jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
+    > "$LOG_DIR/$s.log" 2>&1
+  code=$?
+  if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" start-storage; fi
+  line="$(grep -E '^Tests:' "$LOG_DIR/$s.log" | tail -1)"
+  echo "$s exit=$code $line" | tee -a "$SUMMARY"
+  t_passed="$(printf '%s' "$line" | grep -oE '[0-9]+ passed' | grep -oE '^[0-9]+' || true)"
+  t_failed="$(printf '%s' "$line" | grep -oE '[0-9]+ failed' | grep -oE '^[0-9]+' || true)"
+  t_passed="${t_passed:-0}"; t_failed="${t_failed:-0}"
+  t_total=$((t_passed + t_failed))
+  row_exit="$code"
+  # A zero-count row is only sound as a failure (verify_shards.py rejects
+  # exit=0/total=0): Jest crashed without a Tests: line, or ran nothing.
+  if [ "$t_total" -eq 0 ] && [ "$row_exit" -eq 0 ]; then row_exit=1; fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$row_exit" "$t_passed" "$t_failed" \
+    "$t_total" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
+  if [ $code -ne 0 ] || [ "$row_exit" -ne 0 ]; then
+    FAILED="$FAILED $s"
+    tail -n 40 "$LOG_DIR/$s.log"
+  else
+    PASSED=$((PASSED + 1))
+  fi
+  "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME" >/dev/null 2>&1 || true
+done
+echo "SHARD $SHARD DONE passed=$PASSED failed:${FAILED:- none}" | tee -a "$SUMMARY"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  { echo "### Jest e2e shard $SHARD/$SHARDS"; echo '```'; cat "$SUMMARY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+fi
+[ -z "$FAILED" ]
