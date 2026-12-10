@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Jest e2e on CI: fresh DB per suite, alphabetical round-robin sharding,
+# security-finish LAST (in the last shard — it locks the owner email for
+# 15 min, so nothing may run after it on the same DB; fresh-DB-per-suite
+# plus last-in-shard keeps that invariant), maxWorkers=1 per shard.
+# Usage: run-e2e.sh <shard_index> <shard_count>
+# ONLY_SUITE=<name> runs a single suite (debugging / targeted re-check).
+# Adapted from the round-4 regression harness run-e2e.sh.
+set -u
+SHARD="${1:-0}"
+SHARDS="${2:-1}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BACKEND_DIR="${BACKEND_DIR:-$SCRIPT_DIR/../../backend}"
+LOG_DIR="${CI_LOG_DIR:-/tmp/dn-ci-logs}"
+mkdir -p "$LOG_DIR"
+API_PORT="${API_PORT:-3000}"
+export API_BASE="http://127.0.0.1:$API_PORT"
+export FAKE_STORAGE_PORT="${FAKE_STORAGE_PORT:-3865}"
+export E2E_DB_HOST="${DB_HOST:-127.0.0.1}"
+export E2E_DB_PORT="${DB_PORT:-5432}"
+export E2E_DB_USER="${DB_USER:-diarbnegm}"
+export E2E_DB_NAME="diarbnegm_ci_e2e"
+export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-ci-fake-pg-password}}"
+export IDEA1FIN_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/$E2E_DB_NAME"
+export LEGACY_EMAIL="${LEGACY_EMAIL:-legacy-ci@example.com}"
+export LEGACY_PASSWORD="${LEGACY_PASSWORD:-ci-fake-legacy-password}"
+export NODE_TLS_REJECT_UNAUTHORIZED=0
+PSQL="psql -h $E2E_DB_HOST -p $E2E_DB_PORT -U $E2E_DB_USER -v ON_ERROR_STOP=1"
+
+cd "$BACKEND_DIR" || exit 1
+HASH="$(node -e "require('bcrypt').hash(process.env.LEGACY_PASSWORD,10).then(h=>console.log(h))")" || exit 1
+
+ALL="$(ls test/*.e2e-spec.ts | xargs -n1 basename | sed 's/\.e2e-spec\.ts$//' | grep -v '^security-finish$' | sort)"
+if [ -n "${ONLY_SUITE:-}" ]; then
+  SUITES="$ONLY_SUITE"
+else
+  SUITES=""
+  i=0
+  for s in $ALL; do
+    if [ $((i % SHARDS)) -eq "$SHARD" ]; then SUITES="$SUITES $s"; fi
+    i=$((i + 1))
+  done
+  if [ "$SHARD" -eq $((SHARDS - 1)) ]; then SUITES="$SUITES security-finish"; fi
+fi
+echo "shard $SHARD/$SHARDS suites:$SUITES"
+
+"$SCRIPT_DIR/stack.sh" start-storage
+SUMMARY="$LOG_DIR/e2e-summary-shard$SHARD.txt"
+: > "$SUMMARY"
+FAILED=""
+PASSED=0
+for s in $SUITES; do
+  echo "=== $s $(date -u +%H:%M:%S) UTC"
+  if ! "$SCRIPT_DIR/stack.sh" fresh "$E2E_DB_NAME" > "$LOG_DIR/$s.boot.log" 2>&1; then
+    echo "$s BOOT-FAIL" | tee -a "$SUMMARY"
+    tail -n 20 "$LOG_DIR/$s.boot.log"
+    FAILED="$FAILED $s(boot)"
+    continue
+  fi
+  $PSQL -d "$E2E_DB_NAME" -q -c "INSERT INTO users (id, phone, \"passwordHash\", \"fullName\", role, status, email, \"emailVerified\", \"phoneVerified\") VALUES (gen_random_uuid(), NULL, '$HASH', 'Legacy CI User Test', 'customer', 'active', '$LEGACY_EMAIL', true, false) ON CONFLICT DO NOTHING"
+  # app.e2e-spec starts its own fake storage on FAKE_STORAGE_PORT.
+  if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" stop-storage; fi
+  NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
+    npx jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
+    > "$LOG_DIR/$s.log" 2>&1
+  code=$?
+  if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" start-storage; fi
+  line="$(grep -E '^Tests:' "$LOG_DIR/$s.log" | tail -1)"
+  echo "$s exit=$code $line" | tee -a "$SUMMARY"
+  if [ $code -ne 0 ]; then
+    FAILED="$FAILED $s"
+    tail -n 40 "$LOG_DIR/$s.log"
+  else
+    PASSED=$((PASSED + 1))
+  fi
+  "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME" >/dev/null 2>&1 || true
+done
+echo "SHARD $SHARD DONE passed=$PASSED failed:${FAILED:- none}" | tee -a "$SUMMARY"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  { echo "### Jest e2e shard $SHARD/$SHARDS"; echo '```'; cat "$SUMMARY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+fi
+[ -z "$FAILED" ]

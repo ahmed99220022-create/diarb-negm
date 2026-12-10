@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# CI stack control for Diarb Negm heavy suites (GitHub Actions).
+# Adapted from the round-4 regression harness (stack.sh/run-e2e.sh):
+# fresh DB per suite, uuid_generate_v4 shim per DB, fake Supabase storage.
+# Usage: stack.sh fresh <dbname> | start-backend <dbname> | stop-backend
+#        | start-storage | stop-storage
+# All secrets are fake CI values supplied via env by the workflow.
+set -u
+ROOT="${CI_RUN_DIR:-/tmp/dn-ci-run}"
+mkdir -p "$ROOT"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BACKEND_DIR="${BACKEND_DIR:-$SCRIPT_DIR/../../backend}"
+API_PORT="${API_PORT:-3000}"
+STORAGE_PORT="${FAKE_STORAGE_PORT:-3865}"
+DB_HOST="${DB_HOST:-127.0.0.1}"
+DB_PORT="${DB_PORT:-5432}"
+DB_USER="${DB_USER:-diarbnegm}"
+export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-ci-fake-pg-password}}"
+PSQL="psql -h $DB_HOST -p $DB_PORT -U $DB_USER -v ON_ERROR_STOP=1"
+
+stop_pid() {
+  local pidfile="$1"
+  if [ -f "$pidfile" ]; then
+    local pid
+    pid="$(cat "$pidfile")"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 15); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+    rm -f "$pidfile"
+  fi
+}
+
+case "${1:-}" in
+stop-backend) stop_pid "$ROOT/backend.pid" ;;
+stop-storage) stop_pid "$ROOT/storage.pid"; sleep 1 ;;
+start-storage)
+  if [ ! -f "$ROOT/storage.pid" ] || ! kill -0 "$(cat "$ROOT/storage.pid")" 2>/dev/null; then
+    FAKE_STORAGE_PORT="$STORAGE_PORT" nohup python3 "$SCRIPT_DIR/fake-storage.py" \
+      > "$ROOT/storage.log" 2>&1 < /dev/null &
+    echo $! > "$ROOT/storage.pid"
+    sleep 1
+  fi
+  ;;
+fresh)
+  DB="$2"
+  "$0" stop-backend
+  $PSQL -d postgres -q -c "DROP DATABASE IF EXISTS $DB WITH (FORCE)" -c "CREATE DATABASE $DB" || exit 1
+  $PSQL -d "$DB" -q -c "CREATE OR REPLACE FUNCTION uuid_generate_v4() RETURNS uuid AS \$\$ SELECT gen_random_uuid() \$\$ LANGUAGE sql;" || exit 1
+  "$0" start-backend "$DB"
+  ;;
+dropdb)
+  "$0" stop-backend
+  $PSQL -d postgres -q -c "DROP DATABASE IF EXISTS $2 WITH (FORCE)"
+  ;;
+start-backend)
+  DB="$2"
+  cd "$BACKEND_DIR" || exit 1
+  PORT="$API_PORT" DB_HOST="$DB_HOST" DB_PORT="$DB_PORT" DB_USER="$DB_USER" \
+  DB_PASSWORD="$PGPASSWORD" DB_NAME="$DB" DB_SYNCHRONIZE=true \
+  TZ=Africa/Cairo NODE_ENV=test LOCAL_DEV=true SEED=true \
+  ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 NODE_TLS_REJECT_UNAUTHORIZED=0 \
+  SUPABASE_URL="http://127.0.0.1:$STORAGE_PORT" \
+  SUPABASE_SERVICE_ROLE_KEY="${SUPABASE_SERVICE_ROLE_KEY:-aaa.bbb.ccc}" \
+  NODE_OPTIONS=--max-old-space-size=2048 \
+  nohup node dist/main.js > "$ROOT/backend.log" 2>&1 < /dev/null &
+  echo $! > "$ROOT/backend.pid"
+  for _ in $(seq 1 90); do
+    if curl -sf -m 2 "http://127.0.0.1:$API_PORT/health" >/dev/null 2>&1; then
+      echo "backend up pid=$(cat "$ROOT/backend.pid") db=$DB"
+      exit 0
+    fi
+    if ! kill -0 "$(cat "$ROOT/backend.pid")" 2>/dev/null; then
+      echo "backend died"; tail -n 40 "$ROOT/backend.log"; exit 1
+    fi
+    sleep 2
+  done
+  echo "backend timeout"; tail -n 40 "$ROOT/backend.log"; exit 1
+  ;;
+*)
+  echo "usage: stack.sh fresh|start-backend|stop-backend|start-storage|stop-storage [dbname]" >&2
+  exit 2
+  ;;
+esac
