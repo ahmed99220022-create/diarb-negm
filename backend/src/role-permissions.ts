@@ -266,6 +266,8 @@ export function roleMatrixTickCount(codes: string[]): number {
     orders: 'orders', vendors: 'merchants', merchants: 'merchants',
     categories: 'cats', cats: 'cats', subscriptions: 'subs', subs: 'subs',
     ads: 'ads', bookings: 'bookings', payments: 'payments', marketing: 'marketing',
+    // R2-D501: صف الكوبونات في المصفوفة — خانة «إدارة» وحدها هي الفعّالة.
+    coupons: 'coupons',
   };
   const grant = (dom: string, keys: string[]) => {
     for (const k of keys) ticks.add(`${dom}.${k}`);
@@ -281,7 +283,9 @@ export function roleMatrixTickCount(codes: string[]): number {
     const dom = domMap[parts[0]] || null;
     if (!dom) continue;
     const act = parts[1] || '';
-    if (act === '*' || act === 'manage') grant(dom, ['r', 'w', 'a', 'd']);
+    // R2-D501: coupons.manage خانة واحدة («إدارة») في المصفوفة، لا أربع.
+    if (dom === 'coupons' && act === 'manage') grant(dom, ['m']);
+    else if (act === '*' || act === 'manage') grant(dom, ['r', 'w', 'a', 'd']);
     else if (act === 'view' || act === 'read') grant(dom, ['r']);
     else if (act === 'create' || act === 'edit' || act === 'update' || act === 'write') grant(dom, ['w']);
     else if (act === 'approve') grant(dom, ['a']);
@@ -332,6 +336,9 @@ export function mergeRolePermissionsFromMap(existing: string[], map: unknown): s
   const MATRIX_ACTIONS: ReadonlySet<string> = new Set([
     'view', 'create', 'update', 'approve', 'delete', 'manage',
   ]);
+  const mapKeys = new Set(
+    map && typeof map === 'object' ? Object.keys(map as Record<string, unknown>) : [],
+  );
   const kept = (existing ?? []).filter((c) => {
     if (typeof c !== 'string' || !c.trim()) return false;
     const i = c.lastIndexOf('.');
@@ -341,9 +348,16 @@ export function mergeRolePermissionsFromMap(existing: string[], map: unknown): s
     // قابل للتعبير في الخريطة ⟺ نطاقه من الثمانية ولاحقته فعل
     // مصفوفة — مذكورًا كان في الخريطة أم غائبًا عنها (الغائب
     // يُفرَّغ). غير ذلك لا تستطيع الخريطة لمسه فيُحفظ.
-    const expressible = MATRIX_SERVER_DOMAINS.has(dom)
+    // R2-D501: نطاق مذكور صراحةً في الخريطة (مثل coupons حين يعلّم
+    // المالك خانة «إدارة» أو يلغيها من الشاشة) يُعاد التعبير عنه
+    // كذلك — فالمنح والسحب من المصفوفة يعملان — بينما أي كود نطاقه
+    // غائب عن الخريطة (couriers/reviews/coupons عند حفظ خانة أخرى
+    // من عميل قديم) يُحفظ كما هو ولا يُمسح بصمت أبدًا. وكود كامل
+    // مذكور كمفتاح بذاته (admin.reports…) يُعاد التعبير عنه بخانته.
+    const expressible = (MATRIX_SERVER_DOMAINS.has(dom) || mapKeys.has(dom))
       && MATRIX_ACTIONS.has(suffix);
-    return !expressible;
+    const explicitFullCode = mapKeys.has(c);
+    return !expressible && !explicitFullCode;
   });
   return [...new Set([...kept, ...fresh])].sort();
 }
