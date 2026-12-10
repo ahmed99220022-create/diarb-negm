@@ -3056,10 +3056,10 @@ function w8AddToCart(pid, btn){
   if(_bb && _bb.cat==='gov'){ toast('هذا القسم دليل إرشادي بس — لا بيع فيه.', true); return; }
   /* إعادة الجدولة (2026-12-09): التاجر المقفول (closedStatus.closed)
      ماينفعش الطلب منه — زرار «أضف للسلة» مقفول برسالة واضحة. */
-  if(_bb && _bb.closedStatus && _bb.closedStatus.closed){ toast('المحل مغلق حاليًا — ماينفعش الطلب منه دلوقتي.', true); return; }
+  if(_bb && _bb.closedStatus && _bb.closedStatus.closed){ toast('المحل مقفول دلوقتي — ماينفعش الطلب منه دلوقتي.', true); return; }
   /* أحمد 2026-12-09 (أقسام بلا دفع): السلة للأقسام الستة اللي فيها
      دفع بس — أي منتج تاني (عقارات/سيارات-بيع/حجز/...) مبيتضافش. */
-  if(_bb && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(_bb.cat) === -1){ toast('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط.', true); return; }
+  if(_bb && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(_bb.cat) === -1){ toast('هذا القسم بلا دفع داخل التطبيق — تواصل على طول مع صاحب النشاط.', true); return; }
   if(_bb && _bb.cat==='fashion' && w8SizeOptions(_pp) && !_sz){ toast('اختر المقاس الأول.', true); return; }
   if(role==='customer' && !VENDOR_AS_CUSTOMER && typeof accountActive==='function' && !accountActive()){
     try{ w9GuestCartSave({pid:pid, qty:1, extras:[], extrasTotal:0, note:'', size:_sz||''}); }catch(e){}
@@ -3373,7 +3373,7 @@ function locationUrl(b){
   return 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
 }
 function locationLinkHTML(b){
-  /* Zone-to-zone (2026-12-08): رابط اتجاهات جوجل المسجَّل للنشاط أولًا (directionsUrl من الخادم) — وإلا رابط بحث جوجل مابس كما قبل. */
+  /* Zone-to-zone (2026-12-08): رابط اتجاهات جوجل المسجَّل للنشاط الأول (directionsUrl من الخادم) — وإلا رابط بحث جوجل مابس كما قبل. */
   if(b && b.directionsUrl) return '<a class="btn btn-green btn-sm" href="' + esc(b.directionsUrl) + '" target="_blank" rel="noopener">' + icon('pin') + ' اتجاهات الوصول (جوجل مابس)</a>';
   return '<a class="btn btn-green btn-sm" href="' + esc(locationUrl(b)) + '" target="_blank" rel="noopener">' + icon('pin') + ' الموقع في جوجل مابس</a>';
 }
@@ -3565,7 +3565,7 @@ function bookingHTML(b){
   try{ (W3.resources||[]).forEach(function(r){ if(r.vendorId===b.id && (r.type==='field' || r.type==='outings')) _bkRes = r; }); }catch(e){}
   var _bkAv = (_bkRes && typeof w6ClosedEntry==='function') ? w6ClosedEntry(_bkRes.id, BK.date) : null;
   if(_bkAv && _bkAv.vendorClosed){
-    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('info')+'<span><b>المحل مغلق حاليًا.</b> '+esc(w6ClosedMsg(_bkAv))+'</span></div>';
+    h += '<div class="notice notice-red" style="margin-top:14px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(w6ClosedMsg(_bkAv))+'</span></div>';
     return h;
   }
   h += '<div class="field" style="margin-top:14px"><label>الفترات المتاحة في '+esc(BK.date)+' — تظهر الفترات المتاحة بس، والمحجوزة أو المغلقة غير قابلة للاختيار</label><div class="slot-grid">';
@@ -3708,7 +3708,7 @@ function tableDepositScreen(bizId){
   if(!date || isNaN(guests) || guests<1){ toast('أكمل بيانات الحجز (اليوم وعدد الأشخاص).', true); return; }
   /* إعادة الجدولة (2026-12-09): التاجر المقفول ماينفعش حجز طاولة منه —
      حارس ثانٍ بعد تعطيل الأوقات في w6TableAvail. */
-  if(b && b.closedStatus && b.closedStatus.closed){ toast('المحل مغلق حاليًا' + (b.closedStatus.messageAr ? ' — ' + b.closedStatus.messageAr : ' — ماينفعش الحجز دلوقتي.'), true); return; }
+  if(b && b.closedStatus && b.closedStatus.closed){ toast('المحل مقفول دلوقتي' + (b.closedStatus.messageAr ? ' — ' + b.closedStatus.messageAr : ' — ماينفعش الحجز دلوقتي.'), true); return; }
   try{
     var _tbRes = null; (W3.resources||[]).forEach(function(r){ if(r.vendorId===bizId && r.type==='table') _tbRes = r; });
     var _tbAv = (_tbRes && typeof w6ClosedEntry==='function') ? w6ClosedEntry(_tbRes.id, date) : null;
@@ -5615,7 +5615,7 @@ function vendorPayDetailsTab(b){
      فبيسجّل بيانات الدفع عادي. */
   if(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1 && !(b.cat==='cars' && typeof carsKindOf==='function' && carsKindOf(b)==='rental')){
     return '<section class="card form-card"><h3 style="margin:0 0 4px">بيانات الدفع الخاصة بي</h3>'
-      + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — العميل بيتواصل معاك مباشرة. مفيش بيانات دفع ولا سياسة دفع هنا؛ إيراد المنصة منك اشتراكك/عمولتك حسب تحديد المالك عند الموافقة.</span></div></section>';
+      + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — العميل بيتواصل معاك على طول. مفيش بيانات دفع ولا سياسة دفع هنا؛ إيراد المنصة منك اشتراكك/عمولتك حسب تحديد المالك عند الموافقة.</span></div></section>';
   }
   var enabled = r63EnabledForBiz(b);
   var dig = enabled.filter(function(m){ return m !== 'cash_on_delivery'; });
@@ -5976,7 +5976,7 @@ function saveFieldSettings(){
 }
 /* قسم الخروجات والألعاب — نموذج إنشاء مورد مكان ألعاب للتاجر الذي
    انضم للقسم بلا مورد بعد (على نمط addDoctor): نوع المكان + أسعار
-   نهاري/ليلي + ساعات العمل. الدفع يمشي على سياسة التاجر فقط — لا
+   نهاري/ليلي + ساعات العمل. الدفع يمشي على سياسة التاجر بس — لا
    اختيار لطريقة دفع هنا (السياسة تُضبط من ملف النشاط). */
 function vendorOutingsCreateForm(b){
   var h = '<section class="card form-card"><h3 style="margin:0 0 4px">إنشاء مكان الألعاب <span class="demo-badge">يظهر للعملاء فور إنشائه</span></h3>'
@@ -6335,7 +6335,7 @@ function vendorProducts(b){
       + '<span class="small muted" id="pf-import-filename">لسه ما اخترتش ملف</span>'
       + '<button class="btn btn-green" type="button" onclick="importProductsExcel()">رفع واستيراد المنتجات</button></div>'
       + '<label class="small" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input id="pf-import-dup" type="checkbox" /> إضافة حتى لو الاسم مكرر (من غيرها أي منتج بنفس اسم موجود عندك أو مكرر في الملف هيترفض)</label>'
-      + '<p class="small muted" style="margin:8px 0 0">الحد الأقصى ٥٠٠ منتج و٢ ميجا في المرة الواحدة. القالب فيه ورقة «الشرح والمثال» بتشرح كل عمود.</p>'
+      + '<p class="small muted" style="margin:8px 0 0">الحد الأقصى 500 منتج و2 ميجا في المرة الواحدة. القالب فيه ورقة «الشرح والمثال» بتشرح كل عمود.</p>'
       + (typeof prodImportResultHTML === 'function' ? prodImportResultHTML() : '')
       + '</section>';
   }
@@ -6921,7 +6921,7 @@ function adminSettings(){
       + (__wa.verifyToken ? '<div class="small" style="margin-top:4px">توكن التحقق: <code dir="ltr">'+esc(__wa.verifyToken)+'</code> <button class="btn btn-ghost btn-sm" onclick="waCopyVerifyToken()">نسخ</button></div>' : '')
       + (__wa.activationUrl ? '<div style="margin-top:8px"><button class="btn" onclick="waOpenActivation()">فتح صفحة التفعيل في Meta</button></div>' : '')
       + '</div>' : '')
-    + '<p class="small muted" style="margin:10px 0 0">اكتب الرقم واضغط «تفعيل» — الرقم بيتحفظ تلقائيًا مع الضغطة. أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
+    + '<p class="small muted" style="margin:10px 0 0">اكتب الرقم واضغط «تفعيل» — الرقم بيتحفظ لوحده مع الضغطة. أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
   return h;
 }
 /* R35 (S12-D-02): the local city form is gone — the single
@@ -6951,7 +6951,7 @@ function waRefreshStatus(){
   if(typeof apiGet !== 'function') return;
   apiGet('/admin/whatsapp/status').then(function(st){ if(typeof W4 !== 'undefined' && W4) W4.waStatus = st; try{ render(); }catch(e){} }).catch(function(){ toast('ماقدرناش نحمّل حالة واتساب.', true); });
 }
-/* «اكتب الرقم واضغط تفعيل»: الرقم من الحقل يتحفظ أولًا لو اتغيّر،
+/* «اكتب الرقم واضغط تفعيل»: الرقم من الحقل يتحفظ الأول لو اتغيّر،
    وبعدها تتم ضغطة التفعيل — ضغطة واحدة تكفي، بلا زر «حفظ الرقم»
    منفصل قبلها. */
 function waEnable(){
@@ -12072,7 +12072,7 @@ function docSlotsHTML(d){
      المواعيد؛ والساعات برّه ساعات عمل التاجر معطّلة. */
   var _docAv = (typeof w6ClosedEntry==='function') ? w6ClosedEntry(d.id, date) : null;
   if(_docAv && _docAv.vendorClosed){
-    return '<div class="notice notice-red" style="margin:0">' + icon('info') + '<span><b>المحل مغلق حاليًا.</b> ' + esc(w6ClosedMsg(_docAv)) + '</span></div>';
+    return '<div class="notice notice-red" style="margin:0">' + icon('info') + '<span><b>المحل مقفول دلوقتي.</b> ' + esc(w6ClosedMsg(_docAv)) + '</span></div>';
   }
   var h = '<div class="slot-grid">';
   d.slots.forEach(function(s){
@@ -12479,7 +12479,7 @@ function listingStatusPill(l){
   return '<span class="pill pill-late">مرفوض</span>';
 }
 /* أحمد 2026-12-09 (أرقام للمسجلين بس): النسخة الأولى من listingCard
-   اتحذفت — كانت بتطبع رقم التواصل مباشرة (l.contact) من غير أي
+   اتحذفت — كانت بتطبع رقم التواصل على طول (l.contact) من غير أي
    بوابة؛ النسخة الفعالة (التانية) بتعرض زر «إظهار رقم التواصل»
    اللي بيمر من بوابة trackContact. */
 function listingsExtraHTML(kind){
@@ -17275,11 +17275,11 @@ function toggleFavVendor(id){
     else { var j=S.favVendors.indexOf(id); if(j>-1) S.favVendors.splice(j,1); }
     saveState(); render();
     var b = bizOf(id);
-    toast(adding ? 'أُضيف «'+(b?b.name:'')+'» إلى مفضلتك — يظهر أولًا في الرئيسية وفي قسمه.' : 'أُزيل «'+(b?b.name:'')+'» من مفضلتك.');
+    toast(adding ? 'اتضاف «'+(b?b.name:'')+'» إلى مفضلتك — يظهر الأول في الرئيسية وفي قسمه.' : 'اتشال «'+(b?b.name:'')+'» من مفضلتك.');
   }
   if(typeof accountActive==='function' && accountActive()){
     var p = adding ? apiPost('/favorites', {targetType:'vendor', targetId:id}) : apiDelete('/favorites/vendor/'+encodeURIComponent(id));
-    p.then(apply).catch(function(){ toast('تعذّر حفظ المفضلة — حاول مرة أخرى.', true); });
+    p.then(apply).catch(function(){ toast('ماقدرناش نحفظ المفضلة — حاول مرة أخرى.', true); });
   } else { apply(); }
 }
 function toggleFavProduct(id){
@@ -17290,11 +17290,11 @@ function toggleFavProduct(id){
     else { var j=S.favProducts.indexOf(id); if(j>-1) S.favProducts.splice(j,1); }
     saveState(); render();
     var p = prodOf(id);
-    toast(adding ? 'أُضيف «'+(p?p.name:'')+'» إلى منتجاتك المفضلة — يظهر أولًا.' : 'أُزيل «'+(p?p.name:'')+'» من منتجاتك المفضلة.');
+    toast(adding ? 'اتضاف «'+(p?p.name:'')+'» إلى منتجاتك المفضلة — يظهر الأول.' : 'اتشال «'+(p?p.name:'')+'» من منتجاتك المفضلة.');
   }
   if(typeof accountActive==='function' && accountActive()){
     var q = adding ? apiPost('/favorites', {targetType:'product', targetId:id}) : apiDelete('/favorites/product/'+encodeURIComponent(id));
-    q.then(apply).catch(function(){ toast('تعذّر حفظ المفضلة — حاول مرة أخرى.', true); });
+    q.then(apply).catch(function(){ toast('ماقدرناش نحفظ المفضلة — حاول مرة أخرى.', true); });
   } else { apply(); }
 }
 function favVendorsHTML(){
@@ -17315,11 +17315,11 @@ function favProductsHTML(){
    products (refreshed from the server on open, so an unpin from
    another device shows up). */
 function renderFavoritesTab(){
-  var h = '<div class="sec-head"><h2>مفضلتي ★</h2><span class="line"></span><p>الأنشطة والمنتجات اللي ثبّتها بالنجمة — تظهر أولًا في الرئيسية وفي أقسامها.</p></div>';
+  var h = '<div class="sec-head"><h2>مفضلتي ★</h2><span class="line"></span><p>الأنشطة والمنتجات اللي ثبّتها بالنجمة — تظهر الأول في الرئيسية وفي أقسامها.</p></div>';
   var favBiz = (S.favVendors||[]).map(function(id){ return bizOf(id); }).filter(function(b){ return b && b.active; });
   var favProds = (S.favProducts||[]).map(function(id){ return prodOf(id); }).filter(function(p){ return p && prodVisible(p); });
   if(!favBiz.length && !favProds.length){
-    return h + '<div class="empty">لسه ماعندكش حاجة مفضلة — دوس على ★ في أي نشاط أو منتج عشان يظهر هنا ويظهر أولًا.</div>';
+    return h + '<div class="empty">لسه ماعندكش حاجة مفضلة — دوس على ★ في أي نشاط أو منتج عشان يظهر هنا ويظهر الأول.</div>';
   }
   if(favBiz.length){ h += '<h3>الأنشطة</h3><div class="grid biz-grid">'; favBiz.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
   if(favProds.length){ h += '<h3>المنتجات</h3><div class="grid prod-grid">'; favProds.forEach(function(p){ h += prodCard(p, true); }); h += '</div>'; }
@@ -17348,7 +17348,7 @@ function refreshMyStockWatch(){
    The server notifies once per restock event — repeated restocks
    without a new out-of-stock period never spam. */
 function toggleStockWatch(id){
-  if(!(typeof accountActive==='function' && accountActive())){ toast('سجّل الدخول أولًا ليصلك إشعار عند توفر المنتج.', true); return; }
+  if(!(typeof accountActive==='function' && accountActive())){ toast('سجّل دخولك الأول ليصلك إشعار عند توفر المنتج.', true); return; }
   if(!S.stockWatch) S.stockWatch = [];
   var watching = S.stockWatch.indexOf(id)>-1;
   var p = watching ? apiDelete('/products/'+encodeURIComponent(id)+'/notify-me') : apiPost('/products/'+encodeURIComponent(id)+'/notify-me', {});
@@ -17356,7 +17356,7 @@ function toggleStockWatch(id){
     if(watching){ var j=S.stockWatch.indexOf(id); if(j>-1) S.stockWatch.splice(j,1); toast('ألغينا تنبيه التوفر لهذا المنتج.'); }
     else { S.stockWatch.push(id); toast('تمام — هنبعت لك إشعار أول ما المنتج يرجع متوفر.'); }
     saveState(); render();
-  }).catch(function(err){ toast((err && err.message) || 'تعذّر حفظ التنبيه — حاول مرة أخرى.', true); });
+  }).catch(function(err){ toast((err && err.message) || 'ماقدرناش نحفظ التنبيه — حاول مرة أخرى.', true); });
 }
 function inProgressCardHTML(){
   /* لافتة «طلبك الجاري» لحساب مسجّل دخوله بس، وبفحص userId وقت العرض نفسه —
@@ -18807,7 +18807,7 @@ function w3GeoFillInputs(latId, lngId){
     toast('تم تحديد الموقع — الإحداثيات الآن في الحقلين.');
   }).catch(function(err){ toast(typeof err === 'string' ? err : 'ماقدرناش نحدّد الموقع دلوقتي — حاول مرة تانية.', true); });
 }
-/* Zone-to-zone (2026-12-08): لافتة موقع النشاط في لوحة صاحب النشاط — تظهر فقط حين يكون موقعه ناقصًا (locationComplete===false) مع نموذج حفظ الدبوس (منطقة + إحداثيات + GPS + رابط جوجل مابس لاختيار الدبوس) عبر PATCH /vendors/:id. */
+/* Zone-to-zone (2026-12-08): لافتة موقع النشاط في لوحة صاحب النشاط — تظهر بس حين يكون موقعه ناقصًا (locationComplete===false) مع نموذج حفظ الدبوس (منطقة + إحداثيات + GPS + رابط جوجل مابس لاختيار الدبوس) عبر PATCH /vendors/:id. */
 function w3VendorLocationBannerHTML(b){
   if(!b || b.locationComplete !== false) return '';
   return '<section class="card form-card" style="margin-bottom:14px;border:1.5px solid var(--gold,#c19a3f)"><h3 style="margin:0 0 4px">موقع نشاطك ناقص — حدّد دبوس محلك على الخريطة</h3>'
@@ -18847,7 +18847,7 @@ function w3PickedDeliveryType(bid){
   }catch(e){}
   return 'delivery';
 }
-/* Zone-to-zone (2026-12-08): تبديل توصيل/استلام في نافذة التأكيد — يُعيد طلب عرض السعر لنشاط التوصيل فقط (الاستلام بلا رسوم أصلًا)، ويحدّث ملاحظة كل نشاط وخطوط رسومه. */
+/* Zone-to-zone (2026-12-08): تبديل توصيل/استلام في نافذة التأكيد — يُعيد طلب عرض السعر لنشاط التوصيل بس (الاستلام بلا رسوم أصلًا)، ويحدّث ملاحظة كل نشاط وخطوط رسومه. */
 function w3DeliveryTypeChanged(){
   var ctx = window.__w3checkout;
   if(!ctx) return;
@@ -18894,7 +18894,7 @@ function renderOnboarding(){
       + (obLockCat
           ? '<div class="field"><label for="ob-cat">القسم — حدّده مالك المنصة عند منحك صلاحية النشر</label><input id="ob-cat" type="hidden" value="'+esc(obLockCat)+'" /><div class="notice notice-gold" style="margin:0">'+icon('check')+'<span>قسمك المحدد: <b>'+esc(catOf(obLockCat) ? catOf(obLockCat).name : obLockCat)+'</b> — صلاحية النشر الممنوحة لك خاصة بهذا القسم بس، ونشاطك ومنتجاتك هتظهر فيه. لتغيير القسم تواصل مع إدارة المنصة.</span></div></div>'
           : '<div class="field"><label for="ob-cat">القسم *</label><select id="ob-cat" onchange="OB.d.cat=this.value;obCarsKindToggle(this.value)">'+(S.cats||[]).filter(function(c){ return c.id!=='news'; }).map(function(c){ return '<option value="'+c.id+'"'+(OB.d.cat===c.id ? ' selected' : '')+'>'+esc(c.name)+'</option>'; }).join('')+'</select></div>')
-      + (function(){ var _cc = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0]; var _isCars = !!_cc && OB.d.cat===_cc.id; return '<div class="field" id="ob-carskind-wrap" style="'+(_isCars ? '' : 'display:none')+'"><label for="ob-carskind">نوع نشاط السيارات *</label><select id="ob-carskind">'+obCarsKindOptions(OB.d.carskind || 'used')+'</select><span class="small muted">مستعملة وجديدة وورشة: العميل بيتواصل معاك مباشرة بلا دفع جوه التطبيق (تحت اشتراكك)؛ التأجير: حجز باليوم والعميل بيدفع بطرق الدفع بتاعتك.</span></div>'; })()
+      + (function(){ var _cc = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0]; var _isCars = !!_cc && OB.d.cat===_cc.id; return '<div class="field" id="ob-carskind-wrap" style="'+(_isCars ? '' : 'display:none')+'"><label for="ob-carskind">نوع نشاط السيارات *</label><select id="ob-carskind">'+obCarsKindOptions(OB.d.carskind || 'used')+'</select><span class="small muted">مستعملة وجديدة وورشة: العميل بيتواصل معاك على طول بلا دفع جوه التطبيق (تحت اشتراكك)؛ التأجير: حجز باليوم والعميل بيدفع بطرق الدفع بتاعتك.</span></div>'; })()
       + '<div class="field"><label for="ob-phone">رقم الهاتف *</label><input id="ob-phone" value="'+esc(OB.d.phone)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-area">العنوان / المنطقة *</label><input id="ob-area" value="'+esc(OB.d.area)+'" placeholder="مثال: وسط البلد — شارع النصر" /></div>'
       + '<div class="field"><label for="ob-hours">مواعيد العمل</label><input id="ob-hours" value="'+esc(OB.d.hours)+'" /></div>'
@@ -19184,7 +19184,7 @@ function ownerSellerCatChange(userId, catId){
 }
 function ownerSellerCatsChange(userId, catIds){
   /* أحمد 2026-12-09 (قسم واحد لكل تاجر): المنح قسم واحد بس —
-     التوقيع يستقبل مصفوفة للتوافق، ويُؤخذ أول عنصر فقط. */
+     التوقيع يستقبل مصفوفة للتوافق، ويُؤخذ أول عنصر بس. */
   var u = (typeof W4 !== 'undefined' && W4 && W4.users) ? W4.users[userId] : null;
   if(!u) return;
   var hasSell = (S.businesses || []).some(function(b){ return b.ownerId === userId && b.status === 'approved'; });
@@ -19621,7 +19621,7 @@ var REV_BUY_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
 /* أحمد 2026-12-09 (3 تعديلات + تعديل الصيانة — أقسام بلا دفع):
    الأقسام اللي فيها دفع عميل داخل التطبيق هي الستة اللي فوق بس
    (ORDERABLE_CATS)؛ والأقسام بلا دفع (NO_PAY_CATS) العميل يتواصل
-   فيها مع صاحب النشاط مباشرة — مفيش «أضف للسلة» ولا «اطلب هذه
+   فيها مع صاحب النشاط على طول — مفيش «أضف للسلة» ولا «اطلب هذه
    الخدمة» ولا اختيار طريقة دفع ولا عربون ولا إيصال. السيارات
    (بيع وصيانة) بلا دفع زي العقارات — «حتى الصيانة زيها برده». */
 var ORDERABLE_CATS = ['food','fashion','mobiles','pharmacy','grocery','shops'];
@@ -20309,7 +20309,7 @@ function w8RequestService(pid){
     /* أحمد 2026-12-09 (تعديل الصيانة): صيانة السيارات تواصل بس
        زي البيع — مفيش حجز مدفوع. الزر نفسه مخفي من بطاقة المنتج
        (NO_PAY_CATS)، ودي حماية تانية لو اتفتح من أي مسار تاني. */
-    toast('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط.', true); return;
+    toast('هذا القسم بلا دفع داخل التطبيق — تواصل على طول مع صاحب النشاط.', true); return;
   } else if(b.cat === 'mobiles'){
     /* R35 (D-27): a mobile-repair service opens the date/time picker
        and books like any other service — same pattern as cars. */
@@ -20355,7 +20355,7 @@ function openCarSvcBooking(pid){
   var b = (typeof bizOf === 'function') ? bizOf(p.biz) : null;
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>'+esc(p.name)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+esc(b?b.name:'')+' — السعر <b class="price">'+egp(p.price)+'</b></p>'
-    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — تواصل مباشرة مع صاحب النشاط (اتصال أو واتساب من صفحة النشاط) واتفق معاه على الموعد والسعر.</span></div>'
+    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span>هذا القسم <b>بلا دفع داخل التطبيق</b> — تواصل على طول مع صاحب النشاط (اتصال أو واتساب من صفحة النشاط) واتفق معاه على الموعد والسعر.</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal(); goBiz(\''+p.biz+'\')">تواصل مع صاحب النشاط</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function confirmCarSvcBooking(pid){
@@ -20388,11 +20388,11 @@ function prodCard(p, showBiz){
   /* أحمد 2026-12-09 (أقسام بلا دفع): منتج في قسم بلا دفع (عقارات/
      وظائف/حكومية/مبوبة/أخبار/سيارات بيعًا وصيانةً) أو في قسم حجز
      (ملاعب/أطباء/مناسبات/خروجات/تعليم/خدمات/نقل) مبيتباعش من السلة
-     — العميل يتواصل مع صاحب النشاط مباشرة (والحجز من ويدجت
-     الحجز). بيع السيارات وصيانة السيارات تواصل فقط زي العقارات. */
+     — العميل يتواصل مع صاحب النشاط على طول (والحجز من ويدجت
+     الحجز). بيع السيارات وصيانة السيارات تواصل بس زي العقارات. */
   var isNoPay = !!(b && typeof NO_PAY_CATS !== 'undefined' && NO_PAY_CATS.indexOf(b.cat) > -1);
   var isOrderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
-  var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط مباشرة — هذا القسم بلا دفع داخل التطبيق</span>';
+  var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط على طول — هذا القسم بلا دفع داخل التطبيق</span>';
   var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? (isNoPay ? noPayHtml : '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>') : (!isOrderable ? noPayHtml : (!qtyOut(p) ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>')));  var extraBtns = '';
   /* F32 DISCOVERY — pin/star (same mechanism as the vendor/category
      stars) + «notify me» on an out-of-stock product: one bell tap
@@ -20522,11 +20522,11 @@ function renderBizPage(){
      + '</div>'
      + (b.active ? '' : '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة (بسبب تأخر الاشتراك) — ماينفعش الطلب منه دلوقتي.</span></div>')
      /* إعادة الجدولة (2026-12-09): التاجر المقفول — تنبيه واضح وزرار
-        الحجز/الطلب مقفول برسالة «المحل مغلق حاليًا»، مش بس إخفاء من
+        الحجز/الطلب مقفول برسالة «المحل مقفول دلوقتي»، مش بس إخفاء من
         النتايج (إضافة المنتجات للسلة تتقفل من w8AddToCart، وتأكيد الطلب
         يتقفل من w3SubmitCheckout). */
-     + ((b.closedStatus && b.closedStatus.closed) ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مغلق حاليًا.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>' : '')
-     + (b.cat==='food' && b.active ? '<div class="form-actions" style="margin-top:14px">' + ((b.closedStatus && b.closedStatus.closed) ? '<button class="btn btn-gold" disabled title="المحل مغلق حاليًا">'+icon('clock')+' احجز طاولة — المحل مغلق حاليًا</button>' : '<button class="btn btn-gold" onclick="openTableBooking(\''+b.id+'\')">'+icon('clock')+' احجز طاولة — عربون '+egp(S.settings.tableDeposit)+'</button>') + '</div>' : '')
+     + ((b.closedStatus && b.closedStatus.closed) ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(b.closedStatus.messageAr || 'ماينفعش الطلب منه دلوقتي.')+'</span></div>' : '')
+     + (b.cat==='food' && b.active ? '<div class="form-actions" style="margin-top:14px">' + ((b.closedStatus && b.closedStatus.closed) ? '<button class="btn btn-gold" disabled title="المحل مقفول دلوقتي">'+icon('clock')+' احجز طاولة — المحل مقفول دلوقتي</button>' : '<button class="btn btn-gold" onclick="openTableBooking(\''+b.id+'\')">'+icon('clock')+' احجز طاولة — عربون '+egp(S.settings.tableDeposit)+'</button>') + '</div>' : '')
      + (b.cat==='doctors' && b.active ? '<div class="form-actions" style="margin-top:14px"><button class="btn btn-gold" onclick="goCat(\'doctors\')">'+icon('med')+' احجز موعدًا وادفع الكشف أونلاين — من دليل الأطباء</button></div>' : '')
      + '</div></section>';
   /* حجز الملعب / حجز مكان الألعاب: نفس الشبكة (bookingHTML) — العنوان
@@ -20545,7 +20545,7 @@ function renderBizPage(){
   h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b) : '');
   return h;
 }
-/* ---------- F32 DISCOVERY: «الأقرب ليك أولًا» (nearest-first) ----
+/* ---------- F32 DISCOVERY: «الأقرب ليك الأول» (nearest-first) ----
    NEAR_SORT is session-only (like mapZoneFilter): the customer opts
    in per visit. GPS mode shares the browser location once (the
    server sorts by haversine distance from the vendor's REGISTERED
@@ -20573,15 +20573,15 @@ function nearSortControlHTML(){
   var mode = (NEAR_SORT && NEAR_SORT.mode) || 'default';
   var h = '<section class="card form-card" style="margin-bottom:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">';
   if(mode==='default'){
-    h += '<button class="btn btn-green btn-sm" onclick="applyNearSortGPS()">'+icon('pin')+' الأقرب ليك أولًا</button>';
+    h += '<button class="btn btn-green btn-sm" onclick="applyNearSortGPS()">'+icon('pin')+' الأقرب ليك الأول</button>';
     h += '<span class="small muted">رتّب الأنشطة حسب المسافة من مكانك — أو اختر منطقتك:</span>';
     h += nearZoneSelectHTML();
   } else if(mode==='gps'){
-    h += '<span class="small"><b>مرتّبة بالأقرب ليك أولًا</b> — حسب موقعك الحالي (مسافة تقريبية بخط مستقيم من موقع النشاط المسجل).</span>';
+    h += '<span class="small"><b>مرتّبة بالأقرب ليك الأول</b> — حسب موقعك الحالي (مسافة تقريبية بخط مستقيم من موقع النشاط المسجل).</span>';
     h += '<button class="btn btn-ghost btn-sm" onclick="clearNearSort()">إلغاء الترتيب</button>';
     h += nearZoneSelectHTML();
   } else {
-    h += '<span class="small"><b>الموقع غير متاح — مرتّبة حسب منطقتك «'+esc(NEAR_SORT.area||'')+'»</b> (الأنشطة في منطقتك أولًا).</span>';
+    h += '<span class="small"><b>الموقع غير متاح — مرتّبة حسب منطقتك «'+esc(NEAR_SORT.area||'')+'»</b> (الأنشطة في منطقتك الأول).</span>';
     h += '<button class="btn btn-ghost btn-sm" onclick="clearNearSort()">إلغاء الترتيب</button>';
     h += nearZoneSelectHTML();
   }
@@ -20592,9 +20592,9 @@ function applyNearSortGPS(){
   navigator.geolocation.getCurrentPosition(function(pos){
     NEAR_SORT = {mode:'gps', lat: pos.coords.latitude, lng: pos.coords.longitude, area:null};
     refreshServerVendors().then(function(){ render(); });
-    toast('مرتّبة بالأقرب ليك أولًا — حسب موقعك الحالي.');
+    toast('مرتّبة بالأقرب ليك الأول — حسب موقعك الحالي.');
   }, function(){
-    applyNearZoneFallback('تعذّر تحديد موقعك — مرتّبة حسب منطقتك بدلًا من ذلك.');
+    applyNearZoneFallback('ماقدرناش نحدد موقعك — مرتّبة حسب منطقتك بدلًا من ذلك.');
   }, {timeout: 8000});
 }
 function applyNearZoneFallback(msg){
@@ -22557,7 +22557,7 @@ function adminComm(){
     + '<div class="form-grid" style="margin-top:14px">'
     + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'"'+(_cmLoading?' disabled placeholder="جاري تحميل النسبة الحالية…"':'')+' /></div>'
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveCommSettings()"'+(_cmLoading?' disabled title="جاري تحميل النسبة الحالية من المنصة"':'')+'>'+(_cmLoading?'جاري تحميل النسبة الحالية…':'حفظ النسبة العامة')+'</button></div>'
-    + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+(totalComm!==null?egp(Math.round(totalComm*100)/100):(_finErr?'تعذّر تحميل الرقم من المنصة':'…'))+'</b></div>'
+    + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+(totalComm!==null?egp(Math.round(totalComm*100)/100):(_finErr?'ماقدرناش نحمّل الرقم من المنصة':'…'))+'</b></div>'
     + '</section>';
   h += '<div class="sec-head"><h2>اشتراك وعمولة كل نشاط — اعتماد المالك</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
@@ -22577,7 +22577,7 @@ function adminComm(){
   try{ var _ws = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_ws && _ws.data){ wfinSalesLoaded = true; wfinSales = _ws.data.byProduct || []; } else if(_ws && _ws.err){ wfinSalesErr = String(_ws.err); } }catch(e){}
   if(!wfinSalesLoaded && wfinSalesErr){
     /* فشل التقرير (مهلة/429/5xx/انقطاع): رسالة خطأ واضحة وزر
-       إعادة محاولة — ممنوع إعادة الطلب تلقائيًا من جوه الرسم.
+       إعادة محاولة — ممنوع إعادة الطلب لوحده من جوه الرسم.
        النسخة القديمة كانت تنادي wfinLoad بلا شرط مع كل render،
        وwfinRerender يعيد الرسم عند كل فشل، فتلفّ الحلقة للأبد:
        «جاري تحميل…» أبدي وطلبات متلاحقة تُبقي 429 حيًا. */
@@ -22677,7 +22677,7 @@ function dnActivationCardHTML(b){
   } else if(pt){
     var amt = Number(pt.amountMonthly) || 0;
     var comm = Number(pt.commissionPercent) || 0;
-    h += '<h3 style="margin:0 0 6px">' + (st === 'paused_terms' ? 'نشاطك واقف مؤقتًا' : 'وافق على شروط نشاطك عشان تشتغل') + '</h3>'
+    h += '<h3 style="margin:0 0 6px">' + (st === 'paused_terms' ? 'نشاطك واقف دلوقتي' : 'وافق على شروط نشاطك عشان تشتغل') + '</h3>'
       + '<p style="margin:0 0 8px">'
       + (amt > 0 ? 'الاشتراك الشهري: <b>' + egp(amt) + '</b>. ' : '')
       + (comm > 0 ? 'عمولة الشراء الأونلاين: <b>' + comm + '%</b> بتتسدد نهاية كل شهر. ' : '')
@@ -23741,7 +23741,7 @@ function carsExtraHTML(){
     + chip('new', 'جديدة', counts['new'])
     + chip('rental', 'للتأجير', counts.rental)
     + chip('workshop', 'ورش صيانة', counts.workshop)
-    + '</div><small class="muted">مستعملة وجديدة: تواصل مباشرة مع المعرض بلا دفع جوه التطبيق. للتأجير: حجز باليوم والدفع بطرق مكتب التأجير. ورش صيانة: تواصل مباشرة مع الورشة.</small></div></section>';
+    + '</div><small class="muted">مستعملة وجديدة: تواصل على طول مع المعرض بلا دفع جوه التطبيق. للتأجير: حجز باليوم والدفع بطرق مكتب التأجير. ورش صيانة: تواصل على طول مع الورشة.</small></div></section>';
   var f = CARS_KIND_FILTER;
   if(f==='rental'){
     /* التأجير: العربيات نفسها (موارد) بسعر اليوم + زر حجز — مكاتب
@@ -23761,7 +23761,7 @@ function carsExtraHTML(){
     }
   } else if(f==='workshop'){
     /* الورشة: خدماتها (منتجات kind='service') + تنبيه التواصل المباشر. */
-    h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>ورش الصيانة بتعلن عن نفسها هنا — تواصل مع الورشة مباشرة (بلا دفع جوه التطبيق)؛ الأسعار أدناه استرشادية من الورشة نفسها.</span></div>';
+    h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>ورش الصيانة بتعلن عن نفسها هنا — تواصل مع الورشة على طول (بلا دفع جوه التطبيق)؛ الأسعار أدناه استرشادية من الورشة نفسها.</span></div>';
     var wsIds = {}; carVendors.filter(function(b){ return carsKindOf(b)==='workshop'; }).forEach(function(b){ wsIds[b.id]=1; });
     var wsProds = (S.products||[]).filter(function(p){ return wsIds[p.biz] && prodVisible(p); });
     if(!wsProds.length) h += '<div class="empty">لا توجد خدمات صيانة معروضة دلوقتي.</div>';
@@ -25000,7 +25000,7 @@ finishOnboarding = function(){
          المالك يقدر يغيّره بعدين عند الاعتماد/من لوحته. */
       var _carsCatNv = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0];
       if(_carsCatNv && OB.d.cat === _carsCatNv.id && OB.d.carskind) _nvBody.carsKind = OB.d.carskind;
-      /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل فقط عند وجود رابط. */
+      /* R56 (F8, D-V1b-1): صورة النشاط المرفوعة — تُرسَل بس عند وجود رابط. */
       if(vendorImgUrl) _nvBody.imageUrl = vendorImgUrl;
       dnCreatePost('/vendors', _nvBody).then(function(nv){        if(nv && nv.id) upsertBizFromServer(nv);
         /* R18: منتجات الإعداد تُنشر على النشاط المنشأ توًا في هذا الفرع أيضًا —
@@ -26843,13 +26843,13 @@ placeOrder = function(){
   if(!S.cart.length) return;
   if(guardCustomerAction('إتمام الطلب')) return;
   var addr = selectedCheckoutAddress() || defaultAddress();
-  /* Zone-to-zone (2026-12-08): بلا عنوان يُفتح التأكيد للاستلام من المحل فقط — التوصيل لأي نشاط ما زال يحتاج عنوانًا عند التأكيد (انظر w3SubmitCheckout)؛ وبلا عنوان لا تُطلب رسوم قبل اختيار طريقة الاستلام. */
+  /* Zone-to-zone (2026-12-08): بلا عنوان يُفتح التأكيد للاستلام من المحل بس — التوصيل لأي نشاط ما زال يحتاج عنوانًا عند التأكيد (انظر w3SubmitCheckout)؛ وبلا عنوان لا تُطلب رسوم قبل اختيار طريقة الاستلام. */
   var groups = {};
   S.cart.forEach(function(c){ var p = prodOf(c.pid); if(!p) return; (groups[p.biz] = groups[p.biz] || []).push({p:p, c:c}); });
   var bizIds = Object.keys(groups);
   if(!bizIds.length) return;
   /* إعادة الجدولة (2026-12-09): أي نشاط مقفول في السلة يقفل زرار
-     تأكيد الطلب برسالة «المحل مغلق حاليًا» (والحارس في
+     تأكيد الطلب برسالة «المحل مقفول دلوقتي» (والحارس في
      w3SubmitCheckout يمنع التأكيد برضه لو اتقفل بعد فتح النافذة). */
   var _closedBizNames = bizIds.map(function(bid){ var _b = bizOf(bid); return (_b && _b.closedStatus && _b.closedStatus.closed) ? (_b.name || '') : ''; }).filter(function(n){ return !!n; });
   if(!w3IsAuthed()){ toast('سجّل دخولك الأول لإتمام الطلب.', true); return; }
@@ -26892,8 +26892,8 @@ placeOrder = function(){
       + '<div class="kv"><span>إجمالي ما تحوّله لأصحاب الأنشطة (أونلاين)</span><b class="price" id="w3-grand-online">'+egp(Math.max(0, cartSubtotal() - couponDiscount()))+'</b></div>'
       + '<div class="kv"><span>إجمالي أجرة التوصيل — كاش لمسؤول التوصيل عند التسليم</span><b class="price" id="w3-grand-cod">'+w3GrandCodText()+'</b></div>'
       + '<p class="small muted" style="margin:6px 0 0">تدفع أونلاين فلوس كل صاحب نشاط لوحده، وتدفع أجرة التوصيل كاش لمسؤول التوصيل لما يوصّل لك الطلب.</p></section>'
-      + (_closedBizNames.length ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مغلق حاليًا:</b> '+esc(_closedBizNames.join('، '))+' — ماينفعش الطلب منه دلوقتي. شيل منتجاته من السلة لإتمام باقي طلبك.</span></div>' : '')
-      + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+(_closedBizNames.length ? ' disabled title="المحل مغلق حاليًا"' : ((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جاري تحميل رسوم التوصيل من المنصة…"'))+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
+      + (_closedBizNames.length ? '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span><b>المحل مقفول دلوقتي:</b> '+esc(_closedBizNames.join('، '))+' — ماينفعش الطلب منه دلوقتي. شيل منتجاته من السلة لإتمام باقي طلبك.</span></div>' : '')
+      + '<div class="form-actions"><button class="btn btn-green" id="w3-confirm-btn" onclick="w3SubmitCheckout()"'+(_closedBizNames.length ? ' disabled title="المحل مقفول دلوقتي"' : ((window.__w3feeQuote || window.__w3feeFailed) ? '' : ' disabled title="جاري تحميل رسوم التوصيل من المنصة…"'))+'>تأكيد الطلبات — إنشاء الطلبات على المنصة</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
     window.__w3checkout = {groups:groups, bizIds:bizIds, addr:addr};
     openModal(h);
   }).catch(function(e){
@@ -26926,7 +26926,7 @@ function w3SubmitCheckout(){
   /* إعادة الجدولة (2026-12-09): حارس ثانٍ — نشاط اتقفل بعد فتح نافذة
      التأكيد لا يُنشأ له طلب. */
   var _closedSubmit = (ctx.bizIds||[]).filter(function(bid){ var _b = bizOf(bid); return _b && _b.closedStatus && _b.closedStatus.closed; });
-  if(_closedSubmit.length){ var _nm = _closedSubmit.map(function(bid){ return (bizOf(bid)||{}).name || ''; }).filter(function(n){ return !!n; }).join('، '); toast('المحل مغلق حاليًا' + (_nm ? ' — «'+_nm+'»' : '') + ' — ماينفعش الطلب منه دلوقتي.', true); return; }
+  if(_closedSubmit.length){ var _nm = _closedSubmit.map(function(bid){ return (bizOf(bid)||{}).name || ''; }).filter(function(n){ return !!n; }).join('، '); toast('المحل مقفول دلوقتي' + (_nm ? ' — «'+_nm+'»' : '') + ' — ماينفعش الطلب منه دلوقتي.', true); return; }
   /* R35 (D-56/D6): لا تأكيد قبل وصول عرض رسوم المنصة أو ظهور
      الاحتياطي المحلي الموسوم عند فشل الطلب — الزر نفسه معطّل حتى
      ذلك الحين، وهذا حارس ثانٍ لمن وصل هنا بأي طريق آخر. */
@@ -26967,9 +26967,9 @@ function w3SubmitCheckout(){
         if(g.c.size) notesParts.push(g.p.name+': المقاس '+g.c.size);
       });
       return chain.then(function(serverAddrId){
-        /* Zone-to-zone (2026-12-08): الاستلام من المحل بلا عنوان توصيل أصلًا — فحص العنوان للتوصيل فقط. */
+        /* Zone-to-zone (2026-12-08): الاستلام من المحل بلا عنوان توصيل أصلًا — فحص العنوان للتوصيل بس. */
         var isPickup = w3PickedDeliveryType(bid)==='pickup';
-        /* R35 (D-56/D1): إن تعذّر تثبيت العنوان على المنصة فلا طلب
+        /* R35 (D-56/D1): إن ماقدرناش نثبّت العنوان على المنصة فلا طلب
            بلا عنوان — يسجَّل فشل هذا النشاط بدل إرسال طلب بلا
            addressId يرفضه الخادم أو يصل بلا عنوان توصيل. */
         if(!isPickup && !serverAddrId){ failed.push({biz:bid, err:'ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.'}); return; }
@@ -27888,7 +27888,7 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
          عمله — الحجز يتوقف هنا برسالة عربية قبل أي إنشاء (الخادم
          بيرفض برضه، والواجهة للتوضيح). */
       if(av && av.vendorClosed){
-        toast(av.vendorClosedMessageAr || 'المحل مغلق حاليًا', true);
+        toast(av.vendorClosedMessageAr || 'المحل مقفول دلوقتي', true);
         if(onDone) onDone();
         return;
       }
@@ -31116,7 +31116,7 @@ function w4SubRow(b){
     + (revHasComm(w2Model) ? (' — عمولة الشراء: ' + comm + '%' + w2CommOwedTxt) : '')
     + (_paidUntil ? (' — <b>شغال لحد ' + w4ShortDate(_paidUntil) + '</b>') : '')
     + (_firstBlocked ? ' — <b>صلاحيات التاجر واقفة لحد ما يكمل الموافقة/الدفع</b>' : '')
-    + (function(){ var st = (sub && sub.activationState) || b.activationState || 'active'; var te = (sub && sub.trialEndsAt) || b.trialEndsAt; if(st === 'trial') return ' — <b>فترة تجربة لحد ' + w4ShortDate(te) + '</b>'; if(st === 'pending_agreement') return ' — <b>مستني موافقة التاجر على الشروط</b>'; if(st === 'pending_payment') return ' — <b>وافق ومستني الدفع وتأكيد الاستلام</b>'; if(st === 'paused_terms') return ' — <b>واقف مؤقتًا لحد ما يوافق/يدفع</b>'; return ''; })()
+    + (function(){ var st = (sub && sub.activationState) || b.activationState || 'active'; var te = (sub && sub.trialEndsAt) || b.trialEndsAt; if(st === 'trial') return ' — <b>فترة تجربة لحد ' + w4ShortDate(te) + '</b>'; if(st === 'pending_agreement') return ' — <b>مستني موافقة التاجر على الشروط</b>'; if(st === 'pending_payment') return ' — <b>وافق ومستني الدفع وتأكيد الاستلام</b>'; if(st === 'paused_terms') return ' — <b>واقف دلوقتي لحد ما يوافق/يدفع</b>'; return ''; })()
     + '</span>' + _ownStmtsHTML + '</div>'
     + '<div class="row-actions">'
     + revModelChoiceHTML('w4', b.id, w2Model, revIsBookingCat(b.cat))
@@ -35478,7 +35478,7 @@ function mineUnifiedHTML(){
     });
   };
 
-  /* ---------- تفعيل حساب بانتظار التفعيل (مالك المنصة فقط) — R48 ---------- */
+  /* ---------- تفعيل حساب بانتظار التفعيل (مالك المنصة بس) — R48 ---------- */
   /* The missing control behind the 2026-12-04 live blocker: with
      outbound mail suspended no activation code can reach a new email
      customer, so the owner vouches for the account by hand from the
@@ -35794,7 +35794,7 @@ function w6HHMMToMin(s){
 }
 function w6ClosedMsg(entry){
   if(entry && entry.vendorClosedMessageAr) return entry.vendorClosedMessageAr;
-  return 'المحل مغلق حاليًا.';
+  return 'المحل مقفول دلوقتي.';
 }
 /* هل الساعة (رقم صحيح، 24) برّه ساعات عمل التاجر من رد التوافر؟ بلا
    vendorWorkingHours لا تقييد — ساعات المورد نفسه هي الحكم. */
@@ -35971,7 +35971,7 @@ function w6TableAvail(bizId){
       var _tbMsg = document.getElementById('tb-closed-msg');
       if(entry.vendorClosed){
         for(var ci = 0; ci < sel.options.length; ci++){ sel.options[ci].disabled = true; }
-        if(_tbMsg) _tbMsg.innerHTML = '<div class="notice notice-red" style="margin-top:10px">'+icon('info')+'<span><b>المحل مغلق حاليًا.</b> '+esc(w6ClosedMsg(entry))+'</span></div>';
+        if(_tbMsg) _tbMsg.innerHTML = '<div class="notice notice-red" style="margin-top:10px">'+icon('info')+'<span><b>المحل مقفول دلوقتي.</b> '+esc(w6ClosedMsg(entry))+'</span></div>';
         return;
       }
       if(_tbMsg) _tbMsg.innerHTML = '';
@@ -40176,7 +40176,7 @@ function adminOrdersBookings(){
   var h = '<p class="muted" style="margin-top:0">كل الطلبات والحجوزات المسجلة على المنصة — نفس بيانات مركز العمليات والمنصة. المسح هنا نهائي وماينفعش التراجع عنه، وهو لمالك المنصة بس.</p>'
     + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-ob-q">بحث داخل الطلبات والحجوزات</label><input id="w45-ob-q" placeholder="ابحث برقم الطلب/الحجز أو اسم العميل أو النشاط…" oninput="w45FilterCards(this)" /></div></section>';
   /* الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): تظهر للمالك +
-     الموظفين الحاملين stale_orders.cancel فقط — مخفية تمامًا
+     الموظفين الحاملين stale_orders.cancel بس — مخفية تمامًا
      لغيرهم (لا زر ولا قسم ولا صف). */
   if(((typeof w4IsOwner === 'function') && w4IsOwner()) || ((typeof w4HasSrvPerm === 'function') && w4HasSrvPerm('stale_orders.cancel'))){
     if(typeof wStaleLoad === 'function') wStaleLoad();
@@ -42097,7 +42097,7 @@ function w14ReportsDetailsHTML(r){
   });
   h += '</tbody><tfoot><tr><td colspan="4"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td><td><b>' + egp(tot.pendingOwed) + '</b></td></tr></tfoot></table></div>';
   (function(){ var _c = {subscription: 0, commission: 0, both: 0}; rows.forEach(function(_rw){ var _bb2 = null; try{ if(_rw.vendorId) _bb2 = bizOf(_rw.vendorId); }catch(e){} var _mm = revNormModel(_rw.revenueModel || (_bb2 ? bizRevenueModel(_bb2) : 'subscription')); _c[_mm] = (_c[_mm] || 0) + 1; }); h += '<p class="small muted" style="margin:8px 0 0">حسب نموذج الإيراد: اشتراك بس <b>' + _c.subscription + '</b> نشاط — عمولة بس <b>' + _c.commission + '</b> — الاتنين <b>' + _c.both + '</b>.</p>'; })();
-  h += '<p class="small muted" style="margin:8px 0 0">«إجمالي قيمة الطلبات» هو قيمة الطلبات والحجوزات غير الملغاة بما فيها غير المدفوعة — الإيراد القانوني هو المدفوع فقط (بطاقات المدفوع في تقرير الإيراد). «مستحق معلّق» طلبات استرداد لسه بلا قرار — سطر مستقل، غير محسوبة في المستردات.</p>';
+  h += '<p class="small muted" style="margin:8px 0 0">«إجمالي قيمة الطلبات» هو قيمة الطلبات والحجوزات غير الملغاة بما فيها غير المدفوعة — الإيراد القانوني هو المدفوع بس (بطاقات المدفوع في تقرير الإيراد). «مستحق معلّق» طلبات استرداد لسه بلا قرار — سطر مستقل، غير محسوبة في المستردات.</p>';
   if(!rows.length) h += '<div class="empty" style="margin-top:10px">لا توجد بيانات مطابقة للفلاتر</div>';
   return h;
 }
@@ -44460,7 +44460,7 @@ function importProductsExcel(){
     toast('نوع الملف مش مدعوم — ارفع ملف Excel ‏(.xlsx) أو CSV بس.', true); return;
   }
   if(file.size > 2 * 1024 * 1024){
-    toast('الملف كبير أوي — الحد الأقصى ٢ ميجا. قسّم المنتجات على ملفات أصغر.', true); return;
+    toast('الملف كبير أوي — الحد الأقصى 2 ميجا. قسّم المنتجات على ملفات أصغر.', true); return;
   }
   if(window.__importingProducts) return;
   window.__importingProducts = true;

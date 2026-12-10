@@ -57,10 +57,10 @@ describe('WhatsApp toggle — frontend pins', () => {
     expect(HTML).toContain("apiGet('/admin/whatsapp/status')");
   });
 
-  it('«اكتب الرقم واضغط تفعيل»: زر التفعيل يحفظ الرقم من الحقل أولًا', () => {
+  it('«اكتب الرقم واضغط تفعيل»: زر التفعيل يحفظ الرقم من الحقل الأول', () => {
     expect(HTML).toContain('«اكتب الرقم واضغط تفعيل»');
-    expect(HTML).toContain('الرقم من الحقل يتحفظ أولًا لو اتغيّر');
-    expect(HTML).toContain('الرقم بيتحفظ تلقائيًا مع الضغطة');
+    expect(HTML).toContain('الرقم من الحقل يتحفظ الأول لو اتغيّر');
+    expect(HTML).toContain('الرقم بيتحفظ لوحده مع الضغطة');
   });
 
   it('بيانات الربط في Meta ظاهرة: webhook + توكن التحقق + رابط التفعيل', () => {

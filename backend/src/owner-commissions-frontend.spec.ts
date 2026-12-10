@@ -100,7 +100,7 @@ describe('owner commissions tab — loading + ghost toast', () => {
     expect(r.sandbox.__html).toContain('ماقدرناش نحمّل أرقام المبيعات من المنصة');
     expect(r.sandbox.__html).toContain('إعادة المحاولة');
     expect(r.sandbox.__html).not.toContain('جاري تحميل أرقام المبيعات');
-    expect(r.sandbox.__html).toContain('تعذّر تحميل الرقم من المنصة');
+    expect(r.sandbox.__html).toContain('ماقدرناش نحمّل الرقم من المنصة');
     expect(r.toasts).toEqual([]);
   });
 

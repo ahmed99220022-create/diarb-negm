@@ -43,8 +43,8 @@ describe('F32 discovery — frontend pins', () => {
     expect(HTML).toContain("apiGet('/favorites')");
   });
 
-  it('nearest-first: the «الأقرب ليك أولًا» control + zone picker + GPS fallback wording', () => {
-    expect(HTML).toContain('الأقرب ليك أولًا');
+  it('nearest-first: the «الأقرب ليك الأول» control + zone picker + GPS fallback wording', () => {
+    expect(HTML).toContain('الأقرب ليك الأول');
     expect(HTML).toContain('function applyNearSortGPS()');
     expect(HTML).toContain('function applyNearZone(area)');
     expect(HTML).toContain('function clearNearSort()');
