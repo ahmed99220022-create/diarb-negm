@@ -2,6 +2,7 @@
 import {
   initialActivationState, activationPowersOn, dueActivationTransition,
   stateAfterAgreement, termsDetailsAr, PendingTerms, feeEffectiveDateError,
+  normalizePendingTerms,
 } from './vendor-activation';
 
 const pt = (over: Partial<PendingTerms>): PendingTerms => ({
@@ -107,5 +108,57 @@ describe('R1-D304 تاريخ تنفيذ الرسوم', () => {
   it('الفاسد/غير الحقيقي مرفوض', () => {
     expect(feeEffectiveDateError('', '2026-12-10')).toBeTruthy();
     expect(feeEffectiveDateError('2026-02-31', '2026-01-01')).toContain('مش تاريخ حقيقي');
+  });
+});
+
+describe('R4-D420 تغيير رسوم إلى 0/0 يسري مباشرة', () => {
+  const zeroChange = (over: Partial<PendingTerms> = {}) => pt({
+    kind: 'fee_change', amountMonthly: 0, commissionPercent: 0,
+    effectiveDate: '2027-01-01', agreedAt: null, paidConfirmedAt: null, ...over,
+  });
+  it('تاريخه وصل بلا موافقة: تطبيق مباشر لا وقف (شغال/واقف/معلّق)', () => {
+    for (const state of ['active', 'trial', 'paused_terms', 'pending_agreement', 'pending_payment']) {
+      expect(dueActivationTransition({
+        state, trialEndsAt: null, pendingTerms: zeroChange(), today: '2027-01-01',
+      })).toBe('apply_fee_change');
+      expect(dueActivationTransition({
+        state, trialEndsAt: null, pendingTerms: zeroChange(), today: '2027-02-15',
+      })).toBe('apply_fee_change');
+    }
+  });
+  it('قبل تاريخه: لا انتقال (القديم سارٍ لحد السريان)', () => {
+    expect(dueActivationTransition({
+      state: 'active', trialEndsAt: null, pendingTerms: zeroChange(), today: '2026-12-31',
+    })).toBeNull();
+  });
+  it('مكوّن واحد صفر والآخر >0: مسار الموافقة/الوقف كما كان', () => {
+    expect(dueActivationTransition({
+      state: 'active', trialEndsAt: null, today: '2027-01-01',
+      pendingTerms: zeroChange({ commissionPercent: 10 }),
+    })).toBe('fee_change_pause');
+    expect(dueActivationTransition({
+      state: 'active', trialEndsAt: null, today: '2027-01-01',
+      pendingTerms: zeroChange({ amountMonthly: 300 }),
+    })).toBe('fee_change_pause');
+  });
+  it('رفع من 0/0 لمكوّن >0 بلا موافقة: وقف (الموافقة تعود)', () => {
+    expect(dueActivationTransition({
+      state: 'active', trialEndsAt: null, today: '2027-01-01',
+      pendingTerms: pt({ kind: 'fee_change', amountMonthly: 0, commissionPercent: 5, effectiveDate: '2027-01-01' }),
+    })).toBe('fee_change_pause');
+  });
+  it('انتهاء تجربة 0/0 سليم كما كان (ضابط لا يُمس)', () => {
+    expect(dueActivationTransition({
+      state: 'trial', trialEndsAt: '2026-12-17',
+      pendingTerms: pt({ kind: 'trial' }), today: '2026-12-18',
+    })).toBe('trial_expired_active');
+  });
+  it('علامة الإشعار الإعلامي الواحد تُحفظ في التطبيع', () => {
+    const p = normalizePendingTerms({
+      kind: 'fee_change', amountMonthly: 0, commissionPercent: 0,
+      effectiveDate: '2027-01-01', zeroFeeNotifiedAt: '2026-12-11T00:00:00.000Z',
+    });
+    expect(p?.zeroFeeNotifiedAt).toBe('2026-12-11T00:00:00.000Z');
+    expect(normalizePendingTerms({ kind: 'fee_change' })?.zeroFeeNotifiedAt).toBeNull();
   });
 });

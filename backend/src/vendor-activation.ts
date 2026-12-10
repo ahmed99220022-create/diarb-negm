@@ -23,6 +23,11 @@ export interface PendingTerms {
   agreedAt: string | null;
   paidConfirmedAt: string | null;
   pausedNotifiedAt?: string | null;
+  // R4-D420: تغيير رسوم إلى 0/0 أُشعر إعلاميًا عند إنشائه —
+  // التطبيق عند تاريخ السريان صامت (إشعار واحد إجمالًا).
+  // غيابه على شروط صفر قديمة (قبل الإصلاح) يعني إن الإشعار
+  // الإعلامي لسه ما اتبعتش، فيتبعت عند التطبيق.
+  zeroFeeNotifiedAt?: string | null;
 }
 
 export function normalizePendingTerms(raw: unknown): PendingTerms | null {
@@ -37,6 +42,7 @@ export function normalizePendingTerms(raw: unknown): PendingTerms | null {
     agreedAt: r.agreedAt ? String(r.agreedAt) : null,
     paidConfirmedAt: r.paidConfirmedAt ? String(r.paidConfirmedAt) : null,
     pausedNotifiedAt: r.pausedNotifiedAt ? String(r.pausedNotifiedAt) : null,
+    zeroFeeNotifiedAt: r.zeroFeeNotifiedAt ? String(r.zeroFeeNotifiedAt) : null,
   };
 }
 
@@ -79,6 +85,9 @@ export function activationPowersOn(
  *  - رسوم جديدة تاريخ تنفيذها وصل ولسه ما اكتملتش (موافقة/دفع)
  *    والتاجر كان شغال -> paused_terms.
  *  - رسوم جديدة اكتملت وتاريخها وصل -> 'apply_fee_change'.
+ *  - R4-D420: رسوم جديدة نتيجتها 0/0 تاريخها وصل -> تطبيق
+ *    مباشر بلا agreedAt وبلا وقف (مفيش التزام يُوافق عليه،
+ *    نفس منطق الاعتماد 0/0 وانتهاء التجربة 0/0 السليمين).
  *  null = مفيش انتقال. */
 export function dueActivationTransition(input: {
   state: string | null | undefined;
@@ -94,6 +103,9 @@ export function dueActivationTransition(input: {
     return 'trial_expired_paused';
   }
   if (p?.kind === 'fee_change' && p.effectiveDate && today >= p.effectiveDate) {
+    // R4-D420: صفر/صفر يسري مباشرة عند تاريخه — لا بوابة موافقة
+    // ولا fee_change_pause، والنشاط الواقف على شروط يرجع مفعّلًا.
+    if (termsAreZero(p)) return 'apply_fee_change';
     const completed = !!p.agreedAt && (p.amountMonthly <= 0 || !!p.paidConfirmedAt);
     if (completed) return 'apply_fee_change';
     if (state === 'active' || state === 'trial') return 'fee_change_pause';

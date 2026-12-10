@@ -22843,15 +22843,18 @@ function dnActivationCardHTML(b){
   var pt = a.pendingTerms || b.pendingTerms || null;
   var h = '<section class="card form-card" style="max-width:720px;margin-bottom:14px">';
   if(st === 'trial'){
-    h += '<h3 style="margin:0 0 6px">انت في فترة تجربة 🎉</h3><p style="margin:0">صلاحياتك كاملة لحد <b>' + w4ShortDate(a.trialEndsAt || b.trialEndsAt) + '</b>، ومفيش رسوم على أيام التجربة. بعدها هنبعتلك تفاصيل الشروط وتضغط «موافق» وتكمل.</p>';
+    var trialZero = pt && (Number(pt.amountMonthly) || 0) <= 0 && (Number(pt.commissionPercent) || 0) <= 0;
+    h += '<h3 style="margin:0 0 6px">انت في فترة تجربة 🎉</h3><p style="margin:0">صلاحياتك كاملة لحد <b>' + w4ShortDate(a.trialEndsAt || b.trialEndsAt) + '</b>، ومفيش رسوم على أيام التجربة. ' + (trialZero ? 'وبعدها حسابك يكمل مفعّل على طول من غير موافقة ولا دفع.' : 'بعدها هنبعتلك تفاصيل الشروط وتضغط «موافق» وتكمل.') + '</p>';
   } else if(pt){
     var amt = Number(pt.amountMonthly) || 0;
     var comm = Number(pt.commissionPercent) || 0;
-    h += '<h3 style="margin:0 0 6px">' + (st === 'paused_terms' ? 'نشاطك واقف دلوقتي' : 'وافق على شروط نشاطك عشان تشتغل') + '</h3>'
+    /* R4-D420: رسوم صفر معلّقة تسري مباشرة — لا عنوان موافقة ولا زرها */
+    var zeroPt = amt <= 0 && comm <= 0;
+    h += '<h3 style="margin:0 0 6px">' + (st === 'paused_terms' ? 'نشاطك واقف دلوقتي' : (zeroPt ? 'رسوم نشاطك هتبقى صفر' : 'وافق على شروط نشاطك عشان تشتغل')) + '</h3>'
       + '<p style="margin:0 0 8px">'
       + (amt > 0 ? 'الاشتراك الشهري: <b>' + egp(amt) + '</b>. ' : '')
       + (comm > 0 ? 'عمولة الشراء الأونلاين: <b>' + comm + '%</b> بتتسدد نهاية كل شهر. ' : '')
-      + (amt <= 0 && comm <= 0 ? 'مفيش رسوم عليك. ' : '')
+      + (zeroPt ? 'مفيش رسوم عليك، ومش محتاج توافق ولا تدفع حاجة — هتسري مباشرة. ' : '')
       + (pt.effectiveDate ? 'التطبيق من يوم <b>' + w4ShortDate(pt.effectiveDate) + '</b>. ' : '')
       + (a.needsAgreement ? 'اضغط «موافق» وصلاحياتك ' + (amt > 0 ? 'تتفتح بعد الدفع وتأكيد المالك «تم الاستلام».' : 'تتفتح على طول.') : '')
       + (a.needsPayment ? 'ادفع الاشتراك وابعت رقم الإيصال أو صورته، وبعد ما المالك يضغط «تم الاستلام» تتفتح صلاحياتك.' : '')

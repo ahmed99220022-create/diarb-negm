@@ -4313,7 +4313,9 @@ export class PeopleService {
     const p = normalizePendingTerms(v.pendingTerms);
     const today = dayStr(new Date())!;
     const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today, v.status);
-    const needsAgreement = !!p && !p.agreedAt && v.activationState !== 'active';
+    // R4-D420: رسوم 0/0 المعلّقة لا تحتاج موافقة أبدًا — تسري
+    // مباشرة عند تاريخها، فلا زر «موافق» ولا بوابة كامنة.
+    const needsAgreement = !!p && !p.agreedAt && !termsAreZero(p) && v.activationState !== 'active';
     const needsPayment = !!p && p.amountMonthly > 0 && !p.paidConfirmedAt
       && (v.activationState === 'pending_payment' || v.activationState === 'paused_terms');
     return {
@@ -4348,12 +4350,26 @@ export class PeopleService {
       v.pendingTerms = null;
       v.trialEndsAt = null;
       await this.vendors.save(v);
-      await this.notify(v.ownerId, 'vendor_terms_applied', 'اتطبقت الرسوم الجديدة',
-        `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
-      await this.notifyTeamPaymentsView(v, 'vendor_terms_applied', 'اتطبقت الرسوم الجديدة',
-        `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
+      // R4-D420: صفر/صفر إشعاره الإعلامي الواحد اتبعت عند إنشاء
+      // التغيير (zeroFeeNotifiedAt) فالتطبيق صامت — لا إشعار
+      // ثانٍ. شروط صفر قديمة من قبل الإصلاح بلا العلامة: صاحبها
+      // أخذ طلب موافقة زمان، فيأخذ الإعلامي الصحيح عند التطبيق.
+      const zeroAlreadyNotified = termsAreZero(p) && !!p.zeroFeeNotifiedAt;
+      if (!zeroAlreadyNotified) {
+        const zero = termsAreZero(p);
+        await this.notify(v.ownerId, 'vendor_terms_applied',
+          zero ? 'رسوم نشاطك بقت صفر' : 'اتطبقت الرسوم الجديدة',
+          zero
+            ? `بدأ تطبيق رسوم صفر على نشاط «${v.nameAr}» من النهاردة — من غير اشتراك ولا عمولة، ومش محتاج توافق ولا تدفع حاجة.`
+            : `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
+          { vendorId: v.id, senderName: 'مالك المنصة' });
+        await this.notifyTeamPaymentsView(v, 'vendor_terms_applied',
+          zero ? 'رسوم نشاطكم بقت صفر' : 'اتطبقت الرسوم الجديدة',
+          zero
+            ? `بدأ تطبيق رسوم صفر على نشاط «${v.nameAr}» من النهاردة — من غير اشتراك ولا عمولة.`
+            : `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
+          { vendorId: v.id, senderName: 'مالك المنصة' });
+      }
       await this.audit.save(this.audit.create({
         action: 'vendor.fee_change_applied', resourceType: 'vendor', resourceId: v.id,
         details: { vendorId: v.id, ...p },
@@ -4525,8 +4541,15 @@ export class PeopleService {
     let v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== user.id) throw new ForbiddenException('صاحب النشاط بس هو اللي يوافق على شروطه');
+    const beforeP = normalizePendingTerms(v.pendingTerms);
     v = await this.applyDueActivationTransition(v);
     const p = normalizePendingTerms(v.pendingTerms);
+    // R4-D420: ضغطة «موافق» قديمة/زائدة على رسوم 0/0 لا تصنع
+    // بوابة ولا إشعارًا — لو التاريخ وصل اتطبقت خلاص في الفحص
+    // الكسول فوق، ولو لسه مستقبلي تسري في تاريخها مباشرة.
+    if (beforeP?.kind === 'fee_change' && termsAreZero(beforeP) && (!p || termsAreZero(p))) {
+      return this.vendorActivationView(v.id, user);
+    }
     if (!p) throw new ConflictException('مفيش شروط معلّقة مستنية موافقتك');
     if (p.agreedAt && v.activationState !== 'trial') {
       return this.vendorActivationView(v.id, user);
@@ -4641,7 +4664,9 @@ export class PeopleService {
    *  إشعار للتاجر بالتفاصيل وامتى هيبتدي التطبيق، ونفس التدفق
    *  (تفاصيل -> «موافق» -> دفع/إيصال/«تم الاستلام» لو اشتراك > 0).
    *  اللي ما يكملش لحد تاريخ التنفيذ نشاطه يقف مؤقتًا (مش يتمسح)
-   *  لحد ما يكمل، والمالك يقدر يتدخل (تجربة/تفعيل يدوي). */
+   *  لحد ما يكمل، والمالك يقدر يتدخل (تجربة/تفعيل يدوي).
+   *  R4-D420: نتيجة 0/0 استثناء — تطبيق مباشر عند التاريخ
+   *  بإشعار إعلامي واحد، بلا موافقة وبلا وقف. */
   async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
   }) {
@@ -4698,9 +4723,17 @@ export class PeopleService {
       },
     });
     if (noopError) throw new BadRequestException(noopError);
+    // R4-D420: نتيجة 0/0 تسري مباشرة عند تاريخها بلا «موافق»
+    // وبلا وقف — الإشعار إعلامي واحد عند الإنشاء (نمط تغييرات
+    // الرسوم القائم: الإشعار الأول عند الإنشاء)، والتطبيق عند
+    // السريان صامت بعلامة zeroFeeNotifiedAt. فحص D501 فوق يسبق
+    // دائمًا: صفر-من-صفر/فارغ/مماثل مرفوض بلا أثر، و"" كالغياب
+    // فلا تصفير صامت من حقول فاضية.
+    const zeroFees = termsAreZero({ amountMonthly, commissionPercent });
     const p: PendingTerms = {
       kind: 'fee_change', amountMonthly, commissionPercent, revenueModel,
       effectiveDate, agreedAt: null, paidConfirmedAt: null,
+      zeroFeeNotifiedAt: zeroFees ? new Date().toISOString() : null,
     };
     v.pendingTerms = p as unknown as Record<string, unknown>;
     v.termsAgreedAt = null;
@@ -4708,18 +4741,31 @@ export class PeopleService {
     // أو الواقف أصلًا يفضل على حالته بالشروط الجديدة.
     if (v.activationState === 'trial') v.activationState = 'active';
     await this.vendors.save(v);
-    await this.notify(v.ownerId, 'vendor_fee_change', 'رسوم جديدة لنشاطك — راجعها واضغط موافق',
-      `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
-      { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' });
-    await this.notifyTeamPaymentsView(v, 'vendor_fee_change', 'رسوم جديدة لنشاطكم',
-      `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)} من ${effectiveDate} — مستنية موافقة صاحب النشاط.`,
-      { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' });
+    if (zeroFees) {
+      const today = dayStr(new Date())!;
+      const startsToday = effectiveDate <= today;
+      await this.notify(v.ownerId, 'vendor_fee_change',
+        startsToday ? 'رسوم نشاطك بقت صفر' : 'رسوم نشاطك هتبقى صفر',
+        `حدّد المالك رسوم نشاط «${v.nameAr}» صفرًا — من غير اشتراك ولا عمولة — ${startsToday ? 'من النهاردة' : `وهتبتدي من ${effectiveDate}`}. مش محتاج تضغط «موافق» ولا تدفع حاجة، والرسوم دي هتسري مباشرة${v.activationState === 'active' ? ' ونشاطك مش هيقف بسببها' : ' وبوابة موافقة الشروط مش هتقف في طريق نشاطك'}.`,
+        { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_fee_change',
+        startsToday ? 'رسوم نشاطكم بقت صفر' : 'رسوم نشاطكم هتبقى صفر',
+        `حدّد المالك رسوم نشاط «${v.nameAr}» صفرًا — من غير اشتراك ولا عمولة — ${startsToday ? 'من النهاردة' : `من ${effectiveDate}`}. هتسري مباشرة من غير موافقة ولا دفع.`,
+        { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' });
+    } else {
+      await this.notify(v.ownerId, 'vendor_fee_change', 'رسوم جديدة لنشاطك — راجعها واضغط موافق',
+        `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)}، وهتبتدي من ${effectiveDate}. اضغط «موافق»${amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال قبل التاريخ ده' : ''} عشان نشاطك يكمل من غير وقف — لو ما كملتش لحد ${effectiveDate} النشاط هيقف مؤقتًا لحد ما تكمل.`,
+        { vendorId: v.id, amountMonthly, commissionPercent, effectiveDate, senderName: 'مالك المنصة' });
+      await this.notifyTeamPaymentsView(v, 'vendor_fee_change', 'رسوم جديدة لنشاطكم',
+        `حدّد المالك رسوم جديدة لنشاط «${v.nameAr}»: ${termsDetailsAr(p)} من ${effectiveDate} — مستنية موافقة صاحب النشاط.`,
+        { vendorId: v.id, effectiveDate, senderName: 'مالك المنصة' });
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.fee_change_requested', resourceType: 'vendor', resourceId: v.id,
       details: { vendorId: v.id, ...p },
     }));
-    // تاريخ تنفيذ النهاردة أو عدى والتاجر شغال: الوقف يسري فورًا
-    // لو ما كملش (الانتقال الكسول هيطبقه في أول فحص).
+    // تاريخ تنفيذ النهاردة: الانتقال الكسول يسري فورًا — وقف لو
+    // ما كملش، أو تطبيق مباشر صامت لو الرسوم 0/0 (R4-D420).
     const fresh = await this.vendors.findOne({ where: { id: v.id } });
     if (fresh) await this.applyDueActivationTransition(fresh);
     return this.vendorActivationView(v.id);
@@ -4809,7 +4855,11 @@ export class PeopleService {
     // «pending» يعدّي هنا لعقد تجهيز الكتالوج قبل الاعتماد
     // (R21 D1) — بوابة حالة التفعيل تحت هي الحكم له.
     const p = normalizePendingTerms(v.pendingTerms);
-    const msg = v.activationState === 'pending_agreement'
+    // R4-D420: صفر مستقبلي على نشاط واقف — لا موافقة مطلوبة،
+    // التفعيل عند تاريخ السريان مباشرة (المستحق اتطبق فوق).
+    const msg = p?.kind === 'fee_change' && termsAreZero(p)
+      ? `نشاط «${v.nameAr}» واقف مؤقتًا — رسومه هتبقى صفر من ${p.effectiveDate ?? ''} وهيتفعّل وقتها مباشرة من غير موافقة ولا دفع.`
+      : v.activationState === 'pending_agreement'
       ? `راجع شروط نشاط «${v.nameAr}» (${p ? termsDetailsAr(p) : ''}) واضغط «موافق» الأول — قبل الموافقة مفيش صلاحيات تاجر.`
       : v.activationState === 'pending_payment'
         ? `وافقت على الشروط — ادفع اشتراك نشاط «${v.nameAr}» (${p?.amountMonthly ?? ''} جنيه) وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل.`
