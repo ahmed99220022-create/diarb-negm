@@ -3088,6 +3088,10 @@ export class CommissionStatement {
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'partial' | 'paid';
   /** لحظة تصعيد التأخير للمالك/المفوَّض (null = لم يُصعَّد بعد). */
   @Column({ type: 'timestamptz', nullable: true }) escalatedAt?: Date | null;
+  /** R3-D129 — آخر يوم أُرسل فيه تذكير الاستحقاق ('YYYY-MM-DD')؛
+   *  مطالبة ذرّية عليه تمنع تذكيرين في اليوم نفسه تحت التزامن.
+   *  يُنشئه synchronize؛ وهجرة SQL للتشغيل الحي. */
+  @Column({ type: 'varchar', length: 10, nullable: true }) lastRemindedOn?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }

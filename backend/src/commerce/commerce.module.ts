@@ -55,6 +55,7 @@ import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayS
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
+import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
 /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
  *  منطق الإغلاق على مستوى التاجر (دوام/إجازات) من open-now. */
@@ -1805,14 +1806,29 @@ export class CommerceService {
     // بعدها. مهمة مجموعة NEAR تنضم لمهمة قائمة فتحتفظ بreadyAt الأصلية.
     const prepMinutes = Math.max(0, Number(vendor.prepMinutes ?? 30) || 0);
     const pickupWindowMinutes = Math.max(0, Number(vendor.pickupWindowMinutes ?? 30) || 0);
-    const _r16delivery = await this.deliveries.save(this.deliveries.create({
-      orderId: o.id, status: 'pending',
-      fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
-      groupOrderIds: [o.id],
-      pickupAddress: vendor.nameAr, deliveryAddress, deliveryPhone,
-      readyAt: new Date(Date.now() + prepMinutes * 60000),
-      prepMinutes, pickupWindowMinutes,
-    }));
+    // R3-D301 — deliveries("orderId") is unique: a concurrent confirm
+    // that already created the task must never surface as a bare 500
+    // here. The loser returns the winner's row and notifies nobody
+    // (the winner's notifications already fired).
+    let _r16delivery: Delivery;
+    try {
+      _r16delivery = await this.deliveries.save(this.deliveries.create({
+        orderId: o.id, status: 'pending',
+        fee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+        groupOrderIds: [o.id],
+        pickupAddress: vendor.nameAr, deliveryAddress, deliveryPhone,
+        readyAt: new Date(Date.now() + prepMinutes * 60000),
+        prepMinutes, pickupWindowMinutes,
+      }));
+    } catch (e) {
+      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+        ?? (e as { code?: string }).code;
+      if (e instanceof QueryFailedError && code === '23505') {
+        const existing = await this.deliveries.findOne({ where: { orderId: o.id } });
+        if (existing) return existing;
+      }
+      throw e;
+    }
     // Fix round 16 (R-33): a new delivery task notified nobody — the
     // owner only learned of it from the pool. Named notification to the
     // admins (customer + merchant in body AND data, B-03 style). A
@@ -3447,6 +3463,11 @@ export class CommerceService {
   }
 
   async confirmPayment(orderId: string, user: AuthedUser, idempotencyKey?: string) {
+    // R3 F1a — serialised per order (see receipt-atomicity.ts).
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.confirmPaymentLocked(contended, orderId, user, idempotencyKey));
+  }
+  private async confirmPaymentLocked(contended: boolean, orderId: string, user: AuthedUser, idempotencyKey?: string) {
     if (idempotencyKey) {
       const prior = await this.idem.findOne({ where: { kind: 'payment_confirmation', idempotencyKey } });
       if (prior) {
@@ -3465,12 +3486,14 @@ export class CommerceService {
     }
     if (actorKind !== 'admin') await this.people.assertVendorActivated(v.id);
     if (o.status !== 'awaiting_payment_confirmation') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
     // Fix round 15 (R-30) — no receipt, no confirm: the vendor may
     // only confirm a payment the customer actually evidenced with a
     // submitted receipt (number + method + amount).
     if (o.receiptStatus !== 'pending') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('No pending receipt for this order — the customer must submit a payment receipt first (POST /orders/:id/receipt)');
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
@@ -3480,6 +3503,12 @@ export class CommerceService {
     // (the vendor confirming payment confirms whatever receipt is
     // waiting); the receipt path is canonical, this endpoint is its
     // alias with the same receipt requirement (fix round 15, R-30).
+    // R3 F1a — conditional claim: only the request that flips
+    // awaiting+pending → confirmed runs the side effects below.
+    const claim = await this.orders.update(
+      { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
+      { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt ?? undefined });
+    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
     await this.markOrderReceiptConfirmed(o, user);
     await this.orders.save(o);
     if (idempotencyKey) {
@@ -3526,6 +3555,11 @@ export class CommerceService {
   }
 
   async setOrderStatus(orderId: string, user: AuthedUser, status: string, opts: { force?: boolean; prepMinutes?: unknown; reason?: string } = {}) {
+    // R3 F1a (D128) — cancel-vs-confirm serialised per order.
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.setOrderStatusLocked(contended, orderId, user, status, opts));
+  }
+  private async setOrderStatusLocked(contended: boolean, orderId: string, user: AuthedUser, status: string, opts: { force?: boolean; prepMinutes?: unknown; reason?: string } = {}) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -3580,6 +3614,19 @@ export class CommerceService {
       }));
     }
     const statusBefore = o.status;
+    // R3-D128 — a cancelled order is terminal: a racing PATCH
+    // 'confirmed' must never resurrect it (it did, silently, when
+    // the cancel landed first). PATCH cancelled→cancelled stays the
+    // documented idempotent 200 sequentially; a contended duplicate
+    // transition (confirm/cancel burst) is a clear Arabic 409.
+    if (statusBefore === 'cancelled' && status !== 'cancelled') {
+      throw new ConflictException(RECEIPT_CONFLICT_AR.orderCancelled);
+    }
+    if (contended && status === statusBefore && (status === 'confirmed' || status === 'cancelled')) {
+      throw new ConflictException(status === 'cancelled'
+        ? RECEIPT_CONFLICT_AR.orderAlreadyCancelled
+        : RECEIPT_CONFLICT_AR.orderAlreadyConfirmed);
+    }
     // التوفير الجزئي §7 — مينفعش يجهز من غير ما يبلّغ العميل الأول:
     // طلب فيه عرض جزئي معلّق لا يتحول لـ preparing حتى يقرر العميل
     // (قبول أو رفض)؛ وإلا جهّز التاجر أصنافًا العميل لسه مقررش فيها.
@@ -3613,7 +3660,10 @@ export class CommerceService {
       dispatched: patchCancelDispatched,
     }) : null;
     o.status = status as Order['status'];
-    await this.orders.save(o);
+    // R3 F1a — conditional claim on the pre-state.
+    const statusClaim = await this.orders.update(
+      { id: o.id, status: statusBefore }, { status: status as Order['status'] });
+    if (!statusClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
     // Fix round 21 (Z3): a vendor/owner PATCH that sets the order to
     // 'cancelled' is also a cancellation — the reserved stock comes
     // back. Only from a live status: a delivered order never returns
@@ -4001,6 +4051,11 @@ export class CommerceService {
   }
 
   async cancelOrder(orderId: string, user: AuthedUser, reason?: string) {
+    // R3 F1a (D128) — serialised against confirm/reject/status.
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.cancelOrderLocked(contended, orderId, user, reason));
+  }
+  private async cancelOrderLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -4017,7 +4072,7 @@ export class CommerceService {
     if (isStaffCancel && o.paymentStatus === 'paid' && !(reason ?? '').trim()) {
       throw new BadRequestException('السبب إجباري عند إلغاء طلب مدفوع — اكتب ليه الطلب اتلغى');
     }
-    return this.doCancelOrder(o, user, reason, { autoApprove: isStaffCancel });
+    return this.doCancelOrder(o, user, reason, { autoApprove: isStaffCancel, contended });
   }
 
   /** Fix round 14 (notes 4–7/15/18) — the business refuses a PAID order
@@ -4026,6 +4081,10 @@ export class CommerceService {
    *  creates. Only the business itself (or the owner) can refuse; the
    *  customer path is cancelOrder above. */
   async rejectOrder(orderId: string, user: AuthedUser, reason?: string) {
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.rejectOrderLocked(contended, orderId, user, reason));
+  }
+  private async rejectOrderLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -4034,7 +4093,7 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('Only the business can refuse its order');
     }
-    return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true, autoApprove: true });
+    return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true, autoApprove: true, contended });
   }
 
   /** Fix round 21 (Z3) — return an order's reserved stock. Idempotent:
@@ -4073,8 +4132,13 @@ export class CommerceService {
    *  cancelled with zero refund anywhere). The response carries the
    *  refund (amount + rule + request) so the customer sees immediately
    *  where his money went. */
-  private async doCancelOrder(o: Order, user: AuthedUser, reason?: string, opts: { vendorRefused?: boolean; autoApprove?: boolean } = {}) {
-    if (['delivered', 'cancelled'].includes(o.status)) throw new BadRequestException(`Order already ${o.status}`);
+  private async doCancelOrder(o: Order, user: AuthedUser, reason?: string, opts: { vendorRefused?: boolean; autoApprove?: boolean; contended?: boolean } = {}) {
+    if (['delivered', 'cancelled'].includes(o.status)) {
+      if (opts.contended && o.status === 'cancelled') {
+        throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyCancelled);
+      }
+      throw new BadRequestException(`Order already ${o.status}`);
+    }
     // «اطلب أي حاجة»: الإلغاء قبل الشراء بس — بعد ما المندوب يدفع
     // من جيبه (purchaseAmount متسجل) الإلغاء ممنوع، وإلا العميل
     // يلغي والمندوب يفضل بالحاجة على حسابه.
@@ -4104,7 +4168,14 @@ export class CommerceService {
     // الطلب كاملًا (الإلغاء هنا يلغي الطلب كله دائمًا — مش جزئي)،
     // يُعرض جنب الطلب مع السبب (cancelledByName في presentOrder).
     o.cancelledBy = user.id;
-    await this.orders.save(o);
+    // R3 F1a — conditional claim on the pre-cancel status: a racing
+    // transition that already moved the order makes this cancel a
+    // clear Arabic 409 instead of a silent overwrite / 500.
+    const cancelClaim = await this.orders.update(
+      { id: o.id, status: statusBefore },
+      { status: 'cancelled', cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
+        ...(o.cancelReason !== undefined ? { cancelReason: o.cancelReason } : {}) });
+    if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
     // Fix round 21 (Z3): cancelling returns the reserved stock — BOTH
     // paths reserve it at placement (paid orders and COD orders alike),
     // so both get it back here. The guard in restoreOrderStock makes a
@@ -4853,6 +4924,14 @@ export class CommerceService {
    *  paymentStatus='receipt_submitted' + receiptStatus='pending' so
    *  the vendor knows to check and start preparation/delivery. */
   async submitOrderReceipt(orderId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
+    // R3 F1a (D116) — serialised per order AND per (method, reference).
+    const norm = typeof b?.receiptNumber === 'string' ? normalizeReceiptRef(b.receiptNumber) : null;
+    const keys = [`order:${orderId}`];
+    if (norm && typeof b?.method === 'string') keys.push(`receipt-ref:${b.method}:${norm}`);
+    return runReceiptSerialized(keys,
+      (contended) => this.submitOrderReceiptLocked(contended, orderId, user, b));
+  }
+  private async submitOrderReceiptLocked(contended: boolean, orderId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
 
@@ -4908,8 +4987,13 @@ export class CommerceService {
       const sameNumber = !!input.receiptNumber && !!pending.receiptNumber
         && normalizeReceiptRef(input.receiptNumber) === normalizeReceiptRef(pending.receiptNumber);
       const samePhotoOnly = !input.receiptNumber && !pending.receiptNumber;
-      if (sameNumber || samePhotoOnly) return this.presentOrderLoaded(o);
-      throw new ConflictException('A receipt is already waiting for vendor confirmation for this order');
+      // R3-D116 — a CONCURRENT duplicate submit is one acceptance +
+      // Arabic 409s; only a sequential re-submit stays idempotent.
+      if (sameNumber || samePhotoOnly) {
+        if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.receiptAlreadySubmitted);
+        return this.presentOrderLoaded(o);
+      }
+      throw new ConflictException('في إيصال معلّق بانتظار تأكيد التاجر على الطلب ده — استنى القرار عليه الأول');
     }
     // S4 — the number must not already evidence another order or
     // booking (pending or confirmed) under the SAME method; a
@@ -5153,6 +5237,13 @@ export class CommerceService {
   }
 
   async submitBookingReceipt(bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
+    const norm = typeof b?.receiptNumber === 'string' ? normalizeReceiptRef(b.receiptNumber) : null;
+    const keys = [`booking:${bookingId}`];
+    if (norm && typeof b?.method === 'string') keys.push(`receipt-ref:${b.method}:${norm}`);
+    return runReceiptSerialized(keys,
+      (contended) => this.submitBookingReceiptLocked(contended, bookingId, user, b));
+  }
+  private async submitBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const input = this.validateReceiptInput(b);
@@ -5207,8 +5298,11 @@ export class CommerceService {
       const sameNumber = !!input.receiptNumber && !!pending.receiptNumber
         && normalizeReceiptRef(input.receiptNumber) === normalizeReceiptRef(pending.receiptNumber);
       const samePhotoOnly = !input.receiptNumber && !pending.receiptNumber;
-      if (sameNumber || samePhotoOnly) return this.presentBookingLoaded(bk);
-      throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+      if (sameNumber || samePhotoOnly) {
+        if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.receiptAlreadySubmitted);
+        return this.presentBookingLoaded(bk);
+      }
+      throw new ConflictException('في إيصال معلّق بانتظار تأكيد التاجر على الحجز ده — استنى القرار عليه الأول');
     }
     // S4 — per-method normalised uniqueness (rejected frees the number
     // for the SAME customer only) + soft cross-method warning + photo
@@ -5303,6 +5397,11 @@ export class CommerceService {
    *  confirmed. Idempotent replay: an already-confirmed order returns
    *  as-is. */
   async confirmOrderReceipt(orderId: string, user: AuthedUser) {
+    // R3 F1a (D114/D115/D301) — one winner, contended losers 409.
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.confirmOrderReceiptLocked(contended, orderId, user));
+  }
+  private async confirmOrderReceiptLocked(contended: boolean, orderId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -5313,6 +5412,9 @@ export class CommerceService {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (o.paymentStatus === 'paid' && o.receiptStatus === 'confirmed') {
+      // R3 F1a — concurrent duplicate confirm: Arabic 409. A
+      // sequential replay (nothing in flight) stays idempotent.
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyConfirmed);
       // Fix round 15 (R-30) — heal a legacy row whose receipt was
       // confirmed before the booking/order status flipped (the old
       // mark-paid path confirmed receipts without confirming the
@@ -5330,16 +5432,23 @@ export class CommerceService {
     // heal branch above, so a paid + receipt-confirmed legacy row
     // that is still awaiting still heals to confirmed.
     if (o.status !== 'awaiting_payment_confirmation') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
     if (o.receiptStatus !== 'pending') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('No pending receipt for this order');
     }
     o.status = 'confirmed'; o.paymentStatus = 'paid';
     if (!o.paidAt) o.paidAt = new Date();
+    // R3 F1a — conditional claim (multi-instance backstop).
+    const claim = await this.orders.update(
+      { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
+      { status: 'confirmed', paymentStatus: 'paid', paidAt: o.paidAt });
+    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
     await this.markOrderReceiptConfirmed(o, user);
     await this.orders.save(o);
     await this.orders.manager.save(OrderStatusHistory, {
@@ -5374,6 +5483,10 @@ export class CommerceService {
    *  customer's 2-flag / 3-lock rule), 'unclear' (unreadable photo),
    *  'wrong_amount', 'wrong_number', 'other'. Only 'fake' strikes. */
   async rejectOrderReceipt(orderId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.rejectOrderReceiptLocked(contended, orderId, user, reason, reasonCode));
+  }
+  private async rejectOrderReceiptLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
@@ -5390,14 +5503,20 @@ export class CommerceService {
     // on a terminal record. Strict gate — orders have no staged-payment
     // flow. Mirrors confirmPayment (:1929).
     if (o.status !== 'awaiting_payment_confirmation') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException(`Order is ${o.status}, not awaiting payment confirmation`);
     }
     if (o.receiptStatus !== 'pending') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
       throw new BadRequestException('No pending receipt for this order');
     }
     o.receiptStatus = 'rejected';
     o.paymentStatus = 'awaiting_payment_confirmation';
-    await this.orders.save(o);
+    // R3 F1a — conditional claim: confirm-vs-reject has one winner.
+    const claim = await this.orders.update(
+      { id: o.id, status: 'awaiting_payment_confirmation', receiptStatus: 'pending' },
+      { receiptStatus: 'rejected', paymentStatus: 'awaiting_payment_confirmation' });
+    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
     await this.receipts.update(
       { kind: 'order', orderId: o.id, status: 'pending' },
       reason ? { status: 'rejected', rejectReason: reason } : { status: 'rejected' },
@@ -5502,6 +5621,11 @@ export class CommerceService {
    *  receipt — the booking becomes confirmed (preparation / the
    *  appointment starts). Idempotent replay returns as-is. */
   async confirmBookingReceipt(bookingId: string, user: AuthedUser) {
+    // R3 F1a (D127/D402) — one winner, one notification set.
+    return runReceiptSerialized([`booking:${bookingId}`],
+      (contended) => this.confirmBookingReceiptLocked(contended, bookingId, user));
+  }
+  private async confirmBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
@@ -5513,6 +5637,7 @@ export class CommerceService {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (b.paymentStatus === 'paid' && b.receiptStatus === 'confirmed') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
       // Fix round 15 (R-30) — heal a legacy row whose receipt was
       // confirmed before the booking status flipped (the old
       // mark-paid path confirmed receipts without confirming the
@@ -5540,12 +5665,14 @@ export class CommerceService {
     const bkConfirmable = b.status === 'awaiting_payment_confirmation'
       || (b.status === 'confirmed' && (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid'));
     if (!bkConfirmable) {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException(`Booking is ${b.status}`);
     }
     // Fix round 15 (R-30) — the gate is the pending receipt alone: a
     // booking declared paid via mark-paid carries paymentStatus 'paid'
     // with a PENDING receipt, and its receipt must be confirmable here.
     if (b.receiptStatus !== 'pending') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException('No pending receipt for this booking');
     }
     // R35-HALLS (D-02): staged deposit — the confirmed receipt moves
@@ -5554,7 +5681,16 @@ export class CommerceService {
     const crVendorId = await this.vendorIdForBooking(b);
     const crVendor = crVendorId ? await this.vendors.findOne({ where: { id: crVendorId } }) : null;
     this.stageConfirmedReceipt(b, crResource, crVendor);
-    await this.bookings.save(b);
+    // R3 F1a — conditional claim on the pending receipt: the staged
+    // money moves exactly once even across processes.
+    const claim = await this.bookings.update(
+      { id: b.id, receiptStatus: 'pending' },
+      { status: b.status, paymentStatus: b.paymentStatus, receiptStatus: b.receiptStatus,
+        receiptConfirmedAt: b.receiptConfirmedAt ?? undefined, paidAt: b.paidAt ?? undefined,
+        paidAmount: b.paidAmount, paidOnlineAmount: b.paidOnlineAmount, depositPaid: b.depositPaid,
+        ...(b.balancePaidMethod ? { balancePaidMethod: b.balancePaidMethod } : {}),
+        ...(b.balancePaidAt ? { balancePaidAt: b.balancePaidAt } : {}) });
+    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.receipts.update(
       { kind: 'booking', bookingId: b.id, status: 'pending' },
       { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
@@ -5581,6 +5717,10 @@ export class CommerceService {
    *  S4b — `reasonCode` 'fake' counts a strike (see
    *  rejectOrderReceipt). */
   async rejectBookingReceipt(bookingId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
+    return runReceiptSerialized([`booking:${bookingId}`],
+      (contended) => this.rejectBookingReceiptLocked(contended, bookingId, user, reason, reasonCode));
+  }
+  private async rejectBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
@@ -5606,14 +5746,19 @@ export class CommerceService {
     if (!(b.status === 'awaiting_payment_confirmation' ||
       (b.status === 'confirmed' &&
         (b.paymentStatus === 'receipt_submitted' || b.paymentStatus === 'partially_paid')))) {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException(`Booking is ${b.status}`);
     }
     if (b.receiptStatus !== 'pending') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException('No pending receipt for this booking');
     }
     b.receiptStatus = 'rejected';
     b.paymentStatus = 'awaiting_payment_confirmation';
-    await this.bookings.save(b);
+    const claim = await this.bookings.update(
+      { id: b.id, receiptStatus: 'pending' },
+      { receiptStatus: 'rejected', paymentStatus: 'awaiting_payment_confirmation' });
+    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.receipts.update(
       { kind: 'booking', bookingId: b.id, status: 'pending' },
       reason ? { status: 'rejected', rejectReason: reason } : { status: 'rejected' },
@@ -5942,6 +6087,10 @@ export class CommerceService {
    *  «متأخر»). يعيد استخدام doCancelOrder (استرداد المخزون،
    *  تحرير المندوب، إشعارات الإلغاء للعميل والتاجر والمالك). */
   async cancelStaleOrder(orderId: string, user: AuthedUser, reason?: string) {
+    return runReceiptSerialized([`order:${orderId}`],
+      (contended) => this.cancelStaleOrderLocked(contended, orderId, user, reason));
+  }
+  private async cancelStaleOrderLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string) {
     if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('Order not found');
@@ -5956,7 +6105,7 @@ export class CommerceService {
       throw new BadRequestException('السبب إجباري عند إلغاء طلب متأخر — اكتب ليه الطلب اتلغى');
     }
     const cleanReason = (reason ?? '').trim();
-    const out = await this.doCancelOrder(o, user, cleanReason, { autoApprove: true });
+    const out = await this.doCancelOrder(o, user, cleanReason, { autoApprove: true, contended });
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.stale_cancelled', resourceType: 'order', resourceId: o.id,
       details: { orderNumber: o.orderNumber, vendorId: o.vendorId, customerId: o.userId, reason: cleanReason, reminderCount: Number(o.staleReminderCount ?? 0) },
@@ -10480,6 +10629,10 @@ export class CommerceService {
    *  pending receipt keeps it (no duplicate row). Amount, when
    *  given, must equal the booking total. */
   async markBookingPaid(bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
+    return runReceiptSerialized([`booking:${bookingId}`],
+      (contended) => this.markBookingPaidLocked(contended, bookingId, user, b));
+  }
+  private async markBookingPaidLocked(contended: boolean, bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
@@ -10501,8 +10654,9 @@ export class CommerceService {
     if (bk.paymentStatus === 'receipt_submitted' && bk.receiptStatus === 'pending') {
       const rn = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
       if (rn && rn !== bk.receiptNumber) {
-        throw new ConflictException('A receipt is already waiting for vendor confirmation for this booking');
+        throw new ConflictException('في إيصال معلّق بانتظار تأكيد التاجر على الحجز ده — استنى القرار عليه الأول');
       }
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.receiptAlreadySubmitted);
       return this.presentBookingLoaded(bk);
     }
     if (bk.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
@@ -10586,6 +10740,10 @@ export class CommerceService {
    *  stays POST /bookings/:id/confirm-receipt; this endpoint is its
    *  alias for old callers, with the same receipt requirement. */
   async confirmBookingPayment(bookingId: string, user: AuthedUser) {
+    return runReceiptSerialized([`booking:${bookingId}`],
+      (contended) => this.confirmBookingPaymentLocked(contended, bookingId, user));
+  }
+  private async confirmBookingPaymentLocked(contended: boolean, bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
@@ -10597,10 +10755,12 @@ export class CommerceService {
       throw new ForbiddenException('Only the vendor can confirm receipt');
     }
     if (b.status !== 'awaiting_payment_confirmation') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException(`Booking is ${b.status}`);
     }
     // Fix round 15 (R-30) — no receipt, no confirm.
     if (b.receiptStatus !== 'pending') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException('No pending receipt for this booking — the customer must submit a payment receipt first (POST /bookings/:id/receipt)');
     }
     // R35-HALLS (D-02): same staged-deposit tail as confirm-receipt
@@ -10615,11 +10775,19 @@ export class CommerceService {
     // (same rule as confirmPayment: the receipt path is canonical,
     // this endpoint is its alias with the same receipt requirement —
     // fix round 15, R-30).
+    // R3 F1a — conditional claim before any side effect.
+    const claim = await this.bookings.update(
+      { id: b.id, receiptStatus: 'pending' },
+      { status: b.status, paymentStatus: b.paymentStatus, receiptStatus: b.receiptStatus,
+        receiptConfirmedAt: b.receiptConfirmedAt ?? undefined, paidAt: b.paidAt ?? undefined,
+        paidAmount: b.paidAmount, paidOnlineAmount: b.paidOnlineAmount, depositPaid: b.depositPaid,
+        ...(b.balancePaidMethod ? { balancePaidMethod: b.balancePaidMethod } : {}),
+        ...(b.balancePaidAt ? { balancePaidAt: b.balancePaidAt } : {}) });
+    if (!claim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     await this.receipts.update(
       { kind: 'booking', bookingId: b.id, status: 'pending' },
       { status: 'confirmed', confirmedBy: user.id, confirmedAt: new Date() },
     );
-    await this.bookings.save(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
       action: 'booking.payment_confirmed', resourceType: 'booking',
@@ -10653,6 +10821,10 @@ export class CommerceService {
    *  مسار الإيصال (confirm-receipt). الملغي/المدفوع أصلًا 400،
    *  وغير التاجر/المالك 403. */
   async confirmCashBooking(bookingId: string, user: AuthedUser) {
+    return runReceiptSerialized([`booking:${bookingId}`],
+      (contended) => this.confirmCashBookingLocked(contended, bookingId, user));
+  }
+  private async confirmCashBookingLocked(contended: boolean, bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
@@ -10663,8 +10835,14 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('Only the vendor can confirm cash payment');
     }
-    if (b.status === 'cancelled') throw new BadRequestException('Booking is cancelled');
-    if (b.paymentStatus === 'paid') throw new BadRequestException('Booking is already paid');
+    if (b.status === 'cancelled') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
+      throw new BadRequestException('Booking is cancelled');
+    }
+    if (b.paymentStatus === 'paid') {
+      if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
+      throw new BadRequestException('Booking is already paid');
+    }
     const mode = this.bookingPaymentMode(b, v);
     const total = Number(b.totalPrice);
     const paidSoFar = Number(b.paidAmount ?? 0);
@@ -10703,6 +10881,10 @@ export class CommerceService {
   }
 
   async cancelBooking(bookingId: string, user: AuthedUser, reason?: string) {
+    return runReceiptSerialized([`booking:${bookingId}`],
+      (contended) => this.cancelBookingLocked(contended, bookingId, user, reason));
+  }
+  private async cancelBookingLocked(contended: boolean, bookingId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
@@ -10714,7 +10896,10 @@ export class CommerceService {
     const isEmployee = await this.employeeMayActOnVendor(user, vendorId, 'bookings.cancel');
     const allowed = user.role === 'admin' || user.id === b.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('Cannot cancel this booking');
-    if (b.status === 'cancelled') throw new BadRequestException('Booking already cancelled');
+    if (b.status === 'cancelled') {
+      if (contended) throw new ConflictException('الحجز ده ملغي خلاص — الإلغاء بيحصل مرة واحدة بس');
+      throw new BadRequestException('Booking already cancelled');
+    }
     // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
     // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.
     const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
@@ -10727,8 +10912,12 @@ export class CommerceService {
     // a paid booking can never silently drop the money. The response
     // carries the refund (amount + rule + request).
     const comp = await this.bookingRefundComputation(b);
+    const bookingStatusBefore = b.status;
     b.status = 'cancelled';
-    await this.bookings.save(b);
+    // R3 F1a — conditional claim on the pre-cancel status.
+    const cancelClaim = await this.bookings.update(
+      { id: b.id, status: bookingStatusBefore }, { status: 'cancelled' });
+    if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
     let refundRequest: RefundRequest | null = null;
     // F32-bookings — a PAID booking whose business cannot be resolved
     // (legacy row: vendorId NULL and its resource deleted, no product

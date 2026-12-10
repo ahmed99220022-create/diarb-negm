@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, IsNull, Brackets } from 'typeorm';
+import { Repository, DataSource, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import {
@@ -21,6 +21,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
+import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
@@ -4766,6 +4767,14 @@ export class PeopleService {
    *  the last settled month (never earlier than the end of the
    *  current calendar month, D-06/D-16). */
   async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
+    // R3 F1a — serialised with receipt confirms for the same vendor
+    // (a manual cash-paid racing a receipt confirm must not buy the
+    // same month twice; the already-settled logic then decides).
+    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
+    return runReceiptSerialized(keys, () => this.markCashPaidLocked(id, admin, opts));
+  }
+  private async markCashPaidLocked(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
     // R35 (D-65) — marking a subscription paid is a money setter:
     // only the DB-role owner (Ahmed-alone; route guard alone is not
     // the check).
@@ -5003,6 +5012,11 @@ export class PeopleService {
    *  vendor notification. Amount is always the plan price — never a
    *  typed amount — so the ledger can never disagree with the plan. */
   async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
+    return runReceiptSerialized(keys, () => this.recordSubscriptionPaymentLocked(id, admin, dto));
+  }
+  private async recordSubscriptionPaymentLocked(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
     // Security finish-32 (2026-12-08) — R35 (D-65): recording a
     // subscription paid is a money setter (ledger row + status active
     // + suspension cleared): only the DB-role owner. The route guard
@@ -5043,6 +5057,13 @@ export class PeopleService {
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
+    // R3-D129 — the owed-cap check + ledger write + statement apply
+    // are one serialised unit per vendor (concurrent cash-paid used
+    // to pass the cap twice and double-record the payment).
+    return runReceiptSerialized([`commission-pay:${vendorId}`],
+      () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method));
+  }
+  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -5113,6 +5134,16 @@ export class PeopleService {
    *  يُستدعى من كل مسار يكتب دفعة عمولة في الدفتر (تأكيد إيصال
    *  عمولة، تسجيل كاش). يرجع ما طُبّق على كل كشف. */
   async applyCommissionPaymentToStatements(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
+    // R3-D129 — read-then-save lost updates under concurrency (two
+    // commission payments for one vendor both read the same
+    // paidAmount; the second save overwrote the first, so a paid
+    // statement stayed pending). Serialised per vendor, and each
+    // statement move is a conditional claim on the paidAmount it
+    // read (retry on a fresh row) as the multi-instance backstop.
+    return runReceiptSerialized([`commission-apply:${vendorId}`],
+      () => this.applyCommissionPaymentToStatementsLocked(vendorId, amount));
+  }
+  private async applyCommissionPaymentToStatementsLocked(vendorId: string, amount: number): Promise<{ statementId: string; applied: number; status: string }[]> {
     if (!amount || amount <= 0) return [];
     const open = await this.commissionStatements.find({
       where: { vendorId, status: In(['pending', 'partial']) },
@@ -5120,16 +5151,27 @@ export class PeopleService {
     });
     let remaining = round2(amount);
     const applied: { statementId: string; applied: number; status: string }[] = [];
-    for (const st of open) {
+    for (const initial of open) {
       if (remaining <= 0.009) break;
-      const due = round2(Number(st.amount) - Number(st.paidAmount));
-      if (due <= 0.009) continue;
-      const take = Math.min(due, remaining);
-      st.paidAmount = round2(Number(st.paidAmount) + take);
-      st.status = st.paidAmount + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
-      await this.commissionStatements.save(st);
-      applied.push({ statementId: st.id, applied: round2(take), status: st.status });
-      remaining = round2(remaining - take);
+      let st = initial;
+      for (let attempt = 0; attempt < 5 && remaining > 0.009; attempt++) {
+        const due = round2(Number(st.amount) - Number(st.paidAmount));
+        if (due <= 0.009) break;
+        const take = Math.min(due, remaining);
+        const newPaid = round2(Number(st.paidAmount) + take);
+        const newStatus = newPaid + 0.009 >= Number(st.amount) ? 'paid' : 'partial';
+        const claim = await this.commissionStatements.update(
+          { id: st.id, paidAmount: st.paidAmount, status: In(['pending', 'partial']) },
+          { paidAmount: newPaid, status: newStatus });
+        if (claim.affected) {
+          applied.push({ statementId: st.id, applied: round2(take), status: newStatus });
+          remaining = round2(remaining - take);
+          break;
+        }
+        const fresh = await this.commissionStatements.findOne({ where: { id: st.id } });
+        if (!fresh || fresh.status === 'paid') break;
+        st = fresh;
+      }
     }
     return applied;
   }
@@ -5252,6 +5294,14 @@ export class PeopleService {
    *    (قرار بشري — بلا إيقاف ولا بوابة)، ويُعلَّم escalatedAt.
    *  الكشف «المعلّق» هنا = المتبقي منه > 0 (pending أو partial). */
   async runCommissionReminderSweep(todayStr?: string) {
+    // R3-D129 — concurrent sweeps (daily job + owner button) both
+    // passed the check-then-notify gates and duplicated reminders /
+    // escalations. One sweep at a time in-process; the per-statement
+    // claims below are the multi-instance backstop.
+    return runReceiptSerialized(['commission-reminder-sweep'],
+      () => this.runCommissionReminderSweepLocked(todayStr));
+  }
+  private async runCommissionReminderSweepLocked(todayStr?: string) {
     const today = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : dayStr(new Date())!;
     const open = await this.commissionStatements.find({
       where: { status: In(['pending', 'partial']) },
@@ -5276,12 +5326,30 @@ export class PeopleService {
           .andWhere('n."createdAt" >= :since', { since: startOfDay })
           .getMany();
         if (recent.some((n) => (n.data as any)?.statementId === st.id)) { skipped++; continue; }
+        // R3-D129 — claim today's reminder slot on the statement row
+        // itself (only while money is still due): one winner notifies.
+        const [claimedRows]: [{ id: string }[], number] = await this.ds.query(
+          `UPDATE commission_statements SET "lastRemindedOn" = $2
+           WHERE id = $1 AND status IN ('pending', 'partial')
+             AND "paidAmount" < amount
+             AND ("lastRemindedOn" IS NULL OR "lastRemindedOn" < $2)
+           RETURNING id`, [st.id, today]);
+        if (!claimedRows?.length) { skipped++; continue; }
         await this.notify(v.ownerId, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
           `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء أسبوع التذكير.`,
           { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
         reminded++;
         remindedStatements.push(st.id);
       } else if (!st.escalatedAt) {
+        // R3-D129 — claim the escalation BEFORE notifying (only
+        // while money is still due): exactly one escalation notice.
+        const [escRows]: [{ id: string }[], number] = await this.ds.query(
+          `UPDATE commission_statements SET "escalatedAt" = now()
+           WHERE id = $1 AND "escalatedAt" IS NULL
+             AND status IN ('pending', 'partial') AND "paidAmount" < amount
+           RETURNING id`, [st.id]);
+        if (!escRows?.length) { skipped++; continue; }
+        st.escalatedAt = new Date();
         // التصعيد: إشعار واحد للمالك أو المفوَّض — قرار بشري.
         const target = await this.commissionEscalationTarget();
         const daysLate = ageDays - 7;
@@ -5294,8 +5362,6 @@ export class PeopleService {
             `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
             { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
         }
-        st.escalatedAt = new Date();
-        await this.commissionStatements.save(st);
         await this.audit.save(this.audit.create({
           actorId: target ?? undefined, action: 'commission.late_escalated', resourceType: 'commission_statement',
           resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, escalatedTo: target ?? 'owner' },
@@ -5481,6 +5547,47 @@ export class PeopleService {
     return hash;
   }
 
+  /** R3 F1a (D117/D204) — conditional claim on a pending
+   *  subscription/commission receipt: exactly one confirm/reject
+   *  flips pending → decided; every concurrent loser gets a clear
+   *  Arabic 409 BEFORE any ledger/paidUntil side effect. */
+  private async claimSubReceipt(
+    r: SubscriptionPaymentReceipt,
+    status: 'confirmed' | 'rejected',
+    extra: { confirmedBy?: string; confirmedAt?: Date; rejectReason?: string | null } = {},
+  ): Promise<void> {
+    const claim = await this.subReceipts.update(
+      { id: r.id, status: 'pending' }, { status, ...extra });
+    if (!claim.affected) {
+      const fresh = await this.subReceipts.findOne({ where: { id: r.id } });
+      const statusAr = fresh?.status === 'confirmed' ? 'مؤكد'
+        : fresh?.status === 'rejected' ? 'مرفوض' : 'اتاخد فيه قرار';
+      throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(statusAr));
+    }
+    r.status = status;
+    if (extra.confirmedBy !== undefined) r.confirmedBy = extra.confirmedBy;
+    if (extra.confirmedAt !== undefined) r.confirmedAt = extra.confirmedAt;
+    if (extra.rejectReason !== undefined) r.rejectReason = extra.rejectReason;
+  }
+  /** R3-D126 — the live-reference partial unique index is the DB
+   *  backstop for duplicate submits; its 23505 maps to the same
+   *  clear Arabic 409 as the service check, never a bare 500. */
+  private async saveSubReceiptRow(row: SubscriptionPaymentReceipt): Promise<SubscriptionPaymentReceipt> {
+    try {
+      return await this.subReceipts.save(row);
+    } catch (e) {
+      const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+        ?? (e as { code?: string }).code;
+      if (e instanceof QueryFailedError && code === '23505') {
+        throw new ConflictException({
+          error: 'DUPLICATE_RECEIPT_NUMBER',
+          message: RECEIPT_CONFLICT_AR.duplicateReference,
+        });
+      }
+      throw e;
+    }
+  }
+
   /** R35 (D-1) — the merchant submits the evidence of a subscription
    *  payment he made outside the app. NOTHING is written to the money
    *  ledger here: the row stays 'pending' until the owner confirms it
@@ -5488,6 +5595,14 @@ export class PeopleService {
    *  the plan price exactly (±0.005); a non-cash method needs a receipt
    *  number; one pending receipt per vendor at a time. */
   async submitSubscriptionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+    // R3 F1a (D126) — serialised per vendor+kind and per reference.
+    const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
+    const keys = [`sub-submit:${vendorId}:subscription`];
+    if (norm && dto?.method) keys.push(`receipt-ref:${dto.method}:${norm}`);
+    return runReceiptSerialized(keys,
+      () => this.submitSubscriptionReceiptLocked(user, vendorId, dto));
+  }
+  private async submitSubscriptionReceiptLocked(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -5524,7 +5639,7 @@ export class PeopleService {
       throw new BadRequestException('A receipt number or a receipt photo is required for wallet / InstaPay / bank transfer');
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
-    if (pending) throw new ConflictException('A subscription payment receipt is already pending confirmation for this vendor');
+    if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptPending);
     // النموذج المتدحرج (أحمد 2026-12-09): لا حارس «الشهر الحالي
     // مدفوع أصلًا» هنا بعد اليوم — كل إيصال مؤكد يشتري شهرًا جديدًا
     // يبدأ من لحظة التأكيد (أو بعد نهاية التغطية الحالية)، فالدفع
@@ -5537,7 +5652,7 @@ export class PeopleService {
     // submitter only; cross-table check against customer receipts).
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
-    const saved = await this.subReceipts.save(this.subReceipts.create({
+    const saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: (s as any)?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
@@ -5563,6 +5678,13 @@ export class PeopleService {
    *  vice versa). A subscription-only vendor has no commission to pay
    *  (400). */
   async submitCommissionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
+    const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
+    const keys = [`sub-submit:${vendorId}:commission`];
+    if (norm && dto?.method) keys.push(`receipt-ref:${dto.method}:${norm}`);
+    return runReceiptSerialized(keys,
+      () => this.submitCommissionReceiptLocked(user, vendorId, dto));
+  }
+  private async submitCommissionReceiptLocked(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -5595,11 +5717,11 @@ export class PeopleService {
       throw new BadRequestException('A receipt number or a receipt photo is required for wallet / InstaPay / bank transfer');
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
-    if (pending) throw new ConflictException('A commission payment receipt is already pending confirmation for this vendor');
+    if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.commissionReceiptPending);
     // S4 — same uniqueness rule as the subscription path.
     if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
-    const saved = await this.subReceipts.save(this.subReceipts.create({
+    const saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: null, kind: 'commission', amount, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
@@ -5705,6 +5827,20 @@ export class PeopleService {
    *  submission confirms without re-running
    *  finalizeSubscriptionPayment. */
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+    // R3 F1a (D117/D204) — serialised per receipt; one winner
+    // extends paidUntil by exactly one month, losers Arabic 409.
+    // Also serialised per vendor against manual cash-paid /
+    // commission cash-paid (same money, other door).
+    const pre = UUID_RE.test(id) ? await this.subReceipts.findOne({ where: { id } }) : null;
+    const keys = [`sub-receipt:${id}`];
+    if (pre) {
+      keys.push(pre.kind === 'commission'
+        ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`);
+    }
+    return runReceiptSerialized(keys,
+      () => this.confirmSubscriptionReceiptLocked(admin, id));
+  }
+  private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string) {
     // Security finish-32 (2026-12-08) — R35 (D-65): confirming a
     // receipt writes money to the ledger (finalizeSubscriptionPayment)
     // and re-activates the vendor: owner-only, like markCashPaid.
@@ -5714,7 +5850,10 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Subscription receipt not found');
-    if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
+    if (r.status !== 'pending') {
+      throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
+        r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
+    }
     if ((r as SubscriptionPaymentReceipt).kind === 'commission') {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (!v) throw new NotFoundException('Vendor not found');
@@ -5746,8 +5885,7 @@ export class PeopleService {
         if (Number(r.amount) > paidSinceSubmit + 0.009) {
           throw new ConflictException(`Receipt amount ${Number(r.amount)} exceeds the commission owed (${owed}) — part of it may have been paid already`);
         }
-        r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
-        await this.subReceipts.save(r);
+        await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
         // Revenue-followup-2 W2 (audit guidance) — this confirm moves
         // NO money, so it must NOT write 'commission.receipt_confirmed'
         // (that action denotes the confirm that settled the money) and
@@ -5768,8 +5906,7 @@ export class PeopleService {
           { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
         return { ...r, alreadySettled: true };
       }
-      r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
-      await this.subReceipts.save(r);
+      await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
       await this.recordPayment({
         vendorId: r.vendorId, subscriptionId: null, kind: 'commission',
         amount: Number(r.amount), method: r.method, paidAt: new Date(),
@@ -5809,8 +5946,7 @@ export class PeopleService {
     const receiptMonth = this.monthOf(new Date(r.createdAt));
     if (Number(r.amount) <= paidSinceSubmit + 0.009) {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-      r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
-      await this.subReceipts.save(r);
+      await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
       // Revenue-followup-2 W2 (audit guidance) — same as the commission
       // branch: no money moves here, so the resolution gets its own
       // distinct action, never 'subscription.receipt_confirmed' (the
@@ -5845,8 +5981,7 @@ export class PeopleService {
       const today = dayStr(new Date())!;
       if (vrow && p && p.amountMonthly > 0 && Math.abs(p.amountMonthly - Number(r.amount)) <= 0.009) {
         if (p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate) {
-          r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
-          await this.subReceipts.save(r);
+          await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
           await this.recordPayment({
             vendorId: r.vendorId, subscriptionId: s.id, kind: 'subscription',
             amount: Number(r.amount), method: r.method, paidAt: new Date(),
@@ -5864,8 +5999,7 @@ export class PeopleService {
         await this.applyPendingTerms(vrow, p);
       }
     }
-    r.status = 'confirmed'; r.confirmedBy = admin.id; r.confirmedAt = new Date();
-    await this.subReceipts.save(r);
+    await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
     await this.finalizeSubscriptionPayment(s, {
       method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
       auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
@@ -5876,6 +6010,10 @@ export class PeopleService {
   /** Owner-only: reject a pending receipt (money never moved — no
    *  ledger write, no status change). The vendor is told why. */
   async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+    return runReceiptSerialized([`sub-receipt:${id}`],
+      () => this.rejectSubscriptionReceiptLocked(admin, id, reason));
+  }
+  private async rejectSubscriptionReceiptLocked(admin: AuthedUser, id: string, reason?: string) {
     // Security finish-32 (2026-12-08) — R35 (D-65): same owner-only
     // rule as confirmSubscriptionReceipt above (the route guard
     // `subscriptions.manage` is grantable to staff).
@@ -5884,9 +6022,11 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Subscription receipt not found');
-    if (r.status !== 'pending') throw new ConflictException(`Receipt is already ${r.status}`);
-    r.status = 'rejected'; r.rejectReason = String(reason ?? '').trim() || null;
-    await this.subReceipts.save(r);
+    if (r.status !== 'pending') {
+      throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
+        r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
+    }
+    await this.claimSubReceipt(r, 'rejected', { rejectReason: String(reason ?? '').trim() || null });
     // R65 — a commission receipt is rejected with commission wording
     // and its own audit action (the money never moved either way).
     const isCommission = (r as SubscriptionPaymentReceipt).kind === 'commission';
