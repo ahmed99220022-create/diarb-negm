@@ -30,7 +30,7 @@ function slice(from: string, to: string): string {
 const LOADER_SRC = slice('function w8LoadActAsEmployees(){', 'var __w8orig_actAsBarHTML');
 const RESET_USER_SRC = slice(
   'window.w4ResetUserPassword = function(userId){',
-  '/* ---------- تفعيل حساب بانتظار التفعيل (مالك المنصة فقط) — R48 ---------- */',
+  '/* ---------- تفعيل حساب بانتظار التفعيل (مالك المنصة بس) — R48 ---------- */',
 );
 const RESET_EMP_SRC = slice('resetEmpPassword = function(id){', 'deleteEmployee = function(id){');
 
