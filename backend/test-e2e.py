@@ -9257,6 +9257,11 @@ check("R35 news created by owner", s in (200, 201) and _n1.get("id") and _n1.get
 s, _nbad = call("POST", "/news", admin, {"title": "بلا مصدر", "body": "x"})
 check("R35 news without source rejected (400)", s == 400, _nbad)
 expect403("R35 vendor cannot publish news", "POST", "/news", vendor, {"title": "x", "body": "y", "source": "z"})
+# GAP-1 (audit-exec): GET /news is gated server-side on news_visible —
+# the section is hidden by default, so enable it before asserting the
+# public list, and restore hidden afterwards.
+s, _nvis = call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": True}})
+check("R35 news_visible enabled for the public-list checks", s in (200, 201), _nvis)
 s, _nlist = call("GET", "/news", mail_token)
 check("R35 news visible to a second account", s == 200 and any(n.get("id") == _n1["id"] for n in _nlist), f"count={len(_nlist) if isinstance(_nlist, list) else _nlist}")
 s, _n2 = call("PATCH", f"/news/{_n1['id']}", admin, {"title": "خبر اختبار R35 — معدل"})
@@ -9265,6 +9270,7 @@ s, _nd = call("DELETE", f"/news/{_n1['id']}", admin)
 check("R35 news deleted in cleanup", s == 200 and _nd.get("deleted") is True, _nd)
 s, _nlist2 = call("GET", "/news", mail_token)
 check("R35 deleted news is gone for the second account", s == 200 and not any(n.get("id") == _n1["id"] for n in _nlist2), f"count={len(_nlist2) if isinstance(_nlist2, list) else _nlist2}")
+call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": False}})
 
 # Resident listing round-trip (S6-D2/D3/D4/D5/D6 + D-05): a brand-new
 # customer with NO business posts a paid listing; price/description/
@@ -9773,6 +9779,9 @@ s, _r35_news = call("POST", "/news", admin, {"title": _r35_news_title, "body": "
 check("R35 D44 owner publishes news on the server (POST /news)",
       s in (200, 201) and _r35_news.get("title") == _r35_news_title and _r35_news.get("source"), _r35_news)
 _r35_nid = _r35_news.get("id") if isinstance(_r35_news, dict) else None
+# GAP-1 (audit-exec): GET /news is gated server-side on news_visible —
+# enable it before asserting public visibility, restore hidden after.
+call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": True}})
 s, _r35_news_pub = call("GET", "/news")
 check("R35 D44 published news is visible publicly (GET /news, any device)",
       s == 200 and any(n.get("id") == _r35_nid for n in _r35_news_pub), f"count={len(_r35_news_pub) if isinstance(_r35_news_pub, list) else _r35_news_pub}")
@@ -9786,6 +9795,7 @@ check("R35 D44 owner deletes news (DELETE /news/:id)", s == 200 and _r35_news_de
 s, _r35_news_pub2 = call("GET", "/news")
 check("R35 D44 deleted news is gone from the public list",
       s == 200 and not any(n.get("id") == _r35_nid for n in _r35_news_pub2), _r35_news_pub2)
+call("POST", "/admin/config", admin, {"key": "news_visible", "value": {"visible": False}})
 
 # --- R35 D-46: vendor quotes on a service request; customer chooses one at the quoted price ---
 s, _r35_qreq = call("POST", "/service-requests", customer, {"type": "سباكة",

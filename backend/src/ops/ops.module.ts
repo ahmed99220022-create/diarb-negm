@@ -1385,8 +1385,21 @@ export class OpsService {
   // ---------------- NEWS (§18) — R35 F-Ads (D1) ----------------
   /** Public list of published news (newest first). The section itself
    *  stays hidden unless the owner toggled news_visible — that gate
-   *  lives in GET /public-settings and the frontend. */
+   *  is enforced HERE, server-side (audit-exec GAP-1, final-audit
+   *  3.20/4.16: GET /news used to return every row even while the
+   *  section was hidden, so a guest could read hidden-section
+   *  content straight from the API). Managers keep the full list
+   *  through GET /news/admin below. */
   async listNews() {
+    const row = await this.config.findOne({ where: { key: 'news_visible' } });
+    const visible = (row?.value as { visible?: unknown } | undefined)?.visible === true;
+    if (!visible) return [];
+    return this.news.find({ order: { createdAt: 'DESC' } });
+  }
+  /** Manager read (GET /news/admin, categories.manage): the full list
+   *  regardless of the visibility toggle, so the owner can manage
+   *  news while the section is hidden. */
+  async listNewsAdmin() {
     return this.news.find({ order: { createdAt: 'DESC' } });
   }
   async createNews(user: AuthedUser, dto: NewsDto) {
@@ -3010,6 +3023,8 @@ export class AdsController {
 export class NewsController {
   constructor(private svc: OpsService) {}
   @Get() list() { return this.svc.listNews(); }
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
+  @Get('admin') listAdmin() { return this.svc.listNewsAdmin(); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: NewsDto) {
     return this.svc.createNews(u, dto);

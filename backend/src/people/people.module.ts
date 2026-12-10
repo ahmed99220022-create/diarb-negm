@@ -3728,6 +3728,14 @@ export class PeopleService {
    *  vendor notification. Amount is always the plan price — never a
    *  typed amount — so the ledger can never disagree with the plan. */
   async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+    // Security finish-32 (2026-12-08) — R35 (D-65): recording a
+    // subscription paid is a money setter (ledger row + status active
+    // + suspension cleared): only the DB-role owner. The route guard
+    // alone (`subscriptions.manage`) is grantable to a staff role, and
+    // every sibling money setter in this family (markCashPaid,
+    // markCommissionCashPaid, extendGrace, suspendVendor, reactivate)
+    // already re-checks the DB role — this one did not.
+    await this.assertOwner(admin);
     const method = dto?.method ?? 'cash';
     if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
       throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
@@ -4380,6 +4388,11 @@ export class PeopleService {
    *  submission confirms without re-running
    *  finalizeSubscriptionPayment. */
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+    // Security finish-32 (2026-12-08) — R35 (D-65): confirming a
+    // receipt writes money to the ledger (finalizeSubscriptionPayment)
+    // and re-activates the vendor: owner-only, like markCashPaid.
+    // The route guard (`subscriptions.manage`) is grantable to staff.
+    await this.assertOwner(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
@@ -4517,6 +4530,10 @@ export class PeopleService {
   /** Owner-only: reject a pending receipt (money never moved — no
    *  ledger write, no status change). The vendor is told why. */
   async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+    // Security finish-32 (2026-12-08) — R35 (D-65): same owner-only
+    // rule as confirmSubscriptionReceipt above (the route guard
+    // `subscriptions.manage` is grantable to staff).
+    await this.assertOwner(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
     const r = await this.subReceipts.findOne({ where: { id } });
@@ -4878,7 +4895,13 @@ export class PeopleService {
    *  and never suspends. A vendor with no subscription row is
    *  untouched. `vendorId` limits the sweep to one vendor (the
    *  vendor panel's manual «أرسل تنبيه» button). */
-  async runDueSubscriptionSweep(opts: { vendorId?: string; force?: boolean } = {}) {
+  async runDueSubscriptionSweep(opts: { vendorId?: string; force?: boolean; actor?: AuthedUser } = {}) {
+    // Security finish-32 (2026-12-08) — the HTTP trigger is owner-only:
+    // a staff member holding `subscriptions.manage` must not
+    // force-suspend vendors (force=true bypasses the hourly throttle).
+    // Internal callers (owner reads, best-effort) pass no actor and
+    // are unaffected.
+    if (opts.actor) await this.assertOwner(opts.actor);
     const nowMs = Date.now();
     const single = !!opts.vendorId;
     if (!opts.force && !single && nowMs - this.lastDueSweepAt < 3600_000) {
@@ -5618,7 +5641,7 @@ export class SubscriptionsController {
   @Post('admin/due-sweep') dueSweep(
     @CurrentUser() u: AuthedUser, @Body() b: { vendorId?: string; force?: boolean },
   ) {
-    return this.svc.runDueSubscriptionSweep({ vendorId: b?.vendorId, force: !!b?.force });
+    return this.svc.runDueSubscriptionSweep({ vendorId: b?.vendorId, force: !!b?.force, actor: u });
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/extend-grace') extend(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body('days') days: number) {

@@ -14244,7 +14244,12 @@ var editingNews = null;
 var W4_NEWS_SYNCED = false;
 function w4SyncNews(){
   if(!window.__API_BOOT) return Promise.resolve();
-  return apiGet('/news').then(function(list){
+  /* GAP-1 (audit-exec): the public list is gated server-side on
+     news_visible — a manager syncs the admin read instead, so the
+     owner can manage news while the section is hidden. */
+  var _adminNews = false;
+  try{ _adminNews = (typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('cats','w')); }catch(e){}
+  return apiGet(_adminNews ? '/news/admin' : '/news').then(function(list){
     var arr = Array.isArray(list) ? list : [];
     /* R35 merge: ONE news sync — F-Jobs' serverId (the edit/delete
        paths PATCH/DELETE by serverId) + F-Ads' date derived from
@@ -14258,6 +14263,16 @@ function w4SyncNews(){
   }).catch(function(){ return S.newsItems; });
 }
 function adminNews(){
+  /* GAP-1 (audit-exec): re-sync the admin read when the tab opens
+     (at most once per 30 s) — the boot sync may have run before
+     S.isOwner was set and fetched the gated public list instead. */
+  try{
+    var _now = Date.now();
+    if(!W4._newsAdminAt || _now - W4._newsAdminAt > 30000){
+      W4._newsAdminAt = _now;
+      w4SyncNews().then(function(){ try{ render(); }catch(e){} });
+    }
+  }catch(e){}
   var en = editingNews ? S.newsItems.filter(function(n){ return n.id===editingNews; })[0] : null;
   var h = '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>النشر من الإدارة بس</b> — مابننشرش أخبار رسمية من غير مصدر موثوق أو اعتماد من الإدارة. كل خبر لازم يكون معاه مصدره، ويظهر للمستخدمين مع مصدره.</span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">'+(en?'تعديل خبر':'إضافة خبر / فعالية')+'</h3><div class="form-grid">'
