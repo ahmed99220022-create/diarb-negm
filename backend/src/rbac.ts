@@ -320,6 +320,31 @@ const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
   ),
 );
 
+/** صلاحيات يقدر التاجر يمنحها لموظفينه/مناديبه (فكرة 2 — توضيحات
+ *  أحمد 2026-12-10: «شركة التوصيل عندها كامل الصلاحيات تدي صلاحيات
+ *  إيه ولمين من موظفينها/مناديبها، ضمن صلاحيات جانب التاجر؛
+ *  admin-only تفضل محجوبة»). القائمة = كل صلاحيات جانبي التاجر
+ *  والمندوب الأساسيتين، ناقص أي admin-only. المنح بيتحقق منه عند
+ *  الكتابة (دعوة/تعديل فريق) فالصلاحية المحجوبة ما تتخزنش أصلًا،
+ *  وحارس teamGrantsAll يفضل خط الدفاع التاني وقت القراءة. */
+export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
+  [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
+    .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
+);
+export function validateTeamPermissions(permissions: unknown): string[] {
+  if (permissions === undefined || permissions === null) return [];
+  if (!Array.isArray(permissions)) throw new Error('permissions must be an array');
+  const out: string[] = [];
+  for (const p of permissions) {
+    const code = String(p);
+    if (!TEAM_GRANTABLE_PERMISSIONS.has(code)) {
+      throw new Error(`الصلاحية «${code}» مش من صلاحيات جانب التاجر القابلة للمنح للموظفين`);
+    }
+    if (!out.includes(code)) out.push(code);
+  }
+  return out;
+}
+
 @Injectable()
 export class PermissionsGuard implements CanActivate {
   constructor(private reflector: Reflector, @InjectDataSource() private ds: DataSource) {}

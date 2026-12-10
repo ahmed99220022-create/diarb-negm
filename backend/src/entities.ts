@@ -1277,6 +1277,14 @@ export class Courier {
    *  kept in sync with this link, so every existing surface that reads
    *  the name keeps working; the id is the truth for billing. */
   @Column({ type: 'uuid', nullable: true }) companyId?: string | null;
+  /** فكرة 2 (أحمد 2026-12-10) — مين قرّر الانتماء: 'company' = الشركة
+   *  (تاجر قسم النقل والتوصيل) ضافته بنفسها كموظف تابع لها، فالمندوب
+   *  نفسه ما يقدرش يغيّر انتماءه ولا يفكّه — الشركة بس اللي تضيف
+   *  وتشيل. 'self' = المندوب اختار الشركة بنفسه عند التسجيل/تعديل
+   *  ملفه (السلوك القديم). 'owner' = مالك المنصة ضبطه. NULL = حر
+   *  أو صف قديم قبل العمود (يُعامل معاملة 'self' — ما يكسرش حد).
+   *  Added by synchronize (NULL لكل الصفوف القديمة). */
+  @Column({ type: 'varchar', nullable: true }) affiliationSource?: 'company' | 'self' | 'owner' | null;
   /** Free-text note the courier wrote with his join request (fix round 4,
    *  G7: the join page's «عايز توصّل طلبات؟» form has only an optional
    *  detail field — the note is kept so the owner sees it with the
@@ -1325,8 +1333,22 @@ export class Courier {
  *  registers the company. */
 @Entity('delivery_companies')
 @Index(['name'], { unique: true })
+// فكرة 2 (أحمد 2026-12-10): شركة واحدة لكل نشاط تاجر (NULLs متميزة
+// في Postgres فشركات المالك القديمة بلا نشاط ما تتعارضش).
+@Index(['vendorId'], { unique: true })
 export class DeliveryCompany {
   @PrimaryGeneratedColumn('uuid') id!: string;
+  /** فكرة 2 (أحمد 2026-12-10) — الشركة تسجّل كعميل وتطلب تكون تاجر:
+   *  لما يُعتمد نشاطها في قسم «النقل والتوصيل» يتربط صف الشركة
+   *  بالنشاط (vendorId) وبصاحب الحساب (ownerUserId)، وصاحب النشاط
+   *  هو اللي يضيف مناديبه ويشيلهم بنفسه من لوحته. NULL = شركة
+   *  سجّلها مالك المنصة بالطريق القديم (بلا حساب/نشاط) — تفضل شغالة
+   *  زي ما هي. محاسبة الشركة المربوطة بنشاط هي محاسبة التاجر نفسه
+   *  (اشتراك/عمولة النشاط) — مفيش فاتورة شركة تانية فوقها، عشان
+   *  كده revenueModel بتاعها يفضل NULL (غير قابلة للفوترة لوحدها)
+   *  وتعديل شروطها من مسار المالك مرفوض. Added by synchronize. */
+  @Column({ type: 'uuid', nullable: true }) vendorId?: string | null;
+  @Column({ type: 'uuid', nullable: true }) ownerUserId?: string | null;
   /** Company name — unique, the same name couriers see in the
    *  registration dropdown and in their affiliation label. */
   @Column() name!: string;
@@ -1969,6 +1991,35 @@ export class VendorTeamMember {
   @Column({ type: 'jsonb', default: [] }) permissions!: string[];
   @Column({ type: 'varchar', default: 'active' }) status!: 'active' | 'inactive';
   @Column({ nullable: true }) addedBy?: string;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** دعوة انضمام لفريق نشاط (فكرة 2 — توضيحات أحمد 2026-12-10):
+ *  الموظف/المندوب التابع لازم يكون مسجّل أصلًا كعميل، والتاجر يبحث
+ *  عنه بالاسم + رقم الموبايل بالظبط ويبعت دعوة، والعميل يقبلها
+ *  فيبقى تابعًا — مفيش إضافة من غير قبول، على كل التجار عمومًا
+ *  (شركة التوصيل تاجر زي غيرها، ودعوتها بدور 'courier'). الدعوة
+ *  المعلّقة ما تمنحش أي حاجة: لا صف فريق، لا انتماء، لا صلاحيات —
+ *  كل ده بيحصل لحظة القبول بس. جدول جديد: RLS بتتفعّل عليه في
+ *  الهجرة (idea2-delivery-company-couriers.sql) وعلى الإقلاع
+ *  (enforceRlsOnAllTables) زي كل الجداول. */
+@Entity('vendor_team_invitations')
+@Index(['vendorId', 'inviteeUserId', 'status'])
+@Index(['inviteeUserId', 'status'])
+export class VendorTeamInvitation {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  @Column() inviteeUserId!: string;
+  @Column() invitedBy!: string;
+  /** الدور المعروض: 'courier' لمندوب شركة توصيل، وغيره أدوار فريق
+   *  النشاط (manager | cashier | receptionist | staff). */
+  @Column({ default: 'staff' }) role!: string;
+  /** الصلاحيات المعروضة مع الدعوة — من جانب التاجر بس، وadmin-only
+   *  مرفوضة عند الإنشاء (قائمة rbac القابلة للمنح). */
+  @Column({ type: 'jsonb', default: [] }) permissions!: string[];
+  @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'accepted' | 'rejected' | 'cancelled';
+  @Column({ type: 'timestamptz', nullable: true }) respondedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
@@ -3279,7 +3330,7 @@ export const ALL_ENTITIES = [
   SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, CommissionStatement, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
+  VendorTeamMember, VendorTeamInvitation, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,
   Department, Employee, EmployeeActivity, PaymentConfirmation,
   EmployeeCommissionRate, EmployeeCommissionPayment,
   Job, JobApplication, SeekerProfile,

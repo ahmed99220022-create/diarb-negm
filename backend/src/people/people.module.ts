@@ -16,16 +16,18 @@ import {
   SubscriptionPaymentReceipt, AppConfig,
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  CommissionStatement,
+  CommissionStatement, VendorTeamMember, VendorTeamInvitation,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions } from '../rbac';
+import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
+import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel } from '../commission';
 
@@ -190,6 +192,10 @@ export class CourierUpdateDto {
 export class CourierSelfUpdateDto {
   @IsOptional() @IsString() vehicleType?: string;
   @IsOptional() @IsArray() coverageAreas?: string[];
+  /** فكرة 2: مندوب أنشأته شركته يقرّ GPS بنفسه من تعديل ملفه —
+   *  الإقرار شخصي، الشركة ما تقرّش نيابة عنه. true بس اللي تتسجل؛
+   *  false ما تلغيش إقرار قائم. */
+  @IsOptional() @IsBoolean() gpsAcknowledged?: boolean;
   @IsOptional() @IsString() company?: string | null;
   /** Registered delivery company id (see CourierRegisterDto) — wins
    *  over `company` when both are sent. */
@@ -231,6 +237,24 @@ export class DeliveryCompanyPaymentDto {
   @IsNumber() @Min(0.01) amount!: number;
   @IsString() @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer']) method!: string;
   @IsOptional() @IsString() periodStart?: string;
+}
+/** فكرة 2 (أحمد 2026-12-10) — الشركة (تاجر النقل والتوصيل) تضيف
+ *  مندوبها بنفسها: العميل المسجّل عادي يُعرَّف بـuserId أو برقم
+ *  موبايله المسجّل. واحد من الاتنين إجباري (الخدمة تتحقق). */
+export class CompanyAddCourierDto {
+  /** الاسم الكامل + رقم الموبايل معًا بالظبط (أحمد 2026-12-10):
+   *  الاتنين إجباري والمطابقة للاتنين معًا — مفيش بحث بواحد لوحده. */
+  @IsString() @IsNotEmpty() name!: string;
+  @IsString() @IsNotEmpty() phone!: string;
+  @IsOptional() @IsArray() permissions?: string[];
+}
+/** دعوة فريق نشاط عامة (كل التجار): اسم كامل + موبايل بالظبط، دور،
+ *  وصلاحيات جانب التاجر المعروضة مع الدعوة. */
+export class TeamInvitationDto {
+  @IsString() @IsNotEmpty() name!: string;
+  @IsString() @IsNotEmpty() phone!: string;
+  @IsOptional() @IsString() role?: string;
+  @IsOptional() @IsArray() permissions?: string[];
 }
 export class CourierLocationDto {
   @IsNumber() @Min(-90) @Max(90) lat!: number;
@@ -353,6 +377,11 @@ export class PeopleService {
     @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
     @InjectRepository(DeliveryCompanyRateHistory) private companyRateHistory: Repository<DeliveryCompanyRateHistory>,
     @InjectRepository(DeliveryCompanyPayment) private companyPayments: Repository<DeliveryCompanyPayment>,
+    // فكرة 2: مندوب الشركة موظف في فريق نشاطها (صف فريق بلا صلاحيات
+    // لوحة — الانتماء والشغل من سجل المندوب نفسه، والفريق للظهور
+    // كموظف تابع بس؛ صلاحيات admin-only عمرها ما تعدّي من الفريق).
+    @InjectRepository(VendorTeamMember) private team: Repository<VendorTeamMember>,
+    @InjectRepository(VendorTeamInvitation) private invitations: Repository<VendorTeamInvitation>,
     // R64 (D1-2) — deleteSubscription runs its cascade in one transaction.
     @InjectDataSource() private ds: DataSource,
     // تنبيه «المندوب قرب منك» (فكرة 8) + دفع المستحقات (أحمد 2026-12-08 22:26) —
@@ -647,8 +676,15 @@ export class PeopleService {
       // company field must NOT wipe it (old bug: unconditional
       // overwrite with null).
       if (dto.company !== undefined || dto.companyId !== undefined) {
+        // فكرة 2: انتماء قرّرته الشركة ما يتفكّش ولا يتبدّل من
+        // تسجيل المندوب نفسه — الشركة بس اللي تشيله.
+        if (existing.affiliationSource === 'company'
+          && (aff.companyId !== existing.companyId || aff.company !== existing.company)) {
+          throw new BadRequestException('انتماؤك لشركة التوصيل بيد الشركة نفسها — اطلب منها إزالتك أولًا لو عايز تشتغل حر');
+        }
         existing.company = aff.company;
         existing.companyId = aff.companyId;
+        existing.affiliationSource = aff.companyId || aff.company ? 'self' : null;
       }
       existing.note = dto.note ?? existing.note ?? null;
       existing.status = 'pending_approval';
@@ -659,7 +695,9 @@ export class PeopleService {
       saved = await this.couriers.save(this.couriers.create({
         userId, vehicleType, licenseNo: dto.licenseNo,
         coverageAreas: coverageAreas ?? [], status: 'pending_approval',
-        company: aff.company, companyId: aff.companyId, note: dto.note ?? null,
+        company: aff.company, companyId: aff.companyId,
+        affiliationSource: aff.companyId || aff.company ? 'self' : null,
+        note: dto.note ?? null,
         gpsAcknowledged: true, gpsAckAt: new Date(),
       }));
     }
@@ -719,6 +757,7 @@ export class PeopleService {
       const aff = await this.resolveCompanyAffiliation(dto);
       c.company = aff.company;
       c.companyId = aff.companyId;
+      c.affiliationSource = aff.companyId || aff.company ? 'owner' : null;
     }
     const vehicleType = normalizeVehicleType(dto.vehicleType);
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
@@ -738,14 +777,28 @@ export class PeopleService {
   async updateMyCourier(userId: string, dto: CourierSelfUpdateDto) {
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('Courier profile not found');
+    if (dto.gpsAcknowledged === true && !c.gpsAcknowledged) {
+      c.gpsAcknowledged = true;
+      c.gpsAckAt = new Date();
+    }
     const vehicleType = normalizeVehicleType(dto.vehicleType);
     if (vehicleType !== undefined) c.vehicleType = vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas);
     if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
     if (dto.companyId !== undefined || dto.company !== undefined) {
       const aff = await this.resolveCompanyAffiliation(dto);
+      // فكرة 2: مندوب ضافته الشركة كموظف تابع لها ما يغيّرش انتماءه
+      // بنفسه (لا يفكّه ولا ينقل لشركة تانية) — الشركة تضيف وتشيل.
+      // إعادة إرسال نفس الشركة كما هي مسموحة (حفظ ملف بلا تغيير).
+      if (c.affiliationSource === 'company'
+        && (aff.companyId !== c.companyId || aff.company !== c.company)) {
+        throw new BadRequestException('انتماؤك لشركة التوصيل بيد الشركة نفسها — اطلب منها إزالتك أولًا لو عايز تشتغل حر');
+      }
       c.company = aff.company;
       c.companyId = aff.companyId;
+      if (c.affiliationSource !== 'company') {
+        c.affiliationSource = aff.companyId || aff.company ? 'self' : null;
+      }
     }
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({
@@ -762,6 +815,8 @@ export class PeopleService {
   private companyView(c: DeliveryCompany) {
     return {
       ...c,
+      vendorId: c.vendorId ?? null,
+      ownerUserId: c.ownerUserId ?? null,
       subscriptionAmountMonthly: Number(c.subscriptionAmountMonthly),
       commissionPercent: Number(c.commissionPercent),
     };
@@ -864,6 +919,15 @@ export class PeopleService {
     if (!isRevenueModel(newModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
     if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
     if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('commissionPercent must be 0-100');
+    // فكرة 2: شركة مربوطة بنشاط تاجر محاسبتها هي محاسبة النشاط
+    // (اشتراك/عمولة التاجر) — شروط فوترة شركة منفصلة فوقها تبقى
+    // فوترة مزدوجة على نفس الشغل، فمرفوضة. بيانات التواصل/التفعيل
+    // لسه قابلة للتعديل.
+    if (c.vendorId && (dto.revenueModel !== undefined
+      || dto.subscriptionAmountMonthly !== undefined
+      || dto.commissionPercent !== undefined)) {
+      throw new BadRequestException('الشركة دي مربوطة بنشاط تاجر — محاسبتها من شروط النشاط نفسه، مفيش فوترة شركة منفصلة');
+    }
     const termsChanged = newModel !== c.revenueModel
       || newAmount !== Number(c.subscriptionAmountMonthly)
       || newRate !== Number(c.commissionPercent);
@@ -898,7 +962,15 @@ export class PeopleService {
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Delivery company not found');
     const mine = await this.couriers.find({ where: { companyId: id } });
-    for (const cur of mine) { cur.companyId = null; cur.company = null; await this.couriers.save(cur); }
+    for (const cur of mine) {
+      cur.companyId = null; cur.company = null; cur.affiliationSource = null;
+      await this.couriers.save(cur);
+    }
+    // فكرة 2: صفوف فريق «موظف توصيل» عند نشاط الشركة تتشال معها —
+    // المندوب بقى حر، فما يفضلش ظاهر كموظف عند نشاط ما عادش شركته.
+    if (c.vendorId && mine.length) {
+      await this.team.delete({ vendorId: c.vendorId, userId: In(mine.map((x) => x.userId)), role: 'courier' });
+    }
     await this.companyRateHistory.delete({ companyId: id });
     await this.companyPayments.delete({ companyId: id });
     await this.companies.remove(c);
@@ -1010,6 +1082,534 @@ export class PeopleService {
       details: { kind: dto.kind, amount, method: dto.method, periodStart: period?.first ?? null },
     }));
     return saved;
+  }
+  // ---------- فكرة 2 (أحمد 2026-12-10): الشركة تاجر، والمندوب موظفها ----------
+  // «الشركة هتسجل كعميل وتطلب تكون تاجر والمندوب هيسجل كعميل عادي
+  // والشركة تضيفه لها جوه التطبيق انه موظف تابع لها ويعمل نفس
+  // المطلوب ونفس الاشعارات .. لكن لو عميل طلب يكون مندوب بس هو مش
+  // تابع لشركة فدا يكون مندوب حر ... له كشفه المنفصل وذمة مالية
+  // منفصلة».
+  // التنفيذ: نشاط قسم «النقل والتوصيل» المعتمَد هو الشركة (صف
+  // DeliveryCompany مربوط بالنشاط وصاحبه)، وصاحب النشاط يضيف
+  // مناديبه ويشيلهم بنفسه. المندوب المضاف يشتغل زي أي مندوب بالظبط:
+  // نفس مجمّع المهام، نفس المراحل الصارمة، نفس كود التسليم، ونفس
+  // الإشعارات (الإشعارات بتروح لحسابه هو، فمفيش مسار إشعارات خاص).
+  // الحر ما يدخلش كشف أي شركة، وله كشفه المنفصل (courierStatement).
+
+  /** يضمن صف شركة مربوط بنشاط نقل وتوصيل: موجود → يرجع (مع مزامنة
+   *  الاسم/الصاحب)؛ شركة قديمة بنفس الاسم بلا نشاط → تتربط بالنشاط
+   *  (تبنّي، مناديبها القدامى يفضلوا تابعين لها)؛ غير كده صف جديد
+   *  بلا نموذج فوترة (محاسبته محاسبة النشاط). المناديب اللي شايلين
+   *  اسم الشركة كنص حر بيتربطوا بيها زي إنشاء المالك بالظبط. */
+  async ensureDeliveryCompanyForVendor(vendor: Vendor): Promise<DeliveryCompany> {
+    let row = await this.companies.findOne({ where: { vendorId: vendor.id } });
+    if (!row) {
+      const all = await this.companies.find();
+      const byName = all.find((c) => !c.vendorId
+        && c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase());
+      if (byName) {
+        byName.vendorId = vendor.id;
+        byName.ownerUserId = vendor.ownerId;
+        row = await this.companies.save(byName);
+      } else {
+        row = await this.companies.save(this.companies.create({
+          name: vendor.nameAr, phone: vendor.phone ?? null,
+          revenueModel: null, subscriptionAmountMonthly: 0, commissionPercent: 0,
+          isActive: true, vendorId: vendor.id, ownerUserId: vendor.ownerId,
+        }));
+      }
+      // ربط المناديب القدامى بالاسم (نفس قاعدة إنشاء المالك).
+      const couriers = await this.couriers.find();
+      for (const c of couriers) {
+        if (!c.companyId && (c.company ?? '').trim().toLowerCase() === row.name.trim().toLowerCase()) {
+          c.companyId = row.id;
+          c.company = row.name;
+          await this.couriers.save(c);
+        }
+      }
+      await this.audit.save(this.audit.create({
+        actorId: vendor.ownerId, action: 'delivery_company.linked_to_vendor',
+        resourceType: 'delivery_company', resourceId: row.id, resourceName: row.name,
+        details: { vendorId: vendor.id },
+      }));
+    } else if (row.ownerUserId !== vendor.ownerId || row.name !== vendor.nameAr) {
+      // مزامنة الاسم/الصاحب مع النشاط (تغيير اسم النشاط ينعكس على
+      // انتماء المناديب الظاهر) — إلا لو الاسم الجديد محجوز لشركة
+      // تانية، ساعتها الاسم القديم يفضل (لا كسر ولا خطأ صامت).
+      const all = await this.companies.find();
+      const nameTaken = all.some((c) => c.id !== row!.id
+        && c.name.trim().toLowerCase() === vendor.nameAr.trim().toLowerCase());
+      row.ownerUserId = vendor.ownerId;
+      if (!nameTaken && row.name !== vendor.nameAr) {
+        row.name = vendor.nameAr;
+        const mine = await this.couriers.find({ where: { companyId: row.id } });
+        for (const cur of mine) { cur.company = row.name; await this.couriers.save(cur); }
+      }
+      row = await this.companies.save(row);
+    }
+    return row;
+  }
+
+  /** بوابة صاحب الشركة: النشاط موجود، قسمه «النقل والتوصيل»،
+   *  معتمَد، والطالب صاحبه أو مالك المنصة. غير كده 403/404/400
+   *  صريحة — الشركة ما تديرش مناديب نشاط غيرها أبدًا. */
+  private async vendorCompanyOrThrow(vendorId: string, user: AuthedUser) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (!me || (me.role !== 'admin' && vendor.ownerId !== user.id)) {
+      throw new ForbiddenException('صاحب نشاط الشركة بس هو اللي يدير مناديبها');
+    }
+    const cat = await this.ds.getRepository(Category).findOne({ where: { id: vendor.categoryId } });
+    if (!cat || cat.slug !== 'transport') {
+      throw new BadRequestException('النشاط ده مش شركة توصيل — إدارة المناديب لقسم «النقل والتوصيل» بس');
+    }
+    if (vendor.status !== 'approved') {
+      throw new BadRequestException('النشاط لسه مش معتمَد — إدارة المناديب بعد اعتماد النشاط');
+    }
+    const company = await this.ensureDeliveryCompanyForVendor(vendor);
+    return { vendor, company };
+  }
+
+  /** عرض الشركة لصاحبها: بياناتها + مناديبها (الانتماء ظاهر، الحالة،
+   *  التوفر الفعلي، وعدد توصيلات كل واحد المنفذة وأجورها). */
+  async getVendorDeliveryCompany(vendorId: string, user: AuthedUser) {
+    const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
+    const mine = await this.couriers.find({ where: { companyId: company.id }, order: { createdAt: 'ASC' } });
+    const eff = await this.effectiveAvailability(mine);
+    const users = mine.length
+      ? await this.users.find({ where: mine.map((c) => ({ id: c.userId })) })
+      : [];
+    const byId = new Map(users.map((u) => [u.id, u]));
+    const delivered = mine.length
+      ? await this.deliveries.find({ where: { courierId: In(mine.map((c) => c.id)), status: 'delivered' } })
+      : [];
+    const stats = new Map<string, { count: number; fees: number }>();
+    for (const d of delivered) {
+      const s = stats.get(d.courierId ?? '') ?? { count: 0, fees: 0 };
+      s.count += 1;
+      s.fees += Number(d.fee) || 0;
+      stats.set(d.courierId ?? '', s);
+    }
+    const teamRows = await this.team.find({ where: { vendorId: vendor.id } });
+    const teamByUser = new Map(teamRows.map((r) => [r.userId, r]));
+    const pendingInvitations = (await this.listVendorInvitations(vendor.id, user))
+      .filter((i) => i.status === 'pending' && i.role === 'courier');
+    return {
+      company: this.companyView(company),
+      pendingInvitations,
+      vendor: { id: vendor.id, nameAr: vendor.nameAr, status: vendor.status },
+      couriers: mine.map((c) => ({
+        ...this.courierView(c),
+        availability: eff.get(c.id)?.availability ?? c.availability,
+        hasActiveDelivery: eff.get(c.id)?.hasActiveDelivery ?? false,
+        name: byId.get(c.userId)?.fullName ?? '',
+        phone: byId.get(c.userId)?.phone ?? null,
+        teamMemberId: teamByUser.get(c.userId)?.id ?? null,
+        permissions: teamByUser.get(c.userId)?.permissions ?? [],
+        deliveredCount: stats.get(c.id)?.count ?? 0,
+        deliveredFees: Math.round((stats.get(c.id)?.fees ?? 0) * 100) / 100,
+      })),
+    };
+  }
+
+  // ---------- دعوات فريق النشاط (توضيحات أحمد 2026-12-10) ----------
+  // الموظف/المندوب التابع مسجّل أصلًا كعميل؛ التاجر يبحث عنه بالاسم
+  // + رقم الموبايل بالظبط (النتيجة الاسم بس — أقل بيانات للتحقق،
+  // مفيش كشف لقايمة العملاء) ويبعت دعوة، والعميل يقبلها فيبقى
+  // تابعًا. مفيش إضافة من غير قبول — على كل التجار، والشركة تاجر
+  // زي غيرها (دعوتها بدور 'courier'). التاجر له كامل الصلاحية يدي
+  // صلاحيات إيه ولمين ضمن جانب التاجر؛ admin-only مرفوضة عند الكتابة.
+
+  private normalizePhoneExact(phone: string): string {
+    let d = String(phone ?? '').replace(/[^\d]/g, '');
+    if (d.startsWith('0020')) d = '0' + d.slice(4);
+    else if (d.startsWith('20') && d.length === 12) d = '0' + d.slice(2);
+    return d;
+  }
+  private normalizeNameExact(name: string): string {
+    return String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  }
+  /** حلّ مرشح بالاسم + الموبايل بالظبط معًا — الاتنين لازم يطابقوا
+   *  نفس الحساب المسجّل. لا بحث جزئي ولا قايمة. */
+  private async resolveTeamCandidate(name?: string, phone?: string): Promise<User | null> {
+    if (!name?.trim() || !phone?.trim()) {
+      throw new BadRequestException('البحث بالاسم ورقم الموبايل معًا بالظبط — الاتنين إجباري');
+    }
+    const wantedPhone = this.normalizePhoneExact(phone);
+    const wantedName = this.normalizeNameExact(name);
+    const byPhone = await this.users.findOne({ where: { phone: wantedPhone } });
+    const target = byPhone && this.normalizeNameExact(byPhone.fullName) === wantedName ? byPhone : null;
+    return target;
+  }
+  /** بوابة صاحب النشاط العام (أي قسم): النشاط موجود والطالب صاحبه
+   *  أو مالك المنصة. */
+  private async vendorOwnerOrAdmin(vendorId: string, user: AuthedUser) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (!me || (me.role !== 'admin' && vendor.ownerId !== user.id)) {
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يدير فريقه');
+    }
+    return vendor;
+  }
+  /** بحث آمن عن عميل مسجّل بالاسم + الموبايل بالظبط. النتيجة الاسم
+   *  بس عند التطابق — لا معرّف ولا رقم ولا أي بيانات تانية. */
+  async searchTeamCandidate(vendorId: string, user: AuthedUser, name?: string, phone?: string) {
+    await this.vendorOwnerOrAdmin(vendorId, user);
+    const target = await this.resolveTeamCandidate(name, phone);
+    return target ? { found: true, name: target.fullName } : { found: false, name: null };
+  }
+  private invitationView(inv: VendorTeamInvitation, inviteeName?: string | null, vendorName?: string | null) {
+    return {
+      id: inv.id, vendorId: inv.vendorId, role: inv.role,
+      permissions: inv.permissions ?? [], status: inv.status,
+      inviteeName: inviteeName ?? null, vendorName: vendorName ?? null,
+      createdAt: inv.createdAt, respondedAt: inv.respondedAt ?? null,
+    };
+  }
+  private cleanTeamPermissions(permissions: unknown): string[] {
+    try {
+      return validateTeamPermissions(permissions);
+    } catch (e) {
+      throw new BadRequestException((e as Error).message);
+    }
+  }
+  /** إرسال دعوة انضمام لفريق نشاط (أو مندوب شركة بدور courier).
+   *  الدعوة المعلّقة ما تمنحش أي حاجة لحد ما العميل يقبلها. */
+  async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
+    name?: string; phone?: string; userId?: string; role?: string; permissions?: string[];
+  }) {
+    const role = dto.role?.trim() || 'staff';
+    if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(role)) {
+      throw new BadRequestException('role must be manager, cashier, receptionist, staff or courier');
+    }
+    // دور المندوب لشركة توصيل معتمَدة بس (بوابة القسم والاعتماد).
+    const vendor = role === 'courier'
+      ? (await this.vendorCompanyOrThrow(vendorId, user)).vendor
+      : await this.vendorOwnerOrAdmin(vendorId, user);
+    const permissions = this.cleanTeamPermissions(dto.permissions);
+    let target: User | null = null;
+    if (dto.userId) {
+      if (!UUID_RE.test(dto.userId)) throw new NotFoundException('User not found');
+      target = await this.users.findOne({ where: { id: dto.userId } });
+    } else {
+      target = await this.resolveTeamCandidate(dto.name, dto.phone);
+    }
+    if (!target) {
+      throw new NotFoundException('مفيش حساب مسجّل بالاسم ورقم الموبايل دول بالظبط — الموظف/المندوب يسجّل كعميل الأول');
+    }
+    if (target.id === vendor.ownerId) throw new BadRequestException('صاحب النشاط ما يدعيش نفسه لفريقه');
+    if (target.role === 'admin') throw new BadRequestException('حساب مالك المنصة ما يبقاش موظف نشاط');
+    const existingMember = await this.team.findOne({ where: { vendorId: vendor.id, userId: target.id, status: 'active' } });
+    if (existingMember) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+    const pending = await this.invitations.findOne({
+      where: { vendorId: vendor.id, inviteeUserId: target.id, status: 'pending' },
+    });
+    if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
+    if (role === 'courier') await this.assertCourierAttachable(vendor, target);
+    const inv = await this.invitations.save(this.invitations.create({
+      vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
+      role, permissions, status: 'pending',
+    }));
+    await this.notify(target.id, 'team_invitation',
+      role === 'courier' ? 'دعوة للانضمام مندوبًا لشركة توصيل' : 'دعوة للانضمام لفريق نشاط',
+      role === 'courier'
+        ? `دعتك شركة «${vendor.nameAr}» للانضمام مندوبًا تابعًا لها. اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش تابعًا لها ولا يظهر انتماؤك باسمها.`
+        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${role}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`,
+      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role, senderName: vendor.nameAr });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'vendor_team.invitation_sent', resourceType: 'vendor_team_invitation',
+      resourceId: inv.id, resourceName: vendor.nameAr,
+      details: { vendorId: vendor.id, inviteeUserId: target.id, role, permissions },
+    }));
+    return this.invitationView(inv, target.fullName, vendor.nameAr);
+  }
+  /** فحص قابلية ربط مندوب بشركة قبل الدعوة وعند القبول: تابع لشركة
+   *  تانية أو موقوف من المالك = 409 صريح. */
+  private async assertCourierAttachable(vendor: Vendor, target: User) {
+    const company = await this.ensureDeliveryCompanyForVendor(vendor);
+    const courier = await this.couriers.findOne({ where: { userId: target.id } });
+    if (!courier) return { company, courier: null };
+    if (courier.companyId && courier.companyId !== company.id) {
+      throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+    }
+    if (!courier.companyId && courier.company?.trim()
+      && courier.company.trim().toLowerCase() !== company.name.trim().toLowerCase()) {
+      throw new ConflictException('المندوب تابع لشركة توصيل تانية — شركته تشيله الأول وبعدين تدعوه');
+    }
+    if (courier.status === 'suspended') {
+      throw new ConflictException('المندوب موقوف من مالك المنصة — الدعوة ما تلغيش الإيقاف');
+    }
+    return { company, courier };
+  }
+  /** دعوات النشاط (لصاحبه) — المعلّقة والمنتهية، بالاسم بس. */
+  async listVendorInvitations(vendorId: string, user: AuthedUser) {
+    const vendor = await this.vendorOwnerOrAdmin(vendorId, user);
+    const rows = await this.invitations.find({ where: { vendorId: vendor.id }, order: { createdAt: 'DESC' } });
+    const users = rows.length
+      ? await this.users.find({ where: rows.map((r) => ({ id: r.inviteeUserId })) })
+      : [];
+    const nameById = new Map(users.map((u) => [u.id, u.fullName]));
+    return rows.map((r) => this.invitationView(r, nameById.get(r.inviteeUserId) ?? null, vendor.nameAr));
+  }
+  /** صاحب النشاط يلغي دعوة معلّقة، ويوصل المدعو إشعار بالإلغاء. */
+  async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
+    const vendor = await this.vendorOwnerOrAdmin(vendorId, user);
+    if (!UUID_RE.test(invitationId)) throw new NotFoundException('Invitation not found');
+    const inv = await this.invitations.findOne({ where: { id: invitationId, vendorId: vendor.id } });
+    if (!inv) throw new NotFoundException('Invitation not found');
+    if (inv.status !== 'pending') throw new ConflictException(`الدعوة ${inv.status} — الإلغاء للمعلّقة بس`);
+    inv.status = 'cancelled';
+    inv.respondedAt = new Date();
+    await this.invitations.save(inv);
+    await this.notify(inv.inviteeUserId, 'team_invitation', 'أُلغيت دعوة انضمام',
+      `ألغى نشاط «${vendor.nameAr}» دعوة انضمامك لفريقه.`,
+      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, senderName: vendor.nameAr });
+    return this.invitationView(inv, null, vendor.nameAr);
+  }
+  /** دعواتي المعلّقة (للمدعو نفسه). */
+  async myInvitations(userId: string) {
+    const rows = await this.invitations.find({
+      where: { inviteeUserId: userId, status: 'pending' }, order: { createdAt: 'DESC' },
+    });
+    const vendors = rows.length
+      ? await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) })
+      : [];
+    const nameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
+    return rows.map((r) => this.invitationView(r, null, nameById.get(r.vendorId) ?? null));
+  }
+  /** المدعو يقبل أو يرفض. القبول وحده هو اللي يفعّل: صف فريق
+   *  بالدور والصلاحيات المعروضة، وللمندوب ربط انتمائه بالشركة
+   *  (إنشاء سجل بانتظار اعتماد المالك لو بلا سجل — إقرار GPS
+   *  إقراره هو). الرفض/القبول يوصلا صاحب النشاط إشعارًا. */
+  async respondInvitation(invitationId: string, user: AuthedUser, accept: boolean) {
+    if (!UUID_RE.test(invitationId)) throw new NotFoundException('Invitation not found');
+    const inv = await this.invitations.findOne({ where: { id: invitationId } });
+    if (!inv) throw new NotFoundException('Invitation not found');
+    if (inv.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
+    if (inv.status !== 'pending') throw new ConflictException(`الدعوة ${inv.status} — الرد للمعلّقة بس`);
+    const vendor = await this.vendors.findOne({ where: { id: inv.vendorId } });
+    if (!vendor) throw new NotFoundException('Vendor not found');
+    const me = await this.users.findOne({ where: { id: user.id } });
+    if (!accept) {
+      inv.status = 'rejected';
+      inv.respondedAt = new Date();
+      await this.invitations.save(inv);
+      await this.notify(vendor.ownerId, 'team_invitation', 'رُفضت دعوة انضمام',
+        `رفض «${me?.fullName ?? 'العميل'}» دعوة الانضمام لفريق نشاط «${vendor.nameAr}» بدور «${inv.role}».`,
+        { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'vendor_team.invitation_rejected',
+        resourceType: 'vendor_team_invitation', resourceId: inv.id,
+        details: { vendorId: vendor.id, role: inv.role },
+      }));
+      return this.invitationView(inv, me?.fullName ?? null, vendor.nameAr);
+    }
+    // القبول: للمندوب إعادة فحص الربط لحظة القبول (ممكن يكون ارتبط
+    // بشركة تانية بعد الدعوة) — التعارض 409 والدعوة تفضل معلّقة.
+    let courier: Courier | null = null;
+    let courierCreated = false;
+    if (inv.role === 'courier') {
+      const { company, courier: existing } = await this.assertCourierAttachable(vendor, me!);
+      if (existing) {
+        existing.companyId = company.id;
+        existing.company = company.name;
+        existing.affiliationSource = 'company';
+        if (existing.status === 'rejected') existing.status = 'pending_approval';
+        courier = await this.couriers.save(existing);
+      } else {
+        courier = await this.couriers.save(this.couriers.create({
+          userId: user.id, coverageAreas: [], status: 'pending_approval',
+          company: company.name, companyId: company.id, affiliationSource: 'company',
+          gpsAcknowledged: false,
+        }));
+        courierCreated = true;
+      }
+    }
+    const permissions = this.cleanTeamPermissions(inv.permissions ?? []);
+    let teamRow = await this.team.findOne({ where: { vendorId: vendor.id, userId: user.id } });
+    if (teamRow) {
+      teamRow.role = inv.role;
+      teamRow.permissions = permissions;
+      teamRow.status = 'active';
+      teamRow = await this.team.save(teamRow);
+    } else {
+      teamRow = await this.team.save(this.team.create({
+        vendorId: vendor.id, userId: user.id, role: inv.role,
+        permissions, status: 'active', addedBy: inv.invitedBy,
+      }));
+    }
+    inv.status = 'accepted';
+    inv.respondedAt = new Date();
+    await this.invitations.save(inv);
+    await this.notify(vendor.ownerId, 'team_invitation', 'قُبلت دعوة انضمام',
+      `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${inv.role}» وبقى تابعًا له.`,
+      { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
+    await this.notify(user.id, inv.role === 'courier' ? 'courier_company' : 'team',
+      inv.role === 'courier' ? 'بقيت مندوبًا تابعًا لشركة توصيل' : 'أُضفت إلى فريق نشاط',
+      inv.role === 'courier'
+        ? (courierCreated || courier?.status === 'pending_approval'
+          ? `قبلت دعوة شركة «${vendor.nameAr}» وبقيت مندوبًا تابعًا لها. أكمل بيانات التوصيل (إقرار الموقع GPS ووسيلة النقل ومناطق التغطية) وانتظر اعتماد مالك المنصة، وبعدها توصلك مهام التوصيل وإشعاراتها زي أي مندوب.`
+          : `قبلت دعوة شركة «${vendor.nameAr}» وبقيت مندوبًا تابعًا لها — انتماؤك الظاهر بقى باسمها، ومهامك وإشعاراتك زي ما هي.`)
+        : `قبلت دعوة نشاط «${vendor.nameAr}» وبقيت عضوًا في فريقه بدور «${inv.role}».`,
+      { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role: inv.role, courierId: courier?.id ?? null, teamMemberId: teamRow.id, senderName: vendor.nameAr, actorId: vendor.ownerId });
+    if (inv.role === 'courier' && (courierCreated || courier?.status === 'pending_approval')) {
+      await this.notifyAdmins('courier', 'طلب انضمام مسؤول توصيل جديد',
+        `قبل «${me?.fullName ?? 'المندوب'}» دعوة شركة «${vendor.nameAr}» مندوبًا تابعًا لها — راجع طلبه وفعّل حسابه`,
+        { courierId: courier?.id, actionKind: 'courier_approval', customerId: user.id, customerName: me?.fullName ?? null, userId: user.id });
+    }
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: me?.fullName ?? null,
+      action: 'vendor_team.invitation_accepted', resourceType: 'vendor_team_invitation',
+      resourceId: inv.id, resourceName: vendor.nameAr,
+      details: { vendorId: vendor.id, role: inv.role, permissions, courierId: courier?.id ?? null, courierCreated },
+    }));
+    return {
+      ...this.invitationView(inv, me?.fullName ?? null, vendor.nameAr),
+      courier: courier ? this.courierView(courier) : null,
+    };
+  }
+  /** الشركة تدعو مندوبها بالاسم + الموبايل بالظبط (دعوة معلّقة لحد
+   *  قبوله — مفيش إضافة مباشرة). */
+  async inviteCompanyCourier(vendorId: string, user: AuthedUser, dto: CompanyAddCourierDto) {
+    return this.inviteTeamMember(vendorId, user, {
+      name: dto.name, phone: dto.phone, role: 'courier', permissions: dto.permissions,
+    });
+  }
+  /** الشركة/التاجر يضبط صلاحيات موظفه/مندوبه التابع بكامل حريته
+   *  ضمن جانب التاجر — admin-only مرفوضة عند الكتابة. الإشعار
+   *  يوصل الموظف، ونسخته للشركة ما تتكررش لصاحبها الفاعل. */
+  async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown) {
+    const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
+    if (!UUID_RE.test(courierId)) throw new NotFoundException('Courier not found');
+    const courier = await this.couriers.findOne({ where: { id: courierId } });
+    if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
+    const clean = this.cleanTeamPermissions(permissions);
+    let row = await this.team.findOne({ where: { vendorId: vendor.id, userId: courier.userId } });
+    if (row) {
+      row.permissions = clean;
+      row.status = 'active';
+      row = await this.team.save(row);
+    } else {
+      row = await this.team.save(this.team.create({
+        vendorId: vendor.id, userId: courier.userId, role: 'courier',
+        permissions: clean, status: 'active', addedBy: user.id,
+      }));
+    }
+    await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
+      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${clean.length ? clean.join('، ') : 'بلا صلاحيات لوحة'}.`,
+      { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'delivery_company.courier_permissions_set', resourceType: 'delivery_company',
+      resourceId: company.id, resourceName: company.name,
+      details: { vendorId: vendor.id, courierId: courier.id, permissions: clean },
+    }));
+    return { courierId: courier.id, teamMemberId: row.id, permissions: clean };
+  }
+  /** الشركة تشيل مندوبها: يرجع «حر» فورًا (انتماء فاضي ظاهر)، صف
+   *  فريقه عند النشاط يتشال، ويوصله إشعار. مهمة شغالة في إيده تفضل
+   *  بتاعته لحد ما يخلّصها بنفس المراحل — الإزالة تسري لقدام بس،
+   *  وتوصيلاته اللي فاتت تفضل في سجله وكشفه هو. */
+  async removeCompanyCourier(vendorId: string, user: AuthedUser, courierId: string) {
+    const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
+    if (!UUID_RE.test(courierId)) throw new NotFoundException('Courier not found');
+    const courier = await this.couriers.findOne({ where: { id: courierId } });
+    if (!courier || courier.companyId !== company.id) {
+      throw new NotFoundException('المندوب ده مش تابع لشركتك');
+    }
+    courier.companyId = null;
+    courier.company = null;
+    courier.affiliationSource = null;
+    const saved = await this.couriers.save(courier);
+    await this.team.delete({ vendorId: vendor.id, userId: courier.userId, role: 'courier' });
+    await this.notify(courier.userId, 'courier_company', 'تمت إزالتك من شركة توصيل',
+      `شالتك شركة «${company.name}» من مناديبها — بقيت مندوبًا حرًا، ومهامك وإشعاراتك وكشفك المنفصل زي ما هم.`,
+      { courierId: courier.id, companyId: company.id, companyName: company.name, vendorId: vendor.id, senderName: company.name, actorId: user.id });
+    await this.audit.save(this.audit.create({
+      actorId: user.id, actorName: await this.auditActorName(user.id),
+      action: 'delivery_company.courier_removed', resourceType: 'delivery_company',
+      resourceId: company.id, resourceName: company.name,
+      details: { vendorId: vendor.id, courierId: courier.id, courierUserId: courier.userId },
+    }));
+    return { ...this.courierView(saved), removed: true };
+  }
+
+  /** كشف حساب المندوب المنفصل وذمته (فكرة 2): توصيلاته المنفذة هو
+   *  بس — أجورها مستحقاته، ونقدية COD اللي لسه بحوزته ذمته للتجار.
+   *  الحر كشفه لوحده تمامًا (ما يدخلش كشف شركة، ولا كشف تاجر)؛
+   *  ومندوب الشركة كشفه الشخصي نفس الشكل بانتمائه ظاهر. القراءة:
+   *  المندوب نفسه، أو مالك المنصة، أو صاحب شركته. */
+  async courierStatement(courierId: string, user: AuthedUser, from: string | null, to: string | null) {
+    if (!UUID_RE.test(courierId)) throw new NotFoundException('Courier not found');
+    const courier = await this.couriers.findOne({ where: { id: courierId } });
+    if (!courier) throw new NotFoundException('Courier not found');
+    const me = await this.users.findOne({ where: { id: user.id } });
+    let allowed = courier.userId === user.id || me?.role === 'admin';
+    if (!allowed && courier.companyId) {
+      const company = await this.companies.findOne({ where: { id: courier.companyId } });
+      allowed = !!company && company.ownerUserId === user.id;
+    }
+    if (!allowed) throw new ForbiddenException('كشف المندوب له ولمالك المنصة وصاحب شركته بس');
+    if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
+      throw new BadRequestException('from/to must be YYYY-MM-DD');
+    }
+    if (from && to && from > to) throw new BadRequestException('from must be <= to');
+    const deliveries = (await this.deliveries.find({
+      where: { courierId: courier.id, status: 'delivered' },
+    })).filter((d) => !!d.deliveredAt);
+    const orderIds = [...new Set(deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]))];
+    const orders = orderIds.length
+      ? await this.ds.getRepository(Order).find({ where: orderIds.map((id) => ({ id })) })
+      : [];
+    const orderById = new Map(orders.map((o: any) => [o.id, o]));
+    const vendorIds = [...new Set(orders.map((o: any) => o.vendorId).filter(Boolean))];
+    const vendors = vendorIds.length
+      ? await this.vendors.find({ where: vendorIds.map((id: string) => ({ id })) })
+      : [];
+    const vendorNameById = new Map(vendors.map((v) => [v.id, v.nameAr]));
+    const owner = await this.users.findOne({ where: { id: courier.userId } });
+    const statement = computeCourierStatement(deliveries.map((d) => {
+      const anchor: any = orderById.get(d.orderId);
+      // مهمة مجموعة: نقدية COD بحوزته هي مجموع طلبات المجموعة اللي
+      // لسه pending_cod (مال كل تاجر فيها)، والأجر أجر المهمة الواحدة.
+      const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
+        .map((id) => orderById.get(id)).filter(Boolean) as any[];
+      const cashOrders = group.filter((o) => o.paymentStatus === 'pending_cod');
+      return {
+        deliveryId: d.id, orderId: d.orderId,
+        orderNumber: anchor?.orderNumber ?? null,
+        vendorId: anchor?.vendorId ?? null,
+        vendorName: anchor?.vendorId ? (vendorNameById.get(anchor.vendorId) ?? null) : null,
+        fee: Number(d.fee), deliveredAt: d.deliveredAt!,
+        orderPaymentStatus: cashOrders.length ? 'pending_cod' : (anchor?.paymentStatus ?? null),
+        orderTotal: cashOrders.reduce((s, o) => s + (Number(o.total) || 0), 0),
+      };
+    }), { from, to });
+    const view = this.courierView(courier);
+    return {
+      courier: {
+        id: courier.id, userId: courier.userId, name: owner?.fullName ?? '',
+        status: courier.status, companyId: courier.companyId ?? null,
+        company: view.company, affiliationLabel: view.affiliationLabel,
+        affiliationSource: courier.affiliationSource ?? null,
+        freelance: !courier.companyId && !view.company,
+      },
+      from, to,
+      rows: statement.rows,
+      totals: statement.totals,
+    };
+  }
+
+  /** كشف المندوب لنفسه (GET /couriers/me/statement). */
+  async myCourierStatement(userId: string, from: string | null, to: string | null) {
+    const courier = await this.couriers.findOne({ where: { userId } });
+    if (!courier) throw new NotFoundException('Courier profile not found');
+    return this.courierStatement(courier.id, { id: userId } as AuthedUser, from, to);
   }
   listCouriers(status?: string) {
     return this.couriers.find({ where: status ? { status: status as Courier['status'] } : {}, order: { createdAt: 'DESC' } });
@@ -5087,6 +5687,23 @@ export class PeopleService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // إشعارات مزدوجة (فكرة 2 — أحمد 2026-12-10): إشعار شغل لموظف/
+    // مندوب تابع يروح نسخة منه لشركته/التاجر بتاعه معًا، من غير
+    // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
+    // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
+    try {
+      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
+      const _key = mirrorEventKey(type, titleAr, d);
+      for (const _ownerId of _owners) {
+        if (_key) {
+          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
+          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
+        }
+        await this.notify(_ownerId, type, titleAr,
+          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
+          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
+      }
+    } catch { /* best-effort — الأصلي وصل خلاص */ }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -5269,6 +5886,16 @@ export class CouriersController {
     return this.svc.joinRequestCourier(u.id, dto);
   }
   @Get('me') me(@CurrentUser() u: AuthedUser) { return this.svc.myCourier(u.id); }
+  /** فكرة 2 (أحمد 2026-12-10): كشف المندوب المنفصل وذمته المالية —
+   *  الحر كشفه لوحده، ومندوب الشركة كشفه الشخصي بانتمائه ظاهر. */
+  @Get('me/statement') myStatement(@CurrentUser() u: AuthedUser,
+    @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.myCourierStatement(u.id, from ?? null, to ?? null);
+  }
+  @Get(':id/statement') statement(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.courierStatement(id, u, from ?? null, to ?? null);
+  }
   /** Fix round 15 (R-38): GET /couriers/me/location — read the
    *  courier's last reported position (empty state when never
    *  reported). Static route BEFORE ':id' so 'me' is never read as
@@ -5335,6 +5962,76 @@ export class CouriersController {
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
   @Delete(':id') remove(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteCourier(id, u);
+  }
+}
+
+/** فكرة 2 (أحمد 2026-12-10): شركة التوصيل تاجر في قسم «النقل
+ *  والتوصيل» وصاحب النشاط يدير مناديبه بنفسه — يضيف العميل المسجّل
+ *  كموظف تابع له ويشيله. الخدمة تفرض صاحب النشاط/المالك والقسم
+ *  والاعتماد؛ مفيش صلاحية لوحة بتتولد من الإضافة (صف فريق فاضي). */
+/** دعوات فريق أي نشاط (توضيحات أحمد 2026-12-10): بحث بالاسم الكامل
+ *  + الموبايل معًا بالظبط (النتيجة الاسم بس)، دعوة معلّقة، وقبول
+ *  العميل وحده يفعّل العضوية. الشركة هنا تاجر زي غيرها. */
+@Controller('vendors/:vendorId/team-invitations')
+@UseGuards(JwtAuthGuard)
+export class VendorTeamInvitationsController {
+  constructor(private svc: PeopleService) {}
+  @Get('search') search(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Query('name') name?: string, @Query('phone') phone?: string) {
+    return this.svc.searchTeamCandidate(vendorId, u, name, phone);
+  }
+  @Get() list(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listVendorInvitations(vendorId, u);
+  }
+  @Post() invite(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: TeamInvitationDto) {
+    return this.svc.inviteTeamMember(vendorId, u, dto);
+  }
+  @Delete(':invitationId') cancel(@Param('vendorId') vendorId: string,
+    @Param('invitationId') invitationId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.cancelInvitation(vendorId, u, invitationId);
+  }
+}
+
+/** دعواتي أنا: المدعو يشوف المعلّقة ويقبل/يرفض بنفسه. */
+@Controller('team-invitations')
+@UseGuards(JwtAuthGuard)
+export class MyTeamInvitationsController {
+  constructor(private svc: PeopleService) {}
+  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.myInvitations(u.id); }
+  @Post(':id/accept') accept(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.respondInvitation(id, u, true);
+  }
+  @Post(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.respondInvitation(id, u, false);
+  }
+}
+
+@Controller('vendors/:vendorId/delivery-company')
+@UseGuards(JwtAuthGuard)
+export class VendorDeliveryCompanyController {
+  constructor(private svc: PeopleService) {}
+  @Get() get(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getVendorDeliveryCompany(vendorId, u);
+  }
+  /** بحث آمن بالاسم الكامل + الموبايل معًا بالظبط — النتيجة الاسم بس. */
+  @Get('search') search(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Query('name') name?: string, @Query('phone') phone?: string) {
+    return this.svc.searchTeamCandidate(vendorId, u, name, phone);
+  }
+  /** دعوة مندوب (معلّقة لحد قبوله — مفيش إضافة مباشرة). */
+  @Post('couriers') add(@Param('vendorId') vendorId: string, @CurrentUser() u: AuthedUser,
+    @Body(new ValidationPipe({ whitelist: true })) dto: CompanyAddCourierDto) {
+    return this.svc.inviteCompanyCourier(vendorId, u, dto);
+  }
+  @Patch('couriers/:courierId/permissions') permissions(@Param('vendorId') vendorId: string,
+    @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { permissions?: string[] }) {
+    return this.svc.setCompanyCourierPermissions(vendorId, u, courierId, b?.permissions);
+  }
+  @Delete('couriers/:courierId') remove(@Param('vendorId') vendorId: string,
+    @Param('courierId') courierId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.removeCompanyCourier(vendorId, u, courierId);
   }
 }
 
@@ -5734,10 +6431,10 @@ export class NotificationsController {
     Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
-    DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment, CommissionStatement,
+    DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment, CommissionStatement, VendorTeamMember, VendorTeamInvitation,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],
-  controllers: [AddressesController, CouriersController, DeliveryCompaniesController, DeliveryCompanyAdminController, SubscriptionsController, JoinRequestsController, NotificationsController],
+  controllers: [AddressesController, CouriersController, VendorTeamInvitationsController, MyTeamInvitationsController, VendorDeliveryCompanyController, DeliveryCompaniesController, DeliveryCompanyAdminController, SubscriptionsController, JoinRequestsController, NotificationsController],
   exports: [PeopleService, SubscriptionSchedulerService],
 })
 export class PeopleModule {}

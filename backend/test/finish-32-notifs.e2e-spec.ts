@@ -441,15 +441,25 @@ describe('F32 — notifications matrix', () => {
     const { vendor } = await seededRestaurant();
     const vTok = await vendorToken();
     const fresh = await freshCustomer();
+    // فكرة 2 (أحمد 2026-12-10): الإضافة دعوة معلّقة — إشعار دعوة
+    // الأول، وبعد قبول العميل إشعار الإضافة، وبعد الإزالة إشعارها.
     const add = await req('POST', `/vendors/${vendor.id}/team`, vTok, { userId: fresh.id, role: 'staff' });
     expect([200, 201]).toContain(add.status);
     expect(add.body.id).toBeTruthy();
-    const aNote = findNote(await bell(fresh.token), 'teamMemberId', add.body.id, 'أُضفت إلى فريق نشاط');
+    expect(add.body.status).toBe('pending');
+    const iNote = findNote(await bell(fresh.token), 'invitationId', add.body.id, 'دعوة للانضمام لفريق نشاط');
+    expect(iNote).toBeTruthy();
+    const acc = await req('POST', `/team-invitations/${add.body.id}/accept`, fresh.token, {});
+    expect([200, 201]).toContain(acc.status);
+    const team = await req('GET', `/vendors/${vendor.id}/team`, vTok);
+    const row = (team.body as any[]).find((m: any) => m.userId === fresh.id);
+    expect(row).toBeTruthy();
+    const aNote = findNote(await bell(fresh.token), 'teamMemberId', row.id, 'أُضفت إلى فريق نشاط');
     expect(aNote).toBeTruthy();
     expect(aNote.data.senderName).toBe(vendor.nameAr);
-    const del = await req('DELETE', `/vendors/${vendor.id}/team/${add.body.id}`, vTok);
+    const del = await req('DELETE', `/vendors/${vendor.id}/team/${row.id}`, vTok);
     expect([200, 201]).toContain(del.status);
-    const dNote = findNote(await bell(fresh.token), 'teamMemberId', add.body.id, 'تمت إزالتك من فريق نشاط');
+    const dNote = findNote(await bell(fresh.token), 'teamMemberId', row.id, 'تمت إزالتك من فريق نشاط');
     expect(dNote).toBeTruthy();
   });
 

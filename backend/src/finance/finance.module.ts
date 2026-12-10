@@ -27,6 +27,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
+import { computeCourierStatement } from '../people/courier-statement';
 
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
@@ -617,6 +618,110 @@ export class FinanceService {
     return total;
   }
 
+  // ---- شغل التوصيل في التقارير المالية (فكرة 2 — أحمد 2026-12-10:
+  // «شغل الموظفين بيصب في تقارير التاجر»): توصيلات مناديب الشركة
+  // المنفذة تنعكس في تقرير الشركة (التاجر) وفي كشف المندوب نفسه وفي
+  // تقرير المالك، والحر في كشفه المنفصل — كلها من صفوف القاعدة
+  // نفسها وبنفس حساب كشف المندوب (computeCourierStatement)، فالأرقام
+  // تتطابق رقمًا برقم بين التقارير. قسم تفصيلي مستقل: أجر التوصيل
+  // موجود أصلًا في سطر الطلب (deliveryFee) فلا يدخل totals مرة
+  // تانية — مفيش ازدواج، ومفيش شغل موظف يضيع من تقرير تاجره.
+  private async deliveryWorkSection(
+    scope: FinanceScope,
+    range: { from: string | null; to: string | null },
+  ) {
+    const empty = {
+      companies: [] as any[], freelance: [] as any[],
+      totals: { deliveredCount: 0, feesEarned: 0, cashHeldOwed: 0, companyFees: 0, freelanceFees: 0 },
+    };
+    if (scope.kind === 'customer') return empty;
+    // نطاق الشركات/المناديب حسب الطالب: المالك الكل، التاجر شركات
+    // أنشطته بس، المندوب نفسه بس.
+    let companies = await this.companies.find();
+    if (scope.kind === 'vendor') {
+      companies = companies.filter((c) => c.vendorId && (scope.vendorIds ?? []).includes(c.vendorId));
+    }
+    const companyIds = new Set(companies.map((c) => c.id));
+    let courierRows = await this.couriers.find();
+    if (scope.kind === 'vendor') {
+      courierRows = courierRows.filter((c) => c.companyId && companyIds.has(c.companyId));
+    } else if (scope.kind === 'courier') {
+      courierRows = courierRows.filter((c) => c.id === scope.courierId);
+      companies = companies.filter((c) => courierRows.some((x) => x.companyId === c.id));
+    }
+    if (!courierRows.length && !companies.length) return empty;
+    const courierIds = courierRows.map((c) => c.id);
+    const deliveries = courierIds.length
+      ? (await this.deliveries.find({
+          where: { courierId: In(courierIds), status: 'delivered' },
+        })).filter((d) => !!d.deliveredAt)
+      : [];
+    const orderIds = [...new Set(deliveries.flatMap((d) => [d.orderId, ...(d.groupOrderIds ?? [])]))];
+    const orders = orderIds.length
+      ? await this.orders.find({ where: orderIds.map((id) => ({ id })) })
+      : [];
+    const orderById = new Map(orders.map((o) => [o.id, o]));
+    const users = courierRows.length
+      ? await this.users.find({ where: courierRows.map((c) => ({ id: c.userId })) })
+      : [];
+    const nameByUser = new Map(users.map((u) => [u.id, u.fullName]));
+    const companyById = new Map(companies.map((c) => [c.id, c]));
+    const perCourier = courierRows.map((c) => {
+      const mine = deliveries.filter((d) => d.courierId === c.id);
+      const st = computeCourierStatement(mine.map((d) => {
+        const anchor = orderById.get(d.orderId);
+        const group = (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId])
+          .map((id) => orderById.get(id)).filter(Boolean) as Order[];
+        const cashOrders = group.filter((o) => o.paymentStatus === 'pending_cod');
+        return {
+          deliveryId: d.id, orderId: d.orderId,
+          orderNumber: anchor?.orderNumber ?? null,
+          vendorId: anchor?.vendorId ?? null, vendorName: null,
+          fee: Number(d.fee), deliveredAt: d.deliveredAt!,
+          orderPaymentStatus: cashOrders.length ? 'pending_cod' : (anchor?.paymentStatus ?? null),
+          orderTotal: cashOrders.reduce((s, o) => s + (Number(o.total) || 0), 0),
+        };
+      }), { from: range.from, to: range.to });
+      const company = c.companyId ? companyById.get(c.companyId) : undefined;
+      return {
+        courierId: c.id, userId: c.userId, name: nameByUser.get(c.userId) ?? '',
+        companyId: c.companyId ?? null,
+        affiliationLabel: company ? `شركة ${company.name.replace(/^شركة\s+/, '')}` : (c.company?.trim() ? `شركة ${c.company.trim().replace(/^شركة\s+/, '')}` : 'حر'),
+        freelance: !c.companyId && !c.company?.trim(),
+        deliveredCount: st.totals.deliveredCount,
+        feesEarned: st.totals.feesEarned,
+        cashHeldOwed: st.totals.cashHeldOwed,
+        netPosition: st.totals.netPosition,
+      };
+    });
+    const companySections = companies.map((company) => {
+      const mine = perCourier.filter((r) => r.companyId === company.id);
+      return {
+        companyId: company.id, companyName: company.name,
+        vendorId: company.vendorId ?? null, ownerUserId: company.ownerUserId ?? null,
+        couriers: mine,
+        totals: {
+          deliveredCount: mine.reduce((s, r) => s + r.deliveredCount, 0),
+          feesEarned: round2(mine.reduce((s, r) => s + r.feesEarned, 0)),
+          cashHeldOwed: round2(mine.reduce((s, r) => s + r.cashHeldOwed, 0)),
+        },
+      };
+    });
+    const freelance = perCourier.filter((r) => r.freelance);
+    const companyFees = round2(companySections.reduce((s, c) => s + c.totals.feesEarned, 0));
+    const freelanceFees = round2(freelance.reduce((s, r) => s + r.feesEarned, 0));
+    return {
+      companies: companySections,
+      freelance,
+      totals: {
+        deliveredCount: perCourier.reduce((s, r) => s + r.deliveredCount, 0),
+        feesEarned: round2(companyFees + freelanceFees),
+        cashHeldOwed: round2(perCourier.reduce((s, r) => s + r.cashHeldOwed, 0)),
+        companyFees, freelanceFees,
+      },
+    };
+  }
+
   // ---- GET /finance/vendor-account ----
   /** دفع المستحقات (أحمد 2026-12-08): حساب التاجر على السيستم =
    *  مبيعاته (المدفوع فعلًا من طلبات/حجوزات، بعد المرتجعات المعتمدة)
@@ -671,6 +776,13 @@ export class FinanceService {
     const payRows = await this.subPayments.find({ where: vendorIds.map((id) => ({ vendorId: id })) });
     const vendorRows = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
     const vendorById = new Map(vendorRows.map((v) => [v.id, v]));
+    const _dw = await this.deliveryWorkSection(
+      { kind: 'vendor', vendorIds, customerId: null, courierId: null, isOwnerLike: false },
+      { from: null, to: null },
+    );
+    const deliveryWorkByVendor = new Map(
+      _dw.companies.filter((c) => c.vendorId).map((c) => [c.vendorId as string, c]),
+    );
     const vendors = vendorIds.map((vid) => {
       let sales = 0; let returns = 0;
       for (const o of orderList.filter((o) => o.vendorId === vid)) {
@@ -701,6 +813,10 @@ export class FinanceService {
       return {
         vendorId: vid, vendorName: vendorById.get(vid)?.nameAr ?? null,
         sales, returns, subscriptionPaid, commissionPaid, accountBalance,
+        // شغل مناديب الشركة (إن كان النشاط شركة توصيل) — قسم مستقل
+        // بأرقام القاعدة نفسها، لا يدخل accountBalance (أجر التوصيل
+        // كاش عند العميل/المندوب، مش مبيعات محتجزة عند المنصة).
+        deliveryWork: deliveryWorkByVendor.get(vid) ?? null,
       };
     });
     return { vendors };
@@ -1490,6 +1606,9 @@ export class FinanceService {
       lines, totals, byVendor, byCustomer, bySection, byProduct, daily, approvals,
       reconciliation,
       costsByCategory,
+      // شغل التوصيل (مناديب الشركات + الحر) في نفس الفترة والنطاق —
+      // أرقامه من صفوف التوصيلات المنفذة نفسها وتطابق كشف المندوب.
+      deliveryWork: await this.deliveryWorkSection(scope, range),
     };
   }
 
@@ -3030,13 +3149,22 @@ export class FinanceService {
         : [];
       const courierById = new Map(courierRows.map((c) => [c.id, c]));
       const courierUserNames = await userName(courierRows.map((c) => c.userId));
+      // فكرة 2: نقدية بحوزة مندوب شركة تظهر لشركته (التاجر) كمان،
+      // مش للتاجر صاحب الطلب بس — ذمة مناديبها جزء من تقاريرها.
+      const codCompanyIds = [...new Set(courierRows.map((c) => c.companyId).filter((x): x is string => !!x))];
+      const codCompanies = codCompanyIds.length
+        ? await this.companies.find({ where: codCompanyIds.map((id) => ({ id })) })
+        : [];
+      const companyVendorById = new Map(codCompanies.map((c) => [c.id, c.vendorId ?? null]));
       for (const o of codOrders) {
         const d = delByOrder.get(o.id);
         if (!d || !d.courierId) continue;
         if (scope.kind === 'courier' && scope.courierId !== d.courierId) continue;
         if (!o.vendorId) continue; // طلب مفتوح بلا تاجر: لا كاش تاجر معلّق هنا.
-        if (myVendorIds && !myVendorIds.includes(o.vendorId)) continue;
         const c = courierById.get(d.courierId);
+        const courierCompanyVendorId = c?.companyId ? companyVendorById.get(c.companyId) : null;
+        if (myVendorIds && !myVendorIds.includes(o.vendorId)
+          && !(courierCompanyVendorId && myVendorIds.includes(courierCompanyVendorId))) continue;
         const v = vendorById.get(o.vendorId)
           ?? await this.vendors.findOne({ where: { id: o.vendorId } });
         if (v) vendorById.set(v.id, v);

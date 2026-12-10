@@ -2066,12 +2066,25 @@ export class CatalogService {
           { vendorId: id, amount: amt, subscriptionId: (summaryRow as any)?.subscriptionId ?? null, senderName: 'مالك المنصة' });
       }
     }
+    // فكرة 2 (أحمد 2026-12-10): الشركة تسجّل كعميل وتطلب تكون تاجر —
+    // اعتماد نشاط «النقل والتوصيل» ينشئ/يربط صف شركة التوصيل
+    // بالنشاط وصاحبه فورًا، فصاحبها يقدر يضيف مناديبه بنفسه من
+    // لوحته. محاسبتها هي محاسبة النشاط (اشتراك/عمولة التاجر) —
+    // مفيش فوترة شركة منفصلة فوقها.
+    let deliveryCompany: unknown = null;
+    {
+      const finalCat = changedCat ?? await this.cats.findOne({ where: { id: v.categoryId } });
+      if ((finalCat as any)?.slug === 'transport' && freshRow) {
+        deliveryCompany = await this.people.ensureDeliveryCompanyForVendor(freshRow);
+      }
+    }
     return {
       vendor: freshVendor,
       owner: owner ? { id: owner.id, fullName: owner.fullName, email: owner.email, phone: owner.phone, role: owner.role } : null,
       subscription: terms.subscription,
       plan: terms.plan,
       approved: true,
+      deliveryCompany,
     };
   }
 

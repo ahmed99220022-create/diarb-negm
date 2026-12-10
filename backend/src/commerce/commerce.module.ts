@@ -54,6 +54,7 @@ import type { AuthedUser } from '../common';
 import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayStr } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord } from '../rbac';
+import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { isStaleOrderRow, staleReminderDue, STALE_ORDER_HOURS, STALE_ORDER_REMINDER_HOURS } from '../stale-orders';
 /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
  *  منطق الإغلاق على مستوى التاجر (دوام/إجازات) من open-now. */
@@ -1471,6 +1472,23 @@ export class CommerceService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // إشعارات مزدوجة (فكرة 2 — أحمد 2026-12-10): إشعار شغل لموظف/
+    // مندوب تابع يروح نسخة منه لشركته/التاجر بتاعه معًا، من غير
+    // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
+    // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
+    try {
+      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
+      const _key = mirrorEventKey(type, titleAr, d);
+      for (const _ownerId of _owners) {
+        if (_key) {
+          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
+          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
+        }
+        await this.notify(_ownerId, type, titleAr,
+          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
+          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
+      }
+    } catch { /* best-effort — الأصلي وصل خلاص */ }
   }
 
   /** Fix round 16 (R-33 / W-REP): order/booking/receipt/delivery events

@@ -33309,7 +33309,7 @@ addTeamMember = function(){
     if(el && el.checked && W4_TEAM_PERM[p.key]) perms.push(W4_TEAM_PERM[p.key]);
   });
   dnCreatePost('/vendors/' + bizId + '/team', {userId: userId, role: role, permissions: perms}).then(function(){
-    toast('اتضاف عضو الفريق — يدخل بحسابه الخاص على المنصة، دون مشاركة كلمة مرورك.');
+    toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.');
     w4SyncTeam(bizId).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 };
@@ -33354,6 +33354,162 @@ resetTeamPass = function(memberId){
     + '<div class="notice notice-gold">' + icon('info') + '<span>أعضاء الفريق يدخلون <b>بحساباتهم الخاصة</b> على المنصة — لا توجد كلمة مرور مؤقتة يمنحها صاحب النشاط. إن نسي العضو كلمة مروره، يغيّرها بنفسه من «حسابي ← تغيير الرقم السري».</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
 };
+
+/* ================= فكرة 2 (أحمد 2026-12-10): شركات التوصيل والمناديب =================
+   الشركة تاجر قسم النقل والتوصيل: تبحث عن المندوب بالاسم الكامل +
+   رقم الموبايل معًا بالظبط (النتيجة الاسم بس)، تبعت دعوة، وقبول
+   العميل وحده يفعّله مندوبًا تابعًا. المندوب الحر كشفه المنفصل
+   وذمته في لوحته، والدعوات الواردة يقبلها/يرفضها بنفسه. */
+var I2 = { company: null, companyBiz: null, companyAt: 0, statement: null, statementAt: 0, invitations: null, invitationsAt: 0, searchHit: null };
+function i2FetchCompany(bizId){
+  if(I2.companyBiz === bizId && Date.now() - I2.companyAt < 30000) return;
+  I2.companyBiz = bizId; I2.companyAt = Date.now();
+  apiGet('/vendors/' + bizId + '/delivery-company').then(function(r){
+    I2.company = r; try{ render(); }catch(e){}
+  }).catch(function(){ I2.company = null; });
+}
+function i2CompanyCardHTML(b){
+  if(!b || b.cat !== 'transport') return '';
+  i2FetchCompany(b.id);
+  var c = I2.company;
+  var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">مناديب شركتي — موظفون تابعون لها</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">المندوب يسجّل كعميل عادي الأول، وانت تبحث عنه <b>بالاسم الكامل ورقم الموبايل معًا بالظبط</b> وتبعتله دعوة — ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها بنفسه. إشعارات شغله توصله وتوصلك معًا، وانت اللي تضبط صلاحياته ضمن صلاحيات جانب التاجر.</p>'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="i2-name">الاسم الكامل للعميل</label><input id="i2-name" placeholder="الاسم زي ما هو مسجّل بالظبط" /></div>'
+    + '<div class="field"><label for="i2-phone">رقم الموبايل المسجّل</label><input id="i2-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '</div>'
+    + '<div class="form-actions"><button class="btn btn-soft" onclick="i2SearchCourier(\'' + b.id + '\')">بحث بالاسم والموبايل معًا</button>'
+    + '<button class="btn btn-green" onclick="i2InviteCourier(\'' + b.id + '\')">إرسال دعوة مندوب</button></div>'
+    + '<div id="i2-search-result" class="small" style="margin-top:8px"></div>';
+  if(c){
+    if((c.pendingInvitations || []).length){
+      h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';
+      c.pendingInvitations.forEach(function(inv){
+        h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span></div></div>';
+      });
+    }
+    h += '<div class="sec-head" style="margin-top:12px"><h2>مناديب الشركة (' + (c.couriers || []).length + ')</h2><span class="line"></span></div>';
+    if(!(c.couriers || []).length) h += '<div class="empty">لا يوجد مناديب تابعون بعد — ابحث وابعت أول دعوة من النموذج أعلاه.</div>';
+    (c.couriers || []).forEach(function(cr){
+      h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(cr.name || 'مندوب') + '</b> '
+        + '<span class="pill pill-conf">' + esc(cr.affiliationLabel || '') + '</span> '
+        + '<span class="small muted">الحالة: ' + esc(cr.status) + ' — توصيلات منفذة: ' + (cr.deliveredCount || 0) + ' — أجورها: ' + egp(cr.deliveredFees || 0) + '</span><br />'
+        + '<span class="small">الصلاحيات: ' + esc((cr.permissions || []).join('، ') || 'بلا صلاحيات لوحة') + '</span>'
+        + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
+        + '<button class="btn btn-soft btn-sm" onclick="i2CourierPerms(\'' + b.id + '\',\'' + cr.id + '\')">ضبط الصلاحيات</button>'
+        + '<button class="btn btn-danger btn-sm" onclick="i2RemoveCourier(\'' + b.id + '\',\'' + cr.id + '\')">إزالة من الشركة (يرجع حرًا)</button>'
+        + '</div></div></div>';
+    });
+  }
+  return h + '</section>';
+}
+function i2SearchCourier(bizId){
+  var name = ((document.getElementById('i2-name') || {}).value || '').trim();
+  var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
+  var box = document.getElementById('i2-search-result');
+  if(!name || !phone){ toast('البحث بالاسم الكامل ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
+  apiGet('/vendors/' + bizId + '/delivery-company/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
+    .then(function(r){
+      I2.searchHit = r && r.found ? r.name : null;
+      if(box) box.innerHTML = r && r.found
+        ? '<span class="pill pill-paid">لقينا العميل: ' + esc(r.name) + '</span> — ابعتله الدعوة وهيقبّلها من حسابه.'
+        : '<span class="pill pill-late">لا نتيجة</span> — الاسم الكامل والرقم لازم يطابقوا حسابًا مسجّلًا بالظبط.';
+    }).catch(function(e){ w4Err(e); });
+}
+function i2InviteCourier(bizId){
+  var name = ((document.getElementById('i2-name') || {}).value || '').trim();
+  var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
+  if(!name || !phone){ toast('اكتب الاسم الكامل ورقم الموبايل معًا الأول.', true); return; }
+  dnCreatePost('/vendors/' + bizId + '/delivery-company/couriers', {name: name, phone: phone, permissions: []})
+    .then(function(){
+      toast('اتبعتت الدعوة — المندوب ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها من حسابه.');
+      I2.companyAt = 0; i2FetchCompany(bizId); render();
+    }).catch(function(e){ w4Err(e); });
+}
+function i2RemoveCourier(bizId, courierId){
+  apiDelete('/vendors/' + bizId + '/delivery-company/couriers/' + courierId).then(function(){
+    toast('اتشال المندوب من شركتك وبقى حرًا — وصله إشعار بالإزالة.');
+    I2.companyAt = 0; i2FetchCompany(bizId); render();
+  }).catch(function(e){ w4Err(e); });
+}
+function i2CourierPerms(bizId, courierId){
+  var opts = [['orders.view','عرض الطلبات'],['deliveries.view','عرض التوصيلات'],['deliveries.assign','إسناد التوصيلات'],['products.view','عرض المنتجات'],['vendor_team.manage','إدارة الفريق']];
+  var cur = [];
+  try{ ((I2.company || {}).couriers || []).forEach(function(cr){ if(cr.id === courierId) cur = cr.permissions || []; }); }catch(e){}
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>صلاحيات المندوب عند الشركة</h3>'
+    + '<p class="small muted">انت اللي تحدد صلاحيات موظفك ضمن صلاحيات جانب التاجر — صلاحيات مالك المنصة مش قابلة للمنح أبدًا.</p>'
+    + opts.map(function(o){
+        return '<label style="display:flex;gap:8px;align-items:center;font-weight:700;margin:8px 0"><input type="checkbox" id="i2-perm-' + o[0] + '"' + (cur.indexOf(o[0]) >= 0 ? ' checked' : '') + ' /> ' + esc(o[1]) + ' <span class="small muted" dir="ltr">' + o[0] + '</span></label>';
+      }).join('')
+    + '<div class="form-actions"><button class="btn btn-green" onclick="i2SaveCourierPerms(\'' + bizId + '\',\'' + courierId + '\')">حفظ الصلاحيات</button></div>');
+}
+function i2SaveCourierPerms(bizId, courierId){
+  var perms = [];
+  ['orders.view','deliveries.view','deliveries.assign','products.view','vendor_team.manage'].forEach(function(code){
+    var el = document.getElementById('i2-perm-' + code);
+    if(el && el.checked) perms.push(code);
+  });
+  apiPatch('/vendors/' + bizId + '/delivery-company/couriers/' + courierId + '/permissions', {permissions: perms})
+    .then(function(){
+      toast('اتحدّثت صلاحيات المندوب — وصله إشعار بالتحديث.');
+      closeModal(); I2.companyAt = 0; i2FetchCompany(bizId); render();
+    }).catch(function(e){ w4Err(e); });
+}
+var __i2orig_vendorTeamTab = (typeof vendorTeamTab === 'function') ? vendorTeamTab : null;
+if(__i2orig_vendorTeamTab){
+  vendorTeamTab = function(b){
+    var h = __i2orig_vendorTeamTab.apply(this, arguments);
+    try{ h = i2CompanyCardHTML(b) + h; }catch(e){}
+    return h;
+  };
+}
+/* كشف المندوب المنفصل + الدعوات الواردة في لوحة المندوب */
+function i2FetchCourierExtras(){
+  if(Date.now() - I2.statementAt > 30000){
+    I2.statementAt = Date.now();
+    apiGet('/couriers/me/statement').then(function(r){ I2.statement = r; try{ render(); }catch(e){} }).catch(function(){});
+  }
+  if(Date.now() - I2.invitationsAt > 30000){
+    I2.invitationsAt = Date.now();
+    apiGet('/team-invitations/mine').then(function(r){ I2.invitations = Array.isArray(r) ? r : []; try{ render(); }catch(e){} }).catch(function(){});
+  }
+}
+function i2CourierExtrasHTML(){
+  i2FetchCourierExtras();
+  var h = '';
+  (I2.invitations || []).forEach(function(inv){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">دعوة انضمام واردة</h3>'
+      + '<p class="small" style="margin:0 0 10px">دعاك نشاط «' + esc(inv.vendorName || 'نشاط') + '» للانضمام بدور «' + esc(inv.role) + '». ما تبقاش تابعًا له إلا لو قبلت بنفسك.</p>'
+      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',true)">قبول الدعوة</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',false)">رفض</button></div></section>';
+  });
+  var st = I2.statement;
+  if(st && st.totals){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">كشف حسابي المنفصل — ' + esc((st.courier || {}).affiliationLabel || 'حر') + '</h3>'
+      + '<div class="grid stat-grid">'
+      + statCard('check','توصيلات منفذة', st.totals.deliveredCount, 'في كشفك')
+      + statCard('wallet','أجور مستحقة', egp(st.totals.feesEarned), 'مستحقاتك من التوصيل')
+      + statCard('box','نقدية بحوزتك (ذمة)', egp(st.totals.cashHeldOwed), 'فلوس تجار لسه معاك')
+      + statCard('wallet','الصافي الاسترشادي', egp(st.totals.netPosition), 'مستحقاتك ناقص اللي عليك')
+      + '</div></section>';
+  }
+  return h;
+}
+function i2RespondInvitation(id, accept){
+  dnCreatePost('/team-invitations/' + id + '/' + (accept ? 'accept' : 'reject'), {}).then(function(){
+    toast(accept ? 'قبلت الدعوة — بقيت تابعًا للنشاط.' : 'رفضت الدعوة.');
+    I2.invitationsAt = 0; I2.statementAt = 0;
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+  }).catch(function(e){ w4Err(e); });
+}
+var __i2orig_renderCourier = (typeof renderCourier === 'function') ? renderCourier : null;
+if(__i2orig_renderCourier){
+  renderCourier = function(){
+    var h = __i2orig_renderCourier.apply(this, arguments);
+    try{ h = h + i2CourierExtrasHTML(); }catch(e){}
+    return h;
+  };
+}
 
 /* ---- ربط مزامنة المستخدمين في التحديث العام (لأدوار الموظفين) ---- */
 var __w4orig_refreshAll = w4RefreshAll;

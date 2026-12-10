@@ -20,7 +20,7 @@ import {
   Vendor, User, Order, OrderStatusHistory, Booking, BookableResource,
   Delivery, Courier, AuditLog, VendorVerification, VerificationDocument,
   VendorViolation, SupportTicket, TicketReply, TicketInternalNote,
-  VendorTeamMember, CompanyTask, AdCampaign, Department, Employee,
+  VendorTeamMember, DeliveryCompany, CompanyTask, AdCampaign, Department, Employee,
   EmployeeActivity, Subscription, Notification, AdPayment, Address, Product,  AppConfig, ViewingRequest, DeliveryFee, AD_TYPES, Category, PaymentReceipt,
   ESTATE_AD_TYPES, CARS_SALE_AD_TYPES, NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
@@ -32,7 +32,8 @@ import { normalizeReceiptRef } from '../receipt-antifraud';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions } from '../rbac';
+import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
@@ -350,6 +351,23 @@ export class OpsService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // إشعارات مزدوجة (فكرة 2 — أحمد 2026-12-10): إشعار شغل لموظف/
+    // مندوب تابع يروح نسخة منه لشركته/التاجر بتاعه معًا، من غير
+    // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
+    // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
+    try {
+      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
+      const _key = mirrorEventKey(type, titleAr, d);
+      for (const _ownerId of _owners) {
+        if (_key) {
+          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
+          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
+        }
+        await this.notify(_ownerId, type, titleAr,
+          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
+          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
+      }
+    } catch { /* best-effort — الأصلي وصل خلاص */ }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -789,38 +807,37 @@ export class OpsService {
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
     await this.vendorOrAdmin(vendorId, user);
-    // R55: a non-UUID userId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.userId)) throw new NotFoundException('User not found');
-    const u = await this.users.findOne({ where: { id: dto.userId } });
-    if (!u) throw new NotFoundException('User not found');
-    try {
-      const saved = await this.team.save(this.team.create({
-        vendorId, userId: dto.userId, role: dto.role ?? 'staff',
-        permissions: dto.permissions ?? [], status: 'active', addedBy: user.id,
-      }));
-      // F32 (notifs-matrix): being added to a vendor's team told the
-      // member NOTHING — he only discovered it by opening the vendor
-      // panel. Tell him, FROM the business.
-      const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
-      await this.notify(dto.userId, 'team', 'أُضفت إلى فريق نشاط',
-        `أضافك «${_f32v?.nameAr ?? 'صاحب النشاط'}» إلى فريق نشاطه بدور «${dto.role ?? 'staff'}»`,
-        { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: saved.id, role: dto.role ?? 'staff', senderName: _f32v?.nameAr ?? 'صاحب النشاط' });
-      return saved;
-    } catch (e) {
-      if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-        throw new ConflictException('User is already a team member of this vendor');
-      }
-      throw e;
-    }
+    // فكرة 2 (توضيحات أحمد 2026-12-10): مفيش إضافة لفريق نشاط من
+    // غير قبول العميل — الإضافة المباشرة بقت دعوة معلّقة، والقبول
+    // وحده ينشئ صف الفريق بالدور والصلاحيات المعروضة. البحث الآمن
+    // بالاسم الكامل + الموبايل معًا في مسار الدعوات؛ هنا userId
+    // معروف أصلًا عند المستدعي القديم فالدعوة تروح له مباشرة.
+    return this.people.inviteTeamMember(vendorId, user, {
+      userId: dto.userId, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
+    });
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {
     await this.vendorOrAdmin(vendorId, user);
-    // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(memberId)) throw new NotFoundException('Team member not found');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
-    Object.assign(m, dto);
-    return this.team.save(m);
+    // التاجر له كامل الصلاحية على صلاحيات موظفينه ضمن جانب التاجر —
+    // admin-only مرفوضة عند الكتابة، وحقول الهوية (userId/vendorId)
+    // ما تتعدلش من هنا أبدًا.
+    if (dto.permissions !== undefined) {
+      try {
+        m.permissions = validateTeamPermissions(dto.permissions);
+      } catch (e) {
+        throw new BadRequestException((e as Error).message);
+      }
+    }
+    if (dto.role !== undefined) m.role = dto.role;
+    if (dto.status !== undefined) m.status = dto.status;
+    const saved = await this.team.save(m);
+    await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
+      `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${saved.role}).`,
+      { vendorId, teamMemberId: saved.id, actorId: user.id });
+    return saved;
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
     await this.vendorOrAdmin(vendorId, user);
@@ -829,12 +846,26 @@ export class OpsService {
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('Team member not found');
     await this.team.remove(m);
+    // فكرة 2: إزالة مندوب شركة من فريق نشاطها تفك انتماءه كمان —
+    // يرجع حرًا، ما يفضلش تابعًا لشركة شالته من فريقها.
+    if (m.role === 'courier') {
+      const courier = await this.couriers.findOne({ where: { userId: m.userId } });
+      if (courier?.companyId) {
+        const company = await this.ds.getRepository(DeliveryCompany).findOne({ where: { id: courier.companyId } });
+        if (company?.vendorId === vendorId) {
+          courier.companyId = null;
+          courier.company = null;
+          courier.affiliationSource = null;
+          await this.couriers.save(courier);
+        }
+      }
+    }
     // F32 (notifs-matrix): being removed from a vendor's team told the
     // member NOTHING — mirror of the add notification above.
     const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
     await this.notify(m.userId, 'team', 'تمت إزالتك من فريق نشاط',
       `أزالك «${_f32v?.nameAr ?? 'صاحب النشاط'}» من فريق نشاطه`,
-      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط' });
+      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط', actorId: user.id });
     return { deleted: true };
   }
 
