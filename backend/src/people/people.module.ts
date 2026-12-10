@@ -3582,7 +3582,7 @@ export class PeopleService {
     // + auto-suspension are evaluated on this read (throttled to one
     // full sweep per hour per process; best-effort, never blocks the
     // read itself).
-    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
+    this.kickDueSubscriptionSweep();
     const from = opts.from && !isNaN(Date.parse(opts.from)) ? dayStart(opts.from) : null;
     const to = opts.to && !isNaN(Date.parse(opts.to)) ? dayEnd(opts.to) : null;
     const q = (opts.q || '').trim().toLowerCase();
@@ -3700,7 +3700,7 @@ export class PeopleService {
     // R35 (D-2) — the due-sweep rides the owner-load cycle (see
     // runDueSubscriptionSweep): reminders + auto-suspension, throttled
     // to one full sweep per hour per process, best-effort.
-    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
+    this.kickDueSubscriptionSweep();
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — batched (was ~5 queries per vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, null, null);
@@ -3982,7 +3982,7 @@ export class PeopleService {
   async listDue(days = 7) {
     // R35 (D-2) — the due list is one of the owner-load reads the
     // sweep rides on (throttled; best-effort, never blocks the read).
-    try { await this.runDueSubscriptionSweep(); } catch { /* best effort — never block the read */ }
+    this.kickDueSubscriptionSweep();
     const until = dayStr(new Date(Date.now() + days * 86400000));
     const rows = await this.subs.createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
@@ -5556,6 +5556,31 @@ export class PeopleService {
    *  the real guard; the throttle only keeps the owner poll cycle
    *  from re-running the sweep queries on every dues read. */
   private lastDueSweepAt = 0;
+  /** فحص حي 2026-12-10 (ب) — «المشتركين» حمّلت في ~50 ثانية. جزء
+   *  صحيان Railway، بس فيه مضخّم حقيقي: القراءات التلاتة
+   *  (listSubscribers / duesSummary / listDue) كانت `await` للسويب
+   *  كله قبل ما تقرأ، رغم تعليق «never blocks the read». السويب
+   *  غير المخنوق (أول قراءة بعد صحيان/إعادة تشغيل، وبعدين كل
+   *  ساعة) بيكرر subscriptionSummariesBatch كله (11 استعلام
+   *  متوازي منها كل الطلبات والحجوزات) وبعدين sendDueReminder
+   *  لكل تاجر مدين بالتتابع (~7 مراحل round-trip لكل واحد:
+   *  vendor + sub + summary batch + dedupe + notify + save +
+   *  audit) — وبعدين القراءة نفسها تعيد الـ batch من الأول.
+   *  مع RTT ‏Railway→Supabase pooler ‏0.2–1 ثانية للمرحلة، أول
+   *  تحميل بعد الصحيان بيعدّي مهلة الواجهة (15ث × 3 محاولات).
+   *  الإصلاح: السويب يشتغل في الخلفية فعلًا زي ما التعليق كان
+   *  قاصد — الخنق الساعي بيتحط تزامنيًا أول السويب فمفيش تكدّس
+   *  من قراءات متزامنة، والأخطاء تتسجل ولا توقّع القراءة.
+   *  التعليق/التذكير بيظهروا في دورة التحديث اللي بعدها،
+   *  والمسار اليدوي POST due-sweep لسه awaited ويرجع نتيجته. */
+  private kickDueSubscriptionSweep(): void {
+    void this.runDueSubscriptionSweep().catch((e: unknown) => {
+      console.warn(
+        '[due-sweep] background sweep failed:',
+        e instanceof Error ? e.message : String(e),
+      );
+    });
+  }
   /** R35 (D-2) — the «week of reminders, then temporary suspension»
    *  rule, run on the existing owner-load cycle (duesSummary /
    *  listSubscribers / listDue — the reads the owner panel already
