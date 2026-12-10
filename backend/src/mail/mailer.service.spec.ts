@@ -449,9 +449,17 @@ describe('MailerService (R50 Gmail API)', () => {
     // IPv4-only stub does not listen) for a `.invalid` host that
     // can never resolve for real. Every branch then fails
     // deterministically: IPv6-capable machines dial ::1 and are
-    // refused; IPv4-only machines filter ::1 out and fall back
-    // to the unresolvable hostname. A unique host also keeps
-    // nodemailer's 5-minute DNS cache out of the picture.
+    // refused (ECONNREFUSED); IPv4-only machines filter ::1 out
+    // and fall back to the unresolvable hostname
+    // (ENOTFOUND/EAI_AGAIN, or the pinned lookup still yields
+    // ::1); machines with no usable IPv6 loopback at all fail
+    // the ::1 connect itself with EADDRNOTAVAIL (D455 delta,
+    // CircleCI pipeline #7: `connect EADDRNOTAVAIL ::1:<port>`).
+    // All four are connect/DNS failures before any SMTP bytes,
+    // so accepting them does not weaken the proof: the send
+    // must still reject and the stub must still receive
+    // nothing. A unique host also keeps nodemailer's 5-minute
+    // DNS cache out of the picture.
     const restoreRawDns = blockNodemailerRawDns();
     // Stub the REAL dns module exports: assigning to the
     // `import * as dns` namespace copy would not reach nodemailer.
@@ -482,7 +490,7 @@ describe('MailerService (R50 Gmail API)', () => {
       });
       await expect(
         transport.sendMail({ from: 'a@b.c', to: 'c@d.e', subject: 't', text: 'hi' }),
-      ).rejects.toThrow(/ECONNREFUSED|ENOTFOUND|EAI_AGAIN/);
+      ).rejects.toThrow(/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EADDRNOTAVAIL/);
       expect(stub.messages.length).toBe(before);
       transport.close();
     } finally {
