@@ -6360,16 +6360,18 @@ function w8ViewingSetStatus(serverId, st){
    عليها (قبل الخصم/نوع الكمية/المخزون الإلزامي ظاهريًا/الوحدة/لون
    البطاقة) وتبقى قواعد الاسم والسعر>0 والوصف كما هي؛ واختيار
    «منتج» يعيدها ويعيد حالة المخزون حسب نوع الكمية. تُستدعى عند
-   التبديل وبعد الرسم (قيمة افتراضية/مسودة مستعادة/تعديل خدمة). */
+   التبديل وبعد الرسم (قيمة افتراضية/مسودة مستعادة/تعديل خدمة).
+   R4-D607: المقاسات كمان — خدمة في نشاط أزياء لا مقاسات لها،
+   وحقلها required كان يحجب حفظها أصلًا. */
 function pfKindToggle(){
   var kind = document.getElementById('pf-kind');
   if(!kind) return;
   var svc = kind.value === 'service';
-  ['pf-old-wrap','pf-qty-wrap','pf-stock-wrap','pf-unit-wrap','pf-color-wrap'].forEach(function(id){
+  ['pf-old-wrap','pf-qty-wrap','pf-stock-wrap','pf-unit-wrap','pf-color-wrap','pf-sizes-wrap'].forEach(function(id){
     var w = document.getElementById(id);
     if(w) w.style.display = svc ? 'none' : '';
   });
-  ['pf-old','pf-quantity-type','pf-stock','pf-unit','pf-color'].forEach(function(id){
+  ['pf-old','pf-quantity-type','pf-stock','pf-unit','pf-color','pf-sizes'].forEach(function(id){
     var el = document.getElementById(id);
     if(el) el.disabled = svc;
   });
@@ -6416,7 +6418,7 @@ function vendorProducts(b){
     + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
     + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (يظهر للعميل) *</label><textarea id="pf-desc" required rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:'')+'</textarea></div>'
-    + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة * (لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" required value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : '')+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
+    + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" id="pf-sizes-wrap" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة * (لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" required value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : '')+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
@@ -24142,8 +24144,14 @@ function srvErrMsg(err, fallback){
      هي (إنجليزية) من أي مسار يستخدم srvErrMsg — تُترجم وتوجّه للدخول. */
   if(/email already registered/i.test(m)) return 'الإيميل ده مسجّل في حساب تاني — سجّل دخولك بالإيميل والرقم السري بدل ما تعمل حساب جديد.';
   if(/vendor not found/i.test(m) || (err && err.status === 404 && /not found/i.test(m))) return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
-  if(err && err.status === 403 && /delete/i.test(m)) return 'ماينفعش مسح حساب مالك المنصة';
-  if(err && err.status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء — إدارة المنتجات لصاحب النشاط أو موظف مخوّل بها، وبيانات الدفع لصاحب النشاط نفسه.';
+  /* R4-D606: فرع حماية حساب المالك للرسالة الإنجليزية بس — رسالة عربية
+     فيها «products.delete» هي رفض صلاحية حذف منتج، لا حماية مالك. */
+  if(err && err.status === 403 && /delete/i.test(m) && !/[\u0600-\u06FF]/.test(m)) return 'ماينفعش مسح حساب مالك المنصة';
+  /* R4-D606: رسالة 403 العربية المحددة من الخادم (مثل «ماعندكش صلاحية
+     إضافة منتجات (الصلاحية المطلوبة: products.create)») تظهر كما هي —
+     النص العام مضلّل لموظف مخوّل بجزء من إدارة المنتجات (D601)؛
+     والإنجليزية تبقى بالنص العام فلا تتسرب للواجهة. */
+  if(err && err.status === 403) return /[\u0600-\u06FF]/.test(m) ? m : 'ماعندكش صلاحية تنفيذ هذا الإجراء — إدارة المنتجات لصاحب النشاط أو موظف مخوّل بها، وبيانات الدفع لصاحب النشاط نفسه.';
   /* REV-F1-W1: رسالة الخادم الإنجليزية عن «عمولة بس + شروط اشتراك»
      كانت تظهر toast عابرًا 3.4 ثوانٍ بلا معنى للقارئ العربي — ترجمتها
      هنا حتى يفهم المالك السبب على طول إن ظهرت تاني. */
@@ -24869,7 +24877,7 @@ saveProduct = function(ev){
   var unitVal = ((document.getElementById('pf-unit')||{}).value || 'piece');
   /* R4-D602: حقول المنتج المخفية للخدمة لا تُفحص ولا تُرسَل — قيمة
      قديمة في «قبل الخصم» مثلًا لا ترفض حفظ خدمة من حقل غير ظاهر. */
-  if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; }
+  if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; sizesArr = []; }
   /* Phase-A UX: رسالة لكل حقل ناقص مع نقل التركيز ليه، بدل رسالة
      مجمعة؛ والسعر قبل الخصم الأصغر/المساوي كان بيُسقَط بصمت.
      الكمية المفتوحة/الخدمة: المخزون معطّل فلا يُطلب رقم. */
@@ -24894,7 +24902,7 @@ saveProduct = function(ev){
      للتاجر اللي لسه مدفعش أول اشتراك — التعديل على منتج موجود مش
      نشر جديد فمبيتقفلش. */
   if(!editingProd && typeof firstPayGuard === 'function' && firstPayGuard()) return;
-  if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus(); return; }
+  if(kind !== 'service' && b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus(); return; }
   /* R56 (Defect 1): الصورة المختارة data: URL كانت تُمسح إلى imageUrl ''
      فيُحفظ المنتج بلا صورة. تُرفع الصورة الأول إلى POST /uploads/photo
      ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الحفظ برسالة صادقة
@@ -43023,6 +43031,7 @@ function w45InjectOpsCancel(kind, id){
    مسار التاجر pf-sizes: قسم النشاط fashion) — وباقي الأقسام اختيارية
    فلا تُحظر منتجات بلا مقاسات أصلًا. p.cat احتياط لو غاب النشاط. */
 function w45ProductSizesRequired(p){
+  if(p && p.kind === 'service') return false; /* R4-D607: الخدمة بلا مقاسات حتى في نشاط أزياء */
   var b = (p && typeof bizOf === 'function') ? bizOf(p.biz) : null;
   return !!((b && b.cat === 'fashion') || (p && p.cat === 'fashion'));
 }

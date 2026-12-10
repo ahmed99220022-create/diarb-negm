@@ -3,7 +3,11 @@
 // D602 «خدمة» تخفي/تعطّل حقول المنتج وتعود مع «منتج»؛
 // D603 مقاسات الأزياء إلزامية بعلامة * وتركيز عند الرفض؛
 // D604 كتلة سكربت Excel داخل body بإغلاق واحد وكتل 40/40؛
-// D605 مقاسات w45-p-sizes (تعديل المالك) إلزامية للأزياء فقط كـ D603.
+// D605 مقاسات w45-p-sizes (تعديل المالك) إلزامية للأزياء فقط كـ D603؛
+// D606 رسالة 403 العربية المحددة من الخادم تظهر كما هي (لا النص العام
+// المضلّل) والإنجليزية تبقى بالنص العام؛
+// D607 خدمة نشاط الأزياء بلا مقاسات: الحقل مخفي/معطّل والحفظ لا يطالب
+// بها (منتج الأزياء يبقى مطالبًا، وغير الأزياء لا يُطالب أصلًا).
 // بلا DB/HTTP — يقرأ frontend/index.html فقط.
 import * as fs from 'fs';
 import * as path from 'path';
@@ -109,8 +113,9 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
       id, value: '', disabled: false, style: {} as any, textContent: '',
     });
     ['pf-kind', 'pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
-      'pf-unit-wrap', 'pf-color-wrap', 'pf-old', 'pf-quantity-type',
-      'pf-stock', 'pf-stock-hint', 'pf-unit', 'pf-color'].forEach(mk);
+      'pf-unit-wrap', 'pf-color-wrap', 'pf-sizes-wrap', 'pf-old',
+      'pf-quantity-type', 'pf-stock', 'pf-stock-hint', 'pf-unit',
+      'pf-color', 'pf-sizes'].forEach(mk);
     els['pf-kind'].value = kind;
     els['pf-quantity-type'].value = 'limited';
     const document = { getElementById: (id: string) => els[id] || null };
@@ -124,11 +129,11 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     const { els, toggle } = fakeDom('service');
     toggle();
     for (const w of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
-      'pf-unit-wrap', 'pf-color-wrap']) {
+      'pf-unit-wrap', 'pf-color-wrap', 'pf-sizes-wrap']) {
       expect(els[w].style.display).toBe('none');
     }
     for (const f of ['pf-old', 'pf-quantity-type', 'pf-stock',
-      'pf-unit', 'pf-color']) {
+      'pf-unit', 'pf-color', 'pf-sizes']) {
       expect(els[f].disabled).toBe(true);
     }
   });
@@ -138,9 +143,10 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     els['pf-kind'].value = 'product';
     toggle();
     for (const w of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
-      'pf-unit-wrap', 'pf-color-wrap']) {
+      'pf-unit-wrap', 'pf-color-wrap', 'pf-sizes-wrap']) {
       expect(els[w].style.display).toBe('');
     }
+    expect(els['pf-sizes'].disabled).toBe(false);
     expect(els['pf-stock'].disabled).toBe(false); // كمية محدودة
     els['pf-quantity-type'].value = 'open';
     toggle();
@@ -152,12 +158,12 @@ describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج',
     expect(html).toContain(
       'setTimeout(function(){ try{ pfKindToggle(); }catch(e){} }, 0);');
     for (const id of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
-      'pf-unit-wrap', 'pf-color-wrap']) {
+      'pf-unit-wrap', 'pf-color-wrap', 'pf-sizes-wrap']) {
       expect(html).toContain(`id="${id}"`);
     }
     // الحفظ لا يفحص/يرسل حقول المنتج للخدمة، والسعر>0 والوصف باقيان
     expect(html).toContain(
-      "if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; }");
+      "if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; sizesArr = []; }");
     expect(html).toContain('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).');
     expect(html).toContain('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.');
   });
@@ -229,6 +235,11 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
     expect(req({ biz: 'fashionBiz', cat: 'fashion' })).toBe(true);
     expect(req({ biz: 'missing', cat: 'fashion' })).toBe(true);
     expect(req({ biz: 'foodBiz', cat: 'food' })).toBe(false);
+    // R4-D607: خدمة في نشاط أزياء لا تُطالب بالمقاسات في تعديل المالك
+    expect(req({ biz: 'fashionBiz', cat: 'fashion', kind: 'service' }))
+      .toBe(false);
+    expect(req({ biz: 'fashionBiz', cat: 'fashion', kind: 'product' }))
+      .toBe(true);
     expect(req({ biz: 'missing', cat: '' })).toBe(false);
     expect(req(null)).toBe(false);
   });
@@ -259,6 +270,55 @@ describe('R4-D605 — مقاسات تعديل المالك (w45-p-sizes) إلز�
       { id: 'p2', biz: 'foodBiz', cat: 'food', name: 'كفتة', sizes: [] }, '');
     expect(r.closed()).toBe(true);
     expect(r.toasts.join(' ')).not.toContain('تحتاج مقاسات');
+  });
+});
+
+describe('R4-D606 — رسالة 403 العربية المحددة تظهر كما هي', () => {
+  const srvErrMsg: (err: any, fb: string) => string = new Function(
+    `${extract(/function srvErrMsg\(err, fallback\)\{[\s\S]*?\n\}/)}; return srvErrMsg;`)();
+  it('403 عربي محدد (صلاحية منتجات) يصل المستخدم حرفيًا', () => {
+    const m = 'ماعندكش صلاحية إضافة منتجات (الصلاحية المطلوبة: products.create)';
+    expect(srvErrMsg({ status: 403, message: m }, 'fb')).toBe(m);
+    const m2 = 'ماعندكش صلاحية تنفيذ هذا الإجراء (الصلاحية المطلوبة: products.delete)';
+    expect(srvErrMsg({ status: 403, message: m2 }, 'fb')).toBe(m2);
+  });
+  it('403 إنجليزي يبقى بالنص العام العربي — لا تسريب إنجليزية', () => {
+    for (const m of ['Not your vendor', 'Not your product',
+      'Missing permission(s): products.create (role: customer)']) {
+      const out = srvErrMsg({ status: 403, message: m }, 'fb');
+      expect(out).toContain('ماعندكش صلاحية تنفيذ هذا الإجراء');
+      expect(out).not.toContain(m);
+    }
+    // حماية حساب المالك الإنجليزية تبقى بترجمتها (فرع delete لغير العربي)
+    expect(srvErrMsg({ status: 403, message: 'Cannot delete the protected owner account' }, 'fb'))
+      .toBe('ماينفعش مسح حساب مالك المنصة');
+    expect(srvErrMsg({ status: 403, message: '' }, 'fb'))
+      .toContain('ماعندكش صلاحية تنفيذ هذا الإجراء');
+  });
+  it('باقي الحالات كما هي: 400 عربي يمر والشبكة برسالتها', () => {
+    expect(srvErrMsg({ status: 400, message: 'السعر لازم أكبر من صفر' }, 'fb'))
+      .toBe('السعر لازم أكبر من صفر');
+    expect(srvErrMsg({ isNetwork: true, message: 'x' }, 'fb'))
+      .toContain('ماقدرناش نتصل بالمنصة');
+  });
+  it('مسارات المنتج (حفظ/حذف/تفعيل) تمر عبر srvErrMsg فتصلها الرسالة', () => {
+    for (const fb of ['ماقدرناش نحفظ المنتج', 'ماقدرناش نإضافة المنتج',
+      'ماقدرناش نمسح المنتج', 'ماقدرناش نغيّر حالة المنتج']) {
+      expect(html).toContain(`srvErrMsg(err, '${fb}`);
+    }
+  });
+});
+
+describe('R4-D607 — خدمة الأزياء بلا مقاسات، ومنتجها مطالب بها', () => {
+  it('حارس الحفظ يستثني الخدمة ويبقي منتج الأزياء مطالبًا', () => {
+    expect(html).toContain(
+      "if(kind !== 'service' && b.cat==='fashion' && !sizesArr.length){");
+    // الحقل نفسه داخل غلاف قابل للإخفاء وrequired لمنتج الأزياء فقط
+    // (يُعطَّل للخدمة في pfKindToggle فلا يحجب إرسال النموذج)
+    expect(html).toContain('<div class="field" id="pf-sizes-wrap"');
+    expect(html).toContain('<input id="pf-sizes" required ');
+    // غير الأزياء: الحقل لا يُرسم أصلًا (شرط fashion في النموذج)
+    expect(html).toContain("bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class=\"field\" id=\"pf-sizes-wrap\"");
   });
 });
 
