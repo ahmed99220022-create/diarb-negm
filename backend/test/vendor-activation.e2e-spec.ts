@@ -629,7 +629,17 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     expect(a.powersOn).toBe(false);
     expect(hasBell(await bells(ownerTok), 'vendor_terms_paused', pending.id)).toBe(true);
     const blocked = await tryProduct(ownerTok, pending.id, restCat.id);
-    expect(blocked.status).toBe(403);
+    // R3-D133: the daily job at day >= 8 also suspends this vendor
+    // (current-month subscription unpaid), and a suspended vendor's
+    // product create is the standing 400 'Vendor is suspended'
+    // contract — powers are off either way (powersOn=false above).
+    // A paused-but-not-suspended vendor keeps the Arabic 403 (A3/A5).
+    if (a.vendorStatus === 'suspended') {
+      expect(blocked.status).toBe(400);
+      expect(String(blocked.body?.message ?? '')).toContain('suspended');
+    } else {
+      expect(blocked.status).toBe(403);
+    }
     const agreed = await agreeTerms(pending.id, ownerTok);
     expect(agreed.needsPayment).toBe(true);
     expect(agreed.ownerPaymentDetails).toBeTruthy();
