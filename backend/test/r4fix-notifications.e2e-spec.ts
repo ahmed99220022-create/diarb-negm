@@ -183,16 +183,13 @@ describe('r4fix notifications D401-D408', () => {
   });
 
   it('D404: قبول مندوب شركة — الشركة والتاجر والعميل، وصفر للمندوب الفاعل', async () => {
-    const o = await req('POST', '/orders', customer.token, {
-      vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
-    });
-    expect([200, 201]).toContain(o.status);
-    const conf = await req('PATCH', `/orders/${o.body.id}/status`, vendorOwner.token,
-      { status: 'confirmed', prepMinutes: 0 });
+    // الصيدليات دفع مقدّم فقط (COD يرجع 400) — طلب instapay بإيصال
+    // وتأكيد صاحب النشاط ينشئ مهمة التوصيل، وباقي السيناريو كما هو.
+    const o = await orderWithReceipt();
+    const conf = await req('POST', `/orders/${o.id}/confirm-receipt`, vendorOwner.token, {});
     expect([200, 201]).toContain(conf.status);
     const pool = await req('GET', '/deliveries/pool', admin);
-    const task = (pool.body as any[]).find((t) => t.orderId === o.body.id);
+    const task = (pool.body as any[]).find((t) => t.orderId === o.id);
     expect(task).toBeTruthy();
     const asg = await req('POST', `/deliveries/${task.id}/assign`, vendorOwner.token, { courierId });
     expect([200, 201]).toContain(asg.status);
