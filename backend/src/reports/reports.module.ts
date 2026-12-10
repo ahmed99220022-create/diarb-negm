@@ -115,13 +115,13 @@ export class ReportsService {
         throw new BadRequestException('targetId is not a valid ad id');
       }
       const ad = await this.ads.findOne({ where: { id: targetId } });
-      if (!ad) throw new NotFoundException('Ad not found');
+      if (!ad) throw new NotFoundException('الإعلان غير موجود');
       if (!label) label = ad.titleAr;
     } else {
       // R55: a non-UUID targetId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(targetId)) throw new NotFoundException('Vendor not found');
+      if (!UUID_RE.test(targetId)) throw new NotFoundException('النشاط غير موجود');
       const v = await this.vendors.findOne({ where: { id: targetId } });
-      if (!v) throw new NotFoundException('Vendor not found');
+      if (!v) throw new NotFoundException('النشاط غير موجود');
       if (!label) label = v.nameAr;
     }
     const reporter = await this.users.findOne({ where: { id: user.id } });
@@ -146,9 +146,9 @@ export class ReportsService {
 
   async actionReport(id: string, user: AuthedUser, dto: ActionReportDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Report not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('التقرير غير موجود');
     const r = await this.reports.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Report not found');
+    if (!r) throw new NotFoundException('التقرير غير موجود');
     if (r.status !== 'new') throw new ConflictException('this report was already decided');
     const note = (dto.note ?? '').trim() || undefined;
     let affected: Record<string, unknown> = {};
@@ -157,7 +157,7 @@ export class ReportsService {
     } else if (dto.action === 'ban') {
       if (r.kind !== 'ad') throw new BadRequestException('ban applies only to ad reports');
       const ad = await this.ads.findOne({ where: { id: r.targetId } });
-      if (!ad) throw new NotFoundException('Ad not found');
+      if (!ad) throw new NotFoundException('الإعلان غير موجود');
       ad.status = 'banned'; ad.reviewedBy = user.id; ad.reviewNote = note ?? 'banned after a user report';
       await this.ads.save(ad);
       const bannedIds = [ad.id];
@@ -185,7 +185,7 @@ export class ReportsService {
       // 'disable'
       if (r.kind !== 'content') throw new BadRequestException('disable applies only to content reports');
       const v = await this.vendors.findOne({ where: { id: r.targetId } });
-      if (!v) throw new NotFoundException('Vendor not found');
+      if (!v) throw new NotFoundException('النشاط غير موجود');
       // Same as PATCH /vendors/:id/active {active:false}: suspend the
       // vendor + its active/grace subscription, owner toggle stays set.
       v.status = 'suspended'; v.manuallySuspended = true;

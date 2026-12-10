@@ -139,9 +139,9 @@ export class CouponsService {
 
   private async assertVendorScope(vendorId?: string | null) {
     if (vendorId === undefined || vendorId === null || vendorId === '') return null;
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     return v.id;
   }
 
@@ -197,9 +197,9 @@ export class CouponsService {
   // عدّل كوبونًا (نسبة/مبلغ/تفعيل/انتهاء) — المالك فقط.
   async update(id: string, dto: UpdateCouponDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Coupon not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الكوبون غير موجود');
     const c = await this.coupons.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Coupon not found');
+    if (!c) throw new NotFoundException('الكوبون غير موجود');
     if (dto.code !== undefined) {
       const code = normalizeCouponCode(dto.code);
       if (!code) throw new BadRequestException('كود الكوبون مطلوب');
@@ -237,9 +237,9 @@ export class CouponsService {
     await assertOwnerOrGranted(this.ds, user, ['coupons.manage']);
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Coupon not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الكوبون غير موجود');
     const c = await this.coupons.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Coupon not found');
+    if (!c) throw new NotFoundException('الكوبون غير موجود');
     await this.coupons.remove(c);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: dbUser?.fullName ?? null,

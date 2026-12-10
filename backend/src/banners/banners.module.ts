@@ -75,9 +75,9 @@ export class BannersService {
 
   async update(id: string, dto: Partial<CreateBannerDto> & { active?: boolean }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Banner not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });
-    if (!b) throw new NotFoundException('Banner not found');
+    if (!b) throw new NotFoundException('البانر غير موجود');
     if (dto.title !== undefined) b.title = dto.title.trim();
     if (dto.text !== undefined) b.text = dto.text.trim();
     if (dto.color !== undefined) b.color = dto.color;
@@ -92,9 +92,9 @@ export class BannersService {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Banner not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });
-    if (!b) throw new NotFoundException('Banner not found');
+    if (!b) throw new NotFoundException('البانر غير موجود');
     await this.banners.remove(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: dbUser.fullName ?? null,

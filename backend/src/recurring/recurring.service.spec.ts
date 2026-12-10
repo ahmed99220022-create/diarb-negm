@@ -92,12 +92,12 @@ describe('RecurringService — الإنشاء', () => {
     const { svc, vendors, products, addresses } = makeService();
     (addresses.findOne as jest.Mock).mockResolvedValue({ id: ADDRESS_ID, userId: 'cust-1' });
     (vendors.findOne as jest.Mock).mockResolvedValue({ ...approvedVendor(), status: 'suspended' });
-    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('Vendor is suspended');
+    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('النشاط موقوف مؤقتًا');
     (vendors.findOne as jest.Mock).mockResolvedValue({ ...approvedVendor(), status: 'pending' });
-    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('Vendor is not approved yet');
+    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('النشاط لسه مش معتمد');
     (vendors.findOne as jest.Mock).mockResolvedValue(approvedVendor());
     (products.findOne as jest.Mock).mockResolvedValue(null);
-    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('not found for this vendor');
+    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('المنتج غير موجود عند النشاط ده');
     await expect(svc.create(CUSTOMER, { ...validDto(), dayOfWeek: 7 })).rejects.toThrow();
   });
 });

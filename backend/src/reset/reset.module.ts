@@ -1064,9 +1064,9 @@ export class ResetService {
   // ---------- حذف مهمة شركة (D21-B7، D1 #9) ----------
   async deleteCompanyTask(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'company_tasks.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('Company task not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('مهمة الشركة غير موجودة');
     const t = await this.ds.getRepository(CompanyTask).findOne({ where: { id } });
-    if (!t) throw new NotFoundException('Company task not found');
+    if (!t) throw new NotFoundException('مهمة الشركة غير موجودة');
     await this.ds.getRepository(CompanyTask).remove(t);
     await this.audit(admin, 'company_task.deleted', 'company_task', id, t.titleAr, { titleAr: t.titleAr });
     return { deleted: true, taskId: id };
@@ -1075,9 +1075,9 @@ export class ResetService {
   // ---------- حذف بلاغ مستخدم (D21-B7، D1 #10) ----------
   async deleteUserReport(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'user_reports.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('User report not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('بلاغ المستخدم غير موجود');
     const r = await this.ds.getRepository(Report).findOne({ where: { id } });
-    if (!r) throw new NotFoundException('User report not found');
+    if (!r) throw new NotFoundException('بلاغ المستخدم غير موجود');
     await this.ds.getRepository(Report).remove(r);
     await this.audit(admin, 'user_report.deleted', 'user_report', id, r.no, { no: r.no, kind: r.kind });
     return { deleted: true, reportId: id };

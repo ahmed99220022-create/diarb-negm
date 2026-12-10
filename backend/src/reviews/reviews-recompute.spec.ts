@@ -117,13 +117,13 @@ describe('recomputeVendorRatingForOwner (W5 §10 item 3)', () => {
     const { svc } = makeSvc({ role: 'admin', vendor: null });
     await expect(
       svc.recomputeVendorRatingForOwner(ADMIN, '22222222-2222-2222-2222-222222222222'),
-    ).rejects.toThrow('Vendor not found');
+    ).rejects.toThrow('النشاط غير موجود');
   });
 
   it('non-UUID vendor id is 404, never a uuid cast', async () => {
     const { svc } = makeSvc({ role: 'admin', vendor: VENDOR });
     await expect(
       svc.recomputeVendorRatingForOwner(ADMIN, 'not-a-uuid'),
-    ).rejects.toThrow('Vendor not found');
+    ).rejects.toThrow('النشاط غير موجود');
   });
 });

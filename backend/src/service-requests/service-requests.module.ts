@@ -396,7 +396,7 @@ export class ServiceRequestsService {
    *  owner sees everything here too (he owns the queue). */
   async listVendor(user: AuthedUser) {
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db) throw new NotFoundException('User not found');
+    if (!db) throw new NotFoundException('المستخدم غير موجود');
     if (db.role === 'admin') return this.listAll(user, 'all');
     const mine = await this.myServiceVendors(user.id);
     if (!mine.length) return [];
@@ -423,14 +423,14 @@ export class ServiceRequestsService {
    *  a confirmed/done/cancelled request takes no quotes. */
   async submitQuote(user: AuthedUser, requestId: string, dto: CreateQuoteDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(requestId)) throw new NotFoundException('Service request not found');
+    if (!UUID_RE.test(requestId)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id: requestId } });
-    if (!r) throw new NotFoundException('Service request not found');
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
     if (!['open', 'accepted', 'assigned'].includes(r.status)) {
       throw new BadRequestException(`Cannot quote on a ${r.status} request`);
     }
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db) throw new NotFoundException('User not found');
+    if (!db) throw new NotFoundException('المستخدم غير موجود');
     if (db.role !== 'admin') {
       // R35 merge: category-aware matching (F-Transport) — NOT
       // matchingTypesFor (home-services only): a transport / mobile /
@@ -474,11 +474,11 @@ export class ServiceRequestsService {
 
   async update(user: AuthedUser, id: string, dto: UpdateServiceRequestDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Service request not found');
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db) throw new NotFoundException('User not found');
+    if (!db) throw new NotFoundException('المستخدم غير موجود');
     const isOwner = db.role === 'admin';
     const isMine = r.userId === user.id;
     const allowed = SERVICE_REQUEST_TRANSITIONS[r.status] ?? [];
@@ -606,9 +606,9 @@ export class ServiceRequestsService {
   async deleteServiceRequest(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'service_requests.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Service request not found');
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
     const { requestNumber, type, status } = r;
     await this.ds.transaction(async (tx) => {
       await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });

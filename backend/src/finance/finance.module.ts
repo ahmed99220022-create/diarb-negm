@@ -812,7 +812,7 @@ export class FinanceService {
       if (q.vendorId) vendorIds = [q.vendorId];
     } else if (q.vendorId) {
       const v = await this.vendors.findOne({ where: { id: q.vendorId } });
-      if (!v) throw new NotFoundException('Vendor not found');
+      if (!v) throw new NotFoundException('النشاط غير موجود');
       vendorIds = [q.vendorId];
     } else {
       vendorIds = (await this.vendors.find()).map((v) => v.id);
@@ -913,7 +913,7 @@ export class FinanceService {
         }
         if (q.personId) {
           const v = await this.vendors.findOne({ where: { id: q.personId } });
-          if (!v) throw new NotFoundException('Vendor not found');
+          if (!v) throw new NotFoundException('النشاط غير موجود');
           person = { type: 'vendor', id: v.id, name: v.nameAr };
           scope.vendorIds = [v.id];
         }
@@ -923,15 +923,15 @@ export class FinanceService {
           if (q.personType !== 'vendor' && q.personType !== 'customer') {
             throw new BadRequestException('personType must be vendor or customer');
           }
-          if (!UUID_RE.test(q.personId)) throw new NotFoundException('Person not found');
+          if (!UUID_RE.test(q.personId)) throw new NotFoundException('الشخص غير موجود');
           if (q.personType === 'vendor') {
             const v = await this.vendors.findOne({ where: { id: q.personId } });
-            if (!v) throw new NotFoundException('Vendor not found');
+            if (!v) throw new NotFoundException('النشاط غير موجود');
             person = { type: 'vendor', id: v.id, name: v.nameAr };
             scope.vendorIds = [v.id];
           } else {
             const u = await this.users.findOne({ where: { id: q.personId } });
-            if (!u) throw new NotFoundException('Customer not found');
+            if (!u) throw new NotFoundException('العميل غير موجود');
             person = { type: 'customer', id: u.id, name: u.fullName };
             scope.kind = 'customer';
             scope.customerId = u.id;
@@ -2091,7 +2091,7 @@ export class FinanceService {
     if (!label) throw new BadRequestException('label is required');
     if (dto.categoryId) {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
     }
     const row = await this.costs.save(this.costs.create({
       date: dto.date, label, amount: round2(Number(dto.amount)),
@@ -2181,9 +2181,9 @@ export class FinanceService {
   }
 
   async updateExpenseCategory(user: AuthedUser, id: string, dto: UpdateExpenseCategoryDto) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const row = await this.expenseCats.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Category not found');
+    if (!row) throw new NotFoundException('القسم غير موجود');
     const name = dto.name.trim();
     if (!name) throw new BadRequestException('name is required');
     const dup = await this.expenseCats.findOne({ where: { name } });
@@ -2195,9 +2195,9 @@ export class FinanceService {
   }
 
   async deleteExpenseCategory(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const row = await this.expenseCats.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Category not found');
+    if (!row) throw new NotFoundException('القسم غير موجود');
     // الفئة «مستخدمة» إن كان فيها مصروف فعلي أو ميزانية محددة —
     // الميزانية تشير للفئة، فمسحها كان سيترك ميزانية يتيمة بلا اسم.
     const used = (await this.costs.count({ where: { categoryId: id } }))
@@ -2247,7 +2247,7 @@ export class FinanceService {
     if (!label) throw new BadRequestException('label is required');
     if (dto.categoryId) {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
     }
     const actor = await this.users.findOne({ where: { id: user.id } });
     const row = await this.costs.save(this.costs.create({
@@ -2267,12 +2267,12 @@ export class FinanceService {
   }
 
   async updateExpense(user: AuthedUser, id: string, dto: UpdateExpenseDto) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Expense not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المصروف غير موجود');
     const row = await this.costs.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Expense not found');
+    if (!row) throw new NotFoundException('المصروف غير موجود');
     if (dto.categoryId !== undefined && dto.categoryId !== null) {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
     }
     if (dto.date !== undefined) row.date = dto.date;
     if (dto.label !== undefined) {
@@ -2291,9 +2291,9 @@ export class FinanceService {
   }
 
   async deleteExpense(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Expense not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المصروف غير موجود');
     const row = await this.costs.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Expense not found');
+    if (!row) throw new NotFoundException('المصروف غير موجود');
     await this.costs.remove(row);
     await this.logExpense(user, 'expense.deleted', 'expense', id, { label: row.label, amount: row.amount, date: row.date });
     return { deleted: true };
@@ -2364,7 +2364,7 @@ export class FinanceService {
   // تحديد ميزانية فئة لشهر (فئة + شهر = صف واحد؛ المكرر 400).
   async setBudget(user: AuthedUser, dto: CreateBudgetDto) {
     const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
-    if (!cat) throw new NotFoundException('Category not found');
+    if (!cat) throw new NotFoundException('القسم غير موجود');
     const dup = await this.budgets.findOne({ where: { categoryId: dto.categoryId, month: dto.month } });
     if (dup) throw new BadRequestException('budget already exists for this category and month');
     const row = await this.budgets.save(this.budgets.create({
@@ -2380,9 +2380,9 @@ export class FinanceService {
 
   // تعديل مبلغ ميزانية (اللي عدّل يبقى «اللي حددها» + وقت التحديد يتحدث).
   async updateBudget(user: AuthedUser, id: string, dto: UpdateBudgetDto) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Budget not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الميزانية غير موجودة');
     const row = await this.budgets.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Budget not found');
+    if (!row) throw new NotFoundException('الميزانية غير موجودة');
     row.amount = round2(Number(dto.amount));
     row.setById = user.id;
     await this.budgets.save(row);
@@ -2395,9 +2395,9 @@ export class FinanceService {
   }
 
   async deleteBudget(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Budget not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الميزانية غير موجودة');
     const row = await this.budgets.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Budget not found');
+    if (!row) throw new NotFoundException('الميزانية غير موجودة');
     await this.budgets.remove(row);
     const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
     await this.logExpense(user, 'budget.deleted', 'budget', id, {
@@ -2454,7 +2454,7 @@ export class FinanceService {
   async createRecurringRule(user: AuthedUser, dto: CreateRecurringRuleDto) {
     await this.ensureDefaultCategories();
     const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
-    if (!cat) throw new NotFoundException('Category not found');
+    if (!cat) throw new NotFoundException('القسم غير موجود');
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('label is required');
     if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
@@ -2473,12 +2473,12 @@ export class FinanceService {
   }
 
   async updateRecurringRule(user: AuthedUser, id: string, dto: UpdateRecurringRuleDto) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Recurring rule not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('قاعدة التكرار غير موجودة');
     const row = await this.recRules.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Recurring rule not found');
+    if (!row) throw new NotFoundException('قاعدة التكرار غير موجودة');
     if (dto.categoryId !== undefined) {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
       row.categoryId = dto.categoryId;
     }
     if (dto.label !== undefined) {
@@ -2507,9 +2507,9 @@ export class FinanceService {
   }
 
   async deleteRecurringRule(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Recurring rule not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('قاعدة التكرار غير موجودة');
     const row = await this.recRules.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Recurring rule not found');
+    if (!row) throw new NotFoundException('قاعدة التكرار غير موجودة');
     // علامات توليد القاعدة تُمسح معها؛ المصروفات المولَّدة منها
     // تبقى مصروفات عادية في PlatformCost (لا تُمسح).
     await this.recGens.delete({ ruleId: id });
@@ -2971,9 +2971,9 @@ export class FinanceService {
 
   // تعليم تنبيه كمقروء (إدارة فقط — حامل budget.manage).
   async markBudgetAlertRead(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Budget alert not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('تنبيه الميزانية غير موجود');
     const row = await this.alerts.findOne({ where: { id } });
-    if (!row) throw new NotFoundException('Budget alert not found');
+    if (!row) throw new NotFoundException('تنبيه الميزانية غير موجود');
     if (!row.isRead) {
       row.isRead = true;
       await this.alerts.save(row);

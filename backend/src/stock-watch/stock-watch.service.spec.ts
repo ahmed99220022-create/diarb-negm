@@ -71,8 +71,8 @@ describe('StockWatchService (F32 discovery)', () => {
 
   it('watch an in-stock product is a 400; unknown product / hidden product is a 404', async () => {
     await expect(svc.watch('cust-1', 'p-in', CALLER)).rejects.toThrow('Product is in stock');
-    await expect(svc.watch('cust-1', 'nope', CALLER)).rejects.toThrow('Product not found');
-    await expect(svc.watch('cust-1', 'p-hidden', CALLER)).rejects.toThrow('Product not found');
+    await expect(svc.watch('cust-1', 'nope', CALLER)).rejects.toThrow('المنتج غير موجود');
+    await expect(svc.watch('cust-1', 'p-hidden', CALLER)).rejects.toThrow('المنتج غير موجود');
     // The platform owner CAN watch a pending vendor's product.
     await expect(svc.watch('admin-1', 'p-hidden', ADMIN)).resolves.toMatchObject({ watching: true });
   });

@@ -336,9 +336,9 @@ export class AdminService {
   async updateRole(id: string, dto: Partial<RoleDto>, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Role not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Role not found');
+    if (!r) throw new NotFoundException('الدور غير موجود');
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
       if (!name) throw new BadRequestException('Role name is required');
@@ -377,9 +377,9 @@ export class AdminService {
   async deleteRole(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Role not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Role not found');
+    if (!r) throw new NotFoundException('الدور غير موجود');
     const holders = await this.users.count({
       where: [{ customRoleId: id }, { customRoleId: r.name }],
     });
@@ -421,19 +421,19 @@ export class AdminService {
     // handed out by anyone but the DB-role owner.
     await this.assertOwner(admin, 'admin.roles');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(userId)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     let role: RoleEntity | null = null;
     if (dto.customRoleId) {
       role = await this.resolveRole(dto.customRoleId);
-      if (!role) throw new NotFoundException('Role not found');
+      if (!role) throw new NotFoundException('الدور غير موجود');
     }
     if (dto.scopeVendorId) {
       // R55: a non-UUID scopeVendorId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.scopeVendorId)) throw new NotFoundException('Scope vendor not found');
+      if (!UUID_RE.test(dto.scopeVendorId)) throw new NotFoundException('نشاط النطاق غير موجود');
       const scope = await this.ds.getRepository(Vendor).findOne({ where: { id: dto.scopeVendorId } });
-      if (!scope) throw new NotFoundException('Scope vendor not found');
+      if (!scope) throw new NotFoundException('نشاط النطاق غير موجود');
     }
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.
@@ -493,9 +493,9 @@ export class AdminService {
   async grantUser(userId: string, dto: GrantDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'vendors.approve', 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(userId)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new BadRequestException('The owner account already holds every permission');
     if (dto.kind === 'sell') return this.grantSell(u, dto, admin);
     if (dto.kind === 'deliver') return this.grantDeliver(u, admin);
@@ -504,9 +504,9 @@ export class AdminService {
   async revokeUser(userId: string, dto: GrantDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'vendors.approve', 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(userId)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new BadRequestException('The owner account cannot be revoked');
     if (dto.kind === 'sell') return this.revokeSell(u, dto, admin);
     if (dto.kind === 'deliver') return this.revokeDeliver(u, admin);
@@ -532,9 +532,9 @@ export class AdminService {
     for (const categoryId of categoryIds) {
       // R55: a non-UUID categoryId must 404 (same message as an unknown
       // category UUID), never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(categoryId)) throw new NotFoundException(`Category not found: ${categoryId}`);
+      if (!UUID_RE.test(categoryId)) throw new NotFoundException(`القسم غير موجود`);
       const cat = await catsRepo.findOne({ where: { id: categoryId } });
-      if (!cat) throw new NotFoundException(`Category not found: ${categoryId}`);
+      if (!cat) throw new NotFoundException(`القسم غير موجود`);
       const rows = await vendorsRepo.find({ where: { ownerId: u.id, categoryId } });
       if (rows.length) {
         for (const v of rows) {
@@ -769,9 +769,9 @@ export class AdminService {
     // R35 (S7-D8): owner-only, like listUsers.
     await this.assertOwner(admin, 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     const { passwordHash: _h, ...user } = u;
     // R44: the detail view renders a «التفعيل» line from this field — the
     // same derivation listUsers returns, so the profile no longer shows
@@ -930,9 +930,9 @@ export class AdminService {
     if (status !== 'active' && status !== 'suspended' && status !== 'banned')
       throw new BadRequestException("status must be 'active', 'suspended' or 'banned'");
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be suspended');
     if (u.id === admin.id) throw new ForbiddenException('You cannot suspend your own account');
     const from = u.status;
@@ -956,9 +956,9 @@ export class AdminService {
   async updateUserProfile(id: string, dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown; gender?: unknown }, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin' && u.id !== admin.id)
       throw new ForbiddenException('Another admin account cannot be edited here');
     const asText = (key: string, val: unknown): string | null => {
@@ -1027,9 +1027,9 @@ export class AdminService {
     if (typeof canReview !== 'boolean')
       throw new BadRequestException('canReview must be a boolean');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps review permission');
     if (u.id === admin.id) throw new ForbiddenException('You cannot change your own review permission');
     const from = u.canReview ?? true;
@@ -1052,9 +1052,9 @@ export class AdminService {
     if (typeof canAds !== 'boolean')
       throw new BadRequestException('canAds must be a boolean');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps ads permission');
     if (u.id === admin.id) throw new ForbiddenException('You cannot change your own ads permission');
     const from = u.canAds ?? true;
@@ -1075,9 +1075,9 @@ export class AdminService {
    *  who was never locked gets a harmless no-op success. */
   async unlockOnlinePay(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('The owner account is never locked');
     const wasLocked = u.onlinePayLocked ?? false;
     const strikes = u.receiptFraudStrikes ?? 0;
@@ -1142,9 +1142,9 @@ export class AdminService {
   async deleteUser(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     // R64 (D0) — الحسابات المحمية (المالك نفسه، وحسابات أحمد
     // 01000000004 / aaa@aaa.com) لا تُحذف أبدًا — لا بالخطأ ولا
     // عمدًا. حارس واحد مشترك (common.ts).
@@ -1516,12 +1516,12 @@ export class AdminService {
   async deleteCourierCompany(company: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'couriers.delete');
     const name = (company ?? '').trim();
-    if (!name) throw new NotFoundException('Courier company not found');
+    if (!name) throw new NotFoundException('شركة التوصيل غير موجودة');
     const all = await this.ds.getRepository(Courier).find();
     const mine = all.filter((c) => (c.company ?? '').trim() === name);
     const companyRows = await this.ds.getRepository(DeliveryCompany).find();
     const entity = companyRows.find((c) => c.name.trim().toLowerCase() === name.toLowerCase());
-    if (!mine.length && !entity) throw new NotFoundException('Courier company not found');
+    if (!mine.length && !entity) throw new NotFoundException('شركة التوصيل غير موجودة');
     const ids = mine.map((c) => c.id);
     await this.ds.transaction(async (tx) => {
       if (ids.length) {
@@ -1612,9 +1612,9 @@ export class AdminService {
     // R35 (D-65) — see createFee.
     await this.assertOwner(admin, 'admin.delivery_fees');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery fee not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('رسوم التوصيل غير موجودة');
     const f = await this.fees.findOne({ where: { id } });
-    if (!f) throw new NotFoundException('Delivery fee not found');
+    if (!f) throw new NotFoundException('رسوم التوصيل غير موجودة');
     Object.assign(f, dto);
     // R35 (S12/F-D6): a type change re-derives the explicit zone link.
     if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
@@ -1632,9 +1632,9 @@ export class AdminService {
     // R35 (D-65) — see createFee.
     await this.assertOwner(admin, 'admin.delivery_fees');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery fee not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('رسوم التوصيل غير موجودة');
     const f = await this.fees.findOne({ where: { id } });
-    if (!f) throw new NotFoundException('Delivery fee not found');
+    if (!f) throw new NotFoundException('رسوم التوصيل غير موجودة');
     await this.fees.remove(f); return { deleted: true };
   }
 
@@ -1705,10 +1705,10 @@ export class AdminService {
   async deleteMatrixCell(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.delivery_fees');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery fee matrix cell not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('خلية مصفوفة رسوم التوصيل غير موجودة');
     const repo = this.matrixRepo();
     const cell = await repo.findOne({ where: { id } });
-    if (!cell) throw new NotFoundException('Delivery fee matrix cell not found');
+    if (!cell) throw new NotFoundException('خلية مصفوفة رسوم التوصيل غير موجودة');
     await repo.remove(cell); return { deleted: true };
   }
 
@@ -2043,9 +2043,9 @@ export class AdminService {
     // so it never executed — it now stands on its own line.
     await this.assertOwner(admin, 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     const tempPassword = this.makeTempPassword();
     const bcrypt = await import('bcrypt');
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
@@ -2128,9 +2128,9 @@ export class AdminService {
   async activateUser(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('User not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
-    if (!u) throw new NotFoundException('User not found');
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
     const wasPending = userActivationStatus(u) === 'pending';
     const flags = ownerActivationFlags(u);
     u.emailVerified = u.emailVerified || flags.emailVerified;

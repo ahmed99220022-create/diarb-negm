@@ -838,12 +838,12 @@ export class AuthService {
     const admin = await this.users.findOne({ where: { id: adminId } });
     if (!admin || admin.role !== 'admin') throw new ForbiddenException('Only the owner can impersonate');
     // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(employeeId)) throw new NotFoundException('Employee not found');
+    if (!UUID_RE.test(employeeId)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id: employeeId } });
-    if (!e) throw new NotFoundException('Employee not found');
+    if (!e) throw new NotFoundException('الموظف غير موجود');
     if (e.accountStatus !== 'active') throw new BadRequestException('حالة حساب الموظف: ' + e.accountStatus);
     const u = await this.users.findOne({ where: { id: e.userId } });
-    if (!u) throw new NotFoundException('Employee user not found');
+    if (!u) throw new NotFoundException('حساب الموظف غير موجود');
     // R37 (EmpRow) — the platform owner can never be impersonated as an
     // employee: sessionBinding (R36 decision 10) deliberately returns
     // employee:null for role 'admin', so impersonating an owner-linked
@@ -989,7 +989,7 @@ export class AuthController {
     if (!email) throw new BadRequestException('email is required');
     const em = email.trim().toLowerCase();
     const code = this.mailer.lastFileCode(em);
-    if (!code) throw new NotFoundException('No activation email recorded for this address (file outbox only)');
+    if (!code) throw new NotFoundException('لا يوجد بريد تفعيل مسجّل لهذا العنوان');
     return { email: em, code };
   }
 

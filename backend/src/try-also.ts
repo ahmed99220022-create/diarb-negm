@@ -203,9 +203,9 @@ export class TryAlsoService {
   ): Promise<TryAlsoResponse> {
     const empty: TryAlsoResponse = { vendorId, previouslyOrdered: [], boughtTogether: [] };
     // R55: id مش uuid ياخد 404، مش 500 من Postgres.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const cart = new Set((cartProductIds ?? []).filter(Boolean));
 
     // كل طلبات التاجر غير الملغاة (الملغاة لم تتم — لا تُحسب).

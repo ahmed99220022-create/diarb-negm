@@ -114,9 +114,9 @@ export class RecurringService {
   /** تحقق من بنود سلة ضد تاجر: المنتج موجود، لنفس التاجر، ومتاح. */
   private async validateItems(vendorId: string, items: { productId: string; quantity: number; size?: string | null }[]) {
     for (const it of items) {
-      if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+      if (!UUID_RE.test(it.productId)) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
       const p = await this.products.findOne({ where: { id: it.productId, vendorId } });
-      if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+      if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
       if (!p.isAvailable) throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
       const size = typeof it.size === 'string' ? it.size.trim() : '';
       if (size && Array.isArray((p as Product & { sizes?: string[] }).sizes)
@@ -135,15 +135,15 @@ export class RecurringService {
     if (v.paymentMethod && !(PAYMENT_METHODS as string[]).includes(v.paymentMethod)) {
       throw new BadRequestException('طريقة الدفع غير مدعومة');
     }
-    if (!UUID_RE.test(v.vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(v.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: v.vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
-    if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     if (v.addressId) {
-      if (!UUID_RE.test(v.addressId)) throw new NotFoundException('Address not found');
+      if (!UUID_RE.test(v.addressId)) throw new NotFoundException('العنوان غير موجود');
       const addr = await this.addresses.findOne({ where: { id: v.addressId, userId: user.id } });
-      if (!addr) throw new NotFoundException('Address not found');
+      if (!addr) throw new NotFoundException('العنوان غير موجود');
     }
     await this.validateItems(v.vendorId, v.items);
     const saved = await this.subs.save(this.subs.create({
@@ -172,9 +172,9 @@ export class RecurringService {
 
   // اشتراك واحد (صاحبه أو المالك فقط).
   async getOne(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Recurring order not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الطلب المتكرر غير موجود');
     const s = await this.subs.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Recurring order not found');
+    if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
     if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('Not your recurring order');
     const vendor = await this.vendors.findOne({ where: { id: s.vendorId } });
     const pending = await this.drafts.count({ where: { recurringOrderId: s.id, status: 'pending' } });
@@ -195,9 +195,9 @@ export class RecurringService {
    *  فورًا — والمسودات المعلقة تُلغى معه، فلا تأكيد متأخر ينفذ طلبًا
    *  من اشتراك ملغى. */
   async cancel(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Recurring order not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الطلب المتكرر غير موجود');
     const s = await this.subs.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Recurring order not found');
+    if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
     if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('Not your recurring order');
     if (s.status === 'cancelled') return presentSubscription(s, null, 0);
     s.status = 'cancelled';
@@ -216,9 +216,9 @@ export class RecurringService {
    *  تأكيد الدفع بالإيصال كأي طلب، ولا يُخصم أي مبلغ هنا. مسودة
    *  منتهية المهلة أو ملغاة لا تؤكد أبدًا. */
   async confirmDraft(user: AuthedUser, draftId: string, dto: ConfirmDraftDto) {
-    if (!UUID_RE.test(draftId)) throw new NotFoundException('Draft not found');
+    if (!UUID_RE.test(draftId)) throw new NotFoundException('المسودة غير موجودة');
     const d = await this.drafts.findOne({ where: { id: draftId } });
-    if (!d) throw new NotFoundException('Draft not found');
+    if (!d) throw new NotFoundException('المسودة غير موجودة');
     if (user.role !== 'admin' && d.userId !== user.id) throw new ForbiddenException('Not your draft');
     if (d.status === 'confirmed') throw new BadRequestException('المسودة مؤكدة بالفعل');
     if (d.status === 'cancelled') throw new BadRequestException('المسودة ملغاة — الاشتراك الدوري أُلغي');

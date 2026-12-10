@@ -4655,7 +4655,7 @@ check("B6 ticket notification carries sender name + subject",
 # B6-2 approval persistence + vendor-not-found (notes 39, 40)
 _b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
 s, _b6ap = call("POST", f"/vendors/{_b6_bad_uuid}/approve", admin, {})
-check("B6 approving a non-existent vendor is 404 (not a bare error)", s == 404 and "not found" in str(_b6ap.get("message", "")).lower(), _b6ap)
+check("B6 approving a non-existent vendor is 404 Arabic (R4-D502)", s == 404 and "غير موجود" in str(_b6ap.get("message", "")), _b6ap)
 s, _b6jv = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط اختبار B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("B6 join-request vendor created", s in (200, 201) and _b6jv.get("id"), _b6jv)
 _b6_vid = _b6jv.get("id")
@@ -7766,14 +7766,14 @@ _r18s_pid = _r18s_p["id"]
 s, _r18s_susp = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "suspended"})
 check("R18 B-05 setup: vendor suspended", s == 200 and _r18s_susp.get("status") == "suspended", _r18s_susp)
 s, _r18s_c = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج B05 جديد", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
-check("R18 B-05 create product on suspended vendor -> 400 Vendor is suspended",
-      s == 400 and "Vendor is suspended" in str(_r18s_c.get("message", "")), _r18s_c)
+check("R18 B-05 create product on suspended vendor -> 400 Arabic suspended (R4-D502)",
+      s == 400 and "النشاط موقوف مؤقتًا" in str(_r18s_c.get("message", "")), _r18s_c)
 s, _r18s_u = call("PATCH", f"/products/{_r18s_pid}", _r18s_tok, {"price": 12})
-check("R18 B-05 update product on suspended vendor -> 400 Vendor is suspended",
-      s == 400 and "Vendor is suspended" in str(_r18s_u.get("message", "")), _r18s_u)
+check("R18 B-05 update product on suspended vendor -> 400 Arabic suspended (R4-D502)",
+      s == 400 and "النشاط موقوف مؤقتًا" in str(_r18s_u.get("message", "")), _r18s_u)
 s, _r18s_o2 = call("POST", "/orders", customer, {"vendorId": _r18s_v["id"], "items": [{"productId": _r18s_pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
 check("R18 B-05 regression: order from suspended vendor still 400",
-      s == 400 and "Vendor is suspended" in str(_r18s_o2.get("message", "")), _r18s_o2)
+      s == 400 and "النشاط موقوف مؤقتًا" in str(_r18s_o2.get("message", "")), _r18s_o2)
 s, _r18s_d = call("DELETE", f"/products/{_r18s_pid}", _r18s_tok)
 check("R18 B-05 delete on suspended vendor stays allowed", s == 200 and _r18s_d.get("deleted") is True, _r18s_d)
 s, _r18s_g = call("GET", f"/products/{_r18s_pid}")

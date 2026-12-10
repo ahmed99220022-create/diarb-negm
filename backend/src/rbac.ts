@@ -241,7 +241,7 @@ export async function effectivePermissions(
   // still names that role — the two pinned behaviours differ exactly
   // there: R18 B-05 suspends via PATCH /vendors/:id/status, which leaves
   // role='vendor', so the owner keeps the base and the SERVICE rejects
-  // his create/update with 400 «Vendor is suspended»; F15 B15-2 revoke
+  // his create/update with the Arabic suspended-vendor 400 (R4-D502); F15 B15-2 revoke
   // suspends AND demotes the role column to 'customer'
   // (demoteIfNothingApproved), so the revoked user loses the base
   // entirely. 'pending' / 'rejected' records never held the capacity

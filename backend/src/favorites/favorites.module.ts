@@ -60,14 +60,14 @@ export class FavoritesService {
   ): Promise<{ vendorId?: string }> {
     if (targetType === 'vendor') {
       const v = await this.vendors.findOne({ where: { id: targetId } });
-      if (!v) throw new NotFoundException('Vendor not found');
+      if (!v) throw new NotFoundException('النشاط غير موجود');
       return { vendorId: v.id };
     }
     const p = await this.products.findOne({ where: { id: targetId } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!v && (v.ownerId === caller.id || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
+    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
     return { vendorId: p.vendorId };
   }
 

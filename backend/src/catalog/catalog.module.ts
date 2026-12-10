@@ -735,7 +735,7 @@ export class CatalogService {
     if (!recruitedByEmployeeId) return null;
     if (!UUID_RE.test(recruitedByEmployeeId)) throw new BadRequestException('recruitedByEmployeeId must be a valid employee id');
     const emp = await this.ds.getRepository(Employee).findOne({ where: { id: recruitedByEmployeeId } });
-    if (!emp) throw new NotFoundException('Employee not found');
+    if (!emp) throw new NotFoundException('الموظف غير موجود');
     if (emp.accountStatus !== 'active') throw new BadRequestException('Only an active employee can be the recruiter of a vendor');
     return emp;
   }
@@ -913,9 +913,9 @@ export class CatalogService {
   }
   async updateCategory(id: string, dto: Partial<CategoryDto>) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const c = await this.cats.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Category not found');
+    if (!c) throw new NotFoundException('القسم غير موجود');
     // OWNER-24: renaming onto another category's name (or slug) is
     // the same duplicate the create path refuses.
     if (dto.nameAr !== undefined) {
@@ -948,9 +948,9 @@ export class CatalogService {
   async deleteCategory(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'categories.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Category not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('القسم غير موجود');
     const c = await this.cats.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Category not found');
+    if (!c) throw new NotFoundException('القسم غير موجود');
     // R35 (F-LocalOnly, D-71): the frontend blocks deleting a category
     // in use, but the server must not trust that — deleting a category
     // vendors point at would orphan them. Same guard, server-side.
@@ -1021,7 +1021,7 @@ export class CatalogService {
     // cast and 500 — the crash is downstream in the subscription-summary
     // enrichment (loadSubscriptionContext reads the stored categoryId
     // back as a Category uuid), so it must be rejected before the save.
-    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
+    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
     // «فاتح دلوقتي» — مواعيد العمل/الإجازة في طلب الانضمام نفسه
     // بتتحقق هنا برضه (الـ DTO بيبيّضها بس): قيمة غلط متتخزنش.
     if (dto.workingDays !== undefined || dto.workingHours !== undefined
@@ -1092,7 +1092,7 @@ export class CatalogService {
     // بيتجاب هنا عشان سلَجه — و404 للقسم المفقود أحسن من 500
     // لاحقًا في loadSubscriptionContext (R55).
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
-    if (!cat) throw new NotFoundException('Category not found');
+    if (!cat) throw new NotFoundException('القسم غير موجود');
     await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
@@ -1137,12 +1137,12 @@ export class CatalogService {
     // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».
     await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
     // R55: non-UUID owner/category ids must 404, never reach Postgres as uuid casts and 500.
-    if (!UUID_RE.test(dto.ownerId)) throw new NotFoundException('Owner user not found');
-    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
+    if (!UUID_RE.test(dto.ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
+    if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
     const owner = await this.users.findOne({ where: { id: dto.ownerId } });
-    if (!owner) throw new NotFoundException('Owner user not found');
+    if (!owner) throw new NotFoundException('حساب صاحب النشاط غير موجود');
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
-    if (!cat) throw new NotFoundException('Category not found');
+    if (!cat) throw new NotFoundException('القسم غير موجود');
     // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): نفس قاعدة
     // createVendor — للسيارات بس (بلا قيمة = 'used')؛ في قسم
     // تاني مرفوضة.
@@ -1371,15 +1371,15 @@ export class CatalogService {
   }
   async getVendor(id: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // F32 api-contract (F5): a not-yet-approved business is not public —
     // guests and other users get the same 404 as for a missing vendor.
     // The owner, vendor-managing staff, and the vendor's own owner
     // still read it (maySeeNonApproved covers the first two).
     if (v.status !== 'approved' && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId) {
-      throw new NotFoundException('Vendor not found');
+      throw new NotFoundException('النشاط غير موجود');
     }
     // R35 — full values only to the vendor's owner, the platform owner,
     // or a customer with a live order/booking with this vendor. Every
@@ -1402,9 +1402,9 @@ export class CatalogService {
   /** Raw vendor row (with paymentDetails) for internal use. */
   async getVendorRaw(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     return v;
   }
   /** R63 — vendor / owner payment-methods save (PATCH
@@ -1426,9 +1426,9 @@ export class CatalogService {
    *  list). Returns the same enriched shape GET /vendors/:id returns. */
   async updatePaymentDetails(vendorId: string, u: AuthedUser, dto: PaymentDetailsDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
@@ -1537,9 +1537,9 @@ export class CatalogService {
     carsKind?: unknown;
   }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
@@ -1653,9 +1653,9 @@ export class CatalogService {
       if (!catId) throw new BadRequestException('categoryId must not be empty');
       if (catId !== v.categoryId) {
         // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
-        if (!UUID_RE.test(catId)) throw new NotFoundException('Category not found');
+        if (!UUID_RE.test(catId)) throw new NotFoundException('القسم غير موجود');
         const cat = await this.ds.getRepository(Category).findOne({ where: { id: catId } });
-        if (!cat) throw new NotFoundException('Category not found');
+        if (!cat) throw new NotFoundException('القسم غير موجود');
         if (v.status === 'approved') {
           await this.assertClassifiedsSingleActivity(catId, v.nameAr);
           await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
@@ -1705,9 +1705,9 @@ export class CatalogService {
    *  (createBooking / createServiceBooking / createOrder) من لحظة
    *  حفظه. المسح: التلاتة null مع بعض. */
   async setEmergencyClosure(id: string, u: AuthedUser, b: { closedFrom?: unknown; closedUntil?: unknown; closedReason?: unknown }) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
@@ -1752,9 +1752,9 @@ export class CatalogService {
    *  الجاهزية تُؤخذ عند إنشاء المهمة)، والمهام المقبولة لا تتغير
    *  جاهزيتها. */
   async setVendorPrep(id: string, u: AuthedUser, b: { prepMinutes?: unknown; pickupWindowMinutes?: unknown }) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== u.id) {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
@@ -1869,9 +1869,9 @@ export class CatalogService {
     // grant/revoke, setVendorActive).
     await this.assertOwnerById(adminId, 'vendors.approve', 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const prevStatus = v.status;
     // R1-D202: اعتماد جديد/إعادة تفعيل لنشاط مبوبة غير المدمج
     // مرفوض قبل أي نقل قسم/مالك — المعلّق يفضل معلّقًا بلا تغيير.
@@ -1886,9 +1886,9 @@ export class CatalogService {
     // Unknown category: 404, never a silent keep of the old section.
     if (categoryId && categoryId !== v.categoryId) {
       // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(categoryId)) throw new NotFoundException('Category not found');
+      if (!UUID_RE.test(categoryId)) throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
       const prevCategoryId = v.categoryId;
       v.categoryId = categoryId;
       await this.audit.save(this.audit.create({
@@ -1898,9 +1898,9 @@ export class CatalogService {
     }
     if (status === 'approved' && ownerId && ownerId !== v.ownerId) {
       // R55: a non-UUID ownerId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(ownerId)) throw new NotFoundException('Owner user not found');
+      if (!UUID_RE.test(ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
       const requester = await this.users.findOne({ where: { id: ownerId } });
-      if (!requester) throw new NotFoundException('Owner user not found');
+      if (!requester) throw new NotFoundException('حساب صاحب النشاط غير موجود');
       const previousOwnerId = v.ownerId;
       v.ownerId = ownerId;
       await this.audit.save(this.audit.create({
@@ -2034,9 +2034,9 @@ export class CatalogService {
     // R35 (S7-D4) — see setVendorStatus.
     await this.assertOwner(admin, 'vendors.approve', 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.status !== 'pending') {
       throw new ConflictException(`Vendor join request is already ${v.status}`);
     }
@@ -2071,7 +2071,7 @@ export class CatalogService {
     let changedCat: Category | null = null;
     if (dto.categoryId && dto.categoryId !== v.categoryId) {
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
       changedCat = cat;
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
@@ -2107,7 +2107,7 @@ export class CatalogService {
     // model itself is the owner's free choice for EVERY section —
     // the old booking-section gate is gone.
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
-      throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
+      throw new BadRequestException(`نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`);
     }
     if (dto.activationMode !== undefined && !['terms', 'trial'].includes(dto.activationMode)) {
       throw new BadRequestException('activationMode must be terms or trial');
@@ -2238,9 +2238,9 @@ export class CatalogService {
     // R35 (S7-D4) — see setVendorStatus.
     await this.assertOwner(admin, 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (active) {
       return this.setVendorStatus(id, 'approved', admin.id);
     }
@@ -2315,9 +2315,9 @@ export class CatalogService {
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin, 'vendors.manage', 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // تغيير رسوم بتاريخ تنفيذ: تدفق الرسوم الجديدة، مش تطبيق فوري.
     if (dto.effectiveDate) {
       const sum: any = await this.summaryFor(id);
@@ -2345,9 +2345,9 @@ export class CatalogService {
     let categoryChanged = false;
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('Category not found');
+      if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
       const cat = await this.cats.findOne({ where: { id: dto.categoryId } });
-      if (!cat) throw new NotFoundException('Category not found');
+      if (!cat) throw new NotFoundException('القسم غير موجود');
       if (v.status === 'approved') await this.assertClassifiedsSingleActivity(dto.categoryId, v.nameAr);
       const prevCategoryId = v.categoryId;
       v.categoryId = dto.categoryId;
@@ -2376,7 +2376,7 @@ export class CatalogService {
     //   effective % is 0 via the model gate (reports / owed), so
     //   switching back to 'both' later restores the owner's last %.
     if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
-      throw new BadRequestException(`revenueModel must be one of: ${REVENUE_MODELS.join(', ')}`);
+      throw new BadRequestException(`نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`);
     }
     const effectiveModel = dto.revenueModel ?? (v as Vendor).revenueModel ?? 'subscription';
     const modelIncludesCommission = effectiveModel === 'commission' || effectiveModel === 'both';
@@ -2442,7 +2442,7 @@ export class CatalogService {
       plan = await this.people.planForCategoryAmount(v.categoryId, dto.amountMonthly);
     } else if (dto.planId) {
       plan = await this.plans.findOne({ where: { id: dto.planId } });
-      if (!plan) throw new NotFoundException('Plan not found');
+      if (!plan) throw new NotFoundException('الباقة غير موجودة');
     }
     if (plan) {
       const now = new Date();
@@ -2551,9 +2551,9 @@ export class CatalogService {
     // hardening as the other vendor setters here).
     await this.assertOwner(admin, 'vendors.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // حماية التسلسل (2026-12-10): موظف ما يمسحش نشاط مديره.
     if (await isManagerOf(this.ds, admin.id, v.ownerId)) {
       throw new ForbiddenException('ممنوع تمسح حساب/نشاط مديرك — حماية التسلسل');
@@ -2749,9 +2749,9 @@ export class CatalogService {
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
     this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // F32 api-contract (F7): the platform owner may stock any vendor's
     // shelf — CreateProductGuard already passes admins (permissions
     // '*'), so the service refusing them with 'Not your vendor' was a
@@ -2766,7 +2766,7 @@ export class CatalogService {
     // تدفق التفعيل (2026-12-10): قبل الموافقة/الدفع مفيش صلاحيات
     // تاجر (403) — البوابة قبل فحص الإيقاف عشان الرسالة تبقى واضحة.
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
-    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
     if (dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
@@ -2809,9 +2809,9 @@ export class CatalogService {
    *  فبوابة التفعيل/الاشتراك لا تنطبق (التاجر يجهّز ملفه وهو
    *  مستني)، لكن الملكية/صلاحية الفريق وقسم منع النشر تنطبق. */
   async productImportTemplate(vendorId: string, ownerId: string, isAdmin = false): Promise<Buffer> {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== ownerId && !isAdmin
       && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
       throw new ForbiddenException('Not your vendor');
@@ -2839,15 +2839,15 @@ export class CatalogService {
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
     _allowDuplicates: boolean, isAdmin = false,
   ) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== ownerId && !isAdmin
       && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
       throw new ForbiddenException('Not your vendor');
     }
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
-    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
     if (isNoProductPublishCategorySlug(cat?.slug)) {
       throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
@@ -3004,21 +3004,21 @@ export class CatalogService {
    *  admin. (404, not 403, so the product's existence stays hidden.) */
   async getProduct(id: string, caller?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المنتج غير موجود');
     const p = await this.products.findOne({ where: { id } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
+    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
     const [flagged] = await this.attachProductFlags(await this.presentProductRows([p]), caller);
     return flagged;
   }
   async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
     this.assertProductTextLengths(dto);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المنتج غير موجود');
     const p = await this.products.findOne({ where: { id } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     // R35 (F-LocalOnly, D-71): the owner edits vendor prices from the
     // admin «offers» tab (saveAdminPrice) — the old owner-only check
@@ -3033,7 +3033,7 @@ export class CatalogService {
       }
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
-    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل منتج لقسم تاني مرفوض.
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
@@ -3093,9 +3093,9 @@ export class CatalogService {
   }
   async deleteProduct(id: string, ownerId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Product not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المنتج غير موجود');
     const p = await this.products.findOne({ where: { id } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     // R45 (owner-options F2): same admin bypass updateProduct already
     // has — the platform owner may delete any vendor's product. Without

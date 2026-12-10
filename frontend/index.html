@@ -24109,7 +24109,9 @@ function srvErrMsg(err, fallback){
   /* Finish-line onboarding: «Email already registered» كانت تمر كما
      هي (إنجليزية) من أي مسار يستخدم srvErrMsg — تُترجم وتوجّه للدخول. */
   if(/email already registered/i.test(m)) return 'الإيميل ده مسجّل في حساب تاني — سجّل دخولك بالإيميل والرقم السري بدل ما تعمل حساب جديد.';
-  if(/vendor not found/i.test(m) || (err && err.status === 404 && /not found/i.test(m))) return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
+  /* R4-D502: رسائل NotFound بقت عربية من الخادم باسم الكيان نفسه؛
+     الإنجليزي يفضل احتياطيًا لخادم قديم، والعربي المحدد يمر كما هو. */
+  if(/vendor not found/i.test(m) || m === 'النشاط غير موجود') return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
   if(err && err.status === 403 && /delete/i.test(m)) return 'ماينفعش مسح حساب مالك المنصة';
   if(err && err.status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء — إدارة المنتجات لصاحب النشاط أو موظف مخوّل بها، وبيانات الدفع لصاحب النشاط نفسه.';
   /* REV-F1-W1: رسالة الخادم الإنجليزية عن «عمولة بس + شروط اشتراك»
@@ -39909,7 +39911,7 @@ if(__w10orig_w4Err){
     /* الكتم مقيّد بتدفق مسح الحساب بس: لا يُتجاهل الخطأ إلا أثناء
        استدعاء مسح المستخدم نفسه (العلم مضبوط حوله حصرًا) — في أي سياق
        آخر يظهر خطأ «User not found» كأي خطأ عادي */
-    if(/user not found/i.test(msg) && window.__w10suppressUserNotFound) return;
+    if((/user not found/i.test(msg) || msg === 'المستخدم غير موجود') && window.__w10suppressUserNotFound) return;
     return __w10orig_w4Err(e);
   };
 }

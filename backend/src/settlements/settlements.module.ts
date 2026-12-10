@@ -70,9 +70,9 @@ export class SettlementsService {
 
   async create(u: AuthedUser, dto: CreateSettlementDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const net = dto.net ?? 0;
     if (!(net > 0)) throw new BadRequestException('Settlement net must be greater than zero');
     const period = dto.period.trim();
@@ -123,7 +123,7 @@ export class SettlementsService {
 
   async markPaid(id: string, u: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Settlement not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('التسوية غير موجودة');
     // R3-D121: انتقال شرطي ذرّي واحد — UPDATE ... WHERE status=
     // 'review' فقط. كان قراءة-ثم-حفظًا فنجح mark-paid 4/4 متزامنًا.
     // الآن فائز واحد (affected=1) والخاسرون affected=0 فيأخذون 409
@@ -137,7 +137,7 @@ export class SettlementsService {
       return presentSettlement(s!);
     }
     const s = await this.settlements.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Settlement not found');
+    if (!s) throw new NotFoundException('التسوية غير موجودة');
     if (s.status === 'paid') throw new ConflictException('هذه التسوية مدفوعة بالفعل');
     throw new ConflictException('لا يمكن اعتبار التسوية مدفوعة إلا وهي قيد المراجعة');
   }
@@ -153,9 +153,9 @@ export class SettlementsService {
   async deleteSettlement(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'settlements.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Settlement not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('التسوية غير موجودة');
     const s = await this.settlements.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Settlement not found');
+    if (!s) throw new NotFoundException('التسوية غير موجودة');
     if (s.status === 'paid') {
       throw new ConflictException('Cannot delete a paid settlement: it is the record of a completed payout — payout history is never deleted');
     }
@@ -176,7 +176,7 @@ export class SettlementsService {
     });
     if (deleted !== 1) {
       const now = await this.settlements.findOne({ where: { id } });
-      if (!now) throw new NotFoundException('Settlement not found');
+      if (!now) throw new NotFoundException('التسوية غير موجودة');
       throw new ConflictException('لا يمكن حذف تسوية مدفوعة: هي سجل دفع مكتمل — تاريخ الدفع لا يُحذف أبدًا');
     }
     const actor = await this.users.findOne({ where: { id: admin.id } });

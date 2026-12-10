@@ -56,10 +56,10 @@ export class StockWatchService {
    *  stay hidden from other customers). */
   private async visibleProduct(productId: string, caller: AuthedUser): Promise<Product> {
     const p = await this.products.findOne({ where: { id: productId } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!v && (v.ownerId === caller.id || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
+    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
     return p;
   }
 
