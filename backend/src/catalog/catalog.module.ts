@@ -572,6 +572,9 @@ async function enrichVendor(
       firstSubscriptionPaid: !!(summary as any).firstSubscriptionPaid,
       firstListingBlocked: !!(summary as any).firstListingBlocked,
       firstListingAllowed: !!(summary as any).firstListingAllowed,
+      // النموذج المتدحرج: «شغال لحد» — كانت غايبة من كائن النشاط فلوحة
+      // المالك مبتعرضهاش (صف المشتركين وتبويب التاجر بس اللي شايفينها).
+      subscriptionPaidUntil: (summary as any).subscriptionPaidUntil ?? null,
       // S4b (N5) — the money half of the summary is private too (see
       // above); the standing words stay public.
       ...(full && moneyVisible ? {
