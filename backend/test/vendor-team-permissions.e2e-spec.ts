@@ -10,9 +10,9 @@
 // temp-password guard 403 'Password change required' is a real but
 // separate mechanism). The fix wires team rows into the commerce
 // read/act helpers + a vendor-scoped fallback in PermissionsGuard.
-// Deliberate boundary (NOT changed): confirming a payment receipt stays
-// owner-or-admin only at the service layer ('Only the vendor can confirm
-// receipt') — a financial act, not a read.
+// فكرة 1 (أحمد 2026-12-10): تأكيد/رفض الإيصال صلاحية موظف صريحة
+// يمنحها التاجر (orders.confirm_payment) — بيها يأكّد، ومن غيرها
+// 403 'Only the vendor can confirm receipt'.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -224,7 +224,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect(one.status).toBe(200);
   });
 
-  it('T6 — confirm stays owner-only: member with orders.confirm_payment gets the service 403, owner confirms', async () => {
+  it('T6 — receipt confirm is an explicit team permission: without it 403, with it the member confirms', async () => {
     const m4 = await freshUser();
     await addMember(ownerA.token, vendorA.id, m4, 'receptionist', ['orders.view', 'orders.confirm_payment']);
     const o = await req('POST', '/orders', customer, {
@@ -238,12 +238,14 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect([200, 201]).toContain(rc.status);
     const one = await req('GET', `/orders/${(o.body as any).id}`, m4.token);
     expect(one.status).toBe(200);
+    // m1 عنده orders.view بس (بلا صلاحية إيصالات صريحة) → 403
+    const cfNo = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m1.token, {});
+    expect(cfNo.status).toBe(403);
+    expect(JSON.stringify(cfNo.body)).toContain('Only the vendor can confirm receipt');
+    // m4 معاه orders.confirm_payment صراحةً → يأكّد بنفسه
     const cf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, m4.token, {});
-    expect(cf.status).toBe(403);
-    expect(JSON.stringify(cf.body)).toContain('Only the vendor can confirm receipt');
-    const ownerCf = await req('POST', `/orders/${(o.body as any).id}/confirm-payment`, ownerA.token, {});
-    expect([200, 201]).toContain(ownerCf.status);
-    expect((ownerCf.body as any).status).toBe('confirmed');
+    expect([200, 201]).toContain(cf.status);
+    expect((cf.body as any).status).toBe('confirmed');
   });
 
   it('T8 — admin-only refund is NOT team-grantable: member with refunds.execute gets 403, admin refunds', async () => {
