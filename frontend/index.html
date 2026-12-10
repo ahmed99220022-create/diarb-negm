@@ -44310,13 +44310,13 @@ function adminBudgetCashflow(){
   }
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin-top:0">الجدول اليومي <button class="btn btn-soft btn-sm" onclick="wcfToggleWeekly()">' + (st.weekly ? 'عرض يومي' : 'عرض أسبوعي') + '</button></h3>';
   if(st.weekly){
-    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">التدفق النقدي الأسبوعي: الداخل والخارج والصافي</caption><thead><tr><th scope="col">الأسبوع (من الاثنين)</th><th scope="col">الداخل</th><th scope="col">الخارج</th><th scope="col">الصافي</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">حركة الفلوس كل أسبوع: اللي داخل واللي خارج والصافي</caption><thead><tr><th scope="col">الأسبوع (من الاثنين)</th><th scope="col">الداخل</th><th scope="col">الخارج</th><th scope="col">الصافي</th></tr></thead><tbody>';
     (d.weekly || []).forEach(function(w){
       h += '<tr><td>' + esc(w.weekStart) + '</td><td>' + fmt(Number(w.in || 0)) + '</td><td>' + fmt(Number(w.out || 0)) + '</td><td style="font-weight:700;color:' + (Number(w.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(w.net || 0)) + '</td></tr>';
     });
     h += '</tbody></table></div>';
   } else {
-    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">التدفق النقدي اليومي: الداخل والخارج والصافي</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الداخل</th><th scope="col">الخارج</th><th scope="col">الصافي</th></tr></thead><tbody>';
+    h += '<div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">حركة الفلوس كل يوم: اللي داخل واللي خارج والصافي</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الداخل</th><th scope="col">الخارج</th><th scope="col">الصافي</th></tr></thead><tbody>';
     (d.series || []).forEach(function(r){
       h += '<tr><td>' + esc(r.date) + '</td><td>' + fmt(Number(r.in || 0)) + '</td><td>' + fmt(Number(r.out || 0)) + '</td><td style="font-weight:700;color:' + (Number(r.net || 0) >= 0 ? 'green' : '#b3261e') + '">' + fmt(Number(r.net || 0)) + '</td></tr>';
     });

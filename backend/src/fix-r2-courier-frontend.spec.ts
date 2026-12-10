@@ -44,7 +44,8 @@ describe('Fix round 2 — frontend pins (D3/D4/D10)', () => {
   });
 
   it('D10: the sign-in identifier field no longer claims to be an email field', () => {
-    expect(HTML).toContain('id="lg-email" type="text"');
+    expect(HTML).toContain('id="lg-email" required aria-describedby="lg-email-err" type="text"');
+    expect(HTML).toContain('id="lg-email-err"');
     expect(HTML).toContain('autocomplete="username"');
   });
 });

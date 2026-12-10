@@ -74,7 +74,7 @@ describe('company-expenses — frontend pins', () => {
   it('تفصيلة التكاليف بالفئة معروضة في التقرير المالي', () => {
     expect(HTML).toContain('function wfinCostsByCategoryHTML(rows)');
     expect(HTML).toContain('if(d.costsByCategory && d.costsByCategory.length) h += wfinCostsByCategoryHTML(d.costsByCategory);');
-    expect(HTML).toContain('<th>الفئة</th><th>البيان</th>');
+    expect(HTML).toContain('<th scope="col">الفئة</th><th scope="col">البيان</th>');
   });
 
   it('الإدارة ترى أزرار الإضافة/التعديل/المسح وإدارة الفئات', () => {
