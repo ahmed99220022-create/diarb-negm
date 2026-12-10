@@ -8,7 +8,7 @@
 // (ledger-summed, kind-checked) did not — the report disagreed with
 // itself. The ledger rows had the same wrong kind. Fixed: commission
 // payments carry kind 'commission' (no COM-), their own byVendor
-// commissionPaid column, totals.commissionPaid, and money
+// commissionPaid column, totals.commissionSettled, and money
 // reconciliation sums for both columns.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(60000);
@@ -78,7 +78,7 @@ describe('F32 — paid commission is not subscription money (finance report)', (
   async function makeCommissionVendor() {
     const owner = await freshUser();
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr: uniqName('مطعم عمولة'), categoryId: restCat.id, city: 'ديرب نجم',
+      nameAr: uniqName('مطعم عمولة'), categoryId: restCat.id, city: 'ديرب نجم', area: 'ديرب نجم', lat: 30.75, lng: 31.45,
     });
     expect([200, 201]).toContain(status);
     const ap = await req('POST', `/vendors/${body.id}/approve`, admin, {
@@ -95,7 +95,7 @@ describe('F32 — paid commission is not subscription money (finance report)', (
   async function makeSubscriptionVendor(amountMonthly: number) {
     const owner = await freshUser();
     const { status, body } = await req('POST', '/vendors', owner.token, {
-      nameAr: uniqName('مطعم اشتراك'), categoryId: restCat.id, city: 'ديرب نجم',
+      nameAr: uniqName('مطعم اشتراك'), categoryId: restCat.id, city: 'ديرب نجم', area: 'ديرب نجم', lat: 30.75, lng: 31.45,
     });
     expect([200, 201]).toContain(status);
     const ap = await req('POST', `/vendors/${body.id}/approve`, admin, {
@@ -113,9 +113,17 @@ describe('F32 — paid commission is not subscription money (finance report)', (
     expect([200, 201]).toContain(prod.status);
     const order = await req('POST', '/orders', customer.token, {
       vendorId: v.id, items: [{ productId: prod.body.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
+      deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
     });
     expect([200, 201]).toContain(order.status);
+    // Accrual now needs a confirmed-paid order (post-F32 rules).
+    const rc = await req('POST', `/orders/${order.body.id}/receipt`, customer.token, {
+      method: 'vodafone_cash', receiptNumber: `RCPT-F32SUBS-${Date.now()}`,
+      amount: Number(order.body.amountDueOnline ?? order.body.total),
+    });
+    expect([200, 201]).toContain(rc.status);
+    const conf = await req('POST', `/orders/${order.body.id}/confirm-payment`, v.owner.token);
+    expect([200, 201]).toContain(conf.status);
     const detail = await get(`/subscriptions/vendor/${v.id}/commission`, admin);
     expect(detail.status).toBe(200);
     expect(Number(detail.body.owed)).toBeCloseTo(10, 2);
@@ -128,7 +136,7 @@ describe('F32 — paid commission is not subscription money (finance report)', (
     const rep = await get(`/finance/report?personType=vendor&personId=${v.id}`, admin);
     expect(rep.status).toBe(200);
     expect(Number(rep.body.totals.subscription)).toBe(0);
-    expect(Number(rep.body.totals.commissionPaid)).toBeCloseTo(10, 2);
+    expect(Number(rep.body.totals.commissionSettled)).toBeCloseTo(10, 2);
     const commLines = (rep.body.lines as any[]).filter((l) => l.status === 'عمولة مسددة');
     expect(commLines.length).toBeGreaterThanOrEqual(1);
     for (const l of commLines) {
@@ -144,12 +152,12 @@ describe('F32 — paid commission is not subscription money (finance report)', (
     expect(Number(row.commissionPaid)).toBeCloseTo(10, 2);
     // Money reconciliation: the byVendor columns sum to the header.
     expect(Number(rep.body.reconciliation.byVendorSubscription)).toBeCloseTo(Number(rep.body.totals.subscription), 2);
-    expect(Number(rep.body.reconciliation.byVendorCommissionPaid)).toBeCloseTo(Number(rep.body.totals.commissionPaid), 2);
+    expect(Number(rep.body.reconciliation.byVendorCommissionPaid)).toBeCloseTo(Number(rep.body.totals.commissionSettled), 2);
 
     // The ledger carries the same row under its own kind.
     const ledger = await get('/finance/ledger', admin);
     expect(ledger.status).toBe(200);
-    const ledgerRows = (Array.isArray(ledger.body) ? ledger.body : ledger.body.rows) as any[];
+    const ledgerRows = (Array.isArray(ledger.body) ? ledger.body : ledger.body.rows ?? ledger.body.items) as any[];
     const crow = ledgerRows.find((r) => String(r.label || '').includes('عمولة مسددة') && r.vendorId === v.id);
     expect(crow).toBeTruthy();
     expect(crow.kind).toBe('commission');
@@ -172,7 +180,7 @@ describe('F32 — paid commission is not subscription money (finance report)', (
     const rep = await get(`/finance/report?personType=vendor&personId=${v.id}`, admin);
     expect(rep.status).toBe(200);
     expect(Number(rep.body.totals.subscription)).toBeCloseTo(500, 2);
-    expect(Number(rep.body.totals.commissionPaid)).toBe(0);
+    expect(Number(rep.body.totals.commissionSettled)).toBe(0);
     const subLines = (rep.body.lines as any[]).filter((l) => l.kind === 'subscription');
     expect(subLines.length).toBeGreaterThanOrEqual(1);
     expect(subLines.some((l) => String(l.no).startsWith('SUB-'))).toBe(true);
