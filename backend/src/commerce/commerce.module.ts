@@ -11347,9 +11347,11 @@ export class CommerceService {
     // المالك أو موظف مخوّل — التاجر (role 'vendor') مرفوض حتى لو
     // يحمل 'deliveries.assign' (به يسنِد مهامه غير المقبولة فقط).
     let allowed = dbUser.role === 'admin';
-    if (!allowed && dbUser.customRoleId) {
+    if (!allowed) {
+      // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
       const eff = await effectivePermissions(this.ds, user);
-      allowed = eff.permissions.includes('*') || eff.permissions.includes('deliveries.assign');
+      allowed = !!eff.customRoleId
+        && (eff.permissions.includes('*') || eff.permissions.includes('deliveries.assign'));
     }
     if (!allowed) throw new ForbiddenException('Only the owner or an authorized employee can reassign a delivery');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
@@ -11519,7 +11521,10 @@ export class CommerceService {
   async unlockDeliveryCode(deliveryId: string, user: AuthedUser) {
     if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || (dbUser.role !== 'admin' && !dbUser.customRoleId)) {
+    // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
+    const eff = dbUser && dbUser.role !== 'admin'
+      ? await effectivePermissions(this.ds, user) : null;
+    if (!dbUser || (dbUser.role !== 'admin' && !eff?.customRoleId)) {
       throw new ForbiddenException('Only the owner can unlock a delivery code');
     }
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
