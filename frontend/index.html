@@ -52,7 +52,7 @@
         --bg:#f5f7f5; --surface:#ffffff; --surface-2:#eef2ee;
         --ink:#14231b; --ink-2:#43544a; --ink-3:#5a6b5e;
         --line:#dde5dd; --danger:#b3372c; --danger-bg:#fbeae8;
-        --warn:#9a6a12; --warn-bg:#fdf3d7; --ok:#177245; --ok-bg:#e2f2e7;
+        --warn:#8a5f0e; --warn-bg:#fdf3d7; --link:#11603f; --ok:#177245; --ok-bg:#e2f2e7;
         --info:#205c8a; --info-bg:#e5eef7;
         --shadow:0 10px 30px rgba(7,39,28,.10);
         --shadow-sm:0 2px 10px rgba(7,39,28,.08);
@@ -64,6 +64,7 @@
           --ink:#eef4ee; --ink-2:#b9c8bc; --ink-3:#8b9c8f;
           --line:#26382d; --green-100:#1c3327; --green-50:#16281f;
           --gold-bg:#2b2413; --danger-bg:#3a1d1a; --warn-bg:#38300f; --ok-bg:#14301f; --info-bg:#16283a;
+          --danger:#f0a49c; --warn:#e8c476; --ok:#8fd3a8; --info:#9cc4e4; --link:#8fd3a8;
           --shadow:0 10px 30px rgba(0,0,0,.45); --shadow-sm:0 2px 10px rgba(0,0,0,.35);
         }
       }
@@ -73,6 +74,7 @@
         --ink:#eef4ee; --ink-2:#b9c8bc; --ink-3:#8b9c8f;
         --line:#26382d; --green-100:#1c3327; --green-50:#16281f;
         --gold-bg:#2b2413; --danger-bg:#3a1d1a; --warn-bg:#38300f; --ok-bg:#14301f; --info-bg:#16283a;
+          --danger:#f0a49c; --warn:#e8c476; --ok:#8fd3a8; --info:#9cc4e4; --link:#8fd3a8;
         --shadow:0 10px 30px rgba(0,0,0,.45); --shadow-sm:0 2px 10px rgba(0,0,0,.35);
       }
       html[data-theme="light"]{
@@ -80,6 +82,7 @@
         --ink:#14231b; --ink-2:#43544a; --ink-3:#5a6b5e;
         --line:#dde5dd; --green-100:#e3f0e8; --green-50:#f0f6f2;
         --gold-bg:#faf3df; --danger-bg:#fbeae8; --warn-bg:#fdf3d7; --ok-bg:#e2f2e7; --info-bg:#e5eef7;
+        --danger:#b3372c; --warn:#8a5f0e; --ok:#177245; --info:#205c8a; --link:#11603f;
         --shadow:0 10px 30px rgba(7,39,28,.10); --shadow-sm:0 2px 10px rgba(7,39,28,.08);
       }
       *{box-sizing:border-box}
@@ -94,7 +97,7 @@
       button{font-family:inherit;cursor:pointer}
       input,select,textarea{font-family:inherit;font-size:1rem;color:var(--ink)}
       img{max-width:100%}
-      a{color:var(--green-700)}
+      a{color:var(--link)}
       .wrap{max-width:1180px;margin:0 auto;padding:0 16px}
 
       /* ---------- Splash ---------- */
@@ -126,7 +129,7 @@
       .brand-txt span{display:block;font-size:.72rem;color:var(--ink-3);letter-spacing:.18em;direction:ltr;text-align:right;font-weight:700}
       .brand-txt span.brand-city{font-size:.86rem;color:var(--ink-2);letter-spacing:0;direction:rtl;font-weight:800}
       .top-actions{margin-inline-start:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-      .cart-btn{position:relative;background:var(--green-50);border:1px solid var(--line);border-radius:12px;padding:7px 13px;font-weight:800;color:var(--green-800);display:inline-flex;gap:7px;align-items:center}
+      .cart-btn{position:relative;background:var(--green-50);border:1px solid var(--line);border-radius:12px;padding:7px 13px;font-weight:800;color:var(--link);display:inline-flex;gap:7px;align-items:center}
       .cart-count{background:var(--gold);color:#231a04;border-radius:999px;min-width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:.8rem;padding:0 5px}
       .reset-btn{background:transparent;border:1px solid var(--line);color:var(--ink-2);border-radius:12px;padding:7px 13px;font-weight:700}
       .rolebar{background:var(--green-950);color:#eaf3ec;border-bottom:1px solid var(--line)}
@@ -168,7 +171,7 @@
       .btn-green{background:var(--green-800);color:#fff}
       .btn-gold{background:var(--gold);color:#231a04}
       .btn-ghost{background:var(--surface);border-color:var(--line);color:var(--ink)}
-      .btn-soft{background:var(--green-50);color:var(--green-800);border-color:var(--green-100)}
+      .btn-soft{background:var(--green-50);color:var(--link);border-color:var(--green-100)}
       .btn-danger{background:var(--danger-bg);color:var(--danger);border-color:#eec5c0}
       .btn-sm{padding:5px 12px;font-size:.86rem;border-radius:10px;min-height:2.75rem}
       /* MOBILE-RTL-A11Y (finish-line): اتجاه الحقول الرقمية/اللاتينية + زر الإغلاق ✕ */
@@ -297,9 +300,13 @@
       .field input,.field select,.field textarea{border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface);outline:0;width:100%}
       .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--green-600)}
       .form-actions{display:flex;gap:9px;margin-top:14px;flex-wrap:wrap}
-      .switch{position:relative;width:48px;height:27px;flex:none}
+      .switch{position:relative;width:48px;height:44px;flex:none;display:inline-flex;align-items:center}
+      .switch input:focus-visible + .tr{outline:3px solid var(--gold);outline-offset:2px}
+      .field-err{color:var(--danger);font-size:.86rem;font-weight:700;margin-top:4px}
+      .field-err:empty{display:none}
+      [aria-invalid="true"]{border-color:var(--danger) !important}
       .switch input{opacity:0;width:100%;height:100%;position:absolute;margin:0;cursor:pointer;z-index:2}
-      .switch .tr{position:absolute;inset:0;background:var(--surface-2);border:1.5px solid var(--line);border-radius:999px;transition:.2s}
+      .switch .tr{position:absolute;inset-inline:0;top:50%;height:27px;transform:translateY(-50%);background:var(--surface-2);border:1.5px solid var(--line);border-radius:999px;transition:.2s}
       .switch .tr::after{content:"";position:absolute;top:2.5px;inset-inline-start:3px;width:19px;height:19px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);transition:.2s}
       .switch input:checked + .tr{background:var(--green-700);border-color:var(--green-700)}
       .switch input:checked + .tr::after{transform:translateX(-20px)}
@@ -327,7 +334,7 @@
       .overlay{position:fixed;inset:0;background:var(--bg);z-index:260;overflow-y:auto;-webkit-overflow-scrolling:touch}
       .sheet{background:var(--surface);width:100%;max-width:880px;min-height:100%;margin:0 auto;padding:0 20px 40px;box-shadow:var(--shadow)}
       .sheet-bar{position:sticky;top:0;z-index:5;background:var(--surface);display:flex;align-items:center;gap:10px;padding:10px 0;margin:0 -20px 14px;padding-inline:20px;border-bottom:1px solid var(--line)}
-      .sheet-back{display:inline-flex;align-items:center;gap:7px;background:var(--green-50);border:1px solid var(--green-100);color:var(--green-800);border-radius:999px;padding:6px 16px;font-weight:800;font-size:.92rem;min-height:44px}
+      .sheet-back{display:inline-flex;align-items:center;gap:7px;background:var(--green-50);border:1px solid var(--green-100);color:var(--link);border-radius:999px;padding:6px 16px;font-weight:800;font-size:.92rem;min-height:44px}
       .sheet-back svg{width:17px;height:17px}
       .sheet-bar .sheet-title{font-weight:900;font-size:1.02rem;color:var(--green-900)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sheet-bar .sheet-title{color:#cfe6d6}}
@@ -447,7 +454,7 @@
       footer.site{border-top:1px solid var(--line);background:var(--surface);padding:20px 0 30px;color:var(--ink-2);font-size:.9rem}
       .foot-in{display:flex;gap:14px;flex-wrap:wrap;align-items:center;justify-content:space-between}
       .crumb{display:flex;gap:7px;align-items:center;font-size:.9rem;color:var(--ink-3);margin-bottom:12px;flex-wrap:wrap}
-      .crumb button{background:none;border:0;color:var(--green-700);font-weight:800;padding:4px 2px;min-height:2.75rem}
+      .crumb button{background:none;border:0;color:var(--link);font-weight:800;padding:4px 2px;min-height:2.75rem}
       @media (max-width:560px){
         .splash-name{font-size:2.1rem}
         .hero h1{font-size:1.35rem}
@@ -485,7 +492,7 @@
   </head>
   <body>
     <!-- Splash -->
-    <div id="splash" role="dialog" aria-label="شاشة افتتاحية">
+    <div id="splash" role="dialog" aria-modal="true" aria-label="شاشة افتتاحية">
       <div class="splash-card">
         <div class="splash-logo" id="splashLogo"></div>
         <h1 class="splash-name">المنصة الخدمية<span class="splash-city">مدينة ديرب نجم</span></h1>
@@ -507,11 +514,48 @@
    - «المساعد الذكي» (الزر العائم #asstFab): يستدعي openAssistant من window
      وقت النقر إن وُجدت؛ وإن لم توجد يترك النقر يصل إلى معالج الزر نفسه. */
 (function(){
+  function splashBgInert(on){
+    try{
+      var els = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab');
+      for(var i=0;i<els.length;i++){ if(on) els[i].setAttribute('inert',''); else els[i].removeAttribute('inert'); }
+    }catch(e){}
+  }
   function hideSplash(){
     var s = document.getElementById('splash');
+    var wasInside = !!(s && document.activeElement && s.contains(document.activeElement));
     if(s) s.classList.add('hide');
+    splashBgInert(false);
     try{ window.scrollTo(0,0); }catch(e){}
+    /* إعادة التركيز بعد الافتتاح: لبداية المحتوى الرئيسي بدل body. */
+    if(wasInside){
+      try{
+        var app = document.getElementById('app');
+        if(app){ app.setAttribute('tabindex','-1'); app.focus({preventScroll:true}); }
+      }catch(e){}
+    }
   }
+  /* حبس تركيز شاشة الافتتاح: الخلفية inert + Tab يدور داخلها +
+     Escape يدخل التطبيق زي «ابدأ» بالظبط، والتركيز يبدأ على «ابدأ». */
+  document.addEventListener('DOMContentLoaded', function(){
+    var s = document.getElementById('splash');
+    if(!s || s.classList.contains('hide')) return;
+    splashBgInert(true);
+    var btn = document.getElementById('splashStartBtn');
+    if(btn) try{ btn.focus({preventScroll:true}); }catch(e){ btn.focus(); }
+  });
+  document.addEventListener('keydown', function(ev){
+    var s = document.getElementById('splash');
+    if(!s || s.classList.contains('hide')) return;
+    if(ev.key === 'Escape'){ ev.preventDefault(); hideSplash(); try{ if(typeof window.enterApp === 'function') window.enterApp(); }catch(e){} return; }
+    if(ev.key !== 'Tab') return;
+    var nodes = s.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])');
+    var list = [];
+    for(var i=0;i<nodes.length;i++){ if(nodes[i].getClientRects && nodes[i].getClientRects().length) list.push(nodes[i]); }
+    if(!list.length){ ev.preventDefault(); return; }
+    var first = list[0], last = list[list.length-1], active = document.activeElement;
+    if(ev.shiftKey && (active === first || list.indexOf(active) === -1)){ ev.preventDefault(); last.focus(); }
+    else if(!ev.shiftKey && (active === last || list.indexOf(active) === -1)){ ev.preventDefault(); first.focus(); }
+  });
   document.addEventListener('click', function(ev){
     var t = ev.target, startBtn = null, fabBtn = null, n = t;
     while(n && n !== document){
@@ -611,7 +655,7 @@
       <div class="wrap foot-in">
         <div><b>المنصة الخدمية<br />مدينة ديرب نجم | Diarb Negm</b>: كل الأقسام والخدمات (الملاعب، المطاعم، الأطباء، الصيدليات، التعليم، العقارات، السيارات، الوظائف، الخدمات المنزلية، المناسبات، الإعلانات المبوبة، الدليل الحكومي، التوصيل وفريق التوصيل، البحث والمساعد الذكي، التقييمات، مركز المساعدة، الإشعارات)<br />
         <span class="muted">الدفع مباشر لصاحب النشاط ببيانات دفعه المسجلة، بإحدى الطرق الأربع بس: نقدي، محفظة، إنستاباي، حساب بنكي. زر «الموقع في جوجل مابس» في صفحة كل نشاط يفتح جوجل مابس على طول.</span><br />
-        <a href="privacy.html" style="color:var(--green-800)">سياسة الخصوصية</a></div>
+        <a href="privacy.html" style="color:var(--link)">سياسة الخصوصية</a></div>
 
       </div>
     </footer>
@@ -2517,21 +2561,101 @@ function checkAppVersion(){
 try{ setTimeout(function(){ try{ checkAppVersion(); }catch(e){} }, 15000); setInterval(function(){ try{ checkAppVersion(); }catch(e){} }, 300000); }catch(e){}
 /* الصفحات الداخلية: تُفتح كصفحة كاملة عادية (لا لوحة جانبية ولا شاشة عائمة) —
    شريط علوي فيه «رجوع»، وفتح صفحة من داخل صفحة يستبدلها على طول بلا تداخل. */
-function closeModal(){ if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
+/* R4-A11Y: حبس التركيز + ربط أخطاء الحقول.
+   dnSetBackgroundInert: الخلفية خارج الحوار/الافتتاح inert فلا تصلها
+   لوحة المفاتيح ولا قارئ الشاشة ولا النقر ما دام الحوار مفتوحًا.
+   dnTrapTab: تدوير Tab داخل الحاوية (احتياط للمتصفحات بلا inert).
+   dnFieldError: خطأ ثابت تحت الحقل مربوط بـaria-describedby +
+   aria-invalid + نقل التركيز، ويُمسح عند أول إدخال صحيح الاتجاه. */
+function dnBackgroundEls(){
+  return document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab');
+}
+function dnSetBackgroundInert(on){
+  try{
+    var els = dnBackgroundEls();
+    for(var i=0;i<els.length;i++){ if(on) els[i].setAttribute('inert',''); else els[i].removeAttribute('inert'); }
+  }catch(e){}
+}
+function dnFocusableIn(container){
+  if(!container) return [];
+  var nodes = container.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])');
+  var out = [];
+  for(var i=0;i<nodes.length;i++){
+    var el = nodes[i];
+    if(el.getAttribute('aria-hidden') === 'true') continue;
+    if(el.getClientRects && el.getClientRects().length === 0) continue;
+    out.push(el);
+  }
+  return out;
+}
+function dnTrapTab(ev, container){
+  var list = Array.isArray(container) ? container : dnFocusableIn(container);
+  if(!list.length){ ev.preventDefault(); return; }
+  var first = list[0], last = list[list.length-1], active = document.activeElement;
+  if(ev.shiftKey && (active === first || list.indexOf(active) === -1)){ ev.preventDefault(); last.focus(); }
+  else if(!ev.shiftKey && (active === last || list.indexOf(active) === -1)){ ev.preventDefault(); first.focus(); }
+}
+function dnClearFieldError(el){
+  try{
+    if(!el || !el.id) return;
+    el.removeAttribute('aria-invalid');
+    var err = document.getElementById(el.id + '-err');
+    if(err) err.textContent = '';
+  }catch(e){}
+}
+function dnFieldError(id, msg){
+  var el = document.getElementById(id);
+  toast(msg, true);
+  if(!el) return false;
+  try{
+    var errId = id + '-err';
+    var err = document.getElementById(errId);
+    if(!err){
+      err = document.createElement('div');
+      err.id = errId; err.className = 'field-err';
+      if(el.parentNode) el.parentNode.insertBefore(err, el.nextSibling);
+    }
+    err.textContent = msg;
+    el.setAttribute('aria-invalid','true');
+    var described = (el.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
+    if(described.indexOf(errId) === -1) described.push(errId);
+    el.setAttribute('aria-describedby', described.join(' '));
+    el.focus();
+  }catch(e){}
+  return false;
+}
+document.addEventListener('input', function(ev){
+  var t = ev && ev.target;
+  if(t && t.getAttribute && t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t);
+});
+document.addEventListener('change', function(ev){
+  var t = ev && ev.target;
+  if(t && t.getAttribute && t.getAttribute('aria-invalid') === 'true') dnClearFieldError(t);
+});
+function closeModal(){ if(typeof asstStopVoice==='function') asstStopVoice(); document.getElementById('modalZone').innerHTML=''; dnSetBackgroundInert(false); /* F32-PERFA11Y (A2): أعد التركيز إلى العنصر الذي فتح الحوار. */ try{ var __lf = window.__dnLastFocus; window.__dnLastFocus = null; if(__lf && document.contains(__lf)) __lf.focus(); }catch(e){} document.body.classList.remove('page-open'); var f=document.getElementById('asstFab'); if(f) f.style.display = (typeof role!=='undefined' && role==='customer') ? '' : 'none'; }function openModal(html, opts){
   /* F32-PERFA11Y (A2): احفظ العنصر الذي فتح الحوار لإعادة التركيز إليه عند الإغلاق. */
-  try{ window.__dnLastFocus = document.activeElement; }catch(e){}
+  try{ var __ae = document.activeElement; var __mz0 = document.getElementById('modalZone'); if(__ae && !(__mz0 && __mz0.contains(__ae))) window.__dnLastFocus = __ae; }catch(e){}
   var title = '';
   if(opts && opts.title){ title = String(opts.title); }
   else { var m = /<h3[^>]*>([\s\S]*?)<\/h3>/.exec(html); if(m){ title = m[1].replace(/<[^>]+>/g,'').trim(); } }
   document.getElementById('modalZone').innerHTML = '<div class="overlay"><div class="sheet" role="dialog" aria-modal="true" aria-label="'+esc(title||'صفحة داخلية')+'"><div class="sheet-bar"><button class="sheet-back" onclick="closeModal()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>رجوع</button>'+(title?'<span class="sheet-title">'+esc(title)+'</span>':'')+'</div>'+html+'</div></div>';
   document.body.classList.add('page-open');
+  dnSetBackgroundInert(true);
   var ov = document.querySelector('#modalZone .overlay'); if(ov) ov.scrollTop = 0;
   /* MOBILE-RTL-A11Y: انقل التركيز لزر «رجوع» داخل الحوار عند فتحه،
      فيعرف قارئ الشاشة ولوحة المفاتيح أن حوارًا فُتح. */
   try{ var bk = document.querySelector('#modalZone .sheet-back'); if(bk) bk.focus(); }catch(e){}
 }
 /* MOBILE-RTL-A11Y: زر Escape يغلق الصفحة الداخلية (الحوار) المفتوحة. */
-document.addEventListener('keydown', function(ev){ if(ev && ev.key === 'Escape'){ try{ var mz = document.getElementById('modalZone'); if(mz && mz.innerHTML) closeModal(); }catch(e){} } });
+document.addEventListener('keydown', function(ev){
+  if(!ev) return;
+  var mz = document.getElementById('modalZone');
+  if(ev.key === 'Escape'){ try{ if(mz && mz.innerHTML) closeModal(); }catch(e){} return; }
+  if(ev.key === 'Tab' && mz && mz.innerHTML){
+    var sheet = mz.querySelector('.sheet');
+    if(sheet) dnTrapTab(ev, dnFocusableIn(sheet).concat(dnFocusableIn(document.getElementById('toastZone'))));
+  }
+});
 </script>
 
 <script>
@@ -3981,13 +4105,13 @@ function recBasketsTabHTML(){
     var dayOpts = REC_DAYS.map(function(dn, i){ return '<option value="' + i + '"' + (i === 4 ? ' selected' : '') + '>' + dn + '</option>'; }).join('');
     h += '<section class="card" style="padding:12px 16px;margin-bottom:12px">'
       + '<div style="margin-bottom:8px">' + groupsList + '</div>'
-      + '<div class="field"><label>اسم الاشتراك</label><input id="rec-name" class="input" maxlength="60" placeholder="مثال: طلب الخميس من سوبر ماركت الخير" /></div>'
-      + '<div class="field"><label>المحل (من السلة الحالية — التاجر الواحد = اشتراك واحد)</label><select id="rec-vendor" class="input">' + vendorOpts + '</select></div>'
-      + '<div class="field"><label>يوم التنفيذ كل أسبوع</label><select id="rec-day" class="input">' + dayOpts + '</select></div>'
-      + '<div class="field"><label>وقت التنفيذ</label><input id="rec-time" type="time" class="input" value="10:00" /></div>'
-      + '<div class="field"><label>عنوان التوصيل</label><select id="rec-addr" class="input">' + addrOpts + '</select></div>'
-      + '<div class="field"><label>نوع الاستلام</label><select id="rec-dtype" class="input"><option value="delivery">توصيل للعنوان</option><option value="pickup">استلام من المحل (0 رسوم)</option></select></div>'
-      + '<div class="field"><label>طريقة الدفع المفضلة (تُستخدم كافتراضي عند كل تأكيد — وتقدر تغيّرها كل مرة)</label><select id="rec-pay" class="input">' + recPayOptionsHTML('cash_on_delivery') + '</select></div>'
+      + '<div class="field"><label for="rec-name">اسم الاشتراك</label><input id="rec-name" class="input" maxlength="60" placeholder="مثال: طلب الخميس من سوبر ماركت الخير" /></div>'
+      + '<div class="field"><label for="rec-vendor">المحل (من السلة الحالية — التاجر الواحد = اشتراك واحد)</label><select id="rec-vendor" class="input">' + vendorOpts + '</select></div>'
+      + '<div class="field"><label for="rec-day">يوم التنفيذ كل أسبوع</label><select id="rec-day" class="input">' + dayOpts + '</select></div>'
+      + '<div class="field"><label for="rec-time">وقت التنفيذ</label><input id="rec-time" type="time" class="input" value="10:00" /></div>'
+      + '<div class="field"><label for="rec-addr">عنوان التوصيل</label><select id="rec-addr" class="input">' + addrOpts + '</select></div>'
+      + '<div class="field"><label for="rec-dtype">نوع الاستلام</label><select id="rec-dtype" class="input"><option value="delivery">توصيل للعنوان</option><option value="pickup">استلام من المحل (0 رسوم)</option></select></div>'
+      + '<div class="field"><label for="rec-pay">طريقة الدفع المفضلة (تُستخدم كافتراضي عند كل تأكيد — وتقدر تغيّرها كل مرة)</label><select id="rec-pay" class="input">' + recPayOptionsHTML('cash_on_delivery') + '</select></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="recCreateFromCart()">احفظ كطلب أسبوعي</button></div>'
       + '<p class="small muted">الأسعار بتتقرأ من المحل لحظة كل تجهيز — السلة المحفوظة هنا أصناف وكميات بس، مش أسعار.</p>'
       + '</section>';
@@ -5524,11 +5648,11 @@ function r63PayFieldsHTML(b, prefix){
        بالاسم اسم المستلم في الإيصال كتأكيد إضافي. */
     var nm = r63StoredName(b, m.input);
     return '<div class="field">' + cb
-      + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '"' + (on ? '' : ' disabled') + ' />'
-      + '<input id="' + prefix + '-name-' + m.input + '" value="' + esc(nm) + '" placeholder="اسم صاحب الحساب كما يظهر عند الدفع (مثال: محمد أحمد)"' + (on ? '' : ' disabled') + ' />'
+      + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '" aria-label="' + esc(m.label) + ' — رقم التحويل"' + (on ? '' : ' disabled') + ' />'
+      + '<input id="' + prefix + '-name-' + m.input + '" value="' + esc(nm) + '" placeholder="اسم صاحب الحساب كما يظهر عند الدفع (مثال: محمد أحمد)" aria-label="' + esc(m.label) + ' — اسم صاحب الحساب كما يظهر عند الدفع"' + (on ? '' : ' disabled') + ' />'
       /* اسم البنك إجباري مع رقم الحساب (أحمد 2026-12-08) — حقل تالت
          للتحويل البنكي بس؛ العميل يشوفه مع الرقم في شاشة الدفع. */
-      + ((m.code === 'bank_transfer') ? '<input id="' + prefix + '-bankname" value="' + esc(r63StoredBankName(b)) + '" placeholder="اسم البنك (مثال: البنك الأهلي المصري)"' + (on ? '' : ' disabled') + ' />' : '')
+      + ((m.code === 'bank_transfer') ? '<input id="' + prefix + '-bankname" value="' + esc(r63StoredBankName(b)) + '" placeholder="اسم البنك (مثال: البنك الأهلي المصري)" aria-label="تحويل بنكي — اسم البنك"' + (on ? '' : ' disabled') + ' />' : '')
       + '<span class="small muted" id="' + prefix + '-hint-' + m.code + '" style="display:' + hintShow + '">محفوظ — فعّله لعرضه</span></div>';
   }).join('');
 }
@@ -6431,8 +6555,8 @@ function vendorProducts(b){
       + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر والوصف إجباري والسعر أكبر من صفر، والباقي اختياري ومنه الصورة — بلا صورة هنحط افتراضية مناسبة — ومنه نوع الكمية: «محدودة» بمخزون ينقص مع البيع، أو «مفتوحة» بلا حد وتُجهَّز عند الطلب، والوصف اللي يظهر للعميل)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. تقدر تضيف على دفعات متكررة حتى لو الاسم موجود عندك من قبل؛ الممنوع بس تكرار نفس الاسم جوه نفس الملف.</p>'
       + '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
       + '<button class="btn btn-soft" type="button" onclick="downloadProductTemplate()">تنزيل قالب Excel الجاهز</button>'
-      + '<label class="btn btn-ghost" style="cursor:pointer">اختر ملف Excel أو CSV<input id="pf-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="prodImportFileChosen(this)" /></label>'
-      + '<span class="small muted" id="pf-import-filename">لسه ما اخترتش ملف</span>'
+      + '<button class="btn btn-ghost" type="button" id="pf-import-btn" onclick="document.getElementById(\'pf-import-file\').click()">اختر ملف Excel أو CSV</button><input id="pf-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="prodImportFileChosen(this)" aria-label="اختر ملف Excel أو CSV لاستيراد المنتجات" />'
+      + '<span class="small muted" id="pf-import-filename" aria-live="polite">لسه ما اخترتش ملف</span>'
       + '<button class="btn btn-green" type="button" onclick="importProductsExcel()">رفع واستيراد المنتجات</button></div>'
       + '<p class="small muted" style="margin:8px 0 0">الحد الأقصى 500 منتج و2 ميجا في المرة الواحدة. القالب فيه ورقة «الشرح والمثال» بتشرح كل عمود.</p>'
       + (typeof prodImportResultHTML === 'function' ? prodImportResultHTML() : '')
@@ -6629,7 +6753,7 @@ function vendorAdsTab(b){
   h += '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">طلب إعلان جديد</h3>'
     + '<p class="small muted" style="margin:0 0 12px">الباقة تحدد المدة والسعر مع بعض (من جدول باقات الإدارة). الحقول اللي جنبها * إلزامية. صورة الإعلان اختيارية وتُرفع من جهازك زي صورة المنتج بالظبط.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="ar-title">عنوان الإعلان *</label><input id="ar-title" placeholder="مثال: خصم 20% على كل المشويات هذا الأسبوع" /></div>'
+    + '<div class="field"><label for="ar-title">عنوان الإعلان *</label><input id="ar-title" required aria-describedby="ar-title-err" placeholder="مثال: خصم 20% على كل المشويات هذا الأسبوع" /><div class="field-err" id="ar-title-err"></div></div>'
     + adPkgStaticHTML('ar')
     + '<div class="field"><label for="ar-cat">القسم المستهدف — قسم نشاطك بس</label><select id="ar-cat">'
     + '<option value="'+b.cat+'">'+esc(catOf(b.cat) ? catOf(b.cat).name : b.cat)+'</option>'
@@ -6639,10 +6763,10 @@ function vendorAdsTab(b){
     + '</select></div>'
     + '<div class="field" style="grid-column:1/-1"><label for="ar-text">نص الإعلان</label><textarea id="ar-text" rows="2" placeholder="سطر أو سطران يصفان العرض…"></textarea></div>'
     + '<div class="field" style="grid-column:1/-1"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ar-ad', '') : '')+'</div>'
-    + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ar-type">النوع *</label><select id="ar-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="ar-area">القرية / المنطقة المستهدفة</label><select id="ar-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ar-method">طريقة الدفع *</label><select id="ar-method">'+adPayMethodOpts()+'</select></div>'
-    + '<div class="field"><label for="ar-receipt">رقم إيصال الدفع *</label><input id="ar-receipt" placeholder="مثال: 123456" /></div>'
+    + '<div class="field"><label for="ar-method">طريقة الدفع *</label><select id="ar-method" required aria-describedby="ar-method-err">'+adPayMethodOpts()+'</select><div class="field-err" id="ar-method-err"></div></div>'
+    + '<div class="field"><label for="ar-receipt">رقم إيصال الدفع *</label><input id="ar-receipt" required aria-describedby="ar-receipt-err" placeholder="مثال: 123456" /><div class="field-err" id="ar-receipt-err"></div></div>'
     + ownerPayDetailsBoxHTML('ar')
     + '</div><div class="form-actions"><button class="btn btn-green" onclick="submitAdRequest()">إرسال الإعلان للمراجعة</button></div></section>';
   h += '<div class="sec-head"><h2>إعلاناتي</h2><span class="line"></span><p>'+mine.length+'</p></div>';
@@ -6670,7 +6794,7 @@ function submitAdRequest(){
   if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
   var titleEl = document.getElementById('ar-title');
   var title = titleEl ? titleEl.value.trim() : '';
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); if(titleEl) titleEl.focus(); return; }
+  if(!title){ dnFieldError('ar-title','اكتب عنوان الإعلان الأول.'); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
   if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
@@ -9766,7 +9890,7 @@ function w3DeliveryCodeBoxHTML(d){
   if(d.status === 'delivered') return '';
   if(d.handoverPending){
     return '<div class="notice notice-gold" style="margin-top:10px">'+icon('check')+'<span><b>المندوب وصل — أكّد الاستلام بالكود:</b> أدخل كود التسليم المكوّن من 6 أرقام الذي وصلك لتأكيد الاستلام أمام المندوب.</span></div>'
-      + '<div class="row" style="margin-top:8px;gap:8px"><input id="w3code-'+d.id+'" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="كود التسليم (6 أرقام)" style="width:170px;text-align:center" dir="ltr" />'
+      + '<div class="row" style="margin-top:8px;gap:8px"><input id="w3code-'+d.id+'" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="كود التسليم (6 أرقام)" aria-label="كود تأكيد التسليم (6 أرقام)" style="width:170px;text-align:center" dir="ltr" />'
       + '<button class="btn btn-green btn-sm" onclick="w3ConfirmDeliveryCode(\''+d.id+'\')">تأكيد الاستلام</button></div>';
   }
   if(d.deliveryCodeSet){
@@ -9822,7 +9946,7 @@ function orderChatFootHTML(orderId, d){
   if(d.readOnly) return '<p class="small muted" style="margin:8px 0 0">انتهى الطلب — المحادثة للقراءة بس.</p>';
   if(!d.hasCourier) return '<p class="small muted" style="margin:8px 0 0">يظهر الشات فور إسناد مسؤول توصيل للطلب — راسله هنا عن العنوان أو البوابة من غير تبادل أرقام.</p>';
   if(!d.canSend) return '<p class="small muted" style="margin:8px 0 0">المحادثة للقراءة بس.</p>';
-  return '<div class="chat-input-row"><input id="chat-input-'+orderId+'" class="chat-input" type="text" maxlength="500" placeholder="اكتب رسالة لـ'+esc(other)+'… (بلا أرقام تليفونات)" onkeydown="if(event.key===\'Enter\'){orderChatSend(\''+orderId+'\');}" /><button class="btn btn-green btn-sm" onclick="orderChatSend(\''+orderId+'\')">إرسال</button></div>'
+  return '<div class="chat-input-row"><input id="chat-input-'+orderId+'" class="chat-input" type="text" maxlength="500" aria-label="اكتب رسالة إلى '+esc(other)+'" placeholder="اكتب رسالة لـ'+esc(other)+'… (بلا أرقام تليفونات)" onkeydown="if(event.key===\'Enter\'){orderChatSend(\''+orderId+'\');}" /><button class="btn btn-green btn-sm" onclick="orderChatSend(\''+orderId+'\')">إرسال</button></div>'
     + '<p class="small muted" style="margin:6px 0 0">رسالة قصيرة عن العنوان أو الاستلام — من غير تبادل أرقام تليفونات.</p>';
 }
 function orderChatRenderBox(orderId){
@@ -14452,8 +14576,8 @@ function ensureOwnerPayDetails(){
 }
 function adPayFieldsHTML(pfx){
   return adPkgStaticHTML(pfx)
-    + '<div class="field"><label for="'+pfx+'-method">طريقة الدفع *</label><select id="'+pfx+'-method">'+adPayMethodOpts()+'</select></div>'
-    + '<div class="field"><label for="'+pfx+'-receipt">رقم إيصال الدفع *</label><input id="'+pfx+'-receipt" placeholder="مثال: 123456" /></div>'
+    + '<div class="field"><label for="'+pfx+'-method">طريقة الدفع *</label><select id="'+pfx+'-method" required aria-describedby="'+pfx+'-method-err">'+adPayMethodOpts()+'</select><div class="field-err" id="'+pfx+'-method-err"></div></div>'
+    + '<div class="field"><label for="'+pfx+'-receipt">رقم إيصال الدفع *</label><input id="'+pfx+'-receipt" required aria-describedby="'+pfx+'-receipt-err" placeholder="مثال: 123456" /><div class="field-err" id="'+pfx+'-receipt-err"></div></div>'
     + ownerPayDetailsBoxHTML(pfx);
 }
 var AD_PAY_NOTE = 'الإعلان مدفوع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع (نقدي / محفظة / إنستاباي / حساب بنكي) إلى بيانات مالك المنصة، وأدخل رقم الإيصال — بلا إيصال لا يُرسل الإعلان، ولا يظهر للعموم إلا بعد اعتماد الإدارة.';
@@ -14463,8 +14587,8 @@ function adPayRead(pfx){
   if(!pkg){ toast('اختر باقة الإعلان (المدة + السعر) الأول.', true); return null; }
   var method = ((document.getElementById(pfx+'-method')||{}).value||'').trim();
   var receipt = ((document.getElementById(pfx+'-receipt')||{}).value||'').trim();
-  if(!method){ toast('اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).', true); var _mEl = document.getElementById(pfx+'-method'); if(_mEl) _mEl.focus(); return null; }
-  if(!receipt){ toast('أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).', true); var _rEl = document.getElementById(pfx+'-receipt'); if(_rEl) _rEl.focus(); return null; }
+  if(!method){ dnFieldError(pfx+'-method','اختر طريقة الدفع (نقدي / محفظة / إنستاباي / حساب بنكي).'); return null; }
+  if(!receipt){ dnFieldError(pfx+'-receipt','أدخل رقم إيصال الدفع — الإعلان لا يُرسل بلا إيصال (الدفع عند الإنشاء).'); return null; }
   var start = (typeof w4Today==='function') ? w4Today() : new Date().toISOString().slice(0, 10);
   var end = (typeof w4AddDays==='function') ? w4AddDays(start, pkg.days) : start;
   return {pkg: pkg, method: method, receipt: receipt, startsAt: start, endsAt: end};
@@ -20282,9 +20406,9 @@ function openChangePass(forced){
   openModal((forced ? '' : '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>')+'<h3>تغيير الرقم السري</h3>'
     + '<p class="small muted" style="margin-top:0">حسابك: <b>'+esc(cu ? cu.name : '')+'</b>'+(S.account && S.account.email ? ' — <span dir="ltr">'+esc(S.account.email)+'</span>' : '')+'</p>'
     + (forced ? '<div class="notice notice-gold"><span>كلمة مرورك الحالية مؤقتة — غيّرها الآن لتكمل استخدام المنصة؛ لن تعمل أي خدمة قبل ذلك.</span></div>' : '')
-    + '<div class="field"><label for="cp-old">الرقم السري الحالي *</label><input id="cp-old" type="password" dir="ltr" autocomplete="current-password" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="cp-new">الرقم السري الجديد *</label><input id="cp-new" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="cp-new2">تأكيد الرقم السري الجديد *</label><input id="cp-new2" type="password" dir="ltr" autocomplete="new-password" /></div>'
+    + '<div class="field"><label for="cp-old">الرقم السري الحالي *</label><input id="cp-old" required aria-describedby="cp-old-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="cp-old-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cp-new">الرقم السري الجديد *</label><input id="cp-new" required aria-describedby="cp-new-err" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /><div class="field-err" id="cp-new-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="cp-new2">تأكيد الرقم السري الجديد *</label><input id="cp-new2" required aria-describedby="cp-new2-err" type="password" dir="ltr" autocomplete="new-password" /><div class="field-err" id="cp-new2-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitChangePass()">حفظ الرقم السري الجديد</button>'+(forced ? '' : '<button class="btn btn-ghost" onclick="closeModal()">إلغاء</button>')+'</div>');
 }
 function submitChangePass(){
@@ -20293,9 +20417,9 @@ function submitChangePass(){
   var old = oldEl ? oldEl.value : '';
   var nw = (document.getElementById('cp-new')||{}).value || '';
   var nw2 = (document.getElementById('cp-new2')||{}).value || '';
-  if(!old){ toast('أدخل الرقم السري الحالي.', true); return; }
-  if(nw.length<6){ toast('الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.', true); return; }
-  if(nw!==nw2){ toast('تأكيد الرقم السري غير مطابق للجديد.', true); return; }
+  if(!old){ dnFieldError('cp-old','أدخل الرقم السري الحالي.'); return; }
+  if(nw.length<6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
+  if(nw!==nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
   /* التغيير على الخادم — لا تُحفظ أي كلمة مرور في الواجهة إطلاقًا */
   apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(){
     addLog('غيّر «'+cu.name+'» رقمه السري من داخل حسابه.');
@@ -20892,10 +21016,10 @@ function regStep1HTML(msg){
   return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل حساب جديد</h3>'
     + (msg ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>'+esc(msg)+'</span></div>' : '')
     + '<p class="small muted" style="margin-top:0">سجّل باسمك الرباعي وإيميلك ورقم موبايلك واعمل لك رقم سري — وهيوصلك <b>كود تفعيل</b> على الإيميل، أدخله مرة واحدة ويعمل حسابك على طول. بعد كده دخولك بيبقى بالإيميل والرقم السري.</p>'
-    + '<div class="field"><label for="rg-name">الاسم الرباعي *</label><input id="rg-name" value="'+esc(a.name||'')+'" placeholder="مثال: أحمد محمد علي حسن — الاسم الرباعي كامل" autocomplete="name" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-email">الإيميل *</label><input id="rg-email" type="email" dir="ltr" value="'+esc(a.email||'')+'" placeholder="name@mail.com" autocomplete="email" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-phone">رقم الموبايل *</label><input id="rg-phone" type="tel" inputmode="tel" dir="ltr" value="'+esc(a.phone||'')+'" placeholder="01xxxxxxxxx" autocomplete="tel" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="rg-pass">الرقم السري *</label><input id="rg-pass" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /></div>'
+    + '<div class="field"><label for="rg-name">الاسم الرباعي *</label><input id="rg-name" required aria-describedby="rg-name-err" value="'+esc(a.name||'')+'" placeholder="مثال: أحمد محمد علي حسن — الاسم الرباعي كامل" autocomplete="name" /><div class="field-err" id="rg-name-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-email">الإيميل *</label><input id="rg-email" required aria-describedby="rg-email-err" type="email" dir="ltr" value="'+esc(a.email||'')+'" placeholder="name@mail.com" autocomplete="email" /><div class="field-err" id="rg-email-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-phone">رقم الموبايل *</label><input id="rg-phone" required aria-describedby="rg-phone-err" type="tel" inputmode="tel" dir="ltr" value="'+esc(a.phone||'')+'" placeholder="01xxxxxxxxx" autocomplete="tel" /><div class="field-err" id="rg-phone-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-pass">الرقم السري *</label><input id="rg-pass" required aria-describedby="rg-pass-err" type="password" dir="ltr" autocomplete="new-password" placeholder="6 أحرف أو أرقام على الأقل" /><div class="field-err" id="rg-pass-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="rg-gender">النوع (اختياري — يظهر لقبك الصحيح: أستاذ/دكتور/التاجر…)</label><select id="rg-gender"><option value="">— بدون تحديد —</option><option value="male">ذكر</option><option value="female">أنثى</option></select></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="sendRegCode()">إرسال كود التفعيل إلى إيميلي</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">عندك حساب بالفعل؟ <button class="btn btn-soft btn-sm" onclick="openLogin()">تسجيل الدخول بالإيميل والرقم السري</button></p>';
@@ -20906,13 +21030,13 @@ function sendRegCode(){
   var phone = ((document.getElementById('rg-phone')||{}).value || '').trim();
   var pass = ((document.getElementById('rg-pass')||{}).value || '');
   var gender = ((document.getElementById('rg-gender')||{}).value || '');
-  if(!isFourPartName(name)){ toast('أدخل اسمك الرباعي كاملًا (أربعة أسماء على الأقل) — مثال: أحمد محمد علي حسن.', true); return; }
+  if(!isFourPartName(name)){ dnFieldError('rg-name','أدخل اسمك الرباعي كاملًا (أربعة أسماء على الأقل) — مثال: أحمد محمد علي حسن.'); return; }
   /* R61: كل اسم من الأربعة حروف عربية أو إنجليزية بس — مطابقة الخادم. */
-  if(!isValidRegName(name)){ toast('كل اسم من أسمائك الأربعة لازم يكون حروف عربية أو إنجليزية بس — من غير أرقام أو رموز.', true); return; }
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ toast('أدخل إيميلًا صحيحًا ليصلك كود التفعيل.', true); return; }
+  if(!isValidRegName(name)){ dnFieldError('rg-name','كل اسم من أسمائك الأربعة لازم يكون حروف عربية أو إنجليزية بس — من غير أرقام أو رموز.'); return; }
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){ dnFieldError('rg-email','أدخل إيميلًا صحيحًا ليصلك كود التفعيل.'); return; }
   /* R61: رقم الموبايل إلزامي في التسجيل — 11 رقمًا يبدأ بـ 010/011/012/015. */
-  if(!isValidEgMobile(phone)){ toast('اكتب رقم موبايل صحيح: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.', true); return; }
-  if(pass.length<6){ toast('اعمل رقم سري من 6 أحرف أو أرقام على الأقل.', true); return; }
+  if(!isValidEgMobile(phone)){ dnFieldError('rg-phone','اكتب رقم موبايل صحيح: 11 رقم يبدأ بـ 010 أو 011 أو 012 أو 015.'); return; }
+  if(pass.length<6){ dnFieldError('rg-pass','اعمل رقم سري من 6 أحرف أو أرقام على الأقل.'); return; }
   /* التسجيل على الخادم: ينشئ الحساب ويرسل كود التفعيل إلى الإيميل (R35:
      إيميل حقيقي — الخادم لا يعيد الكود أبدًا ولا يظهر على الشاشة) */
   apiPost('/auth/register-email', {fullName:name, email:email, password:pass, phone:phone, gender:(gender || undefined)}).then(function(res){
@@ -21018,8 +21142,8 @@ function openLogin(){
      والرقم السري، والتطبيق يعرف من الحساب نفسه أن صاحبه من الفريق. */
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3>'
     + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري — نفس الدخول للجميع: أعضاء فريق المنصة يدخلون من هنا أيضًا بإيميلهم أو رقم موبايلهم.</p>'
-    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" type="text" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="username" /></div>'
-    + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" type="password" dir="ltr" autocomplete="current-password" /></div>'
+    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" required aria-describedby="lg-email-err" type="text" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="username" /><div class="field-err" id="lg-email-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" required aria-describedby="lg-pass-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="lg-pass-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>');
 }
@@ -21071,7 +21195,8 @@ function setupEmployeeSession(res){
 function submitLogin(){
   var ident = ((document.getElementById('lg-email')||{}).value || '').trim();
   var pass = ((document.getElementById('lg-pass')||{}).value || '');
-  if(!ident || !pass){ toast('أدخل الإيميل أو رقم الموبايل والرقم السري.', true); return; }
+  if(!ident){ dnFieldError('lg-email','أدخل الإيميل أو رقم الموبايل والرقم السري.'); return; }
+  if(!pass){ dnFieldError('lg-pass','أدخل الإيميل أو رقم الموبايل والرقم السري.'); return; }
   /* R38 (DEFECT 4): a phone identifier must go to the phone endpoint.
      /auth/login-email resolves ONLY an exact email (or the `admin`
      alias) — a phone-only account (every seeded vendor, e.g.
@@ -23037,7 +23162,7 @@ function submitAdRequest(){
   if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
   var titleEl = document.getElementById('ar-title');
   var title = titleEl ? titleEl.value.trim() : '';
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
+  if(!title){ dnFieldError('ar-title','اكتب عنوان الإعلان الأول.'); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
   if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
@@ -23095,12 +23220,12 @@ function openCustomerAd(){
     + '<div class="notice notice-gold" style="margin-bottom:10px">'+icon('info')+'<span><b>الإعلان الممول مرتبط بنشاط معتمَد باسم حسابك</b> — إن ماعندكش نشاط معتمَد، انضم الأول من «أنا صاحب نشاط» في حسابك. الدفع عند الإنشاء: حوّل قيمة الباقة بإحدى الطرق الأربع وأدخل رقم الإيصال أدناه — لا يُعتمد الإعلان ولا يظهر قبل الدفع.</span></div>'
     + '<p class="small muted" style="margin-top:0">إعلانك بيروح لمالك المنصة الأول للمراجعة، ومش بيظهر للناس غير بعد موافقته. الباقة الواحدة (شهري — 30 يوم — 200 جنيه):</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="ca-title">عنوان الإعلان *</label><input id="ca-title" placeholder="مثال: افتتاح محل جديد في وسط البلد" /></div>'
+    + '<div class="field"><label for="ca-title">عنوان الإعلان *</label><input id="ca-title" required aria-describedby="ca-title-err" placeholder="مثال: افتتاح محل جديد في وسط البلد" /><div class="field-err" id="ca-title-err"></div></div>'
     + adPkgStaticHTML('ca')
     + '<div class="field"><label for="ca-cat">القسم اللي يظهر فيه الإعلان — قسم نشاطك بس</label><select id="ca-cat">'+_caCatOpts+'</select></div>'    + '<div class="field"><label for="ca-zone">المنطقة المستهدفة</label><select id="ca-zone">'+(S.adAreas && S.adAreas.length ? S.adAreas : adTargetAreasFallback()).map(function(a){ return '<option value="'+esc(a)+'"'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type">'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
-    + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method">'+adPayMethodOpts()+'</select></div>'
-    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" placeholder="مثال: 123456" /></div>'
+    + '<div class="field"><label for="ca-type">النوع *</label><select id="ca-type" required>'+(S.adTypes && S.adTypes.length ? S.adTypes : AD_TYPES).map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
+    + '<div class="field"><label for="ca-method">طريقة الدفع *</label><select id="ca-method" required aria-describedby="ca-method-err">'+adPayMethodOpts()+'</select><div class="field-err" id="ca-method-err"></div></div>'
+    + '<div class="field"><label for="ca-receipt">رقم إيصال الدفع *</label><input id="ca-receipt" required aria-describedby="ca-receipt-err" placeholder="مثال: 123456" /><div class="field-err" id="ca-receipt-err"></div></div>'
     + ownerPayDetailsBoxHTML('ca')    + '</div><div class="field" style="margin-top:10px"><label for="ca-text">نص الإعلان (اختياري)</label><textarea id="ca-text" rows="2" placeholder="سطر أو سطران عن إعلانك…"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة الإعلان (اختياري — ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('ca-ad', '') : '')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCustomerAd()">إنشاء الإعلان وإرساله للمراجعة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -23108,7 +23233,7 @@ function openCustomerAd(){
 function submitCustomerAd(){
   var cu = currentCustomer();
   var title = ((document.getElementById('ca-title')||{}).value || '').trim();
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
+  if(!title){ dnFieldError('ca-title','اكتب عنوان الإعلان الأول.'); return; }
   var pkg = adPkgById(((document.getElementById('ca-pkg')||{}).value || ''));
   if(!pkg) pkg = adPackages()[0]; /* باقة قديمة (أسبوعي) من حالة محفوظة — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
@@ -23131,9 +23256,10 @@ function adCardHTML(a, label){
   /* الإعلان المجاني يُوسم «إعلان» بس — بلا «ممول» وبلا شارة عدّادات تجريبية */
   var lbl = a.isFree ? 'إعلان' : label;
   return '<div class="card" style="padding:16px 18px;border-inline-start:5px solid #c19a3f;cursor:pointer" onclick="adClick(\''+a.id+'\')">'
-    + '<b style="font-size:1.08rem;color:#8a6d1f">'+esc(a.title)+'</b> <span class="pill" style="background:#f3e5b8;color:#8a6d1f">'+lbl+'</span>'
+    + '<b style="font-size:1.08rem;color:var(--warn)">'+esc(a.title)+'</b> <span class="pill" style="background:#f3e5b8;color:#8a6d1f">'+lbl+'</span>'
     + '<p style="margin:5px 0 0;color:var(--ink-2)">'+esc(a.text||'')+'</p>'
-    + '<p class="small muted" style="margin:6px 0 0">'+esc(adPublicOwnerName(who))+(c ? ' — '+esc(c.name) : '')+' — '+esc(adZoneLabel(a.zone))+(a.img ? ' — صورة: '+esc(a.img) : '')+'</p></div>';
+    + '<p class="small muted" style="margin:6px 0 0">'+esc(adPublicOwnerName(who))+(c ? ' — '+esc(c.name) : '')+' — '+esc(adZoneLabel(a.zone))+(a.img ? ' — صورة: '+esc(a.img) : '')+'</p>'
+    + '<div style="margin-top:10px"><button type="button" class="btn btn-soft btn-sm" aria-label="فتح الإعلان: '+esc(a.title)+'" onclick="event.stopPropagation();adClick(\''+a.id+'\')">فتح الإعلان</button></div></div>';
 }
 function adClick(id){
   var a = null; (S.adCampaigns||[]).forEach(function(x){ if(x.id===id) a=x; });
@@ -29399,17 +29525,17 @@ function w3FeeMatrixHTML(){
   var ids = (W3_FEE_MATRIX.zones||[]).map(function(z){ return z.id; });
   var h = '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 4px">رسوم التوصيل من منطقة لمنطقة</h3>'
     + '<p class="small muted" style="margin:0 0 10px">سعر المشوار الواحد من منطقة صاحب النشاط إلى منطقة العميل. خلية فارغة تعني أن الزوج بيتسعّر لوحده: <b>خلية صريحة ← رسم المنطقة نفسها ← الزوج العكسي ← رسم المدينة→الوجهة</b> — ولا يُحاسَب أي زوج بصفر أبدًا. وصف المدينة في الجدول أعلاه هو نفسه خلايا صف المدينة هنا: عدّل أيًا منهما يتحدّث الآخر.</p>'
-    + '<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:.92rem"><thead><tr><th style="text-align:right;padding:6px 8px;border-bottom:1.5px solid var(--line)">من \\ إلى</th>'
-    + ids.map(function(d){ return '<th style="padding:6px 8px;border-bottom:1.5px solid var(--line)">'+esc(W3_ZONE_SHORT[d]||w3MatrixZoneName(d))+'</th>'; }).join('')
+    + '<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;font-size:.92rem"><caption class="small muted" style="text-align:right;padding:6px 0">مصفوفة رسوم التوصيل من منطقة إلى منطقة (جنيه)</caption><thead><tr><th scope="col" style="text-align:right;padding:6px 8px;border-bottom:1.5px solid var(--line)">من \\ إلى</th>'
+    + ids.map(function(d){ return '<th scope="col" style="padding:6px 8px;border-bottom:1.5px solid var(--line)">'+esc(W3_ZONE_SHORT[d]||w3MatrixZoneName(d))+'</th>'; }).join('')
     + '</tr></thead><tbody>';
   ids.forEach(function(o){
-    h += '<tr><th style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)">'+esc(W3_ZONE_SHORT[o]||w3MatrixZoneName(o))+'</th>';
+    h += '<tr><th scope="row" style="text-align:right;padding:6px 8px;border-bottom:1px solid var(--line)">'+esc(W3_ZONE_SHORT[o]||w3MatrixZoneName(o))+'</th>';
     ids.forEach(function(d){
       var cell = w3MatrixCellFor(o, d);
       var fb = cell ? null : w3MatrixFallbackFee(o, d);
       h += '<td style="padding:6px 8px;border-bottom:1px solid var(--line);text-align:center">'
-        + '<input id="w3mx-'+o+'-'+d+'" type="number" min="0" step="1" value="'+(cell ? Number(cell.fee) : '')+'" placeholder="—" title="'+(cell ? 'سعر صريح لهذا الزوج' : 'بلا سعر صريح — بيتحاسب لوحده بـ '+egp(fb.fee))+'" style="width:74px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface);text-align:center" />'
-        + (cell ? ' <button class="btn btn-danger btn-sm" title="إلغاء السعر الصريح — يعود الزوج للقاعدة الاحتياطية" onclick="w3DeleteMatrixCell(\''+cell.id+'\')">✕</button>' : '<div class="small muted">تلقائي: '+egp(fb.fee)+'</div>')
+        + '<input id="w3mx-'+o+'-'+d+'" type="number" min="0" step="1" value="'+(cell ? Number(cell.fee) : '')+'" placeholder="—" aria-label="رسم التوصيل من '+esc(w3MatrixZoneName(o))+' إلى '+esc(w3MatrixZoneName(d))+' (جنيه)" title="'+(cell ? 'سعر صريح لهذا الزوج' : 'بلا سعر صريح — بيتحاسب لوحده بـ '+egp(fb.fee))+'" style="width:74px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface);text-align:center" />'
+        + (cell ? ' <button class="btn btn-danger btn-sm" title="إلغاء السعر الصريح — يعود الزوج للقاعدة الاحتياطية" aria-label="إلغاء السعر الصريح من '+esc(w3MatrixZoneName(o))+' إلى '+esc(w3MatrixZoneName(d))+'" onclick="w3DeleteMatrixCell(\''+cell.id+'\')">✕</button>' : '<div class="small muted">تلقائي: '+egp(fb.fee)+'</div>')
         + '</td>';
     });
     h += '</tr>';
@@ -33376,7 +33502,7 @@ submitAdRequest = function(){
   if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
   var titleEl = document.getElementById('ar-title');
   var title = titleEl ? titleEl.value.trim() : '';
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); return; }
+  if(!title){ dnFieldError('ar-title','اكتب عنوان الإعلان الأول.'); return; }
   var pkgEl = document.getElementById('ar-pkg');
   var pkg = pkgEl ? adPkgById(pkgEl.value) : null;
   if(!pkg) pkg = adPackages()[0]; /* تجديد إعلان قديم بباقة أسبوعية — الباقة الواحدة هي البديل */
@@ -33464,7 +33590,7 @@ submitCustomerAd = function(){
   var cu = null;
   try{ cu = currentCustomer(); }catch(e){}
   var title = ((document.getElementById('ca-title') || {}).value || '').trim();
-  if(!title){ toast('اكتب عنوان الإعلان الأول.', true); var _caT = document.getElementById('ca-title'); if(_caT) _caT.focus(); return; }
+  if(!title){ dnFieldError('ca-title','اكتب عنوان الإعلان الأول.'); return; }
   var pkg = adPkgById(((document.getElementById('ca-pkg') || {}).value || ''));
   if(!pkg) pkg = adPackages()[0]; /* باقة قديمة (أسبوعي) من حالة محفوظة — الباقة الواحدة هي البديل */
   if(!pkg){ toast('اختر باقة إعلانية الأول.', true); return; }
@@ -34677,9 +34803,9 @@ submitChangePass = function(){
   var old = oldEl ? oldEl.value : '';
   var nw = (document.getElementById('cp-new') || {}).value || '';
   var nw2 = (document.getElementById('cp-new2') || {}).value || '';
-  if(!old){ toast('أدخل الرقم السري الحالي.', true); return; }
-  if(nw.length < 6){ toast('الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.', true); return; }
-  if(nw !== nw2){ toast('تأكيد الرقم السري غير مطابق للجديد.', true); return; }
+  if(!old){ dnFieldError('cp-old','أدخل الرقم السري الحالي.'); return; }
+  if(nw.length < 6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
+  if(nw !== nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
   apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(){
     addLog('غيّر «' + cu.name + '» رقمه السري من داخل حسابه.');
     closeModal();
@@ -40495,7 +40621,7 @@ function adminOrdersBookings(){
     orders.forEach(function(o){
       var b = null; try{ b = bizOf(o.biz); }catch(e){}
       var sid = (typeof w7ServerIdFor === 'function') ? w7ServerIdFor('order', o.id) : (o.serverId || o.id);
-      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <span class="demo-badge" style="cursor:pointer" title="فتح الطلب" onclick="w4OpsShowOrder(\'' + sid + '\')">' + esc(o.no || o.id) + '</span><br />'
+      h += '<div class="card row-card"><div class="grow"><b class="t">طلب من «' + esc(o.customer || 'غير معروف') + '»' + (b ? ' — «' + esc(b.name) + '»' : '') + '</b> ' + orderPill(o.status) + ' <button type="button" class="demo-badge" style="cursor:pointer;font-family:inherit" title="فتح الطلب" aria-label="فتح الطلب ' + esc(o.no || o.id) + '" onclick="w4OpsShowOrder(\'' + sid + '\')">' + esc(o.no || o.id) + '</button><br />'
         + '<span class="small muted">' + esc(o.customer || '—') + (b ? ' — ' + esc(b.name) : '') + (o.items ? ' — ' + esc(o.items) : '') + (o.time ? ' — ' + esc(o.time) : '') + '</span><br />'
         /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب
            ملغي يُكتب جنبه مين اللي لغاه والسبب. */
@@ -44756,7 +44882,7 @@ function importProductsExcel(){
   if(typeof firstPayGuard === 'function' && firstPayGuard()) return;
   var input = document.getElementById('pf-import-file');
   var file = input && input.files && input.files[0];
-  if(!file){ toast('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.', true); return; }
+  if(!file){ toast('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.', true); var _pfBtn = document.getElementById('pf-import-btn'); if(_pfBtn) _pfBtn.focus(); return; }
   if(!/\.(xlsx|csv)$/i.test(file.name)){
     toast('نوع الملف مش مدعوم — ارفع ملف Excel ‏(.xlsx) أو CSV بس.', true); return;
   }
