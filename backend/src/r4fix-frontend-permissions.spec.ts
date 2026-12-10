@@ -235,6 +235,132 @@ describe('R4-D453 F-08/P-02 — الحفظ لا يمسح منحًا خارجيً
   });
 });
 
+// ---------- دلتا المراجعة: مانعا pendreceipts وحفظ مصفوفة الأدوار ----------
+function makePendingReceipts(codes: string[], pending: any, subReceipts: any) {
+  const calls = { subHtml: 0 };
+  const fn: () => string = new Function(
+    'W4', 'w8LoadPendingReceipts', 'adminTab', 'render', 'hasCode',
+    'w4PendingSubReceiptsHTML', 'W4_PENDING_SUB_RECEIPTS', 'esc',
+    'payStatusPill', 'w3ReceiptRowBadges', 'w4TitledCustomerName', 'egp',
+    'methodLabel', 'w3FmtCairo', 'w3ReceiptPhotoThumb', 'S', 'actingAs',
+    'w6AskDeleteReceipt',
+    `${fnBody('adminPendingReceipts')}; return adminPendingReceipts;`)(
+    { pendingReceipts: pending }, () => Promise.resolve(), 'pendreceipts',
+    () => undefined, (c: string) => codes.indexOf(c) > -1,
+    () => {
+      calls.subHtml++;
+      return Array.isArray(subReceipts)
+        ? `<div>SUB-RECEIPTS:${subReceipts.length}</div>`
+        : '<div>SUB-RECEIPTS:loading</div>';
+    },
+    subReceipts, (x: any) => String(x ?? ''), () => '',
+    () => '', () => 'عميل', (x: any) => String(x), () => 'تحويل',
+    () => '', () => '', { isOwner: false }, 'e1', () => undefined);
+  return { fn, calls };
+}
+const receiptRows = [
+  { id: 'r1', kind: 'order', orderId: 'o1', orderNumber: '1', amount: 10 },
+  { id: 'r2', kind: 'booking', bookingId: 'b1', bookingNumber: '2', amount: 20 },
+];
+
+describe('R4-D453 دلتا مانع 1 — pendreceipts بلا انهيار لكل حامل وحده', () => {
+  it('حامل orders.confirm_payment وحده: يرى التبويب ويرسم بلا انهيار ولا جلب اشتراكات', () => {
+    expect(makeTabVisible(['orders.confirm_payment'])('pendreceipts')).toBe(true);
+    // W4_PENDING_SUB_RECEIPTS = undefined ابتدائيًا ولا تُجلب لغير الحامل
+    const { fn, calls } = makePendingReceipts(
+      ['orders.confirm_payment'], receiptRows, undefined);
+    let out = '';
+    expect(() => { out = fn(); }).not.toThrow();
+    expect(out).toContain("w8OwnerConfirmReceipt('order','o1')");
+    expect(out).not.toContain("w8OwnerConfirmReceipt('booking','b1')");
+    expect(out).toContain('2 تحويل');
+    expect(calls.subHtml).toBe(0);
+    expect(out).not.toContain('SUB-RECEIPTS');
+  });
+  it('حامل bookings.confirm_payment وحده: كذلك، وزر الحجز وحده', () => {
+    expect(makeTabVisible(['bookings.confirm_payment'])('pendreceipts')).toBe(true);
+    const { fn, calls } = makePendingReceipts(
+      ['bookings.confirm_payment'], receiptRows, undefined);
+    const out = fn();
+    expect(out).toContain("w8OwnerConfirmReceipt('booking','b1')");
+    expect(out).not.toContain("w8OwnerConfirmReceipt('order','o1')");
+    expect(calls.subHtml).toBe(0);
+  });
+  it('حامل subscriptions.manage وحده: يرى التبويب وقسم الاشتراكات محمّلًا وجاريًا', () => {
+    expect(makeTabVisible(['subscriptions.manage'])('pendreceipts')).toBe(true);
+    const loaded = makePendingReceipts(['subscriptions.manage'], [], [{ id: 's1' }]);
+    const outLoaded = loaded.fn();
+    expect(outLoaded).toContain('SUB-RECEIPTS:1');
+    expect(outLoaded).toContain('1 تحويل');
+    expect(loaded.calls.subHtml).toBe(1);
+    const loading = makePendingReceipts(['subscriptions.manage'], [], undefined);
+    let outLoading = '';
+    expect(() => { outLoading = loading.fn(); }).not.toThrow();
+    expect(outLoading).toContain('SUB-RECEIPTS:loading');
+    const failed = makePendingReceipts(['subscriptions.manage'], [], null);
+    expect(() => failed.fn()).not.toThrow();
+  });
+  it('من لا يحمل أيًا من الثلاثة لا يرى التبويب أصلًا', () => {
+    expect(makeTabVisible([])('pendreceipts')).toBe(false);
+    expect(makeTabVisible(['orders.view', 'bookings.view', 'payments.view',
+      'payments.manage', 'refunds.view'])('pendreceipts')).toBe(false);
+  });
+});
+
+describe('R4-D453 دلتا مانع 2 — setPerm يحفظ على /admin/roles/:id خلف guardOwnerOnly', () => {
+  function makeSetPerm(isOwner: boolean) {
+    const apiCalls: Array<{ path: string; body: any }> = [];
+    const role: any = { id: 'role-1', perms: {} };
+    const srv: any = { id: 'role-1', permissions: ['refunds.view', 'external.code'] };
+    const cellSrc = `${extract(/var PERM_FULL_CODE_ROWS = \{[^\n]*\};/)}
+      ${extract(/var PERM_REAL_CODES = \{\};[\s\S]*?function permCellInert\(domain, key\)\{[\s\S]*?\n\}/)}`;
+    const fn: any = new Function(
+      'S', 'actingAs', 'EMP_SESSION', 'toast', 'addLog', 'saveState',
+      'openModal', 'icon', 'esc', 'actorLabel', 'exitActAsLabel', 'W4',
+      'apiPatch', 'render', 'srvErrMsg',
+      `${cellSrc}\n${fnBody('guardOwnerOnly')}\n${fnBody('setPerm')}; return setPerm;`)(
+      { isOwner, roles: [role] }, null, false, () => undefined,
+      () => undefined, () => undefined, () => undefined, () => '',
+      (x: any) => String(x), () => 'موظف', () => 'خروج',
+      { roles: [srv] },
+      (path: string, body: any) => {
+        apiCalls.push({ path, body });
+        return Promise.resolve({});
+      },
+      () => undefined, () => 'خطأ');
+    return { fn, apiCalls, role, srv };
+  }
+  it('المالك: الحفظ يضرب المسار الصحيح ويحفظ المنح الخارجي', async () => {
+    const { fn, apiCalls, srv } = makeSetPerm(true);
+    fn('role-1', 'refunds.execute', 'r', true);
+    await Promise.resolve();
+    expect(apiCalls.length).toBe(1);
+    expect(apiCalls[0].path).toBe('/admin/roles/role-1');
+    expect(apiCalls[0].body.permissions).toEqual(
+      expect.arrayContaining(['refunds.view', 'external.code', 'refunds.execute']));
+    expect(srv.permissions).toContain('refunds.execute');
+  });
+  it('غير المالك: guardOwnerOnly يمنع قبل أي تعديل أو نداء API', () => {
+    const { fn, apiCalls, role, srv } = makeSetPerm(false);
+    fn('role-1', 'refunds.execute', 'r', true);
+    expect(apiCalls).toEqual([]);
+    expect(role.perms).toEqual({});
+    expect(srv.permissions).toEqual(['refunds.view', 'external.code']);
+  });
+  it('ثابتًا: لا مسار /roles/ عارٍ في setPerm، والحارس قبل الحفظ، والمسار يطابق المتحكم', () => {
+    const b = fnBody('setPerm');
+    expect(b).toContain("apiPatch('/admin/roles/' + roleId");
+    expect(b).not.toContain("apiPatch('/roles/'");
+    expect(b.indexOf("guardOwnerOnly('إدارة الأدوار والصلاحيات')"))
+      .toBeGreaterThan(-1);
+    expect(b.indexOf('guardOwnerOnly')).toBeLessThan(b.indexOf('apiPatch'));
+    const admin = fs.readFileSync(
+      path.join(__dirname, 'admin', 'admin.module.ts'), 'utf-8');
+    expect(admin).toContain("@Controller('admin')");
+    expect(admin).toContain("@Patch('roles/:id')");
+  });
+});
+
 describe('R4-D453 — كتل السكربت 40/40', () => {
   it('40 كتلة وكلها قابلة للتحليل', () => {
     const blocks = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];

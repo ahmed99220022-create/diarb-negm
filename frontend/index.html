@@ -9341,7 +9341,10 @@ function adminPendingReceipts(){
   var _canSubRcpt = hasCode('subscriptions.manage');
   var subHtml = _canSubRcpt ? w4PendingSubReceiptsHTML() : '';
   var subLoaded = !_canSubRcpt || Array.isArray(W4_PENDING_SUB_RECEIPTS);
-  var subCount = subLoaded ? W4_PENDING_SUB_RECEIPTS.length : 0;
+  /* دلتا R4-D453: لغير حامل subscriptions.manage القائمة undefined
+     ابتدائيًا ولا تُجلب أصلًا — العدّ من المصفوفة إن وُجدت وإلا 0،
+     وإلا انهار الرسم لحامل confirm_payment وحده (قلب F-02). */
+  var subCount = Array.isArray(W4_PENDING_SUB_RECEIPTS) ? W4_PENDING_SUB_RECEIPTS.length : 0;
   var h = '<div class="sec-head"><h2>تحويلات بانتظار تأكيدي</h2><span class="line"></span><p>'+(W4.pendingReceipts ? (list.length+subCount)+' تحويل' : '…')+'</p></div>';
   if(!W4.pendingReceipts) h += '<div class="empty">جاري تحميل التحويلات من المنصة…</div>';
   else if(!list.length && subLoaded && subCount === 0) h += '<div class="empty">لا توجد تحويلات بانتظار تأكيدك دلوقتي — عندما يحوّل مستخدم إلى بيانات صاحب نشاط يظهر هنا لتؤكد استلام الدفع أو ترفض الإيصال.</div>';
@@ -11065,6 +11068,7 @@ function deleteRole(id){
   }).catch(function(e){ w4Err(e); });
 }
 function setPerm(roleId, domain, key, on){
+  if(guardOwnerOnly('إدارة الأدوار والصلاحيات')) return;
   /* R4-D453/P-02: الخانة الخاملة لا تُمنح (إلغاؤها مسموح لسحب
      كودها المخزّن)، والحفظ يبدّل أكواد الخانة المضغوطة وحدها فوق
      القائمة المخزّنة على الخادم — فلا يمسح منحًا مفردًا/خارجيًا
@@ -11085,7 +11089,7 @@ function setPerm(roleId, domain, key, on){
   if(on) cell.forEach(function(c){ if(next.indexOf(c) < 0) next.push(c); });
   var prevCodes = srv.permissions.slice();
   srv.permissions = next;
-  apiPatch('/roles/' + roleId, {permissions: next}).then(function(){
+  apiPatch('/admin/roles/' + roleId, {permissions: next}).then(function(){
     saveState(); render();
     toast(on ? 'اتفعّلت الصلاحية على الدور.' : 'اتسحبت الصلاحية من الدور.');
   }).catch(function(e){
