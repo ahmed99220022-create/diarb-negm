@@ -27,6 +27,7 @@ import {
   InternalServerErrorException, UseInterceptors, UseFilters, UploadedFile,
   Catch, HttpException,
 } from '@nestjs/common';
+import { prepareNotification, statusAr } from '../notification-copy';
 import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -47,7 +48,7 @@ import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr,
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
-import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
+import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
 import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCustomerName } from '../vendor-titles';
@@ -859,7 +860,9 @@ export class CatalogService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
+    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row, so ticket replies, vendor approvals, job and
@@ -871,7 +874,7 @@ export class CatalogService {
     const bid = data.bookingId != null ? String(data.bookingId) : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -1994,7 +1997,7 @@ export class CatalogService {
       status === 'approved' ? 'تم قبول طلب انضمام نشاطك' : 'تحديث على طلب انضمام نشاطك',
       status === 'approved'
         ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
-        : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${status}`,
+        : `حالة طلب انضمام نشاط «${v.nameAr}» أصبحت: ${statusAr(status)}`,
       // F3 — a vendor's OWN approval notification carries NO action
       // metadata (no actionKind): the approve/reject actions belong to
       // the owner's bell only. The read path also strips them for
@@ -2540,7 +2543,7 @@ export class CatalogService {
       },
     }));
     if (!opts?.suppressTermsNotification) await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
-      `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
+      `حدّد المالك شروط نشاط «${v.nameAr}»: ${termsDetailsAr({ amountMonthly: plan ? Number(plan.priceMonthly) : 0, commissionPercent: Number(v.commissionPercent) })}`,
       // F3 — the vendor's own notification carries NO action metadata.
       { vendorId: id, senderName: 'مالك المنصة' });
     // Fix round 34 (R34) — skipEnrich: the approve caller re-reads

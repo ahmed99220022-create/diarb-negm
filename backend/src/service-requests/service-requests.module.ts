@@ -27,6 +27,7 @@ import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
 } from '@nestjs/common';
+import { prepareNotification, statusAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError } from 'typeorm';
@@ -122,7 +123,9 @@ export class ServiceRequestsService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
+    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row, so ticket replies, vendor approvals, job and
@@ -134,7 +137,7 @@ export class ServiceRequestsService {
     const bid = data.bookingId != null ? String(data.bookingId) : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -575,7 +578,7 @@ export class ServiceRequestsService {
           }
         } else if (isOwner) {
           await this.notify(r.userId, 'service_request', 'تحديث على طلب الخدمة',
-            `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${dto.status}`, { ..._f32base, senderName: 'مالك المنصة' });
+            `حدّث مالك المنصة طلب الخدمة «${r.type}» إلى: ${statusAr(dto.status)}`, { ..._f32base, senderName: 'مالك المنصة' });
         }
       } else {
         // A vendor moved it: the customer hears the outcome, FROM the business.
@@ -589,7 +592,7 @@ export class ServiceRequestsService {
           : dto.status === 'assigned' ? `تم إسناد طلب الخدمة «${r.type}» إلى فني من «${_f32actor?.nameAr ?? 'النشاط'}»`
           : dto.status === 'done' ? `أكّد «${_f32actor?.nameAr ?? 'صاحب النشاط'}» تنفيذ طلب الخدمة «${r.type}»`
           : dto.status === 'cancelled' ? `اعتذر «${_f32actor?.nameAr ?? 'صاحب النشاط'}» عن طلب الخدمة «${r.type}» — يمكنك طلب خدمة من نشاط آخر`
-          : `حدّث «${_f32actor?.nameAr ?? 'صاحب النشاط'}» طلب الخدمة «${r.type}» إلى: ${dto.status}`;
+          : `حدّث «${_f32actor?.nameAr ?? 'صاحب النشاط'}» طلب الخدمة «${r.type}» إلى: ${statusAr(dto.status)}`;
         await this.notify(r.userId, 'service_request', _f32title, _f32body,
           { ..._f32base, merchantName: _f32actor?.nameAr ?? _f32target?.nameAr ?? null, vendorId: _f32actor?.id ?? r.vendorId ?? null });
       }

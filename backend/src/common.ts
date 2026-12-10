@@ -245,7 +245,7 @@ export function isolateLtrAr(text: string | null | undefined): string {
   const LRI = '\u2066', PDI = '\u2069';
   const wrap = (m: string) => LRI + m + PDI;
   return s
-    .replace(/(DN|BK|RF|TK|ORD|LEDGER|SUB)-[A-Z0-9-]+/g, wrap)
+    .replace(/(DN|BK|RF|TK|ORD|LEDGER|SUB|SR|RP|VW)-[A-Z0-9-]+/g, wrap)
     .replace(/01[0-9](?: ?[0-9]){8}/g, wrap)
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, wrap);
 }

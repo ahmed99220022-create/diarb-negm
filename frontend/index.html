@@ -2813,6 +2813,10 @@ function parseNavHash(h){
     if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
     if(h === 'mine') return {page:'mine', cat:null, biz:null, q:''};
+    /* R4-D446: وجهة إشعار push (#notif/<kind>/<id>) — تُفتح على
+       الطلب/الحجز/التبويب المعني بحسب دور المستلم، لا الجذر. */
+    var nm = h.match(/^notif\/(order|booking|delivery|ticket|viewing|refund|service_request|job|ad|report|product|vendor|finance|admin)\/([A-Za-z0-9][A-Za-z0-9-]{0,63})$/);
+    if(nm) return {page:'mine', cat:null, biz:null, q:'', notifKind:nm[1], notifId:nm[2]};
     return null;
   }catch(e){ return null; }
 }
@@ -2826,6 +2830,9 @@ function applyNavHash(replace){
     if(v.page === 'cat'){ try{ if(typeof S !== 'undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){} }
     view = v;
     render();
+    if(v.notifKind && typeof openNotifDestination === 'function'){
+      try{ openNotifDestination(v.notifKind, v.notifId, null); }catch(e){}
+    }
     try{ history[replace ? 'replaceState' : 'pushState']({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
     window.scrollTo(0,0);
     return true;
@@ -30940,6 +30947,10 @@ function w4BellActionButtons(n){
   } else if(k === 'booking_review' && n.data.bookingId){
     /* R35 (item 29) — new bookings carry 'booking_review'. */
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenBooking(\'' + n.data.bookingId + '\',\'' + n.id + '\')">فتح الحجز</button>';
+  } else if(k === 'open_destination' && n.data.destination && n.data.destination.kind && n.data.destination.id){
+    /* R4-D446: إشعار بلا زر إجراء خاص لكن بوجهة معروفة — زر «فتح»
+       يوجّه بحسب دور المستلم (عميل: حسابي، تاجر/موظف: لوحته، مالك: مركز العمليات). */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="openNotifDestination(\'' + n.data.destination.kind + '\',\'' + n.data.destination.id + '\',\'' + n.id + '\')">فتح</button>';
   } else if(k === 'delivery_review' && n.data.deliveryId){
     /* R35 (item 29 / D-58) — delivery tasks and accept/reject notices
        carry 'delivery_review'. */
@@ -31194,6 +31205,51 @@ function w4BellOpenBooking(bookingId, notifId){
     if(typeof w4IsOwner === 'function' && w4IsOwner()){ w4OpsShowBooking(bookingId); return; }
   }catch(e){}
   try{ w15OpenPanel('vendor'); vendorTab='bookings'; render(); }catch(e){ render(); }
+}
+/* R4-D446: توجيه وجهة الإشعار بحسب دور المستلم الحالي. المالك لمركز
+   العمليات/تبويب الإدارة، التاجر وموظف الفريق للوحة النشاط بالتبويب
+   المعني، المندوب للوحته، والعميل لـ«حسابي» بتبويب الطلبات/الحجوزات.
+   وجهة غير معروفة أو بلا جلسة مناسبة تسقط لـ«حسابي» لا لصفحة فارغة. */
+function openNotifDestination(kind, id, notifId){
+  if(notifId && typeof w4MarkNotifRead === 'function') w4MarkNotifRead(notifId);
+  try{ closeModal(); }catch(e){}
+  var isOwner = false, isVendorSide = false, isCourier = false;
+  try{ isOwner = (typeof w4IsOwner === 'function' && w4IsOwner()); }catch(e){}
+  try{
+    isVendorSide = !!(typeof S !== 'undefined' && S && ((S.meRole === 'vendor') ||
+      (S.meTeamMemberships && S.meTeamMemberships.length) ||
+      (S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; }))));
+    isCourier = !!(typeof S !== 'undefined' && S && (S.meRole === 'courier' || S.meCourier));
+  }catch(e){}
+  if(kind === 'order' || kind === 'refund'){
+    if(isOwner && kind === 'order'){ w4BellOpenOrder(id, null); return; }
+    if(isVendorSide){ w15OpenPanel('vendor'); vendorTab = 'orders'; render(); return; }
+    mineTab = 'orders'; goMine(); return;
+  }
+  if(kind === 'booking' || kind === 'viewing'){
+    if(isOwner && kind === 'booking'){ w4BellOpenBooking(id, null); return; }
+    if(isVendorSide){ w15OpenPanel('vendor'); vendorTab = 'bookings'; render(); return; }
+    mineTab = 'orders'; goMine(); return;
+  }
+  if(kind === 'delivery'){
+    if(isOwner){ w15OpenPanel('admin', 'delivery'); return; }
+    if(isCourier){ w15OpenPanel('courier'); return; }
+    if(isVendorSide){ w15OpenPanel('vendor'); vendorTab = 'orders'; render(); return; }
+    mineTab = 'tracking'; goMine(); return;
+  }
+  if(kind === 'ticket'){
+    if(isOwner){ w4BellOpenTicket(id, null); return; }
+    mineTab = 'help'; goMine(); return;
+  }
+  if(kind === 'vendor' || kind === 'product'){
+    if(isVendorSide && kind === 'vendor'){ w15OpenPanel('vendor'); vendorTab = 'sub'; render(); return; }
+    if(kind === 'vendor'){ view = {page:'biz', cat:null, biz:id, q:''}; render(); window.scrollTo(0,0); return; }
+    goMine(); return;
+  }
+  if(kind === 'job'){ try{ goCat('jobs'); }catch(e){ goMine(); } return; }
+  if(kind === 'finance'){ mineTab = 'payments'; goMine(); return; }
+  if(kind === 'admin' && isOwner){ w15OpenPanel('admin', 'users'); return; }
+  mineTab = 'orders'; goMine();
 }
 function w4BellOpenDelivery(deliveryId, notifId, orderId){
   if(notifId) w4MarkNotifRead(notifId);

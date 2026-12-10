@@ -214,7 +214,7 @@ describe('R3 F1a receipt atomicity', () => {
       { method: 'instapay', receiptNumber: rn, amount });
     expect([200, 201]).toContain(again.status);
     const vendorBell = await bell(shopOwner.token);
-    expect(vendorBell.filter((n) => n.titleAr === 'إيصال دفع جديد'
+    expect(vendorBell.filter((n) => n.titleAr === 'إيصال دفع جديد لطلب'
       && n.data?.orderId === order.id)).toHaveLength(1);
   });
 

@@ -352,7 +352,7 @@ describe('F32 — notifications matrix', () => {
       method: 'instapay', receiptNumber: rn, amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    const vNote = findNote(await bell(vTok), 'orderId', order.id, 'إيصال دفع جديد');
+    const vNote = findNote(await bell(vTok), 'orderId', order.id, 'إيصال دفع جديد لطلب');
     expect(vNote).toBeTruthy();
     expect(Number(vNote.data.amount)).toBe(Number(order.onlinePayableTotal));
     expect(vNote.data.method).toBe('instapay');
@@ -371,7 +371,7 @@ describe('F32 — notifications matrix', () => {
     });
     expect([200, 201]).toContain(bsub.status);
     const fieldTok = await fieldOwnerToken();
-    const bvNote = findNote(await bell(fieldTok), 'bookingId', booking.id, 'إيصال دفع جديد');
+    const bvNote = findNote(await bell(fieldTok), 'bookingId', booking.id, 'إيصال دفع جديد لحجز');
     expect(bvNote).toBeTruthy();
     expect(Number(bvNote.data.amount)).toBe(Number(booking.totalPrice));
     expect(bvNote.data.method).toBe('vodafone_cash');

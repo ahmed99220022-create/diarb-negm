@@ -24,7 +24,7 @@
 //   تبويب التذكيرات عمدًا: فتح التبويب قراءة — ولو أرسل إشعارات
 //   لصار كل فتح للتبويب إرسالًا بلا فعل صريح من المستخدم، ولرجع 403
 //   لصاحب القراءة فقط وهو يتصفح قسمه؛ فالفحص زر صريح للإدارة فقط.
-import { round2 } from './finance-buckets';
+import { dateAr, moneyAr } from '../notification-copy';
 import type { ReminderItem } from './recurring-expenses';
 
 /** مستوى تنبيه التذكير: 'due-soon' = قادم خلال 7 أيام،
@@ -65,11 +65,11 @@ export function recurringReminderBodyAr(
   item: Pick<ReminderItem, 'label' | 'categoryName' | 'amount' | 'dueDate' | 'daysLeft'>,
 ): string {
   const what = item.categoryName ? `${item.categoryName} — ${item.label}` : item.label;
-  const amount = round2(Number(item.amount));
+  const amount = moneyAr(item.amount);
   if (level === 'overdue') {
-    return `«${what}» متأخر ${-Number(item.daysLeft)} يوم — كان يستحق ${item.dueDate} بمبلغ ${amount} ج.م ولم يُولَّد بعد.`;
+    return `«${what}» متأخر ${-Number(item.daysLeft)} يوم — كان يستحق ${dateAr(item.dueDate)} بمبلغ ${amount} ولم يُولَّد بعد.`;
   }
   return Number(item.daysLeft) === 0
-    ? `«${what}» يستحق اليوم ${item.dueDate} بمبلغ ${amount} ج.م.`
-    : `«${what}» يستحق بعد ${Number(item.daysLeft)} يوم (${item.dueDate}) بمبلغ ${amount} ج.م.`;
+    ? `«${what}» يستحق اليوم ${dateAr(item.dueDate)} بمبلغ ${amount}.`
+    : `«${what}» يستحق بعد ${Number(item.daysLeft)} يوم (${dateAr(item.dueDate)}) بمبلغ ${amount}.`;
 }

@@ -43,16 +43,16 @@ describe('recurring-reminder-notifications (pure)', () => {
   it('النص: المتأخر يذكر أيام التأخير والمبلغ والتاريخ', () => {
     const body = recurringReminderBodyAr('overdue', item());
     expect(body).toContain('متأخر 7 يوم');
-    expect(body).toContain('2026-12-01');
+    expect(body).toContain('1 ديسمبر 2026');
     expect(body).toContain('2000');
     expect(body).toContain('لم يُولَّد بعد');
   });
 
   it('النص: قرب الموعد — «يستحق اليوم» حين daysLeft = 0، و«بعد N يوم» غيره', () => {
     const today = item({ status: 'due-soon', dueDate: '2026-12-30', daysLeft: 0 });
-    expect(recurringReminderBodyAr('due-soon', today)).toContain('يستحق اليوم 2026-12-30');
+    expect(recurringReminderBodyAr('due-soon', today)).toContain('يستحق اليوم 30 ديسمبر 2026');
     const soon = item({ status: 'due-soon', dueDate: '2026-12-30', daysLeft: 5 });
-    expect(recurringReminderBodyAr('due-soon', soon)).toContain('يستحق بعد 5 يوم (2026-12-30)');
+    expect(recurringReminderBodyAr('due-soon', soon)).toContain('يستحق بعد 5 يوم (30 ديسمبر 2026)');
     expect(recurringReminderBodyAr('due-soon', soon)).toContain('2000');
   });
 

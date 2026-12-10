@@ -15,6 +15,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
+import { prepareNotification } from '../notification-copy';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -1003,14 +1004,15 @@ export class AuthController {
       const admins = await this.ds.getRepository(User).find({ where: { role: 'admin', status: 'active' } });
       const notifications = this.ds.getRepository(Notification);
       for (const a of admins) {
+        const _prep = prepareNotification(a.id, 'registration', 'تسجيل جديد',
+          `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`, { customerName: fullName });
         await notifications.save(notifications.create({
-          userId: a.id, type: 'registration', titleAr: 'تسجيل جديد',
-          bodyAr: `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`,
-          data: { customerName: fullName },
+          userId: a.id, type: 'registration', titleAr: _prep.titleAr,
+          bodyAr: _prep.bodyAr, data: _prep.data,
         }));
         // F32: the owner's registration notice also pushes to his devices.
         try {
-          await this.push.sendToUser(a.id, { title: 'تسجيل جديد', body: `مستخدم جديد سجّل في المنصة: «${fullName}» (${contact})`, url: '/' });
+          await this.push.sendToUser(a.id, { title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url });
         } catch { /* best-effort only */ }
       }
     } catch { /* best effort — never block registration */ }

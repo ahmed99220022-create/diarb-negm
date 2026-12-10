@@ -93,13 +93,13 @@ describe('receivableAlertTitleAr / receivableAlertBodyAr', () => {
     const it = item({ kind: 'subscription', status: 'overdue', dueDate: '2026-11-01', amount: 500, label: 'اشتراك أساسية — شهر 2026-11' });
     expect(receivableAlertTitleAr('overdue', it)).toContain('مستحق متأخر');
     const body = receivableAlertBodyAr('overdue', it);
-    expect(body).toContain('500 ج.م');
-    expect(body).toContain('2026-11-01');
+    expect(body).toContain('500 جنيه');
+    expect(body).toContain('1 نوفمبر 2026');
     expect(body).toContain('مطعم الشيف');
   });
   it('عنوان ونص القادم يذكران اقتراب الموعد', () => {
     const it = item({ kind: 'refund', status: 'due', dueDate: '2026-12-01', amount: 120 });
     expect(receivableAlertTitleAr('due_soon', it)).toContain('يقترب موعده');
-    expect(receivableAlertBodyAr('due_soon', it)).toContain('120 ج.م');
+    expect(receivableAlertBodyAr('due_soon', it)).toContain('120 جنيه');
   });
 });

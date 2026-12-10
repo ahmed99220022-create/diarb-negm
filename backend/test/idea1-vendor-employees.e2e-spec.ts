@@ -165,9 +165,9 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
     const o = await orderWithReceipt();
     // إشعار شغل مزدوج عند وصول الإيصال: الموظف صاحب الصلاحية + التاجر
     const bellB0 = await bell(empB.token);
-    expect(bellB0.some((n) => n.titleAr === 'إيصال دفع جديد')).toBe(true);
+    expect(bellB0.some((n) => n.titleAr === 'إيصال دفع جديد لطلب')).toBe(true);
     const bellOwner0 = await bell(vendorOwner.token);
-    expect(bellOwner0.some((n) => n.titleAr === 'إيصال دفع جديد')).toBe(true);
+    expect(bellOwner0.some((n) => n.titleAr === 'إيصال دفع جديد لطلب')).toBe(true);
     // A بلا صلاحية إيصالات: لا يشوف المعلّق ولا يأكّد
     const pendA = await req('GET', '/payments/pending-receipts', empA.token);
     expect(pendA.status).toBe(200);
