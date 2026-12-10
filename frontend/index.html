@@ -22243,8 +22243,34 @@ function adminBudgetAlerts(){
   return h;
 }
 /* ---------- العمولات والمتابعة: صلاحية مالك بس + متابعة المبيعات والمشاهدات ---------- */
+/* النسبة العامة لسه ما وصلتش من الخادم (مزامنة الإعدادات ما خلصتش):
+   الحقل فاضي لأنه غير مهيأ، مش لأن المالك مسح قيمة. في الحالة دي
+   الحفظ معطّل أصلًا، وأي استدعاء شبحي للحفظ (Enter مفوَّض/ضغطة
+   قديمة أثناء إعادة الرسم) يرجع بصمت ويحرّك المزامنة — ممنوع
+   يطلع toast تحقق «أدخل نسبة صحيحة» لمجرد فتح القسم. التحقق
+   يشتغل بس لما النسبة الحالية معروفة والقيمة المدخلة فعلًا غلط. */
+var __cmCfgKicking = false;
+var __cmCfgLastKick = 0;
+function cmRateStillLoading(){
+  if(globalCommRate() !== null) return false;
+  return !(typeof W4 !== 'undefined' && W4 && W4.configLoaded);
+}
+function cmKickConfigSync(){
+  /* تهدئة: لو المزامنة فشلت (شبكة/429) لا تُعاد مع كل render —
+     محاولة واحدة كل 15 ثانية بالكتير، وإلا لفّت حلقة طلبات. */
+  if(__cmCfgKicking || typeof w4SyncConfig !== 'function') return;
+  if(Date.now() - __cmCfgLastKick < 15000) return;
+  __cmCfgLastKick = Date.now();
+  __cmCfgKicking = true;
+  try{
+    var p = w4SyncConfig();
+    if(p && typeof p.then === 'function') p.then(function(){ __cmCfgKicking = false; try{ render(); }catch(e){} });
+    else __cmCfgKicking = false;
+  }catch(e){ __cmCfgKicking = false; }
+}
 function saveCommSettings(){
   if(guardOwnerOnly('تعديل نسبة العمولة العامة')) return;
+  if(cmRateStillLoading()){ cmKickConfigSync(); return; }
   var v = parseFloat((document.getElementById('cm-default')||{}).value);
   if(isNaN(v) || v<0 || v>100){ toast('أدخل نسبة صحيحة من 0 إلى 100.', true); return; }
   /* R35 (Ordering D5 / C-D2 + S12-D-03) — the global rate is persisted
@@ -22293,13 +22319,18 @@ function adminComm(){
   if(_finSt && !_finSt.data && !_finSt.loading && !_finSt.err && typeof wfinLoad === 'function') wfinLoad('owner');
   var _finT = _finSt && _finSt.data ? (_finSt.data.totals || null) : null;
   var totalComm = _finT ? Number(_finT.commission || 0) : null;
+  var _finErr = (_finSt && !_finSt.data && _finSt.err) ? String(_finSt.err) : '';
+  /* النسبة الحالية لسه بتتحمّل: حرّك مزامنة الإعدادات وعطّل
+     الحقل والحفظ لحد ما توصل — لا قيمة فاضية تتفسّر كخطأ إدخال. */
+  var _cmLoading = cmRateStillLoading();
+  if(_cmLoading) cmKickConfigSync();
   var h = '<section class="card form-card" style="max-width:820px">'
     + '<h3 style="margin:0 0 6px">العمولات — صلاحية مالك المنصة بس</h3>'
     + '<div class="notice notice-gold">'+icon('info')+'<span><b>القاعدة اللي اعتمدتها:</b> الشراء الأونلاين عليه عمولة، والحجز الأونلاين بالاشتراك الشهري بس بلا عمولة. النسبة العامة الأساسية <b>'+(globalCommRate()===null?'…':globalCommRate())+'%</b>، ولكل نشاط نسبته واشتراكه المعتمدان منك شخصيًا عند قبول طلبه (من «طلبات الانضمام» أو «منح الصلاحيات») — وحتى لو النسبة صفر، مفيش اعتماد غير منك.</span></div>'
     + '<div class="form-grid" style="margin-top:14px">'
-    + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'" /></div>'
-    + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveCommSettings()">حفظ النسبة العامة</button></div>'
-    + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+(totalComm===null?'…':egp(Math.round(totalComm*100)/100))+'</b></div>'
+    + '<div class="field"><label for="cm-default">النسبة العامة لعمولة الشراء الأونلاين (%)</label><input id="cm-default" type="number" min="0" max="100" step="0.5" value="'+(globalCommRate()===null?'':globalCommRate())+'"'+(_cmLoading?' disabled placeholder="جاري تحميل النسبة الحالية…"':'')+' /></div>'
+    + '</div><div class="form-actions"><button class="btn btn-green" onclick="saveCommSettings()"'+(_cmLoading?' disabled title="جاري تحميل النسبة الحالية من المنصة"':'')+'>'+(_cmLoading?'جاري تحميل النسبة الحالية…':'حفظ النسبة العامة')+'</button></div>'
+    + '<div class="kv" style="margin-top:12px"><span>إجمالي عمولات الشراء من الطلبات المدفوعة حتى الآن</span><b class="price">'+(totalComm!==null?egp(Math.round(totalComm*100)/100):(_finErr?'تعذّر تحميل الرقم من المنصة':'…'))+'</b></div>'
     + '</section>';
   h += '<div class="sec-head"><h2>اشتراك وعمولة كل نشاط — اعتماد المالك</h2><span class="line"></span></div><div class="grid" style="gap:10px">';
   S.businesses.forEach(function(b){
@@ -22315,10 +22346,16 @@ function adminComm(){
      كرقم إطلاقًا؛ قبل تحميل التقرير تُعرض حالة تحميل صادقة لا صفر كاذب.
      الربط بمعرّف المنتج (UUID) لا بالاسم — أدق من الاسم+النشاط. */
   h += '<div class="sec-head"><h2>متابعة المبيعات — إيه اللي اتباع وإيه اللي لسه</h2><span class="line"></span></div>';
-  var wfinSales = null, wfinSalesLoaded = false;
-  try{ var _ws = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_ws && _ws.data){ wfinSalesLoaded = true; wfinSales = _ws.data.byProduct || []; } }catch(e){}
-  if(!wfinSalesLoaded){
-    if(typeof wfinLoad === 'function'){ try{ wfinLoad('owner'); }catch(e){} }
+  var wfinSales = null, wfinSalesLoaded = false, wfinSalesErr = '';
+  try{ var _ws = (typeof wfinState === 'function') ? wfinState('owner') : null; if(_ws && _ws.data){ wfinSalesLoaded = true; wfinSales = _ws.data.byProduct || []; } else if(_ws && _ws.err){ wfinSalesErr = String(_ws.err); } }catch(e){}
+  if(!wfinSalesLoaded && wfinSalesErr){
+    /* فشل التقرير (مهلة/429/5xx/انقطاع): رسالة خطأ واضحة وزر
+       إعادة محاولة — ممنوع إعادة الطلب تلقائيًا من جوه الرسم.
+       النسخة القديمة كانت تنادي wfinLoad بلا شرط مع كل render،
+       وwfinRerender يعيد الرسم عند كل فشل، فتلفّ الحلقة للأبد:
+       «جاري تحميل…» أبدي وطلبات متلاحقة تُبقي 429 حيًا. */
+    h += '<div class="empty">ماقدرناش نحمّل أرقام المبيعات من المنصة (' + esc(wfinSalesErr === 'forbidden' ? 'لا تملك صلاحية عرض التقرير المالي' : wfinSalesErr) + '). <button class="btn btn-soft btn-sm" onclick="wfinLoad(\'owner\', true)">إعادة المحاولة</button></div>';
+  } else if(!wfinSalesLoaded){
     h += '<div class="empty">جاري تحميل أرقام المبيعات من المنصة…</div>';
   } else {
     var soldById = {};
