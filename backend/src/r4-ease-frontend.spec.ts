@@ -1,0 +1,203 @@
+// جولة 4 — عيوب سهولة R4-D601..D604 (فحص واجهة ثابت + سلوك مستخرج):
+// D601 خانات منح منتجات منفصلة ترسل المختار فقط وتعرض الحالي بدقة؛
+// D602 «خدمة» تخفي/تعطّل حقول المنتج وتعود مع «منتج»؛
+// D603 مقاسات الأزياء إلزامية بعلامة * وتركيز عند الرفض؛
+// D604 كتلة سكربت Excel داخل body بإغلاق واحد وكتل 40/40.
+// بلا DB/HTTP — يقرأ frontend/index.html فقط.
+import * as fs from 'fs';
+import * as path from 'path';
+
+const html = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+
+function extract(re: RegExp): string {
+  const m = html.match(re);
+  if (!m) throw new Error(`pattern not found: ${re}`);
+  return m[0];
+}
+
+// استخراج تعريفات الواجهة الفعلية وتشغيلها كما هي (لا نسخ منطق).
+const teamPerms: Array<{ key: string; label: string }> = new Function(
+  `${extract(/var TEAM_PERMS = \[[\s\S]*?\n\];/)}; return TEAM_PERMS;`)();
+const w4TeamPerm: Record<string, string[]> = new Function(
+  `${extract(/var W4_TEAM_PERM = \{[\s\S]*?\n\};/)}; return W4_TEAM_PERM;`)();
+const teamPermOn: (m: any, key: string) => boolean = new Function(
+  `${extract(/function teamPermOn\(m, key\)\{[\s\S]*?\n\}/)}; return teamPermOn;`)();
+
+// محاكاة حلقتي المنح الفعليتين: الإضافة تقرأ الخانات المعلّمة،
+// والتعديل يعيد بناء الأكواد من حالة العضو المعروضة (teamPermOn).
+function grantCodes(checked: string[]): string[] {
+  const perms: string[] = [];
+  teamPerms.forEach((p) => {
+    if (checked.indexOf(p.key) > -1 && w4TeamPerm[p.key]) {
+      perms.push(...w4TeamPerm[p.key]);
+    }
+  });
+  return perms;
+}
+function memberCodes(m: any): string[] {
+  const perms: string[] = [];
+  teamPerms.forEach((p) => {
+    if (teamPermOn(m, p.key) && w4TeamPerm[p.key]) {
+      perms.push(...w4TeamPerm[p.key]);
+    }
+  });
+  return perms;
+}
+
+describe('R4-D601 — منح صلاحيات المنتجات خانات منفصلة', () => {
+  it('ثلاث خانات إضافة/تعديل/حذف ولا خانة manageProducts واحدة', () => {
+    const keys = teamPerms.map((p) => p.key);
+    expect(keys).toContain('createProducts');
+    expect(keys).toContain('updateProducts');
+    expect(keys).toContain('deleteProducts');
+    expect(keys).not.toContain('manageProducts');
+    const labels = teamPerms.map((p) => p.label);
+    expect(labels).toContain('إضافة منتجات');
+    expect(labels).toContain('تعديل المنتجات');
+    expect(labels).toContain('حذف المنتجات');
+    // باقي الصلاحيات كما هي بلا كسر
+    for (const k of ['viewOrders', 'updateOrderStatus', 'viewBookings',
+      'manageBookings', 'viewPayments', 'confirmReceipts']) {
+      expect(keys).toContain(k);
+    }
+  });
+  it('كل خانة ترسل كودها وحدها — «إضافة فقط» ممكنة', () => {
+    expect(w4TeamPerm.createProducts).toEqual(['products.create']);
+    expect(w4TeamPerm.updateProducts).toEqual(['products.update']);
+    expect(w4TeamPerm.deleteProducts).toEqual(['products.delete']);
+    expect(html).not.toContain(
+      "manageProducts: ['products.create', 'products.update', 'products.delete']");
+    expect(grantCodes(['createProducts'])).toEqual(['products.create']);
+    expect(grantCodes(['updateProducts'])).toEqual(['products.update']);
+    expect(grantCodes(['deleteProducts'])).toEqual(['products.delete']);
+    expect(grantCodes(['viewOrders', 'createProducts']))
+      .toEqual(['orders.view', 'products.create']);
+    expect(grantCodes(['createProducts', 'updateProducts', 'deleteProducts']))
+      .toEqual(['products.create', 'products.update', 'products.delete']);
+    expect(grantCodes([])).toEqual([]);
+  });
+  it('الحالة الحالية تُعرض بدقة عند التعديل (جزئية وقديمة)', () => {
+    const createOnly = { perms: { createProducts: true } };
+    expect(teamPermOn(createOnly, 'createProducts')).toBe(true);
+    expect(teamPermOn(createOnly, 'updateProducts')).toBe(false);
+    expect(teamPermOn(createOnly, 'deleteProducts')).toBe(false);
+    expect(memberCodes(createOnly)).toEqual(['products.create']);
+    // عضو قديم بخانة واحدة: الثلاثة ظاهرة ممنوحة حتى تُضبط خانة صراحة
+    const legacy = { perms: { manageProducts: true } };
+    expect(memberCodes(legacy))
+      .toEqual(['products.create', 'products.update', 'products.delete']);
+    const legacyMinusDelete = {
+      perms: { manageProducts: true, deleteProducts: false },
+    };
+    expect(memberCodes(legacyMinusDelete))
+      .toEqual(['products.create', 'products.update']);
+    // بطاقتا العضو (القديمة والفعالة) تعرضان عبر teamPermOn
+    expect(html.split('teamPermOn(m, p.key)').length - 1)
+      .toBeGreaterThanOrEqual(3);
+    // تبديل خانة لعضو قديم يثبّت الثلاثة قبل الإرسال فلا يسقط كود
+    expect(html).toContain(
+      "if(m.perms[k] === undefined && m.perms.manageProducts) m.perms[k] = true;");
+  });
+});
+
+describe('R4-D602 — اختيار «خدمة» يخفي حقول المنتج', () => {
+  function fakeDom(kind: string) {
+    const els: Record<string, any> = {};
+    const mk = (id: string) => (els[id] = {
+      id, value: '', disabled: false, style: {} as any, textContent: '',
+    });
+    ['pf-kind', 'pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
+      'pf-unit-wrap', 'pf-color-wrap', 'pf-old', 'pf-quantity-type',
+      'pf-stock', 'pf-stock-hint', 'pf-unit', 'pf-color'].forEach(mk);
+    els['pf-kind'].value = kind;
+    els['pf-quantity-type'].value = 'limited';
+    const document = { getElementById: (id: string) => els[id] || null };
+    const run = new Function('document',
+      `${extract(/function pfKindToggle\(\)\{[\s\S]*?\n\}/)}\n`
+      + `${extract(/function pfQtyTypeToggle\(\)\{[\s\S]*?\n\}/)}\n`
+      + 'return pfKindToggle;');
+    return { els, toggle: run(document) as () => void };
+  }
+  it('خدمة: إخفاء/تعطيل قبل الخصم والكمية والمخزون والوحدة واللون', () => {
+    const { els, toggle } = fakeDom('service');
+    toggle();
+    for (const w of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
+      'pf-unit-wrap', 'pf-color-wrap']) {
+      expect(els[w].style.display).toBe('none');
+    }
+    for (const f of ['pf-old', 'pf-quantity-type', 'pf-stock',
+      'pf-unit', 'pf-color']) {
+      expect(els[f].disabled).toBe(true);
+    }
+  });
+  it('منتج: الحقول تعود والمخزون حسب نوع الكمية', () => {
+    const { els, toggle } = fakeDom('service');
+    toggle();
+    els['pf-kind'].value = 'product';
+    toggle();
+    for (const w of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
+      'pf-unit-wrap', 'pf-color-wrap']) {
+      expect(els[w].style.display).toBe('');
+    }
+    expect(els['pf-stock'].disabled).toBe(false); // كمية محدودة
+    els['pf-quantity-type'].value = 'open';
+    toggle();
+    expect(els['pf-stock'].disabled).toBe(true); // كمية مفتوحة
+    expect(els['pf-old'].disabled).toBe(false);
+  });
+  it('الربط في النموذج والحفظ: onchange وبعد الرسم وتجاهل المخفي', () => {
+    expect(html).toContain('<select id="pf-kind" onchange="pfKindToggle()">');
+    expect(html).toContain(
+      'setTimeout(function(){ try{ pfKindToggle(); }catch(e){} }, 0);');
+    for (const id of ['pf-old-wrap', 'pf-qty-wrap', 'pf-stock-wrap',
+      'pf-unit-wrap', 'pf-color-wrap']) {
+      expect(html).toContain(`id="${id}"`);
+    }
+    // الحفظ لا يفحص/يرسل حقول المنتج للخدمة، والسعر>0 والوصف باقيان
+    expect(html).toContain(
+      "if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; }");
+    expect(html).toContain('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).');
+    expect(html).toContain('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.');
+  });
+});
+
+describe('R4-D603 — مقاسات الأزياء إلزامية بعلامة وتركيز', () => {
+  it('التسمية تحمل * والحقل required', () => {
+    expect(html).toContain(
+      '<label for="pf-sizes">المقاسات المتاحة * (لأقسام الملابس والعبايات بس)</label>');
+    expect(html).toContain('<input id="pf-sizes" required ');
+  });
+  it('الرفض برسالة عربية وتركيز على الحقل', () => {
+    expect(html).toContain('منتجات الأزياء تحتاج مقاسات');
+    expect(html).toContain(
+      "var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus();");
+  });
+});
+
+describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body', () => {
+  it('إغلاق body/html واحد وكتل سكربت 40/40', () => {
+    expect(html.split('</body>').length - 1).toBe(1);
+    expect(html.split('</html>').length - 1).toBe(1);
+    const lines = html.split('\n').map((l) => l.trim());
+    const opens = lines.filter((l) => l === '<script>').length
+      + (html.includes('<script>try{var _t') ? 1 : 0);
+    const closes = lines.filter((l) => l === '</script>').length
+      + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
+    expect(opens).toBe(40);
+    expect(closes).toBe(40);
+    // لا محتوى بعد </html> إلا فراغ
+    expect(html.slice(html.indexOf('</html>') + '</html>'.length).trim())
+      .toBe('');
+  });
+  it('وظيفة Excel كما هي وقبل إغلاق body', () => {
+    const bodyEnd = html.indexOf('</body>');
+    for (const fn of ['function prodImportBiz()',
+      'function downloadProductTemplate()',
+      'function importProductsExcel()',
+      'function prodImportResultHTML()']) {
+      expect(html).toContain(fn);
+      expect(html.indexOf(fn)).toBeLessThan(bodyEnd);
+    }
+  });
+});

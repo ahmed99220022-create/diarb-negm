@@ -5130,22 +5130,35 @@ function rescheduleAffectedBatch(bizId){
 /* ================= إدارة فريق صاحب النشاط — موظفون بصلاحيات محددة =================
    صاحب النشاط لا يشارك كلمة مروره أبدًا: كل عضو فريق يدخل بحسابه الخاص
    (كلمة مرور مؤقتة يمنحها المالك ويمكنه إعادة تعيينها).
-   الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إدارة المنتجات،
+   الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/حذف المنتجات (كل واحدة لوحدها)،
    عرض المدفوعات. ممنوع دائمًا: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات
    الدفع، إدارة الفريق نفسه (للمالك بس). التخزين: S.vendorTeams مفتاحه
    معرّف النشاط — منفصل تمامًا عن S.employees (موظفو المنصة). */
 /* جلسة عضو الفريق الحالية — في الذاكرة بس، لا تُحفظ في localStorage */
 var vendorStaff = null;
-/* الصلاحيات الأربع المسموح منحها لعضو فريق — لا غير */
+/* الصلاحيات المسموح منحها لعضو فريق — لا غير. R4-D601: صلاحيات
+   المنتجات ثلاث خانات منفصلة (إضافة/تعديل/حذف) فمنح «إضافة فقط»
+   ممكن من الواجهة، وكل خانة ترسل كودها وحدها. */
 var TEAM_PERMS = [
   {key:'viewOrders', label:'عرض الطلبات'},
   {key:'updateOrderStatus', label:'تحديث حالة الطلب'},
-  {key:'manageProducts', label:'إدارة المنتجات'},
+  {key:'createProducts', label:'إضافة منتجات'},
+  {key:'updateProducts', label:'تعديل المنتجات'},
+  {key:'deleteProducts', label:'حذف المنتجات'},
   {key:'viewBookings', label:'عرض الحجوزات'},
   {key:'manageBookings', label:'إدارة الحجوزات (إلغاء/إعادة جدولة)'},
   {key:'viewPayments', label:'عرض المدفوعات والتسويات'},
   {key:'confirmReceipts', label:'تأكيد/رفض إيصالات الدفع'}
 ];
+/* R4-D601: حالة صلاحية عضو كما تُعرض في خانات المنح — عضو قديم
+   بخانة manageProducts الواحدة (قبل الفصل) يظهر بالثلاثة ممنوحة
+   ما لم تُضبط خانة منفصلة صراحة، فلا تختفي صلاحيته من العرض. */
+function teamPermOn(m, key){
+  if(!m || !m.perms) return false;
+  if(m.perms[key] !== undefined) return !!m.perms[key];
+  if(['createProducts','updateProducts','deleteProducts'].indexOf(key) > -1) return !!m.perms.manageProducts;
+  return false;
+}
 /* فريق نشاط — يُنشأ عند الحاجة */
 function teamOf(bizId){
   if(!S.vendorTeams) S.vendorTeams = {};
@@ -5366,7 +5379,7 @@ function vendorStaffBarHTML(){
   }catch(e){}
   if(vendorStaff){
     var m = teamMemberOf(vendorStaff.bizId, vendorStaff.memberId);
-    var granted = TEAM_PERMS.filter(function(p){ return m && m.perms && m.perms[p.key]; }).map(function(p){ return p.label; });
+    var granted = TEAM_PERMS.filter(function(p){ return teamPermOn(m, p.key); }).map(function(p){ return p.label; });
     return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>أنت داخل كعضو فريق: '+esc(m ? m.name : '')+'</b> — صلاحياتك بس: '+(granted.length ? esc(granted.join('، ')) : 'لا توجد صلاحيات ممنوحة')+'. تبويب «فريقي» وإعدادات الاشتراك والدفع مخفية عنك تمامًا. <button class="btn btn-ghost btn-sm" onclick="staffLogout()">خروج والعودة لحساب المالك</button></span></div>';
   }
   var team = teamOf(VENDOR_BIZ);
@@ -5384,7 +5397,7 @@ function vendorStaffBarHTML(){
 function vendorTeamTab(b){
   var team = teamOf(b.id);
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">فريقي — موظفو نشاطي بصلاحيات محددة <span class="demo-badge">للمالك بس</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص وكلمة مرور مؤقتة تمنحها له أنت. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إدارة المنتجات، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
+    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص وكلمة مرور مؤقتة تمنحها له أنت. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/حذف المنتجات (كل واحدة لوحدها)، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="tm-customer">اختيار مستخدم موجود (ابحث بالاسم أو الهاتف)</label><select id="tm-customer"><option value="">— اختر مستخدمًا —</option>'
     + (S.customers||[]).filter(function(c){ return c.status==='active'; }).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
@@ -5408,7 +5421,7 @@ function vendorTeamTab(b){
       + '<span class="small muted">اتضاف: '+esc(m.created)+'</span><br />'
       + '<span class="small">الصلاحيات:</span> '
       + TEAM_PERMS.map(function(p){
-          return '<label style="display:inline-flex;gap:5px;align-items:center;font-weight:700;font-size:.85rem;margin-inline-end:10px"><input type="checkbox" '+(m.perms && m.perms[p.key] ? 'checked' : '')+' onchange="setTeamPerm(\''+m.id+'\',\''+p.key+'\',this.checked)" /> '+esc(p.label)+'</label>';
+          return '<label style="display:inline-flex;gap:5px;align-items:center;font-weight:700;font-size:.85rem;margin-inline-end:10px"><input type="checkbox" '+(teamPermOn(m, p.key) ? 'checked' : '')+' onchange="setTeamPerm(\''+m.id+'\',\''+p.key+'\',this.checked)" /> '+esc(p.label)+'</label>';
         }).join('')
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
       + '<button class="btn btn-soft btn-sm" onclick="resetTeamPass(\''+m.id+'\')">إعادة تعيين كلمة المرور المؤقتة</button>'
@@ -6343,6 +6356,25 @@ function w8ViewingSetStatus(serverId, st){
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحدّث حالة طلب المعاينة.', true); });
 }
 
+/* R4-D602: اختيار «خدمة» يخفي/يعطّل حقول المنتج التي لا تنطبق
+   عليها (قبل الخصم/نوع الكمية/المخزون الإلزامي ظاهريًا/الوحدة/لون
+   البطاقة) وتبقى قواعد الاسم والسعر>0 والوصف كما هي؛ واختيار
+   «منتج» يعيدها ويعيد حالة المخزون حسب نوع الكمية. تُستدعى عند
+   التبديل وبعد الرسم (قيمة افتراضية/مسودة مستعادة/تعديل خدمة). */
+function pfKindToggle(){
+  var kind = document.getElementById('pf-kind');
+  if(!kind) return;
+  var svc = kind.value === 'service';
+  ['pf-old-wrap','pf-qty-wrap','pf-stock-wrap','pf-unit-wrap','pf-color-wrap'].forEach(function(id){
+    var w = document.getElementById(id);
+    if(w) w.style.display = svc ? 'none' : '';
+  });
+  ['pf-old','pf-quantity-type','pf-stock','pf-unit','pf-color'].forEach(function(id){
+    var el = document.getElementById(id);
+    if(el) el.disabled = svc;
+  });
+  if(!svc) pfQtyTypeToggle();
+}
 function pfQtyTypeToggle(){
   var sel = document.getElementById('pf-quantity-type');
   var stock = document.getElementById('pf-stock');
@@ -6376,15 +6408,15 @@ function vendorProducts(b){
     + '<div class="form-grid">'
     + '<div class="field"><label for="pf-name">اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
     + '<div class="field"><label for="pf-price">السعر (ج.م) *</label><input id="pf-price" required type="number" step="any" inputmode="decimal" value="'+(ep?ep.price:'')+'" placeholder="100" /></div>'
-    + '<div class="field"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+(ep&&ep.oldPrice?ep.oldPrice:'')+'" placeholder="بدون خصم" /></div>'
-    + '<div class="field"><label for="pf-quantity-type">نوع الكمية *</label><select id="pf-quantity-type" onchange="pfQtyTypeToggle()"><option value="limited"'+((!ep || ep.quantityType!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+((ep && ep.quantityType==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
+    + '<div class="field" id="pf-old-wrap"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+(ep&&ep.oldPrice?ep.oldPrice:'')+'" placeholder="بدون خصم" /></div>'
+    + '<div class="field" id="pf-qty-wrap"><label for="pf-quantity-type">نوع الكمية *</label><select id="pf-quantity-type" onchange="pfQtyTypeToggle()"><option value="limited"'+((!ep || ep.quantityType!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+((ep && ep.quantityType==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
     + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح *</label><input id="pf-stock" required type="number" min="0" step="1" inputmode="numeric" value="'+(ep?ep.stock:'10')+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
-    + '<div class="field"><label for="pf-kind">نوع العنصر *</label><select id="pf-kind"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'
-    + '<div class="field"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+((!ep || !ep.unit || ep.unit==='piece')?' selected':'')+'>قطعة</option><option value="kilo"'+((ep && ep.unit==='kilo')?' selected':'')+'>كيلو</option><option value="liter"'+((ep && ep.unit==='liter')?' selected':'')+'>لتر</option><option value="pack"'+((ep && ep.unit==='pack')?' selected':'')+'>عبوة</option></select></div>'
-    + '<div class="field"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
+    + '<div class="field"><label for="pf-kind">نوع العنصر *</label><select id="pf-kind" onchange="pfKindToggle()"><option value="product"'+(_pfKind==='product' ? ' selected' : '')+'>منتج للبيع — يُضاف إلى السلة</option><option value="service"'+(_pfKind==='service' ? ' selected' : '')+'>خدمة قابلة للحجز — حصة / صيانة / خدمة منزلية</option></select></div>'    + '<div class="field" style="grid-column:1/-1"><label>صورة المنتج / الخدمة (اختياري)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('pf', ep?ep.img:'') : '')+'</div>'
+    + '<div class="field" id="pf-unit-wrap"><label for="pf-unit">وحدة البيع</label><select id="pf-unit"><option value="piece"'+((!ep || !ep.unit || ep.unit==='piece')?' selected':'')+'>قطعة</option><option value="kilo"'+((ep && ep.unit==='kilo')?' selected':'')+'>كيلو</option><option value="liter"'+((ep && ep.unit==='liter')?' selected':'')+'>لتر</option><option value="pack"'+((ep && ep.unit==='pack')?' selected':'')+'>عبوة</option></select></div>'
+    + '<div class="field" id="pf-color-wrap"><label for="pf-color">لون البطاقة (عند غياب الصورة)</label><input id="pf-color" type="color" value="'+esc(ep?ep.color:'#11603f')+'" style="padding:4px;height:44px" /></div>'
     + '</div>'
     + '<div class="field" style="margin-top:12px"><label for="pf-desc">وصف المنتج (يظهر للعميل) *</label><textarea id="pf-desc" required rows="2" placeholder="مثال: المكونات، الحجم، أو أي تفاصيل تهم العميل قبل ما يطلب">'+esc(ep?ep.desc:'')+'</textarea></div>'
-    + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة (لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : '')+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
+    + ((bizOf(VENDOR_BIZ) && bizOf(VENDOR_BIZ).cat==='fashion') ? '<div class="field" style="margin-top:12px"><label for="pf-sizes">المقاسات المتاحة * (لأقسام الملابس والعبايات بس)</label><input id="pf-sizes" required value="'+esc(ep && ep.sizes ? ep.sizes.join('، ') : '')+'" placeholder="مثال: 38، 40، 42، 44، 46 — أو: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>' : '')
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج / الخدمة')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
@@ -6433,7 +6465,7 @@ function vendorProducts(b){
       + '</div></div>';
   });
   h += '</div></section></div>';
-  setTimeout(function(){ try{ pfQtyTypeToggle(); }catch(e){} }, 0);
+  setTimeout(function(){ try{ pfKindToggle(); }catch(e){} }, 0);
   return h;
 }
 function saveProduct(ev){
@@ -24835,6 +24867,9 @@ saveProduct = function(ev){
   var kind = ((document.getElementById('pf-kind')||{}).value === 'service') ? 'service' : 'product';
   var quantityType = kind === 'service' ? 'open' : (((document.getElementById('pf-quantity-type')||{}).value === 'open') ? 'open' : 'limited');
   var unitVal = ((document.getElementById('pf-unit')||{}).value || 'piece');
+  /* R4-D602: حقول المنتج المخفية للخدمة لا تُفحص ولا تُرسَل — قيمة
+     قديمة في «قبل الخصم» مثلًا لا ترفض حفظ خدمة من حقل غير ظاهر. */
+  if(kind === 'service'){ oldRaw = ''; oldPrice = null; stock = 0; unitVal = 'piece'; }
   /* Phase-A UX: رسالة لكل حقل ناقص مع نقل التركيز ليه، بدل رسالة
      مجمعة؛ والسعر قبل الخصم الأصغر/المساوي كان بيُسقَط بصمت.
      الكمية المفتوحة/الخدمة: المخزون معطّل فلا يُطلب رقم. */
@@ -24859,7 +24894,7 @@ saveProduct = function(ev){
      للتاجر اللي لسه مدفعش أول اشتراك — التعديل على منتج موجود مش
      نشر جديد فمبيتقفلش. */
   if(!editingProd && typeof firstPayGuard === 'function' && firstPayGuard()) return;
-  if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); return; }
+  if(b.cat==='fashion' && !sizesArr.length){ toast('منتجات الأزياء تحتاج مقاسات — أدخل المقاسات المتاحة (مثلاً: S، M، L، XL) أو اكتب «مقاس واحد» إن كان المنتج بمقاس واحد.', true); var _pfSizes = document.getElementById('pf-sizes'); if(_pfSizes) _pfSizes.focus(); return; }
   /* R56 (Defect 1): الصورة المختارة data: URL كانت تُمسح إلى imageUrl ''
      فيُحفظ المنتج بلا صورة. تُرفع الصورة الأول إلى POST /uploads/photo
      ويُرسَل رابطها العام كـ imageUrl؛ فشل الرفع يوقف الحفظ برسالة صادقة
@@ -30629,9 +30664,9 @@ function w4SyncBadge(bizId){
 var W4_TEAM_PERM = {
   viewOrders: ['orders.view'],
   updateOrderStatus: ['orders.update_status'],
-  manageProducts: ['products.create', 'products.update', 'products.delete'],
-  /* GAP-UI (جولة ١): كل صلاحية منتج لوحدها — create وحدها تفتح
-     نموذج الإنشاء وExcel، وupdate/delete حسب منح كل واحدة. */
+  /* GAP-UI + R4-D601: كل صلاحية منتج لوحدها منحًا واستهلاكًا —
+     create وحدها تفتح نموذج الإنشاء وExcel، وupdate/delete حسب
+     منح كل واحدة؛ لا خانة ترسل الأكواد الثلاثة معًا. */
   createProducts: ['products.create'],
   updateProducts: ['products.update'],
   deleteProducts: ['products.delete'],
@@ -33972,7 +34007,7 @@ vendorTeamTab = function(b){
       + '<span class="small muted">اتضاف: ' + esc(m.created) + '</span><br />'
       + '<span class="small">الصلاحيات:</span> '
       + TEAM_PERMS.map(function(p){
-          return '<label style="display:inline-flex;gap:5px;align-items:center;font-weight:700;font-size:.85rem;margin-inline-end:10px"><input type="checkbox" ' + (m.perms && m.perms[p.key] ? 'checked' : '') + ' onchange="setTeamPerm(\'' + m.id + '\',\'' + p.key + '\',this.checked)" /> ' + esc(p.label) + '</label>';
+          return '<label style="display:inline-flex;gap:5px;align-items:center;font-weight:700;font-size:.85rem;margin-inline-end:10px"><input type="checkbox" ' + (teamPermOn(m, p.key) ? 'checked' : '') + ' onchange="setTeamPerm(\'' + m.id + '\',\'' + p.key + '\',this.checked)" /> ' + esc(p.label) + '</label>';
         }).join('')
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
       + '<button class="btn btn-soft btn-sm" onclick="resetTeamPass(\'' + m.id + '\')">إعادة تعيين كلمة المرور</button>'
@@ -34022,12 +34057,14 @@ setTeamPerm = function(memberId, key, on){
   try{ m = teamMemberOf(bizId, memberId); }catch(e){}
   if(!m){ toast('ماقدرناش نلاقي هذا العضو.', true); return; }
   if(!m.perms) m.perms = {};
+  /* R4-D601: عضو قديم بخانة manageProducts الواحدة — تُثبَّت الثلاثة
+     صراحة قبل التبديل حتى لا يسقط كود منتج عند تبديل خانة أخرى،
+     وبعدها يُرسَل المختار فقط من الخانات المنفصلة. */
+  ['createProducts','updateProducts','deleteProducts'].forEach(function(k){ if(m.perms[k] === undefined && m.perms.manageProducts) m.perms[k] = true; });
   m.perms[key] = !!on;
+  m.perms.manageProducts = !!(m.perms.createProducts && m.perms.updateProducts && m.perms.deleteProducts);
   var perms = [];
-  /* خانات المنح بس (TEAM_PERMS) — مفاتيح create/update/delete
-     المنفصلة للعرض/الحارس، وإلا بقاء createProducts=true في perms
-     كان يبقي products.create بعد إلغاء خانة إدارة المنتجات. */
-  TEAM_PERMS.forEach(function(p){ if(m.perms[p.key] && W4_TEAM_PERM[p.key]) perms = perms.concat(W4_TEAM_PERM[p.key]); });
+  TEAM_PERMS.forEach(function(p){ if(teamPermOn(m, p.key) && W4_TEAM_PERM[p.key]) perms = perms.concat(W4_TEAM_PERM[p.key]); });
   apiPatch('/vendors/' + bizId + '/team/' + memberId, {permissions: perms}).then(function(){
     toast('تم تحديث صلاحيات «' + m.name + '».');
     w4SyncTeam(bizId).then(function(){ render(); });
@@ -44651,9 +44688,6 @@ if(__finOrig_renderCourier){
   };
 }
 </script>
-
-</body>
-</html>
 
 <script>
 /* Phase A-1 — استيراد منتجات التاجر من Excel/CSV.
