@@ -756,10 +756,13 @@ export class Product {
   @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
   @Column() vendorId!: string;
   @Column() categoryId!: string;
-  @Column({ length: 255 }) nameAr!: string;
-  /** وصف المنتج — varchar(2000) بحد PRODUCT_DESCRIPTION_MAX الموحد
-   *  (كان 255 الافتراضي فوصف أطول يفشل في DB رغم قبوله في DTO). */
-  @Column({ type: 'varchar', length: 2000, nullable: true }) description?: string | null;
+  // بلا length عمدًا: العمودان varchar بلا حد في القاعدة الحية من
+  // الأصل، وإضافة length تجعل synchronize يحاول تصغيرهما عند
+  // الإقلاع فيفشل النشر (23502 في إعادة كتابة الجدول — ثبت محليًا
+  // 2026-12-10). حدود 255/2000 تُفرض في التطبيق (DTO/خدمة/Excel).
+  @Column() nameAr!: string;
+  /** وصف المنتج — حده التطبيقي PRODUCT_DESCRIPTION_MAX (2000). */
+  @Column({ type: 'varchar', nullable: true }) description?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2 }) price!: number;
   /** Price before discount (shown struck through on the product card). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) oldPrice?: number | null;
