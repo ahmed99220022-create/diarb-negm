@@ -1543,7 +1543,7 @@ export class FinanceService {
       // قسم «المالية والتسويات» الدفتر نفسه (GET /finance/ledger)
       // بأعمدته كاملة (رقم العملية/النشاط) بدل مصدره القديم.
       id: string; vendorId: string | null;
-      date: string; time: string; kind: 'receipt' | 'subscription' | 'ad' | 'refund' | 'cost' | 'order';
+      date: string; time: string; kind: 'receipt' | 'subscription' | 'commission' | 'ad' | 'refund' | 'cost' | 'order';
       label: string; amount: number; direction: 'in' | 'out'; ref: string | null; actorName: string | null;
       // S4 — the confirmed receipt's reference number + payment
       // method as structured fields (the label already carried the
