@@ -27,7 +27,8 @@ import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
-import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel } from '../commission';
+import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel } from '../commission';
+import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -319,7 +320,9 @@ export type SubscriptionContext = {
    *  collected payment, never on an unpaid total). Commission PAID
    *  is already in paymentsByVendor (ledger kind='commission');
    *  owed = accrued − paid, computed in buildSubscriptionSummary. */
-  commissionAccruedByVendor: Map<string, number>;};
+  commissionAccruedByVendor: Map<string, number>;
+  /** النسبة العامة للعمولة — للنسبة الفعالة المعروضة (تاجر بلا نسبة صريحة). */
+  globalCommissionPercent: number;};
 
 @Injectable()
 export class PeopleService {
@@ -2407,11 +2410,11 @@ export class PeopleService {
     const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
     const priceHistoryByPlan = new Map<string, PlanPriceHistory[]>();
     const commissionAccruedByVendor = new Map<string, number>();
-    if (!vendors.length) return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };
+    if (!vendors.length) return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, globalCommissionPercent: 10 };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
-    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, accruedRows] = await Promise.all([      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
+    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, orderRows, bookingRows, globalCfg] = await Promise.all([      ownerIds.length ? this.users.find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
       catIds.length
         ? this.vendors.manager.getRepository(Category).find({ where: catIds.map((id) => ({ id })) })
         : Promise.resolve([] as Category[]),
@@ -2427,22 +2430,18 @@ export class PeopleService {
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       this.priceHistory.find(),
-      // R35 (settings C-D1) — accrued commission, ONE aggregate query
-      // for the whole list (see the SubscriptionContext comment).
-      // audit-decisions-6 — أساس العمولة هو المحصّل بس (المدفوع
-      // بإجماليه + COD عند التسليم؛ غير المدفوع صفر)، مش إجمالي
-      // كل الطلبات غير الملغاة — قاعدة أحمد: العمولة تتراكم مع كل
-      // دفعة محصّلة.
-      this.vendors.manager.getRepository(Order).createQueryBuilder('o')
-        // R35 fix: Order.vendorId is varchar while Vendor.id is uuid —
-        // Postgres refuses `uuid = varchar`, so compare as text.
-        .innerJoin(Vendor, 'v', 'v.id::text = o.vendorId')
-        .select('o.vendorId', 'vendorId')
-        .addSelect(`SUM((CASE WHEN o."paymentStatus" = 'refunded' THEN 0 WHEN o."paymentStatus" = 'paid' THEN o.total WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END) * v.commissionPercent / 100)`, 'accrued')
-        .where('o.vendorId IN (:...ids)', { ids: vendorIds })
-        .andWhere("o.status <> 'cancelled'")
-        .groupBy('o.vendorId')
-        .getRawMany(),    ]);
+      // تدقيق التقارير المالية (2026-12-10): العمولة المستحقة بنفس
+      // حساب GET /finance/report حرفيًا (orderMoney/bookingMoney):
+      // لقطة الطلب/الحجز تغلب النسبة الحالية، والنسبة العامة احتياطي
+      // لمن بلا نسبة صريحة، وحجوزات تأجير السيارات داخلة، والأساس
+      // المحصّل الصافي (مدفوع − مسترد معتمد) للمباع فقط. الحساب
+      // القديم (SQL بنسبة التاجر الحالية على الطلبات بس) كان يخالف
+      // التقرير في اللقطة/العام/التأجير فتطلع المستحقات والكشوف غلط.
+      this.vendors.manager.getRepository(Order).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      this.vendors.manager.getRepository(Booking).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      this.appConfig.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+        .then((r) => r ?? this.appConfig.findOne({ where: { key: 'commission_global' } })),
+    ]);
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
     (cats as any[]).forEach((c: any) => catSlugs.set(c.id, c?.slug ?? null));
@@ -2473,10 +2472,66 @@ export class PeopleService {
       agg.total = Math.round((agg.total + remaining) * 100) / 100;
       pendingRefundsByVendor.set(r.vendorId, agg);
     }
-    for (const row of accruedRows as { vendorId: string; accrued: string }[]) {
-      commissionAccruedByVendor.set(row.vendorId, Math.round(Number(row.accrued ?? 0) * 100) / 100);
+    const globalCommissionPercent = parseGlobalCommissionRate((globalCfg as AppConfig | null)?.value);
+    // خريطة الاسترداد المعتمد (نفس حالات finance) + لقطة الإجمالي الأصلي.
+    const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
+    const refundByKey = new Map<string, { amount: number; originalTotal: number | null }>();
+    for (const r of refundReqs) {
+      if (!APPROVED.includes(r.status)) continue;
+      const key = r.kind === 'order' ? `o:${r.orderId}` : `b:${r.bookingId}`;
+      const prev = refundByKey.get(key);
+      refundByKey.set(key, {
+        amount: round2((prev?.amount ?? 0) + Number(r.amount ?? 0)),
+        originalTotal: prev?.originalTotal != null ? prev.originalTotal
+          : (r.originalTotal != null ? Number(r.originalTotal) : null),
+      });
     }
-    return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor };  }
+    const vendorById = new Map(vendors.map((v) => [v.id, v]));
+    const termsOf = (vid: string) => {
+      const v = vendorById.get(vid);
+      const model = v?.revenueModel ?? 'subscription';
+      return {
+        rate: effectiveCommissionPercentForModel(model, Number(v?.commissionPercent ?? 0), v?.commissionExplicit, globalCommissionPercent),
+        accrues: commissionAccrues(model),
+      };
+    };
+    const addAccrued = (vid: string | null | undefined, amount: number) => {
+      if (!vid || !amount) return;
+      commissionAccruedByVendor.set(vid, round2((commissionAccruedByVendor.get(vid) ?? 0) + amount));
+    };
+    for (const o of orderRows as Order[]) {
+      if (!o.vendorId) continue;
+      const t = termsOf(o.vendorId);
+      const refundEntry = refundByKey.get(`o:${o.id}`);
+      const m = orderMoney({
+        status: o.status, paymentMethod: o.paymentMethod ?? null,
+        paymentStatus: o.paymentStatus, total: Number(o.total),
+        subtotal: Number(o.subtotal),
+        cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+        approvedRefundAmount: refundEntry?.amount ?? 0,
+        paidTotal: refundEntry?.originalTotal ?? undefined,
+        commissionRate: o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : t.rate,
+        commissionAccrues: o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : t.accrues,
+      });
+      addAccrued(o.vendorId, m.commission);
+    }
+    for (const b of bookingRows as Booking[]) {
+      if (!b.vendorId) continue;
+      const t = termsOf(b.vendorId);
+      const m = bookingMoney({
+        status: b.status, paymentStatus: b.paymentStatus,
+        totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
+        approvedRefundAmount: refundByKey.get(`b:${b.id}`)?.amount ?? 0,
+        paymentMethod: b.paymentMethod ?? null,
+        balanceMethod: b.balanceMethod ?? null,
+        paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+        paidCashAmount: Number(b.paidCashAmount ?? 0),
+        commissionRate: b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : t.rate,
+        commissionAccrues: b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : t.accrues,
+      });
+      addAccrued(b.vendorId, m.commission);
+    }
+    return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, globalCommissionPercent };  }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
    *  vendor objects). Inputs come from loadSubscriptionContext; this
@@ -2674,7 +2729,7 @@ export class PeopleService {
       // never fall back to a hardcoded 10%.
       // R65 — the model gate: a subscription-only vendor accrues no
       // commission at all (percent / accrued / owed all 0).
-      commissionPercent: commAccrues ? Number(v.commissionPercent ?? 0) : 0,
+      commissionPercent: effectiveCommissionPercentForModel(revenueModel, Number(v.commissionPercent ?? 0), v.commissionExplicit, ctx.globalCommissionPercent),
       commissionAccrued: commAccrues ? (ctx.commissionAccruedByVendor.get(v.id) ?? 0) : 0,
       commissionPaid: totalCommissionLifetime,
       commissionOwed: commAccrues
@@ -3874,7 +3929,17 @@ export class PeopleService {
       const row = rows[i] as any;
       if (!row || !commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) continue;
       if (v.status === 'pending' || v.status === 'rejected') continue;
-      const owed = Math.round(Number(row.commissionOwed ?? 0) * 100) / 100;
+      const owedTotal = Math.round(Number(row.commissionOwed ?? 0) * 100) / 100;
+      // تدقيق التقارير المالية (2026-12-10): الكشف الجديد بالمبلغ
+      // غير المُكشَّف بعد بس — المستحق الكلي ناقص متبقي الكشوف
+      // المفتوحة. قبل كده كل شهر كان بيكشف الرصيد كله من جديد،
+      // فمجموع متبقي الكشوف يبقى ضعف المستحق لو شهر اتأخر دفعه.
+      const openSt = await this.commissionStatements.find({
+        where: { vendorId: v.id, status: In(['pending', 'partial']) },
+      });
+      const alreadyStatemented = Math.round(openSt.reduce(
+        (a, st) => a + Math.max(0, Number(st.amount) - Number(st.paidAmount)), 0) * 100) / 100;
+      const owed = Math.round((owedTotal - alreadyStatemented) * 100) / 100;
       // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
       if (owed <= 0) { skippedZero++; continue; }
       const existing = await this.commissionStatements.findOne({ where: { vendorId: v.id, period } });

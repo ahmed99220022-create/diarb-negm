@@ -40,6 +40,8 @@ function makeService() {
     deliveries: empty,
     costs: { find: jest.fn(async () => costRows) },
     expenseCats: empty,
+    companyPayments: empty,
+    companies: empty,
   });
   return svc;
 }

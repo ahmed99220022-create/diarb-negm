@@ -398,7 +398,12 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(toComm.status).toBe(200);
     expect(toComm.body.vendor.revenueModel).toBe('commission');
     const detail = await req('GET', `/subscriptions/vendor/${sub.id}/commission`, admin);
-    const expected = Math.round((sub.orderTotal ?? 0) * 10) / 100;
+    // تدقيق التقارير المالية (2026-12-10): لقطة الطلب تغلب النموذج
+    // الحالي (قرار منتج 3 — لا رجعية، نفس finance/report): طلبات
+    // فترة الاشتراك-فقط لا تستحق عمولة بعد التبديل لعمولة؛ العمولة
+    // تبدأ من الطلبات الجديدة بلقطتها. قبل كده كان accrued هنا
+    // يخالف تقرير المالك المالي لنفس الطلبات.
+    const expected = 0;
     expect(Number(detail.body.accrued)).toBeCloseTo(expected, 2);
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
     expect((subs.body.subscribers as any[]).some((r) => r.vendorId === sub.id)).toBe(false);

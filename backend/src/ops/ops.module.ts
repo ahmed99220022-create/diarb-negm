@@ -38,13 +38,13 @@ import { PermissionsGuard, RequirePermissions, effectivePermissions } from '../r
 import { defaultDeliveryFeeOf } from '../delivery-math';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
-import { computeEmployeeCommission, rateAt } from '../employee-commission';
-import { bookingPaymentParts, isSoldBookingStatus } from '../finance/finance-buckets';
+import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
+import { bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus } from '../finance/finance-buckets';
 import type { CommissionRateRow } from '../employee-commission';
 /** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
  *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
  *  النشاط. أي تغيير هناك يجب أن ينعكس هنا. */
-const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet'] as const;
+const APPROVED_REFUND_STATUSES = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'] as const;
 
 function ref(prefix: string) {
   return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -2668,7 +2668,22 @@ export class OpsService {
         );
         const c = computeEmployeeCommission(
           [
-            ...(ordersByVendor.get(v.id) ?? []).map((o) => ({ vendorId: v.id, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
+            // تدقيق 2026-12-10: المنفذ بمبلغ المحصّل فعلًا —
+            // المؤكد غير المدفوع وCOD قبل التسليم صفر، والجزئي
+            // المسترد بلقطة الأصلي ثم يُخصم المسترد مرة واحدة.
+            ...(ordersByVendor.get(v.id) ?? []).map((o) => ({
+              vendorId: v.id, status: o.status, createdAt: o.createdAt,
+              total: isSoldOrderStatus(o.status)
+                ? employeeOrderCollected({
+                  status: o.status, paymentMethod: o.paymentMethod ?? null,
+                  paymentStatus: o.paymentStatus, total: Number(o.total),
+                  subtotal: Number(o.subtotal),
+                  cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+                  originalTotal: refundRows.find((r) => r.orderId === o.id)?.originalTotal != null
+                    ? Number(refundRows.find((r) => r.orderId === o.id)!.originalTotal) : null,
+                })
+                : Number(o.total),
+            })),
             ...bookingRows,
           ],
           (refundsByVendor.get(v.id) ?? []).map((r) => ({ vendorId: v.id, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),

@@ -36,7 +36,7 @@ import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
   bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus,
 } from './finance-buckets';
-import { computeEmployeeCommission } from '../employee-commission';
+import { computeEmployeeCommission, employeeOrderCollected } from '../employee-commission';
 import {
   DEFAULT_EXPENSE_CATEGORIES, UNCATEGORIZED_EXPENSE_NAME,
   expenseReportRange, groupExpensesByCategory,
@@ -352,6 +352,18 @@ export class FinanceService {
     // المتوقع: أحدث اشتراك (غير ملغي/موقوف) لكل تاجر — تاريخ
     // الاستحقاق = endsAt، والمبلغ = سعر الباقة الشهري الحالي.
     const subs = await this.ds.getRepository(Subscription).find({ order: { createdAt: 'ASC' } });
+    // تدقيق 2026-12-10: الاستحقاق القادم من نهاية التغطية المدفوعة
+    // (أبعد periodEnd في دفتر الاشتراك — النموذج المتدحرج) لا من
+    // endsAt صف الاشتراك التقويمي، وإلا ظهر المدفوع مستحقًا بدري.
+    const subPayRows = await this.subPayments.find({ where: { kind: 'subscription' } });
+    const paidUntilByVendor = new Map<string, Date>();
+    for (const p of subPayRows) {
+      if (!p.periodEnd) continue;
+      const d = new Date(p.periodEnd as unknown as string);
+      if (isNaN(d.getTime())) continue;
+      const prev = paidUntilByVendor.get(p.vendorId);
+      if (!prev || d > prev) paidUntilByVendor.set(p.vendorId, d);
+    }
     const planById = new Map((await this.plans.find()).map((p) => [p.id, p]));
     const vendorById = new Map((await this.vendors.find()).map((v) => [v.id, v]));
     const latestByVendor = new Map<string, Subscription>();
@@ -363,7 +375,7 @@ export class FinanceService {
       inputs.push({
         vendorId: s.vendorId,
         vendorName: v?.nameAr ?? s.vendorId,
-        endsAt: s.endsAt,
+        endsAt: paidUntilByVendor.has(s.vendorId) ? dayStr(paidUntilByVendor.get(s.vendorId)!) ?? s.endsAt : s.endsAt,
         status: s.status,
         priceMonthly: plan ? Number(plan.priceMonthly) : null,
       });
@@ -590,9 +602,26 @@ export class FinanceService {
     for (const v of recruited) {
       const rates = ratesByEmp.get(v.recruitedByEmployeeId!) ?? [];
       if (!rates.length) continue;
+      // تدقيق 2026-12-10: أساس عمولة الموظف المحصّل فعلًا (نفس
+      // تقرير العمولات) — غير المدفوع صفر، والجزئي بلقطة الأصلي.
+      const origByOrder = new Map<string, number | null>();
+      for (const r of refundRows) {
+        if (r.orderId && !origByOrder.has(r.orderId)) {
+          origByOrder.set(r.orderId, r.originalTotal != null ? Number(r.originalTotal) : null);
+        }
+      }
       const orderRows = orderList
         .filter((o) => o.vendorId === v.id && isSoldOrderStatus(o.status))
-        .map((o) => ({ vendorId: v.id, total: Number(o.total), status: o.status, createdAt: o.createdAt }));
+        .map((o) => ({
+          vendorId: v.id, status: o.status, createdAt: o.createdAt,
+          total: employeeOrderCollected({
+            status: o.status, paymentMethod: o.paymentMethod ?? null,
+            paymentStatus: o.paymentStatus, total: Number(o.total),
+            subtotal: Number(o.subtotal),
+            cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+            originalTotal: origByOrder.get(o.id) ?? null,
+          }),
+        }));
       const bookingRows = bookings
         .filter((b) => b.vendorId === v.id && isSoldBookingStatus(b.status))
         .flatMap((b) => bookingPaymentParts({
@@ -680,6 +709,10 @@ export class FinanceService {
           subtotal: Number(o.subtotal),
           cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
           approvedRefundAmount: refunds.get(`o:${o.id}`)?.amount ?? 0,
+          // تدقيق 2026-12-10: paid هو المستلم فعلًا (لقطة الأصلي
+          // للجزئي) — بلا اللقطة كان المرتجع الجزئي يُخصم مرتين
+          // من رصيد حساب التاجر (total مقلَّل + returns).
+          paidTotal: refunds.get(`o:${o.id}`)?.originalTotal ?? undefined,
           commissionRate: 0, commissionAccrues: false,
         });
         sales = round2(sales + m.paid);
@@ -867,7 +900,8 @@ export class FinanceService {
           paymentMethod: PAYMENT_METHOD_AR[o.paymentMethod ?? ''] ?? (o.paymentMethod ?? ''),
           status: ORDER_STATUS_AR[o.status] ?? o.status,
           bucket: orderBucket(o.status, refunded),
-          commissionRate: terms.rate, commissionModel: terms.model,
+          // النسبة المعروضة هي اللي اتحسبت بيها العمولة (اللقطة).
+          commissionRate: rate, commissionModel: terms.model,
         });
       }
     }
@@ -971,7 +1005,7 @@ export class FinanceService {
           paymentMethod: PAYMENT_METHOD_AR[b.paymentMethod ?? ''] ?? (b.paymentMethod ?? ''),
           status: BOOKING_STATUS_AR[b.status] ?? b.status,
           bucket: bookingBucket(b.status, refunded),
-          commissionRate: bTerms.rate, commissionModel: bTerms.model,
+          commissionRate: bRate, commissionModel: bTerms.model,
         });
       }
     }
@@ -1039,11 +1073,18 @@ export class FinanceService {
         for (const cp of cpList) {
           if (cp.kind === 'subscription') {
             subscriptionTotal = round2(subscriptionTotal + Number(cp.amount));
+          } else {
+            // عمولة شركة مسددة تدخل commissionSettled زي عمولة التاجر.
+            commissionSettledTotal = round2(commissionSettledTotal + Number(cp.amount));
           }
           lines.push({
             paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0,
             gross: round2(Number(cp.amount)), netSales: 0,
-            kind: 'subscription', no: `DCP-${cp.id.slice(0, 8)}`,
+            // تدقيق 2026-12-10: عمولة الشركة نوعها commission ولها
+            // subKind — كانت تُحسب في عمود «اشتراك» بـ byVendor/
+            // bySection فتخالف totals.subscription.
+            kind: cp.kind === 'commission' ? 'commission' : 'subscription', subKind: cp.kind,
+            no: `DCP-${cp.id.slice(0, 8)}`,
             date: dayStr(cp.paidAt) ?? '', time: timeStr(cp.paidAt),
             item: cp.kind === 'commission'
               ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? 'شركة توصيل'}`
@@ -1422,7 +1463,12 @@ export class FinanceService {
             sold: 0, amount: 0,
           };
           row.sold += Number(it.quantity ?? 0);
-          row.amount = round2(row.amount + Number(it.total ?? 0));
+          // تدقيق 2026-12-10: مبلغ المنتج بعد توزيع خصم الطلب
+          // (كوبون) تناسبيًا — قبل كده كان بسعر قبل الخصم فيزيد
+          // عن المدفوع فعلًا. total/subtotal = نسبة ما دُفع.
+          const sub = Number(o?.subtotal ?? 0);
+          const netFactor = sub > 0 ? Math.min(1, Number(o?.total ?? 0) / sub) : 1;
+          row.amount = round2(row.amount + Number(it.total ?? 0) * netFactor);
           byProductMap.set(it.productId, row);
         }
       }
@@ -1710,12 +1756,16 @@ export class FinanceService {
     // التحصيل النقدي عند التسليم (COD الموصَّل — لا إيصال له، فلا يظهر في صفوف الإيصالات).
     if (scope.kind !== 'courier') {
       const codWhere: Record<string, unknown>[] = [];
-      if (scope.vendorIds) {
-        for (const id of scope.vendorIds) codWhere.push({ vendorId: id, paymentMethod: 'cash_on_delivery', status: 'delivered' });
-      } else if (scope.kind === 'customer' && scope.customerId) {
-        codWhere.push({ userId: scope.customerId, paymentMethod: 'cash_on_delivery', status: 'delivered' });
-      } else {
-        codWhere.push({ paymentMethod: 'cash_on_delivery', status: 'delivered' });
+      // تدقيق 2026-12-10: النقدي في الموقع (cash_on_site) تحصيل
+      // كاش زي COD بالظبط — كان غائبًا من الدفتر والتدفق النقدي.
+      for (const pm of ['cash_on_delivery', 'cash_on_site']) {
+        if (scope.vendorIds) {
+          for (const id of scope.vendorIds) codWhere.push({ vendorId: id, paymentMethod: pm, status: 'delivered' });
+        } else if (scope.kind === 'customer' && scope.customerId) {
+          codWhere.push({ userId: scope.customerId, paymentMethod: pm, status: 'delivered' });
+        } else {
+          codWhere.push({ paymentMethod: pm, status: 'delivered' });
+        }
       }
       const codList = await this.orders.find({ where: codWhere as never, order: { updatedAt: 'DESC' } });
       const dIds = codList.map((o) => o.id);
@@ -1732,6 +1782,60 @@ export class FinanceService {
           label: `تحصيل نقدي عند التسليم — ${o.orderNumber}`,
           amount: round2(Number(o.total)), direction: 'in',
           ref: o.orderNumber, actorName: null,
+        });
+      }
+    }
+
+    // تدقيق 2026-12-10: تحصيل كاش الحجوزات (كله-كاش أو باقي كاش
+    // عند الحضور) لا إيصال له — confirmCashBooking لا يكتب إيصالًا،
+    // فكان غائبًا من الدفتر والتدفق النقدي رغم إنه داخل في paid.
+    // المبلغ هو paidCashAmount المتتبع، والتاريخ balancePaidAt
+    // (دفع الباقي) وإلا paidAt.
+    if (scope.kind !== 'courier') {
+      const bkWhere: Record<string, unknown>[] = [];
+      if (scope.vendorIds) {
+        for (const id of scope.vendorIds) bkWhere.push({ vendorId: id });
+      } else if (scope.kind === 'customer' && scope.customerId) {
+        bkWhere.push({ userId: scope.customerId });
+      } else {
+        bkWhere.push({});
+      }
+      const bkList = await this.bookings.find({ where: bkWhere as never, order: { paidAt: 'DESC' } });
+      for (const b of bkList) {
+        const cash = round2(Number(b.paidCashAmount ?? 0));
+        if (!(cash > 0) || b.status === 'cancelled') continue;
+        const at = b.balancePaidAt ?? b.paidAt ?? b.createdAt;
+        if (!inRange(at)) continue;
+        push({
+          id: b.id, vendorId: b.vendorId ?? null,
+          date: dayStr(at) ?? '', time: timeStr(at), kind: 'order',
+          label: `تحصيل نقدي حجز — ${b.bookingNumber}`,
+          amount: cash, direction: 'in',
+          ref: b.bookingNumber, actorName: null,
+        });
+      }
+    }
+
+    // تدقيق 2026-12-10: مدفوعات شركات التوصيل (اشتراك/عمولة) مال
+    // داخل للمنصة — كانت في تقرير المالك وغائبة من الدفتر والتدفق.
+    if (scope.kind === 'all') {
+      const cpList = await this.companyPayments.find({ order: { paidAt: 'DESC' } });
+      const cpCompanyIds = [...new Set(cpList.map((x) => x.companyId))];
+      const cpCompanies = cpCompanyIds.length
+        ? await this.companies.find({ where: cpCompanyIds.map((id) => ({ id })) })
+        : [];
+      const cpNameById = new Map(cpCompanies.map((c) => [c.id, c.name]));
+      for (const cp of cpList) {
+        if (!inRange(cp.paidAt)) continue;
+        push({
+          id: cp.id, vendorId: null,
+          date: dayStr(cp.paidAt) ?? '', time: timeStr(cp.paidAt),
+          kind: cp.kind === 'commission' ? 'commission' : 'subscription',
+          label: cp.kind === 'commission'
+            ? `عمولة شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`
+            : `اشتراك شركة توصيل — ${cpNameById.get(cp.companyId) ?? ''}`,
+          amount: round2(Number(cp.amount)), direction: 'in',
+          ref: cpNameById.get(cp.companyId) ?? null, actorName: null,
         });
       }
     }
@@ -3055,9 +3159,19 @@ export class FinanceService {
 
     // ---- 4) استردادات معلّقة (وعليه — التاجر مدين للعميل) ----
     const pendingRefunds = await this.refunds.find({
-      where: { status: In(['pending', 'approved', 'cash_pending_admin']) },
+      where: { status: In(['pending', 'approved', 'cash_pending_admin', 'disputed']) },
       order: { createdAt: 'ASC' },
     });
+    // تدقيق 2026-12-10: مبلغ المعتمد هو المتبقي في المحفظة
+    // (مجموع wallet_ledger للطلب) لا مبلغ الطلب كله — المسدّد
+    // جزئيًا/كليًا كان يظهر بكامل مبلغه في المستحقات.
+    const walletSums: { refundRequestId: string; s: string }[] = pendingRefunds.length
+      ? await this.ds.query(
+        `SELECT "refundRequestId", SUM(amount) AS s FROM wallet_ledger WHERE "refundRequestId" = ANY($1) GROUP BY "refundRequestId"`,
+        [pendingRefunds.map((r) => r.id)],
+      )
+      : [];
+    const remainingByRefund = new Map(walletSums.map((w) => [w.refundRequestId, round2(Number(w.s ?? 0))]));
     if (pendingRefunds.length && scope.kind !== 'courier') {
       const custIds = [...new Set(pendingRefunds.map((r) => r.userId))];
       const names = await userName(custIds);
@@ -3072,7 +3186,10 @@ export class FinanceService {
           vendorName: r.vendorName ?? v?.nameAr ?? null,
           customerId: r.userId, customerName: names.get(r.userId) ?? null,
           kind: r.kind, orderNumber: r.orderNumber ?? null,
-          bookingNumber: r.bookingNumber ?? null, amount: Number(r.amount),
+          bookingNumber: r.bookingNumber ?? null,
+          amount: r.status === 'pending'
+            ? Number(r.amount)
+            : Math.max(0, remainingByRefund.get(r.id) ?? Number(r.amount)),
           status: r.status, ruleLabelAr: r.ruleLabelAr ?? null,
           proofImageUrl: r.proofImageUrl ?? null, proofNote: r.proofNote ?? null,
           createdAt: r.createdAt, today,
@@ -3105,16 +3222,19 @@ export class FinanceService {
         : meEmployee ? employeeIds.filter((id) => id === meEmployee.id) : [];
       if (recruited.length && visibleEmployees.length) {
         const vendorIds = recruited.map((v) => v.id);
-        const soldOrders: { vendorId: string; total: string; status: string; createdAt: Date }[] =
-          await this.ds.query(
-            `SELECT "vendorId", total, status, "createdAt" FROM orders WHERE "vendorId" = ANY($1) AND status IN ('confirmed','preparing','with_courier','on_way','delivered')`,
-            [vendorIds],
-          );
-        const approvedRefunds: { vendorId: string; amount: string; reviewedAt: Date | null; createdAt: Date }[] =
-          await this.ds.query(
-            `SELECT "vendorId", amount, "reviewedAt", "createdAt" FROM refund_requests WHERE "vendorId" = ANY($1) AND status IN ('approved','cash_pending_admin','settled_cash','settled_wallet')`,
-            [vendorIds],
-          );
+        // تدقيق 2026-12-10: نفس أساس تقرير العمولات — محصّل
+        // الطلبات (بلقطة الجزئي) + أجزاء دفع الحجوزات المباعة،
+        // وحالات الاسترداد المعتمدة كاملة زي finance.
+        const soldOrderRows = await this.orders.find({
+          where: vendorIds.map((id) => ({ vendorId: id })),
+        });
+        const soldBookingRows = await this.bookings.find({
+          where: vendorIds.map((id) => ({ vendorId: id })),
+        });
+        const approvedRefundRows = await this.refunds.createQueryBuilder('r')
+          .where('r."vendorId" IN (:...vids)', { vids: vendorIds })
+          .andWhere('r.status IN (:...st)', { st: [...APPROVED_REFUND_STATUSES] })
+          .getMany();
         const empRows = await this.employees.find({ where: visibleEmployees.map((id) => ({ id })) });
         const empUserNames = await userName(empRows.map((e) => e.userId));
         const vendorNames = new Map(vendorById.size
@@ -3133,9 +3253,31 @@ export class FinanceService {
             employeeName: emp ? (empUserNames.get(emp.userId) ?? emp.jobTitle) : null,
             rates: ratesRows.filter((r) => r.employeeId === empId)
               .map((r) => ({ ratePercent: Number(r.ratePercent), effectiveFrom: r.effectiveFrom })),
-            orders: soldOrders.filter((o) => myVendors.includes(o.vendorId))
-              .map((o) => ({ vendorId: o.vendorId, total: Number(o.total), status: o.status, createdAt: o.createdAt })),
-            refunds: approvedRefunds.filter((r) => myVendors.includes(r.vendorId))
+            orders: [
+              ...soldOrderRows.filter((o) => o.vendorId && myVendors.includes(o.vendorId) && isSoldOrderStatus(o.status))
+                .map((o) => ({
+                  vendorId: o.vendorId!, status: o.status, createdAt: o.createdAt,
+                  total: employeeOrderCollected({
+                    status: o.status, paymentMethod: o.paymentMethod ?? null,
+                    paymentStatus: o.paymentStatus, total: Number(o.total),
+                    subtotal: Number(o.subtotal),
+                    cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
+                    originalTotal: approvedRefundRows.find((r) => r.orderId === o.id)?.originalTotal != null
+                      ? Number(approvedRefundRows.find((r) => r.orderId === o.id)!.originalTotal) : null,
+                  }),
+                })),
+              ...soldBookingRows.filter((b) => b.vendorId && myVendors.includes(b.vendorId) && isSoldBookingStatus(b.status))
+                .flatMap((b) => bookingPaymentParts({
+                  paidAmount: Number(b.paidAmount ?? 0),
+                  paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
+                  paidCashAmount: Number(b.paidCashAmount ?? 0),
+                  paidAt: b.paidAt ?? null, balancePaidAt: b.balancePaidAt ?? null,
+                }).map((part) => ({
+                  vendorId: b.vendorId!, total: part.amount, status: 'delivered',
+                  createdAt: part.at ?? b.paidAt ?? b.createdAt,
+                }))),
+            ],
+            refunds: approvedRefundRows.filter((r) => myVendors.includes(r.vendorId))
               .map((r) => ({ vendorId: r.vendorId, amount: Number(r.amount), at: r.reviewedAt ?? r.createdAt })),
             paidPeriods: paidRows.filter((p) => p.employeeId === empId)
               .map((p) => ({ fromDate: p.fromDate, toDate: p.toDate })),
