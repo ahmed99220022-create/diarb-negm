@@ -1155,14 +1155,14 @@ var S = null;
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
-/* R52 — build stamp: '2677b4a' is replaced with the short commit sha
+/* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
    at deploy time (tools/stamp-version.sh) and the same value is published
    in version.json, so a tab running an older deploy can detect the newer
    one (live R51 re-check 2026-12-05 ran a stale tab: the wrong-code toast
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '2677b4a';
+var DN_BUILD = '__DN_BUILD__';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -2416,7 +2416,7 @@ function notifyNewVersion(){
 }
 function checkAppVersion(){
   try{
-    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '2677b4a') return;
+    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '__DN_BUILD__') return;
     if(typeof fetch !== 'function') return;
     fetch('version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
       if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
@@ -6684,7 +6684,12 @@ function adminSettings(){
     + '<div class="form-grid"><div class="field"><label for="wa-number">رقم الإرسال (واتساب بيزنس)</label><input id="wa-number" type="text" inputmode="tel" value="'+esc(__waNum)+'" /></div></div>'
     + '<div class="form-actions" style="gap:8px"><button class="btn btn-green" id="wa-btn-enable" onclick="waEnable()">تفعيل</button><button class="btn" id="wa-btn-disable" onclick="waDisable()">عدم تفعيل</button><button class="btn" onclick="waSaveNumber()">حفظ الرقم</button>'+((__wa && !__wa.connected) ? '<button class="btn" onclick="waCheckConnection()">تحقق من الربط</button>' : '')+'</div>'
     + (__waCheck ? '<div style="margin-top:12px"><b class="small">جاهزية التفعيل:</b>'+__waCheck+'</div>' : '')
-    + '<p class="small muted" style="margin:10px 0 0">أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
+    + ((__wa && !__wa.connected && __wa.webhookUrl) ? '<div style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px"><b class="small">بيانات الربط في Meta (تلصق مرة واحدة في WhatsApp Manager):</b>'
+      + '<div class="small" style="margin-top:6px">رابط الـ webhook: <code dir="ltr">'+esc(__wa.webhookUrl)+'</code> <button class="btn btn-ghost btn-sm" onclick="waCopyWebhook()">نسخ</button></div>'
+      + (__wa.verifyToken ? '<div class="small" style="margin-top:4px">توكن التحقق: <code dir="ltr">'+esc(__wa.verifyToken)+'</code> <button class="btn btn-ghost btn-sm" onclick="waCopyVerifyToken()">نسخ</button></div>' : '')
+      + (__wa.activationUrl ? '<div style="margin-top:8px"><button class="btn" onclick="waOpenActivation()">فتح صفحة التفعيل في Meta</button></div>' : '')
+      + '</div>' : '')
+    + '<p class="small muted" style="margin:10px 0 0">اكتب الرقم واضغط «تفعيل» — الرقم بيتحفظ تلقائيًا مع الضغطة. أول ضغطة «تفعيل» قبل الربط بتفتح صفحة التفعيل (Meta) جاهزة على التأكيد بس — الرقم والقوالب والـ webhook مجهزة مقدّم. التكلفة على سعر Meta لمصر: رسالة المعاملة ~0.19 ج، وأول 1,000 رسالة خدمة شهريًا مجانًا.</p></section>';
   return h;
 }
 /* R35 (S12-D-02): the local city form is gone — the single
@@ -6714,23 +6719,43 @@ function waRefreshStatus(){
   if(typeof apiGet !== 'function') return;
   apiGet('/admin/whatsapp/status').then(function(st){ if(typeof W4 !== 'undefined' && W4) W4.waStatus = st; try{ render(); }catch(e){} }).catch(function(){ toast('ماقدرناش نحمّل حالة واتساب.', true); });
 }
+/* «اكتب الرقم واضغط تفعيل»: الرقم من الحقل يتحفظ أولًا لو اتغيّر،
+   وبعدها تتم ضغطة التفعيل — ضغطة واحدة تكفي، بلا زر «حفظ الرقم»
+   منفصل قبلها. */
 function waEnable(){
   if(guardOwnerOnly('تفعيل تنبيهات واتساب')) return;
   if(window.__waBusy) return; window.__waBusy = true;
-  apiPost('/admin/whatsapp/enable', {}).then(function(res){
-    window.__waBusy = false;
-    if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
-    if(res && res.needsConnection && res.activationUrl){
-      window.open(res.activationUrl, '_blank');
-      toast('الربط مع Meta لسه متعملش — اتفتحت صفحة التفعيل جاهزة على التأكيد. بعد ما تخلص الربط اضغط «تحقق من الربط» وبعدها «تفعيل».');
-    } else {
-      toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
-    }
-    try{ render(); }catch(e){}
-  }).catch(function(){
-    window.__waBusy = false;
-    toast('ماقدرناش نتفعيل واتساب — حاول تاني.', true);
-  });
+  var el = document.getElementById('wa-number');
+  var num = el ? String(el.value || '').replace(/[^0-9+]/g, '') : '';
+  var saved = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.senderNumber) ? String(W4.waStatus.senderNumber) : '';
+  function doEnable(){
+    apiPost('/admin/whatsapp/enable', {}).then(function(res){
+      window.__waBusy = false;
+      if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+      if(res && res.needsConnection && res.activationUrl){
+        window.open(res.activationUrl, '_blank');
+        toast('الربط مع Meta لسه متعملش — اتفتحت صفحة التفعيل جاهزة على التأكيد. بعد ما تخلص الربط اضغط «تحقق من الربط» وبعدها «تفعيل».');
+      } else {
+        toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
+      }
+      try{ render(); }catch(e){}
+    }).catch(function(){
+      window.__waBusy = false;
+      toast('ماقدرناش نتفعيل واتساب — حاول تاني.', true);
+    });
+  }
+  if(num && num !== saved){
+    if(!/^01[0-9]{9}$/.test(num)){ window.__waBusy = false; toast('أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01) قبل التفعيل.', true); return; }
+    apiPost('/admin/whatsapp/sender-number', {number: num}).then(function(res){
+      if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
+      doEnable();
+    }).catch(function(){
+      window.__waBusy = false;
+      toast('ماقدرناش نحفظ الرقم — حاول تاني.', true);
+    });
+  } else {
+    doEnable();
+  }
 }
 function waDisable(){
   if(guardOwnerOnly('عدم تفعيل تنبيهات واتساب')) return;
@@ -6769,6 +6794,23 @@ function waCheckConnection(){
     else toast('الربط لسه متعملش — كمّل صفحة التفعيل الأول.', true);
     try{ render(); }catch(e){}
   }).catch(function(){ toast('ماقدرناش نتحقق من الربط.', true); });
+}
+/* بيانات الربط في Meta: نسخ رابط الـ webhook وتوكن التحقق، وفتح
+   صفحة التفعيل — كلها من الحالة المحفوظة، بلا تمرير قيم في HTML. */
+function waOpenActivation(){
+  var u = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.activationUrl) ? W4.waStatus.activationUrl : '';
+  if(!u){ toast('مفيش صفحة تفعيل متاحة دلوقتي.', true); return; }
+  window.open(u, '_blank');
+}
+function waCopyWebhook(){
+  var u = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.webhookUrl) ? W4.waStatus.webhookUrl : '';
+  if(!u) return;
+  if(typeof copyText === 'function') copyText(u); else toast(u, false);
+}
+function waCopyVerifyToken(){
+  var t = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.verifyToken) ? W4.waStatus.verifyToken : '';
+  if(!t) return;
+  if(typeof copyText === 'function') copyText(t); else toast(t, false);
 }
 function adminDash(){
   /* D-12: إعادة إطلاق أي مزامنة عالقة (عدّادات «…») — بحد أقصى مرة كل 15 ثانية لكل مصدر */
@@ -40879,10 +40921,11 @@ function w14ReportsDetailsHTML(r){
     orders: Number(t.orders != null ? t.orders : (r ? (r.ordersTotal || 0) : 0)) || 0,
     revenue: Number(t.revenue || 0) || 0,
     commissions: Number(t.commissions || 0) || 0,
-    refunds: Number(t.refunds || 0) || 0
+    refunds: Number(t.refunds || 0) || 0,
+    pendingOwed: Number(t.pendingOwed || 0) || 0
   };
   var h = '<div class="sec-head" style="margin-top:16px"><h2>التفاصيل حسب النشاط وصاحبه</h2><span class="line"></span></div>'
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>نموذج الإيراد</th><th>الحجوزات</th><th>الطلبات</th><th>الإيرادات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th></tr></thead><tbody>';
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>اسم النشاط</th><th>صاحب النشاط</th><th>القسم</th><th>نموذج الإيراد</th><th>الحجوزات</th><th>الطلبات</th><th>إجمالي قيمة الطلبات (ج.م)</th><th>العمولات (ج.م)</th><th>الاستردادات (ج.م)</th><th>مستحق معلّق (ج.م)</th></tr></thead><tbody>';
   rows.forEach(function(row){
     var vName = row.vendorName || '';
     var oName = row.ownerName || '';
@@ -40892,10 +40935,11 @@ function w14ReportsDetailsHTML(r){
     if(!oName && bb){ try{ oName = (typeof w4BizOwnerName === 'function') ? (w4BizOwnerName(bb) || '') : ''; }catch(e){} }
     var actName = row.categoryName || w4CatName(w4LocalCat(row.category || ''));
     var oTitle = row.ownerTitle || (bb ? w4VendorTitleFor(bb) : null);
-    h += '<tr><td>' + w14RowTitle(vName || 'نشاط غير معروف', actName, '') + '</td><td>' + (oTitle ? esc(oTitle) + ' ' + esc(oName) : esc(oName || '—')) + '</td><td>' + esc(actName) + '</td><td>' + revModelLabel(row.revenueModel || (bb ? bizRevenueModel(bb) : 'subscription')) + '</td><td>' + fmt(row.bookings || 0) + '</td><td>' + fmt(row.orders || 0) + '</td><td>' + egp(Number(row.revenue || 0) || 0) + '</td><td>' + egp(Number(row.commissions || 0) || 0) + '</td><td>' + egp(Number(row.refunds || 0) || 0) + '</td></tr>';
+    h += '<tr><td>' + w14RowTitle(vName || 'نشاط غير معروف', actName, '') + '</td><td>' + (oTitle ? esc(oTitle) + ' ' + esc(oName) : esc(oName || '—')) + '</td><td>' + esc(actName) + '</td><td>' + revModelLabel(row.revenueModel || (bb ? bizRevenueModel(bb) : 'subscription')) + '</td><td>' + fmt(row.bookings || 0) + '</td><td>' + fmt(row.orders || 0) + '</td><td>' + egp(Number(row.revenue || 0) || 0) + '</td><td>' + egp(Number(row.commissions || 0) || 0) + '</td><td>' + egp(Number(row.refunds || 0) || 0) + '</td><td>' + egp(Number(row.pendingOwed || 0) || 0) + '</td></tr>';
   });
-  h += '</tbody><tfoot><tr><td colspan="4"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td></tr></tfoot></table></div>';
+  h += '</tbody><tfoot><tr><td colspan="4"><b>الإجمالي (TOTAL)</b></td><td><b>' + fmt(tot.bookings) + '</b></td><td><b>' + fmt(tot.orders) + '</b></td><td><b>' + egp(tot.revenue) + '</b></td><td><b>' + egp(tot.commissions) + '</b></td><td><b>' + egp(tot.refunds) + '</b></td><td><b>' + egp(tot.pendingOwed) + '</b></td></tr></tfoot></table></div>';
   (function(){ var _c = {subscription: 0, commission: 0, both: 0}; rows.forEach(function(_rw){ var _bb2 = null; try{ if(_rw.vendorId) _bb2 = bizOf(_rw.vendorId); }catch(e){} var _mm = revNormModel(_rw.revenueModel || (_bb2 ? bizRevenueModel(_bb2) : 'subscription')); _c[_mm] = (_c[_mm] || 0) + 1; }); h += '<p class="small muted" style="margin:8px 0 0">حسب نموذج الإيراد: اشتراك بس <b>' + _c.subscription + '</b> نشاط — عمولة بس <b>' + _c.commission + '</b> — الاتنين <b>' + _c.both + '</b>.</p>'; })();
+  h += '<p class="small muted" style="margin:8px 0 0">«إجمالي قيمة الطلبات» هو قيمة الطلبات والحجوزات غير الملغاة بما فيها غير المدفوعة — الإيراد القانوني هو المدفوع فقط (بطاقات المدفوع في تقرير الإيراد). «مستحق معلّق» طلبات استرداد لسه بلا قرار — سطر مستقل، غير محسوبة في المستردات.</p>';
   if(!rows.length) h += '<div class="empty" style="margin-top:10px">لا توجد بيانات مطابقة للفلاتر</div>';
   return h;
 }
