@@ -189,17 +189,23 @@ export function feeChangeNoopError(input: {
 
 export function mergeFeeChangeTerms(input: {
   base: { amountMonthly: number; commissionPercent: number };
-  dto: { amountMonthly?: number | null; commissionPercent?: number | null };
+  dto: { amountMonthly?: number | string | null; commissionPercent?: number | string | null };
   subscriptionAccrues: boolean;
   commissionAccrues: boolean;
 }): { amountMonthly: number; commissionPercent: number } {
+  // R4-D501 (تأكيد فريق المال): "" كالغياب تمامًا — Number('')
+  // صفر، فكان الحقلان "" يصفّران الرسوم صامتًا في pendingTerms
+  // 0/0. الأنواع الفاسدة (boolean/array/object) تمر NaN فيرفضها
+  // المستدعي عربيًا ولا تتحول أرقامًا صامتة (Number(true)=1).
+  const component = (raw: unknown, baseValue: number): number => {
+    if (raw === undefined || raw === null) return Number(baseValue ?? 0);
+    if (typeof raw === 'string' && raw.trim() === '') return Number(baseValue ?? 0);
+    if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
+    return Number(raw);
+  };
   const amountMonthly = !input.subscriptionAccrues ? 0
-    : input.dto.amountMonthly === undefined || input.dto.amountMonthly === null
-      ? Number(input.base.amountMonthly ?? 0)
-      : Number(input.dto.amountMonthly);
+    : component(input.dto.amountMonthly, input.base.amountMonthly);
   const commissionPercent = !input.commissionAccrues ? 0
-    : input.dto.commissionPercent === undefined || input.dto.commissionPercent === null
-      ? Number(input.base.commissionPercent ?? 0)
-      : Number(input.dto.commissionPercent);
+    : component(input.dto.commissionPercent, input.base.commissionPercent);
   return { amountMonthly, commissionPercent };
 }

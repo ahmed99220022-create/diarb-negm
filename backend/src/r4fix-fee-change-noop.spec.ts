@@ -105,6 +105,33 @@ describe('R4-D501 change-fees بلا تغيير مرفوض بلا أثر', () =>
     expect(feeChangeNoopError({ base, ...both, merged })).toBeNull();
   });
 
+  it('صيغ الفراغ كلها كالغياب: "" ومسافات لا تصفّر صامتًا (تأكيد فريق المال)', () => {
+    const base = { amountMonthly: 400, commissionPercent: 10 };
+    for (const dto of [
+      { amountMonthly: '', commissionPercent: '' },
+      { amountMonthly: '  ', commissionPercent: '' },
+      { amountMonthly: '', commissionPercent: 10 },
+      { amountMonthly: 400, commissionPercent: '' },
+    ]) {
+      const merged = mergeFeeChangeTerms({
+        base, dto, subscriptionAccrues: true, commissionAccrues: true,
+      });
+      expect(merged).toEqual(base); // never 0/0 silent zeroing
+      expect(feeChangeNoopError({ base, ...both, merged }))
+        .toContain('مفيش تغيير في الرسوم');
+    }
+    // One empty + one real change: empty keeps its base component.
+    expect(mergeFeeChangeTerms({
+      base, dto: { amountMonthly: '', commissionPercent: 20 },
+      subscriptionAccrues: true, commissionAccrues: true,
+    })).toEqual({ amountMonthly: 400, commissionPercent: 20 });
+    // Corrupt types pass as NaN for the caller's Arabic rejection.
+    expect(Number.isNaN(mergeFeeChangeTerms({
+      base, dto: { amountMonthly: true as never },
+      subscriptionAccrues: true, commissionAccrues: true,
+    }).amountMonthly)).toBe(true);
+  });
+
   it('الواجهة تمنع الحقلين فاضيين قبل الإرسال', () => {
     const html = readFileSync(
       join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');

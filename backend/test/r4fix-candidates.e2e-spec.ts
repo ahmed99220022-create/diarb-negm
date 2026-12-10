@@ -139,6 +139,18 @@ describe('R4 fix candidates D501/D502/D101', () => {
       expect(String(r.body?.message ?? '')).toContain('مفيش تغيير في الرسوم');
     }
 
+    // Every empty shape (money-team confirmation): both null and
+    // both "" — "" used to zero the fees silently into 0/0 pending.
+    for (const payload of [
+      { amountMonthly: null, commissionPercent: null, effectiveDate: eff },
+      { amountMonthly: '', commissionPercent: '', effectiveDate: eff },
+      { amountMonthly: '', commissionPercent: 10, effectiveDate: eff },
+    ]) {
+      const r = await req('POST', `/subscriptions/vendor/${vendor.vendorId}/change-fees`, admin, payload);
+      expect(r.status).toBe(400);
+      expect(String(r.body?.message ?? '')).toContain('مفيش تغيير في الرسوم');
+    }
+
     const act = await req('GET', `/subscriptions/vendor/${vendor.vendorId}/activation`, admin);
     expect(act.body.pendingTerms ?? null).toBeNull();
     expect(act.body.activationState).toBe('active');
