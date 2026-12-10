@@ -1543,6 +1543,31 @@ export class AdminService {
 
   // ---- delivery fees (fixed per place) ----
   listFees() { return this.fees.find({ order: { placeName: 'ASC' } }); }
+  /** Fix round 32 (orders-deep, D5) — same-zone tier rows are ONE tier:
+   *  the seed carries two z-city rows («داخل مدينة ديرب نجم» and
+   *  «ديرب نجم») and the owner's zone UI edits the one named by the
+   *  zone (zoneName('z-city') = «داخل مدينة ديرب نجم»), while quotes
+   *  and orders for the plain city name match the OTHER row — so a fee
+   *  the owner just raised stayed 15 on the confirmation dialog while
+   *  the cart fee table showed 20. A fee write to any tier row now
+   *  moves every row sharing its effective zone to the same fee, so
+   *  the tier can never diverge again. Village rows carry no zone link
+   *  (each village prices alone) and are never synced; legacy tier rows
+   *  whose zoneId was never stamped match by their placeType-derived
+   *  zone instead. */
+  private async syncTierFee(row: DeliveryFee): Promise<void> {
+    const zone = row.zoneId ?? zoneIdFromPlaceType(row.placeType);
+    if (!zone) return;
+    const all = await this.fees.find();
+    for (const p of all) {
+      if (p.id === row.id) continue;
+      const pz = p.zoneId ?? zoneIdFromPlaceType(p.placeType);
+      if (pz === zone && Number(p.fee) !== Number(row.fee)) {
+        p.fee = row.fee;
+        await this.fees.save(p);
+      }
+    }
+  }
   /** Fix round 14 (note 10): the per-village table is set by PLACE NAME
    *  — creating a row for a village that already has one UPDATES its fee
    *  instead of exploding on the unique index (the owner edits one
@@ -1563,6 +1588,8 @@ export class AdminService {
       if (dto.zoneId !== undefined) existing.zoneId = dto.zoneId;
       if (dto.etaMin !== undefined) existing.etaMin = dto.etaMin;
       const saved = await this.fees.save(existing);
+      // Fix round 32 (D5): a tier fee write moves the whole tier.
+      await this.syncTierFee(saved);
       // Zone-to-zone (2026-12-08): a tier-row edit is a city → zone
       // price edit — the (z-city → zone) matrix cell follows it.
       await this.syncTierToCityCell(saved);
@@ -1572,6 +1599,8 @@ export class AdminService {
     // R35 (S12/F-D6): explicit zone link from the admin-chosen type.
     row.zoneId = zoneIdFromPlaceType(dto.placeType);
     const savedRow = await this.fees.save(row);
+    // Fix round 32 (D5): a tier fee write moves the whole tier.
+    await this.syncTierFee(savedRow);
     await this.syncTierToCityCell(savedRow);
     return savedRow;
   }
@@ -1586,6 +1615,10 @@ export class AdminService {
     // R35 (S12/F-D6): a type change re-derives the explicit zone link.
     if (dto.placeType !== undefined) f.zoneId = zoneIdFromPlaceType(dto.placeType);
     const savedFee = await this.fees.save(f);
+    // Fix round 32 (D5): a tier fee write moves the whole tier — the
+    // owner's zone edit must reach every same-zone row, or quotes for
+    // the plain city name keep the stale fee.
+    if (dto.fee !== undefined) await this.syncTierFee(savedFee);
     // Zone-to-zone (2026-12-08): see createFee — a tier-row edit moves
     // the (z-city → zone) matrix cell with it.
     await this.syncTierToCityCell(savedFee);
