@@ -142,3 +142,35 @@ describe('R3-D502 — commForOrder يطابق مستحق الخادم', () => {
     expect(HTML).toContain('commForOrder(o)>0');
   });
 });
+
+describe('R3-D503 — بصمة idempotency في الواجهة تشمل المحتوى كاملًا', () => {
+  it('checkout: عنوان/مكان/ملاحظات/هاتف/كوبون داخل البصمة', () => {
+    expect(HTML).toContain('var _couponForThis =');
+    expect(HTML).toContain("isPickup ? '' : (serverAddrId || '')");
+    expect(HTML).toContain("isPickup ? '' : (place || '')");
+    expect(HTML).toContain('_notes, delPh || \'\', _couponForThis');
+    expect(HTML).toContain(
+      "idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)");
+    // الكوبون الذي سيحمله الطلب نفسه يُرسل (لا كوبون السلة العام).
+    expect(HTML).toContain('body.couponCode = _couponForThis;');
+  });
+  it('روشتة/دواء/طلب مفتوح: العنوان والهاتف داخل البصمة', () => {
+    expect(HTML).toContain("dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || ''");
+    expect(HTML).toContain(
+      "dnIdemKey('med', [m.biz, m.id, method, place || '', serverAddrId || '']");
+    expect(HTML).toContain(
+      "dnIdemKey('open-request', [text, shop, addressId || '', phone || '']");
+  });
+  it('dnIdemKey: بصمة مختلفة = مفتاح جديد، ونفسها = نفس المفتاح', () => {
+    const factory = new Function('window',
+      `${extractFn('dnNewIdemKey')}\n${extractFn('dnIdemKey')}\n`
+      + `${extractFn('dnIdemClear')}; return { dnIdemKey, dnIdemClear };`);
+    const { dnIdemKey, dnIdemClear } = factory({});
+    const k1 = dnIdemKey('checkout:b1', 'fp-a');
+    expect(dnIdemKey('checkout:b1', 'fp-a')).toBe(k1);
+    const k2 = dnIdemKey('checkout:b1', 'fp-b');
+    expect(k2).not.toBe(k1);
+    dnIdemClear('checkout:b1');
+    expect(dnIdemKey('checkout:b1', 'fp-b')).not.toBe(k2);
+  });
+});

@@ -52,6 +52,11 @@ import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, realPhone, isolateLtrAr, dayStr } from '../common';
+import {
+  orderIdempotencyFingerprint, openRequestIdempotencyFingerprint,
+  legacyOrderMatchesContent, legacyOpenRequestMatchesContent,
+  IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR,
+} from '../order-idempotency';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
@@ -2362,6 +2367,8 @@ export class CommerceService {
     const fullAddress = this.formatDeliveryAddress(address ?? null) ?? null;
     return {
       ...o,
+      // R3-D503: بصمة محتوى idempotency داخلية — لا تخرج في أي قراءة.
+      idempotencyFingerprint: undefined,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
       // (nested `value` object) on read into flat bank fields.
       vendorPaymentDetail: this.normalizeStoredPaymentDetail((o as any).vendorPaymentDetail),
@@ -2554,14 +2561,38 @@ export class CommerceService {
     }
     return key;
   }
-  /** R2-OBS-DOUBLE-SUBMIT — طلب سابق بنفس مفتاح نية الشراء لنفس
-   *  العميل، إن وجد. إعادة استخدام المفتاح لنشاط مختلف ليست
-   *  إعادة إرسال بل خطأ عميل: 409 عربي صريح ولا طلب جديد. */
-  private async priorOrderByIdempotencyKey(userId: string, key: string, vendorId: string | null) {
+  /** R3-D503 — نفس المفتاح بمحتوى مختلف ليس إعادة إرسال: 409
+   *  عربي صريح يطلب محاولة جديدة، بدل رجوع الأصلي بصمت. البصمة
+   *  المحفوظة وقت الإنشاء هي الحكم؛ طلب قديم بلا بصمة تُقارن
+   *  حقوله المخزنة عبر legacyMatch. */
+  private async assertIdempotencyContent(
+    prior: Order, fingerprint: string,
+    legacyMatch: (prior: Order) => Promise<boolean>,
+  ) {
+    if (prior.idempotencyFingerprint) {
+      if (prior.idempotencyFingerprint !== fingerprint) {
+        throw new ConflictException(IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR);
+      }
+      return;
+    }
+    if (!(await legacyMatch(prior))) {
+      throw new ConflictException(IDEMPOTENCY_CONTENT_CONFLICT_MESSAGE_AR);
+    }
+  }
+  /** R2-OBS-DOUBLE-SUBMIT + R3-D503 — طلب سابق بنفس مفتاح نية
+   *  الشراء لنفس العميل، إن وجد. إعادة استخدام المفتاح لنشاط
+   *  مختلف أو بمحتوى مختلف ليست إعادة إرسال بل خطأ عميل: 409
+   *  عربي صريح ولا طلب جديد ولا خصم مخزون ثانٍ. */
+  private async priorOrderByIdempotencyKey(
+    userId: string, key: string, vendorId: string | null,
+    fingerprint: string,
+    legacyMatch: (prior: Order) => Promise<boolean>,
+  ) {
     const prior = await this.orders.findOne({ where: { userId, idempotencyKey: key } });
     if (prior && (prior.vendorId ?? null) !== vendorId) {
       throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
     }
+    if (prior) await this.assertIdempotencyContent(prior, fingerprint, legacyMatch);
     return prior;
   }
 
@@ -2575,8 +2606,12 @@ export class CommerceService {
     // يتحول نجاح سابق لخطأ لأن المحل قفل بعدها. الفحص الحاسم
     // ضد التزامن داخل معاملة الإنشاء تحت قفل استشاري (تحت).
     const idemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
-    if (idemKey) {
-      const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, vendor.id);
+    const idemFingerprint = idemKey ? orderIdempotencyFingerprint(dto) : null;
+    const legacyOrderMatch = async (prior: Order) => legacyOrderMatchesContent(
+      prior, await this.orderItems.find({ where: { orderId: prior.id } }), dto);
+    if (idemKey && idemFingerprint) {
+      const prior = await this.priorOrderByIdempotencyKey(
+        user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
     if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
@@ -2823,6 +2858,11 @@ export class CommerceService {
           if ((prior.vendorId ?? null) !== vendor.id) {
             throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
           }
+          // R3-D503 داخل القفل نفسه: متزامن بمحتوى مختلف = 409،
+          // لا رجوع صامت لطلب الفائز ولا خصم مخزون ثانٍ.
+          await this.assertIdempotencyContent(prior, idemFingerprint!, async (p) =>
+            legacyOrderMatchesContent(
+              p, await tx.find(OrderItem, { where: { orderId: p.id } }), dto));
           return { order: prior, replayed: true };
         }
       }
@@ -2931,6 +2971,7 @@ export class CommerceService {
         total: coupon ? subtotal - computeCouponDiscount(coupon, subtotal) : subtotal,
         deliveryGroupId: groupId,
         idempotencyKey: idemKey,
+        idempotencyFingerprint: idemFingerprint,
         notes: dto.notes, place: effectivePlace,
         rxImageDataUrl,        items,
       });
@@ -2961,8 +3002,9 @@ export class CommerceService {
       // bypasses the advisory lock — replay the winner's order
       // instead of surfacing a 500. The loser's transaction (stock
       // included) has already rolled back.
-      if (idemKey && e?.code === '23505') {
-        const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, vendor.id);
+      if (idemKey && idemFingerprint && e?.code === '23505') {
+        const prior = await this.priorOrderByIdempotencyKey(
+          user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
         if (prior) return { order: prior, replayed: true };
       }
       throw e;
@@ -3029,8 +3071,13 @@ export class CommerceService {
     // الشراء المفتوحة ترجع الطلب الأصلي؛ الفحص الحاسم تحت قفل
     // استشاري داخل معاملة الإنشاء.
     const idemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
-    if (idemKey) {
-      const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, null);
+    const idemFingerprint = idemKey
+      ? openRequestIdempotencyFingerprint(dto) : null;
+    const legacyOpenMatch = async (prior: Order) =>
+      legacyOpenRequestMatchesContent(prior, dto);
+    if (idemKey && idemFingerprint) {
+      const prior = await this.priorOrderByIdempotencyKey(
+        user.id, idemKey, null, idemFingerprint, legacyOpenMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
     const requestText = typeof dto.requestText === 'string' ? dto.requestText.trim() : '';
@@ -3080,6 +3127,8 @@ export class CommerceService {
           if ((prior.vendorId ?? null) !== null) {
             throw new ConflictException('مفتاح عدم التكرار ده اتستخدم لطلب عند نشاط تاني — ابدأ عملية شراء جديدة');
           }
+          await this.assertIdempotencyContent(
+            prior, idemFingerprint!, legacyOpenMatch);
           return { order: prior, replayed: true };
         }
       }
@@ -3097,6 +3146,7 @@ export class CommerceService {
         walletCreditApplied: 0,
         place: effectivePlace,
         idempotencyKey: idemKey,
+        idempotencyFingerprint: idemFingerprint,
         isOpenRequest: true,
         openRequestText: requestText,
         shopName,
@@ -3123,8 +3173,9 @@ export class CommerceService {
       }));
       return { order: o, replayed: false };
     }).catch(async (e: any) => {
-      if (idemKey && e?.code === '23505') {
-        const prior = await this.priorOrderByIdempotencyKey(user.id, idemKey, null);
+      if (idemKey && idemFingerprint && e?.code === '23505') {
+        const prior = await this.priorOrderByIdempotencyKey(
+          user.id, idemKey, null, idemFingerprint, legacyOpenMatch);
         if (prior) return { order: prior, replayed: true };
       }
       throw e;

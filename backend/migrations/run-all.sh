@@ -40,6 +40,7 @@ FILES=(
   pay-first-first-listing-allowed.sql
   commission-statements.sql
   r2fix-order-idempotency.sql
+  r3fix-order-idempotency-fingerprint.sql
 )
 
 q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());" || exit 1

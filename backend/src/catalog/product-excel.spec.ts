@@ -12,7 +12,8 @@ import {
   validateProductImport, parseArNumber,
   PRODUCT_IMPORT_HEADERS, ProductImportFileError,
 } from './product-excel';
-import { CatalogService } from './catalog.module';
+import { CatalogService, ProductImportMulterFilter } from './catalog.module';
+import { PayloadTooLargeException } from '@nestjs/common';
 
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
@@ -319,8 +320,6 @@ describe('R3-D303/D304 — حجم الملف والعمود المكرر', () =>
     expect(ok.valid[0].data.price).toBe(10);
   });
   it('D303: فلتر multer يحوّل 413 الإنجليزي لرفض عربي يذكر 2MB و500', async () => {
-    const { ProductImportMulterFilter } = await import('./catalog.module');
-    const { PayloadTooLargeException } = await import('@nestjs/common');
     const run = (exception: unknown) => {
       let status = 0; let body: any = null;
       const res = {

@@ -955,6 +955,15 @@ export class Order {
    *  Added by synchronize; backend/migrations/
    *  r2fix-order-idempotency.sql is the DB_SYNCHRONIZE=false backstop. */
   @Column({ type: 'varchar', nullable: true }) idempotencyKey?: string | null;
+  /** R3-D503 — SHA-256 بصمة محتوى نية الشراء وقت الإنشاء
+   *  (order-idempotency.ts): نفس المفتاح بمحتوى مختلف = 409 عربي
+   *  بدل رجوع الأصلي بصمت. NULL = طلب قديم/بلا مفتاح (تُقارن
+   *  حقوله المخزنة عند إعادة المفتاح). لا تُعرض في أي قراءة
+   *  (presentOrder يحذفها). Added by synchronize; backend/
+   *  migrations/r3fix-order-idempotency-fingerprint.sql is the
+   *  DB_SYNCHRONIZE=false backstop. */
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  idempotencyFingerprint?: string | null;
   @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) total!: number;
   @Column({ nullable: true }) notes?: string;
   /** R35 (D-13) — the prescription photo itself, as a resized data URL

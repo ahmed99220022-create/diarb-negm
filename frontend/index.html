@@ -12436,7 +12436,7 @@ function submitRx(){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the Rx anyway with no address at all. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', biz + '|' + note + '|' + img.length)};
+    var body = {vendorId:biz, items:[], deliveryType:'delivery', place:place, notes:'روشتة مرفوعة: '+fname+(note ? ' — '+note : ''), addressId:serverAddrId, idempotencyKey: dnIdemKey('rx', [biz, note, fname, place || '', serverAddrId || '', img.length, img.slice(0, 64), img.slice(-64)].join('|'))};
     if(img) body.rxImageDataUrl = img;
     return dnCreatePost('/orders', body);  }).then(function(o){
     dnSubmitUnlock('rx-submit'); dnIdemClear('rx');
@@ -16626,7 +16626,7 @@ function confirmMedOrder(mid){
     /* R35 (D-56/D1): no server address, no order — a failed address
        sync used to post the medicine order anyway with no address. */
     if(!serverAddrId) throw new Error('ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.');
-    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId, idempotencyKey: dnIdemKey('med', m.biz + '|' + m.id + '|' + method)};
+    var body = {vendorId:m.biz, items:[{productId:m.id, quantity:1}], deliveryType:'delivery', paymentMethod:method, place:place, notes:'طلب دواء: '+m.name, addressId:serverAddrId, idempotencyKey: dnIdemKey('med', [m.biz, m.id, method, place || '', serverAddrId || ''].join('|'))};
     return dnCreatePost('/orders', body);
   }).then(function(o){
     dnSubmitUnlock('med-order'); dnIdemClear('med');
@@ -27178,17 +27178,27 @@ function w3SubmitCheckout(){
            addressId يرفضه الخادم أو يصل بلا عنوان توصيل. */
         if(!isPickup && !serverAddrId){ failed.push({biz:bid, err:'ماقدرناش نحفظ عنوان التوصيل على المنصة — أعد المحاولة.'}); return; }
         /* R14/F7: لا تُرسل رسوم توصيل محسوبة محليًا — الخادم يحسبها من place + vendorId           (BD-4) ويعيدها في الرد (deliveryFee + cashOnDeliveryFee). */
-        /* R2-OBS-DOUBLE-SUBMIT: مفتاح نية شراء لكل نشاط (توصيلًا
-           أو استلامًا) — بصمته محتوى النية، فيثبت عبر النقر
-           المزدوج وإعادة المحاولة ويتغير بتغير النية. */
-        var _idemFp = bid + '|' + (isPickup ? 'pickup' : 'delivery') + '|' + method + '|' + items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || ''); }).join(',');
-        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:notesParts.join(' | ')||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
+        /* R2-OBS-DOUBLE-SUBMIT + R3-D503: مفتاح نية شراء لكل نشاط
+           (توصيلًا أو استلامًا) — بصمته محتوى النية كاملًا: الأصناف
+           وطريقة الدفع ونوع الاستلام والعنوان والمكان والملاحظات
+           (إضافات/ملاحظة/مقاس) وهاتف الاستلام والكوبون الذي
+           سيحمله هذا الطلب. أي تغيير في السلة/العنوان/الملاحظة/
+           الكوبون بعد رد مفقود = بصمة جديدة = مفتاح جديد وطلب
+           جديد بمحتواه الحالي، لا رجوع صامت للطلب الأصلي (والخادم
+           نفسه يرفض نفس المفتاح بمحتوى مختلف 409). */
         /* Fix round 2 (D7): the validated coupon rides on the FIRST
            order that is actually posted (a fixed coupon must not
            multiply across vendors; a pct coupon is identical either
            way). The server re-validates the code and computes the
            discount from that order's own subtotal. */
-        if(!window.__w3couponSent && S.cartCoupon){ body.couponCode = S.cartCoupon; window.__w3couponSent = true; }
+        var _couponForThis = (!window.__w3couponSent && S.cartCoupon) ? S.cartCoupon : '';
+        var _notes = notesParts.join(' | ') || '';
+        var _idemFp = [bid, isPickup ? 'pickup' : 'delivery', method,
+          items.map(function(it){ return it.productId + ':' + it.quantity + ':' + (it.size || ''); }).join(','),
+          isPickup ? '' : (serverAddrId || ''), isPickup ? '' : (place || ''),
+          _notes, delPh || '', _couponForThis].join('|');
+        var body = {vendorId:bid, items:items, deliveryType:(isPickup ? 'pickup' : 'delivery'), paymentMethod:method, place:(isPickup ? undefined : place), notes:_notes||undefined, deliveryGroupId:(isPickup ? undefined : groupId), addressId:(isPickup ? undefined : serverAddrId), deliveryPhone:(delPh||undefined), idempotencyKey: dnIdemKey('checkout:' + bid, _idemFp)};
+        if(_couponForThis){ body.couponCode = _couponForThis; window.__w3couponSent = true; }
         return dnCreatePost('/orders', body).then(function(o){
           /* R2-OBS-DOUBLE-SUBMIT: نجاح مؤكد = النية اكتملت،
              المفتاح يُمسح فشراء تالٍ بنفس المحتوى طلب جديد. */
@@ -27621,7 +27631,7 @@ function submitOpenRequest(){
   if(shop.length < 2){ toast('اكتب اسم المحل أو المكان.', true); return; }
   if(!addressId){ toast('اختار عنوان التوصيل.', true); return; }
   if(dnSubmitLock('open-request')){ toast('جاري إرسال طلبك — انتظر لحظة.', true); return; }
-  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined, idempotencyKey: dnIdemKey('open-request', text + '|' + shop + '|' + addressId)}).then(function(res){
+  apiPost('/orders/open-request', {requestText:text, shopName:shop, addressId:addressId, deliveryPhone: phone||undefined, idempotencyKey: dnIdemKey('open-request', [text, shop, addressId || '', phone || ''].join('|'))}).then(function(res){
     dnSubmitUnlock('open-request'); dnIdemClear('open-request');
     closeModal();
     toast('اتسجّل طلبك المفتوح — المندوب المتاح هيقبله ويشتري بفلوسه، وتدفع كاش عند التسليم.');
