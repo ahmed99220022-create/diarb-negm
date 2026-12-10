@@ -423,10 +423,12 @@ export function validateVendorPaymentSave(
     if (m === 'bank_transfer' && detail) {
       const bn = (details.bankName ?? '').trim();
       if (!bn) {
-        return `Payment method 'bank_transfer' requires the bank name`;
+        // F-I1 (audit-decisions-6): رسالتا حارس البنك عربي متسق
+        // مع باقي رسائل التحقق دي — الإنجليزي كان الاستثناء الوحيد.
+        return `طريقة الدفع 'bank_transfer' تحتاج اسم البنك`;
       }
       if (bn.length < 2 || bn.length > 60) {
-        return `Invalid bank name for payment method 'bank_transfer'`;
+        return `اسم البنك غير صحيح لطريقة الدفع 'bank_transfer'`;
       }
     }
   }

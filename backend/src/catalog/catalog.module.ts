@@ -51,7 +51,7 @@ import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
-import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
+import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity } from '../seed';
 
@@ -2509,6 +2509,17 @@ export class CatalogService {
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
     if (dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
+    }
+    // D-16-01 (audit-decisions-6): نشر المنتجات محظور في قسمي
+    // الحكومي والأخبار بس — دليل/قراءة، مفيش منتجات تُنشر فيهم.
+    // الحارس أضيق عمدًا من isNoPaymentCategorySlug: العقارات
+    // والوظائف والمبوبة والسيارات بلا دفع لكن النشر فيها مسموح
+    // (العقارات بالذات — three-changes T5 بيتعمد 201 لمنتج عقاري).
+    if (v.categoryId) {
+      const _cat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (isNoProductPublishCategorySlug(_cat?.slug)) {
+        throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+      }
     }
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
     return this.products.save(this.products.create({

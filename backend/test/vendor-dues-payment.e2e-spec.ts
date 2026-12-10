@@ -140,6 +140,19 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     return body;
   }
 
+  // audit-decisions-6 (قرار 5): العمولة على المحصّل بس — الطلب
+  // لازم يتدفع الأول (إيصال + تأكيد التاجر) قبل ما تُحتسب عمولته.
+  async function payOrder(order: any, vendorOwnerToken: string) {
+    const sub = await req('POST', `/orders/${order.id}/receipt`, customer.token, {
+      method: 'instapay', receiptNumber: `AD6-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+      amount: Number(order.onlinePayableTotal ?? order.total),
+    });
+    expect([200, 201]).toContain(sub.status);
+    const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vendorOwnerToken);
+    expect([200, 201]).toContain(conf.status);
+    expect(conf.body.paymentStatus).toBe('paid');
+  }
+
   async function commissionOwed(vendorId: string) {
     const d = await req('GET', `/subscriptions/vendor/${vendorId}/commission`, admin);
     expect(d.status).toBe(200);
@@ -205,7 +218,9 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     const ownerTok = await login(owner.phone);
     await registerInstapay(ownerTok, pending.id);
     const product = await makeProduct(ownerTok, pending.id, price);
-    await makeOrder(pending.id, product.id);
+    const order = await makeOrder(pending.id, product.id);
+    // audit-decisions-6: العمولة على المحصّل بس — ادفع الطلب الأول.
+    await payOrder(order, ownerTok);
     const owed = await commissionOwed(pending.id);
     expect(owed).toBeGreaterThan(0);
     return { id: pending.id, owner, ownerToken: ownerTok, owed };

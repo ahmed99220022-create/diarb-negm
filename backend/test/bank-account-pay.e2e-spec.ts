@@ -134,7 +134,7 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: pd, enabledPaymentMethods: ENABLED,
     });
     expect(res.status).toBe(400);
-    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*bank name/);
+    expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم البنك/);
   });
 
   it('2. blank / 1-char bank name -> 400', async () => {
@@ -144,12 +144,12 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: { ...fullPaymentDetails(), bankName: ' ' }, enabledPaymentMethods: ENABLED,
     });
     expect(blank.status).toBe(400);
-    expect(String((blank.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*bank name/);
+    expect(String((blank.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم البنك/);
     const short = await req('PATCH', `/vendors/${vendor.id}/payment-details`, vTok, {
       paymentDetails: { ...fullPaymentDetails(), bankName: 'ب' }, enabledPaymentMethods: ENABLED,
     });
     expect(short.status).toBe(400);
-    expect(String((short.body as { message?: unknown }).message || '')).toMatch(/Invalid bank name.*bank_transfer/);
+    expect(String((short.body as { message?: unknown }).message || '')).toMatch(/اسم البنك غير صحيح.*bank_transfer/);
   });
 
   it('3. number without holder name -> 400 (S4b guard, unchanged)', async () => {
@@ -161,10 +161,10 @@ describe('bank-account pay — bank name (Ahmed 2026-12-08)', () => {
       paymentDetails: pd, enabledPaymentMethods: ENABLED,
     });
     expect(res.status).toBe(400);
-    // Audit R1-D: رسالة الخادم عربية («…تحتاج اسم صاحب الحساب…») —
-    // الريجكس الإنجليزي القديم «account-holder name» لم يطابقها أبدًا.
-    // الحارس نفسه سليم (400). (ملاحظة: رسالتا اسم البنك إنجليزيتان
-    // بينما رسالة اسم صاحب الحساب عربية — عدم اتساق لغوي تجميلي فقط.)
+    // Audit R1-D + F-I1: رسائل الخادم عربي كلها («…تحتاج اسم صاحب
+    // الحساب…» و«…تحتاج اسم البنك…» و«اسم البنك غير صحيح…») —
+    // الريجكس الإنجليزي القديم («account-holder name») لم يطابقها أبدًا.
+    // الحارس نفسه سليم (400).
     expect(String((res.body as { message?: unknown }).message || '')).toMatch(/bank_transfer.*اسم صاحب الحساب/);
   });
 

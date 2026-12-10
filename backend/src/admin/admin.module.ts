@@ -2159,10 +2159,17 @@ export class AdminService {
    *    refunded order's refundAmount ?? total even when cancelled
    *    (R35 D-3); refundsOwed = per-request max(0, wallet-ledger sum)
    *    for approved / cash_pending_admin requests (same definition);
-   *  - commission = order total x the effective % (explicit per-vendor
-   *    % wins, else the global %; subscription-only vendors 0 — R35
-   *    S12-D-03, R65 model gate; a missing vendor row falls back to the
-   *    global %, exactly like effectiveCommissionPercent(null));
+   *  - pendingRefunds (F-A3, audit-decisions-6) = Σ amount of
+   *    UNDECIDED refund requests (status 'pending') — shown as its own
+   *    «مستحق معلّق» line, NEVER inside refunds or refundsOwed;
+   *  - commission = COLLECTED amount x the effective % (explicit
+   *    per-vendor % wins, else the global %; subscription-only vendors
+   *    0 — R35 S12-D-03, R65 model gate; a missing vendor row falls
+   *    back to the global %, exactly like
+   *    effectiveCommissionPercent(null)). Collected = paid orders at
+   *    total, COD orders at delivery, everything else 0
+   *    (audit-decisions-6 — Ahmed: commission accrues with each
+   *    collected payment, never on an unpaid total);
    *  - a booking's vendor is its vendorId, else its resource's vendor;
    *    its category is the resource's, else the vendor's, else the
    *    product's vendor's (bySection), else 'unknown' / 'غير مصنّف'.
@@ -2180,11 +2187,17 @@ export class AdminService {
     ordersByDay: { d: string; orders: number; refunds: number; rx: number }[];
     bookingsByDay: { d: string; rtype: string | null; bookings: number }[];
     refundsOwed: { vid: string; d: string; remaining: number }[];
+    pendingRefunds: { vid: string; d: string; pending: number }[];
     paidByDay: { d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[];
   }> {
     const hasVendorFilter = f.vendorIds.length > 0;
     const cat = f.categoryId;
     const commissionPctSql = `CASE WHEN v.id IS NULL THEN $7 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END`;
+    // audit-decisions-6 — المحصّل من الطلب (أساس العمولة): المدفوع
+    // بإجماليه، وCOD عند التسليم بإجماليه، وغيره صفر — طلب بانتظار
+    // الدفع أو بإيصال لسه ما اتأكدش لا عمولة عليه. المسترد صفر
+    // دفاعًا (المرتجع لا عمولة عليه أصلًا؛ وصفوفه ملغاة عادةً).
+    const collectedOrderTotalSql = `CASE WHEN o."paymentStatus" = 'refunded' THEN 0 WHEN o."paymentStatus" = 'paid' THEN o.total WHEN o."paymentMethod" IN ('cash_on_delivery', 'cash_on_site') AND o.status = 'delivered' THEN o.total ELSE 0 END`;
     const [unfTotal, unfSections, unfOrders] = await Promise.all([
       this.ds.query(`SELECT COUNT(*)::int AS total FROM bookings WHERE status <> 'cancelled'`) as Promise<{ total: number }[]>,
       this.ds.query(
@@ -2212,12 +2225,12 @@ export class AdminService {
       AND ($2::date IS NULL OR ${dayExpr} <= $2::date)
       AND (NOT $3::boolean OR ${vendorExpr} = ANY($4::text[]))
       AND NOT $5::boolean`;
-    const [ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, paidByDay] = await Promise.all([
+    const [ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, pendingRefunds, paidByDay] = await Promise.all([
       this.ds.query(
         `SELECT o."vendorId" AS vid, COALESCE(v."categoryId"::text, 'unknown') AS cat,
                 COUNT(*) FILTER (WHERE o.status <> 'cancelled')::int AS orders,
                 COALESCE(SUM(o.total) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS revenue,
-                COALESCE(SUM(o.total * (${commissionPctSql}) / 100) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS commissions,
+                COALESCE(SUM((${collectedOrderTotalSql}) * (${commissionPctSql}) / 100) FILTER (WHERE o.status <> 'cancelled'), 0)::float AS commissions,
                 COALESCE(SUM(CASE WHEN o."paymentStatus" = 'refunded' THEN COALESCE(o."refundAmount", o.total, 0) ELSE 0 END), 0)::float AS refunds
          FROM orders o LEFT JOIN vendors v ON v.id::text = o."vendorId"
          WHERE ($6::text IS NULL OR COALESCE(v."categoryId"::text, 'unknown') = $6::text)
@@ -2268,6 +2281,16 @@ export class AdminService {
          WHERE rr.status IN ('approved', 'cash_pending_admin', 'disputed')
          GROUP BY rr."vendorId", d`,
       ) as Promise<{ vid: string; d: string; remaining: number }[]>,
+      // F-A3 (audit-decisions-6) — طلبات الاسترداد الـ pending
+      // (لسه بلا قرار): مجموع مبالغها لكل تاجر/يوم، سطر مستقل
+      // «مستحق معلّق» — لا تدخل refunds ولا refundsOwed ولا netDue.
+      this.ds.query(
+        `SELECT rr."vendorId" AS vid, (rr."createdAt" AT TIME ZONE 'Africa/Cairo')::date::text AS d,
+                COALESCE(SUM(rr.amount), 0)::float AS pending
+         FROM refund_requests rr
+         WHERE rr.status = 'pending'
+         GROUP BY rr."vendorId", d`,
+      ) as Promise<{ vid: string; d: string; pending: number }[]>,
       this.ds.query(
         `SELECT d, kind, n, revenue FROM (
            SELECT ((COALESCE(o."paidAt", o."createdAt") AT TIME ZONE 'Africa/Cairo')::date)::text AS d, 'orders' AS kind, COUNT(*)::int AS n, COALESCE(SUM(o.total), 0)::float AS revenue
@@ -2300,7 +2323,7 @@ export class AdminService {
         ordersTotal: unfOrders[0]?.orders_total ?? 0,
         ordersCancelled: unfOrders[0]?.orders_cancelled ?? 0,
       },
-      ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, paidByDay,
+      ordersByVendor, bookingsByVendor, ordersByDay, bookingsByDay, refundsOwed, pendingRefunds, paidByDay,
     };
   }
 
@@ -2370,7 +2393,7 @@ export class AdminService {
       if (opts.to && d > opts.to) return false;
       return true;
     };
-    type Row = { vendorId: string; vendorName: string; ownerName: string | null; ownerTitle: string | null; category: string; categoryName: string; revenueModel: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number };
+    type Row = { vendorId: string; vendorName: string; ownerName: string | null; ownerTitle: string | null; category: string; categoryName: string; revenueModel: string; bookings: number; orders: number; revenue: number; commissions: number; refunds: number; refundsOwed: number; pendingOwed: number };
     const rows = new Map<string, Row>();
     const ensure = (vendorId: string, category: string): Row => {
       const key = `${vendorId}::${category}`;
@@ -2384,7 +2407,7 @@ export class AdminService {
           ownerTitle: vendorTitleFor(catSlug.get(category) ?? null, normalizeGender(_rowOwner?.gender)),
           category, categoryName: catName.get(category) ?? category,
           revenueModel: (v as Vendor)?.revenueModel ?? 'subscription',
-          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0,
+          bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0,
         };
         rows.set(key, row);
       }
@@ -2412,6 +2435,19 @@ export class AdminService {
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       ensure(rr.vid, category).refundsOwed += Number(rr.remaining ?? 0);
     }
+    // F-A3 (audit-decisions-6) — pendingOwed «مستحق معلّق»: طلبات
+    // استرداد لسه بلا قرار (status 'pending')، بنفس بوابات
+    // refundsOwed (يوم الإنشاء + التاجر + القسم) — سطر مستقل، لا
+    // تدخل refunds (المرتجع فعلًا) ولا refundsOwed (المعتمد لسه
+    // ما اتدفعش) ولا netDue.
+    for (const pr of agg.pendingRefunds) {
+      if (!inRange(pr.d)) continue;
+      if (!ctx.matchVendor(pr.vid)) continue;
+      const v = venById.get(pr.vid);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      ensure(pr.vid, category).pendingOwed += Number(pr.pending ?? 0);
+    }
     // Fix round 14, B6 — with NO date filter, a matching merchant
     // appears even with zero bookings/orders (a zero row per activity).
     if (!opts.from && !opts.to) {
@@ -2430,7 +2466,8 @@ export class AdminService {
       bookings: t.bookings + r.bookings, orders: t.orders + r.orders,
       revenue: t.revenue + r.revenue, commissions: t.commissions + r.commissions,
       refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
-    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0 });
+      pendingOwed: t.pendingOwed + r.pendingOwed,
+    }), { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0 });
     // Fix round 23 (X2) / fix round 24 (Y1) — windowed aggregates over
     // the SAME filtered rows as `rows` above, bucketed by CREATION day
     // (dayStr(createdAt), Africa/Cairo) for both orders and bookings.
@@ -2465,7 +2502,7 @@ export class AdminService {
       });
     }
     return {
-      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = booking totals + order totals of non-cancelled rows; commissions = order total x effective commission % (explicit per-vendor % wins, else the owner-set global % — R35, S12-D-03); refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
+      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
   }
 
   async revenueReport(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
@@ -2506,7 +2543,7 @@ export class AdminService {
       revenueModel: string;
       revenue: number; orders: number; bookings: number;
       ordersAll: number; bookingsAll: number;
-      commissions: number; refunds: number; refundsOwed: number; netDue: number;
+      commissions: number; refunds: number; refundsOwed: number; pendingOwed: number; netDue: number;
     };
     const byVendor = new Map<string, VendorRow>();
     const ensureVendor = (vendorId: string): VendorRow => {
@@ -2523,7 +2560,7 @@ export class AdminService {
           revenueModel: (v as Vendor)?.revenueModel ?? 'subscription',
           revenue: 0, orders: 0, bookings: 0,
           ordersAll: 0, bookingsAll: 0,
-          commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0,
+          commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0,
         };
         byVendor.set(vendorId, row);
       }
@@ -2556,6 +2593,17 @@ export class AdminService {
       if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
       ensureVendor(rr.vid).refundsOwed += Number(rr.remaining ?? 0);
     }
+    // F-A3 (audit-decisions-6) — pendingOwed «مستحق معلّق»، نفس
+    // بوابات refundsOwed — سطر مستقل، لا يدخل refunds ولا
+    // refundsOwed ولا netDue.
+    for (const pr of agg.pendingRefunds) {
+      if (!inRange(pr.d)) continue;
+      if (!ctx.matchVendor(pr.vid)) continue;
+      const v = venById.get(pr.vid);
+      const category = v?.categoryId ?? 'unknown';
+      if (categoryUnresolvable || (categoryId && category !== categoryId)) continue;
+      ensureVendor(pr.vid).pendingOwed += Number(pr.pending ?? 0);
+    }
     // Fix round 14, B6 — with NO date filter, a matching merchant
     // appears even with zero bookings/orders (a zero row per activity).
     if (!opts.from && !opts.to) {
@@ -2575,21 +2623,29 @@ export class AdminService {
       revenue: t.revenue + r.revenue, orders: t.orders + r.orders,
       bookings: t.bookings + r.bookings, commissions: t.commissions + r.commissions,
       refunds: t.refunds + r.refunds, refundsOwed: t.refundsOwed + r.refundsOwed,
+      pendingOwed: t.pendingOwed + r.pendingOwed,
       netDue: t.netDue + r.netDue,
-    }), { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 });
+    }), { revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 });
     // R65 — the same sums broken down per revenue model.
-    const byModel: Record<string, { vendorCount: number; revenue: number; orders: number; bookings: number; commissions: number; refunds: number; refundsOwed: number; netDue: number }> = {
-      subscription: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 },
-      commission: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 },
-      both: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 },
+    const byModel: Record<string, { vendorCount: number; revenue: number; orders: number; bookings: number; commissions: number; refunds: number; refundsOwed: number; pendingOwed: number; netDue: number }> = {
+      subscription: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 },
+      commission: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 },
+      both: { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 },
     };
     for (const r of byVendorArr) {
-      const b = byModel[r.revenueModel] ?? (byModel[r.revenueModel] = { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, netDue: 0 });
+      const b = byModel[r.revenueModel] ?? (byModel[r.revenueModel] = { vendorCount: 0, revenue: 0, orders: 0, bookings: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0, netDue: 0 });
       b.vendorCount += 1;
       b.revenue += r.revenue; b.orders += r.orders; b.bookings += r.bookings;
-      b.commissions += r.commissions; b.refunds += r.refunds; b.refundsOwed += r.refundsOwed; b.netDue += r.netDue;
+      b.commissions += r.commissions; b.refunds += r.refunds; b.refundsOwed += r.refundsOwed; b.pendingOwed += r.pendingOwed; b.netDue += r.netDue;
     }
-    return { ...acc, byVendor: byVendorArr, totals, byModel };
+    // C2-DEF-01 (audit-decisions-6): byVendor/totals revenue هنا هو
+    // إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير
+    // المدفوعة) — أما الإيراد القانوني (المدفوع فقط) فهو بطاقات
+    // today/week/all أعلاه (paymentStatus='paid'). الأرقام لم تتغير.
+    return {
+      ...acc, byVendor: byVendorArr, totals, byModel,
+      note: 'byVendor/totals revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة)؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all، paymentStatus=\'paid\'). commissions = المحصّل من الطلبات × النسبة الفعالة (غير المدفوع صفر). refunds = المرتجع فعلًا؛ refundsOwed = المعتمد لسه ما اتدفعش؛ pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل.',
+    };
   }
 
   /** جولة إصلاح الأدوار (F16) — عدّادات لوحة المعلومات الحقيقية
@@ -2718,14 +2774,20 @@ export class AdminService {
     out.push(line(['اليوم', today]));
     out.push(line(['حجوزات اليوم', todayRep.totals.bookings]));
     out.push(line(['طلبات اليوم', todayRep.totals.orders]));
-    out.push(line(['إيرادات اليوم (ج.م)', todayRep.totals.revenue]));
+    // C2-DEF-01 (audit-decisions-6): ده إجمالي قيمة طلبات/حجوزات
+    // اليوم بما فيها غير المدفوع — مش الإيراد المحصّل (المدفوع
+    // فقط). التسمية بس اتغيرت؛ الرقم زي ما هو.
+    out.push(line(['إجمالي قيمة طلبات/حجوزات اليوم (ج.م) — تشمل غير المدفوع', todayRep.totals.revenue]));
     out.push('');
     // Detail rows — identical to the JSON report's rows for this query.
     // Vendor titles: the old first header 'التاجر' mislabelled a
     // BUSINESS-name column as a person title. Split into two columns:
     // «اللقب» (per-row computed title, neutral fallback when unknown)
     // + «النشاط» (the business name).
-    out.push(line(['اللقب', 'النشاط', 'القسم', 'الحجوزات', 'الطلبات', 'الإيرادات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)']));
+    // C2-DEF-01: عمود «الإيرادات» اتسمى «إجمالي قيمة الطلبات» —
+    // هو إجمالي قيمة الطلبات والحجوزات غير الملغاة بما فيها غير
+    // المدفوع، مش الإيراد المحصّل. الرقم زي ما هو.
+    out.push(line(['اللقب', 'النشاط', 'القسم', 'الحجوزات', 'الطلبات', 'إجمالي قيمة الطلبات (ج.م)', 'العمولات (ج.م)', 'المستردات (ج.م)']));
     for (const r of rep.rows) {
       out.push(line([r.ownerTitle ?? 'صاحب النشاط', r.vendorName, r.categoryName, r.bookings, r.orders, r.revenue, r.commissions, r.refunds]));
     }
@@ -2753,9 +2815,12 @@ export class AdminService {
     // R35 (S12-D-08) — the filtered-set summary behind the screen's
     // summary cards (same totals object as the details table above).
     out.push(line(['ملخص المجموعة المفلترة', 'القيمة (ج.م)']));
-    out.push(line(['إجمالي الإيرادات', rep.totals.revenue]));
+    out.push(line(['إجمالي قيمة الطلبات والحجوزات — تشمل غير المدفوع (ليست الإيراد المحصّل)', rep.totals.revenue]));
     out.push(line(['إجمالي العمولات', rep.totals.commissions]));
     out.push(line(['إجمالي المستردات', rep.totals.refunds]));
+    // F-A3 (audit-decisions-6): طلبات الاسترداد الـ pending سطر
+    // مستقل «مستحق معلّق» — غير محسوبة في المستردات أعلاه.
+    out.push(line(['طلبات استرداد معلّقة — بانتظار القرار (مستحق معلّق)', rep.totals.pendingOwed]));
     out.push(line(['إجمالي الحجوزات', rep.totals.bookings]));
     out.push(line(['إجمالي الطلبات', rep.totals.orders]));
     // BOM so Excel opens the Arabic text as UTF-8.

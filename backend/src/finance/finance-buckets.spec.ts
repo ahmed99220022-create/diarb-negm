@@ -97,6 +97,20 @@ describe('order money', () => {
     expect(m.supplied).toBe(0);
     expect(m.paid).toBe(0);
   });
+  it('audit-decisions-6: a sold-but-UNPAID online order accrues NO commission (commission is on collected money only)', () => {
+    // طلب مباع (confirmed) لسه ما اتدفعش — paid=0 فعمولته صفر،
+    // مش 10% من الإجمالي زي قبل. المدفوع كاملًا (الاختبار الأول
+    // أعلاه) عمولته 10 زي ما هي.
+    const m = orderMoney({ ...base, paymentStatus: 'awaiting_payment_confirmation' });
+    expect(m.paid).toBe(0);
+    expect(m.commission).toBe(0);
+  });
+  it('audit-decisions-6: a partially refunded paid order accrues commission on the net collected (paid - refunded)', () => {
+    // استلم 100 ورجع 20: المحصّل الصافي 80 × 10% = 8.
+    const m = orderMoney({ ...base, total: 80, subtotal: 80, approvedRefundAmount: 20, paidTotal: 100 });
+    expect(m.paid).toBe(100);
+    expect(m.commission).toBe(8);
+  });
 });
 
 describe('booking money', () => {
@@ -138,6 +152,52 @@ describe('booking money', () => {
     const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 0, approvedRefundAmount: 0 });
     expect(m.hold).toBe(500);
     expect(m.paid).toBe(0);
+  });
+  it('audit-decisions-6: a partially-paid rental booking accrues commission on the collected deposit only', () => {
+    // تأجير سيارات: إجمالي 500، عربون محصّل 200 × 10% = 20 — مش 50.
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'partially_paid', totalPrice: 500, paidAmount: 200,
+      approvedRefundAmount: 0, paymentMethod: 'instapay',
+      commissionRate: 10, commissionAccrues: true,
+    });
+    expect(m.paid).toBe(200);
+    expect(m.commission).toBe(20);
+  });
+  it('audit-decisions-6: a fully paid rental booking accrues commission on the full total (unchanged)', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500,
+      approvedRefundAmount: 0, paymentMethod: 'instapay',
+      commissionRate: 10, commissionAccrues: true,
+    });
+    expect(m.paid).toBe(500);
+    expect(m.commission).toBe(50);
+  });
+  it('audit-decisions-6: a cash rental booking completed accrues commission on the collected cash', () => {
+    const m = bookingMoney({
+      status: 'completed', paymentStatus: 'paid', totalPrice: 500, paidAmount: 500,
+      approvedRefundAmount: 0, paymentMethod: 'cash_on_delivery',
+      commissionRate: 10, commissionAccrues: true,
+    });
+    expect(m.commission).toBe(50);
+  });
+  it('audit-decisions-6: a confirmed booking awaiting balance-receipt confirmation still accrues commission on the collected deposit', () => {
+    // العربون 200 اتأكد قبل كده؛ إيصال الباقي لسه بانتظار التأكيد
+    // (paid=0 في السطر) — العمولة على العربون المحصّل 20، مش صفر.
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 200,
+      approvedRefundAmount: 0, paymentMethod: 'instapay',
+      commissionRate: 10, commissionAccrues: true,
+    });
+    expect(m.paid).toBe(0);
+    expect(m.commission).toBe(20);
+  });
+  it('audit-decisions-6: an unpaid booking (mark-paid declaration only, nothing collected) accrues no commission', () => {
+    const m = bookingMoney({
+      status: 'confirmed', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 0,
+      approvedRefundAmount: 0, paymentMethod: 'instapay',
+      commissionRate: 10, commissionAccrues: true,
+    });
+    expect(m.commission).toBe(0);
   });
 });
 

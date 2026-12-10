@@ -1196,7 +1196,9 @@ describe('Round 14 B6 — admin backend (notes 39-49)', () => {
     expect((body as any).rows).toEqual([]);
     // R35 (D-3) — totals carry the second refund number too
     // (`refundsOwed`, still-owed on approved requests), 0 here.
-    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0 });
+    // audit-decisions-6 (F-A3): pendingOwed سطر منفصل جديد — صفر
+    // هنا لأنه لا توجد طلبات استرداد معلّقة في هذه القاعدة.
+    expect((body as any).totals).toEqual({ bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0 });
   });
 
   it('(d) merchant / employee search with no match returns empty', async () => {
