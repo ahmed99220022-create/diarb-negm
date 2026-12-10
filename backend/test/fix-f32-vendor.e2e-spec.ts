@@ -116,8 +116,9 @@ const FULL_PAYMENT_DETAILS = {
   instapayName: 'تاجر افتراضي إنستاباي',
   bankAccount: 'EG001234567890123456789',
   // اسم البنك إجباري مع رقم الحساب في أي حفظ جديد (أحمد 2026-12-08) —
-  // بلا bankName الحفظ 400 «تحتاج اسم البنك». اسم البنك نفسه يظهر
-  // للعميل الدافع؛ المحجوب دائمًا هو اسم صاحب الحساب (bankAccountName).
+  // بلا bankName الحفظ 400 «تحتاج اسم البنك». اسم البنك واسم صاحب
+  // الحساب البنكي يظهران للعميل الدافع (فكرة 3، أحمد 2026-12-10)؛
+  // المحجوب هو أسماء المحافظ/إنستاباي بس.
   bankName: 'البنك الأهلي المصري',
   bankAccountName: 'تاجر افتراضي بنكي',
 };
@@ -129,14 +130,27 @@ async function setPaymentDetails(vendorId: string, token: string, details: unkno
   });
 }
 
-/** The JSON of a vendor read must never contain a registered name
- *  (nor the internal strike counter) on a customer-facing read. */
+/** Guest/public vendor read: NO registered name at all (R35), nor
+ *  the internal strike counter. */
 function assertNoNames(body: unknown) {
   const json = JSON.stringify(body);
   expect(json).not.toContain('walletNames');
   expect(json).not.toContain('instapayName');
   expect(json).not.toContain('bankAccountName');
   expect(json).not.toContain('تاجر افتراضي');
+  expect(json).not.toContain('wrongfulRejectStrikes');
+}
+/** Live-customer vendor read (فكرة 3، أحمد 2026-12-10): the BANK
+ *  holder name IS shown; wallet/InstaPay names + strike counter not. */
+function assertLiveCustomerNames(body: unknown) {
+  const json = JSON.stringify(body);
+  expect(json).not.toContain('walletNames');
+  expect(json).not.toContain('instapayName');
+  expect(json).not.toContain('تاجر افتراضي فودافون');
+  expect(json).not.toContain('تاجر افتراضي اتصالات');
+  expect(json).not.toContain('تاجر افتراضي إنستاباي');
+  expect(json).toContain('bankAccountName');
+  expect(json).toContain('تاجر افتراضي بنكي');
   expect(json).not.toContain('wrongfulRejectStrikes');
 }
 
@@ -157,7 +171,7 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
     expect(row.paymentDetails).toEqual({});
   }, T);
 
-  it('F32-V2: vendor himself + owner see the names; live customer sees numbers only', async () => {
+  it('F32-V2: vendor himself + owner see the names; live customer sees numbers + bank holder', async () => {
     const v = await freshVendor('supermarkets');
     const saved = await setPaymentDetails(v.vendorId, v.token, FULL_PAYMENT_DETAILS, FULL_ENABLED);
     expect([200, 201]).toContain(saved.status);
@@ -183,15 +197,16 @@ describe('F32 vendor — S4b payment-name privacy on vendor reads', () => {
     // Numbers yes (he pays to them)…
     expect((live.body as any).paymentDetails?.wallets?.vodafone).toBe('01001234567');
     expect((live.body as any).paymentDetails?.instapay).toBe('f32vendor@instapay');
-    // …names never, and no subscription money / strike counter.
-    assertNoNames(live.body);
+    // …bank holder name yes (فكرة 3), wallet/InstaPay names never,
+    // and no subscription money / strike counter.
+    assertLiveCustomerNames(live.body);
     expect((live.body as any).commissionPercent).toBeUndefined();
     expect((live.body as any).subscriptionAmount).toBeUndefined();
-    // Payment-methods read for the live customer: values, no names.
+    // Payment-methods read for the live customer: values + bank holder.
     const pm = await get(`/vendors/${v.vendorId}/payment-methods`, cust.token);
     expect(pm.status).toBe(200);
     expect((pm.body as any).paymentDetails?.wallets?.vodafone).toBe('01001234567');
-    assertNoNames(pm.body);
+    assertLiveCustomerNames(pm.body);
     const detail = ((pm.body as any).details as any[]).find((d: any) => d.method === 'vodafone_cash');
     expect(detail?.value).toBe('01001234567');
   }, T);

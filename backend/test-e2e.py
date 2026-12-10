@@ -11516,7 +11516,7 @@ s, _s4_pd = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok
         "wallets": {"vodafone": "01001234567", "etisalat": "01111234567"},
         "walletNames": {"vodafone": "محمد أحمد علي حسن", "etisalat": "محمد أحمد علي حسن"},
         "instapay": "chef@instapay", "instapayName": "محمد أحمد علي حسن",
-        "bankAccount": "EG001234567890123456789", "bankAccountName": "محمد أحمد علي حسن",
+        "bankAccount": "EG001234567890123456789", "bankAccountName": "سارة خالد محمود إبراهيم",
         "bankName": "البنك الأهلي المصري",
     },
     "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
@@ -11656,27 +11656,27 @@ s, _b = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok, {
         "wallets": {"vodafone": "01001234567", "etisalat": "01111234567"},
         "walletNames": {"vodafone": "محمد أحمد علي حسن", "etisalat": "محمد أحمد علي حسن"},
         "instapay": "chef@instapay", "instapayName": "محمد أحمد علي حسن",
-        "bankAccount": "EG001234567890123456789", "bankAccountName": "محمد أحمد علي حسن",
+        "bankAccount": "EG001234567890123456789", "bankAccountName": "سارة خالد محمود إبراهيم",
         "bankName": "البنك الأهلي المصري",
     },
     "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
 })
 check("S4b.8 register account-holder names on vendor payment details", s in (200, 201), _b)
 s, _b = call("GET", f"/vendors/{_s4_rest['id']}/payment-methods", _s4_cust)
-check("S4b.8 customer sees numbers only — registered name never leaks", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False), _b)
+check("S4b.8 live customer: wallet name hidden, bank holder shown (فكرة 3)", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "سارة خالد محمود إبراهيم" in json.dumps(_b, ensure_ascii=False), _b)
 _o15 = _s4_mk_order(_s4_cust)
-# N1/N3 (fix-s4-n1): the same privacy checks WITH a live order — the
-# customer now holds a live order with this vendor, so canSeeVendorFull
-# is true; the name must still not leak on any of the three reads,
-# numbers stay visible, and the subscription money stays hidden too.
+# N1/N3 (fix-s4-n1) + فكرة 3 (أحمد 2026-12-10): WITH a live order
+# canSeeVendorFull is true; wallet/InstaPay names must still not leak
+# on any of the three reads, while numbers + bank name + BANK holder
+# name stay visible, and the subscription money stays hidden too.
 s, _b = call("GET", f"/vendors/{_s4_rest['id']}/payment-methods", _s4_cust)
-check("N1 live order: payment-methods still hides the name", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
+check("N1 live order: payment-methods hides wallet name, shows bank holder", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "سارة خالد محمود إبراهيم" in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
 s, _b = call("GET", f"/vendors/{_s4_rest['id']}", _s4_cust)
-check("N1 live order: single vendor read still hides the name", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
+check("N1 live order: single vendor read hides wallet name, shows bank holder", s == 200 and "محمد أحمد علي حسن" not in json.dumps(_b, ensure_ascii=False) and "سارة خالد محمود إبراهيم" in json.dumps(_b, ensure_ascii=False) and "01001234567" in json.dumps(_b, ensure_ascii=False), _b)
 check("N5 live order: single vendor read hides subscription money", s == 200 and "commissionPercent" not in _b and "subscriptionAmount" not in _b and "subscriptionOwedAmount" not in _b, _b)
 s, _b = call("GET", "/vendors", _s4_cust)
 _row = next((v for v in _b if v.get("id") == _s4_rest["id"]), None)
-check("N1 live order: vendor list still hides the name", s == 200 and bool(_row) and "محمد أحمد علي حسن" not in json.dumps(_row, ensure_ascii=False) and "commissionPercent" not in _row and "subscriptionAmount" not in _row, _row)
+check("N1 live order: vendor list hides wallet name, shows bank holder", s == 200 and bool(_row) and "محمد أحمد علي حسن" not in json.dumps(_row, ensure_ascii=False) and "سارة خالد محمود إبراهيم" in json.dumps(_row, ensure_ascii=False) and "commissionPercent" not in _row and "subscriptionAmount" not in _row, _row)
 # The vendor himself and the owner still see the names + money.
 s, _b = call("GET", f"/vendors/{_s4_rest['id']}", admin)
 check("N1 owner still sees the name + money", s == 200 and "محمد أحمد علي حسن" in json.dumps(_b, ensure_ascii=False) and "commissionPercent" in _b, _b)

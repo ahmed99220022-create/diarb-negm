@@ -2124,14 +2124,13 @@ export class CommerceService {
    *  (the R38/R42 fixture shape: account 01000000005, address
    *  01000000999 — unchanged). */
   /** S4b — the payment-details snapshot as it may reach ANY reader:
-   *  the account-holder NAMES are stripped (the customer sees the
-   *  NUMBER only — the vendor's registered name never leaves the
-   *  server for a customer; the vendor/owner read names in their own
-   *  vendor-settings views, never here). NULL when no snapshot was
-   *  taken (rows created before S4b). */
+   *  wallet/InstaPay holder names are stripped; the BANK holder name
+   *  stays with the bank name + account number (فكرة 3، أحمد
+   *  2026-12-10 — the customer writes the first two names when he
+   *  transfers). NULL when no snapshot was taken (pre-S4b rows). */
   /** S4b — the payment-details snapshot as it may reach ANY reader:
-   *  the names are stripped (the customer sees numbers only), AND
-   *  only the CHOSEN method's number is shown. The full snapshot
+   *  the private names are stripped, AND only the CHOSEN method's
+   *  detail is shown. The full snapshot
    *  stays in the DB for the payDetailsChanged comparison, but
    *  presenting every method's number in an order read leaked the
    *  vendor's other payment numbers to any order reader (the python
@@ -2139,16 +2138,17 @@ export class CommerceService {
    *  an order paid by Vodafone must not carry the Etisalat/InstaPay/
    *  bank numbers anywhere in its JSON). */
   /** Audit R1-A (F-A1) — a stored vendorPaymentDetail computed before
-   *  the flat-shape fix may carry a legacy nested `value` object (with
-   *  accountHolderName). Normalize on READ so old rows never leak the
-   *  name: value becomes the account-number string only. Applied in
-   *  presentOrder / presentBooking (both spread the stored row). */
+   *  the flat-shape fix may carry a legacy nested `value` object.
+   *  Normalize on READ: value becomes the account-number string, and
+   *  bank name + holder name ride as flat fields (فكرة 3، أحمد
+   *  2026-12-10). Applied in presentOrder / presentBooking. */
   private normalizeStoredPaymentDetail(d: any): any {
     if (!d || typeof d !== 'object') return d;
     const v: any = (d as any).value;
     if (v && typeof v === 'object') {
       const out: any = { ...d, value: typeof v.accountNumber === 'string' ? v.accountNumber : '' };
       if (typeof v.bankName === 'string' && !out.bankName) out.bankName = v.bankName;
+      if (typeof v.accountHolderName === 'string' && !out.bankAccountName) out.bankAccountName = v.accountHolderName;
       return out;
     }
     return d;
@@ -2157,8 +2157,8 @@ export class CommerceService {
   private stripPaymentDetailNames(d: PaymentDetails | null | undefined, method?: string | null): PaymentDetails | null {
     if (!d) return null;
     // Audit R1-A (F-A1): a LEGACY nested bankAccount object must never
-    // pass through whole — it carries accountHolderName. Emit only the
-    // account-number string (+ bank name).
+    // pass through whole as the value. Emit the account-number string
+    // + bank name + holder name (فكرة 3، أحمد 2026-12-10) flat.
     const bankNum = typeof d.bankAccount === 'string'
       ? d.bankAccount
       : (d.bankAccount && typeof (d.bankAccount as any).accountNumber === 'string'
@@ -2166,11 +2166,16 @@ export class CommerceService {
     const bankName = d.bankName
       || (d.bankAccount && typeof (d.bankAccount as any).bankName === 'string'
         ? (d.bankAccount as any).bankName : null);
+    const bankHolder = d.bankAccountName
+      || (d.bankAccount && typeof (d.bankAccount as any).accountHolderName === 'string'
+        ? (d.bankAccount as any).accountHolderName : null);
     if (!method) {
       const out: PaymentDetails = {};
       if (bankNum) out.bankAccount = bankNum;
-      // اسم البنك يفضل مع الرقم (أحمد 2026-12-08) — مش اسم صاحب الحساب.
+      // اسم البنك + اسم صاحب الحساب يفضلوا مع الرقم (أحمد 2026-12-08
+      // و2026-12-10 فكرة 3).
       if (bankName) out.bankName = bankName;
+      if (bankHolder) out.bankAccountName = bankHolder;
       if (d.wallets) out.wallets = { ...d.wallets };
       if (d.instapay) out.instapay = d.instapay;
       return out;
@@ -2179,6 +2184,7 @@ export class CommerceService {
     if (method === 'bank_transfer' && bankNum) {
       out.bankAccount = bankNum;
       if (bankName) out.bankName = bankName;
+      if (bankHolder) out.bankAccountName = bankHolder;
     }
     if (method === 'instapay' && d.instapay) out.instapay = d.instapay;
     if (method === 'vodafone_cash' && d.wallets?.vodafone) out.wallets = { vodafone: d.wallets.vodafone };
@@ -2260,7 +2266,7 @@ export class CommerceService {
     return {
       ...o,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
-      // (nested `value` object) on read — never leak the holder name.
+      // (nested `value` object) on read into flat bank fields.
       vendorPaymentDetail: this.normalizeStoredPaymentDetail((o as any).vendorPaymentDetail),
       address: address ? {
         id: address.id, label: address.label, governorate: address.governorate ?? null,
@@ -2366,8 +2372,8 @@ export class CommerceService {
       // R61 — the legacy placeholder counts as missing here too
       // (realPhone): the fallback must never surface a fake number.
       customerPhone: realPhone(customer?.phone) ?? realPhone(address?.phone) ?? null,
-      // S4b — the vendor's payment setup at ORDER time (names
-      // stripped — the customer sees the number only) + whether the
+      // S4b — the vendor's payment setup at ORDER time (private names
+      // stripped; bank holder name shown, فكرة 3) + whether the
       // vendor changed his payment NUMBERS since (warn the customer
       // BEFORE he pays: «بيانات دفع التاجر اتغيرت بعد الطلب»).
       // + the 1-hour vendor reply deadline for a pending receipt.
@@ -8665,7 +8671,7 @@ export class CommerceService {
     return {
       ...b,
       // Audit R1-A (F-A1): normalize a legacy stored vendorPaymentDetail
-      // (nested `value` object) on read — never leak the holder name.
+      // (nested `value` object) on read into flat bank fields.
       vendorPaymentDetail: this.normalizeStoredPaymentDetail((b as any).vendorPaymentDetail),
       endTime,
       durationMinutes,
@@ -8718,8 +8724,7 @@ export class CommerceService {
         : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : (r ? Number(r.depositAmount ?? 0) : null)),
       balanceDue: Math.max(0, round2(Number(b.totalPrice) - Number(b.paidAmount ?? 0))),
       // S4b — same snapshot / changed-warning / 1-hour deadline as
-      // presentOrder (names stripped — the customer sees the number
-      // only).
+      // presentOrder (private names stripped; bank holder shown).
       payDetailsSnapshot: this.stripPaymentDetailNames(b.payDetailsSnapshot?.details, b.paymentMethod),
       payDetailsChanged: this.payDetailsChanged(b.payDetailsSnapshot, vendor),
       ...this.receiptDeadlineFields(b),

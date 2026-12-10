@@ -445,32 +445,32 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
         wallets: { vodafone: '01001234567', etisalat: '01111234567' },
         walletNames: { vodafone: 'محمد أحمد علي حسن', etisalat: 'محمد أحمد علي حسن' },
         instapay: 'chef@instapay', instapayName: 'محمد أحمد علي حسن',
-        bankAccount: 'EG001234567890123456789', bankAccountName: 'محمد أحمد علي حسن', bankName: 'البنك الأهلي المصري',
+        bankAccount: 'EG001234567890123456789', bankAccountName: 'سارة خالد محمود إبراهيم', bankName: 'البنك الأهلي المصري',
       },
       enabledPaymentMethods: ['vodafone_cash', 'etisalat_cash', 'instapay', 'bank_transfer', 'cash_on_delivery'],
     });
     expect([200, 201]).toContain(pd.status);
-    // The customer sees numbers only — the registered name never leaks
-    // to a customer-facing endpoint.
+    // No live order yet: no payment values/names at all (R35).
     const pub = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
     expect(pub.status).toBe(200);
     expect(JSON.stringify(pub.body)).not.toContain('محمد أحمد علي حسن');
+    expect(JSON.stringify(pub.body)).not.toContain('سارة خالد محمود إبراهيم');
     // OCR reads the recipient as English initials of the registered
     // Arabic name: "M A A H" — a match, no warning.
     const orderA = await makeOrder(customer.token, vendor.id, product.id, 'vodafone_cash');
-    // N1/N3 (fix-s4-n1) — the SAME privacy checks WITH a LIVE order:
-    // the customer now holds a live order with this vendor, so
-    // canSeeVendorFull is true — the registered name must STILL not
-    // leak on ANY of the three vendor reads, while the numbers stay
-    // visible. N5: the live customer also never sees the vendor's
-    // subscription money.
+    // N1/N3 (fix-s4-n1) + فكرة 3 (أحمد 2026-12-10) — WITH a LIVE
+    // order canSeeVendorFull is true: numbers + bank name + BANK
+    // holder name visible on all three vendor reads; wallet/InstaPay
+    // holder names still never leak. N5: no subscription money.
     const livePm = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
     expect(livePm.status).toBe(200);
     expect(JSON.stringify(livePm.body)).not.toContain('محمد أحمد علي حسن');
+    expect(JSON.stringify(livePm.body)).toContain('سارة خالد محمود إبراهيم');
     expect(JSON.stringify(livePm.body)).toContain('01001234567');
     const liveSingle = await req('GET', `/vendors/${vendor.id}`, customer.token);
     expect(liveSingle.status).toBe(200);
     expect(JSON.stringify(liveSingle.body)).not.toContain('محمد أحمد علي حسن');
+    expect(JSON.stringify(liveSingle.body)).toContain('سارة خالد محمود إبراهيم');
     expect(JSON.stringify(liveSingle.body)).toContain('01001234567');
     expect(liveSingle.body.commissionPercent).toBeUndefined();
     expect(liveSingle.body.subscriptionAmount).toBeUndefined();
@@ -486,6 +486,7 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     const liveRow = (liveList.body as any[]).find((v) => v.id === vendor.id);
     expect(liveRow).toBeTruthy();
     expect(JSON.stringify(liveRow)).not.toContain('محمد أحمد علي حسن');
+    expect(JSON.stringify(liveRow)).toContain('سارة خالد محمود إبراهيم');
     expect(liveRow.commissionPercent).toBeUndefined();
     expect(liveRow.subscriptionAmount).toBeUndefined();
     expect(liveRow.wrongfulRejectStrikes).toBeUndefined();
@@ -522,11 +523,12 @@ describe('S4 + S4b — receipt anti-fraud and two-sided payment protection', () 
     expect(rowB.payeeMismatch).toBe(true);
     expect([200, 201]).toContain((await req('POST', `/orders/${orderA.id}/confirm-receipt`, vTok)).status);
     expect([200, 201]).toContain((await req('POST', `/orders/${orderB.id}/confirm-receipt`, vTok)).status);
-    // A PAID order is still a live order (only cancelled is not), so
-    // the name must still not leak after confirmation either.
+    // A PAID order is still a live order (only cancelled is not):
+    // wallet name still hidden, bank holder still shown (فكرة 3).
     const paidSingle = await req('GET', `/vendors/${vendor.id}`, customer.token);
     expect(paidSingle.status).toBe(200);
     expect(JSON.stringify(paidSingle.body)).not.toContain('محمد أحمد علي حسن');
+    expect(JSON.stringify(paidSingle.body)).toContain('سارة خالد محمود إبراهيم');
   });
 
   it('S4b.9: 3 fake-reject strikes lock online payment (cash only); owner unlock restores it', async () => {

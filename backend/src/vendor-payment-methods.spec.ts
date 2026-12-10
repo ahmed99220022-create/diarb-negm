@@ -71,19 +71,21 @@ describe('R63 paymentDetailForMethod with enabled list', () => {
     expect(paymentDetailForMethod('orange_cash', DETAILS, ['orange_cash'])).toBeNull();
   });
 
-  it('bank_transfer detail carries the bank name with the number (Ahmed 2026-12-08)', () => {
+  it('bank_transfer detail carries bank name + holder name with the number (Ahmed 2026-12-08 + فكرة 3 2026-12-10)', () => {
     expect(paymentDetailForMethod('bank_transfer', DETAILS, ['bank_transfer'])).toEqual({
       method: 'bank_transfer', label: 'Bank account', value: 'EG001234567890123456789',
-      bankName: 'البنك الأهلي المصري',
+      bankName: 'البنك الأهلي المصري', bankAccountName: 'محمد أحمد علي حسن',
     });
     // Other methods never carry a bankName key.
     expect(paymentDetailForMethod('vodafone_cash', DETAILS, null)).toEqual({
       method: 'vodafone_cash', label: 'Vodafone Cash', value: '01001234567',
     });
-    // No bank name stored -> the key is absent (not an empty string).
+    // No bank name stored -> that key is absent (not an empty string);
+    // the holder name still rides (فكرة 3).
     const noBankName: PaymentDetails = { bankAccount: 'EG001234567890123456789', bankAccountName: 'محمد أحمد علي حسن' };
     expect(paymentDetailForMethod('bank_transfer', noBankName, null)).toEqual({
       method: 'bank_transfer', label: 'Bank account', value: 'EG001234567890123456789',
+      bankAccountName: 'محمد أحمد علي حسن',
     });
   });
 });

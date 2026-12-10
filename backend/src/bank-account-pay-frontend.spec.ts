@@ -10,7 +10,8 @@
 // pattern as fix-temppass-frontend.spec.ts): the R63 form renders a
 // bank-name input, reads it into the save payload, and refuses a save
 // without it; the customer pay-detail modal renders a bank row when
-// the server returns bankName — and never the holder name.
+// the server returns bankName + bankAccountName (فكرة 3، أحمد
+// 2026-12-10: the customer writes the first two holder names).
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vm from 'vm';
@@ -170,13 +171,11 @@ describe('vendor payment form — bank-name validation', () => {
 });
 
 describe('customer pay-detail modal — bank row', () => {
-  it('source pin: renders a bank row from d.bankName for bank_transfer', () => {
+  it('source pin: renders bank + holder-name rows for bank_transfer (فكرة 3)', () => {
     expect(PAY_DETAIL_SRC).toContain('d.bankName');
     expect(PAY_DETAIL_SRC).toContain('<span>البنك</span>');
     expect(PAY_DETAIL_SRC).toContain("d.method === 'bank_transfer'");
-  });
-
-  it('source pin: never renders the account-holder name in the pay modal', () => {
-    expect(PAY_DETAIL_SRC).not.toContain('bankAccountName');
+    expect(PAY_DETAIL_SRC).toContain('d.bankAccountName');
+    expect(PAY_DETAIL_SRC).toContain('<span>اسم صاحب الحساب</span>');
   });
 });
