@@ -1367,7 +1367,8 @@ export class ResetService {
             // isAdmin=true صراحةً (النداء كان يمرّر admin.id كمتصل
             // بلا العلم فكانت البوابة تقفل منتجات العرض كلها).
             const prod = await this.catalog.createProduct(vendor.id, admin.id, {
-              nameAr: p.nameAr, categoryId, price: p.price, stock: 20, unit: 'قطعة',
+              nameAr: p.nameAr, description: `${p.nameAr} — منتج عرض تجريبي.`,
+              categoryId, price: p.price, stock: 20, unit: 'قطعة',
             } as never, true) as { id: string };
             createdProducts.push({ id: prod.id });
             counts.products++;
@@ -1442,7 +1443,9 @@ export class ResetService {
           // بذرة العرض نيابةً عن المالك (isAdmin=true — نفس استثناء P7
           // أعلاه: البوابة لا تسري على ما ينشئه المالك لصالح التاجر).
           const prod = await this.catalog.createProduct(vendor.id, admin.id, {
-            nameAr: section.products![0].nameAr, categoryId, price: section.products![0].price,
+            nameAr: section.products![0].nameAr,
+            description: `${section.products![0].nameAr} — خدمة عرض تجريبية.`,
+            categoryId, price: section.products![0].price,
             stock: 20, unit: 'خدمة', kind: 'service',
           } as never, true) as { id: string };
           counts.products++;

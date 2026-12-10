@@ -718,12 +718,12 @@ export async function seed(ds: DataSource) {
   }));
   const p2 = await products.save(products.create({
     vendorId: restaurant.id, categoryId: restaurant.categoryId, nameAr: 'بيتزا خضار كبيرة',
-    price: 150, unit: 'piece', stock: 30,
+    description: 'بيتزا خضار كبيرة بالجبن والخضار الطازج.', price: 150, unit: 'piece', stock: 30,
     imageUrl: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/1/13/Margarita_Pizza.jpg/960px-Margarita_Pizza.jpg',
   }));
   await products.save(products.create({
     vendorId: pharmacy.id, categoryId: pharmacy.categoryId, nameAr: 'فيتامين سي 1000',
-    price: 85, unit: 'piece', stock: 100,
+    description: 'فيتامين سي 1000 لدعم المناعة.', price: 85, unit: 'piece', stock: 100,
     imageUrl: 'https://images.unsplash.com/photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
   }));
 

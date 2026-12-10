@@ -9,15 +9,12 @@ import * as path from 'path';
 import { deflateRawSync } from 'zlib';
 import {
   buildProductTemplateXlsx, parseProductImportFile, parseXlsx,
-  validateProductImport, normalizeAr, parseArNumber,
+  validateProductImport, parseArNumber,
   PRODUCT_IMPORT_HEADERS, ProductImportFileError,
 } from './product-excel';
 import { CatalogService } from './catalog.module';
 
-const CTX = {
-  categoryName: 'مطاعم', categorySlug: 'restaurants',
-  existingNames: new Set<string>(), allowDuplicates: false,
-};
+const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
 
 /** ZIP مضغوط deflate زي ما Excel بيكتب فعلًا (قارئنا لا يفحص CRC). */
@@ -50,13 +47,13 @@ function zipDeflate(entries: Array<{ name: string; data: string }>): Buffer {
 
 /** ملف .xlsx بأسلوب Excel: sharedStrings + أرقام خام + deflate. */
 function excelStyleFile(): Buffer {
-  const shared = ['اسم المنتج *', 'السعر (ج.م) *', 'الكمية بالمخزون', 'وحدة البيع',
-    'كفتة مشوية', 'كيلو', 'عصير قصب'];
+  const shared = ['اسم المنتج *', 'السعر (ج.م) *', 'الوصف *', 'الكمية بالمخزون', 'وحدة البيع',
+    'كفتة مشوية', 'كفتة على الفحم', 'كيلو', 'عصير قصب', 'عصير قصب طازج'];
   const sst = `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="7" uniqueCount="7">${shared.map((s) => `<si><t>${s}</t></si>`).join('')}</sst>`;
   const sheet = `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>`
-    + `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>`
-    + `<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2"><v>320.5</v></c><c r="C2"><v>25</v></c><c r="D2" t="s"><v>5</v></c></row>`
-    + `<row r="3"><c r="A3" t="s"><v>6</v></c><c r="B3"><f>10+5</f><v>15</v></c><c r="C3"><v>0</v></c></row>`
+    + `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c></row>`
+    + `<row r="2"><c r="A2" t="s"><v>5</v></c><c r="B2"><v>320.5</v></c><c r="C2" t="s"><v>6</v></c><c r="D2"><v>25</v></c><c r="E2" t="s"><v>7</v></c></row>`
+    + `<row r="3"><c r="A3" t="s"><v>8</v></c><c r="B3"><f>10+5</f><v>15</v></c><c r="C3" t="s"><v>9</v></c><c r="D3"><v>0</v></c></row>`
     + `</sheetData></worksheet>`;
   return zipDeflate([
     { name: '[Content_Types].xml', data: '<Types/>' },
@@ -127,8 +124,8 @@ describe('تحقق الصفوف — جزئي وبأخطاء لكل صف', () => 
     'رز,60,, ,محدودة,2.5,,,,,,',                             // كمية كسرية
     'فراخ,200,,,محدودة,10,طن,,,,,',                          // وحدة غريبة
     'سمك,300,,,محدودة,5,كيلو,مش-رابط,,,,',                   // صورة فاسدة
-    'كفته مشويه,330,,,محدودة,5,كيلو,,,,,',                   // مكرر داخل الملف (تطبيع ة/ه)
-    'خدمة توصيل خاص,50,,,,0,,,,خدمة,لا,',
+    'كفته مشويه,330,,كفتة تانية,محدودة,5,كيلو,,,,,',        // مكرر داخل الملف (تطبيع ة/ه)
+    'خدمة توصيل خاص,50,,توصيل خاص سريع,,0,,,,خدمة,لا,',
     'منتج قسم غلط,10,,,محدودة,1,,,,,,حكومي',
   ].join('\n');
   const out = validateProductImport(
@@ -143,22 +140,28 @@ describe('تحقق الصفوف — جزئي وبأخطاء لكل صف', () => 
     expect(out.errors.find((e) => e.row === 9)?.errors.join(' ')).toMatch(/مكرر/);
     expect(out.errors.find((e) => e.row === 11)?.errors.join(' ')).toMatch(/قسم نشاطك/);
   });
-  it('منتج موجود عند التاجر بنفس الاسم يترفض — وإعادة الرفع لا تكرر', () => {
+  it('دفعة تانية بنفس الاسم مسموحة — الرفض داخل نفس الملف بس', () => {
+    // نفس الملف يُرفع تاني كدفعة جديدة: الصفوف السليمة تدخل تاني،
+    // والمكرر داخل الملف نفسه يفضل مرفوضًا في كل دفعة.
     const again = validateProductImport(
-      parseProductImportFile(Buffer.from(csv), 'p.csv'),
-      { ...CTX, existingNames: new Set([normalizeAr('كفتة مشوية')]) });
-    expect(again.valid.map((v) => v.data.nameAr)).toEqual(['خدمة توصيل خاص']);
-    expect(again.errors.find((e) => e.row === 2)?.errors.join(' ')).toMatch(/بالفعل/);
+      parseProductImportFile(Buffer.from(csv), 'p.csv'), CTX);
+    expect(again.valid.map((v) => v.data.nameAr))
+      .toEqual(['كفتة مشوية', 'خدمة توصيل خاص']);
+    expect(again.errors.find((e) => e.row === 9)?.errors.join(' ')).toMatch(/مكرر في الملف نفسه/);
   });
-  it('allowDuplicates الصريح يسمح بالمكرر', () => {
-    const out2 = validateProductImport(
-      parseProductImportFile(Buffer.from(csv), 'p.csv'),
-      { ...CTX, allowDuplicates: true });
-    expect(out2.valid.map((v) => v.data.nameAr)).toContain('كفته مشويه');
+  it('صف بلا وصف أو بسعر صفر/سالب يترفض بخطأ عربي للصف', () => {
+    const o = validateProductImport(parseProductImportFile(Buffer.from(
+      `${HEADER}\nبلا وصف,50,,,,محدودة,5,,,,,\nصفر,0,,وصف,محدودة,5,,,,,\nسالب,-5,,وصف,محدودة,5,,,,,`),
+      'p.csv'), CTX);
+    expect(o.valid).toEqual([]);
+    expect(o.errors.map((e) => e.row)).toEqual([2, 3, 4]);
+    expect(o.errors[0].errors.join(' ')).toMatch(/الوصف فاضي/);
+    expect(o.errors[1].errors.join(' ')).toMatch(/أكبر من صفر/);
+    expect(o.errors[2].errors.join(' ')).toMatch(/أكبر من صفر/);
   });
   it('كمية فاضية = صفر مع تحذير، مش خطأ', () => {
     const o = validateProductImport(
-      parseProductImportFile(Buffer.from(`${HEADER}\nشاي,20,,,,,,,,,`), 'p.csv'), CTX);
+      parseProductImportFile(Buffer.from(`${HEADER}\nشاي,20,,شاي ساخن,,,,,,,,`), 'p.csv'), CTX);
     expect(o.valid[0].data.stock).toBe(0);
     expect(o.warnings[0].warnings.join(' ')).toMatch(/صفر/);
   });
@@ -217,7 +220,7 @@ function makeService(opts: {
 const FILE = (csv: string) => ({
   buffer: Buffer.from(csv), originalname: 'p.csv', size: Buffer.byteLength(csv),
 });
-const GOOD = `${HEADER}\nكفتة,320,,,محدودة,25,كيلو,,,,\n,50,,,,,,,,,,`;
+const GOOD = `${HEADER}\nكفتة,320,,كفتة على الفحم,محدودة,25,كيلو,,,,\n,50,,,,,,,,,,`;
 
 describe('خدمة الاستيراد', () => {
   it('صاحب النشاط: السليم يدخل في قسم نشاطه والفاشل يرجع', async () => {
@@ -286,6 +289,6 @@ describe('واجهة الاستيراد في index.html', () => {
     expect(html).toContain('/products/import-template');
     expect(html).toContain('/products/import');
     expect(html).toContain('prodImportResultHTML');
-    expect(html).toContain('pf-import-dup');
+    expect(html).not.toContain('pf-import-dup'); // دفعات متكررة مسموحة — لا خانة تكرار
   });
 });

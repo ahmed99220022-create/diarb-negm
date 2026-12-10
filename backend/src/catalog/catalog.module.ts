@@ -68,8 +68,14 @@ import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.
 // Phase A-1 — استيراد منتجات التاجر من Excel/CSV (وحدة نقية + قالب).
 import {
   buildProductTemplateXlsx, parseProductImportFile, validateProductImport,
-  normalizeAr, ProductImportFileError, PRODUCT_IMPORT_MAX_FILE_BYTES,
+  ProductImportFileError, PRODUCT_IMPORT_MAX_FILE_BYTES,
 } from './product-excel';
+// عقد المنتج (جولة ١ F1): سعر>0 + وصف إجباري + oldPrice>السعر +
+// صورة http(s) آمنة أو افتراضي داخلي — انظر product-contract.ts.
+import {
+  productContractError, resolveProductImageForWrite, presentProductImage,
+  roundPrice,
+} from '../product-contract';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -268,13 +274,20 @@ export class PaymentDetailsDto {
 }
 export class ProductDto {
   /** حد الاسم = حد عموده (255) — نفس حد استيراد Excel. */
-  @IsString() @MaxLength(PRODUCT_NAME_MAX) nameAr!: string;
-  /** وصف المنتج المعروض للعميل على البطاقة. فارغ/غياب = بلا وصف.
-   *  حده 2000 = حد عموده بعد التوسيع — نفس حد استيراد Excel. */
-  @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string | null;
+  @IsString({ message: 'اسم المنتج إجباري — اكتب اسم المنتج قبل الحفظ.' })
+  @IsNotEmpty({ message: 'اسم المنتج إجباري — اكتب اسم المنتج قبل الحفظ.' })
+  @MaxLength(PRODUCT_NAME_MAX) nameAr!: string;
+  /** وصف المنتج المعروض للعميل — إجباري (قاعدة أحمد 2026-12-10).
+   *  حده 2000 = حد عموده بعد التوسيع — نفس حد استيراد Excel.
+   *  الخدمة هي الحكم النهائي (تعديل/مسارات بلا ValidationPipe). */
+  @IsString({ message: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.' })
+  @IsNotEmpty({ message: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.' })
+  @MaxLength(PRODUCT_DESCRIPTION_MAX) description!: string;
   @IsString() categoryId!: string;
-  @IsNumber() price!: number;
-  @IsOptional() @IsNumber() oldPrice?: number;
+  /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
+  @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
+  price!: number;
+  @IsOptional() @IsNumber() oldPrice?: number | null;
   @IsOptional() @IsString() unit?: string;
   /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
    *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
@@ -283,7 +296,9 @@ export class ProductDto {
    *  (بلا حد — مطعم). غيابه عند الإنشاء = 'limited' (الافتراضي
    *  الآمن المتوافق مع البيانات القديمة)؛ الخدمات تُخزَّن 'open'. */
   @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;
-  @IsOptional() @IsString() imageUrl?: string;
+  /** الصورة اختيارية إدخالًا: فارغة = افتراضي داخلي مناسب؛ المُدخلة
+   *  لازم http(s) آمنة (R1-D402) — الخدمة تفرض وتولّد. */
+  @IsOptional() @IsString() imageUrl?: string | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   /** Fix round 10 follow-up (2026-11-29) — 'service' | 'product'
    *  (default 'product'); settable on product create/update so a
@@ -2719,16 +2734,31 @@ export class CatalogService {
     // الحارس أضيق عمدًا من isNoPaymentCategorySlug: العقارات
     // والوظائف والمبوبة والسيارات بلا دفع لكن النشر فيها مسموح
     // (العقارات بالذات — three-changes T5 بيتعمد 201 لمنتج عقاري).
-    if (v.categoryId) {
-      const _cat = await this.cats.findOne({ where: { id: v.categoryId } });
-      if (isNoProductPublishCategorySlug(_cat?.slug)) {
-        throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
-      }
+    const cat = v.categoryId
+      ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+    if (isNoProductPublishCategorySlug(cat?.slug)) {
+      throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
     }
+    // عقد المنتج (F1): سعر>0 + وصف إجباري + oldPrice>السعر + صورة
+    // آمنة — على التاجر والموظف المخول والمالك والإعداد الأولي كلهم
+    // (كلهم يمرون من هنا)، فلا صفر/سالب يصل DB أو التقارير.
+    const contractErr = productContractError(dto);
+    if (contractErr) throw new BadRequestException(contractErr);
     const { sizes, ...rest } = dto as ProductDto & { sizes?: string[] | string | null };
+    const description = rest.description.trim();
     return this.products.save(this.products.create({
       ...rest, vendorId, sizes: normalizeSizes(sizes),
-      description: rest.description?.trim() ? rest.description.trim() : null,
+      nameAr: rest.nameAr.trim(),
+      description,
+      price: roundPrice(rest.price),
+      oldPrice: rest.oldPrice != null ? roundPrice(rest.oldPrice) : null,
+      // بلا صورة يُقبل ويُعيَّن افتراضي مناسب للوصف/القسم/النوع؛
+      // صاحب الصورة يحتفظ بها كما هي.
+      imageUrl: resolveProductImageForWrite(rest.imageUrl, {
+        nameAr: rest.nameAr, description,
+        categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
+        kind: rest.kind ?? 'product',
+      }),
       quantityType: normalizeQuantityType(rest.quantityType, rest.kind),
     }));
   }
@@ -2758,12 +2788,14 @@ export class CatalogService {
    *  بوابة التفعيل والاشتراك الأول، الموقوف، قسم منع النشر) —
    *  الاستيراد لا يتجاوز أي بوابة. جزئي التحقق: السليم يدخل
    *  والفاشل يرجع بأخطاء عربية لكل صف؛ الكتابة ذرية (transaction
-   *  واحدة للسليم كله). التكرار بالاسم مرفوض افتراضيًا حتى لا
-   *  تكرر إعادة الرفع المنتجات (allowDuplicates صراحةً بس). */
+   *  واحدة للسليم كله). الإضافة على دفعات متكررة مسموحة (قاعدة
+   *  أحمد 2026-12-10): الاسم المكرر يُرفض داخل نفس الملف بس، لا
+   *  مقابل منتجات التاجر الموجودة ولا بين دفعة ودفعة — فمعامل
+   *  allowDuplicates القديم يُقبل ويُتجاهل توافقًا مع عملاء قدامى. */
   async importProducts(
     vendorId: string, ownerId: string,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
-    allowDuplicates: boolean, isAdmin = false,
+    _allowDuplicates: boolean, isAdmin = false,
   ) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -2791,16 +2823,11 @@ export class CatalogService {
       if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
       throw e;
     }
-    const existing = await this.products.find({
-      where: { vendorId }, select: { nameAr: true },
-    });
     let result;
     try {
       result = validateProductImport(grid, {
         categoryName: cat?.nameAr ?? null,
         categorySlug: cat?.slug ?? null,
-        existingNames: new Set(existing.map((p) => normalizeAr(p.nameAr))),
-        allowDuplicates,
       });
     } catch (e) {
       if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
@@ -2812,6 +2839,13 @@ export class CatalogService {
         const repo = manager.getRepository(Product);
         return repo.save(result.valid.map(({ data }) => repo.create({
           ...data, vendorId, categoryId: v.categoryId,
+          // صف بلا صورة يُقبل ويأخذ افتراضيًا مناسبًا؛ صاحب الصورة
+          // (رابط http(s) سليم في الملف) يحتفظ بها.
+          imageUrl: resolveProductImageForWrite(data.imageUrl, {
+            nameAr: data.nameAr, description: data.description,
+            categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
+            kind: data.kind,
+          }),
         })));
       });
       saved.forEach((p, i) => created.push({
@@ -2831,6 +2865,24 @@ export class CatalogService {
    *  (pinned by this caller) and watchingStock («notify me» active).
    *  One favorites + one watchers query per list call, never per row.
    *  Guests get false/false. */
+  /** عرض المنتجات (F1): منتج قديم بلا صورة (أو بصورة غير آمنة
+   *  مخزنة قبل R1-D402) يظهر بصورة افتراضية مناسبة عند القراءة —
+   *  بلا حذف ولا إيقاف ولا تعديل للصف؛ صاحب الصورة يحتفظ بها. */
+  private async presentProductRows<T extends Product>(rows: T[]): Promise<T[]> {
+    if (!rows.length) return rows;
+    const cats = await this.cats.find();
+    const byId = new Map(cats.map((c) => [c.id, c]));
+    return rows.map((p) => {
+      const cat = byId.get(p.categoryId);
+      return {
+        ...p,
+        imageUrl: presentProductImage({
+          ...p, categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
+        }),
+      };
+    });
+  }
+
   private async attachProductFlags<T extends { id: string }>(rows: T[], caller?: AuthedUser): Promise<Array<T & { isFavorite: boolean; watchingStock: boolean }>> {
     if (!caller) return rows.map((r) => ({ ...r, isFavorite: false, watchingStock: false }));
     const [fav, watching] = await Promise.all([
@@ -2859,7 +2911,7 @@ export class CatalogService {
     const privileged = !!caller && (caller.id === v.ownerId || caller.role === 'admin');
     if (!privileged && v.status !== 'approved') return [];
     const rows = await this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
-    return this.attachProductFlags(rows, caller);
+    return this.attachProductFlags(await this.presentProductRows(rows), caller);
   }
   /** Public product catalog (optional vendor filter) — the app boots its
    *  product lists from here instead of one request per vendor.
@@ -2896,7 +2948,7 @@ export class CatalogService {
     if (!ownVendor && !isAdmin) qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
     const rows = await qb.orderBy('p.createdAt', 'DESC').getMany();
-    const flagged = await this.attachProductFlags(rows, caller);
+    const flagged = await this.attachProductFlags(await this.presentProductRows(rows), caller);
     // F32 DISCOVERY — favorites-first: a signed-in caller who asks
     // for it gets pinned products first (stable within each group).
     if (opts?.favoritesFirst && caller) {
@@ -2916,7 +2968,7 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
     if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
-    const [flagged] = await this.attachProductFlags([p], caller);
+    const [flagged] = await this.attachProductFlags(await this.presentProductRows([p]), caller);
     return flagged;
   }
   async updateProduct(id: string, ownerId: string, dto: Partial<ProductDto>) {
@@ -2947,10 +2999,41 @@ export class CatalogService {
     const oldStock = p.stock;
     const oldAvailable = p.isAvailable;
     const { sizes, ...rest } = dto as Partial<ProductDto> & { sizes?: string[] | string | null };
-    Object.assign(p, rest);
-    if (rest.description !== undefined) {
-      p.description = rest.description?.trim() ? rest.description.trim() : undefined;
+    // عقد المنتج (F1) على الحالة النهائية المدمجة: التعديل لا يفرّغ
+    // الوصف/السعر، وتعديل منتج قديم ناقص (بلا وصف أو سعر صفر/سالب
+    // أو oldPrice وهمي) يلزم إكماله في نفس التعديل — وإلا رفض عربي
+    // واضح والصف القديم يبقى حيًا وظاهرًا كما هو. الصورة: مُدخلة
+    // غير آمنة مرفوضة (R1-D402)؛ فارغة/محذوفة = افتراضي مناسب؛
+    // صاحب الصورة يحتفظ بها لو لم يمسّها التعديل.
+    const merged = {
+      nameAr: rest.nameAr !== undefined ? rest.nameAr : p.nameAr,
+      price: rest.price !== undefined ? rest.price : Number(p.price),
+      oldPrice: rest.oldPrice !== undefined ? rest.oldPrice : p.oldPrice,
+      description: rest.description !== undefined ? rest.description : p.description,
+      // صورة قديمة غير آمنة مخزنة قبل الإصلاح لا تحبس التعديل:
+      // تُعامل كبلا صورة وتُستبدل بالافتراضي عند الحفظ.
+      imageUrl: rest.imageUrl !== undefined ? rest.imageUrl
+        : (presentProductImage(p) === p.imageUrl ? p.imageUrl : ''),
+    };
+    const contractErr = productContractError(merged);
+    if (contractErr) throw new BadRequestException(contractErr);
+    const cat = v.categoryId
+      ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+    for (const k of Object.keys(rest)) {
+      if ((rest as Record<string, unknown>)[k] === undefined) {
+        delete (rest as Record<string, unknown>)[k];
+      }
     }
+    Object.assign(p, rest);
+    p.nameAr = (merged.nameAr as string).trim();
+    p.description = (merged.description as string).trim();
+    p.price = roundPrice(merged.price as number);
+    p.oldPrice = merged.oldPrice != null ? roundPrice(merged.oldPrice as number) : null;
+    p.imageUrl = resolveProductImageForWrite(merged.imageUrl, {
+      nameAr: p.nameAr, description: p.description,
+      categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
+      kind: p.kind ?? 'product',
+    });
     // نوع الكمية النهائي: خدمة = مفتوحة دائمًا؛ منتج بلا قيمة في
     // التعديل يحتفظ بنوعه الحالي (لا يرجع للافتراضي).
     p.quantityType = normalizeQuantityType(
@@ -3057,7 +3140,7 @@ export class CatalogService {
       description: p.description ?? null,
       /* R35 (item 51) — drug search results carry the product image
          (the seed carries one per drug); the UI renders it. */
-      imageUrl: p.imageUrl ?? null,
+      imageUrl: presentProductImage({ ...p, categorySlug: 'pharmacies', categoryName: 'الصيدليات' }),
     }));
   }
 

@@ -1,0 +1,268 @@
+// عقد المنتج والصورة (جولة ١ F1 — R1-D001 + R1-D402 + GAP-UI):
+// سعر>0 ووصف إجباري في يدوي/تعديل/Excel وللتاجر والموظف المخول
+// والمالك؛ oldPrice>السعر؛ صورة اختيارية مع افتراضي داخلي مناسب؛
+// javascript:/data: مرفوضة؛ دفعات متكررة مسموحة والتكرار داخل
+// الملف بس؛ قديم ناقص يبقى ظاهرًا وتعديله يلزم الإكمال.
+// خدمة بمستودعات وهمية + وحدة نقية + فحص واجهة ثابت — بلا DB/HTTP.
+import * as fs from 'fs';
+import * as path from 'path';
+import { CatalogService } from './catalog/catalog.module';
+import {
+  productContractError, defaultProductImage, presentProductImage,
+  isDefaultProductImage, isSafeProductImageUrl,
+} from './product-contract';
+import { PRODUCT_IMPORT_HEADERS } from './catalog/product-excel';
+
+const VENDOR_ID = '11111111-1111-4111-8111-111111111111';
+const PRODUCT_ID = '22222222-2222-4222-8222-222222222222';
+const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
+
+function makeService(opts: {
+  teamPerms?: string[] | null;
+  product?: any;
+  vendor?: any;
+} = {}) {
+  const saved: any[] = [];
+  const vendor = opts.vendor ?? {
+    id: VENDOR_ID, ownerId: 'owner-1', categoryId: 'cat-1', status: 'approved',
+  };
+  const cat = { id: 'cat-1', slug: 'restaurants', nameAr: 'المطاعم والكافيهات' };
+  const product = opts.product ?? {
+    id: PRODUCT_ID, vendorId: VENDOR_ID, categoryId: 'cat-1',
+    nameAr: 'كفتة مشوية', description: 'كفتة على الفحم', price: 320,
+    oldPrice: null, imageUrl: 'https://example.com/k.jpg', stock: 10,
+    quantityType: 'limited', kind: 'product', isAvailable: true, sizes: null,
+  };
+  const ds: any = {
+    getRepository: () => ({
+      findOne: async () => (opts.teamPerms
+        ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }
+        : null),
+    }),
+    transaction: async (cb: any) => cb({
+      getRepository: () => ({
+        create: (x: any) => x,
+        save: async (rows: any[]) => {
+          const withIds = rows.map((r, i) => ({ ...r, id: `imp-${saved.length + i}` }));
+          saved.push(...withIds);
+          return withIds;
+        },
+      }),
+    }),
+  };
+  const svc = new CatalogService(
+    {} as any,
+    { findOne: async () => cat, find: async () => [cat] } as any,
+    { findOne: async () => vendor } as any,
+    {
+      findOne: async () => product,
+      find: async () => [product],
+      create: (x: any) => x,
+      save: async (x: any) => { saved.push(x); return { id: PRODUCT_ID, ...x }; },
+    } as any,
+    { findOne: async (o: any) => (o?.where?.id === 'admin-1' ? { id: 'admin-1', role: 'admin' } : null) } as any,
+    {} as any, {} as any, {} as any, {} as any, {} as any,
+    ds,
+    { assertFirstSubscriptionPaid: async () => undefined } as any,
+    {} as any, {} as any,
+    { noteStockChange: async () => undefined } as any,
+  );
+  return { svc, saved, product };
+}
+
+const GOOD = {
+  nameAr: 'كفتة مشوية', description: 'كفتة بلدي على الفحم',
+  categoryId: 'cat-1', price: 320, stock: 10,
+} as any;
+const FILE = (csv: string) => ({
+  buffer: Buffer.from(csv), originalname: 'p.csv', size: Buffer.byteLength(csv),
+});
+
+describe('وحدة العقد النقية', () => {
+  it('سعر صفر/سالب/غير رقم ووصف فارغ وoldPrice وهمي — رسائل عربية', () => {
+    for (const price of [0, -5, NaN, undefined, 'abc']) {
+      expect(productContractError({ ...GOOD, price })).toMatch(/أكبر من صفر/);
+    }
+    expect(productContractError({ ...GOOD, price: 0.001 })).toMatch(/أكبر من صفر/);
+    expect(productContractError({ ...GOOD, description: '  ' })).toMatch(/وصف المنتج إجباري/);
+    expect(productContractError({ ...GOOD, description: undefined })).toMatch(/وصف المنتج إجباري/);
+    expect(productContractError({ ...GOOD, oldPrice: 320 })).toMatch(/قبل الخصم/);
+    expect(productContractError({ ...GOOD, oldPrice: 100 })).toMatch(/قبل الخصم/);
+    expect(productContractError({ ...GOOD, oldPrice: 380 })).toBeNull();
+    expect(productContractError({ ...GOOD, oldPrice: null })).toBeNull();
+    expect(productContractError(GOOD)).toBeNull();
+  });
+  it('imageUrl غير http(s) مرفوضة؛ الفارغة والافتراضية سليمة', () => {
+    for (const imageUrl of ['javascript:alert(1)', 'data:image/png;base64,AAAA',
+      '//evil.example/x.jpg', '/relative.jpg', 'ftp://x/y.jpg', 'https://']) {
+      expect(productContractError({ ...GOOD, imageUrl })).toMatch(/رابط الصورة/);
+      expect(isSafeProductImageUrl(imageUrl)).toBe(false);
+    }
+    expect(productContractError({ ...GOOD, imageUrl: '' })).toBeNull();
+    expect(productContractError({ ...GOOD, imageUrl: 'https://example.com/a.jpg' })).toBeNull();
+    expect(productContractError({
+      ...GOOD, imageUrl: defaultProductImage({ nameAr: 'كفتة' }),
+    })).toBeNull();
+  });
+  it('الافتراضي مناسب للوصف/القسم/النوع وبلا رابط خارجي', () => {
+    const food = defaultProductImage({
+      nameAr: 'كفتة', description: 'على الفحم', categorySlug: 'restaurants',
+    });
+    expect(isDefaultProductImage(food)).toBe(true);
+    expect(food).not.toMatch(/https?:\/\//);
+    expect(decodeURIComponent(food)).toContain('كفتة');
+    const svc = defaultProductImage({ nameAr: 'تنظيف', kind: 'service' });
+    expect(decodeURIComponent(svc)).toContain('خدمات منزلية');
+    const pharm = defaultProductImage({
+      nameAr: 'فيتامين', description: 'دواء', categorySlug: 'pharmacies',
+      categoryName: 'الصيدليات',
+    });
+    expect(decodeURIComponent(pharm)).toContain('الصيدليات');
+  });
+  it('عرض القديم: بلا صورة أو javascript: مخزنة → افتراضي؛ صاحب الصورة يحتفظ بها', () => {
+    expect(isDefaultProductImage(presentProductImage(
+      { nameAr: 'قديم', description: null, imageUrl: null }))).toBe(true);
+    expect(isDefaultProductImage(presentProductImage(
+      { nameAr: 'قديم', imageUrl: 'javascript:alert(1)' }))).toBe(true);
+    expect(presentProductImage(
+      { nameAr: 'جديد', imageUrl: 'https://example.com/a.jpg' },
+    )).toBe('https://example.com/a.jpg');
+  });
+});
+
+describe('إنشاء يدوي — تاجر/موظف/مالك/خدمة', () => {
+  it('بلا صورة يُقبل ويأخذ افتراضيًا؛ بصورة يحتفظ بها', async () => {
+    const a = makeService();
+    const noImg = await a.svc.createProduct(VENDOR_ID, 'owner-1', { ...GOOD });
+    expect(isDefaultProductImage((noImg as any).imageUrl)).toBe(true);
+    const b = makeService();
+    const withImg = await b.svc.createProduct(VENDOR_ID, 'owner-1',
+      { ...GOOD, imageUrl: 'https://example.com/k.jpg' });
+    expect((withImg as any).imageUrl).toBe('https://example.com/k.jpg');
+  });
+  it('سعر صفر/سالب ووصف فارغ وoldPrice أصغر وjavascript: — 400 عربي ولا حفظ', async () => {
+    for (const dto of [
+      { ...GOOD, price: 0 }, { ...GOOD, price: -5 },
+      { ...GOOD, description: '' }, { ...GOOD, description: undefined },
+      { ...GOOD, oldPrice: 50 }, { ...GOOD, imageUrl: 'javascript:alert(1)' },
+      { ...GOOD, imageUrl: 'data:image/png;base64,AAAA' },
+      { ...GOOD, kind: 'service', price: 0 },
+    ]) {
+      const { svc, saved } = makeService();
+      await expect(svc.createProduct(VENDOR_ID, 'owner-1', dto))
+        .rejects.toMatchObject({ status: 400 });
+      expect(saved).toEqual([]);
+    }
+  });
+  it('موظف products.create وحدها ينشئ (وبلا صورة)؛ بلا صلاحية 403', async () => {
+    const yes = makeService({ teamPerms: ['products.create'] });
+    const out: any = await yes.svc.createProduct(VENDOR_ID, 'emp-1', { ...GOOD });
+    expect(isDefaultProductImage(out.imageUrl)).toBe(true);
+    const no = makeService({ teamPerms: ['orders.view'] });
+    await expect(no.svc.createProduct(VENDOR_ID, 'emp-1', { ...GOOD }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+  it('المالك ينشئ لصالح التاجر بنفس العقد', async () => {
+    const { svc } = makeService();
+    await expect(svc.createProduct(VENDOR_ID, 'admin-1',
+      { ...GOOD, price: 0 }, true)).rejects.toMatchObject({ status: 400 });
+    const out: any = await svc.createProduct(VENDOR_ID, 'admin-1', { ...GOOD }, true);
+    expect(isDefaultProductImage(out.imageUrl)).toBe(true);
+  });
+});
+
+describe('تعديل — لا تفريغ، وقديم ناقص يلزم إكماله', () => {
+  it('تفريغ الوصف أو سعر صفر/سالب أو oldPrice وهمي أو صورة خطرة — 400', async () => {
+    for (const dto of [
+      { description: '' }, { description: '   ' }, { price: 0 },
+      { price: -1 }, { oldPrice: 100 }, { imageUrl: 'javascript:alert(1)' },
+    ]) {
+      const { svc } = makeService();
+      await expect(svc.updateProduct(PRODUCT_ID, 'owner-1', dto as any))
+        .rejects.toMatchObject({ status: 400 });
+    }
+  });
+  it('قديم بلا وصف وبسعر صفر: يبقى ظاهرًا بالقراءة، وتعديله الناقص مرفوض والمكمّل ينجح', async () => {
+    const legacy = {
+      id: PRODUCT_ID, vendorId: VENDOR_ID, categoryId: 'cat-1',
+      nameAr: 'منتج قديم', description: null, price: 0, oldPrice: null,
+      imageUrl: null, stock: 5, quantityType: 'limited', kind: 'product',
+      isAvailable: true, sizes: null,
+    };
+    const { svc, product } = makeService({ product: { ...legacy } });
+    const listed: any[] = await svc.listVendorProducts(VENDOR_ID);
+    expect(listed).toHaveLength(1);
+    expect(isDefaultProductImage(listed[0].imageUrl)).toBe(true);
+    // تعديل جزئي لا يكمل الناقص (إيقاف فقط) مرفوض عربيًا
+    await expect(svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { isAvailable: false } as any)).rejects.toThrow(/أكبر من صفر|وصف المنتج إجباري/);
+    await expect(svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { description: 'وصف مكمّل' } as any)).rejects.toThrow(/أكبر من صفر/);
+    const done: any = await svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { description: 'وصف مكمّل', price: 90 } as any);
+    expect(done.description).toBe('وصف مكمّل');
+    expect(Number(done.price)).toBe(90);
+    expect(isDefaultProductImage(done.imageUrl)).toBe(true);
+    expect(product.nameAr).toBe('منتج قديم');
+  });
+  it('حذف الصورة في التعديل = افتراضي؛ عدم مسّها يحتفظ بها؛ موظف update وحدها يعدّل', async () => {
+    const a = makeService();
+    const cleared: any = await a.svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { imageUrl: '' } as any);
+    expect(isDefaultProductImage(cleared.imageUrl)).toBe(true);
+    const b = makeService({ teamPerms: ['products.update'] });
+    const kept: any = await b.svc.updateProduct(PRODUCT_ID, 'emp-1',
+      { price: 300 } as any);
+    expect(kept.imageUrl).toBe('https://example.com/k.jpg');
+    const c = makeService({ teamPerms: ['products.create'] });
+    await expect(c.svc.updateProduct(PRODUCT_ID, 'emp-1', { price: 300 } as any))
+      .rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('Excel — دفعات وصورة ووصف', () => {
+  const csv = `${HEADER}\nكفتة,320,,كفتة على الفحم,محدودة,25,كيلو,,,منتج,نعم,\nعصير,30,,عصير قصب طازج,مفتوحة,,لتر,https://example.com/j.jpg,,منتج,نعم,`;
+  it('دفعتا Excel بالاسم نفسه تدخلان؛ بلا صورة افتراضي وبصورة يحتفظ', async () => {
+    const { svc, saved } = makeService();
+    const first = await svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false);
+    const second = await svc.importProducts(VENDOR_ID, 'owner-1', FILE(csv), false);
+    expect(first.createdCount).toBe(2);
+    expect(second.createdCount).toBe(2);
+    expect(saved).toHaveLength(4);
+    expect(isDefaultProductImage(saved[0].imageUrl)).toBe(true);
+    expect(saved[1].imageUrl).toBe('https://example.com/j.jpg');
+  });
+  it('مكرر داخل نفس الملف يُرفض وحده؛ موظف create يستورد وبلا صلاحية 403', async () => {
+    const dup = `${HEADER}\nكفتة,320,,وصف أول,محدودة,5,,,,منتج,نعم,\nكفته,330,,وصف تاني,محدودة,5,,,,منتج,نعم,`;
+    const emp = makeService({ teamPerms: ['products.create'] });
+    const out = await emp.svc.importProducts(VENDOR_ID, 'emp-1', FILE(dup), false);
+    expect(out.createdCount).toBe(1);
+    expect(out.failedCount).toBe(1);
+    expect(out.errors[0].errors.join(' ')).toMatch(/مكرر في الملف نفسه/);
+    const no = makeService({ teamPerms: [] });
+    await expect(no.svc.importProducts(VENDOR_ID, 'emp-1', FILE(csv), false))
+      .rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('واجهة GAP-UI والعقد (فحص ثابت)', () => {
+  const html = fs.readFileSync(
+    path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
+  it('صلاحيات منتج منفصلة: create وحدها تفتح النموذج وExcel', () => {
+    expect(html).toContain("createProducts: ['products.create']");
+    expect(html).toContain("updateProducts: ['products.update']");
+    expect(html).toContain("deleteProducts: ['products.delete']");
+    expect(html).toContain('teamCanAnyProduct()');
+    expect(html).toContain("editingProd ? !teamCan('updateProducts') : !teamCan('createProducts')");
+    expect(html).toContain("if(!teamCan('deleteProducts')){ teamDeny('مسح المنتجات'); return; }");
+    expect(html).toContain("if(!teamCan('createProducts')){ teamDeny('استيراد المنتجات من Excel'); return null; }");
+    expect(html).not.toContain("teamCan('manageProducts')");
+  });
+  it('وصف إجباري وصورة افتراضية في النماذج والعرض', () => {
+    expect(html).toContain('وصف المنتج (يظهر للعميل) *');
+    expect(html).toContain('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل.');
+    expect(html).toContain('function defaultProductImg(p)');
+    expect(html).toContain('هنحط صورة افتراضية مناسبة');
+    expect(html).not.toContain('pf-import-dup');
+  });
+});

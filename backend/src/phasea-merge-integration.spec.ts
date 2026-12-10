@@ -12,10 +12,7 @@ import {
   PRODUCT_NAME_MAX, PRODUCT_DESCRIPTION_MAX,
 } from './product-quantity';
 
-const CTX = {
-  categoryName: 'مطاعم', categorySlug: 'restaurants',
-  existingNames: new Set<string>(), allowDuplicates: false,
-};
+const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
 const rows = (csv: string) => validateProductImport(
   parseProductImportFile(Buffer.from(csv), 'p.csv'), CTX);
@@ -31,25 +28,25 @@ describe('Excel × نوع الكمية/الوصف', () => {
     expect(o.valid[0].data).toMatchObject({ quantityType: 'open', stock: 0 });
   });
   it('مفتوحة برقم مخزون غريب لا تُحجب', () => {
-    const o = rows(`${HEADER}\nكفتة,320,,,مفتوحة,مش-رقم,,,,منتج,نعم,`);
+    const o = rows(`${HEADER}\nكفتة,320,,على الفحم,مفتوحة,مش-رقم,,,,منتج,نعم,`);
     expect(o.errors).toEqual([]);
     expect(o.valid[0].data.quantityType).toBe('open');
   });
   it('محدودة تتطلب عددًا صحيحًا >= 0؛ الفراغ صفر مع تحذير', () => {
-    const bad = rows(`${HEADER}\nعباية,650,,,محدودة,-3,,,,منتج,نعم,`);
+    const bad = rows(`${HEADER}\nعباية,650,,عباية سوداء,محدودة,-3,,,,منتج,نعم,`);
     expect(bad.valid).toEqual([]);
     expect(bad.errors[0].errors.join(' ')).toMatch(/سالب/);
-    const frac = rows(`${HEADER}\nعباية,650,,,محدودة,2.5,,,,منتج,نعم,`);
+    const frac = rows(`${HEADER}\nعباية,650,,عباية سوداء,محدودة,2.5,,,,منتج,نعم,`);
     expect(frac.valid).toEqual([]);
-    const empty = rows(`${HEADER}\nعباية,650,,,محدودة,,,,,منتج,نعم,`);
+    const empty = rows(`${HEADER}\nعباية,650,,عباية سوداء,محدودة,,,,,منتج,نعم,`);
     expect(empty.valid[0].data).toMatchObject({ quantityType: 'limited', stock: 0 });
     expect(empty.warnings[0].warnings.join(' ')).toMatch(/صفر/);
   });
   it('نوع كمية غريب خطأ صف عربي، والخدمة تُخزَّن مفتوحة دائمًا', () => {
-    const bad = rows(`${HEADER}\nمنتج,10,,,نص-نص,5,,,,منتج,نعم,`);
+    const bad = rows(`${HEADER}\nمنتج,10,,وصف المنتج,نص-نص,5,,,,منتج,نعم,`);
     expect(bad.valid).toEqual([]);
     expect(bad.errors[0].errors.join(' ')).toMatch(/نوع الكمية/);
-    const svc = rows(`${HEADER}\nصيانة,100,,,محدودة,5,,,,خدمة,نعم,`);
+    const svc = rows(`${HEADER}\nصيانة,100,,صيانة دورية,محدودة,5,,,,خدمة,نعم,`);
     expect(svc.valid[0].data.quantityType).toBe('open');
   });
   it('حدا الاسم/الوصف = حدا العمودين (255/2000)', () => {
@@ -61,7 +58,7 @@ describe('Excel × نوع الكمية/الوصف', () => {
     expect(longDesc.valid).toEqual([]);
     expect(longDesc.errors[0].errors.join(' ')).toMatch(/الوصف طويل/);
     const longName = rows(
-      `${HEADER}\n${'م'.repeat(PRODUCT_NAME_MAX + 1)},10,,,مفتوحة,,,,,منتج,نعم,`);
+      `${HEADER}\n${'م'.repeat(PRODUCT_NAME_MAX + 1)},10,,وصف,مفتوحة,,,,,منتج,نعم,`);
     expect(longName.valid).toEqual([]);
     expect(longName.errors[0].errors.join(' ')).toMatch(/اسم المنتج طويل/);
   });
@@ -133,8 +130,8 @@ describe('بيانات دفع المالك: للمعلن والمشترك، لا
 describe('واجهة: موظف المنتجات + بيانات دفع المالك في الإعلان', () => {
   const html = fs.readFileSync(
     path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
-  it('saveProduct يسمح لموظف مخوّل بإدارة المنتجات، لا مالك-فقط', () => {
-    expect(html).toContain('isTeamEmployeeOf(b.id) && teamCan(\'manageProducts\')');
+  it('saveProduct يسمح لموظف مخوّل بصلاحية المنتج المناسبة، لا مالك-فقط', () => {
+    expect(html).toContain("isTeamEmployeeOf(b.id) && (editingProd ? teamCan('updateProducts') : teamCan('createProducts'))");
     expect(html).not.toContain(
       'إدارة المنتجات وبيانات الدفع مقصورة على صاحب النشاط نفسه');
   });
