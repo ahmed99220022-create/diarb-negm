@@ -1171,7 +1171,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'b67f286';
+var DN_BUILD = '4ded594';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1585,6 +1585,7 @@ function applyMe(me){
   if(me.employee !== undefined) S.meEmployee = me.employee || null;
   if(me.vendorId !== undefined) S.meVendorId = me.vendorId || null;
   if(me.vendorIds !== undefined) S.meVendorIds = Array.isArray(me.vendorIds) ? me.vendorIds : [];
+  if(me.teamMemberships !== undefined) S.meTeamMemberships = Array.isArray(me.teamMemberships) ? me.teamMemberships : [];
   if(me.courier !== undefined) S.meCourier = me.courier || null;
   if(me.scopeVendorId !== undefined) S.scopeVendorId = me.scopeVendorId || null;
   if(Array.isArray(me.permissions)) S.serverPerms = me.permissions;
@@ -1617,6 +1618,7 @@ function fetchServerPerms(){
       if(p.employee !== undefined) S.meEmployee = p.employee || null;
       if(p.vendorId !== undefined) S.meVendorId = p.vendorId || null;
       if(p.vendorIds !== undefined) S.meVendorIds = Array.isArray(p.vendorIds) ? p.vendorIds : [];
+      if(p.teamMemberships !== undefined) S.meTeamMemberships = Array.isArray(p.teamMemberships) ? p.teamMemberships : [];
       if(p.courier !== undefined) S.meCourier = p.courier || null;
       if(p.scopeVendorId !== undefined) S.scopeVendorId = p.scopeVendorId || null;
     }
@@ -2537,6 +2539,7 @@ function sessionOwnsVendor(){
     if(typeof S!=='undefined' && S){
       if(S.meRole==='vendor') return true;
       if(S.meVendorIds && S.meVendorIds.length) return true;
+      if(S.meTeamMemberships && S.meTeamMemberships.length) return true;
       if(S.currentCustomerId && (S.businesses||[]).some(function(bx){ return bx.ownerId===S.currentCustomerId; })) return true;
     }
     var cu = (typeof currentCustomer==='function') ? currentCustomer() : null;
@@ -4673,12 +4676,14 @@ function renderVendor(){
     var ownBiz = w44PickDefaultVendorBiz(w44OwnBizList);
     if(!ownBiz && S.meVendorId) ownBiz = bizOf(S.meVendorId);
     if(!ownBiz && S.meVendorIds && S.meVendorIds.length) ownBiz = bizOf(S.meVendorIds[0]);
+    /* فكرة 1: موظف بلا نشاط مملوك يدخل لوحة نشاطه اللي هو موظف فيه */
+    if(!ownBiz && S.meTeamMemberships && S.meTeamMemberships.length) ownBiz = bizOf(S.meTeamMemberships[0].vendorId);
     if(!ownBiz) return '<div class="panel-head"><h1>إدارة نشاطي</h1></div><div class="empty">لا يوجد نشاط تجاري مسجل لهذا الحساب بعد — هتظهر لوحة نشاطك هنا فور اعتماد مالك المنصة لطلب انضمامك.</div>';
     /* P13: اختيار المبدّل يبقى عبر إعادة الرسم — ما دام النشاط المختار
        من أنشطة هذا الحساب نفسه */
     try{
       var w15SelBiz = (typeof window !== 'undefined' && window.__w15VendorBiz) ? bizOf(window.__w15VendorBiz) : null;
-      if(w15SelBiz && w15SelBiz.id !== ownBiz.id && (w15SelBiz.ownerId === S.currentCustomerId || (S.meVendorIds || []).indexOf(w15SelBiz.id) > -1 || S.meVendorId === w15SelBiz.id)) ownBiz = w15SelBiz;
+      if(w15SelBiz && w15SelBiz.id !== ownBiz.id && (w15SelBiz.ownerId === S.currentCustomerId || (S.meVendorIds || []).indexOf(w15SelBiz.id) > -1 || S.meVendorId === w15SelBiz.id || (typeof teamMembershipFor === 'function' && teamMembershipFor(w15SelBiz.id)))) ownBiz = w15SelBiz;
     }catch(e){}
     ownBizId = ownBiz.id;
     VENDOR_BIZ = ownBiz.id;
@@ -4699,6 +4704,7 @@ function renderVendor(){
     var w15SeenBiz = {};
     (S.businesses || []).forEach(function(b){ if(b.ownerId === S.currentCustomerId && !w15SeenBiz[b.id]){ w15SeenBiz[b.id] = 1; w15MyBiz.push(b); } });
     if(!w15MyBiz.length && S.meVendorIds && S.meVendorIds.length){ S.meVendorIds.forEach(function(vid){ var bx = bizOf(vid); if(bx && !w15SeenBiz[bx.id]){ w15SeenBiz[bx.id] = 1; w15MyBiz.push(bx); } }); }
+    (S.meTeamMemberships || []).forEach(function(m){ var bx = bizOf(m.vendorId); if(bx && !w15SeenBiz[bx.id]){ w15SeenBiz[bx.id] = 1; w15MyBiz.push(bx); } });
     if(!w15MyBiz.length && ownBizId && bizOf(ownBizId)) w15MyBiz = [bizOf(ownBizId)];
   }catch(e){}
   if(typeof w3FetchVendorViewings === 'function') w3FetchVendorViewings(VENDOR_BIZ);
@@ -4812,6 +4818,18 @@ function renderVendor(){
   /* «فاتح دلوقتي» — «مواعيد العمل والإجازات» زرّه بلا قيد مثل
      «تقاريري» أعلاه، فتبويبه بلا قيد أيضًا. */
   _vtAllowed.push('hours');
+  /* فكرة 1: تبويبات الموظف = صلاحياته بس */
+  try{
+    if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)){
+      var _empTabPerm = {products:'manageProducts', orders:'viewOrders', bookings:'viewBookings',
+        doctor:'viewBookings', svc:'viewBookings', rx:'viewOrders', svcreq:'viewOrders', reports:'viewPayments'};
+      _vtAllowed = _vtAllowed.filter(function(t){
+        if(t === 'payments') return teamCan('viewPayments') || teamCan('confirmReceipts');
+        if(_empTabPerm[t]) return teamCan(_empTabPerm[t]);
+        return false; /* sub/paydetails/ads/team/jobs/field/hall/hours للمالك بس */
+      });
+    }
+  }catch(e){}
   if(_vtAllowed.indexOf(vendorTab)<0) vendorTab = _vtAllowed.length ? _vtAllowed[0] : '';
   if(vendorTab==='reports') h += wfinMyReportHTML('vendor', 'تقاريري — مبيعات نشاطي وحجوزاته: المباعة والمؤكدة، والبانتظار، والمستردة');
   else if(vendorTab==='hours') h += vendorHoursTab(b);
@@ -4831,6 +4849,36 @@ function renderVendor(){
   else if(vendorTab==='field' && (isField || isOutings || isOutingsCat || isRentalCat)) h += vendorFieldSettings(b);
   else if(vendorTab==='sub') h += vendorSub(b, sub);
   else h += '<div class="notice notice-gold">'+icon('info')+'<span><b>لا توجد تبويبات ظاهرة في لوحتك دلوقتي.</b> أخفى مالك المنصة كل تبويبات لوحة صاحب النشاط من شاشة «الأدوار والصلاحيات» — تواصل مع الإدارة لإظهار ما تحتاجه.</span></div>';
+  /* فكرة 1: الموظف يشوف تبويبات/أزرار صلاحيته بس — اللي مالوش
+     صلاحية ما يظهرش أصلًا (مش معطّل ولا باهت). التبويبات المسموحة
+     اتفلترت فوق في _vtAllowed؛ هنا نشيل أزرار التبويبات والأفعال
+     اللي بره صلاحيته من الـ HTML قبل العرض. */
+  try{
+    if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)){
+      var _tabPerm = {products:'manageProducts', orders:'viewOrders', bookings:'viewBookings',
+        payments:null, doctor:'viewBookings', svc:'viewBookings', rx:'viewOrders', svcreq:'viewOrders',
+        reports:'viewPayments'};
+      var _ownerOnlyTabs = ['sub','paydetails','ads','team','jobs','field','hall','hours'];
+      _ownerOnlyTabs.forEach(function(t){
+        h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
+      });
+      Object.keys(_tabPerm).forEach(function(t){
+        var perm = _tabPerm[t];
+        var ok = (t === 'payments') ? (teamCan('viewPayments') || teamCan('confirmReceipts')) : teamCan(perm);
+        if(!ok) h = h.replace(new RegExp('<button[^>]*onclick="vendorTab=\\\'' + t + '\\\';render\\(\\)"[^>]*>[\\s\\S]*?</button>', 'g'), '');
+      });
+      /* أزرار أفعال بره الصلاحية تتشال أصلًا */
+      var _stripBtn = function(fnNames){
+        fnNames.forEach(function(fn){
+          h = h.replace(new RegExp('<button[^>]*onclick="' + fn + '\\([^"]*"[^>]*>[\\s\\S]*?</button>', 'g'), '');
+        });
+      };
+      if(!teamCan('confirmReceipts')) _stripBtn(['confirmPaymentReceived', 'markPaymentNotReceived']);
+      if(!teamCan('manageBookings')) _stripBtn(['vendorCancelBooking', 'vendorCancelHallBooking', 'openVendorBookingReschedule', 'doctorCancelAppt']);
+      if(!teamCan('updateOrderStatus')) _stripBtn(['setOrderStatus']);
+      if(!teamCan('manageProducts')) _stripBtn(['openProductForm', 'deleteProduct', 'editProduct']);
+    }
+  }catch(e){}
   return h;
 }
 /* «فاتح دلوقتي» — مواعيد العمل والإجازات. صاحب النشاط يحدد أيام
@@ -5033,7 +5081,10 @@ var TEAM_PERMS = [
   {key:'viewOrders', label:'عرض الطلبات'},
   {key:'updateOrderStatus', label:'تحديث حالة الطلب'},
   {key:'manageProducts', label:'إدارة المنتجات'},
-  {key:'viewPayments', label:'عرض المدفوعات'}
+  {key:'viewBookings', label:'عرض الحجوزات'},
+  {key:'manageBookings', label:'إدارة الحجوزات (إلغاء/إعادة جدولة)'},
+  {key:'viewPayments', label:'عرض المدفوعات والتسويات'},
+  {key:'confirmReceipts', label:'تأكيد/رفض إيصالات الدفع'}
 ];
 /* فريق نشاط — يُنشأ عند الحاجة */
 function teamOf(bizId){
@@ -5060,11 +5111,42 @@ function guardVendorOwner(label){
   return true;
 }
 /* هل تسمح جلسة الفريق الحالية بهذه الصلاحية؟ المالك مسموح له بكل شيء */
+/* فكرة 1 (موظفين التاجر): عضوية الفريق الحقيقية من الخادم
+   (S.meTeamMemberships من /auth/me) — الموظف يدخل بحسابه للوحة
+   النشاط اللي هو موظف فيه، وصلاحياته بس اللي تظهر. */
+function teamMembershipFor(bizId){
+  var list = (typeof S !== 'undefined' && S.meTeamMemberships) || [];
+  var found = null;
+  list.forEach(function(m){ if(m && m.vendorId === bizId) found = m; });
+  return found;
+}
+function isTeamEmployeeOf(bizId){
+  if(!bizId || typeof S === 'undefined') return false;
+  var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
+  if(b && S.currentCustomerId && b.ownerId === S.currentCustomerId) return false;
+  if(S.isOwner) return false;
+  return !!teamMembershipFor(bizId);
+}
 function teamCan(perm){
-  if(!vendorStaff) return true;
-  var m = teamMemberOf(vendorStaff.bizId, vendorStaff.memberId);
-  if(!m || !m.active) return false;
-  return !!(m.perms && m.perms[perm]);
+  if(vendorStaff){
+    var m = teamMemberOf(vendorStaff.bizId, vendorStaff.memberId);
+    if(!m || !m.active) return false;
+    return !!(m.perms && m.perms[perm]);
+  }
+  /* موظف حقيقي في النشاط المعروض: صلاحيات عضويته بس.
+     المالك (أو غير الموظف) = كل شيء كالمعتاد. */
+  try{
+    if(typeof VENDOR_BIZ !== 'undefined' && isTeamEmployeeOf(VENDOR_BIZ)){
+      var mem = teamMembershipFor(VENDOR_BIZ);
+      var codes = (mem && mem.permissions) || [];
+      var map = (typeof W4_TEAM_PERM !== 'undefined' && W4_TEAM_PERM) ? W4_TEAM_PERM : {};
+      var want = map[perm];
+      if(!want) return false;
+      var list = Array.isArray(want) ? want : [want];
+      return list.every(function(c){ return codes.indexOf(c) > -1; });
+    }
+  }catch(e){}
+  return true;
 }
 /* رفض فعل خارج نطاق عضو الفريق — مع التسجيل في سجل العمليات ونشاط العضو */
 function teamDeny(label){
@@ -5205,6 +5287,15 @@ function staffLogout(){
 }
 /* شريط جلسة الفريق أعلى لوحة صاحب النشاط — يظهر بس أثناء دخول عضو فريق، أو نموذج الدخول للمالك */
 function vendorStaffBarHTML(){
+  /* فكرة 1: موظف حقيقي داخل بحسابه — شريط بصلاحياته بس */
+  try{
+    if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)){
+      var _mem = teamMembershipFor(VENDOR_BIZ);
+      var _granted = TEAM_PERMS.filter(function(p){ return teamCan(p.key); }).map(function(p){ return p.label; });
+      var _biz = bizOf(VENDOR_BIZ);
+      return '<div class="notice notice-gold" style="margin-bottom:12px">' + icon('info') + '<span><b>أنت داخل كموظف في نشاط «' + esc(_biz ? _biz.name : (_mem ? _mem.vendorName : '')) + '»</b> — صلاحياتك بس: ' + (_granted.length ? esc(_granted.join('، ')) : 'لا توجد صلاحيات ممنوحة') + '. اللي مالكش صلاحية فيه مش ظاهر أصلًا.</span></div>';
+    }
+  }catch(e){}
   if(vendorStaff){
     var m = teamMemberOf(vendorStaff.bizId, vendorStaff.memberId);
     var granted = TEAM_PERMS.filter(function(p){ return m && m.perms && m.perms[p.key]; }).map(function(p){ return p.label; });
@@ -5212,6 +5303,8 @@ function vendorStaffBarHTML(){
   }
   var team = teamOf(VENDOR_BIZ);
   if(!team.length) return '';
+  /* جلسة خادم حقيقية: الموظف يدخل بحسابه هو، مفيش دخول بكلمة مؤقتة */
+  try{ if(typeof accountActive === 'function' && accountActive()) return ''; }catch(e){}
   return '<details class="card form-card" style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:800">دخول عضو فريق بحسابه الخاص</summary>'
     + '<p class="small muted">اختر عضو الفريق وأدخل كلمته المؤقتة — لا تستخدم حساب صاحب النشاط أبدًا. أعضاء الفريق لا يرون تبويب «فريقي» ولا إعدادات الاشتراك أو الدفع.</p>'
     + '<div class="form-grid"><div class="field"><label for="staff-member">عضو الفريق</label><select id="staff-member">'
@@ -5234,7 +5327,8 @@ function vendorTeamTab(b){
     + '<div style="display:flex;gap:14px;flex-wrap:wrap">'
     + TEAM_PERMS.map(function(p){ return '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" id="tm-perm-'+p.key+'"'+(p.key==='viewOrders'?' checked':'')+' /> '+esc(p.label)+'</label>'; }).join('')
     + '</div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="addTeamMember()">إضافة عضو الفريق</button></div></section>';
+    + '<div class="form-actions"><button class="btn btn-green" onclick="addTeamMember()">إرسال دعوة انضمام للفريق</button></div></section>'
+    + i1PendingInvitationsHTML(bizId);
   if(!team.length){
     h += '<div class="empty">لا يوجد أعضاء في فريقك بعد — أضف أول عضو من النموذج أعلاه.</div>';
     return h;
@@ -5343,8 +5437,10 @@ function r63PayFieldsHTML(b, prefix){
     var val = r63StoredValue(b, m.input);
     var hintShow = (!on && val) ? '' : 'none';
     /* S4b — حقل الاسم إجباري مع الرقم: اسم صاحب الحساب كما يظهر على
-       المحفظة/الحساب عند الدفع (العميل يرى الرقم بس — الاسم لا يظهر
-       له أبدًا؛ النظام يقارن به اسم المستلم في الإيصال كتأكيد إضافي). */
+       المحفظة/الحساب عند الدفع. اسم صاحب الحساب البنكي يظهر للعميل
+       مع البنك والرقم (أحمد 2026-12-10 فكرة 3 — بيكتب أول اسمين منه
+       وهو بيحوّل)؛ أسماء المحافظ/إنستاباي لا تظهر له. النظام يقارن
+       بالاسم اسم المستلم في الإيصال كتأكيد إضافي. */
     var nm = r63StoredName(b, m.input);
     return '<div class="field">' + cb
       + '<input id="' + prefix + '-' + m.input + '" dir="ltr" value="' + esc(val) + '" placeholder="' + m.ph + '"' + (on ? '' : ' disabled') + ' />'
@@ -5522,7 +5618,7 @@ function vendorPayDetailsTab(b){
     /* S4b — تنبيه هادئ: طريقة مسجلة برقم من غير اسم (بيانات قديمة) —
        المطابقة تتخطاها، فكمّل الاسم عشان النظام يقدر يطابق اسم
        المستلم في الإيصالات. */
-    + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (الاسم بيظهر لك وللمالك بس، والعميل بيشوف الرقم بس).</span></div>' : ''; })()
+    + (function(){ var missing = []; R63_METHODS.forEach(function(m){ if(!m.input) return; if(enabled.indexOf(m.code) > -1 && r63StoredValue(b, m.input) && !r63StoredName(b, m.input)) missing.push(m.label); }); return missing.length ? '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل اسم صاحب الحساب لـ: <b>'+missing.join('، ')+'</b> — من غير الاسم النظام مش هيقدر يطابق اسم المستلم في الإيصالات (اسم صاحب الحساب البنكي بيظهر للعميل مع البنك والرقم عشان يحوّل؛ أسماء المحافظ/إنستاباي بتظهر لك وللمالك بس).</span></div>' : ''; })()
     /* اسم البنك ناقص (أحمد 2026-12-08): رقم بنكي مسجّل بلا اسم بنك. */
     + (function(){ if(enabled.indexOf('bank_transfer') === -1 || !r63StoredValue(b, 'bank') || r63StoredBankName(b)) return ''; return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>كمّل <b>اسم البنك</b> للتحويل البنكي — من غيره العميل هيشوف رقم الحساب بس ومش هيعرف يحوّل على أنهو بنك.</span></div>'; })()
     + '<div class="notice '+(dig.length ? 'notice-green' : 'notice-red')+' style="margin-bottom:12px">'+icon('info')+'<span>'+(dig.length ? 'طرق الدفع المفعّلة عندك الآن: <b>'+enabled.map(function(m){return r63MethodLabelAr(m);}).join('، ')+'</b> — يقدروا المستخدمين يدفعوا مقدمًا عبر أي طريقة رقمية منها.' : (enabled.indexOf('cash_on_delivery') > -1 ? '<b>مفعّل عندك «الدفع عند الاستلام» بس</b> — مش هيقدروا المستخدمين يكملوا أي دفع مقدم ليك (حجوزات وأدوية وطلبات مدفوعة) حتى تفعّل طريقة رقمية واحدة على الأقل أدناه.' : '<b>مفيش طريقة دفع مفعّلة</b> — فعّل طريقة واحدة على الأقل أدناه.'))+'</span></div>'
@@ -5589,6 +5685,7 @@ function confirmCashBooking(id){
   }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نأكد استلام الكاش.', true); });
 }
 function vendorBookings(b, isField){
+  if(!teamCan('viewBookings')) return '<div class="empty">ماعندكش صلاحية عرض حجوزات هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
   var h = '';
   if(isField){
     /* قسم الخروجات والألعاب: نفس بطاقات الملعب بالظبط (العربون/الباقي
@@ -9746,11 +9843,16 @@ function renderTrackingTab(){
 
 /* ================= Phase 4: vendor payments & settlements tab ================= */
 function vendorPaymentsTab(b){
-  if(!teamCan('viewPayments')) return '<div class="empty">ماعندكش صلاحية عرض مدفوعات هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
+  if(!teamCan('viewPayments') && !teamCan('confirmReceipts')) return '<div class="empty">ماعندكش صلاحية عرض مدفوعات هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
+  /* فكرة 1 (تحقق مالي 2026-12-10): صلاحية الإيصالات لوحدها تفتح
+     التبويب لقائمة الإيصالات المعلّقة بس — الملخص المالي ومدفوعات
+     النشاط والاستردادات والتسويات والعمولة محتاجة payments.view
+     صراحةً، وبلاها ما تظهرش ولا تتحمّل أصلًا. */
+  var canFin = teamCan('viewPayments');
   var notifs = S.notifications.filter(function(n){ return n.to==='vendor' && n.biz===b.id; }).slice(0,5);
   var _srvPays = W8_VENDOR_PAYMENTS[b.id] || null;
   var pays = _srvPays ? _srvPays.map(function(r){ return w8VendorPayToLocal(r); }).filter(Boolean) : S.payments.filter(function(p){ return p.biz===b.id && p.refType!=='sub'; });
-  if(!W8_VENDOR_PAYMENTS[b.id]) w8LoadVendorPayments(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
+  if(canFin && !W8_VENDOR_PAYMENTS[b.id]) w8LoadVendorPayments(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var stls = S.settlements.filter(function(s){ return s.biz===b.id; });
   var h = '';
   if(notifs.length){
@@ -9758,6 +9860,7 @@ function vendorPaymentsTab(b){
       + notifs.map(function(n){ return '<div class="notif-item">'+icon('bell')+'<span>'+esc(n.text)+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
       + '</div>';
   }
+  if(canFin){
   /* R35 (sections 23 / D-53) — the REAL accrued commission, from the
      vendor's own subscription view (stored in S.subs at login; lazily
      re-fetched here when missing). Never a hardcoded 0 again. */
@@ -9782,6 +9885,7 @@ function vendorPaymentsTab(b){
   if(!pays.length && _srvPays) h += '<div class="empty">لا توجد عمليات دفع مرتبطة بنشاطك بعد.</div>';
   else if(!pays.length) h += '<div class="empty">جاري تحميل مدفوعات نشاطك من المنصة…</div>';
   else { h += '<div class="grid" style="gap:10px">'; pays.forEach(function(p){ h += receiptRow(p, false); }); h += '</div>'; }
+  }
   /* R15 (R-34): التحويلات المعلّقة من الخادم (GET /payments/pending-receipts) — لا من S.payments. */
   if(!W4.pendingReceipts) w8LoadPendingReceipts().then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var awaiting = (W4.pendingReceipts||[]).filter(function(r){ return r.vendorId===b.id; });
@@ -9800,6 +9904,7 @@ function vendorPaymentsTab(b){
              : '<div class="row-actions"><span class="small muted">جاري تحميل بيانات الطلب/الحجز…</span></div>')
       + '</div>';
   }); h += '</div>'; }
+  if(canFin){
   /* R15: الاستردادات الخاصة بهذا النشاط — من الخادم (GET /refunds?vendorId=). */
   if(!W4.vendorRefunds || W4.vendorRefundsBiz!==b.id) w8LoadVendorRefunds(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var vRefunds = (W4.vendorRefundsBiz===b.id) ? (W4.vendorRefunds||[]) : [];
@@ -9846,6 +9951,7 @@ function vendorPaymentsTab(b){
         + '</div></div>';
     });
     h += '</div>';
+  }
   }
   return h;
 }
@@ -20584,7 +20690,7 @@ function verifyRegCode(){
     fetchServerPerms().then(function(){
       try{
         if(S.isOwner){ w15OpenPanel('admin'); return; }
-        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
+        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length)){ w15OpenPanel('vendor'); return; }
         if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
       }catch(e){}
       render();
@@ -20763,7 +20869,7 @@ function submitLogin(){
          يهبط في لوحته على طول، والمستخدم العادي يبقى على الرئيسية */
       try{
         if(S.isOwner){ w15OpenPanel('admin'); return; }
-        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
+        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length)){ w15OpenPanel('vendor'); return; }
         if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
       }catch(e){}
       render();
@@ -26213,9 +26319,11 @@ function w3PayDetailHTML(ent, title){
       + ((typeof S !== 'undefined' && S.onlinePayLocked) ? '<div class="notice notice-red">'+icon('x')+'<span><b>الدفع أونلاين مقفول مؤقت على حسابك</b> — تقدر تدفع كاش بس لحد ما الإدارة تراجع حسابك.</span></div>' : '')
       + '<div class="kv"><span>طريقة الدفع</span><b>'+esc(W3_METHOD_AR[d.method]||d.method)+'</b></div>'
       + '<div class="kv"><span>'+esc(d.label||'بيانات التحويل')+'</span><b dir="ltr" style="font-size:1.15rem">'+esc(d.value||'')+'</b></div>'
-      /* اسم البنك مع رقم الحساب (أحمد 2026-12-08) — العميل يشوف البنك
-         اللي هيحوّل عليه؛ اسم صاحب الحساب لا يظهر هنا أبدًا. */
+      /* اسم البنك + اسم صاحب الحساب مع رقم الحساب (أحمد 2026-12-08
+         و2026-12-10 فكرة 3) — العميل بيكتب أول اسمين من اسم صاحب
+         الحساب وهو بيحوّل بنكي، فلازم يشوف التلاتة. */
       + ((d.method === 'bank_transfer' && d.bankName) ? '<div class="kv"><span>البنك</span><b>'+esc(d.bankName)+'</b></div>' : '')
+      + ((d.method === 'bank_transfer' && d.bankAccountName) ? '<div class="kv"><span>اسم صاحب الحساب</span><b>'+esc(d.bankAccountName)+'</b></div>' : '')
       + '<div class="kv"><span>رقم الطلب / الحجز</span><b>'+esc(ent.no||'')+'</b></div>'
       + ((ent.visitReason) ? '<div class="kv"><span>سبب الزيارة</span><b>'+esc(ent.visitReason==='followup' ? ('إعادة رقم '+(ent.followupIndex||'؟')) : 'كشف جديد')+'</b></div>' : '')
       + '<div class="kv"><span>المبلغ الذي تحوّله أونلاين</span><b class="price" style="font-size:1.15rem">'+egp(online)+'</b></div>'
@@ -26838,6 +26946,10 @@ function w3SubmitCheckout(){
       if(m.vendorPaymentDetail){
         h += '<div class="kv"><span>طريقة الدفع</span><b>'+esc(W3_METHOD_AR[m.vendorPaymentDetail.method]||m.vendorPaymentDetail.method)+'</b></div>'
           + '<div class="kv"><span>'+esc(m.vendorPaymentDetail.label||'بيانات التحويل')+'</span><b dir="ltr" style="font-size:1.15rem">'+esc(m.vendorPaymentDetail.value||'')+'</b></div>'
+          /* اسم البنك + اسم صاحب الحساب (أحمد 2026-12-10 فكرة 3) —
+             العميل بيكتب أول اسمين من اسم صاحب الحساب وهو بيحوّل. */
+          + ((m.vendorPaymentDetail.method === 'bank_transfer' && m.vendorPaymentDetail.bankName) ? '<div class="kv"><span>البنك</span><b>'+esc(m.vendorPaymentDetail.bankName)+'</b></div>' : '')
+          + ((m.vendorPaymentDetail.method === 'bank_transfer' && m.vendorPaymentDetail.bankAccountName) ? '<div class="kv"><span>اسم صاحب الحساب</span><b>'+esc(m.vendorPaymentDetail.bankAccountName)+'</b></div>' : '')
           + '<p class="small muted">حوّل المبلغ من تطبيقك الخاص إلى هذه البيانات — وسيؤكد صاحب النشاط الاستلام فيبدأ التجهيز والتوصيل.</p>';
       } else {
         h += '<p class="small muted">الدفع عند الاستلام — يُحصَّل المبلغ كاش عند التسليم.</p>';
@@ -29267,12 +29379,21 @@ function w4SyncConfig(){
     try{
       /* R35 (Ordering D5 / C-D2) — the global commission rate, from the
          server (AppConfig global_commission_rate {percent}). This is
-         the value every «||10» fallback below used to hardcode. */
+         the value every «||10» fallback below used to hardcode.
+         فحص حي 2026-12-10: المزامنة نجحت بس المفتاح غايب/فاسد (قاعدة
+         لسه ما اتزرعتش أو صف اتمسح) كانت تسيب النسبة null للأبد —
+         «النسبة العامة الأساسية …%» وحقل فاضي مفعّل في «العمولات
+         والمتابعة» رغم إن الخادم نفسه بيحسب بالافتراضي 10% في
+         الحالة دي (seed + parseGlobalCommissionRate + admin reader).
+         المزامنة الناجحة مرجع: غياب المفتاحين = الافتراضي 10 زي
+         الخادم بالظبط، والمفتاح القديم commission_global احتياطي. */
+      if(!S.settings) S.settings = {};
       var gcr = W4.config.global_commission_rate;
-      if(gcr && gcr.percent !== undefined && gcr.percent !== null && !isNaN(Number(gcr.percent))){
-        if(!S.settings) S.settings = {};
-        S.settings.commissionRate = Number(gcr.percent);
-      }
+      var legacyGcr = W4.config.commission_global;
+      var pctOk = function(x){ return x && x.percent !== undefined && x.percent !== null && !isNaN(Number(x.percent)) && Number(x.percent) >= 0 && Number(x.percent) <= 100; };
+      if(pctOk(gcr)) S.settings.commissionRate = Number(gcr.percent);
+      else if(pctOk(legacyGcr)) S.settings.commissionRate = Number(legacyGcr.percent);
+      else S.settings.commissionRate = 10;
     }catch(e){}
     return W4.config;
   }).catch(function(e){ w4LogErr('config', e); return {}; });
@@ -30106,15 +30227,31 @@ function w4SyncBadge(bizId){
     }catch(e){ return ''; }
   };
 })();
-var W4_TEAM_PERM = {viewOrders: 'orders.view', updateOrderStatus: 'orders.update', manageProducts: 'products.manage', viewPayments: 'payments.view'};
-var W4_TEAM_PERM_REV = {'orders.view': 'viewOrders', 'orders.update': 'updateOrderStatus', 'products.manage': 'manageProducts', 'payments.view': 'viewPayments'};
+/* فكرة 1: أكواد خادم حقيقية من جانب التاجر (القابلة للمنح) —
+   كل خانة صلاحية في الواجهة = كود أو أكتر على الخادم. */
+var W4_TEAM_PERM = {
+  viewOrders: ['orders.view'],
+  updateOrderStatus: ['orders.update_status'],
+  manageProducts: ['products.create', 'products.update', 'products.delete'],
+  viewBookings: ['bookings.view'],
+  manageBookings: ['bookings.cancel', 'bookings.reschedule'],
+  viewPayments: ['payments.view'],
+  confirmReceipts: ['orders.confirm_payment', 'bookings.confirm_payment']
+};
 function w4MapTeamMember(m){
+  var codes = m.permissions || [];
   var perms = {};
-  (m.permissions || []).forEach(function(p){ var k = W4_TEAM_PERM_REV[p] || p; perms[k] = true; });
-  var name = '';
-  try{ (S.customers || []).forEach(function(c){ if(c.id === m.userId) name = c.name || ''; }); }catch(e){}
+  Object.keys(W4_TEAM_PERM).forEach(function(k){
+    perms[k] = W4_TEAM_PERM[k].every(function(c){ return codes.indexOf(c) > -1; });
+  });
+  /* أكواد قديمة من قبل فكرة 1 */
+  if(codes.indexOf('orders.update') > -1) perms.updateOrderStatus = true;
+  if(codes.indexOf('products.manage') > -1) perms.manageProducts = true;
+  /* فكرة 1: الاسم ييجي من الخادم (listTeam) — مش UUID */
+  var name = m.name || m.fullName || '';
+  if(!name){ try{ (S.customers || []).forEach(function(c){ if(c.id === m.userId) name = c.name || ''; }); }catch(e){} }
   return {
-    id: m.id, userId: m.userId, name: name || ('عضو فريق ' + String(m.userId || '').slice(0, 8)),
+    id: m.id, userId: m.userId, name: name || 'عضو فريق',
     source: 'customer', customerId: m.userId, role: m.role || 'staff',
     perms: perms, active: m.status === 'active',
     created: m.createdAt ? w3FmtCairo(m.createdAt) : '',
@@ -33353,14 +33490,14 @@ vendorTeamTab = function(b){
   var team = [];
   try{ team = teamOf(bizId); }catch(e){}
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">فريقي — موظفو نشاطي بصلاحيات محددة <span class="demo-badge">للمالك بس</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص على المنصة. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إدارة المنتجات، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
+    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. الموظف يسجّل كعميل الأول، وانت تبحث عنه <b>بالاسم ورقم الموبايل معًا</b> (الرقم لازم يطابق 100% والاسم قريب من المسجّل) وتبعتله دعوة — ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه، وبعدها يدخل لوحة نشاطك بصلاحياته بس. <b>مايقدرش أي عضو</b>: إدارة الفريق أو الاشتراك أو بيانات الدفع (دي لك وحدك)، وتأكيد/رفض الإيصالات صلاحية صريحة لوحدها.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label for="tm-customer">اختيار مستخدم موجود (بالاسم أو الهاتف)</label><select id="tm-customer"><option value="">— اختر مستخدمًا —</option>'
-    + (S.customers || []).filter(function(c){ return c.status === 'active'; }).map(function(c){ return '<option value="' + c.id + '">' + esc(c.name) + ' — ' + esc(c.phone) + '</option>'; }).join('')
-    + '</select></div>'
-    + '<div class="field"><label for="tm-userid">أو معرّف حساب المستخدم (UUID)</label><input id="tm-userid" dir="ltr" placeholder="مثال: 09a36591-abd2-413a-9c26-7fc5849befcb" /></div>'
+    + '<div class="field"><label for="tm-name">اسم الموظف (زي ما هو مسجّل تقريبًا)</label><input id="tm-name" placeholder="الاسم الكامل للعميل" /></div>'
+    + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="tm-role">دور العضو في النشاط</label><select id="tm-role"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="cashier">كاشير</option><option value="receptionist">استقبال</option></select></div>'
     + '</div>'
+    + '<div class="form-actions"><button class="btn btn-soft" onclick="i1SearchEmployee(\'' + bizId + '\')">بحث بالاسم والموبايل معًا</button></div>'
+    + '<div id="tm-search-result" class="small" style="margin-top:8px"></div>'
     + '<div class="sec-head" style="margin-top:10px"><h2>الصلاحيات الممنوحة للعضو الجديد</h2><span class="line"></span></div>'
     + '<div style="display:flex;gap:14px;flex-wrap:wrap">'
     + TEAM_PERMS.map(function(p){ return '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" id="tm-perm-' + p.key + '"' + (p.key === 'viewOrders' ? ' checked' : '') + ' /> ' + esc(p.label) + '</label>'; }).join('')
@@ -33393,19 +33530,18 @@ addTeamMember = function(){
   var bizId = null;
   try{ bizId = VENDOR_BIZ; }catch(e){}
   if(!bizId){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
-  var custId = (document.getElementById('tm-customer') || {value: ''}).value;
-  var manualId = ((document.getElementById('tm-userid') || {value: ''}).value || '').trim();
-  var userId = custId || manualId;
-  if(!userId){ toast('اختر مستخدمًا موجودًا من القائمة، أو اكتب معرّف حسابه.', true); return; }
+  var empName = ((document.getElementById('tm-name') || {value: ''}).value || '').trim();
+  var empPhone = ((document.getElementById('tm-phone') || {value: ''}).value || '').trim();
+  if(!empName || !empPhone){ toast('ابحث بالاسم ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
   var roleEl = document.getElementById('tm-role');
   var role = roleEl ? roleEl.value : 'staff';
   var perms = [];
   TEAM_PERMS.forEach(function(p){
     var el = document.getElementById('tm-perm-' + p.key);
-    if(el && el.checked && W4_TEAM_PERM[p.key]) perms.push(W4_TEAM_PERM[p.key]);
+    if(el && el.checked && W4_TEAM_PERM[p.key]) perms = perms.concat(W4_TEAM_PERM[p.key]);
   });
-  dnCreatePost('/vendors/' + bizId + '/team', {userId: userId, role: role, permissions: perms}).then(function(){
-    toast('اتضاف عضو الفريق — يدخل بحسابه الخاص على المنصة، دون مشاركة كلمة مرورك.');
+  dnCreatePost('/vendors/' + bizId + '/team-invitations', {name: empName, phone: empPhone, role: role, permissions: perms}).then(function(){
+    toast('اتبعتت دعوة الانضمام — العضو ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه.');
     w4SyncTeam(bizId).then(function(){ render(); });
   }).catch(function(e){ w4Err(e); });
 };
@@ -33430,7 +33566,7 @@ setTeamPerm = function(memberId, key, on){
   if(!m.perms) m.perms = {};
   m.perms[key] = !!on;
   var perms = [];
-  Object.keys(m.perms).forEach(function(k){ if(m.perms[k] && W4_TEAM_PERM[k]) perms.push(W4_TEAM_PERM[k]); });
+  Object.keys(m.perms).forEach(function(k){ if(m.perms[k] && W4_TEAM_PERM[k]) perms = perms.concat(W4_TEAM_PERM[k]); });
   apiPatch('/vendors/' + bizId + '/team/' + memberId, {permissions: perms}).then(function(){
     toast('تم تحديث صلاحيات «' + m.name + '».');
     w4SyncTeam(bizId).then(function(){ render(); });
@@ -33450,6 +33586,242 @@ resetTeamPass = function(memberId){
     + '<div class="notice notice-gold">' + icon('info') + '<span>أعضاء الفريق يدخلون <b>بحساباتهم الخاصة</b> على المنصة — لا توجد كلمة مرور مؤقتة يمنحها صاحب النشاط. إن نسي العضو كلمة مروره، يغيّرها بنفسه من «حسابي ← تغيير الرقم السري».</span></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
 };
+
+/* ================= فكرة 2 (أحمد 2026-12-10): شركات التوصيل والمناديب =================
+   الشركة تاجر قسم النقل والتوصيل: تبحث عن المندوب بالاسم الكامل +
+   رقم الموبايل معًا بالظبط (النتيجة الاسم بس)، تبعت دعوة، وقبول
+   العميل وحده يفعّله مندوبًا تابعًا. المندوب الحر كشفه المنفصل
+   وذمته في لوحته، والدعوات الواردة يقبلها/يرفضها بنفسه. */
+var I2 = { company: null, companyBiz: null, companyAt: 0, statement: null, statementAt: 0, invitations: null, invitationsAt: 0, searchHit: null };
+function i2FetchCompany(bizId){
+  if(I2.companyBiz === bizId && Date.now() - I2.companyAt < 30000) return;
+  I2.companyBiz = bizId; I2.companyAt = Date.now();
+  apiGet('/vendors/' + bizId + '/delivery-company').then(function(r){
+    I2.company = r; try{ render(); }catch(e){}
+  }).catch(function(){ I2.company = null; });
+}
+function i2CompanyCardHTML(b){
+  if(!b || b.cat !== 'transport') return '';
+  i2FetchCompany(b.id);
+  var c = I2.company;
+  var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">مناديب شركتي — موظفون تابعون لها</h3>'
+    + '<p class="small muted" style="margin:0 0 12px">المندوب يسجّل كعميل عادي الأول، وانت تبحث عنه <b>بالاسم الكامل ورقم الموبايل معًا بالظبط</b> وتبعتله دعوة — ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها بنفسه. الرقم لازم يطابق 100% والاسم قريب من المسجّل. إشعارات شغله توصله وتوصلك معًا، وانت اللي تضبط صلاحياته ضمن صلاحيات جانب التاجر.</p>'
+    + '<div class="form-grid">'
+    + '<div class="field"><label for="i2-name">الاسم الكامل للعميل</label><input id="i2-name" placeholder="الاسم زي ما هو مسجّل بالظبط" /></div>'
+    + '<div class="field"><label for="i2-phone">رقم الموبايل المسجّل</label><input id="i2-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '</div>'
+    + '<div class="form-actions"><button class="btn btn-soft" onclick="i2SearchCourier(\'' + b.id + '\')">بحث بالاسم والموبايل معًا</button>'
+    + '<button class="btn btn-green" onclick="i2InviteCourier(\'' + b.id + '\')">إرسال دعوة مندوب</button></div>'
+    + '<div id="i2-search-result" class="small" style="margin-top:8px"></div>';
+  if(c){
+    if((c.pendingInvitations || []).length){
+      h += '<div class="sec-head" style="margin-top:12px"><h2>دعوات معلّقة — مستنية قبول العميل</h2><span class="line"></span></div>';
+      c.pendingInvitations.forEach(function(inv){
+        h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span></div></div>';
+      });
+    }
+    h += '<div class="sec-head" style="margin-top:12px"><h2>مناديب الشركة (' + (c.couriers || []).length + ')</h2><span class="line"></span></div>';
+    if(!(c.couriers || []).length) h += '<div class="empty">لا يوجد مناديب تابعون بعد — ابحث وابعت أول دعوة من النموذج أعلاه.</div>';
+    (c.couriers || []).forEach(function(cr){
+      h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(cr.name || 'مندوب') + '</b> '
+        + '<span class="pill pill-conf">' + esc(cr.affiliationLabel || '') + '</span> '
+        + '<span class="small muted">الحالة: ' + esc(cr.status) + ' — توصيلات منفذة: ' + (cr.deliveredCount || 0) + ' — أجورها: ' + egp(cr.deliveredFees || 0) + '</span><br />'
+        + '<span class="small">الصلاحيات: ' + esc((cr.permissions || []).join('، ') || 'بلا صلاحيات لوحة') + '</span>'
+        + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
+        + '<button class="btn btn-soft btn-sm" onclick="i2CourierPerms(\'' + b.id + '\',\'' + cr.id + '\')">ضبط الصلاحيات</button>'
+        + '<button class="btn btn-danger btn-sm" onclick="i2RemoveCourier(\'' + b.id + '\',\'' + cr.id + '\')">إزالة من الشركة (يرجع حرًا)</button>'
+        + '</div></div></div>';
+    });
+  }
+  return h + '</section>';
+}
+function i2SearchCourier(bizId){
+  var name = ((document.getElementById('i2-name') || {}).value || '').trim();
+  var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
+  var box = document.getElementById('i2-search-result');
+  if(!name || !phone){ toast('البحث بالاسم الكامل ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
+  apiGet('/vendors/' + bizId + '/delivery-company/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
+    .then(function(r){
+      I2.searchHit = r && r.found ? r.name : null;
+      if(box) box.innerHTML = r && r.found
+        ? '<span class="pill pill-paid">لقينا العميل: ' + esc(r.name) + '</span> — ابعتله الدعوة وهيقبّلها من حسابه.'
+        : '<span class="pill pill-late">لا نتيجة</span> — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
+    }).catch(function(e){ w4Err(e); });
+}
+function i2InviteCourier(bizId){
+  var name = ((document.getElementById('i2-name') || {}).value || '').trim();
+  var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
+  if(!name || !phone){ toast('اكتب الاسم الكامل ورقم الموبايل معًا الأول.', true); return; }
+  dnCreatePost('/vendors/' + bizId + '/delivery-company/couriers', {name: name, phone: phone, permissions: []})
+    .then(function(){
+      toast('اتبعتت الدعوة — المندوب ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها من حسابه.');
+      I2.companyAt = 0; i2FetchCompany(bizId); render();
+    }).catch(function(e){ w4Err(e); });
+}
+function i2RemoveCourier(bizId, courierId){
+  apiDelete('/vendors/' + bizId + '/delivery-company/couriers/' + courierId).then(function(){
+    toast('اتشال المندوب من شركتك وبقى حرًا — وصله إشعار بالإزالة.');
+    I2.companyAt = 0; i2FetchCompany(bizId); render();
+  }).catch(function(e){ w4Err(e); });
+}
+function i2CourierPerms(bizId, courierId){
+  var opts = [['orders.view','عرض الطلبات'],['deliveries.view','عرض التوصيلات'],['deliveries.assign','إسناد التوصيلات'],['products.view','عرض المنتجات'],['vendor_team.manage','إدارة الفريق']];
+  var cur = [];
+  try{ ((I2.company || {}).couriers || []).forEach(function(cr){ if(cr.id === courierId) cur = cr.permissions || []; }); }catch(e){}
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>صلاحيات المندوب عند الشركة</h3>'
+    + '<p class="small muted">انت اللي تحدد صلاحيات موظفك ضمن صلاحيات جانب التاجر — صلاحيات مالك المنصة مش قابلة للمنح أبدًا.</p>'
+    + opts.map(function(o){
+        return '<label style="display:flex;gap:8px;align-items:center;font-weight:700;margin:8px 0"><input type="checkbox" id="i2-perm-' + o[0] + '"' + (cur.indexOf(o[0]) >= 0 ? ' checked' : '') + ' /> ' + esc(o[1]) + ' <span class="small muted" dir="ltr">' + o[0] + '</span></label>';
+      }).join('')
+    + '<div class="form-actions"><button class="btn btn-green" onclick="i2SaveCourierPerms(\'' + bizId + '\',\'' + courierId + '\')">حفظ الصلاحيات</button></div>');
+}
+function i2SaveCourierPerms(bizId, courierId){
+  var perms = [];
+  ['orders.view','deliveries.view','deliveries.assign','products.view','vendor_team.manage'].forEach(function(code){
+    var el = document.getElementById('i2-perm-' + code);
+    if(el && el.checked) perms.push(code);
+  });
+  apiPatch('/vendors/' + bizId + '/delivery-company/couriers/' + courierId + '/permissions', {permissions: perms})
+    .then(function(){
+      toast('اتحدّثت صلاحيات المندوب — وصله إشعار بالتحديث.');
+      closeModal(); I2.companyAt = 0; i2FetchCompany(bizId); render();
+    }).catch(function(e){ w4Err(e); });
+}
+var __i2orig_vendorTeamTab = (typeof vendorTeamTab === 'function') ? vendorTeamTab : null;
+if(__i2orig_vendorTeamTab){
+  vendorTeamTab = function(b){
+    var h = __i2orig_vendorTeamTab.apply(this, arguments);
+    try{ h = i2CompanyCardHTML(b) + h; }catch(e){}
+    return h;
+  };
+}
+/* كشف المندوب المنفصل + الدعوات الواردة في لوحة المندوب */
+function i2FetchCourierExtras(){
+  if(Date.now() - I2.statementAt > 30000){
+    I2.statementAt = Date.now();
+    apiGet('/couriers/me/statement').then(function(r){ I2.statement = r; try{ render(); }catch(e){} }).catch(function(){});
+  }
+  if(Date.now() - I2.invitationsAt > 30000){
+    I2.invitationsAt = Date.now();
+    apiGet('/team-invitations/mine').then(function(r){ I2.invitations = Array.isArray(r) ? r : []; try{ render(); }catch(e){} }).catch(function(){});
+  }
+}
+function i2CourierExtrasHTML(){
+  i2FetchCourierExtras();
+  var h = '';
+  (I2.invitations || []).forEach(function(inv){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">دعوة انضمام واردة</h3>'
+      + '<p class="small" style="margin:0 0 10px">دعاك نشاط «' + esc(inv.vendorName || 'نشاط') + '» للانضمام بدور «' + esc(inv.role) + '». ما تبقاش تابعًا له إلا لو قبلت بنفسك.</p>'
+      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',true)">قبول الدعوة</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',false)">رفض</button></div></section>';
+  });
+  var st = I2.statement;
+  if(st && st.totals){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">كشف حسابي المنفصل — ' + esc((st.courier || {}).affiliationLabel || 'حر') + '</h3>'
+      + '<div class="grid stat-grid">'
+      + statCard('check','توصيلات منفذة', st.totals.deliveredCount, 'في كشفك')
+      + statCard('wallet','أجور مستحقة', egp(st.totals.feesEarned), 'مستحقاتك من التوصيل')
+      + statCard('box','نقدية بحوزتك (ذمة)', egp(st.totals.cashHeldOwed), 'فلوس تجار لسه معاك')
+      + statCard('wallet','الصافي الاسترشادي', egp(st.totals.netPosition), 'مستحقاتك ناقص اللي عليك')
+      + '</div></section>';
+  }
+  return h;
+}
+function i2RespondInvitation(id, accept){
+  dnCreatePost('/team-invitations/' + id + '/' + (accept ? 'accept' : 'reject'), {}).then(function(){
+    toast(accept ? 'قبلت الدعوة — بقيت تابعًا للنشاط.' : 'رفضت الدعوة.');
+    I2.invitationsAt = 0; I2.statementAt = 0;
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); }); else render();
+  }).catch(function(e){ w4Err(e); });
+}
+var __i2orig_renderCourier = (typeof renderCourier === 'function') ? renderCourier : null;
+if(__i2orig_renderCourier){
+  renderCourier = function(){
+    var h = __i2orig_renderCourier.apply(this, arguments);
+    try{ h = h + i2CourierExtrasHTML(); }catch(e){}
+    return h;
+  };
+}
+
+/* ================= فكرة 1 (أحمد 2026-12-10): موظفين التاجر =================
+   بحث بالاسم (≥70% تشابه) + الموبايل (100%) معًا، دعوة وقبول،
+   والموظف يدخل لوحة النشاط من حسابه بصلاحياته بس. */
+var I1 = { invitations: null, invitationsAt: 0, pending: {}, pendingAt: {} };
+function i1SearchEmployee(bizId){
+  var name = ((document.getElementById('tm-name') || {}).value || '').trim();
+  var phone = ((document.getElementById('tm-phone') || {}).value || '').trim();
+  var box = document.getElementById('tm-search-result');
+  if(!name || !phone){ toast('البحث بالاسم ورقم الموبايل معًا — الاتنين إجباري.', true); return; }
+  apiGet('/vendors/' + bizId + '/team-invitations/search?name=' + encodeURIComponent(name) + '&phone=' + encodeURIComponent(phone))
+    .then(function(r){
+      if(box) box.innerHTML = r && r.found
+        ? '<span class="pill pill-paid">لقينا العميل: ' + esc(r.name) + '</span> — ابعتله الدعوة وهيقبّلها من حسابه.'
+        : '<span class="pill pill-late">لا نتيجة</span> — رقم الموبايل لازم يطابق المسجّل بالظبط والاسم يكون قريب من المسجّل.';
+    }).catch(function(e){ w4Err(e); });
+}
+function i1PendingInvitationsHTML(bizId){
+  if(!I1.pendingAt[bizId] || Date.now() - I1.pendingAt[bizId] > 30000){
+    I1.pendingAt[bizId] = Date.now();
+    apiGet('/vendors/' + bizId + '/team-invitations').then(function(r){
+      I1.pending[bizId] = (Array.isArray(r) ? r : []).filter(function(i){ return i.status === 'pending'; });
+      try{ render(); }catch(e){}
+    }).catch(function(){});
+  }
+  var list = I1.pending[bizId] || [];
+  if(!list.length) return '';
+  var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 8px">دعوات معلّقة — مستنية قبول العميل</h3>';
+  list.forEach(function(inv){
+    h += '<div class="row-card card" style="margin-bottom:8px"><div class="grow"><b>' + esc(inv.inviteeName || 'عميل') + '</b> <span class="pill pill-conf">دعوة معلّقة</span> <span class="small muted">الدور: ' + esc(inv.role || 'staff') + '</span></div>'
+      + '<button class="btn btn-danger btn-sm" onclick="i1CancelInvitation(\'' + bizId + '\',\'' + inv.id + '\')">إلغاء الدعوة</button></div>';
+  });
+  return h + '</section>';
+}
+function i1CancelInvitation(bizId, invitationId){
+  apiDelete('/vendors/' + bizId + '/team-invitations/' + invitationId).then(function(){
+    toast('اتلغت الدعوة — وصل العميل إشعار بالإلغاء.');
+    I1.pendingAt[bizId] = 0; render();
+  }).catch(function(e){ w4Err(e); });
+}
+/* دعواتي الواردة + مدخل لوحة النشاط اللي أنا موظف فيه — في «حسابي» */
+function i1FetchMyInvitations(){
+  if(Date.now() - I1.invitationsAt > 30000){
+    I1.invitationsAt = Date.now();
+    apiGet('/team-invitations/mine').then(function(r){
+      I1.invitations = Array.isArray(r) ? r : [];
+      try{ render(); }catch(e){}
+    }).catch(function(){});
+  }
+}
+function i1MyTeamHTML(){
+  try{ if(!(typeof accountActive === 'function' && accountActive())) return ''; }catch(e){ return ''; }
+  i1FetchMyInvitations();
+  var h = '';
+  (I1.invitations || []).forEach(function(inv){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">دعوة انضمام لفريق نشاط</h3>'
+      + '<p class="small" style="margin:0 0 10px">دعاك نشاط «' + esc(inv.vendorName || 'نشاط') + '» للانضمام لفريقه بدور «' + esc(inv.role) + '». ما تبقاش موظفًا عنده إلا لو قبلت بنفسك — وبعد القبول تدخل لوحته بصلاحياتك بس.</p>'
+      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',true)">قبول الدعوة</button>'
+      + '<button class="btn btn-ghost btn-sm" onclick="i2RespondInvitation(\'' + inv.id + '\',false)">رفض</button></div></section>';
+  });
+  var memberships = (typeof S !== 'undefined' && S.meTeamMemberships) || [];
+  memberships.forEach(function(m){
+    h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">أنت موظف في نشاط «' + esc(m.vendorName || 'نشاط') + '»</h3>'
+      + '<p class="small" style="margin:0 0 10px">ادخل لوحة النشاط بحسابك — هتشوف تبويبات وأزرار صلاحياتك بس.</p>'
+      + '<div class="form-actions"><button class="btn btn-green btn-sm" onclick="i1OpenEmployeePanel(\'' + m.vendorId + '\')">فتح لوحة النشاط</button></div></section>';
+  });
+  return h;
+}
+function i1OpenEmployeePanel(vendorId){
+  try{ window.__w15VendorBiz = vendorId; }catch(e){}
+  w15OpenPanel('vendor');
+}
+var __i1orig_renderMine = (typeof renderMine === 'function') ? renderMine : null;
+if(__i1orig_renderMine){
+  renderMine = function(){
+    var h = __i1orig_renderMine.apply(this, arguments);
+    try{ h = i1MyTeamHTML() + h; }catch(e){}
+    return h;
+  };
+}
 
 /* ---- ربط مزامنة المستخدمين في التحديث العام (لأدوار الموظفين) ---- */
 var __w4orig_refreshAll = w4RefreshAll;
@@ -33820,7 +34192,7 @@ submitChangePass = function(){
         var land = function(){
           try{
             if((typeof EMP_SESSION !== 'undefined' && EMP_SESSION) || S.isOwner){ w15OpenPanel('admin'); return; }
-            if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length)){ w15OpenPanel('vendor'); return; }
+            if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length)){ w15OpenPanel('vendor'); return; }
             if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
           }catch(e){}
           render();
@@ -40842,7 +41214,7 @@ function w15OpenPanel(panel, tab){
      toast the wrapper shows, and stay where we are. */
   try{
     if(r === 'admin' && !(typeof w4IsOwner === 'function' && w4IsOwner()) && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)) { toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; }
-    if(r === 'vendor'){ var _cu = (typeof currentCustomer === 'function') ? currentCustomer() : null; var _owns = false; try{ _owns = !!(typeof S !== 'undefined' && S && S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; })); }catch(e){} if(!(typeof accountActive === 'function' && accountActive()) || !((S.meRole === 'vendor') || (_cu && (_cu.onboardedBiz || _cu.sellerGrant)) || _owns)){ toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; } }
+    if(r === 'vendor'){ var _cu = (typeof currentCustomer === 'function') ? currentCustomer() : null; var _owns = false; try{ _owns = !!(typeof S !== 'undefined' && S && S.currentCustomerId && (S.businesses || []).some(function(bx){ return bx.ownerId === S.currentCustomerId; })); }catch(e){} var _team = !!(typeof S !== 'undefined' && S.meTeamMemberships && S.meTeamMemberships.length); if(!(typeof accountActive === 'function' && accountActive()) || !((S.meRole === 'vendor') || (_cu && (_cu.onboardedBiz || _cu.sellerGrant)) || _owns || _team)){ toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; } }
     if(r === 'courier'){ var _cu2 = (typeof currentCustomer === 'function') ? currentCustomer() : null; if(!(typeof accountActive === 'function' && accountActive()) || !((S.meRole === 'courier') || (_cu2 && (_cu2.courierId || _cu2.courierGrant)))){ toast('هذه اللوحة تظهر بس بعد تسجيل الدخول بالحساب المخوَّل لها — سجّل دخولك الأول.', true); return; } }
   }catch(e){}
   /* Courier identity: bind the panel to THIS session's courier before render. */
@@ -40859,6 +41231,7 @@ function w15SwitchVendorBiz(id){
   var mine = [];
   try{ mine = (S.businesses || []).filter(function(b){ return b.ownerId === S.currentCustomerId; }); }catch(e){}
   if(!mine.length && S.meVendorIds && S.meVendorIds.length){ try{ mine = S.meVendorIds.map(function(vid){ return bizOf(vid); }).filter(Boolean); }catch(e){} }
+  (S.meTeamMemberships || []).forEach(function(m){ var bx = bizOf(m.vendorId); if(bx && !mine.some(function(x){ return x.id === bx.id; })) mine.push(bx); });
   var target = null; mine.forEach(function(b){ if(b.id === id) target = b; });
   if(!target){ toast('هذا النشاط ليس من أنشطتك.', true); try{ render(); }catch(e){} return; }
   window.__w15VendorBiz = id;
