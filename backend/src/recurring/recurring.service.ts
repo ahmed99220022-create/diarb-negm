@@ -122,7 +122,7 @@ export class RecurringService {
       if (size && Array.isArray((p as Product & { sizes?: string[] }).sizes)
         && (p as Product & { sizes?: string[] }).sizes!.length
         && !(p as Product & { sizes?: string[] }).sizes!.includes(size)) {
-        throw new BadRequestException(`Size ${size} is not available for ${p.nameAr}`);
+        throw new BadRequestException(`المقاس ${size} غير متوفر في «${p.nameAr}»`);
       }
     }
   }
@@ -175,7 +175,7 @@ export class RecurringService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الطلب المتكرر غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
-    if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('Not your recurring order');
+    if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
     const vendor = await this.vendors.findOne({ where: { id: s.vendorId } });
     const pending = await this.drafts.count({ where: { recurringOrderId: s.id, status: 'pending' } });
     return presentSubscription(s, vendor?.nameAr ?? null, pending);
@@ -198,7 +198,7 @@ export class RecurringService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الطلب المتكرر غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
-    if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('Not your recurring order');
+    if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
     if (s.status === 'cancelled') return presentSubscription(s, null, 0);
     s.status = 'cancelled';
     await this.subs.save(s);
@@ -219,7 +219,7 @@ export class RecurringService {
     if (!UUID_RE.test(draftId)) throw new NotFoundException('المسودة غير موجودة');
     const d = await this.drafts.findOne({ where: { id: draftId } });
     if (!d) throw new NotFoundException('المسودة غير موجودة');
-    if (user.role !== 'admin' && d.userId !== user.id) throw new ForbiddenException('Not your draft');
+    if (user.role !== 'admin' && d.userId !== user.id) throw new ForbiddenException('المسودة دي مش بتاعتك');
     if (d.status === 'confirmed') throw new BadRequestException('المسودة مؤكدة بالفعل');
     if (d.status === 'cancelled') throw new BadRequestException('المسودة ملغاة — الاشتراك الدوري أُلغي');
     if (d.status === 'expired' || isDraftExpired(d.expiresAt)) {
@@ -253,7 +253,7 @@ export class RecurringService {
   /** تشغيل يدوي لجولة المسودات (المالك فقط — زر لوحة المالك، نفس
    *  نمط run-daily-job): يمرر إلى sweep؛ غير المالك 403. */
   async runSweep(user: AuthedUser, now: Date = new Date()) {
-    if (user.role !== 'admin') throw new ForbiddenException('Only the owner can run the recurring sweep');
+    if (user.role !== 'admin') throw new ForbiddenException('تشغيل توليد الطلبات المتكررة لمالك المنصة بس');
     return this.sweep(now);
   }
 

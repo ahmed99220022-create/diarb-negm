@@ -112,7 +112,7 @@ function addDays(d: Date, n: number): Date {
 /** الفترة الحالية الافتراضية: الشهر الحالي (من أول الشهر إلى اليوم).
  *  التاريخ يُمرَّر YYYY-MM-DD (اليوم بتوقيت القاهرة). */
 export function currentMonthRange(today: string): { from: string; to: string } {
-  if (!DATE_RE.test(today)) throw new Error('today must be YYYY-MM-DD');
+  if (!DATE_RE.test(today)) throw new Error('تاريخ النهاردة لازم يكون بصيغة YYYY-MM-DD');
   return { from: `${today.slice(0, 8)}01`, to: today };
 }
 
@@ -122,11 +122,11 @@ export function currentMonthRange(today: string): { from: string; to: string } {
  *  يوم واحد 2026-12-08 ← 2026-12-07. */
 export function previousRange(from: string, to: string): { from: string; to: string } {
   if (!DATE_RE.test(from) || !DATE_RE.test(to)) {
-    throw new Error('from/to must be YYYY-MM-DD');
+    throw new Error('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
   }
   const start = parseDay(from);
   const end = parseDay(to);
-  if (start > end) throw new Error('from must be <= to');
+  if (start > end) throw new Error('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
   const lengthDays = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
   const prevTo = addDays(start, -1);
   const prevFrom = addDays(prevTo, -(lengthDays - 1));

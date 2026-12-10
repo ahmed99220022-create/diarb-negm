@@ -110,7 +110,7 @@ describe('recomputeVendorRatingForOwner (W5 §10 item 3)', () => {
     const { svc } = makeSvc({ role: 'customer', vendor: VENDOR });
     await expect(
       svc.recomputeVendorRatingForOwner({ id: 'u-1', role: 'customer' } as any, VENDOR.id),
-    ).rejects.toThrow('Only the owner can do this');
+    ).rejects.toThrow('الإجراء ده لمالك المنصة بس');
   });
 
   it('unknown vendor is 404', async () => {

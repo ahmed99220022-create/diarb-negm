@@ -204,14 +204,14 @@ export class ReviewsService {
     if (!order || !order.isOpenRequest || order.userId !== user.id || order.status !== 'delivered') {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
-        message: 'Review requires a delivered open request of yours',
+        message: 'التقييم محتاج طلب مفتوح بتاعك اتسلّم أصلًا',
       });
     }
     const delivery = await this.deliveries.findOne({ where: { orderId: order.id } });
     if (!delivery?.courierId) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
-        message: 'Review requires a delivered open request of yours',
+        message: 'التقييم محتاج طلب مفتوح بتاعك اتسلّم أصلًا',
       });
     }
     const text = (comment ?? '').trim() || undefined;
@@ -311,7 +311,7 @@ export class ReviewsService {
     if (user.canReview === false) {
       throw new ForbiddenException({
         code: 'REVIEWS_DISABLED',
-        message: 'Reviews are disabled for your account by the platform owner',
+        message: 'التقييمات موقوفة لحسابك من مالك المنصة',
       });
     }
     // «اطلب أي حاجة» — تقييم المندوب عن طلب مفتوح مسلَّم: vendorId
@@ -319,12 +319,12 @@ export class ReviewsService {
     // المفتوح نفسه (مسلَّم + ملك العميل) — بلا تاجر أصلًا.
     if (dto.orderId) {
       if (dto.vendorId) {
-        throw new BadRequestException('Send either vendorId or orderId, not both');
+        throw new BadRequestException('ابعت معرّف النشاط أو معرّف الطلب، مش الاتنين');
       }
       return this.submitCourierReview(user, dto.orderId, dto.stars, dto.comment);
     }
     if (!dto.vendorId) {
-      throw new BadRequestException('vendorId or orderId is required');
+      throw new BadRequestException('معرّف النشاط أو معرّف الطلب إجباري');
     }
     // R55: a non-UUID vendorId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
@@ -342,16 +342,16 @@ export class ReviewsService {
         throw new NotFoundException('الطلب غير موجود');
       }
       if (!isOrderReviewComplete(promptOrder)) {
-        throw new BadRequestException({ code: 'ORDER_NOT_DELIVERED', message: 'Review prompt requires a delivered order' });
+        throw new BadRequestException({ code: 'ORDER_NOT_DELIVERED', message: 'التقييم محتاج طلب اتسلّم أصلًا' });
       }
       if (promptOrder.reviewSubmittedAt) {
-        throw new BadRequestException({ code: 'ALREADY_REVIEWED_FOR_ORDER', message: 'This order was already reviewed from its prompt' });
+        throw new BadRequestException({ code: 'ALREADY_REVIEWED_FOR_ORDER', message: 'الطلب ده اتقيّم أصلًا' });
       }
     }
     if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
-        message: 'Review requires a completed transaction with this business',
+        message: 'التقييم محتاج معاملة مكتملة مع النشاط ده',
       });
     }
     const comment = (dto.comment ?? '').trim() || undefined;
@@ -400,7 +400,7 @@ export class ReviewsController {
   list(@Query('vendorId') vendorId?: string, @Query('orderId') orderId?: string) {
     if (orderId && typeof orderId === 'string') return this.svc.listOrderReviews(orderId);
     if (!vendorId || typeof vendorId !== 'string')
-      throw new BadRequestException('vendorId query parameter is required');
+      throw new BadRequestException('حدّد النشاط في الطلب الأول');
     return this.svc.listReviews(vendorId);
   }
 
@@ -410,7 +410,7 @@ export class ReviewsController {
   @Get('prompt')
   prompt(@Query('orderId') orderId: string, @CurrentUser() u: AuthedUser) {
     if (!orderId || typeof orderId !== 'string')
-      throw new BadRequestException('orderId query parameter is required');
+      throw new BadRequestException('حدّد الطلب في الطلب الأول');
     return this.svc.reviewPromptForOrder(u.id, orderId);
   }
 

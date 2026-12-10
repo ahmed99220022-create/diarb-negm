@@ -132,6 +132,6 @@ describe('R64 reset password gate (D27) — login lockout rule', () => {
   it('non-admin cannot use the gate', async () => {
     const users = { findOne: async () => ({ ...ADMIN_ROW, role: 'vendor' }) };
     const auth = new AuthService(users as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never, {} as never);
-    await expect(auth.verifyPasswordForReset('u-admin', 'OwnerPass2026!')).rejects.toThrow('Only the owner');
+    await expect(auth.verifyPasswordForReset('u-admin', 'OwnerPass2026!')).rejects.toThrow('لمالك المنصة بس');
   });
 });

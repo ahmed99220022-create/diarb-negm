@@ -272,7 +272,7 @@ export class TryAlsoController {
     @Query('vendorId') vendorId?: string,
     @Query('cart') cart?: string,
   ): Promise<TryAlsoResponse> {
-    if (!vendorId) throw new BadRequestException('vendorId is required');
+    if (!vendorId) throw new BadRequestException('حدّد النشاط الأول');
     const cartIds = (cart ?? '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 50);
     return this.svc.getSuggestions(u.id, vendorId, cartIds);
   }

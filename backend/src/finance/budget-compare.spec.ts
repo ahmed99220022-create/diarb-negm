@@ -28,13 +28,13 @@ describe('budget-compare — previousRange (الفترة السابقة المس
       .toEqual({ from: '2026-01-04', to: '2026-01-31' });
   });
   it('من > إلى وتاريخ فاسد يرفضان', () => {
-    expect(() => previousRange('2026-12-08', '2026-12-01')).toThrow('from must be <= to');
-    expect(() => previousRange('08-12-2026', '2026-12-08')).toThrow('must be YYYY-MM-DD');
+    expect(() => previousRange('2026-12-08', '2026-12-01')).toThrow('تاريخ البدء لازم يكون قبل تاريخ النهاية');
+    expect(() => previousRange('08-12-2026', '2026-12-08')).toThrow('بصيغة YYYY-MM-DD');
   });
   it('الشهر الحالي الافتراضي من أوله إلى اليوم', () => {
     expect(currentMonthRange('2026-12-08')).toEqual({ from: '2026-12-01', to: '2026-12-08' });
     expect(currentMonthRange('2026-12-01')).toEqual({ from: '2026-12-01', to: '2026-12-01' });
-    expect(() => currentMonthRange('2026/12/08')).toThrow('must be YYYY-MM-DD');
+    expect(() => currentMonthRange('2026/12/08')).toThrow('بصيغة YYYY-MM-DD');
   });
 });
 

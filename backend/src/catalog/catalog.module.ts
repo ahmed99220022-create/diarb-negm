@@ -122,7 +122,7 @@ export class VendorDto {
    *  بس؛ قيمة في قسم تاني مرفوضة، وسيارات بلا قيمة = 'used'. */
   @IsOptional() @IsString() carsKind?: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
-  @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'phone must be an Egyptian mobile (01 + 9 digits)' }) phone?: string;
+  @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)' }) phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
    *  POST /uploads/photo (kind 'vendor'), set by the onboarding wizard.
    *  The Vendor entity column already existed (seed heal only); the DTO
@@ -733,10 +733,10 @@ export class CatalogService {
    *  القيمة = «مباشر / مفيش موظف» (null). */
   private async resolveRecruiterOrThrow(recruitedByEmployeeId?: string): Promise<Employee | null> {
     if (!recruitedByEmployeeId) return null;
-    if (!UUID_RE.test(recruitedByEmployeeId)) throw new BadRequestException('recruitedByEmployeeId must be a valid employee id');
+    if (!UUID_RE.test(recruitedByEmployeeId)) throw new BadRequestException('معرّف الموظف الجالب غير صحيح');
     const emp = await this.ds.getRepository(Employee).findOne({ where: { id: recruitedByEmployeeId } });
     if (!emp) throw new NotFoundException('الموظف غير موجود');
-    if (emp.accountStatus !== 'active') throw new BadRequestException('Only an active employee can be the recruiter of a vendor');
+    if (emp.accountStatus !== 'active') throw new BadRequestException('الموظف النشط بس هو اللي يقدر يكون جالب نشاط');
     return emp;
   }
 
@@ -746,7 +746,7 @@ export class CatalogService {
     await assertOwnerOrGranted(this.ds, user, granted);
   }
   private async assertOwnerById(adminId?: string, ...granted: string[]) {
-    if (!adminId) throw new ForbiddenException('Only the owner can do this');
+    if (!adminId) throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     await assertOwnerOrGranted(this.ds, { id: adminId } as AuthedUser, granted);
   }
 
@@ -906,7 +906,7 @@ export class CatalogService {
   }
   async createCategory(dto: CategoryDto) {
     const nameAr = (dto.nameAr ?? '').trim();
-    if (!nameAr) throw new BadRequestException('nameAr is required');
+    if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
     if (await this.categoryNameTaken(nameAr)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
     if (await this.categorySlugTaken(dto.slug)) throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     return this.cats.save(this.cats.create({ ...dto, nameAr }));
@@ -920,7 +920,7 @@ export class CatalogService {
     // the same duplicate the create path refuses.
     if (dto.nameAr !== undefined) {
       const nameAr = dto.nameAr.trim();
-      if (!nameAr) throw new BadRequestException('nameAr is required');
+      if (!nameAr) throw new BadRequestException('الاسم بالعربية إجباري');
       if (await this.categoryNameTaken(nameAr, id)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
       dto = { ...dto, nameAr };
     }
@@ -955,7 +955,7 @@ export class CatalogService {
     // in use, but the server must not trust that — deleting a category
     // vendors point at would orphan them. Same guard, server-side.
     const used = await this.vendors.count({ where: { categoryId: id } });
-    if (used > 0) throw new ConflictException(`Category is used by ${used} vendor(s)`);
+    if (used > 0) throw new ConflictException(`القسم ده مستخدم في ${used} نشاط — ماينفعش يتمسح`);
     await this.cats.remove(c);
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     const actor = await this.users.findOne({ where: { id: admin.id } });
@@ -1097,13 +1097,13 @@ export class CatalogService {
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
-        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
         carsKind = dto.carsKind;
       } else {
         carsKind = 'used';
       }
     } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
-      throw new BadRequestException('carsKind is only allowed for the cars section');
+      throw new BadRequestException('نوع السيارات لقسم السيارات بس');
     }
     const v = this.vendors.create({ ...dto, ownerId, paymentDetails, carsKind });
     const saved = await this.vendors.save(v);
@@ -1149,13 +1149,13 @@ export class CatalogService {
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
-        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
         carsKind = dto.carsKind;
       } else {
         carsKind = 'used';
       }
     } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
-      throw new BadRequestException('carsKind is only allowed for the cars section');
+      throw new BadRequestException('نوع السيارات لقسم السيارات بس');
     }
     const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, activationMode, trialDays, recruitedByEmployeeId: _rec, ...business } = dto as OwnerVendorDto & { ownerId: string };
     await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
@@ -1256,7 +1256,7 @@ export class CatalogService {
       const lng = Number(opts.lng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)
         || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
-        throw new BadRequestException('lat and lng must both be valid numbers (-90..90 / -180..180)');
+        throw new BadRequestException('حدّد موقع النشاط على الخريطة بأرقام صحيحة');
       }
       gps = { lat, lng };
     }
@@ -1431,7 +1431,7 @@ export class CatalogService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
-    if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('Not your vendor');
+    if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('النشاط ده مش بتاعك');
     // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع + تقسيم
     // السيارات): تاجر في قسم بلا دفع مبيسجّلش بيانات دفع ولا سياسة
     // دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع (عقارات/وظائف/
@@ -1544,17 +1544,17 @@ export class CatalogService {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
         && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
-        throw new ForbiddenException('Not your vendor');
+        throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
-      if (typeof val !== 'string') throw new BadRequestException(`${key} must be a string`);
+      if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
       return val.trim();
     };
     if (b.nameAr !== undefined) {
       const name = asText('nameAr', b.nameAr);
-      if (!name) throw new BadRequestException('nameAr must not be empty');
+      if (!name) throw new BadRequestException('الاسم بالعربية ماينفعش يكون فاضي');
       // R43 — renaming an APPROVED row onto another approved row's name
       // in the same category mints the same invisible-orders twin as a
       // duplicate approval. (A pending row renamed this way is caught
@@ -1578,7 +1578,7 @@ export class CatalogService {
     if (b.phone !== undefined) {
       const phone = asText('phone', b.phone);
       if (phone && !/^01[0-9]{9}$/.test(phone)) {
-        throw new BadRequestException('phone must be an Egyptian mobile (01 + 9 digits)');
+        throw new BadRequestException('رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)');
       }
       v.phone = phone;
     }
@@ -1623,20 +1623,20 @@ export class CatalogService {
       const asCoord = (key: string, val: unknown): number | null => {
         if (val === null) return null;
         if (typeof val !== 'number' || !Number.isFinite(val)) {
-          throw new BadRequestException(`${key} must be a number`);
+          throw new BadRequestException(`قيمة «${key}» لازم تكون رقمًا`);
         }
         return val;
       };
       const lat = asCoord('lat', b.lat);
       const lng = asCoord('lng', b.lng);
       if ((lat === null) !== (lng === null)) {
-        throw new BadRequestException('lat and lng must be set together');
+        throw new BadRequestException('خط العرض وخط الطول لازم يتحددوا مع بعض');
       }
       if (lat !== null && (lat < -90 || lat > 90)) {
-        throw new BadRequestException('lat must be between -90 and 90');
+        throw new BadRequestException('خط العرض لازم يكون بين -90 و90');
       }
       if (lng !== null && (lng < -180 || lng > 180)) {
-        throw new BadRequestException('lng must be between -180 and 180');
+        throw new BadRequestException('خط الطول لازم يكون بين -180 و180');
       }
       v.lat = lat; v.lng = lng;
     }
@@ -1648,9 +1648,9 @@ export class CatalogService {
      * keeps the no-approved-name-twin rule in the new section. */
     if (b.categoryId !== undefined) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner can change a vendor section');
+      if (!me || me.role !== 'admin') throw new ForbiddenException('تغيير قسم النشاط لمالك المنصة بس');
       const catId = asText('categoryId', b.categoryId);
-      if (!catId) throw new BadRequestException('categoryId must not be empty');
+      if (!catId) throw new BadRequestException('اختر القسم الأول');
       if (catId !== v.categoryId) {
         // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(catId)) throw new NotFoundException('القسم غير موجود');
@@ -1670,15 +1670,15 @@ export class CatalogService {
      * بيمسح النوع (null). */
     if ((b as { carsKind?: unknown }).carsKind !== undefined) {
       const me = await this.users.findOne({ where: { id: u.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner can change a cars subtype');
+      if (!me || me.role !== 'admin') throw new ForbiddenException('تغيير نوع نشاط السيارات لمالك المنصة بس');
       const kind = asText('carsKind', (b as { carsKind?: unknown }).carsKind);
       const cat = await this.ds.getRepository(Category).findOne({ where: { id: v.categoryId } });
       if (kind === null) {
         v.carsKind = null;
       } else if (!isCarsKind(kind)) {
-        throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
+        throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
       } else if (cat?.slug !== 'cars') {
-        throw new BadRequestException('carsKind is only allowed for the cars section');
+        throw new BadRequestException('نوع السيارات لقسم السيارات بس');
       } else {
         v.carsKind = kind;
       }
@@ -1712,7 +1712,7 @@ export class CatalogService {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
         && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
-        throw new ForbiddenException('Not your vendor');
+        throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
     let clean;
@@ -1728,7 +1728,7 @@ export class CatalogService {
       throw new BadRequestException((e as Error).message);
     }
     if (clean.closedFrom === undefined && clean.closedUntil === undefined && clean.closedReason === undefined) {
-      throw new BadRequestException('Nothing to update — send closedFrom, closedUntil and closedReason (or null to clear)');
+      throw new BadRequestException('مفيش حاجة تتعدّل — ابعت تاريخ بداية الإجازة ونهايتها وسببها (أو فاضي للإلغاء)');
     }
     const hadClosure = !!(v.closedFrom && v.closedUntil);
     if (clean.closedFrom !== undefined) v.closedFrom = clean.closedFrom;
@@ -1759,19 +1759,19 @@ export class CatalogService {
       const me = await this.users.findOne({ where: { id: u.id } });
       if ((!me || me.role !== 'admin')
         && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
-        throw new ForbiddenException('Not your vendor');
+        throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
     const asInt = (key: string, val: unknown, min: number, max: number): number | null => {
       if (val === undefined) return null;
       if (typeof val !== 'number' || !Number.isInteger(val) || val < min || val > max) {
-        throw new BadRequestException(`${key} must be an integer between ${min} and ${max}`);
+        throw new BadRequestException(`قيمة «${key}» لازم تكون عددًا صحيحًا بين ${min} و${max}`);
       }
       return val;
     };
     const pm = asInt('prepMinutes', b?.prepMinutes, 0, 480);
     const pw = asInt('pickupWindowMinutes', b?.pickupWindowMinutes, 5, 240);
-    if (pm === null && pw === null) throw new BadRequestException('Nothing to update');
+    if (pm === null && pw === null) throw new BadRequestException('مفيش حاجة تتعدّل');
     if (pm !== null) v.prepMinutes = pm;
     if (pw !== null) v.pickupWindowMinutes = pw;
     const saved = await this.vendors.save(v);
@@ -2038,7 +2038,7 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.status !== 'pending') {
-      throw new ConflictException(`Vendor join request is already ${v.status}`);
+      throw new ConflictException(`طلب انضمام النشاط حالته دلوقتي «${v.status}» أصلًا`);
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): لا اعتماد متعدد الأقسام
     // — التاجر قسم واحد بس، وصفوف الإخوة (siblings) من N46 اتلغت.
@@ -2090,8 +2090,8 @@ export class CatalogService {
       const finalCat = changedCat ?? await this.cats.findOne({ where: { id: finalCatId } });
       const finalSlug = (finalCat as any)?.slug as string | undefined;
       if (dto.carsKind !== undefined && dto.carsKind !== null) {
-        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('carsKind must be one of: used, new, rental, workshop');
-        if (finalSlug !== 'cars') throw new BadRequestException('carsKind is only allowed for the cars section');
+        if (!isCarsKind(dto.carsKind)) throw new BadRequestException('نوع نشاط السيارات لازم يكون: مستعملة أو جديدة أو تأجير أو ورشة');
+        if (finalSlug !== 'cars') throw new BadRequestException('نوع السيارات لقسم السيارات بس');
         v.carsKind = dto.carsKind;
         await this.vendors.save(v);
       } else if (finalSlug === 'cars' && !v.carsKind) {
@@ -2110,13 +2110,13 @@ export class CatalogService {
       throw new BadRequestException(`نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين`);
     }
     if (dto.activationMode !== undefined && !['terms', 'trial'].includes(dto.activationMode)) {
-      throw new BadRequestException('activationMode must be terms or trial');
+      throw new BadRequestException('طريقة التفعيل لازم تكون بالشروط أو فترة تجربة');
     }
     if (dto.activationMode === 'trial' && (!Number.isInteger(Number(dto.trialDays)) || Number(dto.trialDays) < 1 || Number(dto.trialDays) > 365)) {
       throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
     }
     if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
-      throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
+      throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
     }
     // Fix round 34 (R34) — this path was the live 15–20 s spinner:
     // the ledger summary + vendor enrich were computed THREE times
@@ -2381,14 +2381,14 @@ export class CatalogService {
     const effectiveModel = dto.revenueModel ?? (v as Vendor).revenueModel ?? 'subscription';
     const modelIncludesCommission = effectiveModel === 'commission' || effectiveModel === 'both';
     if (effectiveModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
-      throw new BadRequestException('A commission-only vendor takes no subscription terms — pass no amountMonthly / planId');
+      throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
     }
     if (dto.revenueModel !== undefined) {
       v.revenueModel = dto.revenueModel as Vendor['revenueModel'];
     }
     if (dto.commissionPercent !== undefined) {
       if (dto.commissionPercent < 0 || dto.commissionPercent > 100) {
-        throw new BadRequestException('Commission percent must be 0–100');
+        throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
       }
       // Ahmed 2026-12-09: the D-8 gate is gone — the owner may set
       // any commission % (incl. above 0) on ANY section. Commission
@@ -2434,7 +2434,7 @@ export class CatalogService {
     if (dto.amountMonthly !== undefined) {
       // Fix round 7, N5 — explicit amount wins over planId (see header).
       if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
-        throw new BadRequestException('Monthly amount must be a number >= 0');
+        throw new BadRequestException('قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر');
       }
       // Fix round 15 (R-31b): the plan is resolved for THIS vendor's
       // section at this amount — never any same-price plan of another
@@ -2604,7 +2604,7 @@ export class CatalogService {
       });
       if (liveOther > 0) {
         throw new ConflictException(
-          `Cannot delete this business «${nameAr}»: it has ${liveOther} live order(s) from other customers — cancel or complete those orders first`,
+          `ماينفعش تمسح النشاط «${nameAr}»: عنده ${liveOther} طلب نشط من عملاء تانيين — ألغِ الطلبات دي أو كمّلها الأول`,
         );
       }
       const unsettledOther = await tx.getRepository(RefundRequest).count({
@@ -2612,7 +2612,7 @@ export class CatalogService {
       });
       if (unsettledOther > 0) {
         throw new ConflictException(
-          `Cannot delete this business «${nameAr}»: it has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+          `ماينفعش تمسح النشاط «${nameAr}»: عنده ${unsettledOther} طلب استرداد لم يُحسم من عملاء تانيين — احسم الاستردادات دي الأول`,
         );
       }
       // R64 (D3) — القاعدة المتماثلة للحجوزات (نفس تعريف deleteUser):
@@ -2631,7 +2631,7 @@ export class CatalogService {
       const liveBookingOther = await tx.getRepository(Booking).count({ where: liveBookingWhere });
       if (liveBookingOther > 0) {
         throw new ConflictException(
-          `Cannot delete this business «${nameAr}»: it has ${liveBookingOther} confirmed booking(s) from other customers — cancel or complete those bookings first`,
+          `ماينفعش تمسح النشاط «${nameAr}»: عنده ${liveBookingOther} حجز مؤكد من عملاء تانيين — ألغِ الحجوزات دي أو كمّلها الأول`,
         );
       }
       // Round 33 (U1) — the cascade below used to be ~20 sequential
@@ -2659,7 +2659,7 @@ export class CatalogService {
       // multi-statement queries, inside a transaction too.
       const vid = v.id;
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(vid)) {
-        throw new InternalServerErrorException('Vendor id is not a UUID');
+        throw new InternalServerErrorException('معرّف النشاط غير صحيح');
       }
       await tx.query(
         `DELETE FROM bookings WHERE "resourceId" IN (SELECT id::text FROM bookable_resources WHERE "vendorId" = '${vid}');` +
@@ -2754,12 +2754,12 @@ export class CatalogService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     // F32 api-contract (F7): the platform owner may stock any vendor's
     // shelf — CreateProductGuard already passes admins (permissions
-    // '*'), so the service refusing them with 'Not your vendor' was a
+    // '*'), so the service refusing them with 'النشاط ده مش بتاعك' was a
     // guard/service contradiction. The vendor himself still may only
     // stock his own business.
     if (v.ownerId !== ownerId && !isAdmin
       && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     // Fix round 18 (B-05, OBS-2): a suspended vendor takes no new stock —
     // same 400 as the order path (createOrder). Delete stays allowed.
@@ -2814,7 +2814,7 @@ export class CatalogService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== ownerId && !isAdmin
       && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     if (v.categoryId) {
       const cat = await this.cats.findOne({ where: { id: v.categoryId } });
@@ -2844,7 +2844,7 @@ export class CatalogService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== ownerId && !isAdmin
       && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
@@ -3024,12 +3024,12 @@ export class CatalogService {
     // admin «offers» tab (saveAdminPrice) — the old owner-only check
     // 403'd every such edit. Same admin bypass updateVendorProfile
     // already has: the platform owner may edit any vendor's product.
-    if (!v) throw new ForbiddenException('Not your product');
+    if (!v) throw new ForbiddenException('المنتج ده مش بتاعك');
     if (v.ownerId !== ownerId) {
       const me = await this.users.findOne({ where: { id: ownerId } });
       if ((!me || me.role !== 'admin')
         && !(await this.teamHasProductPerm(ownerId, v.id, 'products.update'))) {
-        throw new ForbiddenException('Not your product');
+        throw new ForbiddenException('المنتج ده مش بتاعك');
       }
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
@@ -3099,14 +3099,14 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     // R45 (owner-options F2): same admin bypass updateProduct already
     // has — the platform owner may delete any vendor's product. Without
-    // it DELETE /products/:id 403'd the owner ('Not your product') and
+    // it DELETE /products/:id 403'd the owner ('المنتج ده مش بتاعك') and
     // no owner surface could delete a product at all.
-    if (!v) throw new ForbiddenException('Not your product');
+    if (!v) throw new ForbiddenException('المنتج ده مش بتاعك');
     if (v.ownerId !== ownerId) {
       const me = await this.users.findOne({ where: { id: ownerId } });
       if ((!me || me.role !== 'admin')
         && !(await this.teamHasProductPerm(ownerId, v.id, 'products.delete'))) {
-        throw new ForbiddenException('Not your product');
+        throw new ForbiddenException('المنتج ده مش بتاعك');
       }
     }
     await this.products.remove(p);
@@ -3129,7 +3129,7 @@ export class CatalogService {
     return { deleted: true };
   }
   async comparePrices(nameAr: string) {
-    if (!nameAr) throw new BadRequestException('nameAr query is required');
+    if (!nameAr) throw new BadRequestException('اكتب الاسم اللي بتدوّر عليه');
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
@@ -3556,7 +3556,7 @@ export class CategoriesController {
  *  (suspended is also a 400 in the service), and the exception grants
  *  no other permission — update/delete/publish still go through their
  *  own `products.*` guards. The service re-checks ownership
- *  (`Not your vendor`) as defence in depth. */
+ *  (`النشاط ده مش بتاعك`) as defence in depth. */
 @Injectable()
 export class CreateProductGuard implements CanActivate {
   constructor(@InjectDataSource() private ds: DataSource) {}
@@ -3564,7 +3564,7 @@ export class CreateProductGuard implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
     const user = req.user as AuthedUser | undefined;
-    if (!user) throw new ForbiddenException('Not authenticated');
+    if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions } = await effectivePermissions(this.ds, user);
     if (permissions.includes('*') || permissions.includes('products.create')) return true;
     const vendorId = req.params?.id as string | undefined;
@@ -3578,7 +3578,7 @@ export class CreateProductGuard implements CanActivate {
       if (row && Array.isArray(row.permissions) && row.permissions.includes('products.create')) return true;
     }
     throw new ForbiddenException(
-      `Missing permission(s): products.create (role: ${user.role})`,
+      `ماعندكش صلاحية إضافة منتجات (الصلاحية المطلوبة: products.create)`,
     );
   }
 }
@@ -3613,7 +3613,7 @@ export class ProductImportMulterFilter implements ExceptionFilter {
           ? body : { statusCode: exception.getStatus(), message: body });
       return;
     }
-    res.status(500).json({ statusCode: 500, message: 'Internal server error' });
+    res.status(500).json({ statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' });
   }
 }
 

@@ -160,7 +160,7 @@ export class MulterErrorFilter implements ExceptionFilter {
     if (code === 'LIMIT_FILE_SIZE') {
       res.status(400).json({
         statusCode: 400, code: 'photo-too-large',
-        message: 'Photo is too large — maximum 10 MB.',
+        message: 'الصورة كبيرة أوي — أقصاها 10 ميجا',
       });
       return;
     }
@@ -171,7 +171,7 @@ export class MulterErrorFilter implements ExceptionFilter {
       );
       return;
     }
-    res.status(500).json({ statusCode: 500, message: 'Internal server error' });
+    res.status(500).json({ statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' });
   }
 }
 
@@ -240,7 +240,7 @@ export class UploadsService {
       throw new ServiceUnavailableException({
         statusCode: 503,
         code: 'photo-storage-not-configured',
-        message: 'Photo storage is not configured yet — set SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY (existing Supabase project, no new account).',
+        message: 'تخزين الصور مش مهيأ على الخادم لسه — كلّم إدارة المنصة',
       });
     }
     return cfg;
@@ -268,7 +268,7 @@ export class UploadsService {
       this.logStorageErrorText('bucket check', get.status, bodyText);
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
-        message: `Photo storage check failed (HTTP ${get.status}).`,
+        message: `فحص تخزين الصور فشل (HTTP ${get.status}) — حاول مرة أخرى`,
       });
     }
     const created = await fetchFn(`${cfg.url}/storage/v1/bucket`, {
@@ -288,29 +288,29 @@ export class UploadsService {
     this.logStorageErrorText('bucket creation', created.status, createBody);
     throw new BadGatewayException({
       statusCode: 502, code: 'photo-storage-error',
-      message: `Photo storage bucket creation failed (HTTP ${created.status}).`,
+      message: `إنشاء مخزن الصور فشل (HTTP ${created.status}) — حاول مرة أخرى`,
     });
   }
 
   async uploadPhoto(userId: string, file: UploadedPhotoFile, kind: PhotoKind) {
     const cfg = this.requireConfigured();
     if (!PHOTO_KINDS.includes(kind)) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-kind', message: 'Unknown photo kind.' });
+      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-kind', message: 'نوع الصورة غير معروف' });
     }
     const ext = MIME_TO_EXT[file.mimetype];
     if (!ext) {
       throw new BadRequestException({
         statusCode: 400, code: 'photo-bad-type',
-        message: 'Only JPEG, PNG and WebP photos are accepted.',
+        message: 'الصور المقبولة JPEG أو PNG أو WebP بس',
       });
     }
     if (!file.buffer || file.buffer.length === 0) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-empty', message: 'Empty photo file.' });
+      throw new BadRequestException({ statusCode: 400, code: 'photo-empty', message: 'ملف الصورة فاضي' });
     }
     if (file.size > MAX_PHOTO_BYTES || file.buffer.length > MAX_PHOTO_BYTES) {
       throw new BadRequestException({
         statusCode: 400, code: 'photo-too-large',
-        message: 'Photo is too large — maximum 5 MB.',
+        message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
     }
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
@@ -331,7 +331,7 @@ export class UploadsService {
       await this.logStorageError('object upload', res);
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
-        message: `Photo upload failed (HTTP ${res.status}).`,
+        message: `رفع الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
       });
     }
     return {
@@ -348,10 +348,10 @@ export class UploadsService {
    *  يتجاهله بصمت. */
   async removeObject(path: string): Promise<{ deleted: boolean; path: string }> {
     if (!path || typeof path !== 'string' || path.includes('..') || path.startsWith('/')) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'Invalid storage path.' });
+      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'مسار التخزين غير صحيح' });
     }
     if (!STORAGE_KIND_PREFIXES.some((p) => path.startsWith(p))) {
-      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'Storage path must start with a known photo kind prefix.' });
+      throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'مسار التخزين لازم يبدأ بنوع صورة معروف' });
     }
     const cfg = this.requireConfigured();
     const res = await this.fetchImpl()(
@@ -372,7 +372,7 @@ export class UploadsService {
     this.logStorageErrorText('object delete', res.status, bodyText);
     throw new BadGatewayException({
       statusCode: 502, code: 'photo-storage-error',
-      message: `Photo delete failed (HTTP ${res.status}).`,
+      message: `مسح الصورة فشل (HTTP ${res.status}) — حاول مرة أخرى`,
     });
   }
 
@@ -414,7 +414,7 @@ export class UploadsService {
         this.logStorageErrorText('object list', res.status, await this.readBodyText(res));
         throw new BadGatewayException({
           statusCode: 502, code: 'photo-storage-error',
-          message: `Photo list failed (HTTP ${res.status}).`,
+          message: `عرض الصور فشل (HTTP ${res.status}) — حاول مرة أخرى`,
         });
       }
       const rows = (await res.json().catch(() => [])) as { name?: string; id?: string | null }[];
@@ -447,7 +447,7 @@ export class UploadsController {
     if (!file) {
       throw new BadRequestException({
         statusCode: 400, code: 'photo-missing',
-        message: 'Attach a photo file as multipart field "file".',
+        message: 'ارفق ملف صورة في حقل «file»',
       });
     }
     return this.uploads.uploadPhoto(user.id, file, dto.kind);

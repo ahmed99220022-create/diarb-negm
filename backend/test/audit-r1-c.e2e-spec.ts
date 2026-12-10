@@ -592,7 +592,7 @@ describe('Audit R1 team C — sections 11-15', () => {
       resourceId: lesson.id, date: datePlus(48), startTime: '15:00', hoursCount: 1, paymentMethod: 'cash_on_site',
     });
     expect(cash.status).toBe(400);
-    expect(String(cash.body.message ?? '')).toMatch(/prepaid only/);
+    expect(String(cash.body.message ?? '')).toMatch(/دفع مقدّم بس/);
     const { status, body } = await req('POST', '/bookings', customer.token, {
       resourceId: lesson.id, date: datePlus(48), startTime: '15:00', hoursCount: 1, paymentMethod: 'instapay',
     });

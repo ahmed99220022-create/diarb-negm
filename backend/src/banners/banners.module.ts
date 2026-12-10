@@ -90,7 +90,7 @@ export class BannersService {
    *  تدقيق بعد الحذف (الأسماء فقط). */
   async remove(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
+    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('المسح لمالك المنصة بس');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });

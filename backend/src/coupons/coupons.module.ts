@@ -306,7 +306,7 @@ export class CouponsController {
   ) {
     const st = Number(subtotal);
     if (!code) throw new BadRequestException('كود الكوبون مطلوب');
-    if (!Number.isFinite(st) || st < 0) throw new BadRequestException('subtotal must be a number >= 0');
+    if (!Number.isFinite(st) || st < 0) throw new BadRequestException('المجموع الفرعي لازم يكون رقم صفر أو أكتر');
     return this.svc.validatePreview(code, st, vendorId || undefined);
   }
 

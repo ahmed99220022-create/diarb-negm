@@ -217,9 +217,9 @@ describe('R64 reset atomicity + idempotency (D28–D29, WGF2)', () => {
 
   it('missing mode / password / requestId are refused with 400 and never stored', async () => {
     const h = makeHarness();
-    await expect(h.svc.reset(ADMIN, { mode: 'bogus', password: 'x', requestId: 'r1' } as never)).rejects.toThrow('mode must be demo or factory');
-    await expect(h.svc.reset(ADMIN, { mode: 'demo', password: '', requestId: 'r2' } as never)).rejects.toThrow('password is required');
-    await expect(h.svc.reset(ADMIN, { mode: 'demo', password: 'x', requestId: '' } as never)).rejects.toThrow('requestId is required');
+    await expect(h.svc.reset(ADMIN, { mode: 'bogus', password: 'x', requestId: 'r1' } as never)).rejects.toThrow('الوضع لازم يكون تجريبي أو مصنع');
+    await expect(h.svc.reset(ADMIN, { mode: 'demo', password: '', requestId: 'r2' } as never)).rejects.toThrow('كلمة المرور إجبارية');
+    await expect(h.svc.reset(ADMIN, { mode: 'demo', password: 'x', requestId: '' } as never)).rejects.toThrow('معرّف الطلب إجباري');
     expect(h.txCalls).toBe(0);
   });
 });

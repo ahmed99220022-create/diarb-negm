@@ -75,10 +75,10 @@ export class FavoritesService {
    *  the one row and reports already:true. */
   async pin(userId: string, dto: PinFavoriteDto, caller: AuthedUser) {
     if (!FAVORITE_TARGET_TYPES.includes(dto.targetType)) {
-      throw new BadRequestException('targetType must be vendor or product');
+      throw new BadRequestException('نوع الهدف لازم يكون نشاط أو منتج');
     }
     if (!dto.targetId || typeof dto.targetId !== 'string') {
-      throw new BadRequestException('targetId is required');
+      throw new BadRequestException('حدّد الهدف الأول');
     }
     await this.assertVisibleTarget(dto.targetType, dto.targetId, caller);
     const existing = await this.favs.findOne({
@@ -95,7 +95,7 @@ export class FavoritesService {
    *  removed:false instead of erroring. */
   async unpin(userId: string, targetType: string, targetId: string) {
     if (!FAVORITE_TARGET_TYPES.includes(targetType as FavoriteTargetType)) {
-      throw new BadRequestException('targetType must be vendor or product');
+      throw new BadRequestException('نوع الهدف لازم يكون نشاط أو منتج');
     }
     const res = await this.favs.delete({
       userId, targetType: targetType as FavoriteTargetType, targetId,

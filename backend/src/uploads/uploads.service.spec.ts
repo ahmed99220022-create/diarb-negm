@@ -182,7 +182,7 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
       }
       expect(thrown).toMatchObject({ status: 502 });
       const apiBody = JSON.stringify(thrown.getResponse());
-      expect(apiBody).toContain('Photo storage check failed (HTTP 400)');
+      expect(apiBody).toContain('فحص تخزين الصور فشل (HTTP 400)');
       // The Supabase diagnostic ("Invalid JWT") must NOT reach the client…
       expect(apiBody).not.toContain('Invalid JWT');
       // …but MUST be in the server-side log so Railway logs identify it.

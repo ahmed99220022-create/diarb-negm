@@ -74,7 +74,7 @@ export class SettlementsService {
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const net = dto.net ?? 0;
-    if (!(net > 0)) throw new BadRequestException('Settlement net must be greater than zero');
+    if (!(net > 0)) throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
     const period = dto.period.trim();
     // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
     // قفل — 6 طلبات متزامنة أنشأت 4 صفوف. الآن الفحص والإدراج داخل
@@ -157,7 +157,7 @@ export class SettlementsService {
     const s = await this.settlements.findOne({ where: { id } });
     if (!s) throw new NotFoundException('التسوية غير موجودة');
     if (s.status === 'paid') {
-      throw new ConflictException('Cannot delete a paid settlement: it is the record of a completed payout — payout history is never deleted');
+      throw new ConflictException('ماينفعش تمسح تسوية مدفوعة: هي سجل صرف مكتمل — سجل الصرف عمره ما يتمسح');
     }
     const { vendorId, period, status } = s;
     // R3-F1b (عيب مجاور اكتُشف أثناء الإصلاح): الحذف كان قراءة-ثم-

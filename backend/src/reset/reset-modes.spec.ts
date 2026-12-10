@@ -271,11 +271,11 @@ describe('R64 reset modes (D25–D26)', () => {
   it('keepIds must come from the preview candidate list — anything else is 400', async () => {
     const svc = makeService();
     await expect(svc.computeResetPlan({ mode: 'factory', keepIds: ['user:01012345678'] }))
-      .rejects.toThrow('keepId is not a spare candidate');
+      .rejects.toThrow('المعرّف ده مش مرشح احتياطي');
     await expect(svc.computeResetPlan({ mode: 'demo', keepIds: ['order:DN-NOPE-1'] }))
-      .rejects.toThrow('keepId is not a spare candidate');
+      .rejects.toThrow('المعرّف ده مش مرشح احتياطي');
     await expect(svc.computeResetPlan({ mode: 'factory', keepIds: ['bogus'] }))
-      .rejects.toThrow('keepId is not a spare candidate');
+      .rejects.toThrow('المعرّف ده مش مرشح احتياطي');
   });
 });
 

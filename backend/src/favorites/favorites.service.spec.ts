@@ -82,8 +82,8 @@ describe('FavoritesService (F32 discovery)', () => {
     await expect(svc.pin('cust-1', { targetType: 'product', targetId: 'nope' }, CALLER))
       .rejects.toThrow('المنتج غير موجود');
     await expect(svc.pin('cust-1', { targetType: 'order' as any, targetId: 'x' }, CALLER))
-      .rejects.toThrow('targetType must be vendor or product');
-    await expect(svc.unpin('cust-1', 'order', 'x')).rejects.toThrow('targetType must be vendor or product');
+      .rejects.toThrow('نوع الهدف لازم يكون نشاط أو منتج');
+    await expect(svc.unpin('cust-1', 'order', 'x')).rejects.toThrow('نوع الهدف لازم يكون نشاط أو منتج');
   });
 
   it('a pending vendor CAN be pinned (surfaces once approved); its product cannot (404, same as getProduct)', async () => {

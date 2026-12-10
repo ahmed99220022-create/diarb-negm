@@ -319,7 +319,7 @@ export class ResetService {
     }
     const candidateIds = new Set(spareCandidates.map((c) => c.id));
     for (const k of keepIds) {
-      if (!candidateIds.has(k)) throw new BadRequestException(`keepId is not a spare candidate: ${k}`);
+      if (!candidateIds.has(k)) throw new BadRequestException(`المعرّف ده مش مرشح احتياطي: ${k}`);
     }
 
     // مجموعات keepIds المحلَّلة مرة واحدة (للوضعين): في factory
@@ -719,7 +719,7 @@ export class ResetService {
    *  سطر واحد. بلا كلمة مرور (قراءة فقط). */
   async preview(admin: AuthedUser, mode: ResetMode = 'demo') {
     await this.assertOwner(admin, 'admin.reset');
-    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
+    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const plan = await this.computeResetPlan({ mode });
     return {
       mode,
@@ -760,10 +760,10 @@ export class ResetService {
   async reset(admin: AuthedUser, dto: { mode: ResetMode; password: string; keepIds?: string[]; requestId: string }) {
     await this.assertOwner(admin, 'admin.reset');
     const mode = dto.mode;
-    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
+    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const requestId = String(dto.requestId ?? '').trim();
-    if (!requestId) throw new BadRequestException('requestId is required');
-    if (!dto.password) throw new BadRequestException('password is required');
+    if (!requestId) throw new BadRequestException('معرّف الطلب إجباري');
+    if (!dto.password) throw new BadRequestException('كلمة المرور إجبارية');
     pruneResetResults();
     // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ.
     const replay = resetResults.get(requestId);
@@ -775,14 +775,14 @@ export class ResetService {
     if (resetFlight.running) {
       throw new ConflictException({
         code: 'RESET_IN_PROGRESS',
-        message: 'A platform reset is already in progress — wait for it to finish',
+        message: 'في إعادة ضبط للمنصة شغالة دلوقتي — استنى لما تخلص',
       });
     }
     if (inflightUserDeletes.size > 0) {
       const [inFlightUserId, inflight] = [...inflightUserDeletes.entries()][0];
       throw new ConflictException({
         code: 'DELETE_IN_PROGRESS',
-        message: `A user delete («${inflight.fullName}») is already in progress — wait for it to finish before resetting`,
+        message: `في مسح مستخدم شغال دلوقتي («${inflight.fullName}») — استنى لما يخلص قبل إعادة الضبط`,
         inFlightUserId,
         inFlightName: inflight.fullName,
       });
@@ -1054,7 +1054,7 @@ export class ResetService {
     await this.assertOwner(admin, 'admin.storage');
     const clean = (path ?? '').trim().replace(/^\/+/, '');
     if (!clean || clean.includes('..')) {
-      throw new BadRequestException('Invalid storage path.');
+      throw new BadRequestException('مسار التخزين غير صحيح');
     }
     await this.uploads.removeObject(clean);
     await this.audit(admin, 'admin.storage_deleted', 'storage_object', null, clean, { path: clean });
@@ -1304,7 +1304,7 @@ export class ResetService {
   async demoSeed(admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.seed_demo');
     if (demoSeedRunning) {
-      throw new ConflictException('A demo seed is already in progress — wait for it to finish');
+      throw new ConflictException('في بذر تجريبي شغال دلوقتي — استنى لما يخلص');
     }
     demoSeedRunning = true;
     try {

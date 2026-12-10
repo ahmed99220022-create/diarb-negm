@@ -248,7 +248,7 @@ describe('Estate listings publish free — no per-ad fee (Ahmed 2026-12-09)', ()
       vendorId, date, startTime: '17:00',
     });
     expect(noHours).toBe(400);
-    expect(String(noHoursBody.message || '')).toMatch(/Viewing hours are not set/);
+    expect(String(noHoursBody.message || '')).toMatch(/مواعيد المعاينة مش متحددة/);
     // Unknown vendor / non-UUID are 404, never 500.
     const { status: noVendor } = await req('DELETE', '/vendors/00000000-0000-0000-0000-000000000000/viewing-hours', poster);
     expect(noVendor).toBe(404);

@@ -336,14 +336,14 @@ export class FinanceService {
   // مخفي عنهم تمامًا في الواجهة، والخادم يرفضهم أيضًا).
   async cashflow(user: AuthedUser, q: { from?: string; to?: string }) {
     if (!(await this.hasBudgetPermission(user, 'view'))) {
-      throw new ForbiddenException('budget.view is required');
+      throw new ForbiddenException('محتاج صلاحية عرض الميزانية');
     }
     const range = this.parseRange(q);
     const today = this.cairoToday();
     const def = currentMonthRange(today);
     const from = range.from ?? def.from;
     const to = range.to ?? def.to;
-    if (from > to) throw new BadRequestException('from must be <= to');
+    if (from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     // الدفتر بالنطاق الكامل (resolveScope يمنح حامل budget النطاق
     // الكامل) — صفوفه هي مصدر السلسلة الوحيد.
     // F32: ledgerRows بلا سقف صفحة — شهر بأكثر من 500 حركة لا يُقطع صامتًا.
@@ -408,7 +408,7 @@ export class FinanceService {
   // ---- النطاق (يُفرض على الخادم — لا تثق بأي personId من العميل) ----
   private async resolveScope(user: AuthedUser): Promise<FinanceScope> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     // المالك: كل شيء.
     if (dbUser.role === 'admin') {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
@@ -492,9 +492,9 @@ export class FinanceService {
     const from = q.from && DATE_RE.test(q.from) ? q.from : null;
     const to = q.to && DATE_RE.test(q.to) ? q.to : null;
     if ((q.from && !from) || (q.to && !to)) {
-      throw new BadRequestException('from/to must be YYYY-MM-DD');
+      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
     }
-    if (from && to && from > to) throw new BadRequestException('from must be <= to');
+    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     return {
       from, to,
       start: from ? dayStart(from) : null,
@@ -801,13 +801,13 @@ export class FinanceService {
   async vendorAccount(user: AuthedUser, q: { vendorId?: string }) {
     const scope = await this.resolveScope(user);
     if (scope.kind === 'customer' || scope.kind === 'courier') {
-      throw new ForbiddenException('Only vendors and the owner can view a vendor account');
+      throw new ForbiddenException('عرض حساب النشاط للتجار ومالك المنصة بس');
     }
     let vendorIds: string[];
     if (scope.kind === 'vendor') {
       vendorIds = scope.vendorIds ?? [];
       if (q.vendorId && !vendorIds.includes(q.vendorId)) {
-        throw new ForbiddenException('Not your vendor');
+        throw new ForbiddenException('النشاط ده مش بتاعك');
       }
       if (q.vendorId) vendorIds = [q.vendorId];
     } else if (q.vendorId) {
@@ -907,9 +907,9 @@ export class FinanceService {
       if (scope.kind === 'customer' || scope.kind === 'courier') {
         // العميل/المندوب: personType/personId تُتجاهل — نطاقه هو نفسه.
       } else if (scope.kind === 'vendor') {
-        if (q.personType === 'customer') throw new ForbiddenException('A vendor cannot view a customer report');
+        if (q.personType === 'customer') throw new ForbiddenException('التاجر ماينفعش يعرض تقرير عميل');
         if (q.personId && !scope.vendorIds!.includes(q.personId)) {
-          throw new ForbiddenException('Not one of your vendors');
+          throw new ForbiddenException('النشاط ده مش من أنشطتك');
         }
         if (q.personId) {
           const v = await this.vendors.findOne({ where: { id: q.personId } });
@@ -921,7 +921,7 @@ export class FinanceService {
         // المالك/الموظف: شخص واحد أو كل الأشخاص من ذلك النوع.
         if (q.personId) {
           if (q.personType !== 'vendor' && q.personType !== 'customer') {
-            throw new BadRequestException('personType must be vendor or customer');
+            throw new BadRequestException('نوع الشخص لازم يكون تاجر أو عميل');
           }
           if (!UUID_RE.test(q.personId)) throw new NotFoundException('الشخص غير موجود');
           if (q.personType === 'vendor') {
@@ -1725,7 +1725,7 @@ export class FinanceService {
   // فقط ← 400، لأن السابقة لا تُشتق من نطاق مفتوح الطرف.
   async compare(user: AuthedUser, q: { from?: string; to?: string }) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     let allowed = dbUser.role === 'admin';
     if (!allowed) {
       const eff = await effectivePermissions(this.ds, user);
@@ -1734,11 +1734,11 @@ export class FinanceService {
         || eff.permissions.includes('budget.manage');
     }
     if (!allowed) {
-      throw new ForbiddenException('Only the owner or a budget viewer can compare periods');
+      throw new ForbiddenException('مقارنة الفترات للمالك أو صاحب صلاحية عرض الميزانية بس');
     }
     const range = this.parseRange(q); // 400 على تاريخ فاسد أو من > إلى
     if ((range.from && !range.to) || (!range.from && range.to)) {
-      throw new BadRequestException('compare requires both from and to, or neither (defaults to the current month)');
+      throw new BadRequestException('المقارنة محتاجة تاريخ بدء ونهاية معًا، أو ولا واحد (الافتراضي الشهر الحالي)');
     }
     const today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -2047,13 +2047,13 @@ export class FinanceService {
   // التكاليف محجوب عنهم هنا بـ 403.
   private async assertCanViewCosts(user: AuthedUser): Promise<void> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (dbUser.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
     const p = eff.permissions;
     if (p.includes('*') || p.includes('budget.view') || p.includes('budget.manage')
       || p.includes('expenses.view') || p.includes('expenses.manage')) return;
-    throw new ForbiddenException('Only the owner or a budget/expenses viewer can read platform costs');
+    throw new ForbiddenException('عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس');
   }
 
   // تسجيل التكاليف: المالك أو حامل budget.manage فقط.
@@ -2061,11 +2061,11 @@ export class FinanceService {
   // الشركة، لا في هذه النقطة — انظر تقرير الشريحة.)
   private async assertCanManageCosts(user: AuthedUser): Promise<void> {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('Unknown user');
+    if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (dbUser.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
     if (eff.permissions.includes('*') || eff.permissions.includes('budget.manage')) return;
-    throw new ForbiddenException('Only the owner or a budget manager can record platform costs');
+    throw new ForbiddenException('تسجيل تكاليف المنصة للمالك أو مدير الميزانية بس');
   }
 
   // تكاليف المنصة المسجلة (ما يسجله المالك) — تُطرح من الربح.
@@ -2088,7 +2088,7 @@ export class FinanceService {
   async createCost(user: AuthedUser, dto: CreateCostDto) {
     await this.assertCanManageCosts(user);
     const label = dto.label.trim();
-    if (!label) throw new BadRequestException('label is required');
+    if (!label) throw new BadRequestException('الاسم إجباري');
     if (dto.categoryId) {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
@@ -2172,9 +2172,9 @@ export class FinanceService {
   async createExpenseCategory(user: AuthedUser, dto: CreateExpenseCategoryDto) {
     await this.ensureDefaultCategories();
     const name = dto.name.trim();
-    if (!name) throw new BadRequestException('name is required');
+    if (!name) throw new BadRequestException('الاسم إجباري');
     const dup = await this.expenseCats.findOne({ where: { name } });
-    if (dup) throw new BadRequestException('category already exists');
+    if (dup) throw new BadRequestException('التصنيف ده موجود أصلًا');
     const row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
     await this.logExpense(user, 'expense.category_created', 'expense_category', row.id, { name });
     return { id: row.id, name: row.name, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
@@ -2185,9 +2185,9 @@ export class FinanceService {
     const row = await this.expenseCats.findOne({ where: { id } });
     if (!row) throw new NotFoundException('القسم غير موجود');
     const name = dto.name.trim();
-    if (!name) throw new BadRequestException('name is required');
+    if (!name) throw new BadRequestException('الاسم إجباري');
     const dup = await this.expenseCats.findOne({ where: { name } });
-    if (dup && dup.id !== id) throw new BadRequestException('category already exists');
+    if (dup && dup.id !== id) throw new BadRequestException('التصنيف ده موجود أصلًا');
     row.name = name;
     await this.expenseCats.save(row);
     await this.logExpense(user, 'expense.category_updated', 'expense_category', row.id, { name });
@@ -2202,7 +2202,7 @@ export class FinanceService {
     // الميزانية تشير للفئة، فمسحها كان سيترك ميزانية يتيمة بلا اسم.
     const used = (await this.costs.count({ where: { categoryId: id } }))
       + (await this.budgets.count({ where: { categoryId: id } }));
-    if (used > 0) throw new BadRequestException('category is in use by expenses');
+    if (used > 0) throw new BadRequestException('التصنيف ده مستخدم في مصروفات — ماينفعش يتمسح');
     await this.expenseCats.remove(row);
     await this.logExpense(user, 'expense.category_deleted', 'expense_category', id, { name: row.name });
     return { deleted: true };
@@ -2212,10 +2212,10 @@ export class FinanceService {
   // + فلتر فئة؛ إجمالي كل فئة + الإجمالي العام + تفصيلة كل مصروف.
   async listExpenses(user: AuthedUser, q: { from?: string; to?: string; categoryId?: string }) {
     if ((q.from && !DATE_RE.test(q.from)) || (q.to && !DATE_RE.test(q.to))) {
-      throw new BadRequestException('from/to must be YYYY-MM-DD');
+      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
     }
-    if (q.from && q.to && q.from > q.to) throw new BadRequestException('from must be <= to');
-    if (q.categoryId && !UUID_RE.test(q.categoryId)) throw new BadRequestException('categoryId must be a UUID');
+    if (q.from && q.to && q.from > q.to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+    if (q.categoryId && !UUID_RE.test(q.categoryId)) throw new BadRequestException('معرّف التصنيف غير صحيح');
     const range = expenseReportRange(q.from, q.to);
     await this.ensureDefaultCategories();
     const cats = await this.categoryMap();
@@ -2244,7 +2244,7 @@ export class FinanceService {
   async createExpense(user: AuthedUser, dto: CreateExpenseDto) {
     await this.ensureDefaultCategories();
     const label = dto.label.trim();
-    if (!label) throw new BadRequestException('label is required');
+    if (!label) throw new BadRequestException('الاسم إجباري');
     if (dto.categoryId) {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
@@ -2277,7 +2277,7 @@ export class FinanceService {
     if (dto.date !== undefined) row.date = dto.date;
     if (dto.label !== undefined) {
       const label = dto.label.trim();
-      if (!label) throw new BadRequestException('label is required');
+      if (!label) throw new BadRequestException('الاسم إجباري');
       row.label = label;
     }
     if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
@@ -2318,7 +2318,7 @@ export class FinanceService {
   // والتجاوز + الإجمالي العام؛ الشهر الحالي افتراضي (تقويم القاهرة).
   async budgetComparison(user: AuthedUser, month?: string) {
     if (month !== undefined && !isValidMonth(month)) {
-      throw new BadRequestException('month must be YYYY-MM');
+      throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
     }
     const m = month ?? currentBudgetMonth();
     const range = monthRangeOf(m);
@@ -2366,7 +2366,7 @@ export class FinanceService {
     const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('القسم غير موجود');
     const dup = await this.budgets.findOne({ where: { categoryId: dto.categoryId, month: dto.month } });
-    if (dup) throw new BadRequestException('budget already exists for this category and month');
+    if (dup) throw new BadRequestException('في ميزانية للتصنيف والشهر دول أصلًا');
     const row = await this.budgets.save(this.budgets.create({
       categoryId: dto.categoryId, month: dto.month,
       amount: round2(Number(dto.amount)), setById: user.id,
@@ -2456,9 +2456,9 @@ export class FinanceService {
     const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
     if (!cat) throw new NotFoundException('القسم غير موجود');
     const label = dto.label.trim();
-    if (!label) throw new BadRequestException('label is required');
+    if (!label) throw new BadRequestException('الاسم إجباري');
     if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
-      throw new BadRequestException('dayOfMonth must be 1-31');
+      throw new BadRequestException('يوم الشهر لازم يكون من 1 لـ31');
     }
     const row = await this.recRules.save(this.recRules.create({
       categoryId: dto.categoryId, label, amount: round2(Number(dto.amount)),
@@ -2483,13 +2483,13 @@ export class FinanceService {
     }
     if (dto.label !== undefined) {
       const label = dto.label.trim();
-      if (!label) throw new BadRequestException('label is required');
+      if (!label) throw new BadRequestException('الاسم إجباري');
       row.label = label;
     }
     if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
     if (dto.dayOfMonth !== undefined) {
       if (!Number.isInteger(dto.dayOfMonth) || dto.dayOfMonth < 1 || dto.dayOfMonth > 31) {
-        throw new BadRequestException('dayOfMonth must be 1-31');
+        throw new BadRequestException('يوم الشهر لازم يكون من 1 لـ31');
       }
       row.dayOfMonth = dto.dayOfMonth;
     }
@@ -2525,7 +2525,7 @@ export class FinanceService {
   // والباقي يُنسخ كما هو (نفس المبلغ) باسم الناسخ.
   async copyBudgets(user: AuthedUser, dto: CopyBudgetsDto) {
     if (dto.fromMonth === dto.toMonth) {
-      throw new BadRequestException('fromMonth and toMonth must differ');
+      throw new BadRequestException('شهر البدء وشهر النهاية لازم يكونا مختلفين');
     }
     const source = await this.budgets.find({ where: { month: dto.fromMonth } });
     const existing = new Set(
@@ -2554,8 +2554,8 @@ export class FinanceService {
   async generateRecurringExpenses(user: AuthedUser, dto?: GenerateRecurringExpensesDto) {
     const today = dayStr(new Date()) ?? '';
     const month = dto?.month ?? monthOf(today);
-    if (!isValidMonth(month)) throw new BadRequestException('month must be YYYY-MM');
-    if (month > monthOf(today)) throw new BadRequestException('cannot generate a future month');
+    if (!isValidMonth(month)) throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
+    if (month > monthOf(today)) throw new BadRequestException('ماينفعش تولّد شهر في المستقبل');
     await this.ensureDefaultCategories();
     const rules = await this.recRules.find({ order: { dayOfMonth: 'ASC', createdAt: 'ASC' } });
     const cats = await this.categoryMap();
@@ -2925,7 +2925,7 @@ export class FinanceService {
   // عتبة فلا حالة تنبيه)؛ والشهر الحالي افتراضي (تقويم القاهرة).
   async listBudgetAlerts(user: AuthedUser, month?: string) {
     if (month !== undefined && !isValidMonth(month)) {
-      throw new BadRequestException('month must be YYYY-MM');
+      throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
     }
     const m = month ?? currentBudgetMonth();
     const alerts = await this.alerts.find({ where: { month: m }, order: { createdAt: 'DESC' } });
@@ -2953,7 +2953,7 @@ export class FinanceService {
   // لا يعيد إرسال عتبة مرسلة أبدًا (الحالة محفوظة في budget_alerts).
   async checkBudgetAlerts(user: AuthedUser, month?: string) {
     if (month !== undefined && !isValidMonth(month)) {
-      throw new BadRequestException('month must be YYYY-MM');
+      throw new BadRequestException('الشهر لازم يكون بصيغة YYYY-MM');
     }
     const m = month ?? currentBudgetMonth();
     const budgets = await this.budgets.find({ where: { month: m } });
@@ -3660,7 +3660,7 @@ export class FinanceService {
   async checkReceivables(user: AuthedUser) {
     const scope = await this.resolveScope(user);
     if (scope.kind !== 'all') {
-      throw new ForbiddenException('Receivables check requires owner scope');
+      throw new ForbiddenException('فحص المستحقات محتاج نطاق المالك');
     }
     const today = cairoToday();
     const res = await this.receivables(user);
@@ -3756,7 +3756,7 @@ export class FinanceService {
   // الفترة — نفس اتفاق فلتر الشاشة (wfinBucketFilter).
   async exportReport(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string }) {
     if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
-      throw new BadRequestException('bucket must be sold, pending, refunded or cancelled');
+      throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
     }
     const rep = await this.report(user, { from: q.from, to: q.to, personType: q.personType, personId: q.personId });
     return reportExportCsv(rep, { bucket: q.bucket || undefined });

@@ -725,7 +725,7 @@ s, w5g = call("GET", f"/vendors/{w5_vid}", w5_tok)
 check("R22 W5: GET shows the new area", s == 200 and w5g.get("area") == "وسط البلد — شارع النصر", w5g.get("area"))
 # A different customer PATCHes the same vendor -> 403 'Not your vendor', area unchanged
 s, w5x = call("PATCH", f"/vendors/{w5_vid}", w5_other_tok, {"area": "منطقة الغير"})
-check("R22 W5: non-owner PATCH -> 403 Not your vendor", s == 403 and "Not your vendor" in str(w5x.get("message", "")), w5x)
+check("R22 W5: non-owner PATCH -> 403 Arabic not-your-vendor (R4-D502)", s == 403 and "النشاط ده مش بتاعك" in str(w5x.get("message", "")), w5x)
 s, w5g2 = call("GET", f"/vendors/{w5_vid}", w5_tok)
 check("R22 W5: area unchanged after non-owner attempt", s == 200 and w5g2.get("area") == "وسط البلد — شارع النصر", w5g2.get("area"))
 # Owner (admin) PATCHes the same pending vendor -> 200

@@ -106,7 +106,7 @@ describe('R56 NEW-3 logout revocation', () => {
       emailVerified: true, phoneVerified: true,
     });
     const oldToken = jwt.sign({ sub: 'u1', phone: '01000000001', role: 'vendor', tv: 2 });
-    await expect(guard.canActivate(ctxFor(oldToken))).rejects.toThrow('Session ended');
+    await expect(guard.canActivate(ctxFor(oldToken))).rejects.toThrow('انتهت جلستك');
   });
 
   it('guard treats a token without tv as version 0 (pre-fix tokens survive the deploy)', async () => {
@@ -126,7 +126,7 @@ describe('R56 NEW-3 logout revocation', () => {
       emailVerified: true, phoneVerified: true,
     });
     const legacy = jwt.sign({ sub: 'u1', phone: '01000000001', role: 'vendor' });
-    await expect(guard.canActivate(ctxFor(legacy))).rejects.toThrow('Session ended');
+    await expect(guard.canActivate(ctxFor(legacy))).rejects.toThrow('انتهت جلستك');
   });
 
   it('guard rejects a logged-out token on the logout endpoint itself (already logged out)', async () => {
@@ -136,6 +136,6 @@ describe('R56 NEW-3 logout revocation', () => {
       emailVerified: true, phoneVerified: true,
     });
     const dead = jwt.sign({ sub: 'u1', phone: '01000000001', role: 'vendor', tv: 0 });
-    await expect(guard.canActivate(ctxFor(dead, '/auth/logout', 'POST'))).rejects.toThrow('Session ended');
+    await expect(guard.canActivate(ctxFor(dead, '/auth/logout', 'POST'))).rejects.toThrow('انتهت جلستك');
   });
 });

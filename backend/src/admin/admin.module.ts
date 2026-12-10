@@ -320,9 +320,9 @@ export class AdminService {
   async createRole(dto: RoleDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
     const name = (dto.name ?? '').trim();
-    if (!name) throw new BadRequestException('Role name is required');
+    if (!name) throw new BadRequestException('اسم الدور إجباري');
     const existing = await this.roles.findOne({ where: { name } });
-    if (existing) throw new ConflictException(`A role named '${name}' already exists`);
+    if (existing) throw new ConflictException(`في دور اسمه «${name}» أصلًا — اختر اسم تاني`);
     const permissions = this.permsOf(dto.permissions);
     const saved = await this.roles.save(this.roles.create({
       name, permissions, description: dto.description ?? undefined,
@@ -341,10 +341,10 @@ export class AdminService {
     if (!r) throw new NotFoundException('الدور غير موجود');
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
-      if (!name) throw new BadRequestException('Role name is required');
+      if (!name) throw new BadRequestException('اسم الدور إجباري');
       if (name !== r.name) {
         const clash = await this.roles.findOne({ where: { name } });
-        if (clash) throw new ConflictException(`A role named '${name}' already exists`);
+        if (clash) throw new ConflictException(`في دور اسمه «${name}» أصلًا — اختر اسم تاني`);
         r.name = name;
       }
     }
@@ -385,7 +385,7 @@ export class AdminService {
     });
     if (holders > 0) {
       throw new ConflictException(
-        `Role '${r.name}' is assigned to ${holders} user(s) — unassign it first`,
+        `الدور «${r.name}» مُسند لـ${holders} مستخدم — اسحبه منهم الأول`,
       );
     }
     await this.roles.remove(r);
@@ -496,10 +496,10 @@ export class AdminService {
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    if (u.role === 'admin') throw new BadRequestException('The owner account already holds every permission');
+    if (u.role === 'admin') throw new BadRequestException('حساب المالك عنده كل الصلاحيات أصلًا');
     if (dto.kind === 'sell') return this.grantSell(u, dto, admin);
     if (dto.kind === 'deliver') return this.grantDeliver(u, admin);
-    throw new BadRequestException("kind must be 'sell' or 'deliver'");
+    throw new BadRequestException("نوع المنح لازم يكون بيع أو توصيل");
   }
   async revokeUser(userId: string, dto: GrantDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'vendors.approve', 'admin.users');
@@ -507,10 +507,10 @@ export class AdminService {
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    if (u.role === 'admin') throw new BadRequestException('The owner account cannot be revoked');
+    if (u.role === 'admin') throw new BadRequestException('صلاحيات حساب المالك ماينفعش تتسحب');
     if (dto.kind === 'sell') return this.revokeSell(u, dto, admin);
     if (dto.kind === 'deliver') return this.revokeDeliver(u, admin);
-    throw new BadRequestException("kind must be 'sell' or 'deliver'");
+    throw new BadRequestException("نوع المنح لازم يكون بيع أو توصيل");
   }
   private grantCategoryIds(dto: GrantDto): string[] {
     const ids = [...(dto.categoryIds ?? [])];
@@ -928,13 +928,13 @@ export class AdminService {
   async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     if (status !== 'active' && status !== 'suspended' && status !== 'banned')
-      throw new BadRequestException("status must be 'active', 'suspended' or 'banned'");
+      throw new BadRequestException("الحالة لازم تكون نشط أو موقوف أو محظور");
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    if (u.role === 'admin') throw new ForbiddenException('The owner account cannot be suspended');
-    if (u.id === admin.id) throw new ForbiddenException('You cannot suspend your own account');
+    if (u.role === 'admin') throw new ForbiddenException('حساب المالك ماينفعش يتوقف');
+    if (u.id === admin.id) throw new ForbiddenException('ماينفعش توقف حسابك بنفسك');
     const from = u.status;
     u.status = status; await this.users.save(u);
     await this.audit.save(this.audit.create({
@@ -960,35 +960,35 @@ export class AdminService {
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin' && u.id !== admin.id)
-      throw new ForbiddenException('Another admin account cannot be edited here');
+      throw new ForbiddenException('حساب مدير تاني ماينفعش يتعدّل من هنا');
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
-      if (typeof val !== 'string') throw new BadRequestException(`${key} must be a string`);
+      if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
       return val.trim();
     };
     const changes: Record<string, unknown> = {};
     if (dto.fullName !== undefined) {
       const name = asText('fullName', dto.fullName);
-      if (!name) throw new BadRequestException('fullName must not be empty');
+      if (!name) throw new BadRequestException('الاسم الكامل ماينفعش يكون فاضي');
       if (name !== u.fullName) { u.fullName = name; changes.fullName = name; }
     }
     if (dto.phone !== undefined) {
       const phone = asText('phone', dto.phone);
       if (phone && !/^01[0-9]{9}$/.test(phone))
-        throw new BadRequestException('phone must be an Egyptian mobile (01 + 9 digits)');
+        throw new BadRequestException('رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)');
       if (phone && phone !== u.phone) {
         const clash = await this.users.findOne({ where: { phone } });
-        if (clash && clash.id !== u.id) throw new ConflictException('Another account already uses this phone');
+        if (clash && clash.id !== u.id) throw new ConflictException('رقم الموبايل ده مستخدم في حساب تاني');
         u.phone = phone; changes.phone = phone;
       } else if (phone === null) { u.phone = null; changes.phone = null; }
     }
     if (dto.email !== undefined) {
       const email = asText('email', dto.email);
       if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
-        throw new BadRequestException('email must be a valid email address');
+        throw new BadRequestException('اكتب بريد إلكتروني صحيح');
       if (email && email !== u.email) {
         const clash = await this.users.findOne({ where: { email } });
-        if (clash && clash.id !== u.id) throw new ConflictException('Another account already uses this email');
+        if (clash && clash.id !== u.id) throw new ConflictException('البريد ده مستخدم في حساب تاني');
         u.email = email; changes.email = email;
       } else if (email === null) { u.email = null; changes.email = null; }
     }
@@ -1002,7 +1002,7 @@ export class AdminService {
     // is a 400 — gender is never inferred.
     if (dto.gender !== undefined) {
       if (!isValidGender(dto.gender)) {
-        throw new BadRequestException("gender must be 'male' or 'female'");
+        throw new BadRequestException("النوع لازم يكون ذكر أو أنثى");
       }
       const gender = normalizeGender(dto.gender);
       if (gender !== (u.gender ?? null)) { u.gender = gender; changes.gender = gender; }
@@ -1025,13 +1025,13 @@ export class AdminService {
   async setUserCanReview(id: string, canReview: boolean, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     if (typeof canReview !== 'boolean')
-      throw new BadRequestException('canReview must be a boolean');
+      throw new BadRequestException('صلاحية التقييم لازم تكون نعم أو لا');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps review permission');
-    if (u.id === admin.id) throw new ForbiddenException('You cannot change your own review permission');
+    if (u.role === 'admin') throw new ForbiddenException('حساب المالك دايمًا عنده صلاحية التقييم');
+    if (u.id === admin.id) throw new ForbiddenException('ماينفعش تغيّر صلاحية التقييم بتاعتك بنفسك');
     const from = u.canReview ?? true;
     u.canReview = canReview; await this.users.save(u);
     await this.audit.save(this.audit.create({
@@ -1050,13 +1050,13 @@ export class AdminService {
   async setUserCanAds(id: string, canAds: boolean, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     if (typeof canAds !== 'boolean')
-      throw new BadRequestException('canAds must be a boolean');
+      throw new BadRequestException('صلاحية الإعلانات لازم تكون نعم أو لا');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    if (u.role === 'admin') throw new ForbiddenException('The owner account always keeps ads permission');
-    if (u.id === admin.id) throw new ForbiddenException('You cannot change your own ads permission');
+    if (u.role === 'admin') throw new ForbiddenException('حساب المالك دايمًا عنده صلاحية الإعلانات');
+    if (u.id === admin.id) throw new ForbiddenException('ماينفعش تغيّر صلاحية الإعلانات بتاعتك بنفسك');
     const from = u.canAds ?? true;
     u.canAds = canAds; await this.users.save(u);
     await this.audit.save(this.audit.create({
@@ -1078,7 +1078,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    if (u.role === 'admin') throw new ForbiddenException('The owner account is never locked');
+    if (u.role === 'admin') throw new ForbiddenException('حساب المالك عمره ما بيتقفل');
     const wasLocked = u.onlinePayLocked ?? false;
     const strikes = u.receiptFraudStrikes ?? 0;
     u.onlinePayLocked = false; u.onlinePayLockedAt = null; u.onlinePayLockReason = null;
@@ -1171,7 +1171,7 @@ export class AdminService {
       const [inFlightUserId, inflight] = [...inflightUserDeletes.entries()][0];
       throw new ConflictException({
         code: 'DELETE_IN_PROGRESS',
-        message: `A user delete is already in progress («${inflight.fullName}») — wait for it to finish before deleting another user`,
+        message: `في مسح مستخدم شغال دلوقتي («${inflight.fullName}») — استنى لما يخلص قبل ما تمسح مستخدم تاني`,
         inFlightUserId,
         inFlightName: inflight.fullName,
       });
@@ -1182,7 +1182,7 @@ export class AdminService {
     if (resetFlight.running) {
       throw new ConflictException({
         code: 'RESET_IN_PROGRESS',
-        message: 'A platform reset is already in progress — wait for it to finish before deleting a user',
+        message: 'في إعادة ضبط للمنصة شغالة دلوقتي — استنى لما تخلص قبل ما تمسح مستخدم',
       });
     }
     inflightUserDeletes.set(id, { fullName, startedAt: Date.now() });
@@ -1218,7 +1218,7 @@ export class AdminService {
           });
           if (liveOther > 0) {
             throw new ConflictException(
-              `Cannot delete this user: their business «${v.nameAr}» has ${liveOther} live order(s) from other customers — cancel or complete those orders first`,
+              `ماينفعش تمسح المستخدم ده: نشاطه «${v.nameAr}» عنده ${liveOther} طلب نشط من عملاء تانيين — ألغِ الطلبات دي أو كمّلها الأول`,
             );
           }
           const unsettledOther = await tx.getRepository(RefundRequest).count({
@@ -1226,7 +1226,7 @@ export class AdminService {
           });
           if (unsettledOther > 0) {
             throw new ConflictException(
-              `Cannot delete this user: their business «${v.nameAr}» has ${unsettledOther} unsettled refund request(s) from other customers — settle or reject those refunds first`,
+              `ماينفعش تمسح المستخدم ده: نشاطه «${v.nameAr}» عنده ${unsettledOther} طلب استرداد لم يُحسم من عملاء تانيين — احسم الاستردادات دي الأول`,
             );
           }
           // R64 (D3) — القاعدة المتماثلة للحجوزات: حجز مؤكد أو بانتظار
@@ -1248,7 +1248,7 @@ export class AdminService {
           const liveBookingOther = await tx.getRepository(Booking).count({ where: liveBookingWhere });
           if (liveBookingOther > 0) {
             throw new ConflictException(
-              `Cannot delete this user: their business «${v.nameAr}» has ${liveBookingOther} confirmed booking(s) from other customers — cancel or complete those bookings first`,
+              `ماينفعش تمسح المستخدم ده: نشاطه «${v.nameAr}» عنده ${liveBookingOther} حجز مؤكد من عملاء تانيين — ألغِ الحجوزات دي أو كمّلها الأول`,
             );
           }
         }
@@ -1685,10 +1685,10 @@ export class AdminService {
   async setMatrixCell(dto: DeliveryFeeMatrixDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.delivery_fees');
     if (!DELIVERY_ZONE_IDS.includes(dto.originZoneId as never) || !DELIVERY_ZONE_IDS.includes(dto.destinationZoneId as never)) {
-      throw new BadRequestException('originZoneId and destinationZoneId must be one of: z-city, z-near, z-far, z-hamlet');
+      throw new BadRequestException('منطقة الانطلاق ومنطقة الوصول لازم تكونا من المناطق المعروفة');
     }
     if (typeof dto.fee !== 'number' || !Number.isFinite(dto.fee) || dto.fee < 0) {
-      throw new BadRequestException('fee must be a number >= 0');
+      throw new BadRequestException('الرسوم لازم تكون رقم صفر أو أكتر');
     }
     const repo = this.matrixRepo();
     const existing = await repo.findOne({ where: { originZoneId: dto.originZoneId, destinationZoneId: dto.destinationZoneId } });
@@ -1745,113 +1745,113 @@ export class AdminService {
    *  unaffected. S3: `default_delivery_fee` is validated too ({fee}
    *  number >= 0) — it prices every unmatched place. */
   private validateConfigValue(key: string, value: unknown): void {
-    const bad = (msg: string): never => { throw new BadRequestException(`Invalid config ${key}: ${msg}`); };
+    const bad = (msg: string): never => { throw new BadRequestException(`إعداد غير صحيح (${key}): ${msg}`); };
     const asObj = (v: unknown, what: string): Record<string, unknown> => {
       if (typeof v !== 'object' || v === null || Array.isArray(v)) bad(what);
       return v as Record<string, unknown>;
     };
     const numIn = (v: unknown, min: number, max: number) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
     if (key === 'commission_global' || key === 'global_commission_rate') {
-      const o = asObj(value, 'expected {percent: 0..100}');
-      if (!numIn(o.percent, 0, 100)) bad('expected {percent: 0..100}');
+      const o = asObj(value, 'النسبة لازم تكون رقمًا من 0 لـ100');
+      if (!numIn(o.percent, 0, 100)) bad('النسبة لازم تكون رقمًا من 0 لـ100');
     } else if (key === 'default_delivery_fee') {
       // S3 (2026-12-07) — the owner-set default delivery fee ({fee}):
       // the value every unmatched place quotes, so a corrupt row
       // (string, negative, missing fee) is rejected 400 instead of
       // stored and pricing quotes NaN. 0 is a real price (free
       // delivery for unmatched places); the ceiling is a sanity cap.
-      const o = asObj(value, 'expected {fee: number >= 0}');
-      if (!numIn(o.fee, 0, 1e6)) bad('expected {fee: number >= 0}');
+      const o = asObj(value, 'الرسوم لازم تكون رقمًا صفر أو أكتر');
+      if (!numIn(o.fee, 0, 1e6)) bad('الرسوم لازم تكون رقمًا صفر أو أكتر');
     } else if (key === 'same_zone_delivery_fee') {
       // Zone-to-zone (2026-12-08) — the owner-set same-zone fee
       // ({fee}): what a vendor charges delivering inside his own zone
       // when no matrix cell prices that pair. Same shape rules as
       // default_delivery_fee; 0 is a real price (free same-zone
       // delivery); the ceiling is a sanity cap.
-      const o = asObj(value, 'expected {fee: number >= 0}');
-      if (!numIn(o.fee, 0, 1e6)) bad('expected {fee: number >= 0}');
+      const o = asObj(value, 'الرسوم لازم تكون رقمًا صفر أو أكتر');
+      if (!numIn(o.fee, 0, 1e6)) bad('الرسوم لازم تكون رقمًا صفر أو أكتر');
     } else if (key === 'subscription_grace_days') {
       // Owner-configurable subscription grace period (2026-12-08):
       // days after the 1st before a vendor owing only the current
       // month is suspended. 0 = suspend from day 1; 60 = effectively
       // never on the current month alone. Integer 0..60; a missing
       // row means the 7-day default, so only the shape is validated.
-      const o = asObj(value, 'expected {days: integer 0..60}');
-      if (!Number.isInteger(o.days) || (o.days as number) < 0 || (o.days as number) > 60) bad('expected {days: integer 0..60}');
+      const o = asObj(value, 'الأيام لازم تكون عددًا صحيحًا من 0 لـ60');
+      if (!Number.isInteger(o.days) || (o.days as number) < 0 || (o.days as number) > 60) bad('الأيام لازم تكون عددًا صحيحًا من 0 لـ60');
     } else if (key === 'whatsapp') {
       // تنبيهات واتساب (Ahmed 2026-12-08 22:33): إعدادات القناة كما
       // يديرها WhatsappService — قيمة فاسدة هنا (رقم مش مصري،
       // enabled مش boolean) كانت ستكسر صفحة التفعيل، فتُرفض 400.
       // التوكن نفسه ليس هنا أبدًا (متغير بيئة على Railway).
-      const o = asObj(value, 'expected {enabled, senderNumber, verifyToken}');
-      if (typeof o.enabled !== 'boolean') bad('enabled must be a boolean');
-      if (typeof o.senderNumber !== 'string' || !/^01[0-9]{9}$/.test(o.senderNumber)) bad('senderNumber must be an 11-digit Egyptian mobile');
-      if (typeof o.verifyToken !== 'string' || !o.verifyToken.trim()) bad('verifyToken must be a non-empty string');
+      const o = asObj(value, 'إعدادات واتساب ناقصة أو غير صحيحة');
+      if (typeof o.enabled !== 'boolean') bad('حالة التفعيل لازم تكون نعم أو لا');
+      if (typeof o.senderNumber !== 'string' || !/^01[0-9]{9}$/.test(o.senderNumber)) bad('رقم المُرسل لازم يكون موبايل مصري 11 رقم');
+      if (typeof o.verifyToken !== 'string' || !o.verifyToken.trim()) bad('رمز التحقق ماينفعش يكون فاضي');
     } else if (key === 'ad_packages') {
-      const o = asObj(value, 'expected {packages: [...]} with at least one package');
-      if (!Array.isArray(o.packages) || !o.packages.length) bad('expected {packages: [...]} with at least one package');
+      const o = asObj(value, 'لازم باقة إعلان واحدة على الأقل');
+      if (!Array.isArray(o.packages) || !o.packages.length) bad('لازم باقة إعلان واحدة على الأقل');
       const ids = new Set<string>();
       for (const p of o.packages as unknown[]) {
-        const pkg = asObj(p, 'each package must be an object');
-        if (typeof pkg.id !== 'string' || !pkg.id.trim() || typeof pkg.name !== 'string' || !pkg.name.trim()) bad('each package needs a non-empty id and name');
-        if (!Number.isInteger(pkg.days) || (pkg.days as number) < 1) bad('each package needs days >= 1');
-        if (!numIn(pkg.price, 0, 1e9)) bad('each package needs price >= 0');
-        if (ids.has(pkg.id as string)) bad('duplicate package id ' + String(pkg.id));
+        const pkg = asObj(p, 'كل باقة لازم تكون بيانات صحيحة');
+        if (typeof pkg.id !== 'string' || !pkg.id.trim() || typeof pkg.name !== 'string' || !pkg.name.trim()) bad('كل باقة محتاجة معرّف واسم غير فاضيين');
+        if (!Number.isInteger(pkg.days) || (pkg.days as number) < 1) bad('أيام كل باقة لازم تكون يومًا واحدًا على الأقل');
+        if (!numIn(pkg.price, 0, 1e9)) bad('سعر كل باقة لازم يكون صفر أو أكتر');
+        if (ids.has(pkg.id as string)) bad('معرّف باقة مكرر: ' + String(pkg.id));
         ids.add(pkg.id as string);
       }
     } else if (key === 'loyalty') {
-      const o = asObj(value, 'expected an object');
-      if (o.visible !== undefined && typeof o.visible !== 'boolean') bad('visible must be a boolean');
-      if (o.audience !== undefined && !['all', 'specific', 'none'].includes(String(o.audience))) bad('audience must be all | specific | none');
+      const o = asObj(value, 'القيمة لازم تكون بيانات صحيحة');
+      if (o.visible !== undefined && typeof o.visible !== 'boolean') bad('حالة الظهور لازم تكون نعم أو لا');
+      if (o.audience !== undefined && !['all', 'specific', 'none'].includes(String(o.audience))) bad('الجمهور لازم يكون الكل أو محددين أو لا أحد');
       for (const f of ['earnPer100', 'redeemRate', 'redeemMin'] as const) {
-        if (o[f] !== undefined && !numIn(o[f], 0, 1e9)) bad(`${f} must be a number >= 0`);
+        if (o[f] !== undefined && !numIn(o[f], 0, 1e9)) bad(`قيمة ${f} لازم تكون رقمًا صفر أو أكتر`);
       }
       if (o.audienceIds !== undefined && (!Array.isArray(o.audienceIds) || (o.audienceIds as unknown[]).some((x) => typeof x !== 'string'))) {
-        bad('audienceIds must be an array of strings');
+        bad('قائمة الجمهور المحدد لازم تكون قائمة معرّفات');
       }
     } else if (key === 'city.mapCenter') {
       // R35 (S12/F-D8): the map centre the admin sets in the panel.
-      const o = asObj(value, 'expected {lat, lng}');
-      if (!numIn(o.lat, -90, 90) || !numIn(o.lng, -180, 180)) bad('lat must be -90..90 and lng -180..180');
+      const o = asObj(value, 'حدّد مركز الخريطة بخط عرض وخط طول');
+      if (!numIn(o.lat, -90, 90) || !numIn(o.lng, -180, 180)) bad('خط العرض بين -90 و90 وخط الطول بين -180 و180');
     } else if (key === 'city.zoneKeywords') {
       // R35 (S12/F-D8): the one server-owned zone-keyword table.
-      const o = asObj(value, 'expected {z-city: [...], z-near: [...], z-far: [...], z-hamlet: [...]}');
+      const o = asObj(value, 'كلمات المناطق لازم تكون قوائم لكل منطقة');
       for (const z of ['z-city', 'z-near', 'z-far', 'z-hamlet'] as const) {
         const list = o[z];
-        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string' || !x.trim())) bad(`${z} must be an array of non-empty strings`);
+        if (!Array.isArray(list) || (list as unknown[]).some((x) => typeof x !== 'string' || !x.trim())) bad(`كلمات منطقة ${z} لازم تكون قائمة كلمات غير فاضية`);
       }
     } else if (key === 'refund_policy') {
       // R35 (S12/T-D3, D-08): owner-editable refund bands + canonical texts.
-      const o = asObj(value, 'expected {bands, texts}');
+      const o = asObj(value, 'سياسة الاسترداد ناقصة أو غير صحيحة');
       if (o.bands !== undefined) {
-        const b = asObj(o.bands, 'bands must be an object');
+        const b = asObj(o.bands, 'شرائح الاسترداد غير صحيحة');
         for (const f of ['fieldFullHours', 'fieldHalfHours', 'generalFullHours'] as const) {
-          if (b[f] !== undefined && (!Number.isInteger(b[f]) || (b[f] as number) < 0 || (b[f] as number) > 720)) bad(`${f} must be an integer 0..720`);
+          if (b[f] !== undefined && (!Number.isInteger(b[f]) || (b[f] as number) < 0 || (b[f] as number) > 720)) bad(`قيمة ${f} لازم تكون عددًا صحيحًا من 0 لـ720`);
         }
-        if (b.fieldHalfPercent !== undefined && !numIn(b.fieldHalfPercent, 0, 100)) bad('fieldHalfPercent must be 0..100');
+        if (b.fieldHalfPercent !== undefined && !numIn(b.fieldHalfPercent, 0, 100)) bad('نسبة نصف استرداد الملعب لازم تكون من 0 لـ100');
       }
       if (o.texts !== undefined) {
-        const t = asObj(o.texts, 'texts must be an object');
+        const t = asObj(o.texts, 'نصوص السياسة غير صحيحة');
         for (const k of Object.keys(t)) {
-          if (typeof t[k] !== 'string' || !(t[k] as string).trim()) bad(`texts.${k} must be a non-empty string`);
+          if (typeof t[k] !== 'string' || !(t[k] as string).trim()) bad(`نص ${k} ماينفعش يكون فاضي`);
         }
       }
     } else if (key === 'policy_texts') {
       // R35 (S12/T-D3): the three booking-notice policy texts (were local-only).
-      const o = asObj(value, 'expected {fieldCancel, tableCancel, orderRefund}');
+      const o = asObj(value, 'نصوص السياسات ناقصة أو غير صحيحة');
       for (const f of ['fieldCancel', 'tableCancel', 'orderRefund'] as const) {
-        if (o[f] !== undefined && (typeof o[f] !== 'string' || !(o[f] as string).trim())) bad(`${f} must be a non-empty string`);
+        if (o[f] !== undefined && (typeof o[f] !== 'string' || !(o[f] as string).trim())) bad(`نص ${f} ماينفعش يكون فاضي`);
       }
     } else if (key === 'owner_payment_details') {
       // R35 (S12/T-D6, D-61): Ahmed's receiving details for
       // subscription/commission payments (bank/wallet/InstaPay).
-      const o = asObj(value, 'expected {bankAccount?, wallets?, instapay?}');
-      if (o.bankAccount !== undefined && typeof o.bankAccount !== 'string') bad('bankAccount must be a string');
-      if (o.instapay !== undefined && typeof o.instapay !== 'string') bad('instapay must be a string');
+      const o = asObj(value, 'بيانات دفع المالك غير صحيحة');
+      if (o.bankAccount !== undefined && typeof o.bankAccount !== 'string') bad('رقم الحساب البنكي لازم يكون نصًا');
+      if (o.instapay !== undefined && typeof o.instapay !== 'string') bad('حساب إنستاباي لازم يكون نصًا');
       if (o.wallets !== undefined) {
-        const w = asObj(o.wallets, 'wallets must be an object');
+        const w = asObj(o.wallets, 'بيانات المحافظ غير صحيحة');
         for (const f of ['vodafone', 'etisalat', 'orange'] as const) {
-          if (w[f] !== undefined && typeof w[f] !== 'string') bad(`wallets.${f} must be a string`);
+          if (w[f] !== undefined && typeof w[f] !== 'string') bad(`محفظة ${f} لازم تكون رقمًا نصيًا`);
         }
       }
     }
@@ -2754,7 +2754,7 @@ export class AdminService {
     // role is frozen (staffInactive) and who must 403 here like any
     // plain customer instead of reading platform-wide counts.
     if (!u || (u.role !== 'admin' && !eff.customRoleId)) {
-      throw new ForbiddenException('Dashboard counters are for staff only');
+      throw new ForbiddenException('عدّادات لوحة التحكم لفريق المنصة بس');
     }
     const vis = dashboardCounterVisibility(eff.permissions);
     const scope = eff.scopeVendorId ?? null;

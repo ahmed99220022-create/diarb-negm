@@ -69,7 +69,7 @@ export class StockWatchService {
    *  restock comparison always has an event to compare against. */
   async watch(userId: string, productId: string, caller: AuthedUser) {
     const p = await this.visibleProduct(productId, caller);
-    if (!isOutOfStock(p)) throw new BadRequestException('Product is in stock');
+    if (!isOutOfStock(p)) throw new BadRequestException('المنتج متوفر أصلًا — التنبيه لما يخلص بس');
     if (!p.lastStockoutAt) {
       p.lastStockoutAt = new Date();
       await this.products.save(p);

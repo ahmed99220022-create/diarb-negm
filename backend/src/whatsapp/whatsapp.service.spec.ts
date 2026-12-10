@@ -74,9 +74,9 @@ describe('WhatsappService', () => {
   });
 
   it('غير المالك: 403 على الحالة والتفعيل', async () => {
-    await expect(svc.getStatus(customer)).rejects.toThrow('Only the owner can do this');
-    await expect(svc.enable(customer)).rejects.toThrow('Only the owner can do this');
-    await expect(svc.disable(customer)).rejects.toThrow('Only the owner can do this');
+    await expect(svc.getStatus(customer)).rejects.toThrow('الإجراء ده لمالك المنصة بس');
+    await expect(svc.enable(customer)).rejects.toThrow('الإجراء ده لمالك المنصة بس');
+    await expect(svc.disable(customer)).rejects.toThrow('الإجراء ده لمالك المنصة بس');
   });
 
   it('تفعيل بلا ربط: لا يتغير شيء، والرد يحمل صفحة التفعيل', async () => {

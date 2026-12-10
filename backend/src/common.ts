@@ -72,14 +72,14 @@ export class JwtAuthGuard implements CanActivate {
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
     const auth = req.headers?.authorization as string | undefined;
-    if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('Missing token');
+    if (!auth?.startsWith('Bearer ')) throw new UnauthorizedException('لازم تسجّل دخولك الأول');
     let payload: JwtPayload;
     try {
       payload = this.jwt.verify<JwtPayload>(auth.slice(7));
     } catch {
       // R62 (D4) — sessions never expire (R59): a token can be invalid
       // or revoked, never expired.
-      throw new UnauthorizedException('Invalid or revoked token');
+      throw new UnauthorizedException('جلستك انتهت — سجّل دخولك مرة أخرى');
     }
     const path = String(req.path ?? req.url ?? '').split('?')[0];
     const method = String(req.method ?? '').toUpperCase();
@@ -87,8 +87,8 @@ export class JwtAuthGuard implements CanActivate {
     // DB session check — fail closed if the user row is gone.
     const ds = this.dataSource();
     const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
-    if (!u) throw new UnauthorizedException('Account no longer exists');
-    if (u.status !== 'active') throw new UnauthorizedException('Account is ' + u.status);
+    if (!u) throw new UnauthorizedException('الحساب ده لم يعد موجودًا');
+    if (u.status !== 'active') throw new UnauthorizedException('حالة حسابك دلوقتي: ' + u.status);
     // R56 (NEW-3) — logout revocation: the token's version must match
     // the user's live tokenVersion, which POST /auth/logout increments.
     // A token without `tv` (issued before this change) counts as 0, so
@@ -96,7 +96,7 @@ export class JwtAuthGuard implements CanActivate {
     // their next logout (0 != 1 after the bump). This is the same DB
     // lookup the guard already does on every request — no extra query.
     if ((payload.tv ?? 0) !== (u.tokenVersion ?? 0)) {
-      throw new UnauthorizedException('Session ended — please sign in again');
+      throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     }
     // Unified login: the employees row NO LONGER gates the session.
     // A suspended/terminated record binds no employee session
@@ -110,7 +110,7 @@ export class JwtAuthGuard implements CanActivate {
     // holds only his underlying role's permissions, so every
     // employee/admin endpoint still 403s for him.
     if (u.mustChangePassword && !allowlisted) {
-      throw new ForbiddenException('Password change required — change your temporary password first');
+      throw new ForbiddenException('لازم تغيّر كلمة المرور المؤقتة الأول');
     }
     // Unified login: an ACTIVE employee record vouches for the
     // account at the activation gate too (mirrors login() /
@@ -122,7 +122,7 @@ export class JwtAuthGuard implements CanActivate {
     if (!allowlisted && u.role !== 'admin' && !u.emailVerified && !u.phoneVerified) {
       const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
       if (!emp || emp.accountStatus !== 'active') {
-        throw new ForbiddenException('Account not activated — complete the 6-digit activation code first');
+        throw new ForbiddenException('حسابك لسه مش مفعّل — كمّل كود التفعيل المكوّن من 6 أرقام الأول');
       }
     }
     req.user = { ...payload, id: payload.sub };
@@ -160,7 +160,7 @@ export class RolesGuard implements CanActivate {
     if (!roles?.length) return true;
     const user = ctx.switchToHttp().getRequest().user as AuthedUser;
     if (!user || !roles.includes(user.role)) {
-      throw new ForbiddenException('Role not allowed for this action');
+      throw new ForbiddenException('دورك لا يسمح بالإجراء ده');
     }
     return true;
   }

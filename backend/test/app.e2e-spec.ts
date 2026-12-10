@@ -1592,7 +1592,7 @@ describe('Round 63 — per-vendor payment methods', () => {
     expect(await listMethods(vendorId, stranger.token)).toEqual(['cash_on_delivery', 'vodafone_cash']);
     const bad = await orderAs(customer, vendorId, productId, 'instapay');
     expect(bad.status).toBe(400);
-    expect(String((bad.body as any).message ?? '')).toMatch(/does not offer this payment method/);
+    expect(String((bad.body as any).message ?? '')).toMatch(/مش بيوفّر طريقة الدفع دي/);
     const ok = await orderAs(customer, vendorId, productId, 'vodafone_cash');
     expect([200, 201]).toContain(ok.status);
     expect(ok.body.id).toBeTruthy();
@@ -1704,7 +1704,7 @@ describe('Round 63 — per-vendor payment methods', () => {
         resourceId: res.id, date, startTime: '10:00', hoursCount: 1, paymentMethod: 'vodafone_cash',
       });
       expect(directBk.status).toBe(400);
-      expect(String((directBk.body as any).message ?? '')).toMatch(/does not offer this payment method/);
+      expect(String((directBk.body as any).message ?? '')).toMatch(/مش بيوفّر طريقة الدفع دي/);
     } finally {
       // Restore the seeded field vendor to legacy derive mode.
       const back = await setMethods(field.id, fieldTok, null, fieldDetails);

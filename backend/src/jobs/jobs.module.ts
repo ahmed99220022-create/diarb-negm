@@ -244,7 +244,7 @@ export class JobsService {
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
     if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
-      throw new ForbiddenException('Not your job');
+      throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
     if (dto.title !== undefined) j.title = dto.title;
     if (dto.companyName !== undefined) j.companyName = dto.companyName;
@@ -268,11 +268,11 @@ export class JobsService {
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
     if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
-      throw new ForbiddenException('Not your job');
+      throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
     const appCount = await this.apps.count({ where: { jobId: id } });
     if (appCount > 0) {
-      throw new ConflictException(`Cannot delete a job with ${appCount} application(s) — review them first`);
+      throw new ConflictException(`ماينفعش تمسح وظيفة عليها ${appCount} طلب تقديم — راجعهم الأول`);
     }
     await this.jobs.remove(j);
     // R64 (D5) — صف تدقيق بعد الحذف.
@@ -289,7 +289,7 @@ export class JobsService {
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const saved = await this.jobs.save(this.jobs.create({
       vendorId: v.id, title: dto.title,
@@ -320,7 +320,7 @@ export class JobsService {
       throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
     }
     const existing = await this.apps.findOne({ where: { jobId, userId: user.id } });
-    if (existing) throw new ConflictException('You already applied to this job');
+    if (existing) throw new ConflictException('إنت قدّمت على الوظيفة دي أصلًا');
     try {
       const saved = await this.apps.save(this.apps.create({
         jobId, userId: user.id, name: dto.name, phone: normalizeEgyptianPhone(dto.phone), notes: dto.notes,
@@ -354,7 +354,7 @@ export class JobsService {
       };
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-        throw new ConflictException('You already applied to this job');
+        throw new ConflictException('إنت قدّمت على الوظيفة دي أصلًا');
       }
       throw e;
     }
@@ -433,7 +433,7 @@ export class JobsService {
       return this.presentApplications(list);
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (!mine.length) throw new ForbiddenException('Only the owner can list all applications');
+    if (!mine.length) throw new ForbiddenException('عرض كل طلبات التقديم لمالك المنصة بس');
     const jobs = await this.jobs.find({ where: mine.map((v) => ({ vendorId: v.id })) });
     const ids = jobs.map((j) => j.id);
     if (!ids.length) return [];
@@ -471,7 +471,7 @@ export class JobsService {
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
     if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
-      throw new ForbiddenException('Only the employer of this job can change the application status');
+      throw new ForbiddenException('تغيير حالة طلب التقديم لصاحب الوظيفة بس');
     }
     a.status = dto.status;
     const saved = await this.apps.save(a);
@@ -503,7 +503,7 @@ export class JobsService {
     const a = await this.apps.findOne({ where: { id } });
     if (!a) throw new NotFoundException('طلب التقديم غير موجود');
     if (user.role !== 'admin' && a.userId !== user.id) {
-      throw new ForbiddenException('Only the applicant or the owner can delete this application');
+      throw new ForbiddenException('مسح طلب التقديم ده لصاحبه أو مالك المنصة بس');
     }
     await this.apps.remove(a);
     // R64 (D5) — صف تدقيق بعد الحذف.
@@ -521,7 +521,7 @@ export class JobsService {
     const s = await this.seekers.findOne({ where: { id } });
     if (!s) throw new NotFoundException('ملف الباحث عن عمل غير موجود');
     if (user.role !== 'admin' && s.userId !== user.id) {
-      throw new ForbiddenException('Only the seeker or the owner can delete this profile');
+      throw new ForbiddenException('مسح الملف ده لصاحبه أو مالك المنصة بس');
     }
     await this.seekers.remove(s);
     // R64 (D5) — صف تدقيق بعد الحذف.

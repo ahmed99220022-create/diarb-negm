@@ -141,7 +141,7 @@ export class PushService {
       throw new ServiceUnavailableException({
         statusCode: 503,
         code: 'push-not-configured',
-        message: 'Push notifications are not configured yet — set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT.',
+        message: 'الإشعارات الفورية مش مهيأة على الخادم لسه — كلّم إدارة المنصة',
       });
     }
     return cfg;
@@ -168,7 +168,7 @@ export class PushService {
     const p256dh = dto.keys.p256dh.trim();
     const auth = dto.keys.auth.trim();
     if (!/^https?:\/\//.test(endpoint) || endpoint.length > 2000) {
-      throw new BadRequestException('Invalid push endpoint');
+      throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
     }
     const existing = await this.subs.findOne({ where: { endpoint } });
     if (existing) {
