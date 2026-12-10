@@ -1048,6 +1048,15 @@ function defaultState(){
       {id:'ad2', label:'الشغل', gov:CITY_CONFIG.governorate, city:CITY_CONFIG.nameAr, district:'صفط زريق', street:'الشارع الرئيسي', building:'3', floor:'1', apt:'1', text:'الشارع الرئيسي، عمارة 3، الدور 1، شقة 1 — صفط زريق، ' + CITY_CONFIG.nameAr, phone:'0100 000 3001', zone:'z-near', isDefault:false}
     ],
     favCats: [],
+    /* F32 DISCOVERY — favorites, same mechanism as favCats (star +
+       «first on home» + my-favorites list), extended to vendors +
+       products and persisted server-side (GET /favorites refills
+       these at boot for a signed-in customer; guests keep the
+       session-only arrays, exactly like favCats today). stockWatch =
+       product ids with an active «notify me» (GET /stock-watch/mine). */
+    favVendors: [],
+    favProducts: [],
+    stockWatch: [],
     recentSearches: [],
     currentCustomerId: 'cu1',
     /* حساب الجهاز الحالي: guest = لم يسجّل بعد، pending = بانتظار كود التفعيل، active = مسجّل ومفعّل بالكود */
@@ -1162,7 +1171,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '0fc6475';
+var DN_BUILD = '2dbc712';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1420,7 +1429,10 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
       depositAmount: (v.depositAmount == null ? null : (parseFloat(v.depositAmount) || 0)),
       /* بيانات الدفع الحقيقية لا تأتي إلا من الخادم (للمالك/الإدارة بس) — لا تُشتق محلي أبدًا */
       paymentDetails: (v.paymentDetails && typeof v.paymentDetails === 'object') ? v.paymentDetails : {},
-      reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))    };
+      reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng)),
+      /* F32 DISCOVERY — nearest-first annotations; null at boot (no
+         near-sort requested yet — refreshServerVendors fills them). */
+      distanceKm: null, inMyZone: null    };
     /* حقول اشتراك الدفتر من الخادم (نفس W11_SUB_FIELDS) — subscriptionStanding
        هو مصدر تسمية الاشتراك الوحيد لأي نشاط خادم */
     ['subscriptionStanding', 'subscriptionStartsAt', 'subscriptionPattern', 'subscriptionTotalPaid', 'subscriptionOwedMonths', 'subscriptionOwedAmount', 'firstSubscriptionPaid', 'firstListingBlocked', 'firstListingAllowed', 'subscriptionPaidUntil'].forEach(function(k){ if(v[k] !== undefined) biz[k] = v[k]; });
@@ -1600,6 +1612,10 @@ function fetchServerPerms(){
   }).catch(function(){ if(S && S.serverPerms === null) S.serverPerms = []; }).then(function(){
     /* المرحلة 2: بعد أي دخول/تفعيل تُزامَن طلبات الانضمام ونشاط المستخدم من الخادم */
     try{ if(typeof refreshServerJoinRequests === 'function' && typeof accountActive === 'function' && accountActive()) refreshServerJoinRequests(false); }catch(e){}
+    /* F32 DISCOVERY — refill the signed-in customer's favorites +
+       stock-watch mirrors from the server (pins survive reinstall /
+       another device; guests keep the session-only arrays). */
+    try{ if(typeof accountActive === 'function' && accountActive()){ if(typeof refreshMyFavorites === 'function') refreshMyFavorites(); if(typeof refreshMyStockWatch === 'function') refreshMyStockWatch(); } }catch(e){}
     /* العناوين المحفوظة تُجلب من الخادم بعد كل دخول حتى تبقى بين الجلسات */
     try{ if(typeof loadServerAddresses === 'function' && typeof accountActive === 'function' && accountActive()) loadServerAddresses(); }catch(e){}
     /* إعادة رسم بعد اكتمال الصلاحيات: اللوحات كانت تعرض حالة تحميل قبلها */
@@ -2488,7 +2504,7 @@ var searchOpenNowOnly = false;
 var vendorTab = 'products';
 var adminTab = 'dash';
 var editingProd = null;
-function enterApp(){ document.getElementById('splash').classList.add('hide'); window.scrollTo(0,0); }
+function enterApp(){ document.getElementById('splash').classList.add('hide'); window.scrollTo(0,0); /* رابط عميق متشارك (#cat/cars): بعد شاشة البداية وجّه للهاش المطلوب بدل الرئيسية */ try{ if(typeof applyNavHash==='function') applyNavHash(true); }catch(e){} }
 function setRole(r){
   try{ closeModal(); }catch(e){}
   if(r === 'vendor') VENDOR_AS_CUSTOMER = false;
@@ -2689,7 +2705,10 @@ function doSearch(){
 function quickSearch(q){ saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState(); window.scrollTo(0,0); }
 /* D6: history integration — كل تنقّل يدفع حالة للمتصفح، فيرجع زر «رجوع»
    بين صفحات التطبيق بدل الخروج منه. التبويبات وتبديلات الأدوار/اللوحات
-   ليست تنقّلًا فلا تدفع حالة. عند التحميل يُتجاهل الهاش (لا تغيير في سلوك الفتح). */
+   ليست تنقّلًا فلا تدفع حالة. عند الفتح على رابط عميق متشارك
+   (#cat/cars مثلًا) يُوجَّه للهاش المطلوب بعد شاشة البداية
+   (applyNavHash من enterApp) — قبل كده كان الهاش يُتجاهل فتظهر
+   الرئيسية والـ URL لسه #cat/cars (فحص حي 2026-12-10 على 0fc6475). */
 function navHash(){
   try{
     if(!view) return '#home';
@@ -2704,6 +2723,43 @@ function navHash(){
 function pushNavState(){
   try{ history.pushState({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
 }
+/* عكس navHash: هاش الرابط المتشارك -> view. هاش فاضي/غير معروف = null
+   (لا توجيه، سلوك الفتح العادي). */
+function parseNavHash(h){
+  try{
+    h = String(h || '');
+    if(h.charAt(0) === '#') h = h.slice(1);
+    if(!h) return null;
+    if(h === 'home') return {page:'home', cat:null, biz:null, q:''};
+    var m = h.match(/^cat\/(.+)$/);
+    if(m) return {page:'cat', cat:decodeURIComponent(m[1]), biz:null, q:''};
+    m = h.match(/^biz\/(.+)$/);
+    if(m) return {page:'biz', biz:decodeURIComponent(m[1]), cat:null, q:''};
+    m = h.match(/^search\?q=(.*)$/);
+    if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
+    if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
+    if(h === 'mine') return {page:'mine', cat:null, biz:null, q:''};
+    return null;
+  }catch(e){ return null; }
+}
+/* تطبيق هاش الرابط الحالي على الـ view (فتح مباشر/إعادة تحميل/لصق
+   رابط أثناء التشغيل). replace=true يربط الحالة بالدخول الحالي في
+   التاريخ بدل دفع دخول جديد، فزر «رجوع» يفضل سليم. */
+function applyNavHash(replace){
+  try{
+    var v = parseNavHash(location.hash);
+    if(!v) return false;
+    if(v.page === 'cat'){ try{ if(typeof S !== 'undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){} }
+    view = v;
+    render();
+    try{ history[replace ? 'replaceState' : 'pushState']({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+    window.scrollTo(0,0);
+    return true;
+  }catch(e){ return false; }
+}
+window.addEventListener('hashchange', function(){
+  try{ if(location.hash && location.hash !== '#' && navHash() !== location.hash) applyNavHash(true); }catch(e){}
+});
 window.addEventListener('popstate', function(ev){
   try{
     var st = ev.state;
@@ -2737,6 +2793,24 @@ function openNowBadgeHTML(b){
   if(cs.closed) return ' <span class="pill pill-late">مغلق دلوقتي</span>';
   return ' <span class="pill pill-done">فاتح الآن</span>';
 }
+/* F32 DISCOVERY — distance label from the server's distanceKm.
+   Straight-line (as-the-crow-flies) from the vendor's REGISTERED
+   coordinates — rounded with «~», never a road distance, never
+   invented: a vendor without coordinates gets no distance at all
+   (the «الموقع غير محدد» case stays silent here; the zone fallback
+   shows «في منطقتك» instead). */
+function fmtDistance(km){
+  if(km==null || isNaN(Number(km))) return '';
+  var n = Number(km);
+  if(n < 1) return 'على بُعد ~'+Math.max(1, Math.round(n*1000))+' م';
+  return 'على بُعد ~'+(Math.round(n*10)/10)+' كم';
+}
+function bizDistanceLabelHTML(b){
+  if(!b) return '';
+  if(b.distanceKm!=null && !isNaN(Number(b.distanceKm))) return '<span>'+icon('pin')+esc(fmtDistance(b.distanceKm))+'</span>';
+  if(b.inMyZone) return '<span>'+icon('pin')+'في منطقتك</span>';
+  return '';
+}
 function bizCard(b){
   var c = catOf(b.cat);
   /* Final-audit W6 (D-W4-2) — the professional title before the
@@ -2746,13 +2820,19 @@ function bizCard(b){
      Gender is never inferred — w4VendorTitleLabel only uses the
      server title or a recorded gender. */
   var _t = (typeof w4VendorTitleLabel === 'function') ? w4VendorTitleLabel(b) : '';
-  return '<article class="card biz-card" style="cursor:pointer" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
+  /* F32 DISCOVERY — pin/star toggle, same look as the category star:
+     gold ★ when pinned. The article's own onclick already ignores
+     clicks on buttons, so the star never opens the business page. */
+  var _fav = (S.favVendors||[]).indexOf(b.id)>-1;
+  var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavVendor(\''+b.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
+  return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
+    + _star
     + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
     + '<div class="biz-body">'
-    + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span></div>'
+    + '<div class="biz-meta">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span>'+bizDistanceLabelHTML(b)+'</div>'
     /* قسم الخروجات والألعاب (2026-12-09): سعر الساعة على البطاقة نفسها
        (نهاري/ليلي) — بطاقات باقي الأقسام مبتتغيرش. */
     + ((S.outings && S.outings[b.id]) ? '<div class="biz-meta"><span>'+icon('games')+'سعر الساعة: '+((S.outings[b.id].dayPrice!=null && Number(S.outings[b.id].dayPrice)>0) ? egp(S.outings[b.id].dayPrice) : '…')+' نهاري / '+((S.outings[b.id].nightPrice!=null && Number(S.outings[b.id].nightPrice)>0) ? egp(S.outings[b.id].nightPrice) : '…')+' ليلي — '+esc(outingsSubtypeLabel(outingsSubtypeOf(b)))+'</span></div>' : '')
@@ -3704,6 +3784,7 @@ function setMineFilter(type, status){
 }
 /* صفحة «حسابي»: طلباتي وحجوزاتي، مدفوعاتي، التتبع، محفظتي، عناويني، تقديماتي، مركز المساعدة — وتبويب النقاط يظهر بس إن فعّله المالك. */
 function renderMine(){
+  if(mineTab==='favorites'){ try{ if(typeof refreshMyFavorites==='function') refreshMyFavorites(); }catch(e){} return mineHead() + renderFavoritesTab(); }
   if(mineTab==='loyalty' && !loyaltyVisibleForCustomer()) mineTab = 'orders';
   if(mineTab==='reports') return mineHead() + wfinMyReportHTML('customer', 'تقاريري — طلباتي وحجوزاتي: المباعة والمؤكدة، والبانتظار، والمستردة');
   if(mineTab==='payments') return mineHead() + renderPaymentsTab();
@@ -3891,6 +3972,7 @@ function mineHead(){
     + '<div class="panel-head"><h1>حسابي — طلباتي وحجوزاتي ومدفوعاتي</h1></div>'
     + '<div class="tabs">'
     + '<button class="tab-btn'+(mineTab==='orders'?' active':'')+'" onclick="mineTab=\'orders\';render();if(typeof w4ReloadMyOrdersForView===\'function\') w4ReloadMyOrdersForView();">طلباتي وحجوزاتي</button>'
+    + '<button class="tab-btn'+(mineTab==='favorites'?' active':'')+'" onclick="mineTab=\'favorites\';render()">مفضلتي ★</button>'
     + '<button class="tab-btn'+(mineTab==='reports'?' active':'')+'" onclick="mineTab=\'reports\';render()">تقاريري</button>'
     + '<button class="tab-btn'+(mineTab==='payments'?' active':'')+'" onclick="mineTab=\'payments\';render();if(typeof w8ReloadMyPaymentsForView===\'function\') w8ReloadMyPaymentsForView();">مدفوعاتي ('+(W8_MY_PAYMENTS ? (w9MergedMyPayments().length + ((W4.refundsMine||[]).length)) : '…')+')</button>'
     + '<button class="tab-btn'+(mineTab==='tracking'?' active':'')+'" onclick="mineTab=\'tracking\';render();if(typeof w8RefreshAndRender===\'function\') w8RefreshAndRender(\'mine\');">تتبع طلبي</button>'
@@ -4349,6 +4431,7 @@ function renderMineOrders(){
         + payLineOrder(o)
         + trackSteps(o.status)
         + (o.isOpenRequest && o.status==='delivered' ? '<br /><button class="btn btn-gold btn-sm" onclick="openCourierReview(\''+o.id+'\')">قيّم المندوب</button>' : '')
+        + (!o.isOpenRequest && o.status==='delivered' && o.serverId ? '<br /><button class="btn btn-gold btn-sm" onclick="openOrderReviewPrompt(\''+o.id+'\')">★ قيّم النشاط</button>' : '')
         + '</div></div>';
     });
     h += '</div>';
@@ -6116,7 +6199,10 @@ function vendorProducts(b){
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
   }
-  h += '<section><div class="grid" style="gap:10px">';
+  /* F32 (search-export) مسترجعة: بحث داخل منتجات النشاط — ضاع في الدمجات؛
+     النطاق شبكة المنتجات وحدها حتى لا يصفّي بطاقات أقسام أخرى. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-vendor-prod-q">بحث داخل المنتجات</label><input id="w45-vendor-prod-q" placeholder="ابحث باسم المنتج أو وصفه…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-vendor-prod-grid\')" /></div></section>';
+  h += '<section><div class="grid" id="w45-vendor-prod-grid" style="gap:10px">';
   if(!prods.length) h += '<div class="empty">لا توجد منتجات بعد — أضف أول منتج من النموذج بالأعلى.</div>';
   /* Fix round 2 (F9) — «مبيعات سابقة» (قرار منتج 1) كانت عدادًا محلي (p.orders)
      يُبنى من الخادم بصفر دائمًا، فأظهر 0 رغم وجود طلبات. العدد
@@ -6183,7 +6269,10 @@ function vendorOrders(myOrders){
   if(!teamCan('viewOrders')) return '<div class="empty">ماعندكش صلاحية عرض الطلبات في هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
   var h = '';
   if(!myOrders.length) return '<div class="empty">لا توجد طلبات بعد.</div>';
-  h += '<div class="grid" style="gap:10px">';
+  /* F32 (search-export) مسترجعة: بحث داخل طلبات النشاط — برقم الطلب أو
+     اسم العميل؛ النطاق شبكة الطلبات وحدها. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-vendor-ord-q">بحث داخل الطلبات</label><input id="w45-vendor-ord-q" placeholder="ابحث برقم الطلب أو اسم العميل…" oninput="w45FilterCards(this, \'.row-card\', \'#w45-vendor-ord-grid\')" /></div></section>';
+  h += '<div class="grid" id="w45-vendor-ord-grid" style="gap:10px">';
   myOrders.forEach(function(o){
     h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(w4TitledCustomerName(o)||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
       + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(o.receiptPhotoUrl ? ' — <a href="'+esc(o.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+'</span><br />'
@@ -14244,7 +14333,12 @@ var editingNews = null;
 var W4_NEWS_SYNCED = false;
 function w4SyncNews(){
   if(!window.__API_BOOT) return Promise.resolve();
-  return apiGet('/news').then(function(list){
+  /* GAP-1 (audit-exec): the public list is gated server-side on
+     news_visible — a manager syncs the admin read instead, so the
+     owner can manage news while the section is hidden. */
+  var _adminNews = false;
+  try{ _adminNews = (typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('cats','w')); }catch(e){}
+  return apiGet(_adminNews ? '/news/admin' : '/news').then(function(list){
     var arr = Array.isArray(list) ? list : [];
     /* R35 merge: ONE news sync — F-Jobs' serverId (the edit/delete
        paths PATCH/DELETE by serverId) + F-Ads' date derived from
@@ -14258,6 +14352,16 @@ function w4SyncNews(){
   }).catch(function(){ return S.newsItems; });
 }
 function adminNews(){
+  /* GAP-1 (audit-exec): re-sync the admin read when the tab opens
+     (at most once per 30 s) — the boot sync may have run before
+     S.isOwner was set and fetched the gated public list instead. */
+  try{
+    var _now = Date.now();
+    if(!W4._newsAdminAt || _now - W4._newsAdminAt > 30000){
+      W4._newsAdminAt = _now;
+      w4SyncNews().then(function(){ try{ render(); }catch(e){} });
+    }
+  }catch(e){}
   var en = editingNews ? S.newsItems.filter(function(n){ return n.id===editingNews; })[0] : null;
   var h = '<div class="notice notice-red" style="margin-bottom:14px">'+icon('info')+'<span><b>النشر من الإدارة بس</b> — مابننشرش أخبار رسمية من غير مصدر موثوق أو اعتماد من الإدارة. كل خبر لازم يكون معاه مصدره، ويظهر للمستخدمين مع مصدره.</span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">'+(en?'تعديل خبر':'إضافة خبر / فعالية')+'</h3><div class="form-grid">'
@@ -16421,6 +16525,11 @@ function migratePhase7(){
   });
   if(S.seq && S.seq.cur===undefined) S.seq.cur = 10;
   if(!Array.isArray(S.favCats)) S.favCats = [];
+  /* F32 DISCOVERY — same guard for the vendor/product favorite +
+     stock-watch arrays (old saved states predate them). */
+  if(!Array.isArray(S.favVendors)) S.favVendors = [];
+  if(!Array.isArray(S.favProducts)) S.favProducts = [];
+  if(!Array.isArray(S.stockWatch)) S.stockWatch = [];
   if(!Array.isArray(S.recentSearches)) S.recentSearches = [];
   if(!S.currentCustomerId) S.currentCustomerId = 'cu1';
   (S.couriers||[]).forEach(function(c){
@@ -16652,14 +16761,14 @@ function exportStatsCSV(){
      لا مصدر ثانٍ، فلا يختلف الملف عن الصفوف والإجماليات على الشاشة. */
   var st = wfinState('owner');
   if(!st.data){ toast('التقرير لم يُحمَّل بعد — انتظر اكتمال التحميل وبعدين أعد المحاولة.', true); return; }
-  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش']];
+  var rows = [['التاريخ','الوقت','رقم الطلب/الحجز','الصنف','النشاط','العميل','الكمية','البضاعة (ج.م)','خصم (ج.م)','كود الكوبون','التوصيل (ج.م)','الإجمالي (ج.م)','الحالة','المسار','مدفوع','مورَّد','معلّق','مسترد','مدفوع أونلاين','مدفوع كاش','معلّق أونلاين','معلّق كاش']];
   wfinBucketFilter(st.data.lines || [], st.bucket).forEach(function(l){
-    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0]);
+    rows.push([l.date || '', l.time || '', l.no || '', l.item || '', l.vendorName || '', l.customerName || '', l.quantity != null ? l.quantity : '', l.itemsAmount != null ? l.itemsAmount : '', l.discount != null ? l.discount : '', l.couponCode || '', l.deliveryFee != null ? l.deliveryFee : '', l.amount != null ? l.amount : '', l.status || '', l.bucket || '', l.paid || 0, l.supplied || 0, l.hold || 0, l.refunded || 0, l.paidOnline || 0, l.paidCash || 0, l.holdOnline || 0, l.holdCash || 0]);
   });
   var t = st.data.totals || {};
   rows.push([]);
-  rows.push(['الإجماليات','','','','','','','','','','', '', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
+  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -16934,6 +17043,105 @@ function favCatsHTML(){
   var h = '<div class="sec-head"><h2>أقسامك المفضلة ★</h2><span class="line"></span></div><div class="grid cat-grid">';
   favs.forEach(function(c){ h += catCardHTML(c); });
   return h + '</div>';
+}
+/* ---- F32 DISCOVERY: vendor + product favorites (pin/star) ----
+   The SAME mechanism as toggleFavCat/favCatsHTML above: a star toggle,
+   the pinned item shows first (home section below + first inside its
+   category / product list), and «مفضلتي» lists them. The only
+   difference is persistence: a signed-in customer's pins live on the
+   server (POST/DELETE /favorites, refilled at boot by
+   refreshMyFavorites), so they survive reinstall / another device.
+   A guest pins session-only, exactly like favCats today. */
+function toggleFavVendor(id){
+  if(!S.favVendors) S.favVendors = [];
+  var adding = S.favVendors.indexOf(id)<0;
+  function apply(){
+    if(adding){ if(S.favVendors.indexOf(id)<0) S.favVendors.push(id); }
+    else { var j=S.favVendors.indexOf(id); if(j>-1) S.favVendors.splice(j,1); }
+    saveState(); render();
+    var b = bizOf(id);
+    toast(adding ? 'أُضيف «'+(b?b.name:'')+'» إلى مفضلتك — يظهر أولًا في الرئيسية وفي قسمه.' : 'أُزيل «'+(b?b.name:'')+'» من مفضلتك.');
+  }
+  if(typeof accountActive==='function' && accountActive()){
+    var p = adding ? apiPost('/favorites', {targetType:'vendor', targetId:id}) : apiDelete('/favorites/vendor/'+encodeURIComponent(id));
+    p.then(apply).catch(function(){ toast('تعذّر حفظ المفضلة — حاول مرة أخرى.', true); });
+  } else { apply(); }
+}
+function toggleFavProduct(id){
+  if(!S.favProducts) S.favProducts = [];
+  var adding = S.favProducts.indexOf(id)<0;
+  function apply(){
+    if(adding){ if(S.favProducts.indexOf(id)<0) S.favProducts.push(id); }
+    else { var j=S.favProducts.indexOf(id); if(j>-1) S.favProducts.splice(j,1); }
+    saveState(); render();
+    var p = prodOf(id);
+    toast(adding ? 'أُضيف «'+(p?p.name:'')+'» إلى منتجاتك المفضلة — يظهر أولًا.' : 'أُزيل «'+(p?p.name:'')+'» من منتجاتك المفضلة.');
+  }
+  if(typeof accountActive==='function' && accountActive()){
+    var q = adding ? apiPost('/favorites', {targetType:'product', targetId:id}) : apiDelete('/favorites/product/'+encodeURIComponent(id));
+    q.then(apply).catch(function(){ toast('تعذّر حفظ المفضلة — حاول مرة أخرى.', true); });
+  } else { apply(); }
+}
+function favVendorsHTML(){
+  var favs = (S.favVendors||[]).map(function(id){ return bizOf(id); }).filter(function(b){ return b && b.active; });
+  if(!favs.length) return '';
+  var h = '<div class="sec-head"><h2>أنشطتك المفضلة ★</h2><span class="line"></span></div><div class="grid biz-grid">';
+  favs.forEach(function(b){ h += bizCard(withColor(b)); });
+  return h + '</div>';
+}
+function favProductsHTML(){
+  var favs = (S.favProducts||[]).map(function(id){ return prodOf(id); }).filter(function(p){ return p && prodVisible(p); });
+  if(!favs.length) return '';
+  var h = '<div class="sec-head"><h2>منتجاتك المفضلة ★</h2><span class="line"></span></div><div class="grid prod-grid">';
+  favs.forEach(function(p){ h += prodCard(p, true); });
+  return h + '</div>';
+}
+/* «مفضلتي» في حسابي: the signed-in customer's pinned vendors +
+   products (refreshed from the server on open, so an unpin from
+   another device shows up). */
+function renderFavoritesTab(){
+  var h = '<div class="sec-head"><h2>مفضلتي ★</h2><span class="line"></span><p>الأنشطة والمنتجات اللي ثبّتها بالنجمة — تظهر أولًا في الرئيسية وفي أقسامها.</p></div>';
+  var favBiz = (S.favVendors||[]).map(function(id){ return bizOf(id); }).filter(function(b){ return b && b.active; });
+  var favProds = (S.favProducts||[]).map(function(id){ return prodOf(id); }).filter(function(p){ return p && prodVisible(p); });
+  if(!favBiz.length && !favProds.length){
+    return h + '<div class="empty">لسه ماعندكش حاجة مفضلة — دوس على ★ في أي نشاط أو منتج عشان يظهر هنا ويظهر أولًا.</div>';
+  }
+  if(favBiz.length){ h += '<h3>الأنشطة</h3><div class="grid biz-grid">'; favBiz.forEach(function(b){ h += bizCard(withColor(b)); }); h += '</div>'; }
+  if(favProds.length){ h += '<h3>المنتجات</h3><div class="grid prod-grid">'; favProds.forEach(function(p){ h += prodCard(p, true); }); h += '</div>'; }
+  return h;
+}
+/* Refill the local favorite / stock-watch mirrors from the server
+   (signed-in only; silent — a failure leaves the session arrays). */
+function refreshMyFavorites(){
+  if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
+  return apiGet('/favorites').then(function(r){
+    S.favVendors = (r.vendors||[]).map(function(v){ return v.id; });
+    S.favProducts = (r.products||[]).map(function(p){ return p.id; });
+    saveState();
+  }).catch(function(){});
+}
+function refreshMyStockWatch(){
+  if(!(typeof accountActive==='function' && accountActive())) return Promise.resolve();
+  return apiGet('/stock-watch/mine').then(function(r){
+    S.stockWatch = (r.productIds||[]).slice();
+    saveState();
+  }).catch(function(){});
+}
+/* ---- F32 DISCOVERY: back-in-stock «notify me» (bell toggle) ----
+   Shown on an out-of-stock product card. Requires sign-in (the
+   notification is tied to the account, and the bell + push go to it).
+   The server notifies once per restock event — repeated restocks
+   without a new out-of-stock period never spam. */
+function toggleStockWatch(id){
+  if(!(typeof accountActive==='function' && accountActive())){ toast('سجّل الدخول أولًا ليصلك إشعار عند توفر المنتج.', true); return; }
+  if(!S.stockWatch) S.stockWatch = [];
+  var watching = S.stockWatch.indexOf(id)>-1;
+  var p = watching ? apiDelete('/products/'+encodeURIComponent(id)+'/notify-me') : apiPost('/products/'+encodeURIComponent(id)+'/notify-me', {});
+  p.then(function(){
+    if(watching){ var j=S.stockWatch.indexOf(id); if(j>-1) S.stockWatch.splice(j,1); toast('ألغينا تنبيه التوفر لهذا المنتج.'); }
+    else { S.stockWatch.push(id); toast('تمام — هنبعت لك إشعار أول ما المنتج يرجع متوفر.'); }
+    saveState(); render();
+  }).catch(function(err){ toast((err && err.message) || 'تعذّر حفظ التنبيه — حاول مرة أخرى.', true); });
 }
 function inProgressCardHTML(){
   /* لافتة «طلبك الجاري» لحساب مسجّل دخوله بس، وبفحص userId وقت العرض نفسه —
@@ -19793,6 +20001,10 @@ function renderHome(){
   h += (typeof adsHomeHTML==='function' ? adsHomeHTML() : '');
   h += '<div class="sec-head"><h2>الأقسام</h2><span class="demo-badge">'+(window.__bootDone ? enabledCats.length : '…')+' قسمًا ظاهرًا</span><span class="line"></span><p>كل الأقسام مفعّلة منذ اليوم الأول — وقسم الأخبار والفعاليات '+((S.settings && S.settings.newsVisible) ? 'ظاهر الآن' : 'مخفي دلوقتي')+' بقرار من مالك المنصة</p></div>';
   h += (typeof favCatsHTML==='function' ? favCatsHTML() : '');
+  /* F32 DISCOVERY — pinned vendors + products first on the home view,
+     same placement as the favorite categories above. */
+  h += (typeof favVendorsHTML==='function' ? favVendorsHTML() : '');
+  h += (typeof favProductsHTML==='function' ? favProductsHTML() : '');
   if(!enabledCats.length){ h += window.__bootDone ? '<div class="empty">جميع الأقسام معطّلة دلوقتي من لوحة الإدارة.</div>' : '<div class="empty">جاري تحميل الأقسام من المنصة…</div>'; }
   else{
     h += '<div class="grid cat-grid">';
@@ -19959,6 +20171,16 @@ function prodCard(p, showBiz){
   var isOrderable = !!(b && typeof ORDERABLE_CATS !== 'undefined' && ORDERABLE_CATS.indexOf(b.cat) > -1);
   var noPayHtml = '<span class="small muted">تواصل مع صاحب النشاط مباشرة — هذا القسم بلا دفع داخل التطبيق</span>';
   var stockHtml = isGov ? '<span class="small muted">دليل إرشادي — لا بيع في هذا القسم</span>' : (isSvc ? (isNoPay ? noPayHtml : '<button class="btn btn-green btn-sm" onclick="w8RequestService(\''+p.id+'\')">اطلب هذه الخدمة</button>') : (!isOrderable ? noPayHtml : (p.stock>0 ? '<button class="btn btn-gold btn-sm" onclick="w8AddToCart(\''+p.id+'\', this)">أضف للسلة</button>' : '<span class="stock-out">نفد المخزون</span>')));  var extraBtns = '';
+  /* F32 DISCOVERY — pin/star (same mechanism as the vendor/category
+     stars) + «notify me» on an out-of-stock product: one bell tap
+     subscribes the account; the server notifies once per restock. */
+  var _pfav = (S.favProducts||[]).indexOf(p.id)>-1;
+  var _pstar = '<button title="'+(_pfav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavProduct(\''+p.id+'\')" style="border:0;background:transparent;font-size:1.25rem;cursor:pointer;color:'+(_pfav?'#c19a3f':'var(--line)')+';padding:0 2px;vertical-align:middle">'+(_pfav?'★':'☆')+'</button>';
+  var _watching = (S.stockWatch||[]).indexOf(p.id)>-1;
+  var _notifyHtml = '';
+  if(!isGov && !isSvc && isOrderable && p.stock<=0){
+    _notifyHtml = '<div style="margin-top:8px"><button class="btn '+(_watching?'btn-green':'btn-soft')+' btn-sm" onclick="toggleStockWatch(\''+p.id+'\')">🔔 '+(_watching?'سيصلك إشعار عند التوفر ✓ — إلغاء التنبيه':'نبّهني عند التوفر')+'</button></div>';
+  }
   if(b && b.cat==='food' && p.stock>0) extraBtns += '<button class="btn btn-soft btn-sm" style="flex:1" onclick="openCustomize(\''+p.id+'\')">إضافات وملاحظات لكل منتج</button>';
   if(p.cmp && !isGov){
     var alts = S.products.filter(function(x){ if(!(x.cmp===p.cmp && x.biz!==p.biz && prodVisible(x))) return false; var b2 = bizOf(x.biz); if(!b2 || !b2.active) return false; return true; });
@@ -19966,7 +20188,7 @@ function prodCard(p, showBiz){
   }
   return '<article class="card prod-card">'
     + '<div class="prod-img" style="background:linear-gradient(140deg,'+(p.color||'#11603f')+','+shade(p.color||'#11603f')+')">'+off+imgHtml+'</div>'
-    + '<div class="prod-body"><b>'+esc(p.name)+'</b>'
+    + '<div class="prod-body"><b>'+esc(p.name)+'</b> '+_pstar
     + (showBiz && b ? '<span class="prod-biz">'+esc(b.name)+'</span>' : '')
     + '<p>'+esc(p.desc)+'</p>'
     + (sizeOpts ? '<div class="field" style="margin-top:8px"><label for="size-'+p.id+'">المقاس</label><select id="size-'+p.id+'"><option value="">اختر المقاس</option>'+sizeOpts.map(function(s){ return '<option value="'+s+'">'+s+'</option>'; }).join('')+'</select></div>' : '')
@@ -19974,6 +20196,7 @@ function prodCard(p, showBiz){
     + (p.oldPrice? '<span class="old-price">'+egp(p.oldPrice)+'</span>':'')
     + '<span style="flex:1"></span>'+stockHtml+'</div>'
     + (extraBtns ? '<div style="display:flex;gap:7px;flex-wrap:wrap">'+extraBtns+'</div>' : '')
+    + _notifyHtml
     + ((isSvc || isGov) ? '' : '<span class="small muted">المخزون المتاح: '+p.stock+'</span>')
     + '</div></article>';
 }
@@ -20068,10 +20291,11 @@ function renderBizPage(){
      + '<div><b style="font-size:1.3rem">'+esc(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
      + trustBadgeRowHTML(b.id)
      + '<div style="padding:16px 18px">'
-     + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span><span>'+icon('clock')+esc(b.hours)+'</span></div>'
+     + '<div class="biz-meta" style="font-size:.95rem">'+w8RatingStarsHTML(b)+'<span>'+icon('pin')+esc(b.area)+'</span>'+bizDistanceLabelHTML(b)+'<span>'+icon('clock')+esc(b.hours)+'</span></div>'
      + '<p style="margin:10px 0 0;color:var(--ink-2)">'+esc(b.desc)+'</p>'
      + '<div class="form-actions" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">' + locationLinkHTML(b)
      + (function(){ if(!(typeof accountActive === 'function' && accountActive())) return '<button class="btn btn-soft btn-sm" onclick="openRegister(\'عشان تشوف رقم التواصل، سجّل حسابك الأول — بالاسم والإيميل ورقم موبايلك — وفعّله بكود التفعيل. التسجيل مرة واحدة بس.\')">🔒 سجّل عشان تشوف الرقم</button>'; return (b.phone && b.phone!=='—') ? '<button class="btn btn-soft btn-sm" onclick="trackContact(\'biz\',\''+b.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>' : ''; })()
+     + '<button class="btn '+(((S.favVendors||[]).indexOf(b.id)>-1)?'btn-gold':'btn-soft')+' btn-sm" onclick="toggleFavVendor(\''+b.id+'\')">'+(((S.favVendors||[]).indexOf(b.id)>-1)?'★ في مفضلتك — إزالة':'☆ ثبّت النشاط في مفضلتي')+'</button>'
      + '</div>'
      + (b.active ? '' : '<div class="notice notice-red" style="margin-top:12px">'+icon('info')+'<span>حساب هذا النشاط موقوف مؤقت من الإدارة (بسبب تأخر الاشتراك) — ماينفعش الطلب منه دلوقتي.</span></div>')
      /* إعادة الجدولة (2026-12-09): التاجر المقفول — تنبيه واضح وزرار
@@ -20098,7 +20322,80 @@ function renderBizPage(){
   h += (typeof bizExtraHTML==='function' ? bizExtraHTML(b) : '');
   return h;
 }
-/* ---------- صفحة القسم: نموذج تعامل واضح، والأطباء بحجزهم في الأول ---------- */
+/* ---------- F32 DISCOVERY: «الأقرب ليك أولًا» (nearest-first) ----
+   NEAR_SORT is session-only (like mapZoneFilter): the customer opts
+   in per visit. GPS mode shares the browser location once (the
+   server sorts by haversine distance from the vendor's REGISTERED
+   lat/lng — a straight-line estimate, shown with «~», never a road
+   distance and never invented for vendors without coordinates).
+   ZONE FALLBACK (documented): when GPS is unavailable or denied,
+   the list falls back to zone ordering — the customer's zone/area
+   as a proxy, same-zone vendors first — and the UI SAYS SO («الموقع
+   غير متاح — مرتّبة حسب منطقتك»), instead of silently pretending
+   the order is distance-based. The zone picker stays available in
+   both modes so the customer can always choose their zone by hand.
+   The server applies the same sort (?sort=nearest&lat&lng / &area)
+   so the annotations (distanceKm / inMyZone) arrive on the rows;
+   the client re-sorts the local mirror the same way. */
+var NEAR_SORT = {mode:'default', lat:null, lng:null, area:null};
+function nearZoneSelectHTML(){
+  var areas = [];
+  (S.businesses||[]).forEach(function(b){ if(b && b.active && b.area && areas.indexOf(b.area)<0) areas.push(b.area); });
+  var cur = (NEAR_SORT && NEAR_SORT.area) || '';
+  var h = '<select id="nearZoneSel" onchange="applyNearZone(this.value)" aria-label="اختر منطقتك" style="padding:8px;border:1px solid var(--line);border-radius:8px;max-width:220px"><option value="">— اختر منطقتك —</option>';
+  areas.forEach(function(a){ h += '<option value="'+esc(a)+'"'+(a===cur?' selected':'')+'>'+esc(a)+'</option>'; });
+  return h + '</select>';
+}
+function nearSortControlHTML(){
+  var mode = (NEAR_SORT && NEAR_SORT.mode) || 'default';
+  var h = '<section class="card form-card" style="margin-bottom:12px"><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">';
+  if(mode==='default'){
+    h += '<button class="btn btn-green btn-sm" onclick="applyNearSortGPS()">'+icon('pin')+' الأقرب ليك أولًا</button>';
+    h += '<span class="small muted">رتّب الأنشطة حسب المسافة من مكانك — أو اختر منطقتك:</span>';
+    h += nearZoneSelectHTML();
+  } else if(mode==='gps'){
+    h += '<span class="small"><b>مرتّبة بالأقرب ليك أولًا</b> — حسب موقعك الحالي (مسافة تقريبية بخط مستقيم من موقع النشاط المسجل).</span>';
+    h += '<button class="btn btn-ghost btn-sm" onclick="clearNearSort()">إلغاء الترتيب</button>';
+    h += nearZoneSelectHTML();
+  } else {
+    h += '<span class="small"><b>الموقع غير متاح — مرتّبة حسب منطقتك «'+esc(NEAR_SORT.area||'')+'»</b> (الأنشطة في منطقتك أولًا).</span>';
+    h += '<button class="btn btn-ghost btn-sm" onclick="clearNearSort()">إلغاء الترتيب</button>';
+    h += nearZoneSelectHTML();
+  }
+  return h + '</div></section>';
+}
+function applyNearSortGPS(){
+  if(!navigator.geolocation){ applyNearZoneFallback('المتصفح ده لا يدعم تحديد الموقع — اختر منطقتك من القائمة.'); return; }
+  navigator.geolocation.getCurrentPosition(function(pos){
+    NEAR_SORT = {mode:'gps', lat: pos.coords.latitude, lng: pos.coords.longitude, area:null};
+    refreshServerVendors().then(function(){ render(); });
+    toast('مرتّبة بالأقرب ليك أولًا — حسب موقعك الحالي.');
+  }, function(){
+    applyNearZoneFallback('تعذّر تحديد موقعك — مرتّبة حسب منطقتك بدلًا من ذلك.');
+  }, {timeout: 8000});
+}
+function applyNearZoneFallback(msg){
+  toast(msg, true);
+  var area = '';
+  try{
+    var addrs = S.addresses||[];
+    for(var i=0;i<addrs.length;i++){ if(addrs[i] && addrs[i].isDefault && addrs[i].area){ area = addrs[i].area; break; } }
+    if(!area && addrs.length && addrs[0].area) area = addrs[0].area;
+    if(!area && addrs.length && addrs[0].district) area = addrs[0].district;
+  }catch(e){}
+  if(area){ applyNearZone(area); }
+  else { NEAR_SORT = {mode:'default', lat:null, lng:null, area:null}; render(); }
+}
+function applyNearZone(area){
+  if(!area){ clearNearSort(); return; }
+  NEAR_SORT = {mode:'zone', lat:null, lng:null, area: area};
+  refreshServerVendors().then(function(){ render(); });
+}
+function clearNearSort(){
+  NEAR_SORT = {mode:'default', lat:null, lng:null, area:null};
+  refreshServerVendors().then(function(){ render(); });
+}
+/* صفحة القسم: نموذج تعامل واضح، والأطباء بحجزهم في الأول */
 function renderCatPage(){
   var c = catOf(view.cat);
   if(!c) return '<div class="empty">القسم غير موجود.</div>';
@@ -20119,6 +20416,23 @@ function renderCatPage(){
   if(c.id==='cars' && CARS_KIND_FILTER){
     list = list.filter(function(b){ return carsKindOf(b)===CARS_KIND_FILTER; });
   }
+  /* F32 DISCOVERY — favorites first, then the active near-sort (GPS
+     distance, else zone), mirroring the server's ?favoritesFirst=1 +
+     ?sort=nearest on the same list. */
+  list.sort(function(a,b){
+    var fa = (S.favVendors||[]).indexOf(a.id)>-1 ? 0 : 1;
+    var fb = (S.favVendors||[]).indexOf(b.id)>-1 ? 0 : 1;
+    if(fa!==fb) return fa-fb;
+    if(NEAR_SORT && NEAR_SORT.mode==='gps'){
+      var da = (a.distanceKm==null ? Infinity : Number(a.distanceKm)), db = (b.distanceKm==null ? Infinity : Number(b.distanceKm));
+      if(da!==db) return da-db;
+    }
+    if(NEAR_SORT && NEAR_SORT.mode==='zone'){
+      var za = a.inMyZone?0:1, zb = b.inMyZone?0:1;
+      if(za!==zb) return za-zb;
+    }
+    return 0;
+  });
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <span>'+esc(c.name)+'</span></nav>';
   /* R46 (owner-options S9): owner preview banner + way back to the
      panel. The extras banner (w46ReadOnlyExtras) sits further down
@@ -20132,6 +20446,7 @@ function renderCatPage(){
   h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-cat-q">بحث داخل القسم</label><input id="w45-cat-q" placeholder="ابحث باسم النشاط أو منطقته…" oninput="w45FilterCards(this)" /></div>'
     /* «فاتح دلوقتي» — شريحة واحدة في شريط الفلاتر الموجود: الفاتحين بس. */
     + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn btn-sm' + (catOpenNowOnly ? ' btn-green' : ' btn-soft') + '" onclick="catOpenNowOnly=!catOpenNowOnly;render()">فاتح دلوقتي</button></div></section>';
+  h += (typeof nearSortControlHTML==='function' ? nearSortControlHTML() : '');
   if(list.length){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){ h += bizCard(withColor(b)); });
@@ -23352,7 +23667,12 @@ function srvVendorToBiz(v){
       reviewStatus: 'approved', img: v.imageUrl || '', lat: (v.lat == null ? null : Number(v.lat)), lng: (v.lng == null ? null : Number(v.lng))  ,
     /* Zone-to-zone (2026-12-08): اكتمال موقع النشاط + رابط الاتجاهات من الخادم — لوحة المالك ولوحة النشاط وصفحة النشاط تقرأها من هنا. */
     locationComplete: (typeof v.locationComplete === 'boolean') ? v.locationComplete : !!((v.area || '').trim() && v.lat != null && v.lng != null),
-    directionsUrl: v.directionsUrl || null };}
+    directionsUrl: v.directionsUrl || null,
+    /* F32 DISCOVERY — nearest-first annotations (distanceKm/inMyZone);
+       a null from the server preserves the mirror's last-known value. */
+    distanceKm: (v.distanceKm == null ? (((bizOf(v.id) || {}).distanceKm) ?? null) : Number(v.distanceKm)),
+    inMyZone: (v.inMyZone == null ? (((bizOf(v.id) || {}).inMyZone) ?? null) : !!v.inMyZone) };
+}
 /* R35 (D-MOB-1): مفتاح مقارنة مشتق من اسم المنتج — منتجا تاجرين
    مختلفين بالاسم نفسه (بعد توحيد الحروف/التشكيل) يشتركان في المفتاح
    فتظهر لهما المقارنة؛ مبقاش الاعتماد على مفتاح تجريبي ثابت
@@ -23410,7 +23730,18 @@ function upsertBizFromServer(v){
   return b;
 }
 function refreshServerVendors(){
-  return apiGet('/vendors?withSubs=1').then(function(list){
+  /* F32 DISCOVERY — when a near-sort is active, the refresh re-fetches
+     with the same sort so distanceKm / inMyZone annotations arrive on
+     the mirror rows (the category page re-sorts from them). */
+  var qs = '/vendors?withSubs=1';
+  try{
+    if(typeof NEAR_SORT!=='undefined' && NEAR_SORT && NEAR_SORT.mode==='gps' && NEAR_SORT.lat!=null && NEAR_SORT.lng!=null){
+      qs += '&sort=nearest&lat='+encodeURIComponent(NEAR_SORT.lat)+'&lng='+encodeURIComponent(NEAR_SORT.lng);
+    } else if(typeof NEAR_SORT!=='undefined' && NEAR_SORT && NEAR_SORT.mode==='zone' && NEAR_SORT.area){
+      qs += '&sort=nearest&area='+encodeURIComponent(NEAR_SORT.area);
+    }
+  }catch(e){}
+  return apiGet(qs).then(function(list){
     /* تقليم المرآة: احذف من S.businesses كل نشاط ليس في القائمة المُعادة من الخادم،
        وبعدين أضف/حدّث الباقي — حتى لا يعود صف محذوف من تحديث لاحق */
     if(Array.isArray(list)){
@@ -25546,7 +25877,7 @@ function w3LoadTesseract(){
    أرقام عربية ← غربية، وأحرف كبيرة — «123 456» و«123-456» رقم واحد. */
 function w3NormalizeReceiptRef(v){
   if(v == null) return null;
-  var s = String(v).trim().replace(/[\s\-.]/g, '').replace(/[٠-٩]/g, function(d){ return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); }).toUpperCase();
+  var s = String(v).trim().replace(/[\s\-–—_.]/g, '').replace(/[٠-٩]/g, function(d){ return String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)); }).toUpperCase();
   return s || null;
 }
 /* S4 — استخراج رقم الإيصال من نص OCR: أنماط وسائل الدفع الأول
@@ -25555,7 +25886,7 @@ function w3NormalizeReceiptRef(v){
 function w3ExtractReceiptRef(text){
   if(!text) return null;
   var t = String(text);
-  var m = t.match(/(?:رقم\s*(?:العملية|التحويل|المرجع|الإيصال)|Transaction\s*(?:ID|No\.?)?|Reference\s*(?:No\.?|Number)?|\bRef\b|Receipt\s*(?:No\.?|Number)?)\s*[:#-]?\s*([A-Za-z0-9][A-Za-z0-9\- ]{5,19})/i);
+  var m = t.match(/(?:رقم\s*(?:العملية|التحويل|المرجع|الإيصال)|Transaction\s*(?:ID|No\.?)?|Reference\s*(?:No\.?|Number)?|\bRef\b|Receipt\s*(?:No\.?|Number)?)\s*[:#\-–—]?\s*([A-Za-z0-9][A-Za-z0-9\- ]{5,19})/i);
   if(m){
     var n = w3NormalizeReceiptRef(m[1]);
     if(n && n.length >= 6) return n;
@@ -25573,7 +25904,7 @@ function w3ExtractReceiptRef(text){
 function w3ExtractReceiptPayee(text){
   if(!text) return null;
   var t = String(text);
-  var m = t.match(/(?:إلى|المستلم|المستفيد|To|Recipient|Beneficiary)\s*[:#-]?\s*([^\n\r]{2,60})/i);
+  var m = t.match(/(?:إلى|المستلم|المستفيد|To|Recipient|Beneficiary)\s*[:#\-–—]?\s*([^\n\r]{2,60})/i);
   var name = null, number = null;
   if(m){
     var seg = m[1].trim().replace(/\s{2,}.*$/, '');
@@ -26767,6 +27098,46 @@ function openCourierReview(localId){
     + '<div class="field"><label for="oa-rev-comment">تعليقك</label><textarea id="oa-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitCourierReview(\''+o.id+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 }
+/* F32 delivery (restored) — automatic rating prompt after receipt:
+   a delivered (non-open) order shows «★ قيّم النشاط»; opening it asks
+   the server (GET /reviews/prompt) whether this order may still be
+   reviewed from its prompt (once per order — reviewSubmittedAt), then
+   submits vendorId + promptOrderId. The courier prompt above stays
+   the open-request path (orderId). */
+var RP_REVSTARS = 5;
+function paintRpRevStars(){
+  var z = document.getElementById('rp-rev-stars'); if(!z) return;
+  z.querySelectorAll('button').forEach(function(btn, i){ btn.className = (i < RP_REVSTARS) ? 'on' : ''; });
+}
+function openOrderReviewPrompt(localId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId){ toast('الطلب مش موجود.', true); return; }
+  apiGet('/reviews/prompt?orderId='+encodeURIComponent(o.serverId)).then(function(pr){
+    if(!pr || !pr.eligible){
+      toast(pr && pr.alreadyReviewedForOrder ? 'قيّمت النشاط عن الطلب ده قبل كده — شكرًا لك!' : 'التقييم مش متاح عن الطلب ده دلوقتي.', true);
+      return;
+    }
+    RP_REVSTARS = pr.currentStars || 5;
+    openModal('<h3>قيّم النشاط</h3>'
+      + '<p class="muted">وصل طلبك من «'+esc(pr.vendorName || (bizOf(o.biz)||{}).name || '')+'» — قيّم تجربتك بالنجوم.</p>'
+      + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rp-rev-stars">'
+      + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=RP_REVSTARS?'on':'')+'" onclick="RP_REVSTARS='+n+';paintRpRevStars()" aria-label="'+n+' نجوم">★</button>'; }).join('')
+      + '</span></div>'
+      + '<div class="field"><label for="rp-rev-comment">تعليقك (اختياري)</label><textarea id="rp-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="submitOrderReviewPrompt(\''+o.id+'\',\''+pr.vendorId+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نفتح التقييم.', true); });
+}
+function submitOrderReviewPrompt(localId, vendorId){
+  var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
+  if(!o || !o.serverId) return;
+  var commentEl = document.getElementById('rp-rev-comment');
+  var comment = commentEl ? commentEl.value.trim() : '';
+  var stars = Math.min(5, Math.max(1, RP_REVSTARS||5));
+  apiPost('/reviews', {vendorId: vendorId, promptOrderId: o.serverId, stars: stars, comment: comment}).then(function(){
+    closeModal(); toast('شكرًا — اتنشر تقييمك للنشاط.');
+    if(typeof w3RefreshAll === 'function') w3RefreshAll().then(function(){ render(); });
+  }).catch(function(e){ toast((e&&e.message)||'ماقدرناش ننشر التقييم.', true); });
+}
 function submitCourierReview(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
   if(!o || !o.serverId) return;
@@ -27661,7 +28032,10 @@ renderCourier = function(){
   h += '</div>';
   h += '<div class="sec-head"><h2>سجل التوصيلات</h2><span class="line"></span></div>';
   if(!done.length) h += '<div class="empty">السجل فارغ.</div>';
-  h += '<div class="grid" style="gap:10px">';
+  /* F32 (search-export) مسترجعة: بحث داخل سجل التوصيلات — النطاق شبكة
+     السجل وحدها حتى لا يصفّي المجمّع. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-courier-hist-q">بحث داخل سجل التوصيلات</label><input id="w45-courier-hist-q" placeholder="ابحث برقم الطلب أو اسم العميل أو النشاط…" oninput="w45FilterCards(this, \'.row-card\', \'#w3-history-grid\')" /></div></section>';
+  h += '<div class="grid" id="w3-history-grid" style="gap:10px">';
   done.forEach(function(d){
     h += '<div class="card row-card"><div class="grow"><b>توصيلة طلب — '+esc(w4DeliveryCustomerName(d))+'</b> '+w3DeliveryPill(d.status)+'<br /><span class="small muted">'+esc(d.vendorName||d.pickupAddress||'')+' ← '+esc(d.deliveryAddress||'')+((d.deliveryPhone || d.customerPhone) ? ' — هاتف التواصل: <b dir="ltr">'+esc(d.deliveryPhone || d.customerPhone)+'</b>' : '')+'</span><br /><span class="muted small">الطلب '+esc(d.orderNumber||'')+' — قيمة الطلب '+egp(deliveryPayable(d))+' — أجر التوصيل (كاش عند التسليم) '+egp(Number(d.fee||0))+'</span>'
       /* شات الطلب: التوصيلة المنتهية تبقى محادثتها للقراءة بس
@@ -29070,10 +29444,54 @@ function w4SyncAudit(){
      تدقيق، فتُعلَّم المزامنة منتهية بقائمة فارغة؛ وإلا بقي W4.audit فارغًا
      للأبد وركلة adminLog لا تنتهي فتجمّد الصفحة عند أي موظف. */
   if(!w4IsOwner()){ W4.audit = []; return Promise.resolve(); }
-  return apiGet('/admin/audit-log?limit=100').then(function(list){
+  /* F32 (search-export) مسترجعة: الصفحة الأولى (100) + بحث الخادم q —
+     كان السجل يُجلب بلا بحث ويُقطع صامتًا. */
+  var q = '';
+  try{
+    var parts = [];
+    if(W4._auditQ) parts.push('q=' + encodeURIComponent(W4._auditQ));
+    parts.push('limit=100');
+    q = '?' + parts.join('&');
+  }catch(e){ q = '?limit=100'; }
+  return apiGet('/admin/audit-log' + q).then(function(list){
     W4.audit = Array.isArray(list) ? list : [];
+    W4._auditHasMore = (W4.audit.length === 100);
     return W4.audit;
-  }).catch(function(e){ W4.audit = []; w4LogErr('audit', e); return []; });
+  }).catch(function(e){ W4.audit = []; W4._auditHasMore = false; w4LogErr('audit', e); return []; });
+}
+/* F32 (search-export) مسترجعة: «عرض سجلات أقدم» — الصفحة التالية بمؤشر
+   (createdAt,id) من آخر صف معروض، تُلحق بلا تكرار (المعرّف). */
+function w4LoadMoreAudit(){
+  if(!W4._auditHasMore || W4._auditLoadingMore) return Promise.resolve();
+  var last = null;
+  try{ last = (W4.audit || [])[(W4.audit || []).length - 1] || null; }catch(e){}
+  if(!last || !last.createdAt) return Promise.resolve();
+  W4._auditLoadingMore = true;
+  var url = '/admin/audit-log?limit=100&before=' + encodeURIComponent(last.createdAt) + '&beforeId=' + encodeURIComponent(last.id || '');
+  if(W4._auditQ) url += '&q=' + encodeURIComponent(W4._auditQ);
+  return apiGet(url).then(function(list){
+    W4._auditLoadingMore = false;
+    var rows = Array.isArray(list) ? list : [];
+    var seen = {};
+    (W4.audit || []).forEach(function(a){ if(a && a.id) seen[a.id] = true; });
+    rows.forEach(function(r){ if(r && r.id && !seen[r.id]){ seen[r.id] = true; W4.audit.push(r); } });
+    W4._auditHasMore = (rows.length === 100);
+    try{ render(); }catch(e){}
+    return W4.audit;
+  }).catch(function(){ W4._auditLoadingMore = false; return W4.audit; });
+}
+/* F32 مسترجعة: بحث الخادم في سجل التدقيق — يُسجَّل النص في سجل
+   الاستعلامات المشترك (__w45q) فيبقى بعد إعادة الرسم، ويُعاد جلب
+   الصفحة الأولى بعد مهلة قصيرة. */
+var __w4AuditSearchTimer = null;
+function w4AuditSearch(inputEl){
+  var v = (inputEl && inputEl.value ? inputEl.value : '').trim();
+  try{ window.__w45q = window.__w45q || {}; if(inputEl && inputEl.id) window.__w45q[inputEl.id] = (inputEl.value || ''); }catch(e){}
+  W4._auditQ = v;
+  if(__w4AuditSearchTimer) clearTimeout(__w4AuditSearchTimer);
+  __w4AuditSearchTimer = setTimeout(function(){
+    w4SyncAudit().then(function(){ try{ render(); }catch(e){} });
+  }, 400);
 }
 /* R19 (P19-2): هل يحمل الفاعل صلاحية التقارير من الخادم (admin.reports)؟
    المالك دائمًا؛ وفي وضع «تصرّف كموظف» تُقرأ صلاحيات الدور المُنتحَل؛ وفي
@@ -30178,7 +30596,11 @@ adminLog = function(){
     return '<p class="muted" style="margin-top:0">سجل تدقيق المنصة: كل إجراء مهم (اعتماد نشاط، شروط، اعتماد مسؤول توصيل، إنشاء موظف، دفع كاش، تمديد سماح…) يُسجَّل هنا مع وقته.</p><div class="empty">جاري تحميل سجل التدقيق من المنصة…</div>';
   }
   var h = '<p class="muted" style="margin-top:0">سجل تدقيق المنصة (قراءة بس): كل إجراء مهم يُسجَّل هنا مع وقته وفاعله — ماينفعش تعديله أو مسحه من الواجهة.</p>'
-    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green btn-sm" onclick="w4SyncAudit().then(function(){render();})">تحديث السجل</button></div>'
+    /* F32 (search-export) مسترجعة: بحث الخادم (الإجراء/الفاعل/المورد) +
+       ترقيم — كان السجل بلا بحث ويُقطع صامتًا. */
+    + '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-audit-q">بحث داخل سجل التدقيق</label><input id="w45-audit-q" value="' + esc((typeof W4 !== 'undefined' && W4 && W4._auditQ) || '') + '" placeholder="ابحث بالإجراء أو اسم الفاعل أو المورد…" oninput="w4AuditSearch(this)" /></div></section>'
+    + '<div class="form-actions" style="margin-bottom:12px"><button class="btn btn-green btn-sm" onclick="w4SyncAudit().then(function(){render();})">تحديث السجل</button>' + ((typeof W4 !== 'undefined' && W4 && W4._auditHasMore) ? ' <button class="btn btn-ghost btn-sm" onclick="w4LoadMoreAudit()">عرض سجلات أقدم</button>' : '') + '</div>'
+    + '<p class="small muted" style="margin:0 0 10px">المعروض: ' + fmt(W4.audit.length) + ' سجل' + (W4._auditQ ? ' — بحث: «' + esc(W4._auditQ) + '»' : '') + (W4._auditHasMore ? ' — توجد سجلات أقدم' : '') + '</p>'
     + '<section class="card" style="padding:8px 18px"><div class="log-list">';
   if(!W4.audit.length) h += '<div class="empty" style="border:0">لا توجد عمليات مسجلة بعد.</div>';
   W4.audit.forEach(function(a){
@@ -30884,6 +31306,7 @@ adminSettings = function(){
     + '<p class="small muted" style="margin:0 0 12px">بيانات الدفع الخاصة بك أنت (مالك المنصة) — التي يحوّل إليها أصحاب الأنشطة الاشتراكات والعمولات. بتظهر في شاشة دفع الاشتراك عند صاحب النشاط بس، ولا تظهر لأي مستخدم عادي. اترك أي حقل فارغ لو ماعندكش الحساب ده.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="w4-opd-bank">رقم الحساب البنكي</label><input id="w4-opd-bank" dir="ltr" value="'+esc(typeof opd.bankAccount === 'string' ? opd.bankAccount : '')+'" /></div>'
+    + '<div class="field"><label for="w4-opd-bank-name">اسم البنك</label><input id="w4-opd-bank-name" value="'+esc(typeof opd.bankName === 'string' ? opd.bankName : '')+'" placeholder="مثال: البنك الأهلي المصري" /></div>'
     + '<div class="field"><label for="w4-opd-insta">إنستاباي (رقم الهاتف أو اسم الحساب)</label><input id="w4-opd-insta" dir="ltr" value="'+esc(typeof opd.instapay === 'string' ? opd.instapay : '')+'" /></div>'
     + '<div class="field"><label for="w4-opd-voda">محفظة فودافون كاش</label><input id="w4-opd-voda" dir="ltr" value="'+esc(typeof opdW.vodafone === 'string' ? opdW.vodafone : '')+'" /></div>'
     + '<div class="field"><label for="w4-opd-etis">محفظة اتصالات كاش</label><input id="w4-opd-etis" dir="ltr" value="'+esc(typeof opdW.etisalat === 'string' ? opdW.etisalat : '')+'" /></div>'
@@ -30959,10 +31382,9 @@ function w4SaveFee(feeId){
 function w4SaveOwnerPay(){
   if(guardOwnerOnly('تعديل بيانات استلام الاشتراكات والعمولات')) return;
   var v = function(id){ var el = document.getElementById(id); return el ? el.value.trim() : ''; };
-  /* F20 (role-audit): نموذج الإعدادات بلا حقل «البنك» — احتفظ باسم البنك
-     المحفوظ سابقًا وإلا مسحه الحفظ من الإعدادات. */
-  var __prev = (typeof W4_OWNER_PAY_DETAILS === 'object' && W4_OWNER_PAY_DETAILS) || ((W4.config && W4.config.owner_payment_details) || {});
-  var val = {bankAccount: v('w4-opd-bank'), bankName: (typeof __prev.bankName === 'string' ? __prev.bankName : ''), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
+  /* F32 payments-deep: نموذج الإعدادات فيه حقل «اسم البنك» زي تبويب
+     الاشتراكات — الحفظ يقرأه بدل ما يحتفظ بالقيمة القديمة. */
+  var val = {bankAccount: v('w4-opd-bank'), bankName: v('w4-opd-bank-name'), wallets: {vodafone: v('w4-opd-voda'), etisalat: v('w4-opd-etis'), orange: v('w4-opd-orange')}, instapay: v('w4-opd-insta')};
   apiPost('/admin/config', {key: 'owner_payment_details', value: val}).then(function(){
     /* F20: الحفظ من الإعدادات يجب أن ينعكس في تبويب الاشتراكات ونافذة
        دفع التاجر أيضًا — أسقط نسخهما المخزنة. */
@@ -33117,6 +33539,8 @@ function w4DirSearch(showAll){
     /* R38: نفس فئة R37-U2 — احذف مسودة R15 للاستعلام وإلا أعاد أول
        رسم لاحق حقن النص القديم في الصندوق بينما النتائج «عرض الكل». */
     if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['w4-dir-q']);
+    /* F32 مسترجعة: تصفير حالة ترقيم البحث مع «عرض الكل». */
+    try{ if(typeof W4 !== 'undefined' && W4){ W4._dirTerm = ''; W4._dirOffset = 0; W4._dirHasMore = false; W4._dirResults = []; } }catch(e){}
     return;
   }
   var term = ((document.getElementById('w4-dir-q') || {}).value || '').trim();
@@ -33127,18 +33551,36 @@ function w4DirSearch(showAll){
      فيضيّق نتائج البحث بدل توسيعها؛ فارغ = بلا قيد تاريخي. */
   var w4From = ((document.getElementById('w4-dir-from') || {}).value || '').trim();
   var w4To = ((document.getElementById('w4-dir-to') || {}).value || '').trim();
-  var w4Url = '/admin/users/search?q=' + encodeURIComponent(term)
-    + (w4From ? '&from=' + encodeURIComponent(w4From) : '')
-    + (w4To ? '&to=' + encodeURIComponent(w4To) : '');
+  /* F32 (search-export) مسترجعة: ترقيم البحث — كان أول 50 نتيجة بس
+     بلا إشارة لوجود المزيد. */
+  try{ if(typeof W4 !== 'undefined' && W4){ W4._dirTerm = term; W4._dirFrom = w4From; W4._dirTo = w4To; W4._dirOffset = 0; W4._dirResults = []; } }catch(e){}
+  w4DirFetchPage();
+}
+/* F32 مسترجعة: صفحة واحدة من بحث الدليل (50) تُلحق بالنتائج بلا
+   تكرار؛ hasMore = الصفحة كاملة. */
+function w4DirFetchPage(){
+  var box = document.getElementById('w4-dir-results');
+  var term = (typeof W4 !== 'undefined' && W4 && W4._dirTerm) || '';
+  if(term.length < 2) return;
+  var w4Url = '/admin/users/search?q=' + encodeURIComponent(term) + '&limit=50&offset=' + ((typeof W4 !== 'undefined' && W4 && W4._dirOffset) || 0)
+    + ((typeof W4 !== 'undefined' && W4 && W4._dirFrom) ? '&from=' + encodeURIComponent(W4._dirFrom) : '')
+    + ((typeof W4 !== 'undefined' && W4 && W4._dirTo) ? '&to=' + encodeURIComponent(W4._dirTo) : '');
   apiGet(w4Url).then(function(list){
     var arr = Array.isArray(list) ? list : [];
     try{ if(typeof W4 !== 'undefined' && W4){ if(!W4.users) W4.users = {}; arr.forEach(function(u){ if(u && u.id) W4.users[u.id] = u; }); } }catch(e){}
     if(!box) return;
-    box.innerHTML = arr.length
-      ? '<p class="small muted" style="margin:0 0 8px">' + arr.length + ' نتيجة لـ «' + esc(term) + '».</p>' + arr.map(function(u){ return w4DirRowHTML(u); }).join('')
+    var seen = {};
+    (W4._dirResults || []).forEach(function(u){ if(u && u.id) seen[u.id] = true; });
+    arr.forEach(function(u){ if(u && u.id && !seen[u.id]){ seen[u.id] = true; W4._dirResults.push(u); } });
+    W4._dirOffset = (W4._dirOffset || 0) + arr.length;
+    W4._dirHasMore = (arr.length === 50);
+    var res = W4._dirResults || [];
+    box.innerHTML = res.length
+      ? '<p class="small muted" style="margin:0 0 8px">' + res.length + ' نتيجة لـ «' + esc(term) + '»' + (W4._dirHasMore ? ' — توجد نتائج أكثر' : '') + '.</p>' + res.map(function(u){ return w4DirRowHTML(u); }).join('') + (W4._dirHasMore ? '<div class="form-actions"><button class="btn btn-ghost btn-sm" onclick="w4DirMore()">عرض المزيد</button></div>' : '')
       : '<p class="small muted">لا توجد نتائج مطابقة لـ «' + esc(term) + '».</p>';
   }).catch(function(e){ w4Err(e); });
 }
+function w4DirMore(){ w4DirFetchPage(); }
 function w4DirBaseRoleAr(role){
   if(role === 'admin') return 'مالك المنصة';
   if(role === 'vendor') return 'صاحب نشاط';
@@ -41227,16 +41669,45 @@ function w4LoadOwnerDeliveries(force){
   return apiGet('/deliveries').then(function(l){ W4.ownerDeliveries = Array.isArray(l)?l:[]; W4.ownerDeliveriesAt = Date.now(); return W4.ownerDeliveries; })
     .catch(function(){ return W4.ownerDeliveries || []; });
 }
+/* F32 (search-export) مسترجعة: بحث الخادم في الجرس — حرفان فأكثر
+   يطلقان GET /notifications?q=… (الخادم يطبّق التطبيع العربي)؛
+   النتائج في W4.notifsSearch وحدها فلا تُمسّ W4.notifs ولا عدّاد
+   غير المقروء. أقل من حرفين يعيد القائمة العادية. (المستدعي في
+   نافذة الإشعارات كان موجودًا والتعريفان ضائعين — البحث كان مكسورًا.) */
+var __w45BellTimer = null;
+function w45BellSearch(inputEl){
+  var v = (inputEl && inputEl.value ? inputEl.value : '');
+  try{ window.__w45q = window.__w45q || {}; if(inputEl && inputEl.id) window.__w45q[inputEl.id] = v; }catch(e){}
+  if(typeof W4 !== 'undefined' && W4) W4._bellSearchQ = v.trim();
+  if(__w45BellTimer) clearTimeout(__w45BellTimer);
+  __w45BellTimer = setTimeout(function(){
+    var q = (typeof W4 !== 'undefined' && W4) ? (W4._bellSearchQ || '') : '';
+    if(q.length < 2){ if(typeof W4 !== 'undefined' && W4) W4.notifsSearch = null; try{ w4OpenNotificationsModal(); }catch(e){} return; }
+    apiGet('/notifications?q=' + encodeURIComponent(q) + '&limit=100').then(function(list){
+      var rows = Array.isArray(list) ? list : [];
+      var mapFn = (typeof w7MapNotif === 'function') ? w7MapNotif : function(r){ return r; };
+      if(typeof W4 !== 'undefined' && W4) W4.notifsSearch = rows.map(mapFn);
+      try{ w4OpenNotificationsModal(); }catch(e){}
+    }).catch(function(){ if(typeof W4 !== 'undefined' && W4) W4.notifsSearch = []; try{ w4OpenNotificationsModal(); }catch(e){} });
+  }, 400);
+}
+function w45BellClearSearch(){
+  if(typeof W4 !== 'undefined' && W4){ W4._bellSearchQ = ''; W4.notifsSearch = null; }
+  try{ if(window.__w45q) delete window.__w45q['w45-bell-q']; }catch(e){}
+  try{ w4OpenNotificationsModal(); }catch(e){}
+}
 /* R18 (bell cap): تحميل صفحات أقدم من الإشعارات — إلحاق بلا تكرار. */
 function w4LoadMoreNotifs(){
   if(!W4._notifsHasMore || W4._notifsLoadingMore) return Promise.resolve();
-  var oldest = null;
+  var oldest = null, oldestId = null;
   try{
-    (W4.notifs || []).forEach(function(n){ var t = (n.server && n.server.createdAt) || n.createdAt || ''; if(t && (!oldest || t < oldest)) oldest = t; });
+    (W4.notifs || []).forEach(function(n){ var t = (n.server && n.server.createdAt) || n.createdAt || ''; if(t && (!oldest || t < oldest)){ oldest = t; oldestId = n.id; } else if(t && oldest && t === oldest && n.id && (!oldestId || n.id < oldestId)){ oldestId = n.id; } });
   }catch(e){}
   if(!oldest) return Promise.resolve();
   W4._notifsLoadingMore = true;
-  return apiGet('/notifications?before=' + encodeURIComponent(oldest) + '&limit=50').then(function(list){
+  /* F32 مسترجعة: beforeId مع before — مؤشر (createdAt,id) كامل؛ بدونه
+     كانت الصفوف المتشاركة في نفس createdAt تُتخطّى بين الصفحات. */
+  return apiGet('/notifications?before=' + encodeURIComponent(oldest) + '&beforeId=' + encodeURIComponent(oldestId || '') + '&limit=50').then(function(list){
     W4._notifsLoadingMore = false;
     var rows = Array.isArray(list) ? list : [];
     var seen = {};
@@ -42432,6 +42903,7 @@ function wfinLoad(view, force){
   var p = apiGet('/finance/report' + wfinQS(st)).then(function(d){
     if(mySeq !== st._seq) return st.data;
     st.data = d || null; st.loading = false;
+    __wfinApprPage = 0; /* F32 مسترجعة: صفحة الاعتمادات تُصفَّر مع التقرير الجديد. */
     if(!st.data) st.err = 'empty';
     /* تكاليف المنصة + دفتر العمليات — للمالك/الموظف بس؛ فشلهما لا
        يمنع التقرير (يُعرض التقرير بلا هذين القسمين). قائمة الدخل
@@ -42440,7 +42912,7 @@ function wfinLoad(view, force){
       apiGet('/finance/costs').then(function(c){ st.costs = Array.isArray(c) ? c : (c && c.items) || []; try{ render(); }catch(e){} }).catch(function(){ st.costsErr = true; });
     }
     if(view === 'owner' || view === 'employee'){
-      apiGet('/finance/ledger' + wfinQS(st)).then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; st.ledgerTotal = Array.isArray(l) ? l.length : (l && typeof l.total === 'number' ? l.total : st.ledger.length); st.ledgerTruncated = !!(l && l.truncated); try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
+      apiGet('/finance/ledger' + wfinQS(st)).then(function(l){ st.ledger = Array.isArray(l) ? l : (l && l.items) || []; st.ledgerTotal = Array.isArray(l) ? l.length : (l && typeof l.total === 'number' ? l.total : st.ledger.length); st.ledgerTruncated = !!(l && l.truncated); st.ledgerOffset = st.ledger.length; try{ render(); }catch(e){} }).catch(function(){ st.ledgerErr = true; });
     }
     wfinRerender(view);
     return st.data;
@@ -42696,13 +43168,17 @@ function wfinLinesTableHTML(lines, opts){
     /* Fix round 2 (F9/35-vs-50) — «المبلغ» الواحد كان يجمع البضاعة
        + رسم التوصيل (35 + 15 = 50) بلا تفصيل، فيختلف عن مبلغ
        الطلب على صفحة العميل (35). الآن الأعمدة الثلاثة ظاهرة:
-       البضاعة + التوصيل = الإجمالي. */
-    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
+       البضاعة + التوصيل = الإجمالي.
+       Fix round 32 (orders-deep) — بلا عمود خصم لم تكن الأعمدة
+       تتطابق لطلب بكوبون: البضاعة (قبل الخصم) + التوصيل ≠ الإجمالي
+       (بعد الخصم). عمود «خصم» يفصّلها: البضاعة − الخصم + التوصيل
+       = الإجمالي. */
+    + '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>رقم الطلب/الحجز</th><th>الصنف</th>' + (opts.hideVendor ? '' : '<th>النشاط</th>') + (opts.hideCustomer ? '' : '<th>من / إلى</th>') + '<th>الكمية</th><th>البضاعة</th><th>خصم</th><th>التوصيل</th><th>الإجمالي</th>' + (opts.showFee ? '<th>أجر التوصيل</th>' : '') + '<th>الحالة</th><th>المسار</th><th>مدفوع</th><th>مورَّد</th><th>معلّق</th><th>مسترد</th></tr></thead><tbody>';
   shown.forEach(function(l){
     h += '<tr><td>' + esc((l.date || '') + (l.time ? ' ' + l.time : '')) + '</td><td><b>' + ltr(l.no || '—') + '</b></td><td>' + esc(l.item || '—') + '</td>'
       + (opts.hideVendor ? '' : '<td>' + esc(l.vendorName || '—') + '</td>')
       + (opts.hideCustomer ? '' : '<td>' + esc((opts.vendorView ? (l.customerName || '') : (l.customerName || l.vendorName || ''))) + (l.customerPhone ? '<br /><span class="small muted" dir="ltr">' + esc(l.customerPhone) + '</span>' : '') + '</td>')
-      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
+      + '<td>' + (l.quantity != null ? fmt(l.quantity) : '—') + '</td><td>' + egp(Number(l.itemsAmount != null ? l.itemsAmount : l.amount || 0)) + '</td><td>' + egp(Number(l.discount || 0)) + (l.couponCode ? ' <span class="small muted">(' + esc(l.couponCode) + ')</span>' : '') + '</td><td>' + egp(Number(l.deliveryFee || 0)) + '</td><td><b>' + egp(Number(l.amount || 0)) + '</b></td>' + (opts.showFee ? '<td><b>' + egp(Number(l.deliveryFee || 0)) + '</b></td>' : '') + '<td>' + esc(l.status || '—') + '</td><td>' + esc(wfinBucketAr(l.bucket)) + '</td>'
       + '<td>' + egp(Number(l.paid || 0)) + wfinSplitSub(l.paidOnline, l.paidCash) + '</td><td>' + egp(Number(l.supplied || 0)) + '</td><td>' + egp(Number(l.hold || 0)) + wfinSplitSub(l.holdOnline, l.holdCash) + '</td><td>' + egp(Number(l.refunded || 0)) + '</td></tr>';
   });
   h += '</tbody></table></div>';
@@ -42771,14 +43247,29 @@ function wfinByProductHTML(rows){
   h += '<tr><td><b>الإجمالي</b></td><td></td><td><b>' + fmt(ts) + '</b></td><td><b>' + egp(ta) + '</b></td></tr>';
   return h + '</tbody></table></div>';
 }
+/* F32 (search-export) مسترجعة: ترقيم الاعتمادات على الشاشة — 50 صفًا
+   للصفحة؛ الصفحة تُصفَّر مع كل تحميل تقرير جديد (wfinLoad).
+   التصدير يبقى كاملًا (بلوك الاعتمادات في report.csv الخادمي). */
+var __wfinApprPage = 0;
+function wfinApprPage(n){
+  __wfinApprPage = Math.max(0, n || 0);
+  try{ render(); }catch(e){}
+}
 function wfinApprovalsHTML(approvals){
   var h = '<div class="sec-head"><h2>اعتمادات الموظفين — مَن وافق ومتى</h2><span class="line"></span></div>';
   if(!approvals || !approvals.length) return h + '<div class="empty">لا توجد اعتمادات مسجلة في هذه الفترة.</div>';
+  var pageSize = 50;
+  var pages = Math.max(1, Math.ceil(approvals.length / pageSize));
+  if(__wfinApprPage >= pages) __wfinApprPage = pages - 1;
+  var page = approvals.slice(__wfinApprPage * pageSize, (__wfinApprPage + 1) * pageSize);
+  h += '<p class="small muted" style="margin:0 0 8px">المعروض: ' + fmt(approvals.length) + ' اعتماد — صفحة ' + fmt(__wfinApprPage + 1) + ' من ' + fmt(pages) + '</p>';
   h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>الوقت</th><th>الموظف</th><th>الدور</th><th>الإجراء</th><th>المورد</th></tr></thead><tbody>';
-  approvals.forEach(function(a){
+  page.forEach(function(a){
     h += '<tr><td>' + esc(a.time ? w3FmtCairo(a.time) : '—') + '</td><td><b>' + esc(a.actorName || '—') + '</b></td><td>' + esc(a.actorRole || '—') + '</td><td>' + esc(a.action || '—') + '</td><td>' + esc(a.resourceName || '') + '</td></tr>';
   });
-  return h + '</tbody></table></div>';
+  h += '</tbody></table></div>';
+  if(pages > 1) h += '<div class="form-actions" style="margin-top:10px">' + (__wfinApprPage > 0 ? '<button class="btn btn-ghost btn-sm" onclick="wfinApprPage(' + (__wfinApprPage - 1) + ')">السابق</button>' : '') + (__wfinApprPage < pages - 1 ? '<button class="btn btn-ghost btn-sm" onclick="wfinApprPage(' + (__wfinApprPage + 1) + ')">التالي</button>' : '') + '</div>';
+  return h;
 }
 function wfinCostsByCategoryHTML(rows){
   /* تفصيلة بند «التكاليف» حسب فئة المصروف (مصروفات الشركة 2026-12-08):
@@ -42839,14 +43330,39 @@ function wfinLedgerHTML(view){
   if(!st.ledger.length) return h + '<div class="empty">لا توجد حركات مالية في هذه الفترة.</div>';
   /* شريحة استكمال التقارير المالية: الدفتر مقطوع عند 500 صف على
      الخادم — نُظهر «عرض X من Y» بدل اختفاء الأقدم صامتًا. */
-  if(st.ledgerTruncated) h += '<p class="small muted" style="margin:0 0 8px">عرض ' + fmt(st.ledger.length) + ' من أصل ' + fmt(st.ledgerTotal) + ' عملية — ضيّق الفترة لعرض الحركات الأقدم.</p>';
+  if(st.ledgerTruncated) h += '<p class="small muted" style="margin:0 0 8px">عرض ' + fmt(st.ledger.length) + ' من أصل ' + fmt(st.ledgerTotal) + ' عملية — توجد حركات أقدم.</p>';
   /* زر تصدير الدفتر: يظهر بس حين حُمّل الدفتر فعلًا — لا زر بلا بيانات. */
   h += '<div class="form-actions" style="margin-bottom:10px"><button class="btn btn-green btn-sm" onclick="wfinExportLedger(\'' + view + '\')">تصدير الدفتر كملف CSV</button></div>';
   h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ والوقت</th><th>النوع</th><th>البيان</th><th>المبلغ</th><th>الاتجاه</th><th>المرجع</th></tr></thead><tbody>';
   st.ledger.forEach(function(e){
     h += '<tr><td>' + esc((e.date || '') + (e.time ? ' ' + e.time : '')) + '</td><td>' + esc(e.kind || '—') + '</td><td>' + esc(e.label || '—') + '</td><td><b>' + egp(Number(e.amount || 0)) + '</b></td><td>' + (e.direction === 'out' ? 'خارج' : 'داخل') + '</td><td>' + esc(e.ref || '') + '</td></tr>';
   });
-  return h + '</tbody></table></div>';
+  h += '</tbody></table></div>';
+  /* F32 (search-export) مسترجعة: «عرض حركات أقدم» — الصفحة التالية من
+     الدفتر تُلحق بلا تكرار (كان الأقدم يختفي عند سقف 500). */
+  if(st.ledgerTruncated) h += '<div class="form-actions" style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="wfinLoadLedgerMore(\'' + view + '\')">عرض حركات أقدم</button></div>';
+  return h;
+}
+/* F32 مسترجعة: الصفحة التالية من الدفتر (offset متتبَّع منفصلًا عن
+   طول المعروض حتى لا يعلق الترقيم لو تكررت صفوف بين الصفحات)،
+   مكيّفة مع رد الخادم الحالي {items,total,truncated} وسقف صفحة 500. */
+function wfinLoadLedgerMore(view){
+  var st = wfinState(view);
+  if(!st.ledger || st.ledgerLoadingMore || !st.ledgerTruncated) return;
+  st.ledgerLoadingMore = true;
+  var qs = wfinQS(st);
+  var offset = (typeof st.ledgerOffset === 'number') ? st.ledgerOffset : st.ledger.length;
+  apiGet('/finance/ledger' + qs + (qs ? '&' : '?') + 'limit=500&offset=' + offset).then(function(l){
+    st.ledgerLoadingMore = false;
+    var rows = Array.isArray(l) ? l : (l && l.items) || [];
+    var seen = {};
+    st.ledger.forEach(function(r){ if(r && r.id) seen[r.id] = true; });
+    rows.forEach(function(r){ if(r && r.id && !seen[r.id]){ seen[r.id] = true; st.ledger.push(r); } });
+    st.ledgerOffset = offset + rows.length;
+    if(l && typeof l.total === 'number') st.ledgerTotal = l.total;
+    st.ledgerTruncated = Array.isArray(l) ? (rows.length === 500) : !!(l && l.truncated);
+    try{ render(); }catch(e){}
+  }).catch(function(){ st.ledgerLoadingMore = false; });
 }
 /* التقرير الكامل لأي نطاق: المالك/الموظف (فلاتر + شخص + تكاليف + دفتر +
    اعتمادات) أو العميل/صاحب النشاط/المندوب (فلاتر التاريخ بس — الخادم
@@ -43114,7 +43630,10 @@ function wfinCourierTasksHTML(){
     + '<button class="tab-btn' + (f === 'done' ? ' active' : '') + '" onclick="WFIN_COURIER_FILTER=\'done\';render()">مكتملة (' + mine.filter(function(d){ return d.status === 'delivered'; }).length + ')</button>'
     + '</div>';
   if(!list.length) return h + '<div class="empty">لا توجد مهام في هذا الفلتر بعد.</div>';
-  h += '<div class="grid" style="gap:10px">';
+  /* F32 (search-export) مسترجعة: بحث داخل «مهامي» — برقم الطلب أو اسم
+     العميل؛ النطاق شبكة المهام وحدها. */
+  h += '<section class="card form-card" style="margin-bottom:12px"><div class="field" style="margin:0"><label for="w45-mytasks-q">بحث داخل مهامي</label><input id="w45-mytasks-q" placeholder="ابحث برقم الطلب أو اسم العميل…" oninput="w45FilterCards(this, \'.row-card\', \'#wfin-mytasks-grid\')" /></div></section>';
+  h += '<div class="grid" id="wfin-mytasks-grid" style="gap:10px">';
   list.forEach(function(d){
     h += '<div class="card row-card"><div class="grow"><b class="t">توصيلة طلب — ' + esc(w4DeliveryCustomerName(d)) + '</b> ' + w3DeliveryPill(d.status) + '<br />'
       + '<span>استلام من: ' + esc(d.vendorName || d.pickupAddress || '') + '</span><br />'
