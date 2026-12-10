@@ -141,10 +141,13 @@ export function buildActivationPackage(input: {
   const webhookUrl = base + '/whatsapp/webhook';
   const numberOk = isEgyptianMobile(input.senderNumber);
   const activationKind = input.appId ? 'embedded-signup' : 'manager';
+  // عودة الـ Embedded Signup: مسار عام في وحدة الـ webhook
+  // (GET /whatsapp/embedded-signup-return) — بلا حراس، لأن Meta يعيد
+  // توجيه المتصفح إليه بلا توكن.
   const activationUrl = input.appId
     ? 'https://www.facebook.com/' + WHATSAPP_GRAPH_VERSION + '/dialog/oauth'
       + '?client_id=' + encodeURIComponent(input.appId)
-      + '&redirect_uri=' + encodeURIComponent(base + '/admin/whatsapp/embedded-signup-return')
+      + '&redirect_uri=' + encodeURIComponent(base + '/whatsapp/embedded-signup-return')
       + '&scope=whatsapp_business_management,whatsapp_business_messaging'
       + '&response_type=code&state=whatsapp-activation'
     : WHATSAPP_MANAGER_URL;
