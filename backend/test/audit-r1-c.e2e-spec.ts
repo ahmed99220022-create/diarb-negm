@@ -848,9 +848,11 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect([200, 201]).toContain(ok.status);
   });
 
-  it('I2 — bank holder name NEVER leaks to customers; owner sees full details', async () => {
-    // R35: a stranger gets method NAMES only — the customer needs a LIVE
-    // order with the vendor to see the numbers (bank + account, never holder).
+  it('I2 — bank holder hidden from strangers, visible to paying customer (idea3); owner sees full details', async () => {
+    // R35 + idea3 (Ahmed 2026-12-10): a stranger gets method NAMES only —
+    // the customer needs a LIVE order with the vendor to see the numbers,
+    // and then also the account-holder name (he writes its first two names
+    // on the transfer).
     const { vendor, product } = await makeOrderingVendor('shops', { amountMonthly: 0, price: 200 });
     const tok = vendor.ownerToken;
     const saved = await req('PATCH', `/vendors/${vendor.id}/payment-details`, tok, {
@@ -862,16 +864,17 @@ describe('Audit R1 team C — sections 11-15', () => {
     const stranger = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
     expect(stranger.status).toBe(200);
     expect(JSON.stringify(stranger.body)).not.toMatch(new RegExp(BANK_NO));
+    expect(JSON.stringify(stranger.body)).not.toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     const order = await makeOrder(vendor.id, product.id, 'bank_transfer');
     const live = await req('GET', `/vendors/${vendor.id}/payment-methods`, customer.token);
     expect(live.status).toBe(200);
-    const raw = JSON.stringify(live.body);
-    expect(raw).not.toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    // Live-order customer DOES see bank name + account number (needed to pay).
+    // Live-order (paying) customer DOES see bank name + account number +
+    // holder name (idea3 — needed to pay and write the holder's name).
     const detail = (live.body.details as any[]).find((d: any) => d.method === 'bank_transfer');
     expect(detail).toBeTruthy();
     expect(detail.value).toBe(BANK_NO);
     expect(detail.bankName).toBe(BANK_NAME);
+    expect(detail.bankAccountName).toBe(HOLDER);
     const owner = await req('GET', `/vendors/${vendor.id}/payment-methods`, tok);
     expect(owner.status).toBe(200);
     expect(JSON.stringify(owner.body)).toMatch(new RegExp(HOLDER.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
