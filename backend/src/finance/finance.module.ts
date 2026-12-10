@@ -21,7 +21,7 @@ import {
   User, Courier, Delivery, AuditLog, AppConfig, PlatformCost,
   DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, ReceivableAlert, Notification, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
-  EmployeeCommissionRate,
+  EmployeeCommissionRate, VendorTeamMember,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
@@ -439,10 +439,25 @@ export class FinanceService {
       return { kind: 'all', vendorIds: null, customerId: null, courierId: null, isOwnerLike: true };
     }
     // التاجر: أنشطته هو فقط (أي حالة — حتى الموقوف يرى تقاريره).
+    // R1-D201/D303: موظف التاجر صاحب payments.view في صف فريق
+    // نشط يرى نطاق النشاط المخوّل نفسه (لا نطاق عميل أصفار) —
+    // عند تاجرين يرى المخوّل فقط، والاختيار الآمن عبر
+    // personType=vendor&personId= (التقرير/CSV) أو vendorId=
+    // (vendor-account) وكلاهما يرفض غير المخوّل 403. بلا
+    // payments.view لا أرقام نشاط إطلاقًا (يفضل عميلًا ببياناته).
+    // النطاق الواحد هنا يوحد report/vendor-account/ledger/
+    // receivables وتصدير CSV المشتق منها.
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
-    if (mine.length) {
+    const teamRows = await this.ds.getRepository(VendorTeamMember).find({
+      where: { userId: user.id, status: 'active' },
+    });
+    const teamVendorIds = teamRows
+      .filter((r) => Array.isArray(r.permissions) && r.permissions.includes('payments.view'))
+      .map((r) => r.vendorId);
+    const vendorIds = [...new Set([...mine.map((v) => v.id), ...teamVendorIds])];
+    if (vendorIds.length) {
       return {
-        kind: 'vendor', vendorIds: mine.map((v) => v.id),
+        kind: 'vendor', vendorIds,
         customerId: null, courierId: null, isOwnerLike: false,
       };
     }
@@ -4030,7 +4045,7 @@ export class FinanceController {
     DeliveryCompany, DeliveryCompanyPayment, ExpenseCategory, Subscription,
     PlanPriceHistory, Settlement, Employee, ReceivableAlert, Notification, Budget,
     RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert, RoleEntity,
-    EmployeeCommissionRate,
+    EmployeeCommissionRate, VendorTeamMember,
   ])],
   providers: [FinanceService],
   controllers: [FinanceController],

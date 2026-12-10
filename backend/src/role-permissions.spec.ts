@@ -6,6 +6,7 @@ import {
   dashboardCounterVisibility, mergeRolePermissionsFromMap,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
 } from './role-permissions';
+import { ADMIN_PERMISSIONS, TEAM_GRANTABLE_PERMISSIONS } from './rbac';
 
 describe('role permissions — map to code array', () => {
   it('r/w/a/d/m ticks expand to the documented codes', () => {
@@ -248,6 +249,19 @@ describe('role permissions — R35 whitelist (D-65)', () => {
   it('the editor map path accepts granted admin.* (تفويض كامل)', () => {
     expect(rolePermissionsFromMap({ 'admin.users': { r: 1 } })).toContain('admin.users');
     expect(rolePermissionsFromMap({ 'admin.config': { r: 1 } })).toContain('admin.config');
+  });
+  it('R1-D401: coupons.manage قابلة للمنح لدور منصة، ومحجوبة عن فريق التاجر', () => {
+    expect(isGrantablePermission('coupons.manage')).toBe(true);
+    expect(normalizeRolePermissions(['coupons.manage'])).toEqual(['coupons.manage']);
+    expect(rolePermissionsFromMap({ coupons: { r: 0, w: 0, a: 0, d: 0, m: 1 } }))
+      .toEqual(['coupons.manage']);
+    expect(TEAM_GRANTABLE_PERMISSIONS.has('coupons.manage')).toBe(false);
+  });
+  it('R1-D401: كل صلاحيات المالك (ADMIN_PERMISSIONS) قابلة للمنح، و* وحدها لا', () => {
+    for (const c of ADMIN_PERMISSIONS) {
+      expect(isGrantablePermission(c)).toBe(true);
+    }
+    expect(isGrantablePermission('*')).toBe(false);
   });
   it('budget/expenses view+manage are grantable; invented suffixes are not', () => {
     for (const c of ['budget.view', 'budget.manage', 'expenses.view', 'expenses.manage']) {

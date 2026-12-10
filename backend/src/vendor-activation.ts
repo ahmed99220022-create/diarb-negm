@@ -109,6 +109,25 @@ export function stateAfterAgreement(input: {
   return 'active';
 }
 
+/** R1-D304 — تاريخ تنفيذ رسوم جديدة: لازم يكون تاريخًا حقيقيًا
+ *  النهاردة أو بعده (بتوقيت القاهرة — today من dayStr). الماضي
+ *  مرفوض عربيًا قبل أي تغيير: كان بيعدي فيوقف النشاط فورًا
+ *  ويستبدل الشروط المعلقة القائمة. null = صالح. */
+export function feeEffectiveDateError(effectiveDate: string, today: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+    return 'تاريخ تنفيذ الرسوم الجديدة إجباري (YYYY-MM-DD)';
+  }
+  const [y, m, d] = effectiveDate.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return 'تاريخ تنفيذ الرسوم الجديدة مش تاريخ حقيقي — اختر تاريخًا صحيحًا';
+  }
+  if (effectiveDate < today) {
+    return 'تاريخ تنفيذ الرسوم الجديدة ما ينفعش يكون في الماضي — اختر تاريخ النهاردة أو بعده';
+  }
+  return null;
+}
+
 /** نص تفاصيل الشروط بالعربي للإشعارات والواجهة — الصفر ما
  *  يتقالش كدفع مستحق (صمت الصفر). */
 export function termsDetailsAr(t: { amountMonthly: number; commissionPercent: number }): string {

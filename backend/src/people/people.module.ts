@@ -27,6 +27,7 @@ import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOw
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
+  feeEffectiveDateError,
 } from '../vendor-activation';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
@@ -4442,11 +4443,12 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('Vendor not found');
-    v = await this.applyDueActivationTransition(v);
+    // R1-D304: التاريخ يتحقق قبل أي انتقال/تغيير — الماضي مرفوض
+    // عربيًا ولا يوقف النشاط ولا يستبدل شروطًا معلقة قائمة.
     const effectiveDate = String(dto?.effectiveDate ?? '').slice(0, 10);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
-      throw new BadRequestException('تاريخ تنفيذ الرسوم الجديدة إجباري (YYYY-MM-DD)');
-    }
+    const dateError = feeEffectiveDateError(effectiveDate, dayStr(new Date())!);
+    if (dateError) throw new BadRequestException(dateError);
+    v = await this.applyDueActivationTransition(v);
     const revenueModel = dto.revenueModel ?? v.revenueModel ?? 'subscription';
     if (!isRevenueModel(revenueModel)) {
       throw new BadRequestException('revenueModel must be one of: subscription, commission, both');

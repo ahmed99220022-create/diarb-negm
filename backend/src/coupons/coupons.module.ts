@@ -18,13 +18,13 @@ import {
   BadRequestException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, QueryFailedError } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, QueryFailedError, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsIn, MinLength, MaxLength } from 'class-validator';
 import { Coupon, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -98,6 +98,7 @@ export class CouponsService {
     @InjectRepository(Vendor) private vendors: Repository<Vendor>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectDataSource() private ds: DataSource,
   ) {}
 
   /** D7 seed: DIARB10 (10% off, platform-wide, active) must keep
@@ -231,15 +232,17 @@ export class CouponsService {
    *  line), with an audit row after the delete. */
   // احذف كوبونًا — المالك فقط.
   async remove(id: string, user: AuthedUser) {
+    // R1-D401: coupons.manage الممنوحة لدور منصة تعمل فعليًا —
+    // الحذف للمالك أو حامل الصلاحية الممنوحة (تفويض كامل).
+    await assertOwnerOrGranted(this.ds, user, ['coupons.manage']);
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser || dbUser.role !== 'admin') throw new ForbiddenException('Only the owner can delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('Coupon not found');
     const c = await this.coupons.findOne({ where: { id } });
     if (!c) throw new NotFoundException('Coupon not found');
     await this.coupons.remove(c);
     await this.audit.save(this.audit.create({
-      actorId: user.id, actorName: dbUser.fullName ?? null,
+      actorId: user.id, actorName: dbUser?.fullName ?? null,
       action: 'coupon.deleted', resourceType: 'coupon', resourceId: id,
       resourceName: c.code, details: { code: c.code },
     }));

@@ -1,7 +1,7 @@
 // مصفوفة تدفق اعتماد/تفعيل التاجر (أحمد 2026-12-10) — قرارات نقية.
 import {
   initialActivationState, activationPowersOn, dueActivationTransition,
-  stateAfterAgreement, termsDetailsAr, PendingTerms,
+  stateAfterAgreement, termsDetailsAr, PendingTerms, feeEffectiveDateError,
 } from './vendor-activation';
 
 const pt = (over: Partial<PendingTerms>): PendingTerms => ({
@@ -92,5 +92,20 @@ describe('صمت الصفر في نص التفاصيل', () => {
     expect(termsDetailsAr({ amountMonthly: 0, commissionPercent: 0 })).not.toContain('0 جنيه');
     expect(termsDetailsAr({ amountMonthly: 0, commissionPercent: 10 })).toContain('عمولة 10');
     expect(termsDetailsAr({ amountMonthly: 500, commissionPercent: 0 })).not.toContain('عمولة');
+  });
+});
+
+describe('R1-D304 تاريخ تنفيذ الرسوم', () => {
+  it('الماضي مرفوض عربيًا', () => {
+    expect(feeEffectiveDateError('2020-01-01', '2026-12-10')).toContain('الماضي');
+    expect(feeEffectiveDateError('2026-12-09', '2026-12-10')).toContain('الماضي');
+  });
+  it('النهاردة والمستقبل صالحان', () => {
+    expect(feeEffectiveDateError('2026-12-10', '2026-12-10')).toBeNull();
+    expect(feeEffectiveDateError('2027-01-01', '2026-12-10')).toBeNull();
+  });
+  it('الفاسد/غير الحقيقي مرفوض', () => {
+    expect(feeEffectiveDateError('', '2026-12-10')).toBeTruthy();
+    expect(feeEffectiveDateError('2026-02-31', '2026-01-01')).toContain('مش تاريخ حقيقي');
   });
 });
