@@ -24,8 +24,11 @@ import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, Res, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, CanActivate, ExecutionContext,
-  InternalServerErrorException,
+  InternalServerErrorException, UseInterceptors, UseFilters, UploadedFile,
+  Catch, HttpException,
 } from '@nestjs/common';
+import type { ExceptionFilter, ArgumentsHost } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
@@ -60,6 +63,11 @@ import { healMergedAdsActivity } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
 import { FavoritesService, FavoritesModule } from '../favorites/favorites.module';
 import { StockWatchService, StockWatchModule } from '../stock-watch/stock-watch.module';
+// Phase A-1 — استيراد منتجات التاجر من Excel/CSV (وحدة نقية + قالب).
+import {
+  buildProductTemplateXlsx, parseProductImportFile, validateProductImport,
+  normalizeAr, ProductImportFileError, PRODUCT_IMPORT_MAX_FILE_BYTES,
+} from './product-excel';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -2698,6 +2706,101 @@ export class CatalogService {
       ...rest, vendorId, sizes: normalizeSizes(sizes),
     }));
   }
+
+  /** Phase A-1 — قالب Excel جاهز للتنزيل. ملف فاضي لا ينشر شيئًا،
+   *  فبوابة التفعيل/الاشتراك لا تنطبق (التاجر يجهّز ملفه وهو
+   *  مستني)، لكن الملكية/صلاحية الفريق وقسم منع النشر تنطبق. */
+  async productImportTemplate(vendorId: string, ownerId: string, isAdmin = false): Promise<Buffer> {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== ownerId && !isAdmin
+      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    if (v.categoryId) {
+      const cat = await this.cats.findOne({ where: { id: v.categoryId } });
+      if (isNoProductPublishCategorySlug(cat?.slug)) {
+        throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+      }
+    }
+    return buildProductTemplateXlsx();
+  }
+
+  /** Phase A-1 — استيراد منتجات من Excel/CSV. نفس بوابات إنشاء
+   *  المنتج الواحد بالحرف (ملكية/صلاحية فريق products.create،
+   *  بوابة التفعيل والاشتراك الأول، الموقوف، قسم منع النشر) —
+   *  الاستيراد لا يتجاوز أي بوابة. جزئي التحقق: السليم يدخل
+   *  والفاشل يرجع بأخطاء عربية لكل صف؛ الكتابة ذرية (transaction
+   *  واحدة للسليم كله). التكرار بالاسم مرفوض افتراضيًا حتى لا
+   *  تكرر إعادة الرفع المنتجات (allowDuplicates صراحةً بس). */
+  async importProducts(
+    vendorId: string, ownerId: string,
+    file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    allowDuplicates: boolean, isAdmin = false,
+  ) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('Vendor not found');
+    if (v.ownerId !== ownerId && !isAdmin
+      && !(await this.teamHasProductPerm(ownerId, vendorId, 'products.create'))) {
+      throw new ForbiddenException('Not your vendor');
+    }
+    if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
+    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+    if (isNoProductPublishCategorySlug(cat?.slug)) {
+      throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+    }
+    if (!file || !file.buffer?.length) {
+      throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.');
+    }
+    if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
+      throw new BadRequestException('الملف كبير أوي — الحد الأقصى ٢ ميجا. قسّم المنتجات على ملفات أصغر.');
+    }
+    let grid: string[][];
+    try {
+      grid = parseProductImportFile(file.buffer, file.originalname || '');
+    } catch (e) {
+      if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
+      throw e;
+    }
+    const existing = await this.products.find({
+      where: { vendorId }, select: { nameAr: true },
+    });
+    let result;
+    try {
+      result = validateProductImport(grid, {
+        categoryName: cat?.nameAr ?? null,
+        categorySlug: cat?.slug ?? null,
+        existingNames: new Set(existing.map((p) => normalizeAr(p.nameAr))),
+        allowDuplicates,
+      });
+    } catch (e) {
+      if (e instanceof ProductImportFileError) throw new BadRequestException(e.message);
+      throw e;
+    }
+    const created: Array<{ row: number; id: string; name: string }> = [];
+    if (result.valid.length) {
+      const saved = await this.ds.transaction(async (manager) => {
+        const repo = manager.getRepository(Product);
+        return repo.save(result.valid.map(({ data }) => repo.create({
+          ...data, vendorId, categoryId: v.categoryId,
+        })));
+      });
+      saved.forEach((p, i) => created.push({
+        row: result.valid[i].row, id: p.id, name: p.nameAr,
+      }));
+    }
+    return {
+      totalRows: result.totalRows,
+      createdCount: created.length,
+      failedCount: result.errors.length,
+      created,
+      errors: result.errors,
+      warnings: result.warnings,
+    };
+  }
   /** F32 DISCOVERY — star + bell state on product rows: isFavorite
    *  (pinned by this caller) and watchingStock («notify me» active).
    *  One favorites + one watchers query per list call, never per row.
@@ -3317,6 +3420,31 @@ export class CreateProductGuard implements CanActivate {
   }
 }
 
+/** Phase A-1 — ملف أكبر من الحد يرجع رسالة عربية واضحة بدل خطأ
+ *  multer الخام (نفس نمط MulterErrorFilter في uploads). */
+@Catch()
+export class ProductImportMulterFilter implements ExceptionFilter {
+  catch(exception: unknown, host: ArgumentsHost) {
+    const res = host.switchToHttp().getResponse();
+    const code = (exception as { code?: string })?.code;
+    if (code === 'LIMIT_FILE_SIZE') {
+      res.status(400).json({
+        statusCode: 400, code: 'import-file-too-large',
+        message: 'الملف كبير أوي — الحد الأقصى ٢ ميجا. قسّم المنتجات على ملفات أصغر.',
+      });
+      return;
+    }
+    if (exception instanceof HttpException) {
+      const body = exception.getResponse();
+      res.status(exception.getStatus()).json(
+        typeof body === 'object' && body !== null
+          ? body : { statusCode: exception.getStatus(), message: body });
+      return;
+    }
+    res.status(500).json({ statusCode: 500, message: 'Internal server error' });
+  }
+}
+
 @Controller('vendors')
 export class VendorsController {
   constructor(private svc: CatalogService) {}
@@ -3464,7 +3592,35 @@ export class VendorsController {
   @Get(':id/products') listProducts(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
     return this.svc.listVendorProducts(id, u);
   }
+  /** Phase A-1 — قالب Excel للتنزيل (نفس حارس إنشاء المنتج). */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @Get(':id/products/import-template')
+  async importTemplate(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @Res() res: Response) {
+    const buf = await this.svc.productImportTemplate(id, u.id, u.role === 'admin');
+    res.setHeader('Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition',
+      'attachment; filename="diarb-negm-products-template.xlsx"');
+    res.send(buf);
+  }
+  /** Phase A-1 — رفع ملف Excel/CSV واستيراد منتجاته (نفس حارس
+   *  إنشاء المنتج؛ الخدمة تعيد فحص الملكية والبوابات). */
+  @UseGuards(JwtAuthGuard, CreateProductGuard)
+  @UseFilters(ProductImportMulterFilter)
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1 },
+  }))
+  @Post(':id/products/import')
+  importProducts(@Param('id') id: string, @CurrentUser() u: AuthedUser,
+    @UploadedFile() file: { buffer: Buffer; originalname: string; size: number } | undefined,
+    @Body() body: { allowDuplicates?: unknown }) {
+    const allow = body?.allowDuplicates === true
+      || body?.allowDuplicates === 'true' || body?.allowDuplicates === '1';
+    return this.svc.importProducts(id, u.id, file, allow, u.role === 'admin');
+  }
 }
+
 
 @Controller('drugs')
 export class DrugsController {

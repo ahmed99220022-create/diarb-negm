@@ -6306,6 +6306,23 @@ function vendorProducts(b){
     + '<div class="form-actions"><button class="btn btn-green" type="submit">'+(ep?'حفظ التعديلات':'إضافة المنتج')+'</button>'
     + (ep? '<button class="btn btn-ghost" type="button" onclick="editingProd=null;render()">إلغاء التعديل</button>':'')
     + '</div></form></section>';
+  /* Phase A-1 — الطريقة التانية: كل المنتجات مرة واحدة من Excel.
+     الشرح هنا في الواجهة للطريقتين: منتج منتج من النموذج اللي فوق،
+     أو ملف واحد فيه الكل. النتيجة (ناجح/فاشل لكل صف) تفضل ظاهرة
+     بعد إعادة الرسم من window.__prodImportResult. */
+  if(!(_suspBiz && (_suspBiz.status === 'suspended' || (_suspBiz.active === false && _suspBiz.status !== 'pending')))){
+    h += '<section class="card form-card"><h3 style="margin:0 0 4px">أو ضيف منتجاتك كلها مرة واحدة من ملف Excel</h3>'
+      + '<p class="small muted" style="margin:0 0 8px">عندك طريقتين تضيف بيهم منتجات: <b>منتج منتج</b> من النموذج اللي فوق، أو <b>الكل مع بعض</b> من ملف Excel: نزّل القالب الجاهز، اكتب كل منتج في صف (الاسم والسعر إجباري، والباقي اختياري)، وبعدين ارفع الملف هنا. هنقولك كل صف نجح ولا فشل وليه — الصفوف السليمة تدخل حتى لو غيرها فشل، وصلّح الفاشل وارفعه لوحده. منتج بنفس اسم منتج موجود عندك مش هيتضاف تاني عشان إعادة الرفع ما تكررش منتجاتك.</p>'
+      + '<div class="form-actions" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">'
+      + '<button class="btn btn-soft" type="button" onclick="downloadProductTemplate()">تنزيل قالب Excel الجاهز</button>'
+      + '<label class="btn btn-ghost" style="cursor:pointer">اختر ملف Excel أو CSV<input id="pf-import-file" type="file" accept=".xlsx,.csv" style="display:none" onchange="prodImportFileChosen(this)" /></label>'
+      + '<span class="small muted" id="pf-import-filename">لسه ما اخترتش ملف</span>'
+      + '<button class="btn btn-green" type="button" onclick="importProductsExcel()">رفع واستيراد المنتجات</button></div>'
+      + '<label class="small" style="display:flex;gap:6px;align-items:center;margin-top:10px"><input id="pf-import-dup" type="checkbox" /> إضافة حتى لو الاسم مكرر (من غيرها أي منتج بنفس اسم موجود عندك أو مكرر في الملف هيترفض)</label>'
+      + '<p class="small muted" style="margin:8px 0 0">الحد الأقصى ٥٠٠ منتج و٢ ميجا في المرة الواحدة. القالب فيه ورقة «الشرح والمثال» بتشرح كل عمود.</p>'
+      + (typeof prodImportResultHTML === 'function' ? prodImportResultHTML() : '')
+      + '</section>';
+  }
   }
   /* F32 (search-export) مسترجعة: بحث داخل منتجات النشاط — ضاع في الدمجات؛
      النطاق شبكة المنتجات وحدها حتى لا يصفّي بطاقات أقسام أخرى. */
@@ -44283,5 +44300,124 @@ if(__finOrig_renderCourier){
 
 </body>
 </html>
+
+<script>
+/* Phase A-1 — استيراد منتجات التاجر من Excel/CSV.
+   القالب والرفع من الخادم (نفس صلاحيات وبوابات إضافة منتج واحد):
+   GET  /vendors/:id/products/import-template  (ملف .xlsx)
+   POST /vendors/:id/products/import          (multipart: file + allowDuplicates)
+   الرد فيه ناجح/فاشل لكل صف ويتعرض زي ما هو — مفيش خطأ بيتبتلع. */
+function prodImportBiz(){
+  var b = (typeof bizOf === 'function') ? bizOf(VENDOR_BIZ) : null;
+  if(!b){ toast('ماقدرناش نحدّد نشاطك.', true); return null; }
+  if(!teamCan('manageProducts')){ teamDeny('استيراد المنتجات من Excel'); return null; }
+  if(b.status === 'suspended' || (b.active === false && b.status !== 'pending')){
+    toast('نشاطك موقوف دلوقتي — استيراد المنتجات متوقف حتى يعيد مالك المنصة تفعيله.', true);
+    return null;
+  }
+  return b;
+}
+function prodImportFileChosen(input){
+  var label = document.getElementById('pf-import-filename');
+  if(label) label.textContent = (input.files && input.files[0]) ? input.files[0].name : 'لسه ما اخترتش ملف';
+}
+function downloadProductTemplate(){
+  var b = prodImportBiz(); if(!b) return;
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  fetch(API_BASE + '/vendors/' + b.id + '/products/import-template', {
+    headers: tok ? {'Authorization': 'Bearer ' + tok} : {}
+  }).then(function(res){
+    if(!res.ok){
+      return res.text().then(function(txt){
+        var msg = '';
+        try{ msg = (JSON.parse(txt) || {}).message || ''; }catch(e){}
+        throw new Error(msg || ('ماقدرناش ننزّل القالب (' + res.status + ')'));
+      });
+    }
+    return res.blob();
+  }).then(function(blob){
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url; link.download = 'قالب-منتجات-ديرب-نجم.xlsx';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
+    toast('نزّلنا قالب Excel — املاه وارفعه من هنا، وورقة «الشرح والمثال» جواه بتشرح كل عمود.');
+  }).catch(function(err){ toast((err && err.message) || 'ماقدرناش ننزّل القالب — حاول مرة أخرى.', true); });
+}
+function importProductsExcel(){
+  var b = prodImportBiz(); if(!b) return;
+  if(typeof firstPayGuard === 'function' && firstPayGuard()) return;
+  var input = document.getElementById('pf-import-file');
+  var file = input && input.files && input.files[0];
+  if(!file){ toast('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.', true); return; }
+  if(!/\.(xlsx|csv)$/i.test(file.name)){
+    toast('نوع الملف مش مدعوم — ارفع ملف Excel ‏(.xlsx) أو CSV بس.', true); return;
+  }
+  if(file.size > 2 * 1024 * 1024){
+    toast('الملف كبير أوي — الحد الأقصى ٢ ميجا. قسّم المنتجات على ملفات أصغر.', true); return;
+  }
+  if(window.__importingProducts) return;
+  window.__importingProducts = true;
+  var fd = new FormData();
+  fd.append('file', file, file.name);
+  var dup = document.getElementById('pf-import-dup');
+  fd.append('allowDuplicates', (dup && dup.checked) ? 'true' : 'false');
+  var tok = (typeof getToken === 'function') ? getToken() : '';
+  /* لا Content-Type هنا عمدًا: المتصفح يضبط multipart boundary بنفسه.
+     مفيش إعادة محاولة تلقائية: الرفع بينشئ منتجات، وإعادة الإرسال
+     الأعمى ممكن يكررها (والخادم كمان بيرفض التكرار بالاسم). */
+  fetch(API_BASE + '/vendors/' + b.id + '/products/import', {
+    method: 'POST',
+    headers: tok ? {'Authorization': 'Bearer ' + tok} : {},
+    body: fd
+  }).then(function(res){
+    return res.text().then(function(txt){
+      var data = null;
+      try{ data = txt ? JSON.parse(txt) : null; }catch(e){ data = null; }
+      if(!res.ok){
+        var msg = (data && data.message) ? String(Array.isArray(data.message) ? data.message.join('، ') : data.message)
+          : ('ماقدرناش نستورد الملف (' + res.status + ')');
+        throw new Error(msg);
+      }
+      return data;
+    });
+  }).then(function(result){
+    window.__importingProducts = false;
+    window.__prodImportResult = result;
+    if(result && result.createdCount > 0 && typeof refreshServerProducts === 'function'){
+      refreshServerProducts(b.id).then(function(){ render(); });
+    } else render();
+    if(result && result.failedCount > 0){
+      toast('اتضاف ' + result.createdCount + ' منتج، و' + result.failedCount + ' صف فشل — شوف السبب لكل صف تحت وصلّحه وارفعه لوحده.', true);
+    } else if(result){
+      toast('تمام — اتضاف ' + result.createdCount + ' منتج من الملف.');
+    }
+  }).catch(function(err){
+    window.__importingProducts = false;
+    toast((err && err.message) || 'ماقدرناش نستورد الملف — حاول مرة أخرى.', true);
+  });
+}
+function prodImportResultHTML(){
+  var r = window.__prodImportResult;
+  if(!r) return '';
+  var h = '<div class="notice" style="margin-top:12px"><b>نتيجة آخر استيراد:</b> '
+    + 'اتضاف ' + (r.createdCount || 0) + ' من ' + (r.totalRows || 0) + ' منتج'
+    + (r.failedCount ? ' — و' + r.failedCount + ' صف ما اتضافش:' : ' — وكل الصفوف نجحت.') + '</div>';
+  (r.errors || []).forEach(function(e){
+    h += '<div class="notice notice-red" style="margin-top:8px">صف ' + e.row
+      + (e.name ? ' («' + esc(e.name) + '»)' : '') + ': ' + esc((e.errors || []).join(' ')) + '</div>';
+  });
+  (r.warnings || []).forEach(function(w){
+    h += '<div class="notice" style="margin-top:8px">صف ' + w.row
+      + (w.name ? ' («' + esc(w.name) + '»)' : '') + ': ' + esc((w.warnings || []).join(' ')) + '</div>';
+  });
+  if((r.created || []).length){
+    h += '<p class="small muted" style="margin:8px 0 0">اللي اتضاف: '
+      + r.created.map(function(c){ return esc(c.name); }).join('، ') + '</p>';
+  }
+  return h;
+}
+</script>
+
 </body>
 </html>

@@ -1,0 +1,608 @@
+// استيراد منتجات التاجر من Excel/CSV (Phase A-1، 2026-12-10).
+//
+// وحدة نقية (بلا Nest وبلا قاعدة بيانات) — نفس نمط budget-export.ts —
+// حتى يغطيها unit spec دون تشغيل أي شيء. الخدمة في catalog.module.ts
+// تفرض الصلاحيات وبوابات التفعيل/القسم ثم تستدعي هنا للقراءة والتحقق.
+//
+// ليه بلا مكتبة؟ المشروع مفيهوش أي مكتبة xlsx (اتفحص 2026-12-10)،
+// وملف .xlsx في الحقيقة ZIP فيه XML. القراءة والكتابة هنا بأدوات
+// Node المدمجة بس (zlib) — صفر اعتماد جديد وصفر وزن على النشر.
+// القارئ يقرأ أول ورقة (أو ورقة «المنتجات» لو موجودة)، ويفهم
+// sharedStrings وinlineStr والقيم الرقمية/النصية وقيم المعادلات
+// المخزّنة (cached). الكاتب يبني قالب .xlsx حقيقي بورقتين:
+// «المنتجات» (العناوين بس) و«الشرح والمثال».
+//
+// قرار الاستيراد: جزئي من ناحية التحقق (الصفوف السليمة تدخل
+// والفاسدة ترجع بأخطاء عربية لكل صف) وذري من ناحية الكتابة
+// (الخدمة تكتب السليم كله في transaction واحدة). التكرار ممنوع
+// افتراضيًا: منتج بنفس الاسم (بعد تطبيع عربي) عند نفس التاجر أو
+// مكرر داخل الملف يُرفض كصف فاشل — فإعادة رفع نفس الملف لا تكرر
+// شيئًا. التاجر يقدر يفعّل «إضافة حتى لو الاسم مكرر» صراحةً.
+import { inflateRawSync } from 'zlib';
+
+export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
+export const PRODUCT_IMPORT_MAX_ROWS = 500;
+
+/** عناوين أعمدة القالب بالترتيب — العقد اللي التاجر بيملاه. */
+export const PRODUCT_IMPORT_HEADERS = [
+  'اسم المنتج *',
+  'السعر (ج.م) *',
+  'السعر قبل الخصم (ج.م)',
+  'الوصف',
+  'الكمية بالمخزون',
+  'وحدة البيع',
+  'رابط الصورة',
+  'المقاسات',
+  'النوع',
+  'متاح للبيع؟',
+  'القسم',
+] as const;
+
+export interface ImportedProductData {
+  nameAr: string;
+  price: number;
+  oldPrice: number | null;
+  description: string;
+  stock: number;
+  unit: string;
+  imageUrl: string;
+  sizes: string[] | null;
+  kind: 'product' | 'service';
+  isAvailable: boolean;
+}
+
+export interface ImportRowError { row: number; name: string; errors: string[] }
+export interface ImportRowWarning { row: number; name: string; warnings: string[] }
+export interface ImportValidation {
+  totalRows: number;
+  valid: Array<{ row: number; data: ImportedProductData }>;
+  errors: ImportRowError[];
+  warnings: ImportRowWarning[];
+}
+
+/** خطأ ملف كامل (مش صف) — رسالته عربية جاهزة للعرض على التاجر. */
+export class ProductImportFileError extends Error {}
+
+/* ---------------- تطبيع عربي وأرقام ---------------- */
+
+/** تطبيع للمقارنة بس (عناوين/أسماء مكررة): تشكيل وتطويل يتشالوا،
+ *  وهمزات/تاء مربوطة/ألف مقصورة تتوحّد — «كفتة» و«كفته» نفس المنتج. */
+export function normalizeAr(s: unknown): string {
+  return String(s ?? '')
+    .replace(/[ً-ٰٟـ]/g, '')
+    .replace(/[إأآ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/ؤ/g, 'و')
+    .replace(/ئ/g, 'ي')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeHeader(s: unknown): string {
+  return normalizeAr(s).replace(/\([^)]*\)/g, ' ').replace(/\*/g, ' ')
+    .replace(/\s+/g, ' ').trim();
+}
+
+/** رقم من خلية: أرقام عربية (٠١٢٣) وفاصلة عشرية وفواصل آلاف و«ج.م»
+ *  كلها تتفهم. null = مش رقم. */
+export function parseArNumber(raw: unknown): number | null {
+  let s = String(raw ?? '').trim();
+  if (!s) return null;
+  s = s.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/٫/g, '.').replace(/٬/g, '')
+    .replace(/ج\.?\s*م\.?|جنيه|egp/gi, '')
+    .replace(/\s+/g, '');
+  if (s.includes(',') && s.includes('.')) s = s.replace(/,/g, '');
+  else if (s.includes(',')) {
+    // فاصلة واحدة وبعدها رقم أو رقمين = عشرية (12,5)؛ غير كده آلاف.
+    s = /^-?\d+,\d{1,2}$/.test(s) ? s.replace(',', '.') : s.replace(/,/g, '');
+  }
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/* ---------------- ZIP (قراءة وكتابة بلا مكتبة) ---------------- */
+
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c;
+  }
+  return t;
+})();
+
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** ZIP بطريقة التخزين (store) — كفاية لقالب صغير ويفتحه Excel عادي. */
+function zipStore(entries: Array<{ name: string; data: Buffer }>): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = Buffer.from(e.name, 'utf8');
+    const crc = crc32(e.data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6); // UTF-8 names
+    local.writeUInt16LE(0, 8); // store
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(e.data.length, 18);
+    local.writeUInt32LE(e.data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, e.data);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(e.data.length, 20);
+    central.writeUInt32LE(e.data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += 30 + name.length + e.data.length;
+  }
+  const centralSize = centrals.reduce((a, b) => a + b.length, 0);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralSize, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, ...centrals, end]);
+}
+
+const ZIP_MAX_ENTRIES = 100;
+const ZIP_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+const ZIP_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
+
+/** فك ZIP مع حدود ضد zip-bomb: عدد ملفات وحجم مفكوك إجمالي ولكل ملف. */
+function unzipEntries(buf: Buffer): Map<string, Buffer> {
+  const bad = () => new ProductImportFileError(
+    'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه، أو احفظ ملفك بصيغة Excel ‏(.xlsx) وحاول تاني.');
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65536); i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw bad();
+  const count = buf.readUInt16LE(eocd + 10);
+  if (count > ZIP_MAX_ENTRIES) throw bad();
+  let p = buf.readUInt32LE(eocd + 16);
+  const out = new Map<string, Buffer>();
+  let total = 0;
+  for (let i = 0; i < count; i++) {
+    if (p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) throw bad();
+    const method = buf.readUInt16LE(p + 10);
+    const compSize = buf.readUInt32LE(p + 20);
+    const rawSize = buf.readUInt32LE(p + 24);
+    const nameLen = buf.readUInt16LE(p + 28);
+    const extraLen = buf.readUInt16LE(p + 30);
+    const commentLen = buf.readUInt16LE(p + 32);
+    const localOffset = buf.readUInt32LE(p + 42);
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
+    if (rawSize > ZIP_MAX_ENTRY_BYTES) throw bad();
+    total += rawSize;
+    if (total > ZIP_MAX_TOTAL_BYTES) throw bad();
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) throw bad();
+    const lNameLen = buf.readUInt16LE(localOffset + 26);
+    const lExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    const comp = buf.subarray(dataStart, dataStart + compSize);
+    if (comp.length !== compSize) throw bad();
+    let data: Buffer;
+    try {
+      data = method === 0 ? Buffer.from(comp)
+        : method === 8 ? inflateRawSync(comp, { maxOutputLength: ZIP_MAX_ENTRY_BYTES })
+        : (() => { throw bad(); })();
+    } catch (e) {
+      if (e instanceof ProductImportFileError) throw e;
+      throw bad();
+    }
+    out.set(name.replace(/^\//, ''), data);
+    p += 46 + nameLen + extraLen + commentLen;
+  }
+  return out;
+}
+
+/* ---------------- XML خفيف ---------------- */
+
+function xmlDecode(s: string): string {
+  return s
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function xmlEscape(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function attr(tag: string, name: string): string | null {
+  const m = new RegExp(`\\b${name.replace(':', '\\:')}="([^"]*)"`).exec(tag);
+  return m ? xmlDecode(m[1]) : null;
+}
+
+/** كل نصوص <t> داخل مقطع XML (shared string أو inlineStr). */
+function tTexts(xml: string): string {
+  let out = '';
+  const re = /<t(?:\s[^>]*)?>([\s\S]*?)<\/t>|<t(?:\s[^>]*)?\/>/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(xml))) out += xmlDecode(m[1] ?? '');
+  return out;
+}
+
+function colIndex(ref: string): number {
+  const letters = /^[A-Z]+/.exec(ref)?.[0] ?? '';
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+/** قراءة .xlsx إلى شبكة نصوص (صف × عمود). أول ورقة، أو «المنتجات». */
+export function parseXlsx(buf: Buffer): string[][] {
+  const files = unzipEntries(buf);
+  const workbook = files.get('xl/workbook.xml')?.toString('utf8');
+  if (!workbook) throw new ProductImportFileError(
+    'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه، أو احفظ ملفك بصيغة Excel ‏(.xlsx) وحاول تاني.');
+  const rels = files.get('xl/_rels/workbook.xml.rels')?.toString('utf8') ?? '';
+  const relMap = new Map<string, string>();
+  for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = attr(m[0], 'Id'); const target = attr(m[0], 'Target');
+    if (id && target) relMap.set(id, target.replace(/^\/?xl\//, '').replace(/^\//, ''));
+  }
+  const sheets: Array<{ name: string; path: string }> = [];
+  for (const m of workbook.matchAll(/<sheet\b[^>]*>/g)) {
+    const name = attr(m[0], 'name') ?? '';
+    const rid = attr(m[0], 'r:id');
+    const target = rid ? relMap.get(rid) : undefined;
+    sheets.push({ name, path: target ? `xl/${target}` : `xl/worksheets/sheet${sheets.length + 1}.xml` });
+  }
+  if (!sheets.length) throw new ProductImportFileError('ملف Excel مفيهوش أي ورقة — نزّل القالب واملا ورقة «المنتجات».');
+  const sheet = sheets.find((s) => normalizeAr(s.name) === normalizeAr('المنتجات')) ?? sheets[0];
+  const sheetXml = files.get(sheet.path)?.toString('utf8');
+  if (!sheetXml) throw new ProductImportFileError('ماقدرناش نقرا ورقة المنتجات من الملف — نزّل القالب وحاول تاني.');
+
+  const shared: string[] = [];
+  const sharedXml = files.get('xl/sharedStrings.xml')?.toString('utf8');
+  if (sharedXml) {
+    for (const m of sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(tTexts(m[1]));
+  }
+
+  const grid: string[][] = [];
+  for (const rowMatch of sheetXml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g)) {
+    const rowAttrs = rowMatch[1] ?? rowMatch[3] ?? '';
+    const rAttr = attr(rowAttrs, 'r');
+    const rowIdx = rAttr ? parseInt(rAttr, 10) - 1 : grid.length;
+    const cells: string[] = [];
+    let nextCol = 0;
+    const body = rowMatch[2] ?? '';
+    for (const c of body.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/g)) {
+      const cAttrs = c[1] ?? c[3] ?? '';
+      const ref = attr(cAttrs, 'r');
+      const col = ref ? colIndex(ref) : nextCol;
+      nextCol = col + 1;
+      const type = attr(cAttrs, 't');
+      const inner = c[2] ?? '';
+      let value = '';
+      if (type === 'inlineStr') value = tTexts(inner);
+      else {
+        const v = /<v>([\s\S]*?)<\/v>/.exec(inner)?.[1];
+        if (v !== undefined) {
+          value = type === 's' ? (shared[parseInt(v, 10)] ?? '')
+            : type === 'b' ? (v === '1' ? 'نعم' : 'لا')
+            : xmlDecode(v);
+        }
+      }
+      while (cells.length <= col) cells.push('');
+      cells[col] = value;
+    }
+    while (grid.length <= rowIdx) grid.push([]);
+    grid[rowIdx] = cells;
+  }
+  return grid;
+}
+
+/** قراءة CSV (فاصلة/فاصلة منقوطة/تاب، اقتباس RFC4180، BOM). */
+export function parseCsv(text: string): string[][] {
+  const src = text.replace(/^﻿/, '');
+  const firstLine = src.split(/\r\n|\r|\n/, 1)[0] ?? '';
+  const counts = [',', ';', '\t'].map((d) => firstLine.split(d).length - 1);
+  const delim = [',', ';', '\t'][counts.indexOf(Math.max(...counts))];
+  const rows: string[][] = [];
+  let row: string[] = []; let cell = ''; let quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { cell += '"'; i++; } else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delim) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && src[i + 1] === '\n') i++;
+      row.push(cell); cell = ''; rows.push(row); row = [];
+    } else cell += ch;
+  }
+  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+
+/** مدخل واحد: يميّز xlsx من CSV بالمحتوى والامتداد ويرفض الباقي عربيًا. */
+export function parseProductImportFile(buf: Buffer, filename: string): string[][] {
+  if (!buf.length) throw new ProductImportFileError('الملف فاضي — اختر ملف Excel ‏(.xlsx) أو CSV فيه منتجاتك.');
+  const lower = (filename || '').toLowerCase();
+  const isZip = buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b;
+  if (lower.endsWith('.xls') && !lower.endsWith('.xlsx')) {
+    throw new ProductImportFileError('صيغة Excel القديمة (.xls) مش مدعومة — افتح الملف واحفظه بصيغة Excel ‏(.xlsx) أو نزّل القالب من هنا.');
+  }
+  if (isZip || lower.endsWith('.xlsx')) {
+    if (!isZip) throw new ProductImportFileError('الملف ده مش Excel سليم (.xlsx) — نزّل القالب من هنا واملاه وحاول تاني.');
+    return parseXlsx(buf);
+  }
+  if (lower.endsWith('.csv') || lower.endsWith('.txt') || !lower.includes('.')) {
+    const text = buf.toString('utf8');
+    if (text.includes('\uFFFD') && !/[؀-ۿ]/.test(text)) {
+      throw new ProductImportFileError('ماقدرناش نقرا الملف — احفظه بصيغة CSV ‏(UTF-8) أو Excel ‏(.xlsx) وحاول تاني.');
+    }
+    return parseCsv(text);
+  }
+  throw new ProductImportFileError('نوع الملف مش مدعوم — ارفع ملف Excel ‏(.xlsx) أو CSV بس، أو نزّل القالب الجاهز من هنا.');
+}
+
+/* ---------------- قالب .xlsx ---------------- */
+
+function sheetXml(rows: string[][], widths: number[], headerRow = false): string {
+  const cols = widths.map((w, i) =>
+    `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('');
+  const body = rows.map((r, ri) => {
+    const cells = r.map((v, ci) => {
+      if (v === '') return '';
+      const ref = `${String.fromCharCode(65 + ci)}${ri + 1}`;
+      const style = headerRow && ri === 0 ? ' s="1"' : '';
+      return `<c r="${ref}" t="inlineStr"${style}><is><t xml:space="preserve">${xmlEscape(v)}</t></is></c>`;
+    }).join('');
+    return `<row r="${ri + 1}">${cells}</row>`;
+  }).join('');
+  const filter = headerRow
+    ? `<autoFilter ref="A1:${String.fromCharCode(64 + rows[0].length)}1"/>` : '';
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0" rightToLeft="1">${headerRow ? '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' : ''}</sheetView></sheetViews><cols>${cols}</cols><sheetData>${body}</sheetData>${filter}</worksheet>`;
+}
+
+/** قالب التاجر: ورقة منتجات بالعناوين + ورقة شرح ومثال (المثال مش
+ *  في ورقة المنتجات عشان رفع القالب زي ما هو ما يخلقش منتج وهمي). */
+export function buildProductTemplateXlsx(): Buffer {
+  const help: string[][] = [
+    ['إزاي تملا القالب؟'],
+    ['١) اكتب كل منتج في صف واحد في ورقة «المنتجات»، ومتغيّرش أسماء الأعمدة في الصف الأول.'],
+    ['٢) الأعمدة اللي عليها نجمة (*) إجبارية: اسم المنتج والسعر. باقي الأعمدة اختيارية.'],
+    ['٣) الكمية بالمخزون: عدد صحيح (٠ أو أكتر). لو سيبتها فاضية هتتحسب صفر.'],
+    ['٤) وحدة البيع: قطعة أو كيلو أو لتر أو عبوة (الفاضي = قطعة).'],
+    ['٥) رابط الصورة: رابط إنترنت كامل يبدأ بـ https:// — أو سيبه فاضي وارفع الصورة بعدين من اللوحة.'],
+    ['٦) المقاسات: للملابس بس، افصل بينها بفاصلة عربية (،) زي: S، M، L'],
+    ['٧) النوع: منتج (يتباع من السلة) أو خدمة (تتحجز) — الفاضي = منتج.'],
+    ['٨) متاح للبيع؟: نعم أو لا — الفاضي = نعم.'],
+    ['٩) القسم: منتجاتك كلها في قسم نشاطك تلقائيًا — سيب العمود فاضي، أو اكتب اسم قسمك بالظبط.'],
+    ['١٠) بعد الرفع هنقولك كل صف نجح ولا فشل وليه. الصفوف السليمة تدخل حتى لو غيرها فشل، وتصلّح الفاشل وترفعه لوحده.'],
+    ['١١) منتج بنفس اسم منتج موجود عندك مش هيتضاف تاني (عشان إعادة الرفع ما تكررش) إلا لو فعّلت اختيار التكرار في اللوحة.'],
+    [''],
+    ['مثال لصف منتج (انسخ الشكل ده في ورقة «المنتجات»):'],
+    [...PRODUCT_IMPORT_HEADERS],
+    ['كفتة مشوية (كيلو)', '320', '380', 'كفتة بلدي على الفحم', '25', 'كيلو', '', '', 'منتج', 'نعم', ''],
+    ['عباية سوداء', '650', '', 'عباية خليجي بتطريز خفيف', '12', 'قطعة', '', '52، 54، 56', 'منتج', 'نعم', ''],
+  ];
+  const files: Array<{ name: string; data: Buffer }> = [
+    { name: '[Content_Types].xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`) },
+    { name: '_rels/.rels', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`) },
+    { name: 'xl/workbook.xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><workbookView rightToLeft="1"/><sheets><sheet name="المنتجات" sheetId="1" r:id="rId1"/><sheet name="الشرح والمثال" sheetId="2" r:id="rId2"/></sheets></workbook>`) },
+    { name: 'xl/_rels/workbook.xml.rels', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`) },
+    { name: 'xl/styles.xml', data: Buffer.from(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF11603F"/></patternFill></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`) },
+    { name: 'xl/worksheets/sheet1.xml', data: Buffer.from(sheetXml(
+      [[...PRODUCT_IMPORT_HEADERS]], [28, 14, 18, 36, 16, 14, 30, 18, 12, 14, 16], true)) },
+    { name: 'xl/worksheets/sheet2.xml', data: Buffer.from(sheetXml(help, [110])) },
+  ];
+  return zipStore(files);
+}
+
+/* ---------------- تحقق الصفوف ---------------- */
+
+type Field = 'nameAr' | 'price' | 'oldPrice' | 'description' | 'stock'
+  | 'unit' | 'imageUrl' | 'sizes' | 'kind' | 'isAvailable' | 'category';
+
+const HEADER_ALIASES: Record<string, Field> = {};
+function alias(field: Field, names: string[]) {
+  for (const n of names) HEADER_ALIASES[normalizeHeader(n)] = field;
+}
+alias('nameAr', ['اسم المنتج', 'الاسم', 'المنتج', 'name', 'product', 'product name']);
+alias('price', ['السعر', 'سعر البيع', 'price']);
+alias('oldPrice', ['السعر قبل الخصم', 'السعر القديم', 'قبل الخصم', 'old price']);
+alias('description', ['الوصف', 'وصف المنتج', 'description', 'desc']);
+alias('stock', ['الكمية بالمخزون', 'الكمية', 'المخزون', 'العدد', 'stock', 'quantity', 'qty']);
+alias('unit', ['وحدة البيع', 'الوحدة', 'unit']);
+alias('imageUrl', ['رابط الصورة', 'الصورة', 'image', 'image url', 'imageurl']);
+alias('sizes', ['المقاسات', 'المقاس', 'sizes', 'size']);
+alias('kind', ['النوع', 'نوع العنصر', 'kind', 'type']);
+alias('isAvailable', ['متاح للبيع؟', 'متاح', 'متاح للبيع', 'available', 'isavailable']);
+alias('category', ['القسم', 'الفئة', 'category']);
+
+const UNIT_ALIASES: Record<string, string> = {
+  [normalizeAr('قطعة')]: 'piece', piece: 'piece',
+  [normalizeAr('كيلو')]: 'kilo', kilo: 'kilo', kg: 'kilo',
+  [normalizeAr('لتر')]: 'liter', liter: 'liter', litre: 'liter',
+  [normalizeAr('عبوة')]: 'pack', pack: 'pack',
+};
+
+export interface ImportValidateContext {
+  /** قسم النشاط (اسم وسلاج) — عمود القسم لو اتملى لازم يطابقه. */
+  categoryName?: string | null;
+  categorySlug?: string | null;
+  /** أسماء منتجات التاجر الحالية (مطبّعة بـ normalizeAr). */
+  existingNames: Set<string>;
+  allowDuplicates: boolean;
+}
+
+/** تحقق شبكة مقروءة صفًا صفًا. أخطاء الملف الكلي ترمي
+ *  ProductImportFileError؛ أخطاء الصفوف ترجع في النتيجة. */
+export function validateProductImport(
+  grid: string[][], ctx: ImportValidateContext,
+): ImportValidation {
+  const isEmptyRow = (r: string[]) => r.every((c) => !String(c ?? '').trim());
+  const headerIdx = grid.findIndex((r) => !isEmptyRow(r));
+  if (headerIdx < 0) throw new ProductImportFileError(
+    'الملف فاضي — مفيهوش أي صفوف. نزّل القالب واملا منتجاتك في ورقة «المنتجات».');
+  const colOf = new Map<Field, number>();
+  grid[headerIdx].forEach((h, i) => {
+    const field = HEADER_ALIASES[normalizeHeader(h)];
+    if (field && !colOf.has(field)) colOf.set(field, i);
+  });
+  if (!colOf.has('nameAr') || !colOf.has('price')) {
+    throw new ProductImportFileError(
+      'ماقدرناش نلاقي عمودي «اسم المنتج» و«السعر» في الصف الأول — متغيّرش أسماء أعمدة القالب، أو نزّل القالب من هنا واملاه.');
+  }
+  const dataRows = grid
+    .map((cells, i) => ({ cells, row: i + 1 }))
+    .slice(headerIdx + 1)
+    .filter(({ cells }) => !isEmptyRow(cells));
+  if (!dataRows.length) throw new ProductImportFileError(
+    'الملف فيه العناوين بس ومفيهوش منتجات — اكتب كل منتج في صف تحت العناوين وحاول تاني.');
+  if (dataRows.length > PRODUCT_IMPORT_MAX_ROWS) throw new ProductImportFileError(
+    `الملف فيه ${dataRows.length} منتج — الحد الأقصى ${PRODUCT_IMPORT_MAX_ROWS} منتج في المرة الواحدة. قسّم الملف وحاول تاني.`);
+
+  const cell = (cells: string[], field: Field): string => {
+    const i = colOf.get(field);
+    return i === undefined ? '' : String(cells[i] ?? '').trim();
+  };
+  const seenInFile = new Set<string>();
+  const valid: ImportValidation['valid'] = [];
+  const errors: ImportRowError[] = [];
+  const warnings: ImportRowWarning[] = [];
+
+  for (const { cells, row } of dataRows) {
+    const errs: string[] = [];
+    const warns: string[] = [];
+    const nameAr = cell(cells, 'nameAr');
+    if (!nameAr) errs.push('اسم المنتج فاضي — اكتب اسم المنتج.');
+    else if (nameAr.length > 255) errs.push('اسم المنتج طويل أوي (أكتر من 255 حرف) — اختصره.');
+
+    const priceRaw = cell(cells, 'price');
+    const price = parseArNumber(priceRaw);
+    if (!priceRaw) errs.push('السعر فاضي — اكتب سعر المنتج بالجنيه.');
+    else if (price === null) errs.push(`السعر «${priceRaw}» مش رقم مفهوم — اكتبه أرقام بس زي 150 أو 150.50.`);
+    else if (price <= 0) errs.push('السعر لازم يكون أكبر من صفر.');
+    else if (price > 99999999.99) errs.push('السعر كبير أوي — راجع الرقم.');
+
+    let oldPrice: number | null = null;
+    const oldRaw = cell(cells, 'oldPrice');
+    if (oldRaw) {
+      const parsed = parseArNumber(oldRaw);
+      if (parsed === null) errs.push(`السعر قبل الخصم «${oldRaw}» مش رقم مفهوم.`);
+      else if (price !== null && parsed <= price) errs.push('السعر قبل الخصم لازم يكون أكبر من السعر الحالي — أو سيبه فاضي لو مفيش خصم.');
+      else if (parsed > 99999999.99) errs.push('السعر قبل الخصم كبير أوي — راجع الرقم.');
+      else oldPrice = Math.round(parsed * 100) / 100;
+    }
+
+    const description = cell(cells, 'description');
+    if (description.length > 255) errs.push('الوصف طويل أوي (أكتر من 255 حرف) — اختصره.');
+
+    let stock = 0;
+    const stockRaw = cell(cells, 'stock');
+    if (!stockRaw) warns.push('الكمية بالمخزون فاضية فاتحسبت صفر — عدّلها من اللوحة أو في الملف.');
+    else {
+      const parsed = parseArNumber(stockRaw);
+      if (parsed === null || !Number.isInteger(parsed)) errs.push(`الكمية «${stockRaw}» لازم تكون عددًا صحيحًا (٠، ١، ٢…).`);
+      else if (parsed < 0) errs.push('الكمية بالمخزون مينفعش تكون بالسالب.');
+      else if (parsed > 1000000) errs.push('الكمية كبيرة أوي — راجع الرقم.');
+      else stock = parsed;
+    }
+
+    let unit = 'piece';
+    const unitRaw = cell(cells, 'unit');
+    if (unitRaw) {
+      const mapped = UNIT_ALIASES[normalizeAr(unitRaw)];
+      if (!mapped) errs.push(`وحدة البيع «${unitRaw}» مش معروفة — اكتب: قطعة أو كيلو أو لتر أو عبوة.`);
+      else unit = mapped;
+    }
+
+    const imageUrl = cell(cells, 'imageUrl');
+    if (imageUrl && !/^https?:\/\/\S+$/.test(imageUrl)) {
+      errs.push('رابط الصورة لازم يكون رابط إنترنت كامل يبدأ بـ https:// — أو سيبه فاضي وارفع الصورة من اللوحة بعدين.');
+    } else if (imageUrl.length > 2000) errs.push('رابط الصورة طويل أوي.');
+
+    const sizesRaw = cell(cells, 'sizes');
+    const sizes = sizesRaw
+      ? [...new Set(sizesRaw.split(/[,،]/).map((s) => s.trim()).filter(Boolean))]
+      : null;
+    if (sizes && sizes.join('،').length > 255) errs.push('المقاسات طويلة أوي — قلّلها.');
+
+    let kind: 'product' | 'service' = 'product';
+    const kindRaw = cell(cells, 'kind');
+    if (kindRaw) {
+      const k = normalizeAr(kindRaw);
+      if (k === normalizeAr('منتج') || k === 'product') kind = 'product';
+      else if (k === normalizeAr('خدمة') || k === 'service') kind = 'service';
+      else errs.push(`النوع «${kindRaw}» مش معروف — اكتب «منتج» أو «خدمة».`);
+    }
+
+    let isAvailable = true;
+    const availRaw = cell(cells, 'isAvailable');
+    if (availRaw) {
+      const a = normalizeAr(availRaw);
+      if (['نعم', 'ايوه', 'اه', 'yes', 'true', '1'].map(normalizeAr).includes(a)) isAvailable = true;
+      else if (['لا', 'لأ', 'no', 'false', '0'].map(normalizeAr).includes(a)) isAvailable = false;
+      else errs.push(`«متاح للبيع؟» قيمتها «${availRaw}» مش مفهومة — اكتب نعم أو لا.`);
+    }
+
+    const catRaw = cell(cells, 'category');
+    if (catRaw) {
+      const wanted = [ctx.categoryName, ctx.categorySlug]
+        .filter(Boolean).map((v) => normalizeAr(v));
+      if (wanted.length && !wanted.includes(normalizeAr(catRaw))) {
+        errs.push(`القسم «${catRaw}» مش قسم نشاطك («${ctx.categoryName ?? ''}») — منتجاتك كلها في قسم نشاطك، سيب عمود القسم فاضي.`);
+      }
+    }
+
+    if (nameAr && !ctx.allowDuplicates) {
+      const key = normalizeAr(nameAr);
+      if (ctx.existingNames.has(key)) {
+        errs.push('عندك منتج بنفس الاسم بالفعل — الصف ده ما اتضافش عشان ما يتكررش. لو قصدك تضيفه تاني فعّل اختيار «إضافة حتى لو الاسم مكرر».');
+      } else if (seenInFile.has(key)) {
+        errs.push('الاسم ده مكرر في الملف نفسه — الصف ده ما اتضافش. لو قصدك التكرار فعّل اختيار «إضافة حتى لو الاسم مكرر».');
+      }
+    }
+    if (nameAr) seenInFile.add(normalizeAr(nameAr));
+
+    if (errs.length) errors.push({ row, name: nameAr, errors: errs });
+    else {
+      valid.push({
+        row,
+        data: {
+          nameAr, price: Math.round((price as number) * 100) / 100, oldPrice,
+          description, stock, unit, imageUrl,
+          sizes: sizes?.length ? sizes : null, kind, isAvailable,
+        },
+      });
+      if (warns.length) warnings.push({ row, name: nameAr, warnings: warns });
+    }
+  }
+  return { totalRows: dataRows.length, valid, errors, warnings };
+}
