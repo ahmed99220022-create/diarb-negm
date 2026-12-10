@@ -108,7 +108,7 @@ describe('F32 — paid commission is not subscription money (finance report)', (
 
   it('a paid commission lands in commissionPaid, never in subscription', async () => {
     const v = await makeCommissionVendor();
-    const prod = await req('POST', `/vendors/${v.id}/products`, v.owner.token, {
+    const prod = await req('POST', `/vendors/${v.id}/products`, v.owner.token, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج'), categoryId: restCat.id, price: 100, stock: 100000,
     });
     expect([200, 201]).toContain(prod.status);

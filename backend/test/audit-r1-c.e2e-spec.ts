@@ -107,7 +107,7 @@ describe('Audit R1 team C — sections 11-15', () => {
     return receiptId;
   }
   async function tryProduct(token: string, vendorId: string, categoryId: string, price = 120) {
-    return req('POST', `/vendors/${vendorId}/products`, token, {
+    return req('POST', `/vendors/${vendorId}/products`, token, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId, price, stock: 100,
     });
   }

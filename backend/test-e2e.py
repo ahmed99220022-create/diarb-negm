@@ -314,9 +314,9 @@ expect403("vendor cannot change vendor status", "PATCH", f"/vendors/{rest['id']}
 expect403("vendor cannot mark subscription cash-paid", "POST", f"/subscriptions/{sub['id']}/mark-cash-paid", vendor)
 expect403("courier cannot confirm order payment", "POST", f"/orders/{oid}/confirm-payment", courier)
 expect403("courier cannot approve couriers", "PATCH", "/couriers/00000000-0000-0000-0000-000000000000/approve", courier)
-expect403("customer cannot create product for vendor", "POST", f"/vendors/{rest['id']}/products", customer, {"nameAr": "x", "categoryId": rest["categoryId"], "price": 1})
+expect403("customer cannot create product for vendor", "POST", f"/vendors/{rest['id']}/products", customer, {"nameAr": "x", "description": "وصف منتج اختبار", "categoryId": rest["categoryId"], "price": 1})
 expect403("customer cannot confirm order payment", "POST", f"/orders/{oid}/confirm-payment", customer)
-expect403("staff (limited role) cannot create product", "POST", f"/vendors/{rest['id']}/products", staff, {"nameAr": "x", "categoryId": rest["categoryId"], "price": 1})
+expect403("staff (limited role) cannot create product", "POST", f"/vendors/{rest['id']}/products", staff, {"nameAr": "x", "description": "وصف منتج اختبار", "categoryId": rest["categoryId"], "price": 1})
 expect403("staff (limited role) cannot confirm payment", "POST", f"/orders/{oid}/confirm-payment", staff)
 expect403("staff cannot read admin roles", "GET", "/admin/roles", staff)
 expect403("customer cannot assign delivery", "POST", f"/deliveries/{delivery['id']}/assign", customer, {"courierId": "x"})
@@ -772,7 +772,7 @@ s, jv2 = call("POST", "/vendors", customer, {"nameAr": "مخبز اختبار ا
 check("vendor join with valid phone stores it", s in (200, 201) and jv2.get("phone") == "01012345678", jv2)
 s, mine = call("GET", f"/vendors?ownerId={me2['id']}", customer)
 check("ownerId filter lists my requests", s == 200 and any(v["id"] == jv_id for v in mine) and any(v["id"] == jv2["id"] for v in mine), len(mine))
-s, np = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج اختبار الحذف", "categoryId": cats[1]["id"], "price": 42})
+s, np = call("POST", f"/vendors/{jv_id}/products", customer, {"description": "وصف منتج اختبار", "nameAr": "منتج اختبار الحذف", "categoryId": cats[1]["id"], "price": 42})
 check("promoted vendor adds product to own business", s in (200, 201) and np.get("nameAr") == "منتج اختبار الحذف", np)
 np_id = np["id"]
 s, b = call("PATCH", f"/products/{np_id}", customer, {"price": 50})
@@ -1207,7 +1207,7 @@ expect403("D8b customer cannot reset another user's password", "POST", f"/admin/
 # Financial-reports audit (2026-12-10): the order SNAPSHOT governs
 # accrual (no retroactivity) — flip to 'both' BEFORE the order, or its
 # subscription-era snapshot accrues 0 even after the flip.
-s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"nameAr": "منتج نقدي", "categoryId": cats[1]["id"], "price": 500, "stock": 10})
+s, jvp = call("POST", f"/vendors/{jv_id}/products", customer, {"description": "وصف منتج اختبار", "nameAr": "منتج نقدي", "categoryId": cats[1]["id"], "price": 500, "stock": 10})
 check("D8c test product on vendor", s in (200, 201) and jvp.get("id"), jvp)
 s, jv_both = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"revenueModel": "both"})
 check("D8c vendor flipped to both so commission accrues (R65)", s == 200 and (jv_both.get("vendor") or {}).get("revenueModel") == "both", jv_both)
@@ -1360,7 +1360,7 @@ dv_id = dv["id"]
 s, b = call("PATCH", f"/vendors/{dv_id}/status", admin, {"status": "approved"})
 check("R11 scratch vendor approved", s == 200 and b.get("status") == "approved", b.get("status"))
 s, _r11_trial = call("POST", f"/subscriptions/vendor/{dv_id}/grant-trial", admin, {"days": 365})
-s, dvp = call("POST", f"/vendors/{dv_id}/products", admin, {"nameAr": "منتج حذف", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
+s, dvp = call("POST", f"/vendors/{dv_id}/products", admin, {"description": "وصف منتج اختبار", "nameAr": "منتج حذف", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
 check("R11 product on scratch vendor", s in (200, 201) and dvp.get("id"), dvp)
 s, dord = call("POST", "/orders", customer, {"vendorId": dv_id, "items": [{"productId": dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
 check("R11 order on scratch vendor", s in (200, 201) and dord.get("id"), dord)
@@ -1409,7 +1409,7 @@ check("R18 mark-cash-paid records a ledger payment", s in (200, 201), b)
 # R65: commission cash is capped at owed, and a subscription-only vendor
 # owes 0 — so this vendor is 'both' (terms above) and accrues 100
 # commission first with a 1000 COD pickup order (10% of 1000).
-s, svp = call("POST", f"/vendors/{sv_id}/products", admin, {"nameAr": "منتج عمولة", "categoryId": cats[1]["id"], "price": 1000, "stock": 10})
+s, svp = call("POST", f"/vendors/{sv_id}/products", admin, {"description": "وصف منتج اختبار", "nameAr": "منتج عمولة", "categoryId": cats[1]["id"], "price": 1000, "stock": 10})
 check("R18 scratch product for commission accrual", s in (200, 201) and svp.get("id"), svp)
 s, svo = call("POST", "/orders", customer, {
     "vendorId": sv_id, "items": [{"productId": svp["id"], "quantity": 1}],
@@ -1868,7 +1868,7 @@ def w2_mk_vendor(token, name):
                  {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"w2 vendor payment-details -> {s} {pd}"
     s, p = call("POST", f"/vendors/{v['id']}/products", token,
-                {"nameAr": "منتج اختبار W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
+                {"description": "وصف منتج اختبار", "nameAr": "منتج اختبار W2", "categoryId": cats[1]["id"], "price": 50, "stock": 100000})
     assert s in (200, 201) and p.get("id"), f"w2 product create -> {s} {p}"
     return v["id"], p["id"]
 
@@ -1976,7 +1976,7 @@ assert s in (200, 201) and _w2_seed_allow.get("powersOn") is True, f"w2 seed all
 # أحمد 2026-12-09 (قسم واحد لكل تاجر): المنتج لازم يكون في قسم
 # نشاط التاجر — فئة التاجر نفسه، مش cats[1] العامة.
 s, _w2_seed_prod = call("POST", f"/vendors/{_w2_seed_vid}/products", vendor,
-                        {"nameAr": "منتج مخزون W2", "categoryId": _w2_seed_vendor["categoryId"], "price": 50, "stock": 100000})
+                        {"description": "وصف منتج اختبار", "nameAr": "منتج مخزون W2", "categoryId": _w2_seed_vendor["categoryId"], "price": 50, "stock": 100000})
 assert s in (200, 201) and _w2_seed_prod.get("id"), f"w2 stock product -> {s} {_w2_seed_prod}"
 _w2_stock_tok, _w2_stock_uid, _w2_stock_mail = w2_mk_email_user("w2stock", "عميل مخزون W2")
 _w2_stock_before = _w2_seed_prod["stock"]
@@ -3236,7 +3236,7 @@ s, _r9dv = call("POST", "/vendors", admin, {"nameAr": "نشاط حذف R9 — ا
 _r9dv_id = _r9dv.get("id") if s in (200, 201) else None
 if _r9dv_id:
     s, _b = call("PATCH", f"/vendors/{_r9dv_id}/status", admin, {"status": "approved"})
-    s, _dvp = call("POST", f"/vendors/{_r9dv_id}/products", admin, {"nameAr": "منتج حذف R9", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
+    s, _dvp = call("POST", f"/vendors/{_r9dv_id}/products", admin, {"description": "وصف منتج اختبار", "nameAr": "منتج حذف R9", "categoryId": cats[1]["id"], "price": 30, "stock": 5})
     if s in (200, 201) and _dvp.get("id"):
         s, _dord = call("POST", "/orders", customer, {"vendorId": _r9dv_id, "items": [{"productId": _dvp["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery"})
 # R26 W3: the live-order guard blocks the vendor delete while the scratch
@@ -5032,7 +5032,7 @@ def _r14_mk_vendor(name, lat, lng, area):
     # الأول عشان اختبارات R14 تنشئ منتجات/طلبات عليه.
     s, _r14_allow = call("POST", f"/subscriptions/vendor/{vid}/grant-trial", admin, {"days": 365})
     assert s in (200, 201) and _r14_allow.get("powersOn") is True, f"r14 allow-first-listing {name} -> {s} {_r14_allow}"
-    s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج {name}", "categoryId": _REST_CAT["id"], "price": 100, "stock": 50})
+    s, p = call("POST", f"/vendors/{vid}/products", tok, {"description": "وصف منتج اختبار", "nameAr": f"منتج {name}", "categoryId": _REST_CAT["id"], "price": 100, "stock": 50})
     assert s in (200, 201), f"r14 product {name} -> {s} {p}"
     return tok, uid, vid, p["id"]
 
@@ -5316,7 +5316,7 @@ _r15_n0 = (_r15_rep0.get("totals") or {}).get("orders", 0)
 # Fresh product (seed stock may be depleted by the earlier sections).
 # Created with the restaurant owner's token: creating a product for a
 # vendor requires its owner (admin gets 403 'Not your vendor').
-s, _r15_prod = call("POST", f"/vendors/{rest['id']}/products", vendor, {"nameAr": "منتج اختبار R15", "categoryId": rest["categoryId"], "price": 100, "stock": 50})
+s, _r15_prod = call("POST", f"/vendors/{rest['id']}/products", vendor, {"description": "وصف منتج اختبار", "nameAr": "منتج اختبار R15", "categoryId": rest["categoryId"], "price": 100, "stock": 50})
 check("R15 fresh product for the instant check", s in (200, 201) and _r15_prod.get("id"), _r15_prod)
 _r15_t0 = time.time()
 s, _r15_ord = call("POST", "/orders", customer, {"vendorId": rest["id"], "items": [{"productId": _r15_prod["id"], "quantity": 1}], "deliveryType": "delivery", "paymentMethod": "vodafone_cash", "place": "ديرب نجم"})
@@ -6187,7 +6187,7 @@ _r24_vid = _r24_v.get("id") if s in (200, 201) else None
 check("R24 Y5 test vendor created (pending)", _r24_vid is not None, _r24_v)
 _r24_pid = None
 if _r24_vid:
-    s, _r24_p = call("POST", f"/vendors/{_r24_vid}/products", customer, {"nameAr": f"منتج اختبار جولة 24 {_r24_tag}", "categoryId": rest["categoryId"], "price": 42, "stock": 5})
+    s, _r24_p = call("POST", f"/vendors/{_r24_vid}/products", customer, {"description": "وصف منتج اختبار", "nameAr": f"منتج اختبار جولة 24 {_r24_tag}", "categoryId": rest["categoryId"], "price": 42, "stock": 5})
     _r24_pid = _r24_p.get("id") if s in (200, 201) else None
     check("R24 Y5 test product created under the pending vendor", _r24_pid is not None, _r24_p)
 if _r24_pid:
@@ -6234,7 +6234,7 @@ _r24_vdid = _r24_vd.get("id") if s in (200, 201) else None
 check("R24 Y5 test pharmacy created (pending)", _r24_vdid is not None, _r24_vd)
 _r24_dpid = None
 if _r24_vdid:
-    s, _r24_dp = call("POST", f"/vendors/{_r24_vdid}/products", customer, {"nameAr": f"دواء اختبار جولة 24 {_r24_tag}", "categoryId": pharm["categoryId"], "price": 30, "stock": 5})
+    s, _r24_dp = call("POST", f"/vendors/{_r24_vdid}/products", customer, {"description": "وصف منتج اختبار", "nameAr": f"دواء اختبار جولة 24 {_r24_tag}", "categoryId": pharm["categoryId"], "price": 30, "stock": 5})
     _r24_dpid = _r24_dp.get("id") if s in (200, 201) else None
     check("R24 Y5 test drug product created under the pending pharmacy", _r24_dpid is not None, _r24_dp)
 if _r24_dpid:
@@ -6464,7 +6464,7 @@ check("R15 R-22 baseline report readable for the fixture range", s == 200 and _r
 # by the time this section runs and the lookup 404s — the R14 orders
 # just before this section likewise pass no addressId.
 s, _r15_prod = call("POST", f"/vendors/{rest['id']}/products", vendor,
-                   {"nameAr": "منتج اختبار تقارير R15", "categoryId": rest["categoryId"], "price": 100, "stock": 10})
+                   {"description": "وصف منتج اختبار", "nameAr": "منتج اختبار تقارير R15", "categoryId": rest["categoryId"], "price": 100, "stock": 10})
 check("R15 R-22 fixture product created (own stock, no shared-product race)",
       s in (200, 201) and _r15_prod.get("id"), _r15_prod)
 _r15_pid = _r15_prod.get("id")
@@ -6631,7 +6631,7 @@ check("F15 B15-2 grant changes effective permissions (products.create appears)",
 s, _f15g_allow = call("POST", f"/subscriptions/vendor/{_f15g_vid}/grant-trial", admin, {"days": 365})
 check("F15 B15-2 pay-first: owner allows first listing", s in (200, 201) and _f15g_allow.get("powersOn") is True, _f15g_allow)
 s, _f15g_prod = call("POST", f"/vendors/{_f15g_vid}/products", _f15u_tok,
-                    {"nameAr": "منتج اختبار المنح", "categoryId": _f15_rest_cat["id"], "price": 50, "stock": 5})
+                    {"description": "وصف منتج اختبار", "nameAr": "منتج اختبار المنح", "categoryId": _f15_rest_cat["id"], "price": 50, "stock": 5})
 check("F15 B15-2 granted user can create a product in his business (permission-gated endpoint)",
       s in (200, 201) and _f15g_prod.get("id"), _f15g_prod)
 s, _f15g2 = call("POST", f"/admin/users/{_f15u_id}/grant", admin, {"kind": "sell", "categoryId": _f15_rest_cat["id"]})
@@ -6885,7 +6885,7 @@ s, _f15p1 = call("GET", f"/products/{p1['id']}")
 check("F15 R-26 non-sized product reads sizes null",
       s == 200 and _f15p1.get("sizes") in (None, []), _f15p1)
 s, _f15np = call("POST", f"/vendors/{_f15_fash['id']}/products", vendor,
-                {"nameAr": "عباية اختبار مقاسات", "categoryId": _f15_fash_cat["id"], "price": 500, "stock": 3, "sizes": ["S", "M", "L"]})
+                {"description": "وصف منتج اختبار", "nameAr": "عباية اختبار مقاسات", "categoryId": _f15_fash_cat["id"], "price": 500, "stock": 3, "sizes": ["S", "M", "L"]})
 check("F15 R-26 create a product with sizes -> 201, sizes stored",
       s in (200, 201) and _f15np.get("sizes") == ["S", "M", "L"], _f15np)
 _f15np_id = _f15np.get("id")
@@ -7484,7 +7484,7 @@ check("R17 scratch merchant vendor approved", s == 200 and _b.get("status") == "
 # عشان اختبار الحذف ينشئ منتجه وطلبه الحي.
 s, _r17m_allow = call("POST", f"/subscriptions/vendor/{_r17m_vid}/grant-trial", admin, {"days": 365})
 check("R17 pay-first: owner allows first listing", s in (200, 201) and _r17m_allow.get("powersOn") is True, _r17m_allow)
-s, _r17m_p = call("POST", f"/vendors/{_r17m_vid}/products", _r17m_tok, {"nameAr": "منتج حذف R17", "categoryId": _REST_CAT["id"], "price": 40, "stock": 5})
+s, _r17m_p = call("POST", f"/vendors/{_r17m_vid}/products", _r17m_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج حذف R17", "categoryId": _REST_CAT["id"], "price": 40, "stock": 5})
 check("R17 product on scratch merchant vendor", s in (200, 201) and _r17m_p.get("id"), _r17m_p)
 s, _r17m_o = call("POST", "/orders", customer, {"vendorId": _r17m_vid, "items": [{"productId": _r17m_p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "cash_on_delivery", "useWalletCredit": False})
 check("R17 live order from another customer created", s in (200, 201) and _r17m_o.get("id"), _r17m_o)
@@ -7514,7 +7514,7 @@ check("R17 refund-test vendor approved", s == 200 and _b.get("status") == "appro
 # سيناريو الحذف/الاسترداد يكمل (نفس نمط F15/R17 أعلاه).
 s, _b = call("POST", f"/subscriptions/vendor/{_r17r_vid}/grant-trial", admin, {"days": 365})
 check("R17 refund-test vendor first-listing allowance", s in (200, 201), _b)
-s, _r17r_p = call("POST", f"/vendors/{_r17r_vid}/products", _r17r_tok, {"nameAr": "منتج استرداد R17", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
+s, _r17r_p = call("POST", f"/vendors/{_r17r_vid}/products", _r17r_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج استرداد R17", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
 check("R17 product on refund-test vendor", s in (200, 201) and _r17r_p.get("id"), _r17r_p)
 s, _r17r_login = call("POST", "/auth/login-email", body={"email": _r17r_mail, "password": "secret123"})
 check("R17 merchant re-login after approval (fresh vendor role)", s in (200, 201) and _r17r_login.get("token"), _r17r_login)
@@ -7629,7 +7629,7 @@ s, _r18v_pd = call("PATCH", f"/vendors/{_r18v_id}/payment-details", _r18v_tok,
                    {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 assert s == 200, f"R18 vendor payment-details -> {s} {_r18v_pd}"
 def _r18_prod(name, price):
-    s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
+    s, p = call("POST", f"/vendors/{_r18v_id}/products", _r18v_tok, {"description": "وصف منتج اختبار", "nameAr": name, "categoryId": _REST_CAT["id"], "price": price, "stock": 50})
     assert s in (200, 201), f"r18 product {name} -> {s} {p}"
     return p
 _r18p50 = _r18_prod("منتج R18 خمسون", 50)
@@ -7753,11 +7753,11 @@ s, _r18s_a = call("POST", f"/vendors/{_r18s_v['id']}/approve", admin, {"amountMo
 # سيناريو الإيقاف يكمل (المنتج لازم يتخلق قبل الإيقاف).
 s, _b = call("POST", f"/subscriptions/vendor/{_r18s_v['id']}/grant-trial", admin, {"days": 365})
 check("R18 B-05 vendor first-listing allowance", s in (200, 201), _b)
-s, _r18s_p = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05", "categoryId": _REST_CAT["id"], "price": 10, "stock": 5})
+s, _r18s_p = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج B05", "categoryId": _REST_CAT["id"], "price": 10, "stock": 5})
 _r18s_pid = _r18s_p["id"]
 s, _r18s_susp = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "suspended"})
 check("R18 B-05 setup: vendor suspended", s == 200 and _r18s_susp.get("status") == "suspended", _r18s_susp)
-s, _r18s_c = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05 جديد", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
+s, _r18s_c = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج B05 جديد", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
 check("R18 B-05 create product on suspended vendor -> 400 Vendor is suspended",
       s == 400 and "Vendor is suspended" in str(_r18s_c.get("message", "")), _r18s_c)
 s, _r18s_u = call("PATCH", f"/products/{_r18s_pid}", _r18s_tok, {"price": 12})
@@ -7771,7 +7771,7 @@ check("R18 B-05 delete on suspended vendor stays allowed", s == 200 and _r18s_d.
 s, _r18s_g = call("GET", f"/products/{_r18s_pid}")
 check("R18 B-05 deleted product is gone", s == 404, _r18s_g)
 s, _r18s_un = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "approved"})
-s, _r18s_c2 = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"nameAr": "منتج B05 بعد التفعيل", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
+s, _r18s_c2 = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج B05 بعد التفعيل", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
 check("R18 B-05 unsuspend: create works again (201)", s in (200, 201), _r18s_c2)
 s, _r18s_u2 = call("PATCH", f"/products/{_r18s_c2['id']}", _r18s_tok, {"price": 13})
 check("R18 B-05 unsuspend: update works again (200)", s == 200 and float(_r18s_u2.get("price")) == 13, _r18s_u2)
@@ -7842,7 +7842,7 @@ check("R18 B-08 vendor first-listing allowance", s in (200, 201), _b)
 s, _r18d_pd = call("PATCH", f"/vendors/{_r18d_v['id']}/payment-details", _r18d_tok,
                    {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
 assert s == 200, f"r18 B-08 payment-details -> {s} {_r18d_pd}"
-s, _r18d_p = call("POST", f"/vendors/{_r18d_v['id']}/products", _r18d_tok, {"nameAr": "منتج B08", "categoryId": _REST_CAT["id"], "price": 25, "stock": 50})
+s, _r18d_p = call("POST", f"/vendors/{_r18d_v['id']}/products", _r18d_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج B08", "categoryId": _REST_CAT["id"], "price": 25, "stock": 50})
 s, _r18d_addr = call("POST", "/addresses", customer, {"label": "البيت", "city": "ديرب نجم", "area": "ديرب نجم", "street": "شارع الجمهورية 12", "phone": "01000000003", "isDefault": True})
 assert s in (200, 201), f"r18 delivery address -> {s} {_r18d_addr}"
 # NOTE: `addr` (line 138) belongs to the SEED customer, but `customer` was
@@ -7904,7 +7904,7 @@ def _r19_mk_merchant(tag):
     s, _pd = call("PATCH", f"/vendors/{vid}/payment-details", tok,
                   {"paymentDetails": {"wallets": {"vodafone": "01001234567"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s == 200, f"r19 payment-details {tag} -> {s} {_pd}"
-    s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج R19 {tag}", "categoryId": _REST_CAT["id"], "price": 50, "stock": 50})
+    s, p = call("POST", f"/vendors/{vid}/products", tok, {"description": "وصف منتج اختبار", "nameAr": f"منتج R19 {tag}", "categoryId": _REST_CAT["id"], "price": 50, "stock": 50})
     assert s in (200, 201), f"r19 product {tag} -> {s} {p}"
     return tok, uid, vid, p
 
@@ -8216,14 +8216,14 @@ s, _r21d_v = call("POST", "/vendors", _r21d_tok, {"nameAr": "نشاط اختبا
 assert s in (200, 201) and _r21d_v.get("status") == "pending", f"r21d vendor -> {s} {_r21d_v}"
 _r21d_vid = _r21d_v["id"]
 # (a) pending-vendor owner creates a product -> 201, and it persists.
-s, _r21d_p = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"nameAr": "منتج R21 D1 معلق", "categoryId": _REST_CAT["id"], "price": 80, "stock": 5})
+s, _r21d_p = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج R21 D1 معلق", "categoryId": _REST_CAT["id"], "price": 80, "stock": 5})
 check("R21 D1 pending-vendor owner creates a product -> 201",
       s in (200, 201) and _r21d_p.get("id"), (_r21d_p, s))
 s, _r21d_list = call("GET", f"/vendors/{_r21d_vid}/products", _r21d_tok)
 check("R21 D1 pending-vendor product persists (owner list)",
       s == 200 and any(p.get("id") == _r21d_p.get("id") for p in _r21d_list), _r21d_list)
 # (b) a different customer on the same pending vendor -> 403.
-s, _r21d_no = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_other, {"nameAr": "منتج دخيل R21 D1", "categoryId": _REST_CAT["id"], "price": 1, "stock": 1})
+s, _r21d_no = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_other, {"description": "وصف منتج اختبار", "nameAr": "منتج دخيل R21 D1", "categoryId": _REST_CAT["id"], "price": 1, "stock": 1})
 check("R21 D1 other customer cannot create on the pending vendor -> 403",
       s == 403, (_r21d_no, s))
 """R22 W1 E2E snippet — DO NOT RUN STANDALONE. Splice into backend/test-e2e.py.
@@ -8281,7 +8281,7 @@ s, _r22w1_v2 = call("POST", "/vendors", _r22w1_tok, {"nameAr": "نشاط اخت�
 check("R22 W1 B1 different category still creates a second vendor -> 201 new id",
       s in (200, 201) and _r22w1_v2.get("id") and _r22w1_v2.get("id") != _r22w1_vid1, (_r22w1_v2, s))
 # (B2) owner creates a product on the PENDING vendor (R21 D1 guard allows it).
-s, _r22w1_p = call("POST", f"/vendors/{_r22w1_vid1}/products", _r22w1_tok, {"nameAr": "منتج R22 W1 معلق", "categoryId": _REST_CAT["id"], "price": 100, "stock": 10})
+s, _r22w1_p = call("POST", f"/vendors/{_r22w1_vid1}/products", _r22w1_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج R22 W1 معلق", "categoryId": _REST_CAT["id"], "price": 100, "stock": 10})
 assert s in (200, 201) and _r22w1_p.get("id"), f"r22w1 product -> {s} {_r22w1_p}"
 _r22w1_pid = _r22w1_p["id"]
 s, _r22w1_list_owner = call("GET", f"/products?vendorId={_r22w1_vid1}", _r22w1_tok)
@@ -8323,7 +8323,7 @@ assert s in (200, 201) and (_r21d_appr.get("vendor") or {}).get("status") == "ap
 # ده يقيس انتقال الاعتماد (مش الدفع).
 s, _b = call("POST", f"/subscriptions/vendor/{_r21d_vid}/grant-trial", admin, {"days": 365})
 check("R21 D1 vendor first-listing allowance", s in (200, 201), _b)
-s, _r21d_p2 = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"nameAr": "منتج R21 D1 بعد الاعتماد", "categoryId": _REST_CAT["id"], "price": 90, "stock": 5})
+s, _r21d_p2 = call("POST", f"/vendors/{_r21d_vid}/products", _r21d_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج R21 D1 بعد الاعتماد", "categoryId": _REST_CAT["id"], "price": 90, "stock": 5})
 check("R21 D1 approved vendor still creates a product -> 201",
       s in (200, 201) and _r21d_p2.get("id"), (_r21d_p2, s))
 s, _r21d_all2 = call("GET", "/products")
@@ -8344,7 +8344,7 @@ _r23x3_other, _r23x3_other_uid, _ = _mk_email_user("r23x3o", "عميل آخر R2
 s, _r23x3_v = call("POST", "/vendors", _r23x3_tok, {"nameAr": "نشاط اختبار R23 X3 — معلق", "categoryId": _REST_CAT["id"], "city": "ديرب نجم", "area": "وسط البلد", "phone": "01012345670", "lat": 30.751545, "lng": 31.457491})
 assert s in (200, 201) and _r23x3_v.get("status") == "pending", f"r23x3 vendor -> {s} {_r23x3_v}"
 _r23x3_vid = _r23x3_v["id"]
-s, _r23x3_p = call("POST", f"/vendors/{_r23x3_vid}/products", _r23x3_tok, {"nameAr": "منتج R23 X3 معلق", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
+s, _r23x3_p = call("POST", f"/vendors/{_r23x3_vid}/products", _r23x3_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج R23 X3 معلق", "categoryId": _REST_CAT["id"], "price": 60, "stock": 5})
 assert s in (200, 201) and _r23x3_p.get("id"), f"r23x3 product -> {s} {_r23x3_p}"
 _r23x3_pid = _r23x3_p["id"]
 # (a) logged-out / other-user vendor product list is empty; the owner
@@ -8504,7 +8504,7 @@ def _r25_merchant_with_credit(tag):
     s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
                   {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"R25 {tag} payment-details -> {s} {_pd}"
-    s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"nameAr": f"منتج اختبار R25 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
+    s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"description": "وصف منتج اختبار", "nameAr": f"منتج اختبار R25 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
     assert s in (200, 201) and _p.get("id"), f"R25 {tag} product create -> {s} {_p}"
     s, _o = call("POST", "/orders", customer, {"vendorId": _vid, "items": [{"productId": _p["id"], "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "useWalletCredit": False})
     assert s in (200, 201) and _o.get("id"), f"R25 {tag} order create -> {s} {_o}"
@@ -8610,7 +8610,7 @@ def _r26_merchant(tag):
     s, _pd = call("PATCH", f"/vendors/{_vid}/payment-details", mtok,
                   {"paymentDetails": {"wallets": {"vodafone": "01012345678"}, "walletNames": {"vodafone": "اسم اختبار"}}})
     assert s in (200, 201), f"R26 {tag} payment-details -> {s} {_pd}"
-    s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"nameAr": f"منتج اختبار R26 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
+    s, _p = call("POST", f"/vendors/{_vid}/products", mtok, {"description": "وصف منتج اختبار", "nameAr": f"منتج اختبار R26 {tag}", "categoryId": rest["categoryId"], "price": 60, "stock": 10})
     assert s in (200, 201) and _p.get("id"), f"R26 {tag} product create -> {s} {_p}"
     return mtok, muid, _vid, _p["id"], _vname
 
@@ -10033,13 +10033,15 @@ check("R35 mobiles repair service product seeded (kind=service, D-27)",
 s, _r35svcbook = call("POST", "/bookings/service", customer, {"vendorId": _mob2["id"], "productId": _r35svc["id"], "date": _R35_DAY_S, "timeSlot": "10:00", "paymentMethod": "vodafone_cash"})
 check("R35 mobile repair service books with a time slot (D-27)",
       s in (200, 201) and _r35svcbook.get("productId") == _r35svc["id"], _r35svcbook)
-# --- free service booking auto-confirms (D2, service half) ---
+# --- R1 product contract: price must be > 0, services included (Ahmed
+# 2026-12-10) — a free (price 0) service can no longer be created; the
+# old D2 free-service auto-confirm path is unreachable for new products.
 s, _r35freeprod = call("POST", f"/vendors/{_mob2['id']}/products", vendor, {"nameAr": "فحص مجاني — تشخيص فقط R35", "description": "فحص وتشخيص مجاني", "categoryId": _mob2["categoryId"], "price": 0, "stock": 99, "kind": "service"})
-check("R35 free service product created (price 0, kind=service)",
-      s in (200, 201) and _r35freeprod.get("id"), _r35freeprod)
-s, _r35freebook = call("POST", "/bookings/service", customer, {"vendorId": _mob2["id"], "productId": _r35freeprod["id"], "date": _R35_DAY_S, "timeSlot": "11:00", "paymentMethod": "vodafone_cash"})
-check("R35/D2 free service booking auto-confirms (confirmed + paid, no receipt)",
-      s in (200, 201) and _r35freebook.get("status") == "confirmed" and _r35freebook.get("paymentStatus") == "paid" and float(_r35freebook.get("totalPrice") or 0) == 0, _r35freebook)
+check("R35/R1 zero-price service product rejected 400 (price > 0 contract)",
+      s == 400 and not _r35freeprod.get("id"), _r35freeprod)
+s, _r35mprods2 = call("GET", f"/vendors/{_mob2['id']}/products")
+check("R35/R1 rejected zero-price service was not stored",
+      s == 200 and all("فحص مجاني" not in str(p.get("nameAr") or "") for p in _r35mprods2), _r35mprods2)
 # --- R35 doctor profile + D5 create-side validation ---
 s, _r35doc = call("POST", f"/resources/vendor/{clinic['id']}", admin, {
     "categoryId": clinic["categoryId"], "type": "doctor", "nameAr": "عيادة اختبار R35",
@@ -10920,7 +10922,7 @@ check("R64 (e) repeat courier-company delete -> 404", s == 404, _r64_c404)
 # --- (f) D5 audits: product / category / news / department ---
 s, _r64_cats = call("GET", "/categories")
 _r64_rest_cat = next(c for c in _r64_cats if c.get("slug") == "restaurants")
-s, _r64_prod = call("POST", f"/vendors/{rest['id']}/products", vendor, {
+s, _r64_prod = call("POST", f"/vendors/{rest['id']}/products", vendor, {"description": "وصف منتج اختبار", 
     "nameAr": "منتج للحذف R64", "categoryId": _r64_rest_cat["id"], "price": 10, "stock": 5})
 check("R64 (f) product created", s in (200, 201) and _r64_prod.get("id"), _r64_prod)
 if _r64_prod.get("id"):
@@ -11077,7 +11079,7 @@ def _r65_vendor(tok, cat, name, approve_body):
     assert s in (200, 201) and v.get("status") == "pending", (s, v)
     return v
 def _r65_product(tok, vid, price):
-    s, p = call("POST", f"/vendors/{vid}/products", tok, {"nameAr": f"منتج اختبار R65 {int(time.time())}", "categoryId": _r65_rest["id"], "price": price, "stock": 100000})  # stock MUST be set: no stock defaults to 0 and every order 400s with "Not enough stock"
+    s, p = call("POST", f"/vendors/{vid}/products", tok, {"description": "وصف منتج اختبار", "nameAr": f"منتج اختبار R65 {int(time.time())}", "categoryId": _r65_rest["id"], "price": price, "stock": 100000})  # stock MUST be set: no stock defaults to 0 and every order 400s with "Not enough stock"
     assert s in (200, 201) and p.get("id"), (s, p)
     return p
 def _r65_paydetails(tok, vid):
@@ -11328,7 +11330,7 @@ s, _r2_payd = call("PATCH", f"/vendors/{_r2_rest['id']}/payment-details", _r2_vt
 # a number without a name is refused (400), so the names above are
 # required for vodafone_cash to be offered at checkout at all.
 check("D7 vendor payment details set (vodafone cash)", s == 200, _r2_payd)
-s, _r2_p1 = call("POST", f"/vendors/{_r2_rest['id']}/products", _r2_vtok, {"nameAr": "وجبة فراخ مشوية R2", "categoryId": _r2_rest_cat["id"], "price": 120, "stock": 100})
+s, _r2_p1 = call("POST", f"/vendors/{_r2_rest['id']}/products", _r2_vtok, {"description": "وصف منتج اختبار", "nameAr": "وجبة فراخ مشوية R2", "categoryId": _r2_rest_cat["id"], "price": 120, "stock": 100})
 check("D7 own test product (120 EGP) created", s in (200, 201) and _r2_p1.get("id"), _r2_p1)
 _r2_cust, _r2_cust_id, _r2_cust_mail = _mk_email_user("r2forms", "عميل اختبار الكوبونات")
 s, _r2_me = call("GET", "/auth/me", _r2_cust)
@@ -11529,7 +11531,7 @@ s, _s4_pd = call("PATCH", f"/vendors/{_s4_rest['id']}/payment-details", _s4_vtok
     "enabledPaymentMethods": ["vodafone_cash", "etisalat_cash", "instapay", "bank_transfer", "cash_on_delivery"],
 })
 assert s in (200, 201), f"S4 payment details -> {s} {_s4_pd}"
-s, _s4_p1 = call("POST", f"/vendors/{_s4_rest['id']}/products", _s4_vtok, {"nameAr": "سكر اختبار إس أربعة", "categoryId": _s4_cat["id"], "price": 35, "stock": 100})
+s, _s4_p1 = call("POST", f"/vendors/{_s4_rest['id']}/products", _s4_vtok, {"description": "وصف منتج اختبار", "nameAr": "سكر اختبار إس أربعة", "categoryId": _s4_cat["id"], "price": 35, "stock": 100})
 assert s in (200, 201) and _s4_p1.get("id"), f"S4 product -> {s} {_s4_p1}"
 
 _s4_cust2, _s4_cust2_phone = _s4_fresh_customer()

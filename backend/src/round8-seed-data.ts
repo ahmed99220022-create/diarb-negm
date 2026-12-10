@@ -77,14 +77,14 @@ export const JOBS_R8: R8Job[] = [
  *  isAvailable false — the search still lists them with inStock:false. */
 const MED_IMG = 'https://images.unsplash.com/';
 export const DRUGS_R8: R8Product[] = [
-  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'باراسيتامول 500 (24 قرص)', price: 35, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1550572017-edd951b55104?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'باراسيتامول 500 (24 قرص)', price: 35, description: 'مسكن وخافض للحرارة — يُستخدم حسب إرشادات الصيدلي.', stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1550572017-edd951b55104?auto=format&fit=crop&w=200&q=60' },
   { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'أموكسيسيلين 500 (مضاد حيوي — لا يُصرف إلا بروشتة)', price: 85, description: 'مضاد حيوي — لا يُصرف إلا بروشتة.', stock: 0, isAvailable: false, imageUrl: MED_IMG + 'photo-1587854692152-cbe660dbde88?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'فيتامين د 1000 وحدة (30 كبسولة)', price: 120, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1607619056574-7b8d3ee536b2?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'شراب كحة للأطفال 120 مل', price: 55, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'أوميبرازول 20 (للحموضة)', price: 70, stock: 0, isAvailable: false, imageUrl: MED_IMG + 'photo-1585435557343-3b092031a831?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'قطرة عين مرطبة 10 مل', price: 45, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1576671081837-49000212a370?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'سيفالكسين 500', price: 90, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584362917165-526a968579e8?auto=format&fit=crop&w=200&q=60' },
-  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'بانتوبرازول 40', price: 95, stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'فيتامين د 1000 وحدة (30 كبسولة)', price: 120, description: 'مكمل فيتامين د — يُستخدم حسب إرشادات الصيدلي.', stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1607619056574-7b8d3ee536b2?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'شراب كحة للأطفال 120 مل', price: 55, description: 'شراب كحة للأطفال — الجرعة حسب السن وإرشادات الصيدلي.', stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584308666744-24d5c474f2ae?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'أوميبرازول 20 (للحموضة)', price: 70, description: 'للحموضة وارتجاع المريء — يُستخدم حسب إرشادات الصيدلي.', stock: 0, isAvailable: false, imageUrl: MED_IMG + 'photo-1585435557343-3b092031a831?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'قطرة عين مرطبة 10 مل', price: 45, description: 'قطرة مرطبة للعين — تُستخدم حسب الإرشادات.', stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1576671081837-49000212a370?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha2', vendorName: 'صيدلية الحياة', nameAr: 'سيفالكسين 500', price: 90, description: 'مضاد حيوي — لا يُصرف إلا بروشتة.', stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1584362917165-526a968579e8?auto=format&fit=crop&w=200&q=60' },
+  { bizId: 'b-pha1', vendorName: 'صيدلية الشفاء', nameAr: 'بانتوبرازول 40', price: 95, description: 'للحموضة وارتجاع المريء — يُستخدم حسب إرشادات الصيدلي.', stock: 20, isAvailable: true, imageUrl: MED_IMG + 'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=200&q=60' },
 ];
 
 /** Shop products — NEW server data (the frontend has no product arrays for

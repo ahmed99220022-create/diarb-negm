@@ -223,7 +223,7 @@ describe('three changes (Ahmed 2026-12-09)', () => {
     expect(String((maint.body as any).message || '')).toContain('بلا دفع');
     // منتج خدمة للعقارات (التاجر نفسه ينشئه) — الحجز عليه مرفوض
     // عشان القسم بلا دفع.
-    const prod = await req('POST', `/vendors/${estateVendor.id}/products`, estateOwner, {
+    const prod = await req('POST', `/vendors/${estateVendor.id}/products`, estateOwner, { description: 'وصف منتج اختبار',
       nameAr: 'خدمة عقارية — تقييم شقة', categoryId: estateCatId, price: 100, stock: 99, kind: 'service',
     });
     expect([200, 201]).toContain(prod.status);

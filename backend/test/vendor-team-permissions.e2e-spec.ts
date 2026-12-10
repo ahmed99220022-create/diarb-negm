@@ -93,7 +93,7 @@ async function makeVendor(ownerUser: { token: string }, name: string, cats: any)
   expect([200, 201]).toContain(sub.status);
   const cf = await req('POST', `/subscriptions/receipts/${(sub.body as any).id}/confirm`, admin, {});
   expect([200, 201]).toContain(cf.status);
-  const p = await req('POST', `/vendors/${vid}/products`, ownerUser.token, {
+  const p = await req('POST', `/vendors/${vid}/products`, ownerUser.token, { description: 'وصف منتج اختبار',
     nameAr: 'فيتامين سي فريق', categoryId: cats.pharmacies, price: 60, stock: 20, kind: 'product',
   });
   expect([200, 201]).toContain(p.status);
@@ -171,7 +171,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
   });
 
   it('T2 — view-only member still cannot create a product (403)', async () => {
-    const p = await req('POST', `/vendors/${vendorA.id}/products`, m1.token, {
+    const p = await req('POST', `/vendors/${vendorA.id}/products`, m1.token, { description: 'وصف منتج اختبار',
       nameAr: 'x', categoryId: cats.pharmacies, price: 1,
     });
     expect(p.status).toBe(403);

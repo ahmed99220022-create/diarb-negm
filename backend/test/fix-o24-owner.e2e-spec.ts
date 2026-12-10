@@ -175,7 +175,7 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
       enabledPaymentMethods: ['vodafone_cash', 'cash_on_delivery'],
     });
     expect(pd.status).toBe(200);
-    const pr = await req('POST', '/vendors/' + vendorAId + '/products', vendorA.token, {
+    const pr = await req('POST', '/vendors/' + vendorAId + '/products', vendorA.token, { description: 'وصف منتج اختبار',
       nameAr: 'سكر اختبار مالك ' + stamp, categoryId: catId, price: 35, stock: 10,
     });
     expect([200, 201]).toContain(pr.status);

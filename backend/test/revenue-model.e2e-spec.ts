@@ -118,7 +118,7 @@ describe('R65 — per-vendor revenue-model choice', () => {
     // الاختبار يختبر العمولة والاشتراك مش البوابة (السماح idempotent).
     const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
-    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
+    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
       // Stock MUST be set: a product without stock defaults to 0 and
       // every order 400s with "Not enough stock".
       nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,

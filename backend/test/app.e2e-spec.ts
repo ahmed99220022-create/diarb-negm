@@ -1543,7 +1543,7 @@ describe('Round 63 — per-vendor payment methods', () => {
       paymentDetails: R63_DETAILS,
     });
     expect(pd.status).toBe(200);
-    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج اختبار R63', categoryId: rest.id, price: 50, stock: 100000,
     });
     expect([200, 201]).toContain(prod.status);
@@ -1789,7 +1789,7 @@ describe('R64 follow-up W2 — admin product list + ordersCancelled', () => {
     // الأول عشان اختبارات R64-W2 تختبر القايمة مش البوابة.
     const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
-    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+    const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج اختبار R64f-W2', categoryId: rest.id, price: 50, stock: 100000,
     });
     expect([200, 201]).toContain(prod.status);
@@ -1976,7 +1976,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(allow.status).toBe(200);
     const pd = await reqB('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, { paymentDetails: R64_DETAILS });
     expect(pd.status).toBe(200);
-    const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, {
+    const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج اختبار R64', categoryId: rest.id, price: 50, stock: 100000,
     });
     expect([200, 201]).toContain(prod.status);
@@ -2266,7 +2266,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(kept.body.orderDeleted).toBe(true);
     expect(kept.body.orderNumber).toBe(order.orderNumber);
     // D5: product delete audited with editedBy 'vendor'.
-    const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, {
+    const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج للحذف R64', categoryId: (await getB('/categories')).body.find((c: any) => c.slug === 'restaurants').id, price: 10, stock: 5,
     });
     expect([200, 201]).toContain(prod.status);
@@ -2636,7 +2636,7 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       await freq('POST', `/subscriptions/vendor/${v.body.id}/grant-trial`, admin, { days: 365 });
       const bucketPath = `product/${owner.id}/test.jpg`;
       const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
-      const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, {
+      const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, { description: 'وصف منتج اختبار',
         nameAr: 'منتج دلو', categoryId: rest.id, price: 10, stock: 5, imageUrl: bucketUrl,
       });
       expect([200, 201]).toContain(prod.status);

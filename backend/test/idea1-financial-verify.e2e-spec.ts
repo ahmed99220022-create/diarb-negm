@@ -198,7 +198,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
     expect([200, 201]).toContain(subRc.status);
     const subCf = await req('POST', `/subscriptions/receipts/${subRc.body.id}/confirm`, admin, {});
     expect([200, 201]).toContain(subCf.status);
-    const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, {
+    const p = await req('POST', `/vendors/${vendor.id}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج تحقق مالي', categoryId: cats['pharmacies'], price: 100, stock: 50, kind: 'product',
     });
     expect([200, 201]).toContain(p.status);

@@ -154,7 +154,7 @@ async function freshVendor(tag: string) {
   // الاختبار يختبر دورة حياة التوصيل مش البوابة.
   const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
   expect([200, 201]).toContain(allow.status);
-  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
     nameAr: 'منتج اختبار F32', categoryId: rest.id, price: 50, stock: 100000,
   });
   expect([200, 201]).toContain(prod.status);

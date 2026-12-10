@@ -162,11 +162,11 @@ describe('one section per vendor (Ahmed 2026-12-09)', () => {
   });
 
   it('T5 — product in another section -> 400; own section -> 201', async () => {
-    const wrong = await req('POST', `/vendors/${restVendor.id}/products`, customer, {
+    const wrong = await req('POST', `/vendors/${restVendor.id}/products`, customer, { description: 'وصف منتج اختبار',
       nameAr: 'منتج في قسم غلط', categoryId: cats['cars'], price: 50, stock: 10, kind: 'product',
     });
     expect(wrong.status).toBe(400);
-    const right = await req('POST', `/vendors/${restVendor.id}/products`, customer, {
+    const right = await req('POST', `/vendors/${restVendor.id}/products`, customer, { description: 'وصف منتج اختبار',
       nameAr: 'منتج في قسمه', categoryId: cats['restaurants'], price: 50, stock: 10, kind: 'product',
     });
     expect([200, 201]).toContain(right.status);

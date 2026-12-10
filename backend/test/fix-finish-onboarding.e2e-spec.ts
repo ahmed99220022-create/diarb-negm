@@ -98,7 +98,7 @@ async function freshVendorWithProduct() {
   // الاختبار يختبر مسار الطلب مش البوابة.
   const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
   expect([200, 201]).toContain(allow.status);
-  const pr = await req('POST', `/vendors/${vendorId}/products`, u.token, {
+  const pr = await req('POST', `/vendors/${vendorId}/products`, u.token, { description: 'وصف منتج اختبار',
     nameAr: 'منتج البوابة الأول', price: 50, stock: 10, categoryId: catId,
   });
   expect([200, 201]).toContain(pr.status);

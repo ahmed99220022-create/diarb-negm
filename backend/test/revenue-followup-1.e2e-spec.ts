@@ -96,7 +96,7 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     // الاختبار يختبر العمولة مش البوابة (السماح idempotent).
     const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
     expect([200, 201]).toContain(allow.status);
-    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
+    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,
     });
     expect([200, 201]).toContain(status);

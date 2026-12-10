@@ -188,7 +188,7 @@ describe('multi-activity vendor — one account, separate terms + reports (Ahmed
       },
     });
     expect(pd.status).toBe(200);
-    const prod = await req('POST', `/vendors/${vendorA.id}/products`, vendorUser.token, {
+    const prod = await req('POST', `/vendors/${vendorA.id}/products`, vendorUser.token, { description: 'وصف منتج اختبار',
       nameAr: 'وجبة النشاطين — اختبار', categoryId: cats['restaurants'], price: 100, stock: 10,
     });
     expect([200, 201]).toContain(prod.status);

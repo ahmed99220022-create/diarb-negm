@@ -106,7 +106,7 @@ describe('Finish-32 edge-cases — duplicate orders, list caps, 429 header', () 
     expect([200, 201]).toContain(appr.status);
     vendorOwnerToken = await login(owner.phone);
     await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, vendorOwnerToken, {});
-    const prod = await req('POST', `/vendors/${vendorId}/products`, vendorOwnerToken, {
+    const prod = await req('POST', `/vendors/${vendorId}/products`, vendorOwnerToken, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price: 100, stock: 100000,
     });
     expect([200, 201]).toContain(prod.status);

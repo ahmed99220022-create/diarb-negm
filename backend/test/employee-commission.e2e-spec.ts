@@ -149,7 +149,7 @@ async function makeVendor(owner: { id: string; token: string }, recruiterId: str
   expect([200, 201]).toContain(sub.status);
   const conf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, {});
   expect([200, 201]).toContain(conf.status);
-  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
     nameAr: `منتج عمولة ${tag}`, categoryId: rest.id, price: 100, stock: 100000,
   });
   expect([200, 201]).toContain(prod.status);

@@ -128,7 +128,7 @@ async function makeZoneVendor(
     paymentDetails: ZONE_DETAILS,
   }, base);
   expect(pd.status).toBe(200);
-  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, {
+  const prod = await req('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
     nameAr: 'منتج اختبار رسوم مناطق', categoryId: rest.id, price: 100, stock: 100000,
   }, base);
   expect([200, 201]).toContain(prod.status);

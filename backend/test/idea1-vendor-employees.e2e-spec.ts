@@ -68,7 +68,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
       categoryId: cats[slug], revenueModel: 'subscription', amountMonthly: 0, commissionPercent: 0,
     });
     expect([200, 201]).toContain(ap.status);
-    const p = await req('POST', `/vendors/${join.body.id}/products`, owner.token, {
+    const p = await req('POST', `/vendors/${join.body.id}/products`, owner.token, { description: 'وصف منتج اختبار',
       nameAr: `منتج ${name}`, categoryId: cats[slug], price: 60, stock: 50, kind: 'product',
     });
     expect([200, 201]).toContain(p.status);
@@ -228,7 +228,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
 
   it('(6) منتجات/حالة طلب/مدفوعات حسب الصلاحية الصريحة', async () => {
     // B بلا products.create ولا orders.update_status
-    const p0 = await req('POST', `/vendors/${vendor.id}/products`, empB.token, {
+    const p0 = await req('POST', `/vendors/${vendor.id}/products`, empB.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج موظف ممنوع', categoryId: cats['pharmacies'], price: 10, stock: 5,
     });
     expect(p0.status).toBe(403);
@@ -249,7 +249,7 @@ describe('idea1 vendor employees (Ahmed 2026-12-10)', () => {
         'orders.update_status', 'products.create', 'products.update', 'products.delete'],
     });
     expect([200, 201]).toContain(grant.status);
-    const p1 = await req('POST', `/vendors/${vendor.id}/products`, empB.token, {
+    const p1 = await req('POST', `/vendors/${vendor.id}/products`, empB.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج موظف مسموح', categoryId: cats['pharmacies'], price: 10, stock: 5,
     });
     expect([200, 201]).toContain(p1.status);

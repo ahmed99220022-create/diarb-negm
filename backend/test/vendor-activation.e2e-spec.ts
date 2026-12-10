@@ -110,7 +110,7 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
   }
 
   async function tryProduct(token: string, vendorId: string, categoryId: string) {
-    return req('POST', `/vendors/${vendorId}/products`, token, {
+    return req('POST', `/vendors/${vendorId}/products`, token, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId, price: 120, stock: 100,
     });
   }
@@ -184,7 +184,7 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     expect(status).toBe(200);
   }
   async function makeProduct(ownerToken: string, vendorId: string, price: number) {
-    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, {
+    const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,
     });
     expect([200, 201]).toContain(status);

@@ -123,7 +123,7 @@ describe('fix-finance-reports-complete', () => {
     });
     expect([200, 201]).toContain(ap.status);
     await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, vu.token, {});
-    const pr = await req('POST', `/vendors/${vendorId}/products`, vu.token, {
+    const pr = await req('POST', `/vendors/${vendorId}/products`, vu.token, { description: 'وصف منتج اختبار',
       nameAr: 'منتج العمولة', price: 100, stock: 10, categoryId: restCat.id,
     });
     expect([200, 201]).toContain(pr.status);

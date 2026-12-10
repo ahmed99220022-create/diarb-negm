@@ -99,7 +99,7 @@ describe('edit-order e2e — تعديل الطلب قبل تأكيد التاج�
     // منتجا اختبار بمخزون ضخم وأسماء فريدة لكل تشغيل.
     const stamp = Date.now().toString().slice(-8);
     const mk = async (nameAr: string, price: number) => {
-      const r = await req('POST', `/vendors/${vendorId}/products`, vendorToken, {
+      const r = await req('POST', `/vendors/${vendorId}/products`, vendorToken, { description: 'وصف منتج اختبار',
         nameAr, categoryId, price, stock: 10000, unit: 'piece',
       });
       expect([200, 201]).toContain(r.status);

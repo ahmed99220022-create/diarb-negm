@@ -109,7 +109,7 @@ describe('Audit decisions 6 — D-16-01 / F-A3 / C2 / commission-on-collected / 
   }
 
   async function makeProduct(ownerToken: string, vendorId: string, price: number, categoryId: string) {
-    return req('POST', `/vendors/${vendorId}/products`, ownerToken, {
+    return req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId, price, stock: 100000,
     });
   }

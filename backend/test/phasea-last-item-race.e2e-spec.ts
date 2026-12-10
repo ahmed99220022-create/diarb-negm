@@ -69,7 +69,7 @@ describe('phasea last-item race — آخر قطعة والمفتوحة', () => {
     expect([200, 201]).toContain(allow.status);
     const stamp = Date.now().toString().slice(-8);
     const mk = async (nameAr: string, extra: any) => {
-      const r = await req('POST', `/vendors/${vendorId}/products`, vendorToken, {
+      const r = await req('POST', `/vendors/${vendorId}/products`, vendorToken, { description: 'وصف منتج اختبار',
         nameAr, categoryId, price: 50, unit: 'piece', ...extra,
       });
       expect([200, 201]).toContain(r.status);
