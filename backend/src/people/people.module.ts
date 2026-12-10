@@ -1281,7 +1281,7 @@ export class PeopleService {
   /** إرسال دعوة انضمام لفريق نشاط (أو مندوب شركة بدور courier).
    *  الدعوة المعلّقة ما تمنحش أي حاجة لحد ما العميل يقبلها. */
   async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
-    name?: string; phone?: string; userId?: string; role?: string; permissions?: string[];
+    name?: string; phone?: string; role?: string; permissions?: string[];
   }) {
     const role = dto.role?.trim() || 'staff';
     if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(role)) {
@@ -1292,13 +1292,10 @@ export class PeopleService {
       ? (await this.vendorCompanyOrThrow(vendorId, user)).vendor
       : await this.vendorOwnerOrAdmin(vendorId, user);
     const permissions = this.cleanTeamPermissions(dto.permissions);
-    let target: User | null = null;
-    if (dto.userId) {
-      if (!UUID_RE.test(dto.userId)) throw new NotFoundException('User not found');
-      target = await this.users.findOne({ where: { id: dto.userId } });
-    } else {
-      target = await this.resolveTeamCandidate(dto.name, dto.phone);
-    }
+    // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
+    // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
+    // معرفة UUID العميل ما تعفيش من إثبات الاسم+الرقم.
+    const target = await this.resolveTeamCandidate(dto.name, dto.phone);
     if (!target) {
       throw new NotFoundException('مفيش حساب مسجّل برقم الموبايل ده واسم قريب منه — اتأكد من الرقم (لازم يطابق ١٠٠٪) والاسم، والموظف/المندوب يسجّل كعميل الأول');
     }

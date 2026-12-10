@@ -89,7 +89,7 @@ async function freshCustomer() {
   const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string };
+  return { id: body.id as string, phone, token: v.body.token as string, name: 'F32 test user عام' };
 }
 // Register but do NOT verify: the account stays pending (for the
 // manual-activation notice test).
@@ -443,7 +443,7 @@ describe('F32 — notifications matrix', () => {
     const fresh = await freshCustomer();
     // فكرة 2 (أحمد 2026-12-10): الإضافة دعوة معلّقة — إشعار دعوة
     // الأول، وبعد قبول العميل إشعار الإضافة، وبعد الإزالة إشعارها.
-    const add = await req('POST', `/vendors/${vendor.id}/team`, vTok, { userId: fresh.id, role: 'staff' });
+    const add = await req('POST', `/vendors/${vendor.id}/team`, vTok, { name: fresh.name, phone: fresh.phone, role: 'staff' });
     expect([200, 201]).toContain(add.status);
     expect(add.body.id).toBeTruthy();
     expect(add.body.status).toBe('pending');

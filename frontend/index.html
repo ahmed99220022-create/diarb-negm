@@ -9831,10 +9831,15 @@ function renderTrackingTab(){
 /* ================= Phase 4: vendor payments & settlements tab ================= */
 function vendorPaymentsTab(b){
   if(!teamCan('viewPayments') && !teamCan('confirmReceipts')) return '<div class="empty">ماعندكش صلاحية عرض مدفوعات هذا النشاط — اطلب من صاحب النشاط منحها لك من تبويب «فريقي».</div>';
+  /* فكرة 1 (تحقق مالي 2026-12-10): صلاحية الإيصالات لوحدها تفتح
+     التبويب لقائمة الإيصالات المعلّقة بس — الملخص المالي ومدفوعات
+     النشاط والاستردادات والتسويات والعمولة محتاجة payments.view
+     صراحةً، وبلاها ما تظهرش ولا تتحمّل أصلًا. */
+  var canFin = teamCan('viewPayments');
   var notifs = S.notifications.filter(function(n){ return n.to==='vendor' && n.biz===b.id; }).slice(0,5);
   var _srvPays = W8_VENDOR_PAYMENTS[b.id] || null;
   var pays = _srvPays ? _srvPays.map(function(r){ return w8VendorPayToLocal(r); }).filter(Boolean) : S.payments.filter(function(p){ return p.biz===b.id && p.refType!=='sub'; });
-  if(!W8_VENDOR_PAYMENTS[b.id]) w8LoadVendorPayments(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
+  if(canFin && !W8_VENDOR_PAYMENTS[b.id]) w8LoadVendorPayments(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var stls = S.settlements.filter(function(s){ return s.biz===b.id; });
   var h = '';
   if(notifs.length){
@@ -9842,6 +9847,7 @@ function vendorPaymentsTab(b){
       + notifs.map(function(n){ return '<div class="notif-item">'+icon('bell')+'<span>'+esc(n.text)+'<br /><span class="small muted">'+esc(n.time)+'</span></span></div>'; }).join('')
       + '</div>';
   }
+  if(canFin){
   /* R35 (sections 23 / D-53) — the REAL accrued commission, from the
      vendor's own subscription view (stored in S.subs at login; lazily
      re-fetched here when missing). Never a hardcoded 0 again. */
@@ -9866,6 +9872,7 @@ function vendorPaymentsTab(b){
   if(!pays.length && _srvPays) h += '<div class="empty">لا توجد عمليات دفع مرتبطة بنشاطك بعد.</div>';
   else if(!pays.length) h += '<div class="empty">جاري تحميل مدفوعات نشاطك من المنصة…</div>';
   else { h += '<div class="grid" style="gap:10px">'; pays.forEach(function(p){ h += receiptRow(p, false); }); h += '</div>'; }
+  }
   /* R15 (R-34): التحويلات المعلّقة من الخادم (GET /payments/pending-receipts) — لا من S.payments. */
   if(!W4.pendingReceipts) w8LoadPendingReceipts().then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var awaiting = (W4.pendingReceipts||[]).filter(function(r){ return r.vendorId===b.id; });
@@ -9884,6 +9891,7 @@ function vendorPaymentsTab(b){
              : '<div class="row-actions"><span class="small muted">جاري تحميل بيانات الطلب/الحجز…</span></div>')
       + '</div>';
   }); h += '</div>'; }
+  if(canFin){
   /* R15: الاستردادات الخاصة بهذا النشاط — من الخادم (GET /refunds?vendorId=). */
   if(!W4.vendorRefunds || W4.vendorRefundsBiz!==b.id) w8LoadVendorRefunds(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var vRefunds = (W4.vendorRefundsBiz===b.id) ? (W4.vendorRefunds||[]) : [];
@@ -9930,6 +9938,7 @@ function vendorPaymentsTab(b){
         + '</div></div>';
     });
     h += '</div>';
+  }
   }
   return h;
 }

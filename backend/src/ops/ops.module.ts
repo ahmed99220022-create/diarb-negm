@@ -13,7 +13,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min, Max } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, Min, Max } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
@@ -155,7 +155,11 @@ export class TicketReplyDto {
   @IsOptional() visibleToCustomer?: boolean;
 }
 export class TeamMemberDto {
-  @IsString() userId!: string;
+  // فكرة 1 (تحقق مالي 2026-12-10): الدعوة بالاسم + الموبايل بس
+  // (موبايل 100٪ + اسم ≥70٪) — userId ما عادش مدخلًا مقبولًا،
+  // والـ whitelist بيسقطه فطلب بيه لوحده يرجع 400.
+  @IsString() @IsNotEmpty() name!: string;
+  @IsString() @IsNotEmpty() phone!: string;
   @IsOptional() @IsString() role?: string;
   @IsOptional() @IsArray() permissions?: string[];
 }
@@ -821,10 +825,10 @@ export class OpsService {
     // فكرة 2 (توضيحات أحمد 2026-12-10): مفيش إضافة لفريق نشاط من
     // غير قبول العميل — الإضافة المباشرة بقت دعوة معلّقة، والقبول
     // وحده ينشئ صف الفريق بالدور والصلاحيات المعروضة. البحث الآمن
-    // بالاسم الكامل + الموبايل معًا في مسار الدعوات؛ هنا userId
-    // معروف أصلًا عند المستدعي القديم فالدعوة تروح له مباشرة.
+    // بالاسم + الموبايل معًا (موبايل 100٪ + اسم ≥70٪) — نفس عقد
+    // مسار الدعوات، ومفيش طريق مختصر بـuserId.
     return this.people.inviteTeamMember(vendorId, user, {
-      userId: dto.userId, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
+      name: dto.name, phone: dto.phone, role: dto.role ?? 'staff', permissions: dto.permissions ?? [],
     });
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, dto: Partial<TeamMemberDto> & { status?: 'active' | 'inactive' }) {

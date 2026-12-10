@@ -55,18 +55,19 @@ async function ownerToken(): Promise<string> {
 }
 
 let SEQ = 0;
-async function freshUser(): Promise<{ phone: string; id: string; token: string }> {
+async function freshUser(): Promise<{ phone: string; id: string; token: string; name: string }> {
   SEQ += 1;
   const phone = `015${String(Date.now() % 1000).padStart(3, '0')}${String(SEQ).padStart(5, '0')}`;
+  const name = `موظف فريق أ2 ${SEQ} تدقيق`;
   const r = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `موظف فريق أ2 ${SEQ} تدقيق`,
+    phone, password: 'TestPass2026!', fullName: name,
   });
   expect(r.status).toBe(201);
   expect((r.body as any).code).toBeTruthy();
   const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: (r.body as any).code });
   expect([200, 201]).toContain(v.status);
   expect((v.body as any).token).toBeTruthy();
-  return { phone, id: (r.body as any).id, token: (v.body as any).token };
+  return { phone, id: (r.body as any).id, token: (v.body as any).token, name };
 }
 
 async function makeVendor(ownerUser: { token: string }, name: string, cats: any): Promise<{ id: string; productId: string }> {
@@ -103,9 +104,10 @@ async function makeVendor(ownerUser: { token: string }, name: string, cats: any)
 /** فكرة 2 (أحمد 2026-12-10): مفيش إضافة لفريق من غير قبول العميل —
  *  الإضافة دعوة معلّقة والقبول وحده يفعّل العضوية. */
 async function addMember(ownerToken: string, vendorId: string,
-  member: { id: string; token: string }, role: string, permissions: string[]) {
+  member: { id: string; token: string; name: string; phone: string }, role: string, permissions: string[]) {
+  // فكرة 1: الدعوة بالاسم + الموبايل بس — مسار userId اتقفل.
   const inv = await req('POST', `/vendors/${vendorId}/team`, ownerToken, {
-    userId: member.id, role, permissions,
+    name: member.name, phone: member.phone, role, permissions,
   });
   expect([200, 201]).toContain(inv.status);
   expect((inv.body as any).status).toBe('pending');
@@ -123,10 +125,10 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
   let cats: any;
   let vendorA: { id: string; productId: string };
   let vendorB: { id: string; productId: string };
-  let ownerA: { phone: string; id: string; token: string };
+  let ownerA: { phone: string; id: string; token: string; name: string };
   let orderA: any;
   let orderB: any;
-  let m1: { phone: string; id: string; token: string };
+  let m1: { phone: string; id: string; token: string; name: string };
   let m1RowId: string;
 
   beforeAll(async () => {
@@ -204,7 +206,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect([200, 201]).toContain(l0.status);
     const tempToken = (l0.body as any).token as string;
     const inv = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m3.id, role: 'receptionist', permissions: ['orders.view'],
+      name: m3.name, phone: m3.phone, role: 'receptionist', permissions: ['orders.view'],
     });
     expect([200, 201]).toContain(inv.status);
     expect((inv.body as any).status).toBe('pending');
@@ -260,7 +262,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     // فكرة 2: admin-only مرفوضة عند كتابة الدعوة أصلًا (ما تتخزنش)،
     // وحارس teamGrantsAll يفضل خط الدفاع التاني وقت القراءة.
     const bad = await req('POST', `/vendors/${vendorA.id}/team`, ownerA.token, {
-      userId: m5.id, role: 'receptionist', permissions: ['orders.view', 'refunds.execute'],
+      name: m5.name, phone: m5.phone, role: 'receptionist', permissions: ['orders.view', 'refunds.execute'],
     });
     expect(bad.status).toBe(400);
     await addMember(ownerA.token, vendorA.id, m5, 'receptionist', ['orders.view']);
