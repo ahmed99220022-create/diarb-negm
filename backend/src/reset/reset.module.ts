@@ -10,6 +10,7 @@ import {
   BadRequestException, ConflictException, Logger,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { DataSource, In } from 'typeorm';
 import type { ObjectLiteral } from 'typeorm';
 import * as bcrypt from 'bcrypt';
@@ -849,7 +850,7 @@ export class ResetService {
       } catch (e) {
         storageReport = {
           deleted: 0,
-          failed: storagePaths.map((p) => ({ path: p, reason: e instanceof Error ? e.message : 'storage error' })),
+          failed: storagePaths.map((p) => ({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') })),
         };
       }
       if (storageReport.failed.length > 0) {
@@ -866,8 +867,9 @@ export class ResetService {
         try {
           seeded = await this.demoSeed(admin);
         } catch (e) {
-          seedError = e instanceof Error ? e.message : 'demo seed failed';
-          this.logger.error(`Demo seed after reset failed: ${seedError}`);
+          const seedErrorRaw = e instanceof Error ? e.message : 'demo seed failed';
+          this.logger.error(`Demo seed after reset failed: ${seedErrorRaw}`);
+          seedError = arabicDiagnosticError('بذر البيانات التجريبية بعد إعادة التعيين');
         }
       }
       await testPause('BEFORE_AUDIT');
@@ -900,7 +902,7 @@ export class ResetService {
         storage: storageReport,
         seeded,
         seedError,
-        seedFallback: mode === 'demo' ? 'wipe-then-seed (two-phase: delete commits first, then an idempotent per-section re-seed; a kill mid-seed leaves a recorded incomplete state — recover with POST /admin/seed-demo)' : null,
+        seedFallback: mode === 'demo' ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية' : null,
       };
       storeResetResult(requestId, HttpStatus.OK, body);
       return body;
@@ -1504,12 +1506,13 @@ export class ResetService {
           entry.news = titles;
         } else if (section.kind === 'vendor') {
           // دليل حكومي: النشاط نفسه هو السجل التمثيلي — لا معاملة له.
-          entry.note = 'directory entry only — no order/booking path for this section';
+          entry.note = 'قسم دليل فقط — لا مسار طلبات أو حجوزات لهذا القسم';
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : 'unknown error';
-        errors.push({ slug: section.slug, error: message });
-        entry.error = message;
+        const messageAr = arabicDiagnosticError(`بذر قسم ${section.slug}`);
+        errors.push({ slug: section.slug, error: messageAr });
+        entry.error = messageAr;
         this.logger.error(`Demo seed failed for section ${section.slug}: ${message}`);
       }
       bySection[section.slug] = entry;

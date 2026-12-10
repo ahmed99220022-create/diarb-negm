@@ -520,7 +520,7 @@ export class AdminService {
   private async grantSell(u: User, dto: GrantDto, admin: AuthedUser) {
     const categoryIds = this.grantCategoryIds(dto);
     if (!categoryIds.length) {
-      throw new BadRequestException('اختر قسم النشر أولًا — a publishing section is required for a sell grant');
+      throw new BadRequestException('اختر قسم النشر أولًا — منح البيع محتاج قسم نشر واحد');
     }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): المنح قسم واحد بس.
     if (categoryIds.length > 1) {

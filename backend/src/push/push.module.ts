@@ -31,6 +31,7 @@ import {
   Inject, Optional,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsUrl, IsObject, ValidateNested, MinLength, MaxLength } from 'class-validator';
@@ -244,7 +245,7 @@ export class PushService {
         } else {
           results.push({
             endpoint: row.endpoint, ok: false, statusCode: status,
-            error: (e as Error)?.message ?? 'send failed',
+            error: arabicDiagnosticError('إرسال الإشعار'),
           });
         }
       }

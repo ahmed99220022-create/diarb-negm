@@ -113,7 +113,7 @@ export function normalizeVehicleType(v?: string | null): string | undefined {
   if (t === 'توكتوك' || t === 'tuk-tuk' || t === 'tuktuk') return 'tuk_tuk';
   if ((COURIER_VEHICLE_TYPES as readonly string[]).includes(t)) return t;
   throw new BadRequestException(
-    `Unsupported vehicleType — allowed: ${COURIER_VEHICLE_TYPES.join(', ')} (توكتوك = tuk_tuk)`,
+    `نوع المركبة غير مدعوم — اختر واحدًا من: ${COURIER_VEHICLE_TYPES.join('، ')} (توكتوك = tuk_tuk)`,
   );
 }
 /** Fix round 14 (note 10) — coverage areas are a free list of place names
@@ -4640,6 +4640,12 @@ export class PeopleService {
       baseSubscriptionAccrues: subscriptionAccrues(baseRevenueModel),
       baseCommissionAccrues: commissionAccrues(baseRevenueModel),
       merged: { amountMonthly, commissionPercent },
+      explicit: {
+        amountMonthly: dto.amountMonthly,
+        commissionPercent: dto.commissionPercent,
+        revenueModelSent: dto.revenueModel !== undefined
+          && dto.revenueModel !== null && String(dto.revenueModel).trim() !== '',
+      },
     });
     if (noopError) throw new BadRequestException(noopError);
     const p: PendingTerms = {
@@ -4891,7 +4897,7 @@ export class PeopleService {
     if (opts.amount !== undefined && Math.abs(Number(opts.amount) - totalAmount) > 0.009) {
       throw new BadRequestException(
         `المبلغ ${opts.amount} مش مطابق لمجموع الشهور المسددة ${totalAmount} ` +
-        `(${settled.map((r) => `${r.month}: ${r.amount}`).join(', ')}). Pass months instead of a custom amount, or the exact total.`,
+        `(${settled.map((r) => `${r.month}: ${r.amount}`).join('، ')}). ابعت الشهور بدل مبلغ مخصص، أو ابعت المجموع بالضبط.`,
       );
     }
     // Race guard: a ledger row for the same window may have landed

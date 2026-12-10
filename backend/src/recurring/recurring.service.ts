@@ -17,6 +17,7 @@ import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsInt, IsArray, IsIn, Min, Max, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -286,11 +287,13 @@ export class RecurringService {
         try {
           await this.generateOne(sub, now, report);
         } catch (e: unknown) {
-          report.errors.push(`subscription ${sub.id}: ${e instanceof Error ? e.message : String(e)}`);
+          console.error(`[recurring-sweep] subscription ${sub.id} failed:`, e instanceof Error ? e.message : String(e));
+          report.errors.push(arabicDiagnosticError(`اشتراك متكرر ${sub.id}`));
         }
       }
     } catch (e: unknown) {
-      report.errors.push(`sweep: ${e instanceof Error ? e.message : String(e)}`);
+      console.error('[recurring-sweep] sweep failed:', e instanceof Error ? e.message : String(e));
+      report.errors.push(arabicDiagnosticError('جولة الطلبات المتكررة'));
     }
     return report;
   }

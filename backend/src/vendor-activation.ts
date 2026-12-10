@@ -170,6 +170,18 @@ export function feeChangeNoopError(input: {
   baseSubscriptionAccrues: boolean;
   baseCommissionAccrues: boolean;
   merged: { amountMonthly: number; commissionPercent: number };
+  // R4-D501 (ملاحظة مراجعة): ما أرسله المالك صراحةً. معلّقة قائمة
+  // بنموذج مختلف عن الفعّال + تاريخ فقط (بلا revenueModel) كان
+  // المدمج يُحسب بنموذج الفعّال فيختلف عن المعلّقة فيمر ويستبدلها
+  // ويصفّر agreedAt ويُشعر التاجر رغم إن المالك ما كتبش أي قيمة —
+  // نفس عيب D501. بلا مكوّن صريح وبلا نموذج صريح = لا تغيير مهما
+  // اختلف المدمج؛ وقيم صريحة مطابقة للمعلّقة نفسها لا تغيير برضه.
+  // مكوّن مختلف فعلًا أو نموذج صريح يمر كما كان.
+  explicit?: {
+    amountMonthly?: unknown;
+    commissionPercent?: unknown;
+    revenueModelSent?: boolean;
+  };
 }): string | null {
   const baseAmount = input.baseSubscriptionAccrues
     ? Number(input.base.amountMonthly ?? 0) : 0;
@@ -181,8 +193,23 @@ export function feeChangeNoopError(input: {
   // القيم المستحقة هي هي — سواء النموذج كما هو أو مختلفًا بقيم
   // صفر/صفر: لا شروط جديدة ولا إشعار ولا وقف على لا شيء. تغيير
   // النموذج وحده له مساره المنفصل؛ هنا لازم قيمة تتغير فعلًا.
-  if (sameValues) {
-    return 'مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي';
+  const noopMsg = 'مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي';
+  if (sameValues) return noopMsg;
+  if (input.explicit && !input.explicit.revenueModelSent) {
+    const sent = (raw: unknown): number | null => {
+      if (raw === undefined || raw === null) return null;
+      if (typeof raw === 'string' && raw.trim() === '') return null;
+      if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
+      return Number(raw);
+    };
+    const sentAmount = sent(input.explicit.amountMonthly);
+    const sentCommission = sent(input.explicit.commissionPercent);
+    if (sentAmount === null && sentCommission === null) return noopMsg;
+    const amountSame = sentAmount === null
+      || (Number.isFinite(sentAmount) && same(sentAmount, baseAmount));
+    const commissionSame = sentCommission === null
+      || (Number.isFinite(sentCommission) && same(sentCommission, baseCommission));
+    if (amountSame && commissionSame) return noopMsg;
   }
   return null;
 }

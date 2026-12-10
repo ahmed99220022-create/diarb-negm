@@ -31,6 +31,7 @@
 // after listen (boot run + every 24h), and the owner can trigger it
 // from POST /subscriptions/admin/run-daily-job.
 import { Injectable, Inject, forwardRef } from '@nestjs/common';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { PeopleService } from './people.module';
 import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
 import { dayStr } from '../common';
@@ -276,11 +277,13 @@ export class SubscriptionSchedulerService {
               }
             }
           } catch (e: unknown) {
-            report.errors.push(`vendor ${vendor.id}: ${e instanceof Error ? e.message : String(e)}`);
+            console.error(`[daily-job] vendor ${vendor.id} failed:`, e instanceof Error ? e.message : String(e));
+            report.errors.push(arabicDiagnosticError(`نشاط ${vendor.id}`));
           }
         }
       } catch (e: unknown) {
-        report.errors.push(`snapshot: ${e instanceof Error ? e.message : String(e)}`);
+        console.error('[daily-job] snapshot failed:', e instanceof Error ? e.message : String(e));
+        report.errors.push(arabicDiagnosticError('لقطة الاشتراكات'));
       }
       // كشف العمولة الشهري (أحمد 2026-12-09): في أول يوم من الشهر
       // تُسوَّى عمولة الشهر المنتهي (كشف + إشعار لكل تاجر عليه
@@ -295,19 +298,22 @@ export class SubscriptionSchedulerService {
           report.commissionSettlement = null;
         }
       } catch (e: unknown) {
-        report.errors.push(`commission-settlement: ${e instanceof Error ? e.message : String(e)}`);
+        console.error('[daily-job] commission-settlement failed:', e instanceof Error ? e.message : String(e));
+        report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
       }
       try {
         const r = await this.people.runCommissionReminderSweep(today);
         report.commissionReminders = { date: r.date, reminded: r.reminded, escalated: r.escalated, skipped: r.skipped };
       } catch (e: unknown) {
-        report.errors.push(`commission-reminders: ${e instanceof Error ? e.message : String(e)}`);
+        console.error('[daily-job] commission-reminders failed:', e instanceof Error ? e.message : String(e));
+        report.errors.push(arabicDiagnosticError('تذكيرات العمولة'));
       }
       try {
         const a = await this.people.runActivationSweep(today);
         report.activationTransitions = a.transitioned;
       } catch (e: unknown) {
-        report.errors.push(`activation-sweep: ${e instanceof Error ? e.message : String(e)}`);
+        console.error('[daily-job] activation-sweep failed:', e instanceof Error ? e.message : String(e));
+        report.errors.push(arabicDiagnosticError('فحص تفعيل الأنشطة'));
       }
       // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
       for (const [name, fn] of this.tasks) {
@@ -315,9 +321,9 @@ export class SubscriptionSchedulerService {
           const result = await fn();
           report.tasks[name] = { ok: true, result: result ?? null };
         } catch (e: unknown) {
-          const msg = e instanceof Error ? e.message : String(e);
-          report.tasks[name] = { ok: false, error: msg };
-          report.errors.push(`task ${name}: ${msg}`);
+          console.error(`[daily-job] task ${name} failed:`, e instanceof Error ? e.message : String(e));
+          report.tasks[name] = { ok: false, error: arabicDiagnosticError(`مهمة ${name}`) };
+          report.errors.push(arabicDiagnosticError(`مهمة ${name}`));
         }
       }
       report.finishedAt = new Date().toISOString();

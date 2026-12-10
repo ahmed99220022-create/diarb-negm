@@ -132,6 +132,51 @@ describe('R4-D501 change-fees بلا تغيير مرفوض بلا أثر', () =>
     }).amountMonthly)).toBe(true);
   });
 
+  it('معلّقة بنموذج مختلف + تاريخ فقط بلا نموذج صريح = لا-تغيير (ملاحظة مراجعة)', () => {
+    // Effective subscription-only, pending commission-only 0/10.
+    // Date-only (no revenueModel) merges under the EFFECTIVE model
+    // to 0/0, which differs from the pending base — it used to pass,
+    // replace the pending terms, reset agreedAt and notify.
+    const base = { amountMonthly: 0, commissionPercent: 10 };
+    const merged = mergeFeeChangeTerms({
+      base, dto: {}, subscriptionAccrues: true, commissionAccrues: false,
+    });
+    expect(merged).toEqual({ amountMonthly: 0, commissionPercent: 0 });
+    const pendingAccruals = { baseSubscriptionAccrues: false, baseCommissionAccrues: true };
+    expect(feeChangeNoopError({
+      base, ...pendingAccruals, merged,
+      explicit: { revenueModelSent: false },
+    })).toContain('مفيش تغيير في الرسوم');
+    // Empty shapes are still no explicit component.
+    expect(feeChangeNoopError({
+      base, ...pendingAccruals, merged,
+      explicit: { amountMonthly: '', commissionPercent: null, revenueModelSent: false },
+    })).toContain('مفيش تغيير في الرسوم');
+    // Re-sending the pending values themselves (no model) is a no-op.
+    expect(feeChangeNoopError({
+      base, ...pendingAccruals,
+      merged: mergeFeeChangeTerms({
+        base, dto: { amountMonthly: 0, commissionPercent: 10 },
+        subscriptionAccrues: true, commissionAccrues: false,
+      }),
+      explicit: { amountMonthly: 0, commissionPercent: 10, revenueModelSent: false },
+    })).toContain('مفيش تغيير في الرسوم');
+    // A genuinely different explicit component still passes, and an
+    // explicit model switch still passes (existing contracts).
+    expect(feeChangeNoopError({
+      base, ...pendingAccruals, merged: { amountMonthly: 600, commissionPercent: 0 },
+      explicit: { amountMonthly: 600, revenueModelSent: false },
+    })).toBeNull();
+    expect(feeChangeNoopError({
+      base, ...pendingAccruals, merged,
+      explicit: { revenueModelSent: true },
+    })).toBeNull();
+    // Wiring: changeVendorFees passes what was explicitly sent.
+    const people = readFileSync(
+      join(__dirname, 'people', 'people.module.ts'), 'utf8');
+    expect(people).toContain('revenueModelSent: dto.revenueModel !== undefined');
+  });
+
   it('الواجهة تمنع الحقلين فاضيين قبل الإرسال', () => {
     const html = readFileSync(
       join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');

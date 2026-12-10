@@ -20,6 +20,7 @@ import {
   ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize } from 'class-validator';
@@ -3263,7 +3264,7 @@ export class CommerceService {
     if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
     if (!c || d.courierId !== c.id) throw new ForbiddenException('مهمة التوصيل دي مش بتاعتك');
     const o = await this.orders.findOne({ where: { id: d.orderId } });
-    if (!o || !o.isOpenRequest) throw new BadRequestException('Only an open «اطلب أي حاجة» request records a purchase amount');
+    if (!o || !o.isOpenRequest) throw new BadRequestException('تسجيل مبلغ الشراء لطلبات «اطلب أي حاجة» المفتوحة بس');
     if (!canRecordPurchase(d.status, o.status)) {
       throw new BadRequestException(`ماينفعش تسجّل شراء والتوصيل حالته «${d.status}» والطلب حالته «${o.status}»`);
     }
@@ -3687,7 +3688,7 @@ export class CommerceService {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!opts.force || !dbUser || dbUser.role !== 'admin') {
         throw new BadRequestException(
-          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot move forward without a confirmed payment receipt)',
+          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا',
         );
       }
       await this.audit.save(this.audit.create({
@@ -6158,7 +6159,8 @@ export class CommerceService {
         }));
         out.reminded++;
       } catch (e: unknown) {
-        out.errors.push(`order ${o.id}: ${e instanceof Error ? e.message : String(e)}`);
+        console.error(`[stale-order-sweep] order ${o.id} failed:`, e instanceof Error ? e.message : String(e));
+        out.errors.push(arabicDiagnosticError(`طلب ${o.id}`));
       }
     }
     return out;

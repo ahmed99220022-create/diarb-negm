@@ -9,8 +9,15 @@
 // NotFoundException «Not Found», body-parser errors) and any
 // future English throw — so a <500 response ALWAYS reaches the
 // user in Arabic, and a 5xx never leaks env-var names or internal
-// detail. Status codes and code/error/reason fields are passed
-// through unchanged; only `message` is arabised.
+// detail. Status codes and code fields are passed through
+// unchanged. R4-D502 (review note): a 5xx body's free-text `error`
+// (reset's raw DB reason) and any exception body's `errors[]`
+// strings are arabised too — code-like `error` values
+// (DUPLICATE_RECEIPT_NUMBER, standard 'Bad Request') stay exact,
+// and <500 `error` is untouched. Diagnostic reports returned with
+// 200 (daily-job/stale/recurring/push/reset seed) arabise their
+// errors[]/error at the source via arabicDiagnosticError; the raw
+// detail stays in the server log/audit only.
 import {
   ExceptionFilter, Catch, ArgumentsHost, HttpException,
 } from '@nestjs/common';
@@ -64,6 +71,14 @@ export function arabicUserMessage(status: number, message: unknown): unknown {
   return FRAMEWORK_MESSAGES[message] ?? genericArabic(status);
 }
 
+/** R4-D502 — Arabic diagnostic line for owner-facing 200 reports
+ *  (errors[]/error/seedError): names what failed, never the raw
+ *  English/internal exception text. Callers log the raw error
+ *  server-side before using this. */
+export function arabicDiagnosticError(contextAr: string): string {
+  return `${contextAr} — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم`;
+}
+
 @Catch()
 export class LoggingExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
@@ -84,6 +99,17 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     if (typeof body === 'object' && body !== null) {
       const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
       if ('message' in out) out.message = arabicUserMessage(status, out.message);
+      // R4-D502: 5xx free-text `error` (e.g. reset's raw reason)
+      // must not leak English/internal detail; code-like values
+      // and <500 bodies keep their exact contract.
+      if (status >= 500 && typeof out.error === 'string'
+        && !/^[A-Z][A-Z0-9_]*$/.test(out.error)) {
+        out.error = arabicUserMessage(status, out.error);
+      }
+      if (Array.isArray(out.errors)) {
+        out.errors = out.errors.map((e) => (typeof e === 'string'
+          ? arabicUserMessage(status, e) : e));
+      }
       res.status(status).json(out);
     } else {
       res.status(status).json({

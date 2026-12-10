@@ -182,6 +182,33 @@ describe('R4 fix candidates D501/D502/D101', () => {
     });
     expect([200, 201]).toContain(zero.status);
     expect(zero.body.pendingTerms.commissionPercent).toBe(0);
+
+    // Review note (D501 family): pending terms under a DIFFERENT
+    // model than the effective one + date-only (no revenueModel)
+    // must not replace the pending terms or notify — the merge
+    // under the effective model used to differ and pass.
+    const subOnly = await makeVendor(admin, 'restaurants', {
+      revenueModel: 'subscription', amountMonthly: 400,
+    });
+    const modelSwitch = await req('POST', `/subscriptions/vendor/${subOnly.vendorId}/change-fees`, admin, {
+      revenueModel: 'commission', commissionPercent: 15, effectiveDate: eff,
+    });
+    expect([200, 201]).toContain(modelSwitch.status);
+    expect(modelSwitch.body.pendingTerms.commissionPercent).toBe(15);
+    const bellsAfterSwitch = await feeChangeBells(subOnly.ownerToken, subOnly.vendorId);
+    for (const payload of [
+      { effectiveDate: eff },
+      { amountMonthly: null, commissionPercent: null, effectiveDate: eff },
+      { amountMonthly: 0, commissionPercent: 15, effectiveDate: eff },
+    ]) {
+      const r = await req('POST', `/subscriptions/vendor/${subOnly.vendorId}/change-fees`, admin, payload);
+      expect(r.status).toBe(400);
+      expect(String(r.body?.message ?? '')).toContain('مفيش تغيير في الرسوم');
+    }
+    const act3 = await req('GET', `/subscriptions/vendor/${subOnly.vendorId}/activation`, admin);
+    expect(act3.body.pendingTerms.commissionPercent).toBe(15);
+    expect(act3.body.pendingTerms.amountMonthly).toBe(0);
+    expect(await feeChangeBells(subOnly.ownerToken, subOnly.vendorId)).toBe(bellsAfterSwitch);
   }, 120000);
 
   it('D502: NotFound وrevenueModel والموقوف بالعربي وأكواد الحالة كما هي', async () => {
