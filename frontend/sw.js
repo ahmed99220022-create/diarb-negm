@@ -47,8 +47,11 @@ self.addEventListener('push', function (event) {
   } catch (e) { /* malformed payload: show the default title */ }
   var options = {
     body: data.body || 'لديك تحديث جديد في ديرب نجم.',
-    // No icon/badge: the app has no icon file (index.html uses an
-    // empty data: favicon); a dangling icon URL would only 404.
+    // R4-D431: real icons generated from the embedded logo; they ship
+    // next to index.html/sw.js via tools/stamp-version.sh (relative to
+    // the worker scope, so /diarb-negm/ subpath stays correct).
+    icon: new URL('icon-192.png', self.registration.scope).href,
+    badge: new URL('favicon.png', self.registration.scope).href,
     dir: 'rtl',
     lang: 'ar',
     // R62 — per-event tag: a single shared tag ('diarb-negm') made every

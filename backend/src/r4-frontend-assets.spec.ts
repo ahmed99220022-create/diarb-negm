@@ -1,0 +1,180 @@
+// R4-D427..D431 — frontend assets regression (static/unit, no e2e).
+//
+// D427 vendor verification document sent a fake example.invalid URL
+// with a false success toast; D428 dynamic URLs had no scheme
+// allowlist and some window.open calls lacked noopener; D429
+// tesseract.js floated on @5; D430 broken-image fallback existed only
+// in prodCard and seed photos were hotlinks; D431 PWA icons were
+// missing (empty favicon, manifest without icons, push without icon).
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vm from 'vm';
+
+const ROOT = path.join(__dirname, '..', '..');
+const HTML = fs.readFileSync(path.join(ROOT, 'frontend', 'index.html'), 'utf-8');
+const MANIFEST = JSON.parse(
+  fs.readFileSync(path.join(ROOT, 'frontend', 'manifest.webmanifest'), 'utf-8'),
+);
+const SW = fs.readFileSync(path.join(ROOT, 'frontend', 'sw.js'), 'utf-8');
+const STAMP = fs.readFileSync(path.join(ROOT, 'tools', 'stamp-version.sh'), 'utf-8');
+
+function slice(from: string, to: string): string {
+  const a = HTML.indexOf(from);
+  expect(a).toBeGreaterThan(-1);
+  const b = HTML.indexOf(to, a);
+  expect(b).toBeGreaterThan(a);
+  return HTML.slice(a, b);
+}
+
+describe('R4-D427 vendor document: no fake upload, no false success', () => {
+  it('frontend contains no example.invalid anywhere', () => {
+    expect(HTML).not.toContain('example.invalid');
+  });
+  it('submitVendorDoc (local + server override) posts nothing and says unavailable', () => {
+    const local = slice('function submitVendorDoc(){', '/* الإدارة تراجع مستندًا');
+    const server = slice('submitVendorDoc = function(){', 'adminTrust = function(){');
+    for (const src of [local, server]) {
+      expect(src).not.toContain('apiPost');
+      expect(src).not.toContain('fileUrl');
+      expect(src).toContain('رفع مستندات التوثيق غير متاح');
+    }
+  });
+  it('vendor trust box has no document name field / send button, shows honest notice', () => {
+    expect(HTML).not.toContain('trust-doc-name');
+    expect(HTML).not.toContain('إرسال المستند للمراجعة');
+    expect(HTML).toContain('مش مطلوب منك تبعت أي مستند');
+  });
+});
+
+describe('R4-D428 dynamic URL scheme allowlist', () => {
+  const opened: unknown[][] = [];
+  const sandbox: Record<string, unknown> = {
+    console,
+    window: {
+      open: (...args: unknown[]) => { opened.push(args); },
+    },
+  };
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(
+    slice('function esc(s){', 'function ltr(x){'),
+    ctx,
+  );
+  const { safeUrl, openSafeUrl } = ctx as unknown as {
+    safeUrl: (u: unknown, o?: Record<string, boolean>) => string;
+    openSafeUrl: (u: unknown, o?: Record<string, boolean>) => boolean;
+  };
+
+  it('allows https (maps/billing/activation/wa.me) and rejects dangerous schemes', () => {
+    expect(safeUrl('https://www.google.com/maps/search/?api=1&query=1,2')).toContain('google.com');
+    expect(safeUrl('https://wa.me/201012345678')).toContain('wa.me');
+    expect(safeUrl('javascript:alert(1)')).toBe('');
+    expect(safeUrl('JaVaScRiPt:alert(1)')).toBe('');
+    expect(safeUrl('data:text/html,<script>alert(1)</script>')).toBe('');
+    expect(safeUrl('http://example.com/x')).toBe('');
+    expect(safeUrl('//evil.example/x')).toBe('');
+    expect(safeUrl(' https://example.com/a b ')).toBe('');
+    expect(safeUrl('')).toBe('');
+    expect(safeUrl(null)).toBe('');
+  });
+  it('tel only with {tel:true} and plain digits', () => {
+    expect(safeUrl('tel:+201012345678', { tel: true })).toBe('tel:+201012345678');
+    expect(safeUrl('tel:+201012345678')).toBe('');
+    expect(safeUrl('tel:123;evil', { tel: true })).toBe('');
+  });
+  it('data:image only for image/img contexts, SVG never as navigable href', () => {
+    expect(safeUrl('data:image/png;base64,AAAA', { image: true })).toContain('data:image/png');
+    expect(safeUrl('data:image/png;base64,AAAA')).toBe('');
+    expect(safeUrl('data:image/svg+xml;charset=utf-8,<svg/>', { image: true })).toBe('');
+    expect(safeUrl('data:image/svg+xml;charset=utf-8,<svg/>', { img: true })).toContain('svg');
+    expect(safeUrl('/local.png', { img: true })).toBe('/local.png');
+    expect(safeUrl('//evil.example/x.png', { img: true })).toBe('');
+  });
+  it('openSafeUrl refuses javascript: and opens https with noopener,noreferrer', () => {
+    opened.length = 0;
+    expect(openSafeUrl('javascript:alert(1)')).toBe(false);
+    expect(opened).toHaveLength(0);
+    expect(openSafeUrl('https://example.com/activate')).toBe(true);
+    expect(opened).toEqual([['https://example.com/activate', '_blank', 'noopener,noreferrer']]);
+  });
+  it('every window.open in the frontend carries noopener (CV included)', () => {
+    const calls = HTML.match(/window\.open\([^)]*\)/g) || [];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c).toContain('noopener');
+  });
+  it('no bare rel="noopener" remains (all upgraded to noopener noreferrer)', () => {
+    expect(HTML).not.toContain('rel="noopener"');
+    expect(HTML).toContain('rel="noopener noreferrer"');
+  });
+  it('CV open refuses non-pdf/image data URLs', () => {
+    const cv = slice('function w8OpenCv(id){', 'function w8LoadVendorApplications(){');
+    expect(cv).toContain('application\\/pdf');
+    expect(cv).toContain('noopener,noreferrer');
+  });
+});
+
+describe('R4-D429 tesseract pinned', () => {
+  it('script, worker and core are pinned to a full version, no floating @5', () => {
+    expect(HTML).not.toContain('tesseract.js@5/');
+    expect(HTML).toContain('tesseract.js@5.1.1/dist/tesseract.min.js');
+    expect(HTML).toContain('tesseract.js@5.1.1/dist/worker.min.js');
+    expect(HTML).toContain('tesseract.js-core@5.1.1');
+  });
+  it('manual fallback copy remains', () => {
+    expect(HTML).toContain('اكتب رقم الإيصال يدوي');
+  });
+});
+
+describe('R4-D430 image fallback + no seed hotlinks', () => {
+  it('frontend seed introduces no hotlink hosts', () => {
+    for (const host of ['images.unsplash.com', 'images.pexels.com', 'upload.wikimedia.org', 'thumb.wikimedia.org']) {
+      expect(HTML).not.toContain(host);
+    }
+    expect(HTML).toContain('var PROD_IMG = {};');
+    expect(HTML).toContain('var BIZ_SEED_IMG = {};');
+  });
+  it('every dynamic <img> has an onerror fallback (logo data-URI exempt)', () => {
+    const lines = HTML.split('\n').filter(
+      (l) => l.includes('<img src=') && !l.includes('data:image/webp'),
+    );
+    expect(lines.length).toBeGreaterThan(10);
+    for (const l of lines) {
+      if (l.trim().startsWith('/*') || l.trim().startsWith('-')) continue;
+      expect(l).toContain('onerror=');
+    }
+  });
+  it('__imgFallback is one-shot (no error loop)', () => {
+    const src = slice('window.__imgFallback = function(el){', 'function ltr(x){');
+    expect(src).toContain('el.__dnImgFb');
+    expect(src).toContain('el.onerror = null');
+  });
+});
+
+describe('R4-D431 PWA icons', () => {
+  function pngSize(file: string): [number, number] {
+    const buf = fs.readFileSync(path.join(ROOT, 'frontend', file));
+    expect(buf.subarray(1, 4).toString()).toBe('PNG');
+    return [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+  }
+  it('icon files exist at the declared sizes', () => {
+    expect(pngSize('icon-192.png')).toEqual([192, 192]);
+    expect(pngSize('icon-512.png')).toEqual([512, 512]);
+    expect(pngSize('apple-touch-icon.png')).toEqual([180, 180]);
+    expect(pngSize('favicon.png')).toEqual([48, 48]);
+  });
+  it('manifest declares 192+512 icons; head links favicon + apple-touch-icon', () => {
+    const sizes = (MANIFEST.icons || []).map((i: { sizes: string }) => i.sizes);
+    expect(sizes).toContain('192x192');
+    expect(sizes).toContain('512x512');
+    expect(HTML).toContain('href="./favicon.png"');
+    expect(HTML).toContain('rel="apple-touch-icon"');
+    expect(HTML).not.toContain('<link rel="icon" href="data:," />');
+  });
+  it('push notifications carry icon+badge; stamp copies and preflight-checks icons', () => {
+    expect(SW).toContain("icon: new URL('icon-192.png'");
+    expect(SW).toContain("badge: new URL('favicon.png'");
+    for (const f of ['icon-192.png', 'icon-512.png', 'apple-touch-icon.png', 'favicon.png']) {
+      expect(STAMP).toContain(f);
+    }
+    expect(STAMP).toContain('refusing to publish index.html alone');
+  });
+});

@@ -29,6 +29,10 @@
 #     gh-pages worktree — the worker MUST sit next to index.html so its
 #     scope is the app's /diarb-negm/ subpath; a stale sw.js from an
 #     older deploy would keep serving old push behaviour.
+#   - R4-D431: also copies the PWA icons (icon-192/512, apple-touch-icon,
+#     favicon) and FAILS BEFORE writing anything if any companion asset
+#     (privacy/sw/manifest/icons) is missing — publishing index.html
+#     alone must never look complete while its relative assets 404.
 #   - verifies: assignment stamped (1), placeholder left exactly twice
 #     (comment + guard), 0 localhost refs, prints sha256. Then commit +
 #     push gh-pages as usual (NOT done here).
@@ -46,6 +50,13 @@ BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 [ -d "$PAGES" ] || { echo "missing gh-pages worktree $PAGES" >&2; exit 1; }
 ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.html" || true)"
 [ "$ASSIGN_COUNT" = "1" ] || { echo "expected exactly 1 DN_BUILD assignment line in source, found $ASSIGN_COUNT" >&2; exit 1; }
+# R4-D431 preflight: every relative companion asset must exist and be
+# non-empty BEFORE index.html is written, so a partial publish cannot
+# masquerade as complete.
+for asset in privacy.html sw.js manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
+  [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
+done
+grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
 sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$PAGES/index.html"
 # SPA fallback: 404.html is ALWAYS a verbatim copy of the stamped index.html
 # just produced, so deep links serve the current app, never a stale one.
@@ -60,6 +71,11 @@ printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGE
 [ -f "$MAIN/frontend/manifest.webmanifest" ] || { echo "missing $MAIN/frontend/manifest.webmanifest" >&2; exit 1; }
 cp "$MAIN/frontend/sw.js" "$PAGES/sw.js"
 cp "$MAIN/frontend/manifest.webmanifest" "$PAGES/manifest.webmanifest"
+# R4-D431: PWA icons next to index.html (manifest/head/sw.js reference
+# them relatively).
+for asset in icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
+  cp "$MAIN/frontend/$asset" "$PAGES/$asset"
+done
 echo "build: $SHA  builtAt: $BUILT_AT"
 echo "assignment stamped in published index.html: $(grep -c "^var DN_BUILD = '$SHA';" "$PAGES/index.html" || true)"
 echo "placeholder left in published index.html (comment + guard = 2): $(grep -c '__DN_BUILD__' "$PAGES/index.html" || true)"
@@ -69,4 +85,9 @@ echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"
 echo "sha256 404.html: $(sha256sum "$PAGES/404.html" | cut -d' ' -f1) (must match index.html)"
 echo "sw.js copied: $(grep -c "addEventListener('push'" "$PAGES/sw.js" || true) (push handler, expect 1)"
 echo "manifest copied: $(grep -c '"name"' "$PAGES/manifest.webmanifest" || true) (name field, expect 1)"
+echo "manifest icons: $(grep -c 'icon-192.png' "$PAGES/manifest.webmanifest" || true)+$(grep -c 'icon-512.png' "$PAGES/manifest.webmanifest" || true) (192+512 refs, expect 1+1)"
+for asset in icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
+  [ -s "$PAGES/$asset" ] || { echo "icon $asset missing from publish dir after copy" >&2; exit 1; }
+  echo "icon copied: $asset $(wc -c < "$PAGES/$asset" | tr -d ' ') bytes"
+done
 echo "version.json: $(cat "$PAGES/version.json" | tr -d '\n ')"
