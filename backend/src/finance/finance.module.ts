@@ -1542,7 +1542,27 @@ export class FinanceService {
   // 500 للصفحة) + الرد {items,total,truncated} — قبلها كان الرد
   // مصفوفة مقطوعة صامتًا عند 500 بلا إجمالي وبلا ترقيم (مقطع
   // scale-check.py كان يتوقع ترقيمًا غير موجود أصلًا).
+  // F32 (export-ledger): بناء الصفوف كله في ledgerRows() بلا سقف —
+  // ledger() يصفّح فوقها للشاشة، وexportLedger() يصدّرها كاملة
+  // (كان ينادي ledger() بلا limit فيرث سقف 500 ويقطع الملف صامتًا).
   async ledger(user: AuthedUser, q: { from?: string; to?: string; limit?: string; offset?: string }) {
+    const rows = await this.ledgerRows(user, q);
+    const limitRaw = Number(q.limit);
+    const offsetRaw = Number(q.offset);
+    const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 500;
+    const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+    const items = rows.slice(offset, offset + limit);
+    return {
+      items,
+      total: rows.length,
+      truncated: offset + items.length < rows.length,
+    };
+  }
+
+  // كل حركات الفترة بالنطاق الذي يفرضه resolveScope، مرتبة الأحدث
+  // أولًا وبلا أي سقف — المصادر تُجلب كاملة أصلًا (بلا take) ثم
+  // تُصفّى بالفترة هنا، فلا تكلفة إضافية على التصدير الكامل.
+  private async ledgerRows(user: AuthedUser, q: { from?: string; to?: string }) {
     const scope = await this.resolveScope(user);
     const range = this.parseRange(q);
     const between = this.between(range.start, range.end);
@@ -1738,21 +1758,7 @@ export class FinanceService {
     }
 
     rows.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-    // شريحة استكمال التقارير المالية: الدفتر كان مقطوعًا صامتًا عند
-    // 500 صف — الحركات الأقدم تختفي بلا أثر. الآن الرد يحمل الإجمالي
-    // وعلامة الاقتطاع، والواجهة تعرض «عرض X من Y عملية»؛ والترقيم
-    // limit/offset حقيقي (سقف الصفحة 500) فيستطيع أي مستهلك جلب
-    // الباقي بدل فقدانه.
-    const limitRaw = Number(q.limit);
-    const offsetRaw = Number(q.offset);
-    const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 500;
-    const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
-    const items = rows.slice(offset, offset + limit);
-    return {
-      items,
-      total: rows.length,
-      truncated: offset + items.length < rows.length,
-    };
+    return rows;
   }
 
   // ---- GET /finance/costs + POST /finance/costs ----
@@ -3417,7 +3423,7 @@ export class FinanceService {
 
   // ---- تصدير CSV (شريحة ميزانية الشركة — تصدير التقارير) ----
   // نفس الردود القانونية بصيغة ملف: التقرير يبنيه report()
-  // والدفتر يبنيه ledger() — فلا رقم في الملف إلا من التقرير
+  // والدفتر تبنيه ledgerRows() كاملًا بلا سقف صفحة — فلا رقم في الملف إلا من التقرير
   // نفسه، وبنفس النطاق الذي يفرضه report() (المالك/الموظف
   // الكل، والتاجر أنشطته، والعميل طلباته، والمندوب توصيلاته).
   // فلتر المسار يصفّي قسم السطور فقط؛ الإجماليات تبقى إجماليات
@@ -3431,8 +3437,10 @@ export class FinanceService {
   }
 
   async exportLedger(user: AuthedUser, q: { from?: string; to?: string }) {
-    const rows = await this.ledger(user, q);
-    return ledgerExportCsv(rows.items);
+    // F32: التصدير كامل دائمًا — ledgerRows بلا سقف صفحة، فلا
+    // تختفي الحركات الأقدم من الملف ولا من إجمالياته فوق 500 حركة.
+    const rows = await this.ledgerRows(user, q);
+    return ledgerExportCsv(rows);
   }
 
   // ملخص المصروفات بالفئة: تكاليف الفترة نفسها التي يراها

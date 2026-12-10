@@ -426,21 +426,33 @@ describe('budget-export — تصدير التقارير CSV/PDF', () => {
     const led = await get('/finance/ledger', owner);
     expect(led.status).toBe(200);
     // الدفتر مصفّح: الرد {items,total,truncated} لا مصفوفة (سقف
-    // الصفحة 500 — نفس سقف التصدير، فصفوف CSV = items نفسها).
+    // الصفحة 500) — لكن التصدير كامل بلا سقف (F32: كان مقطوعًا
+    // صامتًا عند 500)، فصفوف CSV = total كله لا صفحة واحدة.
     const items = (led.body as any).items as any[];
     expect(Array.isArray(items)).toBe(true);
     expect((led.body as any).total).toBeGreaterThanOrEqual(items.length);
     expect(items.length).toBe(Math.min((led.body as any).total, 500));
     expect((led.body as any).truncated).toBe((led.body as any).total > items.length);
-    // صفوف البيانات = صفوف JSON نفسها (نفس السقف 500).
-    const dataRows = rows.filter((r) => r.length >= 8 && r[0] !== 'التاريخ' && !r[0].startsWith('إجمالي') && !r[0].startsWith('الصافي'));
-    expect(dataRows.length).toBe(items.length);
-    if (items.length) {
-      expect(csv.text).toContain(String(items[0].label));
-      expect(csv.text).toContain(Number(items[0].amount).toFixed(2));
+    // كل صفوف JSON عبر الصفحات — مرجع المقارنة الكامل للملف.
+    const allItems = [...items];
+    while (allItems.length < (led.body as any).total) {
+      const page = await get(`/finance/ledger?limit=500&offset=${allItems.length}`, owner);
+      expect(page.status).toBe(200);
+      const pageItems = (page.body as any).items as any[];
+      expect(pageItems.length).toBeGreaterThan(0);
+      allItems.push(...pageItems);
     }
-    const inSum = r2(items.filter((x) => x.direction === 'in').reduce((s, x) => s + Number(x.amount), 0));
-    const outSum = r2(items.filter((x) => x.direction === 'out').reduce((s, x) => s + Number(x.amount), 0));
+    expect(allItems.length).toBe((led.body as any).total);
+    const dataRows = rows.filter((r) => r.length >= 8 && r[0] !== 'التاريخ' && !r[0].startsWith('إجمالي') && !r[0].startsWith('الصافي'));
+    expect(dataRows.length).toBe(allItems.length);
+    if (allItems.length) {
+      expect(csv.text).toContain(String(allItems[0].label));
+      expect(csv.text).toContain(Number(allItems[0].amount).toFixed(2));
+      // أقدم حركة (آخر صف) موجودة في الملف حتى فوق 500 حركة.
+      expect(csv.text).toContain(String(allItems[allItems.length - 1].label));
+    }
+    const inSum = r2(allItems.filter((x) => x.direction === 'in').reduce((s, x) => s + Number(x.amount), 0));
+    const outSum = r2(allItems.filter((x) => x.direction === 'out').reduce((s, x) => s + Number(x.amount), 0));
     const tot = (label: string) => {
       const row = rows.find((r) => r[0] === label);
       return row ? Number(row[1]) : NaN;
