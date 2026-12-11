@@ -1147,9 +1147,11 @@ export class FinanceService {
           paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
           paidCashAmount: Number(b.paidCashAmount ?? 0),
           balancePaidMethod: b.balancePaidMethod ?? null,
-          depositAmount: r?.type === 'hall'
-            ? Number(r.depositAmount ?? 0)
-            : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : 0),
+          // اللقطة أولًا — تعديل عربون المورد بعد الحجز لا
+          // يغيّر تقسيمة المعلّق أونلاين/كاش لحجز قائم.
+          depositAmount: b.vendorDepositAmount != null
+            ? Number(b.vendorDepositAmount)
+            : (r?.type === 'hall' ? Number(r.depositAmount ?? 0) : 0),
         });
         const cu = bUserById.get(b.userId);
         lines.push({
