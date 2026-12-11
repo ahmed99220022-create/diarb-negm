@@ -404,8 +404,10 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // commission.deadline_extended + vendor.activity_frozen/
     // activity_unfrozen) = 234.
     // + 1 كود تسوية كشف العمولة بعد استرداد (إصلاح فلوس
-    // 2026-12-11: commission.statement_reconciled) = 235.
-    expect(codes.size).toBe(235);
+    // 2026-12-11: commission.statement_reconciled) = 235
+    // + 2 كودا تأكيد إيصال بعد الإلغاء (order/booking.
+    // receipt_confirmed_after_cancel، تدقيق أخير 2026-12-11) = 237.
+    expect(codes.size).toBe(237);
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);
