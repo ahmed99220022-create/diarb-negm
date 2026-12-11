@@ -1212,7 +1212,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '819dbdf';
+var DN_BUILD = '6fe4491';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1242,17 +1242,19 @@ function apiAttempt(path, method, body, attempt, opts){
   var headers = {'Content-Type':'application/json'};
   var tok = getToken();
   if(tok) headers['Authorization'] = 'Bearer ' + tok;
-  var opts = {method: method || 'GET', headers: headers};
-  if(body !== undefined && body !== null) opts.body = JSON.stringify(body);
+  /* R4-D456 (F6): كائن fetch اسمه fetchOpts — تظليله لوسيط opts كان
+     يُسقط timeoutMs/retries الخاصة بالمستدعي في إعادة المحاولة. */
+  var fetchOpts = {method: method || 'GET', headers: headers};
+  if(body !== undefined && body !== null) fetchOpts.body = JSON.stringify(body);
   /* مهلة 15 ثانية: أي طلب معلّق يُلغى بـ AbortController ويمر عبر مسار .catch
      بالأسفل كخطأ شبكة عادي (isNetwork) بدل أن يبقى معلّقًا للأبد */
   var __ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
   var __timer = null;
   if(__ctrl){
-    opts.signal = __ctrl.signal;
+    fetchOpts.signal = __ctrl.signal;
     __timer = setTimeout(function(){ try{ __ctrl.abort(); }catch(e){} }, __timeoutMs);
   }
-  return fetch(API_BASE + path, opts).then(function(res){
+  return fetch(API_BASE + path, fetchOpts).then(function(res){
     if(__timer){ clearTimeout(__timer); __timer = null; }
     return res.text().then(function(txt){
       var data = null;
@@ -1282,6 +1284,9 @@ function apiAttempt(path, method, body, attempt, opts){
         err.data = data;
         throw err;
       }
+      /* R4-D459: نجاح فعلي = فيه بيانات معروضة ممكن تبقى قديمة لو
+         تحديث لاحق فشل بـ5xx؛ وأي نجاح جديد يخفي شارة القدم. */
+      try{ window.__dnApiHadSuccess = true; if(typeof dnHideStaleBanner === 'function') dnHideStaleBanner(); }catch(e){}
       return data;
     });
   }).catch(function(e){
@@ -1292,6 +1297,11 @@ function apiAttempt(path, method, body, attempt, opts){
     if(retryable && (attempt||0) < __maxRetries){
       var delay = (attempt===0) ? 800 : 2000;
       return new Promise(function(res){ setTimeout(res, delay); }).then(function(){ return apiAttempt(path, method, body, (attempt||0)+1, opts); });
+    }
+    /* R4-D459: فشل تحديث GET بـ5xx بعد نجاح سابق = البيانات المعروضة
+       ممكن تكون قديمة — شارة ظاهرة بدل الصمت (شريط w5 للانقطاع بس). */
+    if(e && e.status >= 500 && (method || 'GET') === 'GET' && window.__dnApiHadSuccess){
+      try{ if(typeof dnShowStaleBanner === 'function') dnShowStaleBanner(); }catch(e2){}
     }
     if(e && e.status) throw e;
     var nerr = new Error('ماقدرناش نتصل بالمنصة');
@@ -2687,6 +2697,109 @@ function toastSticky(msg){
   d.appendChild(x);
   z.appendChild(d);
 }
+/* ============================================================
+   R4-D456/D459 — حالات تحميل/فشل ثلاثية + معالج أخطاء عام.
+   النمط: بيانات موجودة = عرض (مع شارة قدم لو آخر تحديث فشل)،
+   لا بيانات + علم فشل = رسالة خطأ بزر إعادة محاولة (لا «جاري
+   تحميل…» أبدي، ولا فشل يظهر كفراغ)، لا بيانات ولا فشل = تحميل.
+   علم الفشل يمنع مُطلِقات الرسم من إعادة الجلب في حلقة لا نهائية؛
+   إعادة الجلب تحصل بزر المستخدم أو بتحديث خلفي مجدول بس.
+   ============================================================ */
+function dnLoadErrHTML(msg, retryKey, retryArg){
+  var arg = (retryArg === undefined || retryArg === null) ? '' : (",'"+String(retryArg).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'");
+  return '<div class="empty" role="alert">'+esc(msg)+' <button class="btn btn-gold btn-sm" onclick="dnRetryLoad(\''+retryKey+'\''+arg+')">إعادة المحاولة</button></div>';
+}
+function dnStaleNoteHTML(retryKey, retryArg){
+  var arg = (retryArg === undefined || retryArg === null) ? '' : (",'"+String(retryArg).replace(/\\/g,'\\\\').replace(/'/g,"\\'")+"'");
+  return '<div class="notice notice-gold" role="alert" style="margin-bottom:12px">'+icon('info')+'<span>ماقدرناش نحدّث هذه البيانات من المنصة — المعروض قدامك ممكن يكون قديم.</span> <button class="btn btn-gold btn-sm" onclick="dnRetryLoad(\''+retryKey+'\''+arg+')">إعادة المحاولة</button></div>';
+}
+/* جلب واحد شغال لكل مفتاح: رسمات متتالية أثناء التحميل لا تُطلق
+   طلبات مكررة، والوعد نفسه يُعاد لكل مستدعٍ حتى يستقر. */
+function dnOnceLoad(key, factory){
+  try{
+    window.__dnLoadInFlight = window.__dnLoadInFlight || {};
+    if(window.__dnLoadInFlight[key]) return window.__dnLoadInFlight[key];
+    var pr = factory();
+    window.__dnLoadInFlight[key] = pr;
+    var clear = function(){ try{ if(window.__dnLoadInFlight[key] === pr) delete window.__dnLoadInFlight[key]; }catch(e){} };
+    pr.then(clear, clear);
+    return pr;
+  }catch(e){ return factory(); }
+}
+function dnRetryLoad(key, arg){
+  var done = function(){ try{ render(); }catch(e){} };
+  try{
+    if(key === 'wallet' && typeof w8LoadWallet === 'function'){ W4.walletErr = false; w8LoadWallet(true).then(done); }
+    else if(key === 'myrefunds' && typeof w8LoadMyRefunds === 'function'){ W4.refundsMineErr = false; w8LoadMyRefunds(true).then(done); }
+    else if(key === 'mypayments' && typeof w8LoadMyPayments === 'function'){ W8_MY_PAYMENTS_ERR = false; W8_MY_PAYMENTS_AT = 0; w8LoadMyPayments().then(done); }
+    else if(key === 'adminrefunds' && typeof w8LoadRefundsSrv === 'function'){ W4.refundsSrvErr = false; w8LoadRefundsSrv(true).then(done); }
+    else if(key === 'vendorrefunds' && typeof w8LoadVendorRefunds === 'function'){ W4.vendorRefundsErr = false; w8LoadVendorRefunds(arg, true).then(done); }
+    else if(key === 'settlement' && typeof w8LoadSettlement === 'function'){
+      if(W4.settlementErrByVendor) W4.settlementErrByVendor[arg] = false;
+      var box = document.getElementById('rf-stl-box');
+      var sel = document.getElementById('rf-stl-vendor');
+      if(box && sel && sel.value === arg && typeof w8ShowSettlementForOwner === 'function') w8ShowSettlementForOwner(arg);
+      else w8LoadSettlement(arg, true).then(done);
+    }
+    else if(key === 'pendingreceipts' && typeof w8LoadPendingReceipts === 'function'){ W4.pendingReceiptsErr = false; w8LoadPendingReceipts(true).then(done); }
+    else if(key === 'coupons-admin' && typeof w9RefreshCoupons === 'function'){ w9RefreshCoupons(true).then(done); }
+    else if(key === 'coupons' && typeof w9RefreshCoupons === 'function'){ w9RefreshCoupons(false).then(done); }
+    else if(key === 'svcreqs' && typeof w3FetchVendorSvcReqs === 'function'){ w3FetchVendorSvcReqs(true).then(done); }
+  }catch(e){}
+  try{ render(); }catch(e){}
+}
+/* R4-D459: شارة «بيانات قديمة» عند فشل تحديث 5xx — ثابتة حتى أول
+   نجاح تالٍ أو إغلاق المستخدم (إغلاقها يكتمها دقيقة حتى لا تتكرر
+   مع كل طلب خلفي فاشل). */
+function dnShowStaleBanner(){
+  try{
+    if(window.__dnStaleMutedUntil && Date.now() < window.__dnStaleMutedUntil) return;
+    var b = document.getElementById('dnStaleBanner');
+    if(!b){
+      b = document.createElement('div');
+      b.id = 'dnStaleBanner';
+      b.setAttribute('dir', 'rtl');
+      b.setAttribute('role', 'alert');
+      b.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:99998;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;background:#7a5a12;color:#fff;padding:10px 14px;font-weight:700;font-size:.95rem;box-shadow:0 -2px 10px rgba(0,0,0,.35)';
+      b.innerHTML = '<span>ماقدرناش نحدّث البيانات من المنصة — المعروض قدامك ممكن يكون قديم، جرّب تاني بعد شوية.</span>'
+        + '<button id="dnStaleHideBtn" aria-label="إغلاق" style="background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:6px 10px;cursor:pointer">✕</button>';
+      document.body.appendChild(b);
+      document.getElementById('dnStaleHideBtn').addEventListener('click', function(){
+        window.__dnStaleMutedUntil = Date.now() + 60000;
+        dnHideStaleBanner();
+      });
+    }
+    b.style.display = 'flex';
+  }catch(e){}
+}
+function dnHideStaleBanner(){
+  try{ var b = document.getElementById('dnStaleBanner'); if(b) b.style.display = 'none'; }catch(e){}
+}
+/* R4-D459: معالج عام — خطأ برمجي أو وعد مرفوض بلا معالج لا يموت
+   صامتًا في الكونسول؛ رسالة عربية ثابتة (مخنوقة: واحدة كل 30
+   ثانية كحد أقصى) بلا عرض نص الخطأ الخام على المستخدم. أخطاء
+   تحميل موارد (صورة/سكربت) لا تصل هنا لأنها لا تنتشر للنافذة. */
+(function(){
+  if(window.__dnGlobalErrHandler) return;
+  window.__dnGlobalErrHandler = true;
+  function report(kind, err){
+    try{ if(window.console && console.error) console.error('[dn-global]', kind, err); }catch(e){}
+    try{
+      var now = Date.now();
+      if(window.__dnGlobalErrAt && now - window.__dnGlobalErrAt < 30000) return;
+      window.__dnGlobalErrAt = now;
+      if(typeof toastSticky === 'function') toastSticky('حصل خطأ غير متوقع في الصفحة — لو المشكلة اتكررت، حدّث الصفحة وحاول تاني.');
+    }catch(e){}
+  }
+  window.addEventListener('error', function(ev){
+    var msg = (ev && ev.message) || '';
+    if(/ResizeObserver loop/.test(msg)) return; /* ضجيج متصفح حميد */
+    report('error', (ev && ev.error) || msg);
+  });
+  window.addEventListener('unhandledrejection', function(ev){
+    report('unhandledrejection', ev && ev.reason);
+  });
+})();
 /* R52 — stale-tab guard: a tab that loaded an older deploy (GitHub Pages
    needs minutes to propagate + the browser may cache index.html) would
    otherwise keep running old code with no visible sign — exactly what the
@@ -4399,11 +4512,11 @@ function mineHead(){
   if(typeof VENDOR_AS_CUSTOMER !== 'undefined' && VENDOR_AS_CUSTOMER){ h += '<div class="notice notice-gold" style="margin:12px 0">' + icon('store') + '<span>أنت تتصفح الآن من حساب نشاطك «' + esc((typeof bizOf === 'function' && typeof VENDOR_BIZ !== 'undefined') ? (bizOf(VENDOR_BIZ) ? bizOf(VENDOR_BIZ).name : '') : '') + '» — تقدر تطلب وتحجز من أي قسم تاني بحسابك نفسه. <button class="btn btn-ghost btn-sm" onclick="backToVendorPanel()">عودة إلى إدارة نشاطي</button></span></div>'; }
   /* R9/5a: حمّل عمليات الدفع من الخادم عند فتح «حسابي» حتى يتحدث عدّاد
      «مدفوعاتي» قبل دخول التبويب نفسه */
-  try{ if(typeof w8LoadMyPayments==='function' && !W8_MY_PAYMENTS && !window.__w8PayLoading){ window.__w8PayLoading = true; w8LoadMyPayments().then(function(){ window.__w8PayLoading = false; try{ if(view.page==='mine') render(); }catch(e){} }); } }catch(e){}
+  try{ if(typeof w8LoadMyPayments==='function' && !W8_MY_PAYMENTS && !(typeof W8_MY_PAYMENTS_ERR!=='undefined' && W8_MY_PAYMENTS_ERR) && !window.__w8PayLoading){ window.__w8PayLoading = true; w8LoadMyPayments().then(function(){ window.__w8PayLoading = false; try{ if(view.page==='mine') render(); }catch(e){} }); } }catch(e){}
   /* F28: عدّاد «مدفوعاتي» يحسب الاستردادات أيضًا — كان يقرأ المدفوعات
      وحدها فيبقى 0 رغم وجود استرداد مدرج. تُجلب الاستردادات هنا أيضًا
      حتى يتحدث العدّاد قبل دخول التبويب. */
-  try{ if(typeof w8LoadMyRefunds==='function' && !W4.refundsMine) w8LoadMyRefunds().then(function(){ try{ if(view.page==='mine') render(); }catch(e){} }); }catch(e){}
+  try{ if(typeof w8LoadMyRefunds==='function' && !W4.refundsMine && !W4.refundsMineErr) w8LoadMyRefunds().then(function(){ try{ if(view.page==='mine') render(); }catch(e){} }); }catch(e){}
   h += '<div class="notice notice-gold" style="margin-top:12px">'+icon('bell')+'<span><b>الأصوات:</b> '+(soundsOn() ? 'تعمل — نقرة خفيفة عند الضغط ونغمة نجاح عند الدفع.' : 'مكتومة دلوقتي.')+' <button class="btn btn-ghost btn-sm" onclick="toggleSounds()">'+(soundsOn() ? 'كتم الأصوات' : 'تشغيل الأصوات')+'</button></span></div>';
   if(notifs.length){
     h += '<div class="grid" style="gap:7px;margin-bottom:16px">'
@@ -5179,7 +5292,7 @@ function renderVendor(){
     + ((b.cat==='pharmacy' && vendorVis('rx')) ? '<button class="tab-btn'+(vendorTab==='rx'?' active':'')+'"'+(vendorTab==='rx'?' aria-current="true"':'')+' data-focus-key="vendor-rx" onclick="vendorTab=\'rx\';render()">طلبات الأدوية والروشتات ('+S.rxOrders.filter(function(x){return x.biz===VENDOR_BIZ;}).length+')</button>' : '')
     + (((b.cat==='jobs' || S.jobsList.some(function(j){ return j.biz===VENDOR_BIZ; })) && vendorVis('jobs')) ? '<button class="tab-btn'+(vendorTab==='jobs'?' active':'')+'"'+(vendorTab==='jobs'?' aria-current="true"':'')+' data-focus-key="vendor-jobs" onclick="vendorTab=\'jobs\';render()">وظائفي والتقديمات ('+S.jobsList.filter(function(j){ return j.biz===VENDOR_BIZ; }).length+')</button>' : '')
     + ((w64VendorSvcTabVisible(b)) ? '<button class="tab-btn'+(vendorTab==='svc'?' active':'')+'"'+(vendorTab==='svc'?' aria-current="true"':'')+' data-focus-key="vendor-svc" onclick="vendorTab=\'svc\';render()">حجوزات الخدمات الواردة ('+S.svcBookings.filter(function(x){return x.biz===VENDOR_BIZ && x.status!=='cancelled';}).length+')</button>' : '')
-    + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'"'+(vendorTab==='svcreq'?' aria-current="true"':'')+' data-focus-key="vendor-svcreq" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs();render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
+    + (((b.cat==='transport' || b.cat==='homesvc') && vendorVis('svcreq')) ? '<button class="tab-btn'+(vendorTab==='svcreq'?' active':'')+'"'+(vendorTab==='svcreq'?' aria-current="true"':'')+' data-focus-key="vendor-svcreq" onclick="vendorTab=\'svcreq\';w3FetchVendorSvcReqs(true);render()">طلبات واردة ('+((typeof W8_VENDOR_SVC_REQS!=='undefined' && W8_VENDOR_SVC_REQS ? W8_VENDOR_SVC_REQS : []).filter(function(x){return x.status==='open';}).length)+')</button>' : '')
     + (vendorVis('sub') ? '<button class="tab-btn'+(vendorTab==='sub'?' active':'')+'"'+(vendorTab==='sub'?' aria-current="true"':'')+' data-focus-key="vendor-sub" onclick="vendorTab=\'sub\';render()">الاشتراك الشهري</button>' : '')
     + '<button class="tab-btn'+(vendorTab==='reports'?' active':'')+'"'+(vendorTab==='reports'?' aria-current="true"':'')+' data-focus-key="vendor-reports" onclick="vendorTab=\'reports\';render()">تقاريري</button>'
     + '<button class="tab-btn'+(vendorTab==='hours'?' active':'')+'"'+(vendorTab==='hours'?' aria-current="true"':'')+' data-focus-key="vendor-hours" onclick="vendorTab=\'hours\';render()">مواعيد العمل والإجازات</button>'
@@ -9034,14 +9147,17 @@ function receiptRow(p, actions){
 }
 /* R8/D3: عمليات الدفع من الخادم — تُجلب عند فتح التبويب وتُدمج مع الصفوف
    المحلية القديمة (بلا تكرار برقم العملية) */
-var W8_MY_PAYMENTS = null; var W8_MY_PAYMENTS_AT = 0;
+var W8_MY_PAYMENTS = null; var W8_MY_PAYMENTS_AT = 0; var W8_MY_PAYMENTS_ERR = false;
 function w8LoadMyPayments(){
   if(Date.now() - W8_MY_PAYMENTS_AT < 15000 && W8_MY_PAYMENTS) return Promise.resolve(W8_MY_PAYMENTS);
-  return apiGet('/payments/mine').then(function(list){
-    W8_MY_PAYMENTS = Array.isArray(list) ? list : [];
-    W8_MY_PAYMENTS_AT = Date.now();
-    return W8_MY_PAYMENTS;
-  }).catch(function(){ return W8_MY_PAYMENTS || []; });
+  return dnOnceLoad('mypayments', function(){
+    return apiGet('/payments/mine').then(function(list){
+      W8_MY_PAYMENTS = Array.isArray(list) ? list : [];
+      W8_MY_PAYMENTS_AT = Date.now();
+      W8_MY_PAYMENTS_ERR = false;
+      return W8_MY_PAYMENTS;
+    }).catch(function(){ W8_MY_PAYMENTS_ERR = true; return W8_MY_PAYMENTS || []; });
+  });
 }
 /* R14/48: إعادة جلب «مدفوعاتي» عند كل فتح للتبويب — القائمة القديمة تبقى
    معروضة أثناء الانتظار، والرسم مرة واحدة بعد اكتمال الجلب. */
@@ -9064,16 +9180,20 @@ function w9MergedMyPayments(){
   return mine;
 }
 function renderPaymentsTab(){
-  if(!W8_MY_PAYMENTS && mineTab==='payments') w8LoadMyPayments().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
-  if(!W4.refundsMine && mineTab==='payments') w8LoadMyRefunds().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
+  if(!W8_MY_PAYMENTS && !W8_MY_PAYMENTS_ERR && mineTab==='payments') w8LoadMyPayments().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
+  if(!W4.refundsMine && !W4.refundsMineErr && mineTab==='payments') w8LoadMyRefunds().then(function(){ try{ if(mineTab==='payments') render(); }catch(e){} });
   /* الشكل الحي لرد GET /payments/mine: {kind, id, code, title, amount, method, vendorId, vendorName, date, paidAt} */
   var mine = w9MergedMyPayments();
   var myRefunds = W4.refundsMine || [];
   var h = '<p class="muted" style="margin-top:0">إيصالاتك الإلكترونية: كل عملية دفع برقم عملية فريد وحالتها (ناجحة / معلّقة / فاشلة / مُسترد). العملية المعلّقة يمكن إتمامها، والفاشلة يمكن إعادة محاولتها — أما الناجحة فماينفعش دفعها مرة أخرى أبدًا.</p>';
-  if(!mine.length) h += '<div class="empty">' + (W8_MY_PAYMENTS ? 'لا توجد عمليات دفع بعد — أتمم أي طلب أو حجز واختر طريقة الدفع لتظهر إيصالاتك هنا.' : 'جاري تحميل عمليات الدفع من المنصة…') + '</div>';
+  if(W8_MY_PAYMENTS_ERR && mine.length) h += dnStaleNoteHTML('mypayments');
+  if(!mine.length && W8_MY_PAYMENTS_ERR && !W8_MY_PAYMENTS) h += dnLoadErrHTML('ماقدرناش نحمّل عمليات الدفع من المنصة — إيصالاتك محفوظة، جرّب تاني بعد شوية.', 'mypayments');
+  else if(!mine.length) h += '<div class="empty">' + (W8_MY_PAYMENTS ? 'لا توجد عمليات دفع بعد — أتمم أي طلب أو حجز واختر طريقة الدفع لتظهر إيصالاتك هنا.' : 'جاري تحميل عمليات الدفع من المنصة…') + '</div>';
   else { h += '<div class="grid" style="gap:10px">'; mine.forEach(function(p){ h += receiptRow(p, true); }); h += '</div>'; }
-  h += '<div class="sec-head"><h2>طلبات الاسترداد الخاصة بي</h2><span class="line"></span><p>'+(W4.refundsMine ? myRefunds.length+' طلب' : '…')+'</p></div>';
-  if(!W4.refundsMine) h += '<div class="empty">جاري تحميل طلبات الاسترداد من المنصة…</div>';
+  h += '<div class="sec-head"><h2>طلبات الاسترداد الخاصة بي</h2><span class="line"></span><p>'+(W4.refundsMine ? myRefunds.length+' طلب' : (W4.refundsMineErr ? 'ماقدرناش نحمّل' : '…'))+'</p></div>';
+  if(W4.refundsMineErr && W4.refundsMine) h += dnStaleNoteHTML('myrefunds');
+  if(!W4.refundsMine && W4.refundsMineErr) h += dnLoadErrHTML('ماقدرناش نحمّل طلبات الاسترداد من المنصة — جرّب تاني بعد شوية.', 'myrefunds');
+  else if(!W4.refundsMine) h += '<div class="empty">جاري تحميل طلبات الاسترداد من المنصة…</div>';
   else if(!myRefunds.length) h += '<div class="empty">لا توجد طلبات استرداد — تقدر تطلب استرداد أي طلب أو حجز ملغي ومدفوع من تبويب «طلباتي وحجوزاتي» وفق السياسة المعلنة.</div>';
   else{
     h += '<div class="grid" style="gap:10px">';
@@ -9094,13 +9214,16 @@ function refundStatusCard(r){
 /* ================= Phase 4: wallet (foundation, demo) ================= */
 function renderWalletTab(){
   /* R15: المحفظة استردادات بس — تُقرأ من GET /wallet/mine؛ لا شحن، لا رصيد محلي. */
-  if(!W4.walletSrv && mineTab==='wallet') w8LoadWallet().then(function(){ try{ if(mineTab==='wallet') render(); }catch(e){} });
+  if(!W4.walletSrv && !W4.walletErr && mineTab==='wallet') w8LoadWallet().then(function(){ try{ if(mineTab==='wallet') render(); }catch(e){} });
   var w = W4.walletSrv;
   var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('wallet')+'<span><b>محفظتك — أموال مستردة لك بس</b> — هذا الرصيد <b>فلوس مستحقة لك فعلًا</b> من استردادات معتمدة، وليس رصيدًا تشحنه: لا يوجد شحن رصيد في المنصة أبدًا. الرصيد يزيد بس باسترداد معتمد، وينقص بس بصرفه في طلب تالٍ من نفس النشاط، أو باستلامه كاش من النشاط بإثبات وموافقة الإدارة، أو بتحويله لك من النشاط بنفس وسيلة الدفع الأصلية وتأكيدك الاستلام — وبعدها يعود إلى صفر.</span></div>';
   if(!w){
-    h += '<div class="empty">جاري تحميل محفظتك من المنصة…</div>';
+    h += W4.walletErr
+      ? dnLoadErrHTML('ماقدرناش نحمّل محفظتك من المنصة — رصيدك محفوظ، جرّب تاني بعد شوية.', 'wallet')
+      : '<div class="empty">جاري تحميل محفظتك من المنصة…</div>';
     return h;
   }
+  if(W4.walletErr) h += dnStaleNoteHTML('wallet');
   h += '<div class="grid wallet-grid">'
     + '<div class="card wallet-card"><span class="muted small">رصيدك الكلي المسترد</span><span class="amt price">'+egp(w.totalBalance||0)+'</span><span class="small muted">مجموع المستردات المعتمدة التي لم تُصرف بعد</span></div>'
     /* R35 (S8-D-5 / refunds D8) — the «رصيد ترويجي» card is REMOVED:
@@ -9332,8 +9455,10 @@ function confirmRejectRefund(id){
 function adminRefunds(){
   var h = '<p class="muted" style="margin-top:0">طلبات الاسترداد من المستخدمين لطلبات وحجوزات ملغاة ومدفوعة وفق السياسات المعلنة. الاعتماد يضيف المبلغ لمحفظة المستخدم على طول، ويخصمه من مستحقات صاحب النشاط في تسويته التالية — مع إشعار الطرفين. الاسترداد كاش لا يكتمل إلا بعد موافقتك على إثبات الدفع كاش بالصورة.</p>';
   /* R15 (R-11): القائمة من الخادم (GET /refunds) — لا من S.refunds المحلية. */
-  if(!W4.refundsSrv) w8LoadRefundsSrv(true).then(function(){ try{ if(adminTab==='refunds') render(); }catch(e){} });
+  if(!W4.refundsSrv && !W4.refundsSrvErr) w8LoadRefundsSrv(true).then(function(){ try{ if(adminTab==='refunds') render(); }catch(e){} });
+  if(!W4.refundsSrv && W4.refundsSrvErr) return h + dnLoadErrHTML('ماقدرناش نحمّل طلبات الاسترداد من المنصة — جرّب تاني بعد شوية.', 'adminrefunds');
   if(!W4.refundsSrv) return h + '<div class="empty">جاري تحميل طلبات الاسترداد من المنصة…</div>';
+  if(W4.refundsSrvErr) h += dnStaleNoteHTML('adminrefunds');
   var list = W4.refundsSrv;
   /* فلتر حالة بسيط — الافتراضي: الكل، مع إبراز المعلّق.
      Refund loop — مرشحا حالة الدفع الافتراضيان (بانتظار دفع التاجر /
@@ -9365,7 +9490,7 @@ function w8ShowSettlementForOwner(vendorId){
   if(!vendorId){ box.innerHTML = ''; return; }
   box.innerHTML = '<div class="empty">جاري تحميل التسوية من المنصة…</div>';
   w8LoadSettlement(vendorId, true).then(function(stl){
-    if(!stl){ box.innerHTML = '<div class="empty">ماقدرناش نحمّل التسوية.</div>'; return; }
+    if(!stl){ box.innerHTML = dnLoadErrHTML('ماقدرناش نحمّل تسوية الاستردادات من المنصة — جرّب تاني بعد شوية.', 'settlement', vendorId); return; }
     var h = '<div class="kv"><span>استردادات معتمدة معلّقة على النشاط</span><b>'+egp(stl.pendingRefundDeductions.total||0)+' ('+(stl.pendingRefundDeductions.count||0)+' طلب)</b></div>'
       + '<div class="kv"><span>سوّيت بالصرف في طلبات لاحقة</span><b>'+egp(stl.totals.settledWalletTotal||0)+'</b></div>'
       + '<div class="kv"><span>سوّيت كاش</span><b>'+egp(stl.totals.settledCashTotal||0)+'</b></div>'
@@ -9554,13 +9679,15 @@ function adminFinance(){
    «عمولة» pill and confirm via w4ConfirmSubReceipt, which settles
    them into the commission ledger. */
 function adminPendingReceipts(){
-  if(!W4.pendingReceipts) w8LoadPendingReceipts().then(function(){ try{ if(adminTab==='pendreceipts') render(); }catch(e){} });
+  if(!W4.pendingReceipts && !W4.pendingReceiptsErr) w8LoadPendingReceipts().then(function(){ try{ if(adminTab==='pendreceipts') render(); }catch(e){} });
   var list = W4.pendingReceipts || [];
   var subHtml = w4PendingSubReceiptsHTML();
   var subLoaded = Array.isArray(W4_PENDING_SUB_RECEIPTS);
   var subCount = subLoaded ? W4_PENDING_SUB_RECEIPTS.length : 0;
-  var h = '<div class="sec-head"><h2>تحويلات بانتظار تأكيدي</h2><span class="line"></span><p>'+(W4.pendingReceipts ? (list.length+subCount)+' تحويل' : '…')+'</p></div>';
-  if(!W4.pendingReceipts) h += '<div class="empty">جاري تحميل التحويلات من المنصة…</div>';
+  var h = '<div class="sec-head"><h2>تحويلات بانتظار تأكيدي</h2><span class="line"></span><p>'+(W4.pendingReceipts ? (list.length+subCount)+' تحويل' : (W4.pendingReceiptsErr ? 'ماقدرناش نحمّل' : '…'))+'</p></div>';
+  if(W4.pendingReceiptsErr && W4.pendingReceipts) h += dnStaleNoteHTML('pendingreceipts');
+  if(!W4.pendingReceipts && W4.pendingReceiptsErr) h += dnLoadErrHTML('ماقدرناش نحمّل التحويلات بانتظار التأكيد من المنصة — ممكن يكون فيه تحويل مدفوع مستني تأكيدك، جرّب تاني بعد شوية.', 'pendingreceipts');
+  else if(!W4.pendingReceipts) h += '<div class="empty">جاري تحميل التحويلات من المنصة…</div>';
   else if(!list.length && subLoaded && subCount === 0) h += '<div class="empty">لا توجد تحويلات بانتظار تأكيدك دلوقتي — عندما يحوّل مستخدم إلى بيانات صاحب نشاط يظهر هنا لتؤكد استلام الدفع أو ترفض الإيصال.</div>';
   else {
     h += '<div class="grid" style="gap:10px">';
@@ -9650,14 +9777,13 @@ function createSettlement(){
   var dupS = null; S.settlements.forEach(function(x){ if(x.biz===bizId && x.period===period && (x.status==='review' || x.status==='paid')) dupS=x; });
   if(dupS){ toast('توجد تسوية '+(dupS.status==='paid'?'مدفوعة':'قيد المراجعة')+' بالفعل لهذا صاحب النشاط عن فترة «'+period+'» ('+dupS.no+') — ماينفعش إنشاء تسوية مكررة.', true); return; }
   if(typeof getToken === 'function' && getToken()){
-    apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
+    return apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
       return w35RefreshSettlements().then(function(){ return s; });
     }).then(function(s){
       var disp = s ? w35SettlementFromServer(s) : null;
       addLog('أنشأ المالك تسوية '+(disp?disp.no:'')+' لـ«'+bizOf(bizId).name+'» بصافي '+egp(net)+' — الحالة: قيد المراجعة.');
       toast('اتعملت التسوية '+(disp?disp.no:'')+' بصافي '+egp(net)+' — سجّلها «مدفوعة» من القائمة بعد صرفها.');
     }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نإنشاء التسوية — حاول مرة أخرى.'), true); });
-    return;
   }
   S.seq.stl++;
   var s = {id:'stl'+Date.now(), no:'STL-'+S.seq.stl, biz:bizId, period:period, sales:payGrossBiz(bizId), refundsAmt:refundsBiz(bizId), net:net, status:'review', by:'أحمد — المالك', created: nowStr(), paidDate:'', paidBy:''};
@@ -9673,14 +9799,13 @@ function markSettlementPaid(id){
   if(s.status==='paid'){ toast('التسوية '+s.no+' مسجَّلة كمدفوعة بالفعل بتاريخ '+s.paidDate+' — ماينفعش تسجيلها تاني.', true); return; }
   if(s.status!=='review'){ toast('ماينفعش تسجيل هذه التسوية كمدفوعة من حالتها الحالية.', true); return; }
   if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
-    apiPost('/settlements/' + id + '/mark-paid', {}).then(function(){
+    return apiPost('/settlements/' + id + '/mark-paid', {}).then(function(){
       return w35RefreshSettlements();
     }).then(function(){
       notify('vendor', 'اتسجّلت التسوية '+s.no+' بمبلغ '+egp(s.net)+' عن فترة «'+s.period+'» كمدفوعة.', s.biz);
       addLog('سجّل المالك التسوية '+s.no+' لـ«'+bizOf(s.biz).name+'» كمدفوعة — '+egp(s.net)+'.');
       toast('اتسجّلت التسوية '+s.no+' كمدفوعة — خُصمت من مستحقات صاحب النشاط وأُشعر بها.');
     }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نتسجيل التسوية كمدفوعة — حاول مرة أخرى.'), true); });
-    return;
   }
   s.status = 'paid'; s.paidDate = nowStr(); s.paidBy = 'أحمد — المالك';
   notify('vendor', 'اتسجّلت التسوية '+s.no+' بمبلغ '+egp(s.net)+' عن فترة «'+s.period+'» كمدفوعة بتاريخ '+s.paidDate+'.', s.biz);
@@ -10361,10 +10486,12 @@ function vendorPaymentsTab(b){
   else { h += '<div class="grid" style="gap:10px">'; pays.forEach(function(p){ h += receiptRow(p, false); }); h += '</div>'; }
   }
   /* R15 (R-34): التحويلات المعلّقة من الخادم (GET /payments/pending-receipts) — لا من S.payments. */
-  if(!W4.pendingReceipts) w8LoadPendingReceipts().then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
+  if(!W4.pendingReceipts && !W4.pendingReceiptsErr) w8LoadPendingReceipts().then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var awaiting = (W4.pendingReceipts||[]).filter(function(r){ return r.vendorId===b.id; });
-  h += '<div class="sec-head"><h2>تحويلات بانتظار تأكيد استلامك</h2><span class="line"></span><p>'+(W4.pendingReceipts ? awaiting.length+' تحويل' : '…')+'</p></div>';
-  if(!W4.pendingReceipts) h += '<div class="empty">جاري تحميل التحويلات من المنصة…</div>';
+  h += '<div class="sec-head"><h2>تحويلات بانتظار تأكيد استلامك</h2><span class="line"></span><p>'+(W4.pendingReceipts ? awaiting.length+' تحويل' : (W4.pendingReceiptsErr ? 'ماقدرناش نحمّل' : '…'))+'</p></div>';
+  if(W4.pendingReceiptsErr && W4.pendingReceipts) h += dnStaleNoteHTML('pendingreceipts');
+  if(!W4.pendingReceipts && W4.pendingReceiptsErr) h += dnLoadErrHTML('ماقدرناش نحمّل التحويلات بانتظار التأكيد من المنصة — ممكن يكون فيه تحويل مدفوع مستني تأكيدك، جرّب تاني بعد شوية.', 'pendingreceipts');
+  else if(!W4.pendingReceipts) h += '<div class="empty">جاري تحميل التحويلات من المنصة…</div>';
   else if(!awaiting.length) h += '<div class="empty">لا توجد تحويلات بانتظار تأكيدك دلوقتي — عندما يحوّل مستخدم إلى بيانات دفعك يظهر هنا لتؤكد استلام الدفع أو تُفيد بأنه لم يصلك.</div>';
   else { h += '<div class="grid" style="gap:10px">'; awaiting.forEach(function(r){
     /* R15: الزرّان يحتاجان المعرّف المحلي للمرآة (w3FindMirror يطابق x.id بس) —
@@ -10380,10 +10507,12 @@ function vendorPaymentsTab(b){
   }); h += '</div>'; }
   if(canFin){
   /* R15: الاستردادات الخاصة بهذا النشاط — من الخادم (GET /refunds?vendorId=). */
-  if(!W4.vendorRefunds || W4.vendorRefundsBiz!==b.id) w8LoadVendorRefunds(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
+  if(W4.vendorRefundsBiz!==b.id || (!W4.vendorRefunds && !W4.vendorRefundsErr)) w8LoadVendorRefunds(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var vRefunds = (W4.vendorRefundsBiz===b.id) ? (W4.vendorRefunds||[]) : [];
-  h += '<div class="sec-head"><h2>الاستردادات الخاصة بنشاطي</h2><span class="line"></span><p>'+(W4.vendorRefundsBiz===b.id ? vRefunds.length+' طلب' : '…')+'</p></div>';
-  if(W4.vendorRefundsBiz!==b.id) h += '<div class="empty">جاري تحميل طلبات الاسترداد من المنصة…</div>';
+  h += '<div class="sec-head"><h2>الاستردادات الخاصة بنشاطي</h2><span class="line"></span><p>'+((W4.vendorRefundsBiz===b.id && W4.vendorRefunds) ? vRefunds.length+' طلب' : ((W4.vendorRefundsBiz===b.id && W4.vendorRefundsErr) ? 'ماقدرناش نحمّل' : '…'))+'</p></div>';
+  if(W4.vendorRefundsErr && W4.vendorRefundsBiz===b.id && W4.vendorRefunds) h += dnStaleNoteHTML('vendorrefunds', b.id);
+  if(W4.vendorRefundsBiz===b.id && !W4.vendorRefunds && W4.vendorRefundsErr) h += dnLoadErrHTML('ماقدرناش نحمّل طلبات الاسترداد من المنصة — جرّب تاني بعد شوية.', 'vendorrefunds', b.id);
+  else if(W4.vendorRefundsBiz!==b.id || !W4.vendorRefunds) h += '<div class="empty">جاري تحميل طلبات الاسترداد من المنصة…</div>';
   else if(!vRefunds.length) h += '<div class="empty">لا توجد طلبات استرداد لنشاطك بعد.</div>';
   else{
     h += '<p class="small muted" style="margin-top:0">الاسترداد المعتمد دين عليك تجاه المستخدم: يُخصم لوحده من تسويتك القادمة مرة واحدة — إما بصرفه في طلب لاحق من نشاطك، أو بأن تسلّمه كاش وترفق إثباتًا بالصورة وتوافق عليه الإدارة.</p>';
@@ -10392,10 +10521,13 @@ function vendorPaymentsTab(b){
     h += '</div>';
   }
   /* R15: تسوية الاستردادات — GET /refunds/settlement/:vendorId (الخصم التلقائي). */
-  if(!(W4.settlementByVendor||{})[b.id]) w8LoadSettlement(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
+  var _stlErr = !!((W4.settlementErrByVendor||{})[b.id]);
+  if(!(W4.settlementByVendor||{})[b.id] && !_stlErr) w8LoadSettlement(b.id).then(function(){ try{ if(vendorTab==='payments') render(); }catch(e){} });
   var stl = (W4.settlementByVendor||{})[b.id];
   h += '<div class="sec-head"><h2>تسويتي — الاستردادات</h2><span class="line"></span></div>';
-  if(!stl) h += '<div class="empty">جاري تحميل تسوية الاستردادات من المنصة…</div>';
+  if(_stlErr && stl) h += dnStaleNoteHTML('settlement', b.id);
+  if(!stl && _stlErr) h += dnLoadErrHTML('ماقدرناش نحمّل تسوية الاستردادات من المنصة — جرّب تاني بعد شوية.', 'settlement', b.id);
+  else if(!stl) h += '<div class="empty">جاري تحميل تسوية الاستردادات من المنصة…</div>';
   else{
     h += '<section class="card form-card" style="margin-bottom:14px">'
       + '<div class="kv"><span>استردادات معتمدة ما زالت معلّقة عليك</span><b>'+egp(stl.pendingRefundDeductions.total||0)+' ('+(stl.pendingRefundDeductions.count||0)+' طلب)</b></div>'
@@ -10723,7 +10855,7 @@ function clearCoupon(){
    GET /coupons/admin (owner) or GET /coupons (customers); the local
    seed list is demo-only and is replaced wholesale once the server
    list arrives. Cached 30 s like the jobs list. */
-var W9_COUPONS = null; var W9_COUPONS_AT = 0;
+var W9_COUPONS = null; var W9_COUPONS_AT = 0; var W9_COUPONS_ERR = false;
 function w9MapCoupon(c){
   return {id: c.id, code: c.code, type: c.type, value: Number(c.value),
     desc: c.description || c.desc || '', description: c.description || c.desc || '',
@@ -10734,16 +10866,19 @@ function w9LoadCoupons(admin){
   if(!window.__API_BOOT) return Promise.resolve(S.coupons);
   if(W9_COUPONS && Date.now() - W9_COUPONS_AT < 30000) return Promise.resolve(W9_COUPONS);
   var path = admin ? '/coupons/admin' : '/coupons';
-  return apiGet(path).then(function(list){
-    var arr = Array.isArray(list) ? list : [];
-    W9_COUPONS = arr.map(w9MapCoupon);
-    W9_COUPONS_AT = Date.now();
-    S.coupons = W9_COUPONS.slice();
-    return W9_COUPONS;
-  }).catch(function(){ return W9_COUPONS || []; });
+  return dnOnceLoad(admin ? 'coupons-admin' : 'coupons', function(){
+    return apiGet(path).then(function(list){
+      var arr = Array.isArray(list) ? list : [];
+      W9_COUPONS = arr.map(w9MapCoupon);
+      W9_COUPONS_AT = Date.now();
+      W9_COUPONS_ERR = false;
+      S.coupons = W9_COUPONS.slice();
+      return W9_COUPONS;
+    }).catch(function(){ W9_COUPONS_ERR = true; return W9_COUPONS || []; });
+  });
 }
 function w9RefreshCoupons(admin){
-  W9_COUPONS = null; W9_COUPONS_AT = 0;
+  W9_COUPONS = null; W9_COUPONS_AT = 0; W9_COUPONS_ERR = false;
   return w9LoadCoupons(admin);
 }
 function adminOffers(){
@@ -10758,7 +10893,9 @@ function adminOffers(){
      form + the list render in API mode too, from GET /coupons/admin.
      While the list loads, a loading state (never the old «غير
      مفعّلة» notice, never a stale local demo list). */
-  if(window.__API_BOOT && !W9_COUPONS){ w9LoadCoupons(true).then(function(){ try{ render(); }catch(e){} }); h += '<div class="empty">جاري تحميل الكوبونات من المنصة…</div>'; } else {
+  if(window.__API_BOOT && !W9_COUPONS && W9_COUPONS_ERR){ h += dnLoadErrHTML('ماقدرناش نحمّل الكوبونات من المنصة — جرّب تاني بعد شوية.', 'coupons-admin'); }
+  else if(window.__API_BOOT && !W9_COUPONS){ w9LoadCoupons(true).then(function(){ try{ render(); }catch(e){} }); h += '<div class="empty">جاري تحميل الكوبونات من المنصة…</div>'; } else {
+  if(window.__API_BOOT && W9_COUPONS_ERR) h += dnStaleNoteHTML('coupons-admin');
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء كوبون جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="cp-code">كود الكوبون *</label><input id="cp-code" placeholder="مثال: DIARB15" dir="ltr" /></div>'
     + '<div class="field"><label for="cp-type">نوع الخصم</label><select id="cp-type"><option value="pct">نسبة مئوية %</option><option value="fixed">مبلغ ثابت (ج.م)</option></select></div>'
@@ -13744,10 +13881,13 @@ function renderLoyaltyTab(){
   /* Fix round 2 (D7): in API mode the coupons come from the server
      (GET /coupons) — a loading state until they arrive, never a stale
      local demo list. */
-  if(window.__API_BOOT && !W9_COUPONS){ w9LoadCoupons(false).then(function(){ try{ render(); }catch(e){} }); }
-  h += '<div class="sec-head"><h2>كوبونات الخصم</h2><span class="demo-badge">تُخصم فعلًا من السلة</span><span class="line"></span></div><div class="grid" style="gap:10px">';
-  if(window.__API_BOOT && !W9_COUPONS){ h += '<div class="empty">جاري تحميل الكوبونات من المنصة…</div>'; }
-  S.coupons.forEach(function(c){
+  if(window.__API_BOOT && !W9_COUPONS && !W9_COUPONS_ERR){ w9LoadCoupons(false).then(function(){ try{ render(); }catch(e){} }); }
+  h += '<div class="sec-head"><h2>كوبونات الخصم</h2><span class="demo-badge">تُخصم فعلًا من السلة</span><span class="line"></span></div>';
+  if(window.__API_BOOT && W9_COUPONS_ERR && W9_COUPONS) h += dnStaleNoteHTML('coupons');
+  h += '<div class="grid" style="gap:10px">';
+  if(window.__API_BOOT && !W9_COUPONS && W9_COUPONS_ERR){ h += dnLoadErrHTML('ماقدرناش نحمّل الكوبونات من المنصة — جرّب تاني بعد شوية.', 'coupons'); }
+  else if(window.__API_BOOT && !W9_COUPONS){ h += '<div class="empty">جاري تحميل الكوبونات من المنصة…</div>'; }
+  if(!(window.__API_BOOT && !W9_COUPONS)) S.coupons.forEach(function(c){
     h += '<div class="card row-card"><div class="grow"><b class="t" dir="ltr">'+esc(c.code)+'</b> '+(c.active?'<span class="pill pill-paid">مفعّل</span>':'<span class="pill pill-off">معطّل من الإدارة</span>')+'<br /><span class="small muted">'+esc(c.desc)+' — الخصم: '+(c.type==='pct' ? c.value+'%' : egp(c.value))+'</span></div>'
       + '<div class="row-actions">'+(c.active ? '<button class="btn btn-green btn-sm" onclick="useCouponInCart(\''+c.id+'\')">استخدام في السلة</button>' : '<span class="small muted">غير متاح دلوقتي</span>')+'</div></div>';
   });
@@ -14344,13 +14484,30 @@ function setAppStatus(id, st){
    it. Every incoming request here shows accept / assign + the D-46
    per-request price quote form (one of the vendor's own kind='service'
    products + his price for THIS job). */
-var W8_VENDOR_SVC_REQS = null;
-function w3FetchVendorSvcReqs(){
+var W8_VENDOR_SVC_REQS = null; var W8_VENDOR_SVC_REQS_ERR = false; var W8_VENDOR_SVC_REQS_AT = 0;
+function w3FetchVendorSvcReqs(force){
   if(!w3IsAuthed()) return Promise.resolve();
-  return apiGet('/service-requests/vendor').then(function(list){ W8_VENDOR_SVC_REQS = Array.isArray(list) ? list : []; }).catch(function(){ W8_VENDOR_SVC_REQS = []; });
+  /* الاستدعاء التلقائي مع كل رسم للوحة النشاط: خنق 15 ثانية وعلم
+     فشل يمنعان حلقة إعادة جلب؛ force لزر التبويب/بعد تغيير حالة. */
+  if(!force && W8_VENDOR_SVC_REQS && Date.now() - W8_VENDOR_SVC_REQS_AT < 15000) return Promise.resolve(W8_VENDOR_SVC_REQS);
+  if(!force && W8_VENDOR_SVC_REQS_ERR) return Promise.resolve(W8_VENDOR_SVC_REQS || []);
+  return dnOnceLoad('svcreqs', function(){
+    return apiGet('/service-requests/vendor').then(function(list){
+      W8_VENDOR_SVC_REQS = Array.isArray(list) ? list : [];
+      W8_VENDOR_SVC_REQS_ERR = false;
+      W8_VENDOR_SVC_REQS_AT = Date.now();
+      return W8_VENDOR_SVC_REQS;
+    }).catch(function(){
+      /* R4-D456: الفشل لا يُثبَّت [] — «لا طلبات واردة» كذبة عند فشل
+         الجلب؛ البيانات القديمة تبقى مع شارة، وبلا بيانات خطأ صريح. */
+      W8_VENDOR_SVC_REQS_ERR = true;
+      W8_VENDOR_SVC_REQS_AT = Date.now();
+      return W8_VENDOR_SVC_REQS || [];
+    });
+  });
 }
 function w8VendorSvcReqSetStatus(id, st){
-  apiPatch('/service-requests/'+id, {status:st}).then(function(){ return w3FetchVendorSvcReqs(); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'قبلت طلب الخدمة — هيتبلّغ العميل.' : (st==='assigned' ? 'تم تعيين الطلب إليك.' : 'تم رفض الطلب وإبلاغ صاحبه.')); }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحدّث الطلب.', true); });
+  apiPatch('/service-requests/'+id, {status:st}).then(function(){ return w3FetchVendorSvcReqs(true); }).then(function(){ try{ render(); }catch(e){} toast(st==='accepted' ? 'قبلت طلب الخدمة — هيتبلّغ العميل.' : (st==='assigned' ? 'تم تعيين الطلب إليك.' : 'تم رفض الطلب وإبلاغ صاحبه.')); }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحدّث الطلب.', true); });
 }
 /* R35 (D-46): the vendor submits his price quote on a request — one
    of his own kind='service' products + his price for this job. */
@@ -14363,13 +14520,15 @@ function w8SubmitSvcQuote(reqId){
   if(!(price>0)){ toast('أدخل سعرًا صحيحًا لعرضك.', true); return; }
   dnCreatePost('/service-requests/' + reqId + '/quotes', {productId: prodEl.value, price: price, note: (noteEl && noteEl.value.trim()) || undefined}).then(function(){
     W8_VENDOR_SVC_REQS = null;
-    w3FetchVendorSvcReqs().then(function(){ try{ render(); }catch(e){} });
+    w3FetchVendorSvcReqs(true).then(function(){ try{ render(); }catch(e){} });
     toast('اتبعت عرض سعرك إلى العميل.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نبعت عرض السعر.', true); });
 }
 function vendorSvcReqTab(b){
   var h = '<p class="muted" style="margin-top:0">طلبات الخدمة والنقل الواردة لنشاطك — الطلبات الموجّهة إليك على طول وطلبات النوع الذي تقدّمه. اقبل الطلب لبدء التنفيذ، أو أرسل عرض سعر خاصًا بهذا الطلب.</p>';
+  if(!W8_VENDOR_SVC_REQS && W8_VENDOR_SVC_REQS_ERR) return h + dnLoadErrHTML('ماقدرناش نحمّل الطلبات الواردة من المنصة — ممكن يكون فيه طلبات جديدة مستنياك، جرّب تاني بعد شوية.', 'svcreqs');
   if(!W8_VENDOR_SVC_REQS){ w3FetchVendorSvcReqs().then(function(){ try{ render(); }catch(e){} }); return h + '<div class="empty">جاري تحميل الطلبات الواردة…</div>'; }
+  if(W8_VENDOR_SVC_REQS_ERR) h += dnStaleNoteHTML('svcreqs');
   var list = W8_VENDOR_SVC_REQS;
   if(!list.length) return h + emptyState('لا توجد طلبات واردة بعد — هتظهر هنا فور إرسال مستخدم طلب خدمة من نوع تقدّمه.','عرض منتجاتي','vendorTab=\'products\';render()');
   h += '<div class="grid" style="gap:10px">';
@@ -14736,10 +14895,27 @@ function saveAdPackages(){
   addLog('حدّث مالك المنصة باقات الإعلانات المدفوعة: '+next.map(function(p){ return p.name+' '+p.days+' أيام — '+egp(p.price); }).join('؛ ')+'. (يسري على الطلبات الجديدة بس).');
   saveState(); render();
   toast('تم حفظ باقات الإعلانات — تسري على الطلبات الجديدة.');}
-/* R35 F-Ads (R35-SCOPE): one idempotency key per ad submission —
-   a retry/double-click re-sends the same key and the server returns
-   the original campaign instead of a duplicate. */
-function newAdIdemKey(){ return 'adk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8); }
+/* R35 F-Ads (R35-SCOPE) + R4-D458: one idempotency key per ad INTENT
+   (scope + content fingerprint), stable across retries — including a
+   manual retry after an ambiguous failure (request landed, response
+   lost) — so the server returns the original campaign instead of a
+   duplicate paid ad. The key is regenerated ONLY when the content
+   fingerprint changes (a genuinely different ad) or after confirmed
+   success (adIdemClear), so a later legitimate identical ad is new.
+   Volatile fields (startsAt/endsAt dates minted at submit time) are
+   deliberately NOT in the fingerprint. */
+function adImgFp(key){
+  try{
+    var v = (typeof imgVal === 'function') ? String(imgVal(key, '') || '') : '';
+    return v ? (v.length + ':' + v.slice(0, 64) + ':' + v.slice(-64)) : '';
+  }catch(e){ return ''; }
+}
+function adIdemKey(scope, parts){
+  var fp = (parts || []).map(function(x){ return (x === null || x === undefined) ? '' : String(x); }).join('|');
+  if(typeof dnIdemKey === 'function') return dnIdemKey('ad:' + scope, fp);
+  return 'adk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+function adIdemClear(scope){ try{ if(typeof dnIdemClear === 'function') dnIdemClear('ad:' + scope); }catch(e){} }
 function adSubmitLock(){ if(window.__adSubmitting) return true; window.__adSubmitting = true; return false; }
 function adSubmitUnlock(){ window.__adSubmitting = false; }
 /* R35 F-Ads (D-05, BINDING): every ad is PAID while creating — no free
@@ -22383,6 +22559,10 @@ function expSave(){
   if(guardPerm('expenses', 'm', 'إضافة مصروف')) return;
   var v = expFormValues();
   if(!v.date || !v.label || !(v.amount > 0)){ toast('أدخل التاريخ والبيان ومبلغًا صحيحًا.', true); return; }
+  /* R4-D457: قفل إرسال واحد يمتد عبر رفع صورة الإيصال ثم الحفظ نفسه —
+     نقرة مزدوجة أثناء الرفع كانت تُنشئ مصروفين. يُفك عند كل استقرار. */
+  if(typeof dnSubmitLock === 'function' && dnSubmitLock('exp-save')){ toast('جاري حفظ المصروف — انتظر لحظة.', true); return; }
+  var expUnlock = function(){ if(typeof dnSubmitUnlock === 'function') dnSubmitUnlock('exp-save'); };
   var done = function(receiptUrl){
     var body = {date: v.date, label: v.label, amount: v.amount};
     if(v.categoryId) body.categoryId = v.categoryId;
@@ -22390,16 +22570,18 @@ function expSave(){
     var p = EXPENSES.editingId
       ? apiPatch('/finance/expenses/' + EXPENSES.editingId, body)
       : apiPost('/finance/expenses', body);
-    p.then(function(){
+    return p.then(function(){
+      expUnlock();
       toast(EXPENSES.editingId ? 'تم حفظ التعديل.' : 'تم تسجيل المصروف.');
       EXPENSES.editingId = null; EXPENSES.data = null;
       expLoad();
-    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نحفظ المصروف.'), true); });
+    }).catch(function(e){ expUnlock(); toast(srvErrMsg(e, 'ماقدرناش نحفظ المصروف.'), true); });
   };
   if(v.file){
-    if(typeof uploadPhotoFile !== 'function'){ toast('رفع الصور غير متاح دلوقتي — سجّل المصروف بلا إيصال.', true); return; }
-    uploadPhotoFile(v.file, 'receipt').then(function(url){ done(url); }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نرفع صورة الإيصال.', true); });
-  } else done(null);
+    if(typeof uploadPhotoFile !== 'function'){ expUnlock(); toast('رفع الصور غير متاح دلوقتي — سجّل المصروف بلا إيصال.', true); return; }
+    return uploadPhotoFile(v.file, 'receipt').then(function(url){ return done(url); }).catch(function(e){ expUnlock(); toast((e && e.message) || 'ماقدرناش نرفع صورة الإيصال.', true); });
+  }
+  return done(null);
 }
 function expEdit(id){
   if(guardPerm('expenses', 'm', 'تعديل مصروف')) return;
@@ -24205,9 +24387,11 @@ function submitListing(kind){
     if(!myBiz && S.meVendorId) myBiz = bizOf(S.meVendorId);
     if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
     var secUuid = (S.catUuid && S.catUuid[kind]) || '';
+    var adIdemScope = 'listing:' + kind;
+    var adIdemFp = [kind, type, title, price, size, area, contact, desc, features, secUuid, (myBiz ? myBiz.id : ''), isEstAd ? 'estate-free' : (pay.pkg.id + '|' + pay.pkg.price + '|' + pay.method + '|' + pay.receipt), adImgFp('lst-' + kind)];
     var adBody = isEstAd
-      ? {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)}
-      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+      ? {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)}
+      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)};
     if(myBiz) adBody.vendorId = myBiz.id;
     if(size && size > 0) adBody.sizeSqm = size;
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    /* R56 (Defect 1): صورة الإعلان data: URL كانت تُرسَل كما هي إلى الخادم
@@ -24221,6 +24405,7 @@ function submitListing(kind){
     resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
     if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
+      adIdemClear(adIdemScope);
       if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
       var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, img: (adBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', paymentStatus: (ad && ad.paymentStatus) || 'unpaid', receiptNumber: '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};      S.listings.unshift(l);
@@ -24415,7 +24600,9 @@ function submitCarListing(){
   if(typeof w15OwnBizForCat === 'function') myBiz = w15OwnBizForCat('cars');
   if(!myBiz && S.meVendorId) myBiz = bizOf(S.meVendorId);
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
-  var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+  var secUuid = (S.catUuid && S.catUuid['cars']) || '';
+  var carIdemFp = [carType, carCond, title, price, carArea, contact, desc, feat, secUuid, (myBiz ? myBiz.id : ''), adImgFp('car')];
+  var carBody = {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: adIdemKey('car', carIdemFp)};
   if(myBiz) carBody.vendorId = myBiz.id;
   /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
      سيارة التاجر الجديد لا يُرسَل قبل تأكيد دفع أول اشتراك — نوقف
@@ -24427,6 +24614,7 @@ function submitCarListing(){
   resolvePhotoValue((typeof imgVal === 'function') ? imgVal('car', '') : '', 'ad').then(function(upUrl){
   if(upUrl) carBody.imageUrl = upUrl;
   dnCreatePost('/ads', carBody).then(function(ad){
+    adIdemClear('car');
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    W8_LISTING_GATE = '';
     var l = {id:'lst'+Date.now(), kind:'cars', type:carType, title:title, price:price, size:null, areaName:(carArea||'الكل'), desc:desc||'—', features:feat, contact:contact, img: (carBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
     S.listings.unshift(l);
@@ -27007,33 +27195,47 @@ function w3KindOf(ent){
    والإيصالات المعلّقة — S.refunds وS.wallet وS.payments المحلية لا تُقرأ
    أبدًا كمصدر بعد هذه الجولة. النمط نفسه مثل W8_MY_PAYMENTS (ذاكرة 15 ثانية). */
 if(typeof W4==='undefined') var W4 = {};
-W4.walletSrv = null; W4.walletSrvAt = 0;
-W4.refundsMine = null; W4.refundsMineAt = 0;
-W4.refundsSrv = null; W4.refundsSrvAt = 0;
-W4.vendorRefunds = null; W4.vendorRefundsAt = 0; W4.vendorRefundsBiz = null;
+W4.walletSrv = null; W4.walletSrvAt = 0; W4.walletErr = false;
+W4.refundsMine = null; W4.refundsMineAt = 0; W4.refundsMineErr = false;
+W4.refundsSrv = null; W4.refundsSrvAt = 0; W4.refundsSrvErr = false;
+W4.vendorRefunds = null; W4.vendorRefundsAt = 0; W4.vendorRefundsBiz = null; W4.vendorRefundsErr = false;
 W4.policySrv = null; W4.policySrvAt = 0;
-W4.pendingReceipts = null; W4.pendingReceiptsAt = 0;
-W4.settlementByVendor = {}; W4.settlementAt = {};
+W4.pendingReceipts = null; W4.pendingReceiptsAt = 0; W4.pendingReceiptsErr = false;
+W4.settlementByVendor = {}; W4.settlementAt = {}; W4.settlementErrByVendor = {};
 function w8LoadWallet(force){
   if(!force && W4.walletSrv && Date.now()-W4.walletSrvAt < 15000) return Promise.resolve(W4.walletSrv);
-  return apiGet('/wallet/mine').then(function(r){ W4.walletSrv = r||null; W4.walletSrvAt = Date.now(); return W4.walletSrv; })
-    .catch(function(){ return W4.walletSrv; });
+  return dnOnceLoad('wallet', function(){
+    return apiGet('/wallet/mine').then(function(r){ W4.walletSrv = r||null; W4.walletSrvAt = Date.now(); W4.walletErr = false; return W4.walletSrv; })
+      .catch(function(){ W4.walletErr = true; return W4.walletSrv; });
+  });
 }
 function w8LoadMyRefunds(force){
   if(!force && W4.refundsMine && Date.now()-W4.refundsMineAt < 15000) return Promise.resolve(W4.refundsMine);
-  return apiGet('/refunds/mine').then(function(l){ W4.refundsMine = Array.isArray(l)?l:[]; W4.refundsMineAt = Date.now(); return W4.refundsMine; })
-    .catch(function(){ return W4.refundsMine || []; });
+  return dnOnceLoad('myrefunds', function(){
+    return apiGet('/refunds/mine').then(function(l){ W4.refundsMine = Array.isArray(l)?l:[]; W4.refundsMineAt = Date.now(); W4.refundsMineErr = false; return W4.refundsMine; })
+      .catch(function(){ W4.refundsMineErr = true; return W4.refundsMine || []; });
+  });
 }
 function w8LoadRefundsSrv(force, status){
   if(!force && W4.refundsSrv && Date.now()-W4.refundsSrvAt < 15000) return Promise.resolve(W4.refundsSrv);
   var q = status ? ('?status='+encodeURIComponent(status)) : '';
-  return apiGet('/refunds'+q).then(function(l){ W4.refundsSrv = Array.isArray(l)?l:[]; W4.refundsSrvAt = Date.now(); return W4.refundsSrv; })
-    .catch(function(){ return W4.refundsSrv || []; });
+  return dnOnceLoad('adminrefunds'+q, function(){
+    return apiGet('/refunds'+q).then(function(l){ W4.refundsSrv = Array.isArray(l)?l:[]; W4.refundsSrvAt = Date.now(); W4.refundsSrvErr = false; return W4.refundsSrv; })
+      .catch(function(){ W4.refundsSrvErr = true; return W4.refundsSrv || []; });
+  });
 }
 function w8LoadVendorRefunds(vendorId, force){
   if(!force && W4.vendorRefunds && W4.vendorRefundsBiz===vendorId && Date.now()-W4.vendorRefundsAt < 15000) return Promise.resolve(W4.vendorRefunds);
-  return apiGet('/refunds?vendorId='+encodeURIComponent(vendorId)).then(function(l){ W4.vendorRefunds = Array.isArray(l)?l:[]; W4.vendorRefundsBiz = vendorId; W4.vendorRefundsAt = Date.now(); return W4.vendorRefunds; })
-    .catch(function(){ return W4.vendorRefunds || []; });
+  return dnOnceLoad('vendorrefunds:'+vendorId, function(){
+    return apiGet('/refunds?vendorId='+encodeURIComponent(vendorId)).then(function(l){ W4.vendorRefunds = Array.isArray(l)?l:[]; W4.vendorRefundsBiz = vendorId; W4.vendorRefundsAt = Date.now(); W4.vendorRefundsErr = false; return W4.vendorRefunds; })
+      .catch(function(){
+        /* قائمة نشاط آخر لا تُعرض كأنها لهذا النشاط عند الفشل. */
+        if(W4.vendorRefundsBiz !== vendorId) W4.vendorRefunds = null;
+        W4.vendorRefundsBiz = vendorId;
+        W4.vendorRefundsErr = true;
+        return W4.vendorRefunds || [];
+      });
+  });
 }
 function w8LoadRefundPolicy(force){
   if(!force && W4.policySrv && Date.now()-W4.policySrvAt < 60000) return Promise.resolve(W4.policySrv);
@@ -27042,18 +27244,23 @@ function w8LoadRefundPolicy(force){
 }
 function w8LoadPendingReceipts(force){
   if(!force && W4.pendingReceipts && Date.now()-W4.pendingReceiptsAt < 15000) return Promise.resolve(W4.pendingReceipts);
-  return apiGet('/payments/pending-receipts').then(function(l){ W4.pendingReceipts = Array.isArray(l)?l:[]; W4.pendingReceiptsAt = Date.now(); return W4.pendingReceipts; })
-    /* جولة إصلاح تدقيق الأدوار (F10): الـcatch كان يعيد القيمة القديمة
-       دون تعيينها، فلو فشل الجلب بقي W4.pendingReceipts غير معرّف
-       وظل التبويب «جاري تحميل التحويلات…» إلى الأبد. الآن يُثبَّت
-       [] فيُعرض «لا توجد تحويلات» بدل الدوّار. */
-    .catch(function(){ W4.pendingReceipts = W4.pendingReceipts || []; W4.pendingReceiptsAt = Date.now(); return W4.pendingReceipts; });
+  return dnOnceLoad('pendingreceipts', function(){
+    return apiGet('/payments/pending-receipts').then(function(l){ W4.pendingReceipts = Array.isArray(l)?l:[]; W4.pendingReceiptsAt = Date.now(); W4.pendingReceiptsErr = false; return W4.pendingReceipts; })
+      /* R4-D456: تثبيت [] عند الفشل (إصلاح F10 القديم) كان يعرض
+         «لا توجد تحويلات» كذبًا وقد يفوّت التاجر تأكيد إيصال مدفوع.
+         الآن علم فشل صريح: بلا بيانات = خطأ بزر إعادة، وببيانات
+         قديمة = تبقى مع شارة قدم — لا فراغ كاذب ولا دوّار أبدي. */
+      .catch(function(){ W4.pendingReceiptsErr = true; W4.pendingReceiptsAt = Date.now(); return W4.pendingReceipts || []; });
+  });
 }
 function w8LoadSettlement(vendorId, force){
   if(!W4.settlementByVendor){ W4.settlementByVendor = {}; W4.settlementAt = {}; }
+  if(!W4.settlementErrByVendor) W4.settlementErrByVendor = {};
   if(!force && W4.settlementByVendor[vendorId] && Date.now()-(W4.settlementAt[vendorId]||0) < 15000) return Promise.resolve(W4.settlementByVendor[vendorId]);
-  return apiGet('/refunds/settlement/'+encodeURIComponent(vendorId)).then(function(r){ W4.settlementByVendor[vendorId] = r||null; W4.settlementAt[vendorId] = Date.now(); return r; })
-    .catch(function(){ return W4.settlementByVendor[vendorId] || null; });
+  return dnOnceLoad('settlement:'+vendorId, function(){
+    return apiGet('/refunds/settlement/'+encodeURIComponent(vendorId)).then(function(r){ W4.settlementByVendor[vendorId] = r||null; W4.settlementAt[vendorId] = Date.now(); W4.settlementErrByVendor[vendorId] = false; return r; })
+      .catch(function(){ W4.settlementErrByVendor[vendorId] = true; return W4.settlementByVendor[vendorId] || null; });
+  });
 }
 /* إعادة جلب كل بيانات المحفظة/الاسترداد وبعدين إعادة الرسم — تُستدعى بعد كل
    اعتماد/رفض/إثبات/طلب استرداد ناجح، وبعد كل إلغاء يُنشئ استردادًا. */
@@ -28440,7 +28647,7 @@ function w3SyncFieldPrices(bizId, date){
     if(!res) return;
     return apiGet('/resources/'+res.id+'/availability?date='+encodeURIComponent(date||new Date().toISOString().slice(0,10))).then(function(av){
       /* الأسعار المجلوبة هنا تُحفظ أيضًا في مخزن الأسعار الدائم */
-      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; }catch(e){} }
+      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; if(typeof w6PruneAvailCaches === 'function') w6PruneAvailCaches(); }catch(e){} }
       if(w3ApplyFieldPrices(bizId, av)){
         /* Audit-followup-3 (W2): وصول أسعار الملعب كان يعيد بناء منطقة
            الحجز على طول بلا قيد — فإن صادف وصول الرد أثناء كتابة التاريخ
@@ -28500,7 +28707,7 @@ function w3SyncOutingsPrices(bizId, date){
     if(!res) return;
     if(res.subtype && S.outings && S.outings[bizId]) S.outings[bizId].subtype = res.subtype;
     return apiGet('/resources/'+res.id+'/availability?date='+encodeURIComponent(date||new Date().toISOString().slice(0,10))).then(function(av){
-      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; }catch(e){} }
+      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; if(typeof w6PruneAvailCaches === 'function') w6PruneAvailCaches(); }catch(e){} }
       if(w3ApplyOutingsPrices(bizId, av)){
         try{ if(typeof BK!=='undefined' && BK.biz===bizId && typeof refreshBkZone==='function'){
           if((typeof userIsInteracting==='function' && userIsInteracting()) && typeof w1DeferWhileFocused==='function') w1DeferWhileFocused(['bk-date'], refreshBkZone);
@@ -33135,11 +33342,11 @@ adminRoles = function(){
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\'' + cu.id + '\')">حفظ</button>'
       + '</div></div>';
   });
-  /* دليل المالك — كل الأعضاء والتجار والموظفين + بحث بالاسم/الإيميل/الهاتف
+  /* دليل المالك — كل الأعضاء وأصحاب الأنشطة والموظفين + بحث بالاسم/الإيميل/الهاتف
      (أحمد 2026-11-27): القائمة الكاملة من الخادم، والبحث يعرض الملف الكامل
      للشخص: بياناته + دوره وصلاحياته + سجل الموظف + أنشطته التجارية (الاشتراك
      والعمولة) + نشاطه (طلبات/حجوزات/تذاكر/إعلانات). */
-  h += '<div class="sec-head"><h2>دليل الأعضاء والتجار والموظفين — بحث وملف كامل</h2><span class="demo-badge">مالك المنصة بس</span><span class="line"></span></div>'
+  h += '<div class="sec-head"><h2>دليل الأعضاء وأصحاب الأنشطة والموظفين — بحث وملف كامل</h2><span class="demo-badge">مالك المنصة بس</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">كل حسابات المنصة في مكان واحد. ابحث بالاسم أو الإيميل أو رقم الموبايل، وقيّد بنطاق تاريخ التسجيل (من/إلى) إن أردت، وبعدين اضغط «عرض الملف الكامل» لترى بيانات الشخص وصلاحياته وأنشطته واشتراكه وعمولته (لأصحاب الأنشطة).</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="w4-dir-q" aria-label="بحث في دليل الأعضاء بالاسم أو الإيميل أو رقم الموبايل" placeholder="ابحث بالاسم أو الإيميل أو رقم الموبايل… (حرفان على الأقل)" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" onkeydown="if(event.key===\'Enter\'){w4DirSearch();}" /><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">من <input id="w4-dir-from" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">إلى <input id="w4-dir-to" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><button class="btn btn-green" data-enter-action onclick="w4DirSearch()">بحث</button><button class="btn btn-ghost" onclick="w4DirSearch(true)">عرض الكل</button></div>'
     + '<div id="w4-dir-results" style="margin-top:12px">' + w4DirListHTML() + '</div></section>';
@@ -33993,19 +34200,20 @@ submitAdRequest = function(){
     startsAt: w4Today(),
     endsAt: w4AddDays(w4Today(), pkg.days),
     /* Phase-A UX: نص الإعلان كان بيُكتب في النموذج ولا يُرسل أبدًا. */
-    description: textEl ? textEl.value.trim() : '',
-    idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
+    description: textEl ? textEl.value.trim() : ''
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   if(zoneEl && zoneEl.value) body.targetZone = zoneEl.value;
   if(typeEl && typeEl.value) body.adType = typeEl.value;
   if(areaEl && areaEl.value && areaEl.value !== 'الكل') body.area = areaEl.value;
+  body.idempotencyKey = adIdemKey('vendor-ad', [b.id, catLocal, body.targetSectionId || '', body.targetZone || '', body.area || '', body.adType || '', title, pkg.id, pkg.price, method, receipt, body.description, adImgFp('ar-ad')]);
   /* Phase-A UX: صورة حقيقية مرفوعة من الجهاز (نفس آلية صور المنتجات)
      بدل اسم ملف نصي كان بيُرسل كرابط صورة مكسور. */
   resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ar-ad', '') : '', 'ad').then(function(upUrl){
   if(upUrl) body.imageUrl = upUrl;
   dnCreatePost('/ads', body).then(function(){
+    adIdemClear('vendor-ad');
     if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['ar-ad'];
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
     /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج الإعلان وإلا أعاد أول
@@ -34089,16 +34297,17 @@ submitCustomerAd = function(){
     startsAt: w4Today(),
     endsAt: w4AddDays(w4Today(), pkg.days),
     /* Phase-A UX: نص الإعلان كان بيُكتب ولا يُرسل. */
-    description: ((document.getElementById('ca-text') || {}).value || '').trim(),
-    idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
+    description: ((document.getElementById('ca-text') || {}).value || '').trim()
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   var zoneEl = document.getElementById('ca-zone');
   if(zoneEl && zoneEl.value && zoneEl.value !== 'الكل'){ body.targetZone = zoneEl.value; body.area = zoneEl.value; }  if(typeVal) body.adType = typeVal;
+  body.idempotencyKey = adIdemKey('customer-ad', [bizId, catLocal, body.targetSectionId || '', body.targetZone || '', body.area || '', typeVal, title, pkg.id, pkg.price, method, receipt, body.description, adImgFp('ca-ad')]);
   resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ca-ad', '') : '', 'ad').then(function(upUrl){
   if(upUrl) body.imageUrl = upUrl;
   dnCreatePost('/ads', body).then(function(){
+    adIdemClear('customer-ad');
     if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['ca-ad'];
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    closeModal();
     /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج إعلان العميل وإلا أعاد
@@ -35601,13 +35810,13 @@ function mineUnifiedHTML(){
       البداية كانا يقولان إن البيانات المعروضة وهمية — وهذا صار
       كاذبًا بعد الربط بالخادم. تُستبدل بأقل تغيير صادق (البيانات
       محفوظة على الخادم)، مع شارات «بيانات تجريبية» في التذييل
-      ولوحة المالك وقائمة «طلباتي وحجوزاتي»، عبر مسح دوري
-      (MutationObserver + غلاف render) يلتقط أيضًا أي إعادة رسم.
+      ولوحة المالك وقائمة «طلباتي وحجوزاتي»، عبر تصحيح موجّه
+      لعناصر بعينها بعد كل render (R4-D465: أُلغي المراقب الدائم على
+      الجسم كله ومسح نص الصفحة كاملًا — القوالب نفسها تنتج النصوص
+      الصحيحة الآن، ومنها عنوان دليل الأعضاء «دليل الأعضاء وأصحاب
+      الأنشطة والموظفين» في مصدره).
       لوحة استرداد حارس الإقلاع (boot-guard) — إن ظهرت يومًا —
       تُعاد صياغة نصها دون ادّعاء بيانات تجريبية (دون مسّ زرّها).
-      عنوان دليل الأعضاء في لوحة المالك (طبقة W4) «دليل الأعضاء
-      والتجار والموظفين» يحوي صيغة جمع لكلمة الدور المحظورة،
-      فيُستبدل بـ «دليل الأعضاء وأصحاب الأنشطة والموظفين».
    4) حارس انقطاع الخادم أثناء الجلسة: غلاف api() — عند فشل
       شبكة بعد نجاح اتصال سابق، يظهر شريط ثابت أعلى الصفحة
       «ماقدرناش نتصل بالخادم» مع زر «إعادة المحاولة» (يفحص
@@ -35757,6 +35966,13 @@ function mineUnifiedHTML(){
       }catch(e){}
       window.__w5ZonesFromServer = true;
       window.__w5ZonesApplied = applied;
+      /* R4-D465: وصول قائمة الرسوم نفسها مرارًا عند الإقلاع (حتى 6
+         مرات) كان يرسم الصفحة كاملة كل مرة ولو لم تتغير قيمة واحدة.
+         الرسم الآن عند تغيّر الرسوم/الوقت المتوقع فعلًا بس. */
+      var feeSig = '';
+      try{ feeSig = JSON.stringify(S.zones.map(function(z){ return [z.id, z.fee, (z.etaMin == null ? null : z.etaMin)]; })); }catch(e){}
+      if(feeSig && feeSig === window.__w5FeeSig) return true;
+      window.__w5FeeSig = feeSig;
       try{ render(); }catch(e){}
       return true;
     }catch(e){ return false; }
@@ -35807,6 +36023,10 @@ function mineUnifiedHTML(){
       });
     }catch(e){}
   }
+  /* R4-D465: تصحيح موجّه لعناصر بعينها بس — لا مراقب دائم على
+     document.body ولا قراءة لنص الصفحة كاملًا بعد كل تغيير DOM.
+     القوالب تنتج النصوص الصحيحة في مصدرها؛ يبقى هذا شبكة أمان
+     رخيصة لأي نص قديم يصل من بيانات/مرايا، ويعمل مرة بعد كل render. */
   function w5PatchCopy(){
     try{
       var b = document.querySelector('.demo-ribbon');
@@ -35815,7 +36035,8 @@ function mineUnifiedHTML(){
       for(var i = 0; i < notes.length; i++){
         if(notes[i].textContent.indexOf('وجميع البيانات فيها تجريبية') > -1) notes[i].textContent = W5_SPLASH_NEW;
       }
-      var badges = document.querySelectorAll('.demo-badge');
+      var appRoot = document.getElementById('app');
+      var badges = appRoot ? appRoot.querySelectorAll('.demo-badge') : document.querySelectorAll('.demo-badge');
       for(var j = 0; j < badges.length; j++){
         var t = badges[j].textContent;
         if(t === 'بيانات تجريبية') badges[j].textContent = 'بيانات محفوظة على المنصة';
@@ -35834,32 +36055,15 @@ function mineUnifiedHTML(){
         w5ReplaceInTextNodes(mz, 'مساعد تجريبي يبحث في بيانات التطبيق التجريبية بس ولا يختلق أي بيانات.', 'مساعد يبحث في بيانات التطبيق بس ولا يختلق أي بيانات.');
         w5ReplaceInTextNodes(mz, 'أهلًا! أنا مساعد ديرب نجم التجريبي.', 'أهلًا! أنا مساعد ديرب نجم.');
       }
-      /* عنوان دليل الأعضاء في لوحة المالك (طبقة W4) يحوي كلمة «التجار»
-         — وهي صيغة جمع لكلمة الدور المحظورة — فتُستبدل بصياغة محايدة
-         («أصحاب الأنشطة») في كل موضع تظهر فيه. */
-      if(document.body && document.body.textContent.indexOf('الأعضاء والتجار والموظفين') > -1){
-        w5ReplaceInTextNodes(document.body, 'الأعضاء والتجار والموظفين', 'الأعضاء وأصحاب الأنشطة والموظفين');
-      }
     }catch(e){}
   }
   window.__w5PatchCopy = w5PatchCopy;
   try{ w5PatchCopy(); }catch(e){}
-  var __w5sweepTimer = null;
-  function w5ScheduleSweep(){
-    if(__w5sweepTimer) return;
-    __w5sweepTimer = setTimeout(function(){ __w5sweepTimer = null; w5PatchCopy(); }, 60);
-  }
-  try{
-    if(typeof MutationObserver === 'function' && document.body){
-      var __w5obs = new MutationObserver(function(){ w5ScheduleSweep(); });
-      __w5obs.observe(document.body, {childList: true, subtree: true, characterData: true});
-    }
-  }catch(e){}
   try{
     if(typeof render === 'function' && !window.__w5renderWrapped){
       window.__w5renderWrapped = true;
       var __w5orig_render = render;
-      render = function(){ var r = __w5orig_render.apply(this, arguments); try{ w5PatchCopy(); }catch(e){} try{ w5ScheduleSweep(); }catch(e){} return r; };
+      render = function(){ var r = __w5orig_render.apply(this, arguments); try{ w5PatchCopy(); }catch(e){} return r; };
     }
   }catch(e){}
 
@@ -36218,6 +36422,10 @@ function mineUnifiedHTML(){
     }catch(e){}
   }
   try{ window.w6LoadingSync = w6LoadingSync; }catch(e){}
+  /* R4-D457: أثناء استدعاء معالج مالي مقفول، تُجمَع وعود api() التي
+     يطلقها متزامنًا حتى يُفك القفل عند استقرارها فعلًا (المعالجات لا
+     تُرجع وعدها). خارج أي قفل تبقى null فلا كلفة ولا أثر. */
+  var __w6apiCapture = null;
   try{
     if(typeof api === 'function' && !window.__w6apiWrapped){
       window.__w6apiWrapped = true;
@@ -36228,6 +36436,7 @@ function mineUnifiedHTML(){
         try{ p = __w6origApi.apply(this, arguments); }
         catch(err){ __w6pending--; w6LoadingSync(); throw err; }
         if(p && typeof p.then === 'function'){
+          if(__w6apiCapture) __w6apiCapture.push(p);
           var done = function(){ __w6pending--; if(__w6pending < 0) __w6pending = 0; w6LoadingSync(); };
           p.then(done, done);
         } else { __w6pending--; w6LoadingSync(); }
@@ -36270,30 +36479,82 @@ function mineUnifiedHTML(){
   }catch(e){}
 
   var __w6busyDepth = 0;
-  function w6BusyWrap(name){
+  /* R4-D457: أقفال المعالجات المالية قيد الطيران، بمفتاح (المعالج +
+     وسائطه) — تعطيل الزر المضغوط وحده لا يكفي: نفس العملية قد تظهر
+     بزرّين (قائمة + جرس) أو تُستدعى من حوار، فالنقرة الثانية على أيٍّ
+     منهما أثناء الطيران كانت تُرسل POST ثانيًا. القفل يُفك عند استقرار
+     وعود api() التي أطلقها المعالج (أو وعده المُرجَع)، فإعادة المحاولة
+     بعد فشل فورية، وزر الحوار يعود لطبيعته بدل البقاء معطّلًا 12 ثانية. */
+  var __w6finLocks = {};
+  function w6BusyWrap(name, lockMode){
     try{
       var orig = window[name];
       if(typeof orig !== 'function' || orig.__w6busy) return;
       var wrapped = function(){
-        if(__w6busyDepth > 0) return orig.apply(this, arguments); /* استدعاء داخلي متداخل — بلا تغليف */
+        if(__w6busyDepth > 0 && !lockMode) return orig.apply(this, arguments); /* استدعاء داخلي متداخل — بلا تغليف */
+        var lockKey = null;
+        if(lockMode){
+          try{ lockKey = name + '|' + JSON.stringify([].slice.call(arguments)); }
+          catch(e){ lockKey = name + '|' + [].slice.call(arguments).join('|'); }
+          if(__w6finLocks[lockKey]){
+            try{ if(typeof toast === 'function') toast('جاري تنفيذ العملية — انتظر لحظة.', true); }catch(e){}
+            return;
+          }
+          __w6finLocks[lockKey] = true;
+        }
         var btn = __w6clickBtn;
-        if(btn && btn.disabled) return; /* نقرة مزدوجة أثناء الطلب — تُهمَل */
+        if(btn && btn.disabled && !lockMode) return; /* نقرة مزدوجة أثناء الطلب — تُهمَل */
         __w6busyDepth++;
-        var finish = function(){ __w6busyDepth--; };
-        if(btn){
+        var released = false;
+        var restoreBtn = null;
+        var finish = function(){
+          if(released) return; released = true;
+          __w6busyDepth--;
+          if(lockKey) delete __w6finLocks[lockKey];
+          if(restoreBtn) restoreBtn();
+        };
+        if(btn && !btn.disabled){
           var old = btn.innerHTML;
           btn.disabled = true;
           btn.classList.add('btn-busy');
           btn.innerHTML = '<span class="w6-spin"></span>جاري…';
-          setTimeout(function(){
+          restoreBtn = function(){
             try{ if(document.contains(btn) && btn.disabled){ btn.disabled = false; btn.classList.remove('btn-busy'); btn.innerHTML = old; } }catch(e){}
-          }, 12000);
+          };
+          if(lockMode){
+            /* شبكة أمان أطول من مهلة أبطأ طلب (dnCreatePost ‏60 ثانية):
+               لا يبقى قفل/زر معلّقًا للأبد لو لم يستقر أي وعد. */
+            setTimeout(finish, 65000);
+          } else {
+            restoreBtn = null; /* السلوك القديم: الاستعادة بمؤقّت 12 ثانية بس */
+            setTimeout(function(){
+              try{ if(document.contains(btn) && btn.disabled){ btn.disabled = false; btn.classList.remove('btn-busy'); btn.innerHTML = old; } }catch(e){}
+            }, 12000);
+          }
+        } else if(lockMode){
+          setTimeout(finish, 65000);
         }
+        var prevCapture = __w6apiCapture;
+        var captured = lockMode ? [] : null;
+        if(lockMode) __w6apiCapture = captured;
         try{
           var r = orig.apply(this, arguments);
-          if(r && typeof r.then === 'function') r.then(finish, finish); else finish();
+          if(lockMode) __w6apiCapture = prevCapture;
+          if(r && typeof r.then === 'function' && captured && captured.indexOf(r) === -1) captured.push(r);
+          if(captured && captured.length){
+            var left = captured.length;
+            var oneDone = function(){ left--; if(left <= 0) finish(); };
+            captured.forEach(function(pr){ pr.then(oneDone, oneDone); });
+          } else if(!lockMode && r && typeof r.then === 'function'){
+            r.then(finish, finish);
+          } else {
+            finish(); /* تحقق محلي/مسار محلي بلا طلب — فك فوري وإعادة الزر */
+          }
           return r;
-        }catch(err){ finish(); throw err; }
+        }catch(err){
+          if(lockMode) __w6apiCapture = prevCapture;
+          finish(); throw err;
+        }
       };
       wrapped.__w6busy = true;
       window[name] = wrapped;
@@ -36305,7 +36566,16 @@ function mineUnifiedHTML(){
    'w4SubCashPaid','w4SubCommissionCash','w4SubSuspend','w4SubReactivate','w4SubCreate','w4SubSaveComm','w4SubExtendGrace','w4CreatePlan',
    'approveAd','confirmRejectAd','stopAd','resumeAd','saveProduct','submitJoinRequest','submitAdvertise',
    'confirmBooking','confirmTableBooking','confirmMedAppt','saveFieldSettings'
-  ].forEach(w6BusyWrap);
+  ].forEach(function(n){ w6BusyWrap(n); });
+  /* R4-D457: المعالجات المالية — اعتماد/كاش/رفض استرداد، إنشاء/تعليم
+     تسوية، عمولة موظف، تأكيد/رفض استلام دفع (صاحب نشاط ومالك)، مبلغ
+     شراء مندوب، حجز خدمة مدفوع، حفظ مصروف. */
+  ['approveRefund','approveCashRefund','confirmRejectRefund',
+   'createSettlement','markSettlementPaid','empCommMarkPaid',
+   'confirmPaymentReceived','markPaymentNotReceived',
+   'w8OwnerConfirmReceipt','w8OwnerRejectReceipt',
+   'submitRecordPurchase','w8ConfirmServiceBooking','expSave'
+  ].forEach(function(n){ w6BusyWrap(n, true); });
 
   /* ---------- إعادة تعيين كلمة مرور مستخدم (مالك المنصة بس) ---------- */
   window.w4ResetUserPassword = function(userId){
@@ -36502,6 +36772,17 @@ setInterval(function(){
 
 /* ---------- R15: حفظ قيم النماذج قيد التعبئة واستعادتها بعد أي رسم ---------- */
 var W6_DRAFTS = {};
+/* R4-D466: سقف لمسودات النماذج — كانت قيمة كل حقل كتب فيه المستخدم
+   تبقى طوال الجلسة بلا حد، وw6AfterRender يمرّ عليها كلها بعد كل
+   رسم. السقف 200 مفتاح (أكثر من أي نموذج حقيقي) مع إخلاء الأقدم
+   استخدامًا؛ الكتابة في حقل تجدّد موضعه فلا يُخلى النموذج الجاري. */
+var W6_DRAFTS_MAX = 200;
+function w6PruneDrafts(){
+  try{
+    var keys = Object.keys(W6_DRAFTS);
+    while(keys.length > W6_DRAFTS_MAX){ delete W6_DRAFTS[keys.shift()]; }
+  }catch(e){}
+}
 /* قائمتا فلتر «طلباتي وحجوزاتي» ليستا نموذج تعبئة: قيمتهما تعيش في
    mineFilterType/mineFilterStatus، وحفظهما كمسودة يفرض قيمة DOM قديمة
    بعد كل رسم دون تحديث المتغيرين — فيعرض الفلتر «المواعيد الطبية/نشطة»
@@ -36513,7 +36794,9 @@ function w6DraftSave(ev){
   if(W6_DRAFT_EXCLUDE[el.id]) return;
   var t = (el.type || '').toLowerCase();
   if(t === 'password' || t === 'file' || t === 'checkbox' || t === 'radio' || t === 'hidden') return;
+  if(el.id in W6_DRAFTS) delete W6_DRAFTS[el.id]; /* تجديد ترتيب الأقدمية */
   W6_DRAFTS[el.id] = el.value;
+  w6PruneDrafts();
 }
 document.addEventListener('input', w6DraftSave, true);
 document.addEventListener('change', w6DraftSave, true);
@@ -36521,6 +36804,7 @@ document.addEventListener('pointerdown', function(){ W6.lastInteract = Date.now(
 document.addEventListener('keydown', function(){ W6.lastInteract = Date.now(); }, true);
 
 function w6AfterRender(background){
+  w6PruneDrafts(); /* R4-D466: مسودات أُدخلت مباشرة خارج w6DraftSave أيضًا */
   /* R21-Z1: restore unconditionally. The old gate (background || focused)
      could never be true for a freshly rebuilt element during active use —
      focus is restored AFTER this runs, and any keystroke refreshes
@@ -36598,6 +36882,26 @@ function w6ClearDrafts(ids){
 }
 
 /* ---------- R3: كاش توافر الموارد — الخانات المحجوزة من الخادم ---------- */
+/* R4-D466: سقف عام لأي كاش بمفتاح/قيمة تحمل at — إخلاء الأقدم حتى
+   السقف. تصفّح تواريخ/موارد كثيرة في جلسة طويلة كان ينمّي
+   availCache/priceCache بلا حد. */
+var W6_CACHE_MAX = 160;
+function w6CacheCap(cache, max){
+  try{
+    if(!cache) return;
+    var keys = Object.keys(cache);
+    if(keys.length <= max) return;
+    keys.sort(function(a, b){ return ((cache[a] && cache[a].at) || 0) - ((cache[b] && cache[b].at) || 0); });
+    while(keys.length > max){ delete cache[keys.shift()]; }
+  }catch(e){}
+}
+function w6PruneAvailCaches(){
+  try{
+    if(typeof W3 === 'undefined' || !W3) return;
+    w6CacheCap(W3.availCache, W6_CACHE_MAX);
+    w6CacheCap(W3.priceCache, W6_CACHE_MAX);
+  }catch(e){}
+}
 function w6AvailKey(resId, date){ return String(resId) + '|' + String(date); }
 function w6FetchAvail(resId, date, cb){
   if(!resId || !date){ if(cb) cb(null, false); return; }
@@ -36631,6 +36935,7 @@ function w6FetchAvail(resId, date, cb){
        بانتهاء إدخال الخانات قصير العمر، والخانات تبقى لكل مورد|تاريخ */
     W3.priceCache[resId] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()};
     W3.availCache[key] = {booked: booked, dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, vendorClosed: _vc, vendorClosedMessageAr: av.vendorClosedMessageAr || '', vendorWorkingHours: _vwh, at: Date.now()};
+    w6PruneAvailCaches();
     w6Settle(W3.availCache[key], changed);
   }).catch(function(){ w6AvailFailed(key, null); w6Settle(W3.availCache[key], false); });
 }
@@ -36638,7 +36943,7 @@ function w6FetchAvail(resId, date, cb){
    الأسعار المحلية مع زر إعادة المحاولة بدل بقاء «جاري تحميل السعر…» للأبد */
 function w6AvailFailed(key, cb){
   var neg = {failed: true, booked: [], at: Date.now()};
-  try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.availCache) W3.availCache = {}; W3.availCache[key] = neg; } }catch(e){}
+  try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.availCache) W3.availCache = {}; W3.availCache[key] = neg; w6PruneAvailCaches(); } }catch(e){}
   if(cb) cb(neg, false);
 }
 function w6SrvBooked(resId, date, startTimeStr){
@@ -38015,11 +38320,14 @@ function w6SaveResPrice(resId){
   var day = parseFloat((document.getElementById('rp-day-' + resId) || {}).value);
   var night = parseFloat((document.getElementById('rp-night-' + resId) || {}).value);
   var from = parseInt((document.getElementById('rp-from-' + resId) || {}).value, 10);
-  if(isNaN(day) || day < 0){ toast('أدخل سعر نهاريًا صحيح.', true); return; }
+  var _r0 = null; (W6.resList||[]).forEach(function(x){ if(x.id===resId) _r0 = x; });
+  /* R4-D461 delta: سعر المورد عند التعديل أكبر من صفر زي الإنشاء،
+     عدا الطاولة/الدرس (سعرهم صفر والعربون/سعر الحصة هو الحقيقي). */
+  var _zeroOk = _r0 && (_r0.type === 'table' || _r0.type === 'lesson');
+  if(isNaN(day) || day < 0 || (day === 0 && !_zeroOk)){ toast('أدخل سعرًا نهاريًا صحيحًا أكبر من صفر.', true); return; }
   if(isNaN(night) || night < 0){ toast('أدخل سعر ليليًا صحيح.', true); return; }
   if(isNaN(from) || from < 0 || from > 23){ toast('أدخل ساعة بداية ليل صحيحة (0–23).', true); return; }
   var _patch = {dayPricePerUnit: day, nightPricePerUnit: night, nightFromHour: from};
-  var _r0 = null; (W6.resList||[]).forEach(function(x){ if(x.id===resId) _r0 = x; });
   if(_r0 && _r0.type==='doctor'){
     var _fc = parseInt(((document.getElementById('rp-fucount-' + resId))||{}).value, 10); if(isNaN(_fc) || _fc<0) _fc = 0; if(_fc>10) _fc = 10;
     var _fp = String(((document.getElementById('rp-fuprices-' + resId))||{}).value || '').split(',').map(function(s){ return Number(String(s).trim()); }).filter(function(n){ return !isNaN(n) && n>=0; });
@@ -44235,7 +44543,13 @@ function w45SaveDoctor(id){
   if(!name){ toast('اسم الطبيب مطلوب.', true); return; }
   var priceRaw = gv('w45-d-price');
   var payload = {nameAr: name, isActive: !!(document.getElementById('w45-d-active') || {}).checked};
-  if(priceRaw !== '') payload.pricePerUnit = parseFloat(priceRaw) || 0;
+  /* R4-D461 delta: سعر الكشف عند التعديل أكبر من صفر زي الإنشاء —
+     صفر/سالب/غير رقمي مرفوض هنا قبل ما يتبعت (الخادم يرفضه برضه). */
+  if(priceRaw !== ''){
+    var _price = parseFloat(priceRaw);
+    if(isNaN(_price) || _price <= 0){ toast('أدخل سعر كشف صحيحًا أكبر من صفر.', true); return; }
+    payload.pricePerUnit = _price;
+  }
   apiPatch('/resources/' + id, payload).then(function(){
     closeModal(); toast('تم حفظ تعديل الطبيب.'); __w45.loaded.all = false; w45OwnerOpsLoad();
   }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نحفظ تعديل الطبيب.') : ((e && e.message) || 'ماقدرناش نحفظ تعديل الطبيب.')), true); });
