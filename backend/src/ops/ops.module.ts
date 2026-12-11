@@ -1356,12 +1356,33 @@ export class OpsService {
   }
   /** R35 F-Ads (D-05/D3): every ad carries a duration — a date-less
    *  ad would live forever. Defaults: starts today, ends after the
-   *  package's days. */
-  private adDates(pkgDays: number, startsAt?: string | null, endsAt?: string | null): { startsAt: string; endsAt: string } {
-    const start = startsAt ?? dayStr(new Date())!;
-    const d = new Date(`${start}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + pkgDays);
-    return { startsAt: start, endsAt: endsAt ?? dayStr(d)! };
+   *  package's days.
+   *  Team11 R1 (2026-12-12): the client-supplied window was trusted
+   *  verbatim, so one 200 EGP / 30-day package bought a 365-day ad
+   *  (startsAt=today, endsAt=+365 — created, approved and served),
+   *  a past-start window, or an endsAt before startsAt that could
+   *  never serve. On CREATE (enforce=true, non-admin) the window is
+   *  now server-checked: start is a real day not in the past, and
+   *  endsAt — when sent — is exactly start + package days (the
+   *  frontend already sends today..today+days). A future start is
+   *  still allowed (scheduled ad, ADS-07). The owner is exempt so
+   *  he can still mint an already-expired row (ADS-07 simulation);
+   *  reviewAd's dateless-legacy backfill stays unenforced. */
+  private adDates(pkgDays: number, startsAt?: string | null, endsAt?: string | null, enforce = false): { startsAt: string; endsAt: string } {
+    const start = startsAt ? dayStr(startsAt)! : dayStr(new Date())!;
+    const end = endsAt ? dayStr(endsAt)! : addCalendarDays(start, pkgDays);
+    if (enforce) {
+      if (!isRealDateStr(start) || !isRealDateStr(end)) {
+        throw new BadRequestException('تاريخ بداية أو نهاية الإعلان غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+      }
+      if (start < dayStr(new Date())!) {
+        throw new BadRequestException('تاريخ بداية الإعلان ماينفعش يكون في الماضي — الإعلان يبدأ من النهاردة أو بعده');
+      }
+      if (end !== addCalendarDays(start, pkgDays)) {
+        throw new BadRequestException(`مدة الإعلان لازم تكون مدة الباقة بالضبط (${pkgDays} يوم من تاريخ البداية) — ماينفعش تمديدها من تاريخ النهاية`);
+      }
+    }
+    return { startsAt: start, endsAt: end };
   }
   async saveAdPackages(pkgs: { id: string; name: string; days: number; price: number }[]) {
     // Ahmed 2026-12-09: ONE package only ({id:'mo', days:30,
@@ -1517,6 +1538,20 @@ export class OpsService {
         throw new BadRequestException('الحملة الممولة تظهر في قسم نشاطك بس — التاجر قسم واحد');
       }
     }
+    // Team11 R1: حظر النشر في الحكومي والأخبار يشمل الإعلانات
+    // المدفوعة والمبوبة زي المنتجات بالضبط (D-16-01: دليل وقراءة
+    // فقط) — قبل الإصلاح حملة نشاط حكومي/أخبار أو إعلان مستهدف
+    // القسمين كان بيتنشأ ويتعتمد ويظهر في /ads/active. ينطبق على
+    // المالك كمان زي حظر المنتجات.
+    {
+      const noPublishCats = await this.categories.find({ where: [{ slug: 'government' }, { slug: 'news' }] });
+      const noPublishIds = new Set(noPublishCats.map((c) => c.id));
+      const adVendor = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
+      if ((dto.targetSectionId && noPublishIds.has(dto.targetSectionId))
+        || (adVendor?.categoryId && noPublishIds.has(adVendor.categoryId))) {
+        throw new BadRequestException('لا يمكن نشر إعلانات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
+      }
+    }
     // قاعدة أحمد 2026-12-11 (المرتين): إعلان عقار/سيارة مستعملة من
     // عميل صلاحيات التاجر مش مفعّلة عنده يستهلك من عدّاد مرتين
     // مشترك؛ التالتة تتمنع خادميًا بشرح خطوات طلب التاجر. التاجر
@@ -1554,7 +1589,7 @@ export class OpsService {
         if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)');
       }
     }
-    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null);
+    const dates = this.adDates(pkg.days, dto.startsAt ?? null, dto.endsAt ?? null, user.role !== 'admin');
     // F32-ADS — duplicate receipt at creation: a paid campaign is
     // receipt-backed, so the SAME transfer reference (same method,
     // normalised) must not pay for two campaigns. assertAdReceiptNumberFree
@@ -1806,6 +1841,15 @@ export class OpsService {
     // لإعلان مقيم بلا تاجر.)
     const realEstateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
     const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+    // Team11 R1: حظر النشر في الحكومي والأخبار (دليل/قراءة فقط،
+    // نفس قاعدة المنتجات D-16-01) يشمل الإعلانات — صف معتمَد قديم
+    // مستهدف القسمين أو تابع لنشاط فيهما لا يُخدَم للعموم.
+    const noPublishCats = await this.categories.find({ where: [{ slug: 'government' }, { slug: 'news' }] });
+    const noPublishCatIds = new Set(noPublishCats.map((c) => c.id));
+    // Team11 R1: سقف مدة الباقة عند الخدمة كمان — صف قديم بنافذة
+    // أطول من الباقة (endsAt ممدود من العميل قبل الإصلاح) ينتهي
+    // فعليًا عند startsAt + أيام الباقة، لا عند endsAt المخزن.
+    const pkgDays = (await this.adPackage('monthly')).days;
     const adVendorIds = [...new Set(all.filter((a) => !!a.vendorId).map((a) => a.vendorId!))];
     const adVendors = adVendorIds.length ? await this.vendors.find({ where: adVendorIds.map((id) => ({ id })) }) : [];
     const adVendorById = new Map(adVendors.map((v) => [v.id, v]));
@@ -1825,7 +1869,12 @@ export class OpsService {
     const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid'));
     return paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
-      const end = toDay(a.endsAt);
+      const storedEnd = toDay(a.endsAt);
+      const capEnd = start && isRealDateStr(start) ? addCalendarDays(start, pkgDays) : null;
+      const end = storedEnd && capEnd && capEnd < storedEnd ? capEnd : storedEnd;
+      const vendorCatId = a.vendorId ? adVendorById.get(a.vendorId)?.categoryId : undefined;
+      if ((a.targetSectionId && noPublishCatIds.has(a.targetSectionId))
+        || (vendorCatId && noPublishCatIds.has(vendorCatId))) return false;
       return (
         (!sectionId || !a.targetSectionId || a.targetSectionId === sectionId) &&
         (!zone || !a.targetZone || a.targetZone === zone) &&
