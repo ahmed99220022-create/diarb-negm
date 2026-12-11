@@ -37,6 +37,7 @@
          the only way iPhone/iPad can receive web push, iOS 16.4+).
          Relative href so it resolves under /diarb-negm/ on Pages. -->
     <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="description" content="ديرب نجم.. كل احتياجاتك في مكان واحد: متاجر وصيدليات وأطباء وملاعب وخدمات مدينتك." />
     <meta name="theme-color" content="#0b3d2a" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="ديرب نجم" />
@@ -3612,7 +3613,7 @@ function bizCard(b){
   var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" aria-label="'+(_fav?'إزالة من المفضلة: ':'إضافة إلى المفضلة: ')+esc(b.name)+'" onclick="toggleFavVendor(\''+b.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
   return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
     + _star
-    + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
+    + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
@@ -3733,7 +3734,7 @@ function renderMapPage(){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){
       var z = bizZoneId(b);
-      h += '<article class="card biz-card">' + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-body">'
+      h += '<article class="card biz-card">' + (b.img ? '<img loading="lazy" decoding="async" src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-body">'
         + '<b>' + esc(b.name) + '</b>' + openNowBadgeHTML(b)
         + '<div class="biz-meta"><span>' + icon('pin') + esc(b.area) + '</span></div>'
         + '<div class="biz-meta"><span>المنطقة: ' + esc(z ? zoneName(z) : 'غير محددة من اسم المكان') + '</span>'
@@ -7217,7 +7218,7 @@ function vendorProducts(b){
   if(_vfin.data && _vfin.data.byProduct) _vfin.data.byProduct.forEach(function(r){ if(r && r.id) _soldByProduct[r.id] = Number(r.sold || 0); });
   prods.forEach(function(p){
     var _sold = (_vfin.data && Object.prototype.hasOwnProperty.call(_soldByProduct, p.id)) ? _soldByProduct[p.id] : null;
-    h += '<div class="card row-card"><img src="'+safeHref(p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : ''),{img:true})+'" alt="'+esc(p.name)+'" style="width:46px;height:46px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'
+    h += '<div class="card row-card"><img loading="lazy" decoding="async" src="'+safeHref(p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : ''),{img:true})+'" alt="'+esc(p.name)+'" style="width:46px;height:46px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'
       + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.kind==='service' ? '<span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
       + '<span class="price">'+egp(p.price)+'</span>'+(p.oldPrice?' <span class="old-price">'+egp(p.oldPrice)+'</span>':'')
       + ' <span class="muted small">— '+(isOpenQty(p) ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+' — مبيعات سابقة: '+(_sold === null ? (_vfin.loading ? 'جاري تحميل…' : '—') : fmt(_sold))+'</span><br />'
@@ -13270,7 +13271,7 @@ function medResultsHTML(){
     var h = '<div class="grid" style="gap:9px">';
     list.forEach(function(m){
       var b = bizOf(m.biz);
-      h += '<div class="card row-card">' + (m.img ? '<img src="'+safeHref(m.img,{img:true})+'" alt="'+esc(m.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
+      h += '<div class="card row-card">' + (m.img ? '<img loading="lazy" decoding="async" src="'+safeHref(m.img,{img:true})+'" alt="'+esc(m.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
         + '</div><div class="row-actions">'+(m.avail && m.biz ? '<button class="btn btn-gold btn-sm" onclick="orderMed(\''+m.id+'\')">اطلب الدواء للتوصيل</button>' : '<span class="small muted">اطلب بديلًا أو ارفع روشتة</span>')+'</div></div>';
     });
     return h + '</div>';
@@ -20065,7 +20066,7 @@ function renderOnboarding(){
     if(OB.products.length){
       h += '<div class="grid" style="gap:8px;margin-top:14px">';
       OB.products.forEach(function(p, i){
-        h += '<div class="card row-card">'+'<img src="'+safeHref(p.img || defaultProductImg({name:p.name, desc:p.desc||'', cat:(OB.d&&OB.d.cat)||'', kind:p.kind||''}),{img:true})+'" alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— '+(p.quantityType==='open' ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+i+')">مسح</button></div></div>';
+        h += '<div class="card row-card">'+'<img loading="lazy" decoding="async" src="'+safeHref(p.img || defaultProductImg({name:p.name, desc:p.desc||'', cat:(OB.d&&OB.d.cat)||'', kind:p.kind||''}),{img:true})+'" alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— '+(p.quantityType==='open' ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+i+')">مسح</button></div></div>';
       });
       h += '</div>';
     }
@@ -24773,7 +24774,7 @@ function listingCard(l, showReport){
      badge and never a sale price. (S3-02 decision, Ahmed 2026-12-02
      «حل كل مشاكلك بنفسك»: estate payment is direct buyer↔seller —
      spec §8 defines no platform payment — stated on the card.) */
-  var __img = safeUrl(l.img,{img:true}) ? '<img src="'+safeHref(l.img,{img:true})+'" alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
+  var __img = safeUrl(l.img,{img:true}) ? '<img loading="lazy" decoding="async" src="'+safeHref(l.img,{img:true})+'" alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
   return '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,'+l.color+','+shade(l.color)+')">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
     + __img
     + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:var(--warn-bg);color:var(--warn)">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
@@ -25026,7 +25027,7 @@ function carsExtraHTML(){
       h += '<div class="grid biz-grid">';
       wsProds.forEach(function(p){
         var vb = bizOf(p.biz);
-        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+safeHref(p.img,{img:true})+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
           + '<p>'+esc(p.desc||'')+'</p>'
           + '<div class="biz-meta"><span>الورشة: '+esc(vb?vb.name:'')+'</span></div>'
@@ -25043,7 +25044,7 @@ function carsExtraHTML(){
     h += '<div class="grid biz-grid">';
     vehProds.forEach(function(p){
       var vb = bizOf(p.biz);
-      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+safeHref(p.img,{img:true})+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img loading="lazy" decoding="async" src="'+safeHref(p.img,{img:true})+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
         + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
         + '<p>'+esc(p.desc||'')+'</p>'
         + '<div class="biz-meta"><span>المعرض: '+esc(vb?vb.name:'')+'</span></div>'

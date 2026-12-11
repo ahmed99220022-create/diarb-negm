@@ -32,6 +32,16 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(self.clients.claim());
 });
 
+/* Team16 R1 — fetch handler شبكي صرف (بلا أي كاش): غيابه كان يمنع
+ * معيار قابلية التثبيت (installability) في متصفحات تشترط fetch
+ * handler، رغم اكتمال manifest والأيقونات. لا نخزّن شيئًا إطلاقًا
+ * — كل طلب يذهب للشبكة كما هو، فلا أسعار/حالات/كود قديم أبدًا
+ * (نفس مبرر عدم الكاش في رأس الملف). */
+self.addEventListener('fetch', function (event) {
+  if (event.request.method !== 'GET') return;
+  event.respondWith(fetch(event.request));
+});
+
 self.addEventListener('push', function (event) {
   var data = { title: 'ديرب نجم', body: '', url: '/' };
   try {
