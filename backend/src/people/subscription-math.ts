@@ -1,7 +1,7 @@
 // R35 — pure subscription math (D-06/D-16/D-17/D-19). No DB, no Nest:
 // every rule the service and the daily scheduler apply is a pure
 // function here so it is unit-testable in isolation.
-import { monthBoundsOf, shiftMonthKey, addCalendarMonth } from '../calendar';
+import { monthBoundsOf, shiftMonthKey, addCalendarMonth, calendarDayDiff } from '../calendar';
 
 /** Unpaid calendar months in [firstMonth .. throughMonth] (inclusive),
  *  in order. `paidMonths` is the set of 'YYYY-MM' keys with a ledger
@@ -161,9 +161,10 @@ export function paidWithinDays(
   days: number,
 ): boolean {
   if (!lastPaidDay) return false;
-  const diff = new Date(today + 'T00:00:00').getTime()
-    - new Date(lastPaidDay + 'T00:00:00').getTime();
-  return diff >= 0 && diff <= days * 86400000;
+  // R4-D426: فرق أيام تقويمية لا مللي ثانية ثابتة — 7 أيام عبر
+  // رجوع DST الخريفي = 169 ساعة فكانت الحماية تسقط قبل يومها.
+  const diff = calendarDayDiff(lastPaidDay.slice(0, 10), today.slice(0, 10));
+  return diff >= 0 && diff <= days;
 }
 
 /** R43 — the daily job's suspension predicate. It is
@@ -369,4 +370,28 @@ export function shouldSuspendVendorRolling(args: {
   const p = (n: number) => String(n).padStart(2, '0');
   const graceEnd = `${end.getFullYear()}-${p(end.getMonth() + 1)}-${p(end.getDate())}`;
   return args.today > graceEnd;
+}
+
+/** R4-D423 — فترة كشف العمولة المستحقة للتعويض (catch-up): الفترة
+ *  السابقة للشهر الحالي، ما دامت لم تُسوَّ بعد (آخر فترة مسوّاة
+ *  أقدم منها). قبل كده التسوية كانت تعمل يوم 1 بس، فلو العملية
+ *  وقفت طول يوم 1 تأخر الكشف شهرًا كاملًا واتوسم مبلغ شهرين بفترة
+ *  واحدة. دلوقتي أي تشغيل يومي بعد فوات يوم 1 يسوّي الفترة
+ *  السابقة نفسها — والفحص الفريد (vendorId, period) + علامة آخر
+ *  فترة مسوّاة يمنعان التكرار ووسم فترة خاطئ.
+ *  null = مفيش شغل تلقائي: يا الفترة السابقة مسوّاة خلاص، يا
+ *  مفيش علامة أصلًا (أول نشر قبل العلامة — الخدمة بتهيّئ العلامة
+ *  = الفترة السابقة وبتتخطى التعويض المرة دي، لأن المستحق
+ *  التراكمي وقتها قد يشمل كسب الشهر الحالي غير المستحق بعد،
+ *  وكشفه موسومًا بالفترة السابقة يبدأ ساعة تذكير/تصعيد قبل
+ *  الاستحقاق. تعويض شهر النشر يفضل متاحًا بزر المالك اليدوي
+ *  بفترة صريحة). */
+export function commissionSettlementDuePeriod(
+  today: string,
+  lastSettledPeriod: string | null | undefined,
+): string | null {
+  if (!lastSettledPeriod) return null;
+  const prev = shiftMonthKey(today.slice(0, 7), -1);
+  if (lastSettledPeriod >= prev) return null;
+  return prev;
 }

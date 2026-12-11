@@ -23,7 +23,7 @@ import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestinati
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
 import {
@@ -33,7 +33,7 @@ import {
 } from '../vendor-activation';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
-import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling } from './subscription-math';
+import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
@@ -3581,8 +3581,10 @@ export class PeopleService {
       trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
       trialDays: (v as Vendor).trialDays ?? null,
       pendingTerms: normalizePendingTerms((v as Vendor).pendingTerms),
-      activationPowersOn: activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status),
-      firstListingBlocked: !activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status),
+      // R4-D424: رسوم سارية غير مكتملة تقفل الصلاحيات من يوم
+      // تنفيذها، لا من سويب المهمة اليومية.
+      activationPowersOn: activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
+      firstListingBlocked: !activationPowersOn((v as Vendor).activationState, (v as Vendor).trialEndsAt, dayStr(now)!, v.status, normalizePendingTerms((v as Vendor).pendingTerms)),
       // Fix round 14 (note 5 — auto-deduct): approved refunds this
       // business still owes its customers (remaining EGP + count).
       // A separate obligation line — owedAmount (subscription to the
@@ -4231,7 +4233,7 @@ export class PeopleService {
     // R35 (D-2) — the due list is one of the owner-load reads the
     // sweep rides on (throttled; best-effort, never blocks the read).
     this.kickDueSubscriptionSweep();
-    const until = dayStr(new Date(Date.now() + days * 86400000));
+    const until = addCalendarDays(dayStr(new Date())!, days); // R4-D426: أيام تقويمية عبر DST
     const rows = await this.subs.createQueryBuilder('s')
       .where('s.endsAt <= :until', { until })
       .andWhere('s.status IN (:...st)', { st: ['active', 'grace'] })
@@ -4366,7 +4368,7 @@ export class PeopleService {
     v = await this.applyDueActivationTransition(v, undefined, tx);
     const p = normalizePendingTerms(v.pendingTerms);
     const today = dayStr(new Date())!;
-    const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today, v.status);
+    const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today, v.status, p); // R4-D424
     // R4-D420: رسوم 0/0 المعلّقة لا تحتاج موافقة أبدًا — تسري
     // مباشرة عند تاريخها، فلا زر «موافق» ولا بوابة كامنة.
     const needsAgreement = !!p && !p.agreedAt && !termsAreZero(p) && v.activationState !== 'active';
@@ -4484,10 +4486,11 @@ export class PeopleService {
         await subs.save(existing);
       } else {
         const now = new Date();
-        const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
+        // R4-D425: شهر مثبّت على آخر يوم (31 يناير -> 28 فبراير)،
+        // لا setMonth الخام اللي بيعدي لـ3 مارس. (الحفظ على tx.)
         await subs.save(subs.create({
           vendorId: v.id, planId: plan.id,
-          startsAt: dayStr(now)!, endsAt: dayStr(ends)!, status: 'active',
+          startsAt: dayStr(now)!, endsAt: addCalendarMonth(now, 1), status: 'active',
         }));
       }
     }
@@ -4984,7 +4987,7 @@ export class PeopleService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     v = await this.applyDueActivationTransition(v);
     const today = dayStr(new Date())!;
-    if (activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)) return;
+    if (activationPowersOn(v.activationState, v.trialEndsAt, today, v.status, normalizePendingTerms(v.pendingTerms))) return; // R4-D424
     // R3-D133: الموقوف صلاحياته مقفولة فعلًا — بنفس عقد 400
     // القائم في مسارات الطلب/المنتج (R4-D502: الرسالة عربية).
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
@@ -5419,6 +5422,10 @@ export class PeopleService {
   // تلقائي أبدًا: العمولة لا توقف ولا تبوّب النشر).
   /** مفتاح إعداد المفوَّض لقرارات مدفوعات التجار (AppConfig). */
   static readonly COMMISSION_DELEGATE_KEY = 'commission_escalation_delegate';
+  /** R4-D423 — علامة آخر فترة عمولة اتسوّت (AppConfig {period}):
+   *  بيها أي تشغيل يومي بعد فوات يوم 1 يعوّض الفترة السابقة مرة
+   *  واحدة، وبعدها يسكت — لا كشف مكرر ولا وسم فترة خاطئ. */
+  static readonly COMMISSION_SETTLEMENT_PERIOD_KEY = 'commission_settlement_last_period';
 
   /** خصم دفعة عمولة مؤكدة من كشوف التاجر المعلّقة — الأقدم أولًا.
    *  يُستدعى من كل مسار يكتب دفعة عمولة في الدفتر (تأكيد إيصال
@@ -5466,15 +5473,88 @@ export class PeopleService {
     return applied;
   }
 
+  /** R4-D423 — تقدّم علامة آخر فترة مسوّاة (لا ترجع لورا أبدًا:
+   *  تشغيل يدوي لفترة أقدم لا يلغي تسوية فترة أحدث). فشل الكتابة
+   *  لا يُبتلع: بيرمي، فالتشغيل يبان فاشلًا في تقرير المهمة
+   *  اليومية (أو للمالك في الزر اليدوي) والتشغيل اللي بعده
+   *  يعيد المرور بأمان — الموجود يُتخطى بالفحص الفريد
+   *  (vendorId, period) والعلامة تُكتب عند الاكتمال. الاستثناء
+   *  الوحيد: سباق تشغيلين متزامنين على إنشاء صف العلامة (قيد
+   *  key الفريد) — لو الفائز كتب فترة >= المطلوبة فده نجاح. */
+  private async markCommissionPeriodSettled(period: string): Promise<void> {
+    const row = await this.config.findOne({
+      where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
+    });
+    const cur = (row?.value as { period?: unknown } | null)?.period;
+    if (typeof cur === 'string' && cur >= period) return;
+    try {
+      // نسخة لا تعديل الصف نفسه: لو الحفظ فشل، إعادة القراءة في
+      // catch لازم تشوف القيمة القديمة لا المعدّلة في الذاكرة.
+      if (row) { await this.config.save({ ...row, value: { period } }); }
+      else {
+        await this.config.save(this.config.create({
+          key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY, value: { period },
+        }));
+      }
+    } catch (e) {
+      const fresh = await this.config.findOne({
+        where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
+      }).catch(() => null);
+      const freshPeriod = (fresh?.value as { period?: unknown } | null)?.period;
+      if (typeof freshPeriod === 'string' && freshPeriod >= period) return;
+      throw e;
+    }
+  }
+
   /** تسوية عمولة شهر واحد ('YYYY-MM' — افتراضيًا الشهر المنتهي):
    *  كشف + إشعار لكل تاجر عليه عمولة مستحقة > 0. كشف موجود لنفس
    *  التاجر والشهر يُتخطى (إعادة التشغيل آمنة). عمولة 0 = سكوت
-   *  (لا كشف ولا إشعار). تُستدعى من المهمة اليومية في أول الشهر
-   *  ومن زر المالك اليدوي. */
+   *  (لا كشف ولا إشعار). تُستدعى من المهمة اليومية كل يوم
+   *  (R4-D423: بلا فترة صريحة تسوّي الفترة السابقة إن لم تُسوَّ
+   *  بعد — تعويض فوات يوم 1 واستئناف فشل منتصف التسوية — وإلا
+   *  ترجع alreadySettled بلا أي أثر) ومن زر المالك اليدوي (فترة
+   *  صريحة = تشغيل مقصود دايمًا، حتى قبل تهيئة العلامة). */
   async runMonthlyCommissionSettlement(periodYm?: string, actorId?: string | null) {
-    const period = periodYm && /^\d{4}-\d{2}$/.test(periodYm)
-      ? periodYm
+    const explicitPeriod = !!(periodYm && /^\d{4}-\d{2}$/.test(periodYm));
+    const period = explicitPeriod
+      ? periodYm!
       : shiftMonthKey(monthKey(new Date()), -1);
+    if (!explicitPeriod) {
+      // قراءة العلامة لو فشلت ترمي (لا تتحول لـ«مفيش علامة»):
+      // اعتبار فشل قراءة عابر تهيئةً كان هيعلّم الفترة مسوّاة
+      // ويضيّع تسوية مستحقة. المهمة اليومية تسجل الخطأ وتعوّض
+      // التشغيل اللي بعده.
+      const markerRow = await this.config.findOne({
+        where: { key: PeopleService.COMMISSION_SETTLEMENT_PERIOD_KEY },
+      });
+      const lastSettled = (markerRow?.value as { period?: unknown } | null)?.period;
+      if (typeof lastSettled !== 'string' || !lastSettled) {
+        // أول تشغيل قبل العلامة (نشر منتصف الشهر، أو علامة
+        // تالفة): هيّئ العلامة = الفترة السابقة واتخطى التعويض
+        // المرة دي — سواء وُجدت كشوف للفترة (تسوية يوم 1 بالكود
+        // القديم، قد تكون جزئية ولا يمكن تمييزها) أو لا. المستحق
+        // التراكمي لحظتها قد يشمل كسب الشهر الحالي غير المستحق
+        // بعد؛ كشفه موسومًا بالفترة السابقة يوسم فترة خاطئة
+        // ويبدأ ساعة تذكير/تصعيد الـ7 أيام قبل الاستحقاق. اللي
+        // يضيع تعويض شهر النشر بس (سلوك الكود القديم) وزر
+        // المالك اليدوي بفترة صريحة موجود له. من الشهر اللي
+        // بعده العلامة موجودة فالتعويض/الاستئناف يشتغل طبيعي.
+        await this.markCommissionPeriodSettled(period);
+        return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true, markerInitialized: true };
+      }
+      const due = commissionSettlementDuePeriod(dayStr(new Date())!, lastSettled);
+      if (!due) {
+        return { period, created: 0, notified: 0, skippedZero: 0, skippedExisting: 0, statements: [] as Record<string, unknown>[], alreadySettled: true };
+      }
+      // علامة أقدم من الفترة السابقة = تسوية مستحقة لم تكتمل
+      // (فات يوم 1، أو فشل/انهيار منتصف حلقة تشغيل سابق بعد
+      // كشف تاجر أو أكثر وقبل كتابة العلامة): كمّل الحلقة
+      // كلها — لا اختصار «أي كشف موجود = الفترة مسوّاة» (كان
+      // بيعلّم ويسكت فباقي التجار ما ياخدوش كشف الفترة أبدًا).
+      // الموجود يُتخطى بالفحص الفريد (vendorId, period) جوه
+      // معاملة القفل الاستشاري، والعلامة تُكتب بعد اكتمال
+      // الحلقة بس (أسفل).
+    }
     const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     let created = 0; let notified = 0; let skippedZero = 0; let skippedExisting = 0;
@@ -5544,7 +5624,19 @@ export class PeopleService {
         { vendorId: v.id, statementId: st.id, period, amount: owed, senderName: 'مالك المنصة' });
       notified++;
     }
-    return { period, created, notified, skippedZero, skippedExisting, statements };
+    // R4-D423: علّم الفترة مسوّاة بعد اكتمال الحلقة بس (حتى لو
+    // الكل صفر — الصفر سكوت، والتعويض ما يعيدش المحاولة كل يوم
+    // فيوسّم أرباح الشهر الحالي بالفترة السابقة). فشل قبل هنا
+    // (أو في كتابة العلامة نفسها، وهي لا تُبتلع) يسيب العلامة
+    // قديمة فالتشغيل اليومي اللي بعده يستأنف الحلقة كلها:
+    // الموجود يُتخطى بالفحص الفريد (vendorId, period) والباقي
+    // يُكشَف، بلا ازدواج.
+    // تشغيل يدوي لفترة الشهر الحالي/المستقبل لا يقدّم العلامة:
+    // تعويض الفترة السابقة يفضل مستحقًا لتشغيله هو.
+    if (period <= shiftMonthKey(monthKey(new Date()), -1)) {
+      await this.markCommissionPeriodSettled(period);
+    }
+    return { period, created, notified, skippedZero, skippedExisting, statements, alreadySettled: false };
   }
 
   /** قائمة كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */
@@ -5634,7 +5726,7 @@ export class PeopleService {
       const v = await this.vendors.findOne({ where: { id: st.vendorId } });
       if (!v) { skipped++; continue; }
       const createdDay = dayStr(st.createdAt)!;
-      const ageDays = Math.floor((startOfDay.getTime() - new Date(createdDay + 'T00:00:00').getTime()) / 86400000);
+      const ageDays = calendarDayDiff(createdDay, today); // R4-D426: عمر تقويمي، لا مللي ثانية عبر DST
       if (ageDays <= 7) {
         // تذكير يومي واحد لكل كشف (بلا تكرار في اليوم نفسه).
         const recent = await this.notifications.createQueryBuilder('n')
@@ -6626,7 +6718,7 @@ export class PeopleService {
     if (amountMonthly <= 0) {
       return { sent: false, reason: 'zero_amount', vendorId, owedMonths: 0, owedAmount: 0 };
     }
-    const dueWithin7 = !!endsAt && endsAt <= dayStr(new Date(Date.now() + 7 * 86400000))!;
+    const dueWithin7 = !!endsAt && endsAt <= addCalendarDays(today, 7); // R4-D426
     const owedMonths = Number((summary as any).owedMonths ?? 0);
     const owedAmount = Number((summary as any).owedAmount ?? 0);
     // النموذج المتدحرج: انتهاء التغطية المدفوعة نفسه يستدعي تذكيرًا
@@ -6874,7 +6966,7 @@ export class PeopleService {
       // (a payment-month-attribution fix — letting a payment cover the
       // oldest unpaid month — is a separate, larger change).
       const lastPaidDay = s.lastPaidAt ? dayStr(new Date(s.lastPaidAt)) : null;
-      const paidRecently = !!lastPaidDay && (new Date(today + 'T00:00:00').getTime() - new Date(lastPaidDay + 'T00:00:00').getTime()) <= 7 * 86400000;
+      const paidRecently = paidWithinDays(lastPaidDay, today, 7); // R4-D426: نفس حارس المهمة اليومية التقويمي
       // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
       // مفعّل يُقاس إيقافه بنهاية ذلك الشهر + فترة السماح — لا
       // بانتهاء أقدم شهر تقويمي. بلا paidUntil (لم يدفع أبدًا) تبقى

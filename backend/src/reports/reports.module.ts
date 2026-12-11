@@ -24,7 +24,7 @@ import { IsString, IsIn, IsOptional, IsBoolean } from 'class-validator';
 import { Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
-import { JwtAuthGuard, CurrentUser } from '../common';
+import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 
@@ -54,7 +54,8 @@ function presentReport(r: Report) {
     reporterId: r.reporterId, reporterName: r.reporterName,
     by: r.reporterName, status: r.status, actionTaken: r.actionTaken ?? null,
     actionBy: r.actionBy ?? null, actionNote: r.actionNote ?? null,
-    time: r.createdAt ? new Date(r.createdAt).toISOString().slice(0, 10) : null,
+    // R4-D426: تاريخ عرض البلاغ بيوم القاهرة لا UTC.
+    time: r.createdAt ? cairoDayStr(new Date(r.createdAt)) : null,
     createdAt: r.createdAt, updatedAt: r.updatedAt,
   };
 }

@@ -177,6 +177,13 @@ describe('كشف العمولة الشهري — لا تكرار (تدقيق 202
       audit: { create: (x: any) => x, save: jest.fn(async () => ({})) },
       notify: jest.fn(async () => ({})),
       notifyTeamPaymentsView: jest.fn(async () => ({})),
+      // R4-D423 دلتا: كتابة علامة آخر فترة مسوّاة لم تعد أفضل-جهد
+      // صامتة — التشغيل الصريح لفترة منتهية يكتبها فعلًا.
+      config: {
+        findOne: jest.fn(async () => null),
+        create: (x: any) => x,
+        save: jest.fn(async (x: any) => x),
+      },
     });
     (svc as any).subscriptionSummariesBatch = jest.fn(async () => [{ commissionOwed: owed }]);
     const nov = await svc.runMonthlyCommissionSettlement('2026-11');
