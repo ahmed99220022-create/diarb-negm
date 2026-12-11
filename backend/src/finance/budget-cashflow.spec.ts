@@ -1,8 +1,8 @@
 // التدفق النقدي — شريحة 4 من 8 (منسق ميزانية الشركة).
 // الدوال النقية في budget-cashflow.ts: تجميع الدفتر يوميًا/أسبوعيًا،
 // والإيرادات المتوقعة من الاشتراكات. لا معادلة ربح هنا — المعادلة
-// الثابتة (paid + subscription + adRevenue − commission − refunded
-// − costs) لا تُحسب ولا تُعاد هنا أبدًا.
+// (commission + subscription + adRevenue − costs
+// − employeeCommission) لا تُحسب ولا تُعاد هنا أبدًا.
 import {
   CASHFLOW_GAPS,
   FORECAST_HORIZON_DAYS,

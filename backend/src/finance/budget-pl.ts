@@ -5,12 +5,12 @@
 // القاعدة المحاسبية (العقد FINANCE_API_CONTRACT.md + computeTotals
 // في finance-buckets.ts)، بعد تصحيح اتجاه العمولة بقرار أحمد
 // 2026-12-08 23:09 «طالعة من التاجر وداخلة عندي»:
-//   الربح = مدفوع + اشتراك + إعلانات − مسترد − تكاليف
+//   الربح = عمولة + اشتراك + إعلانات − تكاليف − عمولة موظفين
 // قائمة الدخل عرضٌ موحّد لهذه المعادلة نفسها لا حساب جديد:
-//   الإيرادات = مدفوع + اشتراك + إعلانات
-//     (منها: عمولة التجار المستحقة — دخل للمنصة، شريحة من
-//      «المدفوع» نفسه فتُعرض ولا تُضاف مرة ثانية)
-//   المصروفات = عمولة موظفين (إحالة) + مسترد + تكاليف
+//   الإيرادات = عمولة التجار + اشتراك + إعلانات (إيراد المنصة فقط؛
+//     «المدفوع» مال التاجر فلا يدخل الإيرادات — يُعرض إخباريًا)
+//   المصروفات = عمولة موظفين (إحالة) + تكاليف (المسترد مال تاجر
+//     راجع للعميل، أثره في العمولة الصافية، فلا يُطرح هنا)
 //   الصافي = الإيرادات − المصروفات = totals.profit من الخادم.
 // سطور الإيرادات من totals في GET /finance/report، وسطور المصروفات
 // من totals نفسه + التكاليف من GET /finance/costs الحالي (PlatformCost).
@@ -29,8 +29,8 @@ export interface BudgetPLTotalsInput {
   paid: number;
   subscription: number;
   adRevenue: number;
-  /** عمولة التجار المستحقة (totals.commission): دخل للمنصة مضمّن
-   *  في «المدفوع» — تُعرض في الإيرادات ولا تُضاف إلى الإجمالي. */
+  /** عمولة التجار المستحقة (totals.commission): دخل المنصة —
+   *  بند الإيراد الأول. paid مال التاجر، إخباري فقط. */
   commission: number;
   refunded: number;
   costs: number;
@@ -59,11 +59,8 @@ export interface BudgetPL {
   formula: string;
 }
 
-// قائمة الدخل من إجماليات التقرير: إيرادات − مصروفات = الصافي.
-// عمولة التجار دخلٌ للمنصة (قرار أحمد 2026-12-08: «طالعة من التاجر
-// وداخلة عندي») — تُعرض سطر إيراد، وهي شريحة من «المدفوع» فلا
-// تُضاف إلى إجمالي الإيرادات. وعمولة الموظفين (إحالة) هي وحدها
-// سطر مصروف من نوع العمولة (0 في هذا الفرع بلا إجمالي من الخادم).
+// قائمة الدخل من إجماليات التقرير: إيرادات المنصة − مصروفاتها =
+// الصافي. المدفوع والمسترد أموال تجار — إخباريان خارج الإجماليين.
 export function computeBudgetPL(t: BudgetPLTotalsInput): BudgetPL {
   const paid = round2(t.paid);
   const subscription = round2(t.subscription);
@@ -72,8 +69,8 @@ export function computeBudgetPL(t: BudgetPLTotalsInput): BudgetPL {
   const employeeCommission = round2(t.employeeCommission ?? 0);
   const refunded = round2(t.refunded);
   const costs = round2(t.costs);
-  const revenueTotal = round2(paid + subscription + adRevenue);
-  const expensesTotal = round2(employeeCommission + refunded + costs);
+  const revenueTotal = round2(vendorCommission + subscription + adRevenue);
+  const expensesTotal = round2(employeeCommission + costs);
   const net = round2(revenueTotal - expensesTotal);
   const serverProfit = t.profit == null ? null : round2(t.profit);
   return {

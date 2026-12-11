@@ -185,7 +185,12 @@ export function bookingInstallmentBalance(b: BookingBalanceInput): ReceivableIte
   const paid = Number(b.paidAmount) || 0;
   const balance = round2(total - paid);
   if (!(balance > 0)) return null;
-  if (b.paymentStatus !== 'partially_paid'
+  // إيصال الباقي المقدَّم بعد عربون محصّل: الباقي لسه مستحقًا حتى
+  // يُؤكَّد الإيصال — كان يختفي من المستحقات بمجرد تقديم الإيصال.
+  const balanceReceipt = paid > 0
+    && (b.paymentStatus === 'receipt_submitted'
+      || b.paymentStatus === 'awaiting_payment_confirmation');
+  if (b.paymentStatus !== 'partially_paid' && !balanceReceipt
     && !(paid > 0 && (b.status === 'confirmed' || b.status === 'completed'))) return null;
   return {
     id: `inst:${b.id}`,

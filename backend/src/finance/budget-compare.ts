@@ -4,10 +4,10 @@
 //
 // القاعدة المحاسبية ثابتة وممنوع تغييرها (العقد
 // FINANCE_API_CONTRACT.md + computeTotals في finance-buckets.ts):
-//   الربح = مدفوع + اشتراك + إعلانات − عمولة − مسترد − تكاليف
+//   الربح = عمولة + اشتراك + إعلانات − تكاليف − عمولة موظفين
 // المقارنة عرضٌ لهذه المعادلة نفسها على فترتين لا حساب جديد:
-//   الإيرادات = مدفوع + اشتراك + إعلانات
-//   المصروفات = عمولة + مسترد + تكاليف
+//   الإيرادات = عمولة + اشتراك + إعلانات (المدفوع مال التاجر)
+//   المصروفات = عمولة موظفين + تكاليف (المسترد مال تاجر)
 //   الصافي = الإيرادات − المصروفات = totals.profit من الخادم.
 // لكل بند: قيمة الفترة الحالية، وقيمة الفترة السابقة، والفرق
 // (حالية − سابقة)، ونسبة التغير % (null حين السابقة صفر — لا نسبة
@@ -162,14 +162,13 @@ function totalsToLines(t: BudgetCompareTotalsInput): {
   const subscription = round2(t.subscription);
   const adRevenue = round2(t.adRevenue);
   const commission = round2(t.commission);
-  // عمولة التجار دخل مضمّن في «المدفوع» — تُعرض إخباريًا ولا تدخل
-  // المصروفات أبدًا (قرار أحمد 2026-12-08 23:09). المصروف الوحيد
-  // من العمولات هو عمولة الموظفين (إحالة).
+  // عمولة التجار دخل المنصة — بند الإيراد الأول؛ المدفوع مال
+  // التاجر إخباري. المصروف الوحيد من العمولات عمولة الموظفين.
   const employeeCommission = round2(t.employeeCommission ?? 0);
   const refunded = round2(t.refunded);
   const costs = round2(t.costs);
-  const revenueTotal = round2(paid + subscription + adRevenue);
-  const expensesTotal = round2(employeeCommission + refunded + costs);
+  const revenueTotal = round2(commission + subscription + adRevenue);
+  const expensesTotal = round2(employeeCommission + costs);
   const computedNet = round2(revenueTotal - expensesTotal);
   const serverProfit = t.profit == null ? null : round2(t.profit);
   return {
@@ -192,8 +191,8 @@ export function computeBudgetCompare(
   // مطابقة الصافي المحسوب من السطور مع ربح الخادم في كل فترة:
   // أعد الحساب من المدخلات الخام لا من net المعروض (هو ربح الخادم).
   const computedNet = (t: BudgetCompareTotalsInput): number => round2(
-    round2(t.paid) + round2(t.subscription) + round2(t.adRevenue)
-    - round2(t.employeeCommission ?? 0) - round2(t.refunded) - round2(t.costs),
+    round2(t.commission) + round2(t.subscription) + round2(t.adRevenue)
+    - round2(t.employeeCommission ?? 0) - round2(t.costs),
   );
   const matchesServerProfit =
     (current.profit == null || Math.abs(computedNet(current) - round2(current.profit)) <= 0.01)
@@ -231,8 +230,7 @@ export interface BudgetCompareSectionRow {
 
 function sectionNet(s: BudgetCompareSectionInput): number {
   return round2(
-    round2(s.paid) + round2(s.subscription) + round2(s.adRevenue)
-    - round2(s.refunded),
+    round2(s.commission) + round2(s.subscription) + round2(s.adRevenue),
   );
 }
 
