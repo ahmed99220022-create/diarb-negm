@@ -1212,7 +1212,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = 'bc366ef';
+var DN_BUILD = 'add724e';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -24465,6 +24465,46 @@ function w3MirrorViewing(v, bizObj, fromVendor){
   return rec;
 }
 /* ---------- العقارات والمبوبة: مميزات + رقم تواصل مُتتبَّع ---------- */
+/* قاعدة أحمد 2026-12-11 — الإعلانان المجانيان: العميل ينشر شقة/أرض/
+   عقار/سيارة مستعملة مرتين من غير تفعيل صلاحيات التاجر، وبعدها
+   الخادم يمنع التالتة (FREE_LISTINGS_LIMIT) والواجهة تعرض الشرح
+   خطوة خطوة مع زر طلب التاجر القائم (openAdvertise). */
+var FREE_LISTINGS_LIMIT_STEPS_AR = [
+  'اضغط زر «ابعت طلب إنك تكون تاجر» اللي تحت الشرح ده (أو من حسابك: «أنا صاحب نشاط — أريد الإعلان عن منتجاتي»).',
+  'اكتب اسم نشاطك واختار قسمه (عقارات أو سيارات مستعملة) وحط رقم موبايلك ومنطقتك وموقع نشاطك، وبعدين اضغط «إرسال الرسالة لمالك المنصة».',
+  'مالك المنصة هيراجع طلبك ويحدد لك الاشتراك الشهري و/أو نسبة العمولة (ممكن يكونوا صفر) أو يديلك فترة تجربة.',
+  'هيجيلك إشعار بالشروط — اضغط «موافق» من الإشعار، ولو فيه اشتراك هتظهر لك بيانات دفع المالك: ادفع وابعت رقم الإيصال أو صورته.',
+  'أول ما المالك يؤكد الاستلام (أو على طول لو الشروط صفر/تجربة) تتفعّل صلاحيات التاجر، وتقدر تنشر إعلاناتك من غير حد المرتين حسب اشتراكك/عمولتك.'
+];
+function openFreeListingsLimit(){
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>خلصت مرتين النشر المجاني</h3>'
+    + '<p class="small" style="margin-top:0">نشرت إعلانين من إعلانات الشقق والأراضي والعقارات والسيارات المستعملة من غير تفعيل صلاحيات التاجر، وده الحد المسموح للعميل. عشان تكمل نشر، ابعت طلب إنك تكون تاجر لتفعيل صلاحيات التاجر. الخطوات بالترتيب:</p>'
+    + '<ol class="small" style="margin:8px 0;padding-inline-start:22px;line-height:1.9">'
+    + FREE_LISTINGS_LIMIT_STEPS_AR.map(function(st){ return '<li>'+esc(st)+'</li>'; }).join('')
+    + '</ol>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="closeModal();openAdvertise()">ابعت طلب إنك تكون تاجر</button><button class="btn btn-ghost" onclick="closeModal()">تمام، فهمت</button></div>');
+}
+function handleFreeListingsErr(err){
+  if(err && err.data && err.data.error === 'FREE_LISTINGS_LIMIT'){ openFreeListingsLimit(); return true; }
+  if(err && /خلصت مرتين النشر المجاني/.test(err.message || '')){ openFreeListingsLimit(); return true; }
+  return false;
+}
+/* رد على إعلان منشور — يوصل للمعلن إشعار (POST /ads/:id/reply). */
+function openAdReply(serverAdId, title){
+  if(!(typeof accountActive === 'function' && accountActive())){ openRegister('سجّل حسابك وفعّله الأول عشان ترد على الإعلان ويوصل ردك للمعلن.'); return; }
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رد على الإعلان</h3>'
+    + '<p class="small muted" style="margin-top:0">ردك على «'+esc(title || 'الإعلان')+'» هيوصل للمعلن إشعار على طول.</p>'
+    + '<div class="field"><label for="ad-reply-msg">ردك *</label><textarea id="ad-reply-msg" rows="3" maxlength="1000" placeholder="مثال: مهتم بالإعلان، هل لسه متاح؟"></textarea></div>'
+    + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdReply(\''+serverAdId+'\')">ابعت الرد للمعلن</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function submitAdReply(serverAdId){
+  var el = document.getElementById('ad-reply-msg');
+  var msg = el ? el.value.trim() : '';
+  if(!msg){ toast('اكتب ردك الأول.', true); return; }
+  apiPost('/ads/' + serverAdId + '/reply', {message: msg}).then(function(){
+    closeModal(); toast('وصل ردك للمعلن — هيجيله إشعار بيه.');
+  }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نبعت ردك — حاول مرة أخرى.'), true); });
+}
 function listingCard(l, showReport){
   /* R35 F-Ads (D-S3-04): a listing photo, when the seller supplied
      one (same file-picker mechanism as product images — a real
@@ -24483,6 +24523,7 @@ function listingCard(l, showReport){
     + '<div class="biz-meta"><span>المعلن: '+esc(adPublicOwnerName(l.owner))+'</span></div>'
     + '<div class="biz-foot">'+(l.hidePrice ? '' : '<span class="price" style="align-self:center;font-size:1.15rem">'+egp(l.price)+'</span>')
     + '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="trackContact(\'lst\',\''+l.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>'
+    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+esc(String(l.title||'').replace(/'/g,''))+'\')">رد على الإعلان</button>' : '')
     + (showReport ? '<button class="btn btn-danger btn-sm" style="flex:0 1 auto" onclick="reportListing(\''+l.id+'\')">'+(l.kind==='estate'?'الإبلاغ عن إعلان وهمي':'إبلاغ عن إعلان مخالف')+'</button>' : '')
     + '</div></div></article>';
 }
@@ -24506,7 +24547,7 @@ function listingsExtraHTML(kind){
   else { h += '<div class="grid biz-grid">'; pub.forEach(function(l){ h += listingCard(l, true); }); h += '</div>'; }
   h += '<div class="sec-head"><h2>انشر إعلانك</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">إعلانك الجديد <b>لا يظهر للعموم على طول</b> — يدخل «قيد المراجعة» الأول ولا يُنشر إلا بعد اعتماد الإدارة. '+(isEst?'القسم ده مفيهوش حجز: حط السعر والوصف والمميزات ورقم التواصل، والاتفاق والدفع بيتم على طول بينك وبين المهتم.':'')+'</p>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر ولا يظهر للعموم إلا بعد اعتمادها. لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+(isEst ? '' : AD_PAY_NOTE)+'</span></div>'    + '<div class="form-grid">'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر ولا يظهر للعموم إلا بعد اعتمادها. لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. '+(isEst ? 'العميل يقدر ينشر إعلان شقة/أرض/عقار أو سيارة مستعملة مرتين من غير تفعيل صلاحيات التاجر، وبعدها لازم يبعت طلب إنه يكون تاجر عشان يكمل نشر. ' : AD_PAY_NOTE)+'</span></div>'    + '<div class="form-grid">'
     + '<div class="field"><label for="lst-title-'+kind+'">عنوان الإعلان *</label><input id="lst-title-'+kind+'" placeholder="مثال: '+(isEst?'شقة 100م قريبة من الجامعة':'ثلاجة مستعملة بحالة جيدة')+'" /></div>'
     + '<div class="field"><label for="lst-type-'+kind+'">النوع</label><select id="lst-type-'+kind+'">'+types.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="lst-price-'+kind+'">السعر (ج.م) *</label><input id="lst-price-'+kind+'" type="number" min="1" placeholder="1000" /></div>'
@@ -24628,7 +24669,7 @@ function submitListing(kind){
       if(typeof w6ClearDrafts === 'function') w6ClearDrafts(['lst-title-'+kind,'lst-type-'+kind,'lst-price-'+kind,'lst-size-'+kind,'lst-area-'+kind,'lst-contact-'+kind,'lst-feat-'+kind,'lst-desc-'+kind,'lst-'+kind+'-pkg','lst-'+kind+'-method','lst-'+kind+'-receipt']);
       if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['lst-'+kind];
       saveState(); render();      toast('تم إرسال إعلانك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة. هتلاقيه تحت في «إعلاناتي في هذا القسم» بحالته.');
-    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'ماقدرناش نبعت الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+    }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); if(handleFreeListingsErr(err)) return; toast(srvErrMsg(err, 'ماقدرناش نبعت الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
     }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('ماقدرناش نرفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول تاني.'), true); });    return;
   }
   var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};
@@ -24758,7 +24799,7 @@ function carsExtraHTML(){
   }
   h += '<div class="sec-head"><h2>عندك عربية للبيع؟ أضفها هنا</h2><span class="demo-badge">مراجعة إدارية قبل النشر</span><span class="line"></span></div>'
     + '<section class="card form-card"><p class="small muted" style="margin-top:0">حط السعر والوصف والمميزات ورقم التواصل — إعلانك يروح للإدارة الأول ومش بيظهر غير بعد اعتمادها.</p>'
-    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. التواصل مع المعلن مجاني للعميل؛ وإعلانات السيارات (مستعملة وجديدة) بلا رسم نشر — التاجر بيدفع اشتراكه الشهري، زي العقارات.</span></div>'
+    + '<div class="notice notice-gold">'+icon('info')+'<span><b>النشر مفتوح لكل سكان ديرب نجم</b> — إعلانك يُراجَع من الإدارة قبل النشر؛ لو عندك نشاط معتمَد يُنشر باسمه، وإن لم يكن يُنشر باسم حسابك. التواصل مع المعلن مجاني للعميل؛ وإعلانات السيارات (مستعملة وجديدة) بلا رسم نشر — التاجر بيدفع اشتراكه الشهري، زي العقارات. العميل يقدر ينشر سيارة مستعملة أو عقار مرتين من غير تفعيل صلاحيات التاجر، وبعدها لازم يبعت طلب إنه يكون تاجر عشان يكمل نشر.</span></div>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="car-title">العنوان *</label><input id="car-title" placeholder="مثال: هيونداي إلنترا 2018" /></div>'
     + '<div class="field"><label for="car-cond">حالة العربية *</label><select id="car-cond" onchange="var t=document.getElementById(\'car-type\'); if(t) t.value = (this.value===\'new\' ? \'سيارات جديدة\' : \'سيارات ومركبات\');"><option value="used"'+(f!=='new'?' selected':'')+'>مستعملة</option><option value="new"'+(f==='new'?' selected':'')+'>جديدة (زيرو)</option></select></div>'
@@ -24835,7 +24876,7 @@ function submitCarListing(){
     ownerInbox('إعلان سيارة جديد بانتظار مراجعتك: «'+title+'» — '+egp(price)+' — مش هيظهر غير بعد اعتمادك.', 'adsreview', 'مراجعة إعلان السيارة واعتماده');
     saveState(); render();
     toast('تم إرسال إعلان سيارتك «'+title+'» — حالته الآن «قيد المراجعة» ولن يظهر للعموم قبل اعتماد الإدارة.');
-  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast(srvErrMsg(err, 'ماقدرناش نبعت الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
+  }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); if(handleFreeListingsErr(err)) return; toast(srvErrMsg(err, 'ماقدرناش نبعت الإعلان إلى المنصة — حاول مرة أخرى.'), true); });
   }).catch(function(err){ if(typeof adSubmitUnlock === 'function') adSubmitUnlock(); toast('ماقدرناش نرفع صورة الإعلان — لم يُرسَل الإعلان. ' + (err && err.message ? err.message : 'حاول تاني.'), true); });
 }
 /* ---------- ربط الأزرار الجديدة + التهيئة ---------- */
@@ -24861,6 +24902,10 @@ __bridge('payAdNow',function(){return payAdNow;},function(v){payAdNow=v;});
 __bridge('submitJobSeeker',function(){return submitJobSeeker;},function(v){submitJobSeeker=v;});
 __bridge('confirmEventBooking',function(){return confirmEventBooking;},function(v){confirmEventBooking=v;});
 __bridge('submitCarListing',function(){return submitCarListing;},function(v){submitCarListing=v;});
+__bridge('openFreeListingsLimit',function(){return openFreeListingsLimit;},function(v){openFreeListingsLimit=v;});
+__bridge('handleFreeListingsErr',function(){return handleFreeListingsErr;},function(v){handleFreeListingsErr=v;});
+__bridge('openAdReply',function(){return openAdReply;},function(v){openAdReply=v;});
+__bridge('submitAdReply',function(){return submitAdReply;},function(v){submitAdReply=v;});
 __bridge('JOBTAB',function(){return JOBTAB;},function(v){JOBTAB=v;});
 try{ if(!window.__API_BOOT) migratePhase12(); }catch(e){}
 /* المرحلة 2 من الربط بالخادم: migrateMerchantBiz متوقفة نهائي عن مسار الإقلاع —
