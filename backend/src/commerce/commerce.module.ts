@@ -12714,14 +12714,28 @@ export class CommerceService {
       ? await this.vendors.find({ where: [...new Set(groupOrders.map((g) => g.vendorId).filter((x): x is string => !!x))].map((id) => ({ id })) })
       : [];
     const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
+    // فريق ٤ جولة ١ (2026-12-12): موظف فريق أي تاجر في المهمة
+    // المجمّعة بصلاحية deliveries.assign الممنوحة صراحةً يسند زي
+    // صاحب النشاط (أحمد: أي صلاحية تاجر يقدر يديها لموظفيه) —
+    // قبل كده الصلاحية قابلة للمنح لكن الإسناد صاحب-بس فميتة.
+    let teamVendorIds: string[] = [];
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
-      throw new ForbiddenException('إسناد المندوب لصاحب النشاط بس');
+      const teamRows = await this.ds.getRepository(VendorTeamMember).find({
+        where: { userId: user.id, status: 'active' },
+      });
+      teamVendorIds = teamRows
+        .filter((r) => Array.isArray(r.permissions) && r.permissions.includes('deliveries.assign'))
+        .map((r) => r.vendorId)
+        .filter((id) => groupVendors.some((x) => x.id === id));
+      if (!teamVendorIds.length) {
+        throw new ForbiddenException('إسناد المندوب لصاحب النشاط أو موظفه بصلاحية إسناد التوصيل بس');
+      }
     }
     // تجميد النشاط: إسناد توصيل كتابة جانب تاجر — نشاط مجمّد يملكه
     // الفاعل ما يسندش؛ المالك مستثنى.
     if (user.role !== 'admin') {
       for (const gv of groupVendors) {
-        if (gv.ownerId === user.id) assertActivityNotFrozen(gv);
+        if (gv.ownerId === user.id || teamVendorIds.includes(gv.id)) assertActivityNotFrozen(gv);
       }
     }
     const d = await this.ds.transaction(async (tx) => {

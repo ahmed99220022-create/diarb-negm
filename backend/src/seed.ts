@@ -166,6 +166,14 @@ export async function backfillDeliveryFeeMatrix(ds: DataSource) {
     }));
     created++;
   }
+  // فريق ٤ جولة ١ (2026-12-12): لو صفوف رسوم المناطق لسه ما
+  // اتزرعتش (بذرة اتقطعت في النص) created=0 والمصفوفة فاضية —
+  // ختم «تم» هنا كان بيقفل الباب نهائيًا وكل الأسعار تقع على
+  // الاحتياطي. ما نختمش إلا لو اتعملت خلية أو فيه خلايا أصلًا
+  // (حذف المالك المتعمد بعد ختم سابق ما يرجعش).
+  if (created === 0 && (await matrix.count()) === 0) {
+    return { backfilled: false, reason: 'no tier rows yet', created: 0 };
+  }
   await cfg.save(cfg.create({
     key: DELIVERY_FEE_MATRIX_BACKFILL_KEY,
     value: { doneAt: new Date().toISOString(), created },

@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery } from './entities';
 import type { AuthedUser } from './common';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -557,7 +557,15 @@ export class PermissionsGuard implements CanActivate {
     const params = (req?.params ?? {}) as Record<string, unknown>;
     const id = typeof params.id === 'string' ? params.id : null;
     const vendorIdParam = typeof params.vendorId === 'string' ? params.vendorId : null;
-    let vendorId: string | null = vendorIdParam;
+    // فريق ٤ جولة ١ (2026-12-12): مسارات التوصيل تحمل النشاط في
+    // الاستعلام (?vendorId= لقائمة المناديب المتاحين) لا في المسار —
+    // من غيره صلاحية deliveries.assign الممنوحة لموظف الفريق كانت
+    // ميتة: الحارس يرفض قبل ما الخدمة (اللي بتنطّق الصفوف بنشاط
+    // الموظف) تشتغل أصلًا.
+    const query = (req?.query ?? {}) as Record<string, unknown>;
+    const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
+      ? query.vendorId : null;
+    let vendorId: string | null = vendorIdParam ?? vendorIdQuery;
     if (!vendorId && id && UUID_RE.test(id)) {
       const order = await this.ds.getRepository(Order).findOne({ where: { id }, select: { vendorId: true } });
       if (order?.vendorId) vendorId = order.vendorId;
@@ -586,11 +594,34 @@ export class PermissionsGuard implements CanActivate {
         if (refund?.vendorId) vendorId = refund.vendorId;
       }
       if (!vendorId) {
+        // فريق ٤ جولة ١: POST /deliveries/:id/assign — :id مهمة
+        // توصيل، ونشاطها نشاط طلبها الأساسي (المهمة المجمّعة تخص
+        // كل تجارها والخدمة تعيد فحص عضوية أيٍّ منهم).
+        const delivery = await this.ds.getRepository(Delivery).findOne({ where: { id }, select: { orderId: true } });
+        if (delivery?.orderId) {
+          const anchor = await this.ds.getRepository(Order).findOne({ where: { id: delivery.orderId }, select: { vendorId: true } });
+          if (anchor?.vendorId) vendorId = anchor.vendorId;
+        }
+      }
+      if (!vendorId) {
         const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
         if (vendor) vendorId = vendor.id;
       }
     }
-    if (!vendorId) return false;
+    if (!vendorId) {
+      // فريق ٤ جولة ١: GET /deliveries/vendor بلا أي معرّف نشاط —
+      // الخدمة نفسها تنطّق الصفوف بأنشطة الموظف (readableVendorIds
+      // تشمل صفوف الفريق بـ deliveries.assign)، فالحارس يكفيه وجود
+      // صف فريق نشط يحمل الصلاحية. مقصور على deliveries.assign
+      // وحدها حتى لا ينفتح أي مسار آخر بلا نطاق.
+      if (required.length === 1 && required[0] === 'deliveries.assign') {
+        const rows = await this.ds.getRepository(VendorTeamMember).find({
+          where: { userId, status: 'active' },
+        });
+        return rows.some((r) => Array.isArray(r.permissions) && r.permissions.includes('deliveries.assign'));
+      }
+      return false;
+    }
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId, status: 'active' },
     });
