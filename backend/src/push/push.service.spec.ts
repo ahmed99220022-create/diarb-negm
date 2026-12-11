@@ -265,4 +265,29 @@ describe('maskPhonesForPush — خصوصية هاتف العميل على شاش
       .toBe('الطلب DN-12345 بقيمة 250.5 جنيه وكود 4821');
     expect(maskPhonesForPush('مبلغ 1012345678 جنيه')).toBe('مبلغ 1012345678 جنيه');
   });
+  // تدقيق الإشعارات الأخير (2026-12-11): بيانات دفع المالك في نص
+  // إشعار الموافقة على الشروط كانت تصل شاشة القفل مكشوفة.
+  it('masks owner payment details: bank account, IBAN, InstaPay handle', () => {
+    const body = 'ادفع 300 جنيه على: حساب بنكي البنك الأهلي 1234567890123456، '
+      + 'إنستاباي owner@instapay، فودافون كاش 01001234567، وأرسل الإيصال';
+    const masked = maskPhonesForPush(body);
+    expect(masked).not.toContain('1234567890123456');
+    expect(masked).not.toContain('owner@instapay');
+    expect(masked).not.toContain('01001234567');
+    expect(masked).toContain('300 جنيه');
+    expect(maskPhonesForPush('حساب EG380019000500000000263180002 للتحويل'))
+      .toBe('حساب رقم مخفي للتحويل');
+    expect(maskPhonesForPush('حساب 1234 5678 9012 3456')).toBe('حساب رقم مخفي');
+  });
+  it('masks mobiles in Arabic-Indic digits and dot-separated form (free-text receipt ref)', () => {
+    expect(maskPhonesForPush('إيصال ٠١٠١٢٣٤٥٦٧٨ بقيمة 250 جنيه'))
+      .toBe('إيصال رقم مخفي بقيمة 250 جنيه');
+    expect(maskPhonesForPush('إيصال 0101.234.5678')).toBe('إيصال رقم مخفي');
+    expect(maskPhonesForPush('إيصال 0101-234-5678')).toBe('إيصال رقم مخفي');
+  });
+  it('masks email (new-registration notice) but keeps dates', () => {
+    expect(maskPhonesForPush('مستخدم جديد سجّل: «أحمد» (ahmed@example.com)'))
+      .toBe('مستخدم جديد سجّل: «أحمد» (رقم مخفي)');
+    expect(maskPhonesForPush('تجربتك شغالة لحد 2026-12-31')).toBe('تجربتك شغالة لحد 2026-12-31');
+  });
 });

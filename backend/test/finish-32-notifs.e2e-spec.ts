@@ -21,6 +21,11 @@
 // Run: API_BASE=http://localhost:<port> OWNER_PASSWORD=... SEED_DEFAULT_PASSWORD=...
 //   npx jest --config ./test/jest-e2e.json test/finish-32-notifs.e2e-spec.ts
 const BASE = process.env.API_BASE || 'http://localhost:3000';
+// تدقيق الإشعارات الأخير (2026-12-11): السويت دي كانت الوحيدة بلا
+// مهلة موسعة — اختباراتها متعددة الطلبات HTTP وتتجاوز مهلة Jest
+// الافتراضية 5 ثوانٍ تحت الحمل (فشل timeout متذبذب بلا أي فشل
+// تأكيد)، مثل أخواتها finish-notifs/r4fix-notifications تمامًا.
+jest.setTimeout(120000);
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
   const res = await fetch(BASE + path, {
