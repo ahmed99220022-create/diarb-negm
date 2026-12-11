@@ -266,7 +266,8 @@ export class EmployeeDto {
  *  createdById, employee userId. */
 export class UpdateTeamMemberDto {
   // R4-D462 (train 19): same caps as TeamMemberDto.
-  @IsOptional() @IsString() @MaxLength(255) role?: string;
+  // R1of3: الدور من قائمة الدعوة نفسها — قيمة حرة كانت تتخزن كما هي.
+  @IsOptional() @IsIn(['manager', 'cashier', 'receptionist', 'staff', 'courier']) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
 }
@@ -908,6 +909,19 @@ export class OpsService {
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('عضو الفريق غير موجود');
+    // R1of3 (جولة موظفي التاجر): الدور كان نصًا حرًا عند التعديل —
+    // «garbage»/«owner» تتخزن، و«courier» عند نشاط غير شركة توصيل
+    // تتخزن بلا بوابة الشركة ولا فحص انتماء/إيقاف الدعوة. الدور من
+    // قائمة الدعوة نفسها، والتحول من/إلى مندوب من مسار دعوة الشركة
+    // بس (القبول وحده يربط الانتماء) — لا من تعديل عضو قائم.
+    if (dto.role !== undefined) {
+      if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(dto.role)) {
+        throw new BadRequestException('الدور لازم يكون مدير أو كاشير أو موظف استقبال أو موظف أو مندوب');
+      }
+      if ((dto.role === 'courier') !== (m.role === 'courier')) {
+        throw new BadRequestException('تحويل العضو من/إلى مندوب توصيل من دعوة شركة التوصيل وقبول المندوب بس — مش من تعديل الدور');
+      }
+    }
     // التاجر له كامل الصلاحية على صلاحيات موظفينه ضمن جانب التاجر —
     // admin-only مرفوضة عند الكتابة، وحقول الهوية (userId/vendorId)
     // ما تتعدلش من هنا أبدًا.
