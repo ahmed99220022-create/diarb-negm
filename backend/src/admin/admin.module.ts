@@ -38,7 +38,7 @@ import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -1046,6 +1046,9 @@ export class AdminService {
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin') throw new ForbiddenException('حساب المالك ماينفعش يتوقف');
     if (u.id === admin.id) throw new ForbiddenException('ماينفعش توقف حسابك بنفسك');
+    // سقف التسلسل (2026-12-11): الممنوح admin.users ما يعلّقش مديره
+    // ولا موظف صلاحياته أعلى منه.
+    await assertCanActOnUser(this.ds, admin, u.id);
     const from = u.status;
     u.status = status; await this.users.save(u);
     await this.audit.save(this.audit.create({
@@ -1083,6 +1086,9 @@ export class AdminService {
     if (!u) throw new NotFoundException('المستخدم غير موجود');
     if (u.role === 'admin' && u.id !== admin.id)
       throw new ForbiddenException('حساب مدير تاني ماينفعش يتعدّل من هنا');
+    // سقف التسلسل (2026-12-11): تعديل هاتف/بريد المدير أو الأعلى
+    // صلاحية ممنوع على الممنوح (تغيير الهاتف = الاستيلاء على الحساب).
+    await assertCanActOnUser(this.ds, admin, u.id);
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
       if (typeof val !== 'string') throw new BadRequestException(`قيمة «${key}» لازم تكون نصًا`);
@@ -1275,6 +1281,7 @@ export class AdminService {
     if (await isManagerOf(this.ds, admin.id, u.id)) {
       throw new ForbiddenException('ممنوع تمسح حساب مديرك — حماية التسلسل');
     }
+    await assertCanActOnUser(this.ds, admin, u.id);
     const fullName = u.fullName;
     const role = u.role;
     const email = u.email;
@@ -2182,6 +2189,10 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
+    // سقف التسلسل (2026-12-11) — حرجة: الممنوح admin.users كان يقدر
+    // يعيد ضبط كلمة مرور مالك المنصة نفسه ويسجل دخول كمالك، أو
+    // مديره، أو موظف أعلى صلاحية. المالك نفسه بس فوق السقف.
+    await assertCanActOnUser(this.ds, admin, u.id);
     const tempPassword = this.makeTempPassword();
     const bcrypt = await import('bcrypt');
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
@@ -2267,6 +2278,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
+    await assertCanActOnUser(this.ds, admin, u.id);
     const wasPending = userActivationStatus(u) === 'pending';
     const flags = ownerActivationFlags(u);
     u.emailVerified = u.emailVerified || flags.emailVerified;

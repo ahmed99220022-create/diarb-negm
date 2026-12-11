@@ -133,18 +133,44 @@ export class JwtAuthGuard implements CanActivate {
 /** Optional auth: sets req.user when a valid Bearer token is present,
  *  leaves it undefined for guests — never throws. Used by public reads
  *  that show MORE to the owner/admin (e.g. GET /vendors/:id returns full
- *  payment details only to the owner/admin, method names to everyone). */
+ *  payment details only to the owner/admin, method names to everyone).
+ *  تدقيق 2026-12-11: الحارس كان بيتحقق من توقيع JWT بس، فتوكن ملغي
+ *  (logout/tokenVersion) أو حساب موقوف أو كلمة مرور مؤقتة لسه ما
+ *  اتغيرتش كان بيفتح بيانات المسجلين (أرقام باحثين/إعلانات، منتجات
+ *  غير معتمدة، تفاصيل دفع المالك) رغم إن JwtAuthGuard بيرفضه.
+ *  دلوقتي نفس فحوص قاعدة البيانات بتاعة JwtAuthGuard، بس أي فشل =
+ *  ضيف بدل 401 (القراءة العامة تفضل شغالة)، والدور بييجي من قاعدة
+ *  البيانات مش من التوكن (توكن قديم بدور admin لحساب اتخفض ما
+ *  يفتحش قراءات المالك). */
 @Injectable()
 export class OptionalJwtGuard implements CanActivate {
-  constructor(private jwt: JwtService) {}
-  canActivate(ctx: ExecutionContext): boolean {
+  private ds: DataSource | null = null;
+  constructor(private jwt: JwtService, private moduleRef: ModuleRef) {}
+  private dataSource(): DataSource {
+    if (!this.ds) this.ds = this.moduleRef.get(DataSource, { strict: false });
+    return this.ds as DataSource;
+  }
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
     const auth = req.headers?.authorization as string | undefined;
     if (auth?.startsWith('Bearer ')) {
       try {
         const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
-        req.user = { ...payload, id: payload.sub };
-      } catch { /* invalid token -> treat as guest */ }
+        const ds = this.dataSource();
+        const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
+        if (u && u.status === 'active'
+          && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
+          && !u.mustChangePassword) {
+          let vouched = u.role === 'admin' || u.emailVerified || u.phoneVerified;
+          if (!vouched) {
+            const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+            vouched = !!emp && emp.accountStatus === 'active';
+          }
+          if (vouched) {
+            req.user = { ...payload, id: payload.sub, role: u.role, phone: u.phone };
+          }
+        }
+      } catch { /* invalid/revoked token or DB hiccup -> treat as guest */ }
     }
     return true;
   }

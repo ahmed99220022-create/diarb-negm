@@ -36,7 +36,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -2500,6 +2500,16 @@ export class OpsService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
     if (!e) throw new NotFoundException('الموظف غير موجود');
+    // سقف التسلسل (2026-12-11): تغيير managerId إعادة رسم للتسلسل
+    // نفسه — كان الموظف الممنوح employees.manage يمسح مديره من
+    // سجله (managerId: null) ففحص isManagerOf يبقى false وبعدين
+    // يعيد ضبط كلمة مرور مديره السابق ويستولي عليه. تغيير المدير
+    // لمالك المنصة بس (زي accountStatus فوق)، وتعديل سجل مدير أو
+    // موظف أعلى صلاحية ممنوع على الممنوح أصلًا.
+    if (dto.managerId !== undefined && (dto.managerId ?? null) !== (e.managerId ?? null)) {
+      await assertPlatformOwnerOnly(this.ds, user);
+    }
+    await assertCanActOnUser(this.ds, user, e.userId);
     // Fix round 14, B6 (note 45) — the platform owner can never be
     // terminated through the employee panel, even if an employee row
     // was linked to his account.
@@ -2522,6 +2532,15 @@ export class OpsService {
       const m = await this.employees.findOne({ where: { id: dto.managerId } });
       if (!m) throw new NotFoundException('سجل موظف المدير غير موجود');
       if (dto.managerId === id) throw new BadRequestException('الموظف ماينفعش يكون مدير نفسه');
+      // منع دورات التسلسل (A مدير B وB مدير A): فحص المدير بيمشي
+      // السلسلة لفوق، والدورة بتكسر معنى التسلسل كله.
+      let cursor: Employee | null = m;
+      const seenMgr = new Set<string>();
+      while (cursor?.managerId && !seenMgr.has(cursor.managerId)) {
+        if (cursor.managerId === id) throw new BadRequestException('ماينفعش تعمل دورة في تسلسل المديرين');
+        seenMgr.add(cursor.managerId);
+        cursor = await this.employees.findOne({ where: { id: cursor.managerId } });
+      }
     }
     Object.assign(e, dto);
     const saved = await this.employees.save(e);
@@ -2733,10 +2752,10 @@ export class OpsService {
     if (!e) throw new NotFoundException('الموظف غير موجود');
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('حساب الموظف غير موجود');
-    if (u.role === 'admin' && user.role !== 'admin') throw new ForbiddenException('موظف ماينفعش يعيد ضبط حساب مالك المنصة');
-    if (await isManagerOf(this.ds, user.id, u.id)) {
-      throw new ForbiddenException('ممنوع تغيّر كلمة مرور مديرك — حماية التسلسل');
-    }
+    // سقف التسلسل (2026-12-11): المالك/المدير/الأعلى صلاحية بره
+    // سلطة الممنوح employees.manage (كان يقدر يستولي على حساب
+    // موظف بصلاحيات أعلى منه مش مديره المباشر).
+    await assertCanActOnUser(this.ds, user, u.id);
     const tempPassword = this.makeTempPassword();
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
     u.mustChangePassword = true;
@@ -2770,10 +2789,10 @@ export class OpsService {
     if (!e) throw new NotFoundException('الموظف غير موجود');
     const u = await this.users.findOne({ where: { id: e.userId } });
     if (!u) throw new NotFoundException('حساب الموظف غير موجود');
-    if (u.role === 'admin' && user.role !== 'admin') throw new ForbiddenException('موظف ماينفعش يعيد ضبط حساب مالك المنصة');
-    if (await isManagerOf(this.ds, user.id, u.id)) {
-      throw new ForbiddenException('ممنوع تغيّر كلمة مرور مديرك — حماية التسلسل');
-    }
+    // سقف التسلسل (2026-12-11): المالك/المدير/الأعلى صلاحية بره
+    // سلطة الممنوح employees.manage (كان يقدر يستولي على حساب
+    // موظف بصلاحيات أعلى منه مش مديره المباشر).
+    await assertCanActOnUser(this.ds, user, u.id);
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = true;
     await this.users.save(u);
