@@ -321,3 +321,24 @@ describe('R3-D302 — http مرفوض في كل مسارات الصورة، وا
     expect(isDefaultProductImage(done.imageUrl)).toBe(true);
   });
 });
+
+describe('R1 team7 — حدود المقاسات/الوحدة يدويًا زي Excel', () => {
+  it('مقاسات أطول من 255 أو وحدة مجهولة — رفض عربي في الإنشاء والتعديل ولا حفظ', async () => {
+    const hugeSizes = Array.from({ length: 200 }, (_, i) => `S${i}`);
+    const a = makeService();
+    await expect(a.svc.createProduct(VENDOR_ID, 'owner-1',
+      { ...GOOD, sizes: hugeSizes } as any)).rejects.toThrow(/المقاسات طويلة أوي/);
+    await expect(a.svc.createProduct(VENDOR_ID, 'owner-1',
+      { ...GOOD, unit: 'parsec' } as any)).rejects.toThrow(/وحدة البيع مش معروفة/);
+    expect(a.saved).toHaveLength(0);
+    const b = makeService();
+    await expect(b.svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { sizes: hugeSizes } as any)).rejects.toThrow(/المقاسات طويلة أوي/);
+    await expect(b.svc.updateProduct(PRODUCT_ID, 'owner-1',
+      { unit: 'parsec' } as any)).rejects.toThrow(/وحدة البيع مش معروفة/);
+    const ok: any = await b.svc.createProduct(VENDOR_ID, 'owner-1',
+      { ...GOOD, unit: 'kilo', sizes: ['52', '54'] } as any);
+    expect(ok.unit).toBe('kilo');
+    expect(ok.sizes).toEqual(['52', '54']);
+  });
+});

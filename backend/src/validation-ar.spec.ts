@@ -57,6 +57,38 @@ describe('validation-ar: arabicValidationMessage', () => {
     expect(msg).toBe('«الكمية» يجب أن يكون رقمًا');
   });
 
+  it('R1 team7: missing price/description — one clear Arabic message, no spurious max/maxLength', () => {
+    const withValue = (property: string, value: unknown, constraints: Record<string, string>): ValidationError =>
+      ({ property, value, constraints, children: [] }) as ValidationError;
+    // Real class-validator output for a missing price: isNumber (custom
+    // Arabic) + max both fail on undefined.
+    expect(arabicValidationMessage([
+      withValue('price', undefined, {
+        isNumber: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.',
+        max: 'price must not be greater than 99999999.99',
+      }),
+    ])).toBe('سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.');
+    // Missing description: same custom text twice + maxLength.
+    expect(arabicValidationMessage([
+      withValue('description', undefined, {
+        isString: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.',
+        isNotEmpty: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.',
+        maxLength: 'description must be shorter than or equal to 2000 characters',
+      }),
+    ])).toBe('وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.');
+    // Wrong-typed price: max must not add its misleading message.
+    expect(arabicValidationMessage([
+      withValue('price', '50', {
+        isNumber: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.',
+        max: 'price must not be greater than 99999999.99',
+      }),
+    ])).not.toContain('99999999.99');
+    // A genuinely-too-big price still names the cap.
+    expect(arabicValidationMessage([
+      withValue('price', 100000000, { max: 'price must not be greater than 99999999.99' }),
+    ])).toContain('99999999.99');
+  });
+
   it('falls back to a generic Arabic message for an empty list', () => {
     expect(arabicValidationMessage([])).toBe('البيانات المرسلة غير صحيحة');
   });
