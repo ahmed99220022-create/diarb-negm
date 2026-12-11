@@ -431,6 +431,65 @@ export async function isManagerOf(ds: DataSource, actorId: string, targetUserId:
   return false;
 }
 
+/** سقف التسلسل على الأفعال المفوَّضة (تدقيق 2026-12-11): منح
+ *  admin.users / employees.manage لموظف ما يديهوش سلطة على اللي
+ *  فوقه. قبل الإصلاح ده كان الموظف الممنوح يقدر يعيد ضبط كلمة
+ *  مرور مالك المنصة نفسه ويسجل دخول كمالك، ويعلّق مديره ويغيّر
+ *  هاتفه/بريده، ويستولي على حساب موظف بصلاحيات أعلى منه.
+ *  القاعدة لغير مالك المنصة (دور admin في قاعدة البيانات):
+ *  - الهدف مالك منصة -> 403 دايمًا.
+ *  - الهدف مدير الفاعل (isManagerOf: سلسلة managerId / صاحب
+ *    النشاط / المالك) -> 403.
+ *  - الهدف عنده صلاحية «مميزة» الفاعل ما عندوش -> 403. المميزة =
+ *    أي كود في ADMIN_PERMISSIONS أو كود مش في أي دور أساسي
+ *    (عميل/تاجر/مندوب) — يعني صلاحيات الموظفين الممنوحة بس،
+ *    فإعادة ضبط عميل/تاجر/موظف عادي تفضل شغالة بالتفويض زي ما
+ *    أحمد قرر، والاستيلاء على حساب أعلى يقف.
+ *  صلاحيات الهدف المميزة تُحسب من الفعّالة + دور المخصص الخام
+ *  (الموظف الموقوف صلاحياته الفعّالة فاضية مؤقتًا لكن دوره لسه
+ *  مربوط بيه ويرجع عند التفعيل — ما ينفعش الاستيلاء عليه وهو
+ *  موقوف). الفاعل على نفسه مسموح (مفيش تصعيد). */
+const BASE_PERMISSION_SET: ReadonlySet<string> = new Set(
+  Object.values(BASE_ROLE_PERMISSIONS).flat(),
+);
+function privilegedPermissions(permissions: string[]): string[] {
+  // ADMIN_ONLY (مش ADMIN_PERMISSIONS كلها): refunds.view/create
+  // موجودة في قائمة الأدمن وفي دور العميل الأساسي معًا — كل عميل
+  // عنده، فمش امتياز. نفس تمييز teamGrantsAll فوق.
+  return permissions.filter(
+    (p) => p === '*' || ADMIN_ONLY_PERMISSIONS.has(p) || !BASE_PERMISSION_SET.has(p),
+  );
+}
+export async function assertCanActOnUser(
+  ds: DataSource | EntityManager, actor: AuthedUser, targetUserId: string,
+): Promise<void> {
+  if (!actor?.id || !targetUserId || actor.id === targetUserId) return;
+  const actorDb = await ds.getRepository(User).findOne({ where: { id: actor.id } });
+  if (actorDb?.role === 'admin') return;
+  const targetDb = await ds.getRepository(User).findOne({ where: { id: targetUserId } });
+  if (!targetDb) return; // caller 404s on the missing row itself
+  if (targetDb.role === 'admin') {
+    throw new ForbiddenException('ممنوع تتصرف في حساب مالك المنصة — حماية التسلسل');
+  }
+  if (ds instanceof DataSource && await isManagerOf(ds, actor.id, targetUserId)) {
+    throw new ForbiddenException('ممنوع تتصرف في حساب مديرك — حماية التسلسل');
+  }
+  const targetEffective = await effectivePermissions(ds, { ...actor, id: targetUserId });
+  const targetPrivileged = new Set(privilegedPermissions(targetEffective.permissions));
+  if (targetDb.customRoleId) {
+    const role = await ds.getRepository(RoleEntity).findOne({ where: { id: targetDb.customRoleId } })
+      ?? await ds.getRepository(RoleEntity).findOne({ where: { name: targetDb.customRoleId } });
+    for (const p of privilegedPermissions(role?.permissions ?? [])) targetPrivileged.add(p);
+  }
+  if (!targetPrivileged.size) return;
+  const actorEffective = await effectivePermissions(ds, actor);
+  const actorPrivileged = new Set(privilegedPermissions(actorEffective.permissions));
+  const missing = [...targetPrivileged].filter((p) => !actorPrivileged.has(p));
+  if (missing.length) {
+    throw new ForbiddenException('ممنوع تتصرف في حساب صلاحياته أعلى من صلاحياتك — حماية التسلسل');
+  }
+}
+
 export function validateTeamPermissions(permissions: unknown): string[] {
   if (permissions === undefined || permissions === null) return [];
   if (!Array.isArray(permissions)) throw new Error('الصلاحيات لازم تكون قائمة');
