@@ -53,7 +53,7 @@ import {
 import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
 import { bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus } from '../finance/finance-buckets';
 import type { CommissionRateRow } from '../employee-commission';
-import { ACTIVITY_FROZEN_MESSAGE_AR, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 /** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
  *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
  *  النشاط. أي تغيير هناك يجب أن ينعكس هنا. */
@@ -497,7 +497,13 @@ export class OpsService {
     return { verification: v, documents: docs, violations: viols };
   }
   async submitDocument(vendorId: string, user: AuthedUser, dto: CreateDocDto) {
-    await this.vendorOrAdmin(vendorId, user);
+    const docVendor = await this.vendorOrAdmin(vendorId, user);
+    // تجميد النشاط: رفع مستندات توثيق كتابة جانب تاجر؛ المالك وموظف
+    // المنصة المخوّل مستثنيان.
+    if (docVendor.ownerId === user.id
+      || await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } })) {
+      assertActivityNotFrozen(docVendor, user.role === 'admin');
+    }
     const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl: dto.fileUrl, status: 'pending' }));
     const v = await this.verificationFor(vendorId);
     if (v.status === 'unverified') { v.status = 'docs_pending'; await this.verifs.save(v); }
@@ -880,7 +886,10 @@ export class OpsService {
     }));
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
-    assertActivityOwnerOnly(await this.vendorOrAdmin(vendorId, user), user);
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
+    // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
+    assertActivityNotFrozen(teamVendor);
     // فكرة 2 (توضيحات أحمد 2026-12-10): مفيش إضافة لفريق نشاط من
     // غير قبول العميل — الإضافة المباشرة بقت دعوة معلّقة، والقبول
     // وحده ينشئ صف الفريق بالدور والصلاحيات المعروضة. البحث الآمن
@@ -891,7 +900,10 @@ export class OpsService {
     });
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
-    assertActivityOwnerOnly(await this.vendorOrAdmin(vendorId, user), user);
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
+    // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
+    assertActivityNotFrozen(teamVendor);
     const dto = pickAllowed(rawDto, ['role', 'permissions', 'status']);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
@@ -916,7 +928,10 @@ export class OpsService {
     return { ...saved, name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
-    assertActivityOwnerOnly(await this.vendorOrAdmin(vendorId, user), user);
+    const teamVendor = await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(teamVendor, user);
+    // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
+    assertActivityNotFrozen(teamVendor);
     // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });

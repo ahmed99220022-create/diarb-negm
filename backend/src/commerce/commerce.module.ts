@@ -94,7 +94,7 @@ import {
 } from '../commission';
 import {
   ACTIVITY_FROZEN_MESSAGE_AR, ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
-  isActivityFrozen, shouldSuppressFrozenNotification,
+  assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification,
 } from '../commission-freeze';
 // دوال سعة الحجوزات النقية (ملف منفصل — شوف booking-capacity.ts).
 import {
@@ -1430,6 +1430,12 @@ export class CommerceService {
   private async assertRefundSettlementActor(r: { vendorId: string }, user: AuthedUser, what: string) {
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v) throw new ForbiddenException(what);
+    // تجميد النشاط: تسوية استرداد جانب تاجر (إثبات كاش/حجز/فك/إثبات
+    // دفع) قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك وموظف المنصة
+    // المخوّل مستثنيان — العميل ما يتحبسش فلوسه عند نشاط مجمّد.
+    const vendorSide = v.ownerId === user.id
+      || await this.teamMemberHasPerm(user.id, r.vendorId, 'refunds.cash_proof');
+    if (vendorSide) assertActivityNotFrozen(v, user.role === 'admin');
     if (v.ownerId === user.id || user.role === 'admin') return v;
     if (await this.employeeMayActOnVendor(user, r.vendorId, 'refunds.cash_proof')) return v;
     throw new ForbiddenException(what);
@@ -3658,6 +3664,8 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('تسعير الطلب ده لصاحب النشاط بس');
     }
+    // تجميد النشاط: كتابة جانب تاجر — قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, user.role === 'admin');
     const price = typeof body?.price === 'number' ? body.price : Number(body?.price);
     if (!Number.isFinite(price) || price <= 0) {
       throw new BadRequestException('السعر لازم يكون رقم أكبر من صفر');
@@ -3767,6 +3775,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     if (actorKind !== 'admin') await this.people.assertVendorActivated(v.id);
     // إصلاح فلوس (3): إيصال معلّق على طلب ملغي يتأكد هنا لتسوية
     // الاسترداد، لا لإحياء الطلب.
@@ -4179,6 +4189,8 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
     if (!allowed) throw new ForbiddenException('ماينفعش تبدّل أصناف في الطلب ده');
+    // تجميد النشاط: تبديل صاحب النشاط كتابة نشاط؛ العميل في حقه.
+    if (v && v.ownerId === user.id) assertActivityNotFrozen(v, user.role === 'admin');
     if (['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)) {
       throw new BadRequestException(`ماينفعش تبدّل مقاسات وطلبك حالته «${o.status}»`);
     }
@@ -4451,6 +4463,12 @@ export class CommerceService {
     const isEmployee = await this.employeeMayActOnVendor(user, o.vendorId, 'orders.cancel');
     const allowed = user.role === 'admin' || user.id === o.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('ماينفعش تلغي الطلب ده');
+    // تجميد النشاط: إلغاء التاجر/فريقه كتابة نشاط مرفوضة؛ إلغاء
+    // العميل لطلبه وموظف المنصة المخوّل والمالك يفضلوا شغالين.
+    if (user.role !== 'admin' && v && (isVendor
+      || await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))) {
+      assertActivityNotFrozen(v);
+    }
     // Refund loop §1 — إلغاء التاجر/المالك/الموظف لطلب مدفوع لازم
     // سبب (إجباري)؛ إلغاء العميل يبقى السبب اختياريًا كما كان.
     const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
@@ -4478,6 +4496,8 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('رفض الطلب لصاحب النشاط بس');
     }
+    // تجميد النشاط: كتابة جانب تاجر — قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, user.role === 'admin');
     return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true, autoApprove: true, contended });
   }
 
@@ -5869,6 +5889,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     if (o.paymentStatus === 'paid' && o.receiptStatus === 'confirmed') {
       // R3 F1a — concurrent duplicate confirm: Arabic 409. A
       // sequential replay (nothing in flight) stays idempotent.
@@ -5963,6 +5985,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يرفض الإيصال.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     // R38 — a receipt may only be rejected while the order is still
     // awaiting payment confirmation: rejecting on a cancelled (or
     // completed) order would flip its paymentStatus back to
@@ -6105,6 +6129,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     if (b.paymentStatus === 'paid' && b.receiptStatus === 'confirmed') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyConfirmed);
       // Fix round 15 (R-30) — heal a legacy row whose receipt was
@@ -6209,6 +6235,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يرفض الإيصال.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     // R38 — same gate shape as confirmBookingReceipt's refined gate
     // (R38 Side finding C): awaiting, or confirmed-but-still-owed —
     // the R35 hall staged case, where the deposit confirm moved the
@@ -8516,6 +8544,8 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('اقتراح عرض جزئي لصاحب النشاط بس');
     }
+    // تجميد النشاط: عرض جزئي كتابة جانب تاجر — قراءة فقط وقت التجميد.
+    assertActivityNotFrozen(v, user.role === 'admin');
     if (!['new', 'confirmed'].includes(o.status)) {
       throw new BadRequestException('العرض الجزئي قبل التجهيز بس — الطلب اتجهز فعلًا أو انتهى');
     }
@@ -9258,6 +9288,7 @@ export class CommerceService {
     if (!v || v.ownerId !== user.id) {
       throw new ForbiddenException('تحديد أسعار القاعة لصاحبها بس');
     }
+    return v;
   }
   /** The activity OWNER sets his viewing hours / viewing requests
    *  (notes 23 + 25): the caller must own the vendor, or be admin. */
@@ -9298,7 +9329,9 @@ export class CommerceService {
   }
   async setHallPricing(user: AuthedUser, resourceId: string, dto: HallPricingDto) {
     const r = await this.getResource(resourceId);
-    await this.assertHallOwner(user, r);
+    const hallVendor = await this.assertHallOwner(user, r);
+    // تجميد النشاط: أسعار القاعة تغيير سعر — ممنوع وقت التجميد.
+    assertActivityNotFrozen(hallVendor);
     this.validateHallPricingDto(dto);
     const existing = await this.hallPricing.findOne({ where: { resourceId } });
     const row = existing ?? this.hallPricing.create({ resourceId });
@@ -9379,6 +9412,8 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     await this.assertVendorOwner(user, vendorId);
+    // تجميد النشاط: مواعيد معاينة كتابة جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, user.role === 'admin');
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.fromTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.toTime)) {
       throw new BadRequestException('وقت البدء ووقت النهاية إجباريين بصيغة HH:MM');
     }
@@ -9414,6 +9449,8 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     await this.assertVendorOwner(user, vendorId);
+    // تجميد النشاط: مواعيد معاينة كتابة جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, user.role === 'admin');
     await this.viewingHours.delete({ vendorId });
     return { vendorId, vendorName: v.nameAr, fromTime: null, toTime: null, slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6], notes: null, set: false };
   }
@@ -9644,8 +9681,11 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
-    const isVendor = user.role === 'admin' ||
-      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    const vrVendor = await this.vendors.findOne({ where: { id: vr.vendorId } });
+    const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id;
+    // تجميد النشاط: قرار صاحب النشاط على طلب معاينة كتابة نشاط؛
+    // إلغاء العميل لطلبه والمالك يفضلوا شغالين.
+    if (user.role !== 'admin' && vrVendor?.ownerId === user.id) assertActivityNotFrozen(vrVendor);
     if (isVendor) {
       const ok: Record<string, ViewingStatus[]> = {
         pending: ['confirmed', 'rejected', 'cancelled'],
@@ -9697,9 +9737,11 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
-    const isVendor = user.role === 'admin' ||
-      await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    const vrVendor = await this.vendors.findOne({ where: { id: vr.vendorId } });
+    const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id;
     if (!isVendor) throw new ForbiddenException('إعادة جدولة طلب المعاينة لمالك المنصة أو صاحب النشاط بس');
+    // تجميد النشاط: إعادة جدولة معاينة كتابة جانب تاجر وقت التجميد.
+    if (vrVendor) assertActivityNotFrozen(vrVendor, user.role === 'admin');
     if (vr.status !== 'pending' && vr.status !== 'confirmed') {
       throw new BadRequestException(`ماينفعش تعيد جدولة طلب معاينة حالته «${vr.status}»`);
     }
@@ -9857,6 +9899,8 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin'))
       throw new ForbiddenException('المورد ده مش بتاعك');
+    // تجميد النشاط: حذف مورد كتابة جانب تاجر — قراءة فقط وقت التجميد.
+    assertActivityNotFrozen(v, user.role === 'admin');
     const liveNonCancelled = await this.bookings
       .createQueryBuilder('b')
       .where('b.resourceId = :id', { id })
@@ -11073,7 +11117,13 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role === 'admin') return;
-    if (v.ownerId === user.id) return;
+    // تجميد النشاط: إعادة جدولة التاجر/فريقه كتابة نشاط؛ موظف
+    // المنصة المخوّل مستثنى.
+    if (v.ownerId === user.id
+      || await this.teamMemberHasPerm(user.id, vendorId, 'bookings.reschedule')) {
+      assertActivityNotFrozen(v);
+      return;
+    }
     if (await this.employeeMayActOnVendor(user, vendorId, 'bookings.reschedule')) return;
     throw new ForbiddenException('إعادة جدولة المواعيد لصاحب النشاط أو موظف مخوّل بس');
   }
@@ -11606,6 +11656,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     if (b.status === 'cancelled' && b.receiptStatus === 'pending') {
       await this.settleCancelledBookingReceipt(b, user, v);
       const freshCancelled = await this.bookings.findOne({ where: { id: b.id } });
@@ -11696,6 +11748,8 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الكاش.');
     }
+    // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    assertActivityNotFrozen(v, actorKind === 'admin');
     if (b.status === 'cancelled') {
       if (contended) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
       throw new BadRequestException('الحجز ده ملغي — مفيش إيصال يتبعت له.');
@@ -11757,6 +11811,12 @@ export class CommerceService {
     const isEmployee = await this.employeeMayActOnVendor(user, vendorId, 'bookings.cancel');
     const allowed = user.role === 'admin' || user.id === b.userId || isVendor || isEmployee;
     if (!allowed) throw new ForbiddenException('ماينفعش تلغي الحجز ده');
+    // تجميد النشاط: إلغاء التاجر/فريقه كتابة نشاط؛ العميل والمالك
+    // وموظف المنصة المخوّل يفضلوا شغالين.
+    if (user.role !== 'admin' && v && (isVendor
+      || await this.teamMemberHasPerm(user.id, v.id, 'bookings.cancel'))) {
+      assertActivityNotFrozen(v);
+    }
     if (b.status === 'cancelled') {
       if (contended) throw new ConflictException('الحجز ده ملغي خلاص — الإلغاء بيحصل مرة واحدة بس');
       throw new BadRequestException('الحجز ملغي أصلًا');
@@ -11881,6 +11941,8 @@ export class CommerceService {
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
       throw new ForbiddenException('تعليم الحجز كمكتمل لصاحب النشاط بس');
     }
+    // تجميد النشاط: إكمال حجز كتابة جانب تاجر — قراءة فقط وقت التجميد.
+    assertActivityNotFrozen(v, user.role === 'admin');
     if (b.status === 'completed') return this.presentBookingLoaded(b);
     if (b.status !== 'confirmed') {
       throw new BadRequestException(`التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${b.status}»)`);
@@ -12557,6 +12619,13 @@ export class CommerceService {
     const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
       throw new ForbiddenException('إسناد المندوب لصاحب النشاط بس');
+    }
+    // تجميد النشاط: إسناد توصيل كتابة جانب تاجر — نشاط مجمّد يملكه
+    // الفاعل ما يسندش؛ المالك مستثنى.
+    if (user.role !== 'admin') {
+      for (const gv of groupVendors) {
+        if (gv.ownerId === user.id) assertActivityNotFrozen(gv);
+      }
     }
     const d = await this.ds.transaction(async (tx) => {
       // Courier row locked FIRST: concurrent assigns of the same

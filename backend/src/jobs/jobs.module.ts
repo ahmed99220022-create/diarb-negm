@@ -20,7 +20,7 @@ import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normaliz
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
-import { shouldSuppressFrozenNotification } from '../commission-freeze';
+import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -263,6 +263,8 @@ export class JobsService {
     if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
       throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
+    // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    if (v) assertActivityNotFrozen(v, user.role === 'admin');
     if (dto.title !== undefined) j.title = dto.title;
     if (dto.companyName !== undefined) j.companyName = dto.companyName;
     if (dto.location !== undefined) j.location = dto.location;
@@ -287,6 +289,8 @@ export class JobsService {
     if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
       throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
+    // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    if (v) assertActivityNotFrozen(v, user.role === 'admin');
     const appCount = await this.apps.count({ where: { jobId: id } });
     if (appCount > 0) {
       throw new ConflictException(`ماينفعش تمسح وظيفة عليها ${appCount} طلب تقديم — راجعهم الأول`);
@@ -308,6 +312,8 @@ export class JobsService {
     if (user.role !== 'admin' && v.ownerId !== user.id) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
+    // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
+    assertActivityNotFrozen(v, user.role === 'admin');
     const saved = await this.jobs.save(this.jobs.create({
       vendorId: v.id, title: dto.title,
       companyName: dto.companyName ?? v.nameAr,
@@ -331,6 +337,9 @@ export class JobsService {
     if (!UUID_RE.test(jobId)) throw new NotFoundException('الوظيفة غير موجودة');
     const j = await this.jobs.findOne({ where: { id: jobId } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
+    // تجميد النشاط: نشاط مجمّد ما يستقبلش طلبات تقديم جديدة.
+    const jobVendor = await this.vendors.findOne({ where: { id: j.vendorId } });
+    if (isActivityFrozen(jobVendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     // F32 api-contract (F6): the application phone goes to the employer —
     // same Egyptian-mobile rule as the seeker profile.
     if (!isEgyptianMobile(dto.phone)) {
@@ -494,6 +503,8 @@ export class JobsService {
     if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
       throw new ForbiddenException('تغيير حالة طلب التقديم لصاحب الوظيفة بس');
     }
+    // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
+    if (v) assertActivityNotFrozen(v, user.role === 'admin');
     a.status = dto.status;
     const saved = await this.apps.save(a);
     // F32 (notifs-matrix): the employer changing an application's
