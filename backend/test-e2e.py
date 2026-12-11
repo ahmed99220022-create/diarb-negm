@@ -1832,15 +1832,45 @@ def _pad_name(n):
         parts.append("عام")
     return " ".join(parts)
 
+# Harness robustness (Python FULL gate 2026-12-11, run 48768892555):
+# the product's auth flood guard (main.ts, 300 req/min/IP on the
+# unauthenticated auth paths) is correct, but at CI speed this suite
+# creates test users fast enough to trip it mid-run — 1978 PASS /
+# 0 FAIL, then an AssertionError on a 429 from _mk_email_user. The
+# two test-user creation helpers below therefore wait out the guard
+# window and retry a BOUNDED number of times on 429 only. A 429 from
+# the guard never reaches the handler (no user row created, no code
+# consumed, no attempt counted) and is not itself counted as a hit,
+# so one wait longer than the 60 s window drains it; activation
+# codes live 10 minutes, so the same code still verifies after the
+# wait. Every non-429 status asserts exactly as before. Direct auth
+# calls elsewhere in the suite deliberately do NOT retry — in
+# particular the R35-D9 check that EXPECTS a 429 keeps its teeth,
+# and the guard itself is untouched.
+_AUTH_429_MAX_RETRIES = 4
+_AUTH_429_WAIT_S = 65
+def _auth_call_retry_429(label, fn):
+    for attempt in range(_AUTH_429_MAX_RETRIES + 1):
+        s, b = fn()
+        if s != 429 or attempt == _AUTH_429_MAX_RETRIES:
+            return s, b
+        print(f"NOTE harness: {label} -> 429 (auth flood guard); "
+              f"waiting {_AUTH_429_WAIT_S}s, retry {attempt + 1}/{_AUTH_429_MAX_RETRIES}")
+        time.sleep(_AUTH_429_WAIT_S)
+
 def w2_mk_email_user(prefix, full_name):
     """Register + verify an email user; returns (token, user_id). Same
     flow as the F6 block (R35: code comes from GET /auth/_test/last-code)."""
     full_name = _pad_name(full_name)
     email = f"{prefix}{int(time.time())}@example.com"
-    s, reg = call("POST", "/auth/register-email",
-                  body={"fullName": full_name, "email": email, "password": "secret123", "phone": _r61_phone()})
+    reg_body = {"fullName": full_name, "email": email, "password": "secret123", "phone": _r61_phone()}
+    s, reg = _auth_call_retry_429(
+        f"w2 register {email}",
+        lambda: call("POST", "/auth/register-email", body=reg_body))
     assert s in (200, 201) and reg.get("sent") is True, f"w2 register {email} -> {s} {reg}"
-    s, ver = call("POST", "/auth/verify-email", body={"email": email, "code": get_code(email)})
+    s, ver = _auth_call_retry_429(
+        f"w2 verify {email}",
+        lambda: call("POST", "/auth/verify-email", body={"email": email, "code": get_code(email)}))
     assert s in (200, 201) and ver.get("token"), f"w2 verify {email} -> {s} {ver}"
     return ver["token"], ver["id"], email
 
@@ -2277,9 +2307,14 @@ check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _
 def _mk_email_user(prefix, full_name):
     full_name = _pad_name(full_name)
     em = f"{prefix}{int(time.time())}{random.randint(100, 999)}@example.com"
-    s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123", "phone": _r61_phone()})
+    reg_body = {"fullName": full_name, "email": em, "password": "secret123", "phone": _r61_phone()}
+    s, reg = _auth_call_retry_429(
+        f"register {em}",
+        lambda: call("POST", "/auth/register-email", body=reg_body))
     assert s in (200, 201) and reg.get("sent") is True, f"register {em} -> {s} {reg}"
-    s, ver = call("POST", "/auth/verify-email", body={"email": em, "code": get_code(em)})
+    s, ver = _auth_call_retry_429(
+        f"verify {em}",
+        lambda: call("POST", "/auth/verify-email", body={"email": em, "code": get_code(em)}))
     assert s in (200, 201) and ver.get("token"), f"verify {em} -> {s} {ver}"
     tok = ver["token"]
     s, me = call("GET", "/auth/me", tok)

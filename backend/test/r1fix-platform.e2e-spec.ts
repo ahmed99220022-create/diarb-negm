@@ -162,11 +162,15 @@ describe('R1 F3 platform scope', () => {
     expect(past.status).toBe(400);
     expect(String(past.body.message)).toContain('الماضي');
     // Pending terms still the future 200 ones; vendor not paused by the reject.
+    // Assert on the pendingTerms fields themselves, NOT on the whole JSON
+    // body: a substring scan for '999' false-positives on any id/timestamp
+    // that happens to contain those digits (CI flake, run 48768892555).
     const act = await get(`/subscriptions/vendor/${v.id}/activation`, admin);
     expect(act.status).toBe(200);
-    expect(JSON.stringify(act.body)).toContain('200');
-    expect(JSON.stringify(act.body)).not.toContain('999');
-    expect(JSON.stringify(act.body)).toContain(future);
+    expect(act.body.pendingTerms).toMatchObject({
+      amountMonthly: 200, commissionPercent: 0, revenueModel: 'subscription', effectiveDate: future,
+    });
+    expect(act.body.pendingTerms.amountMonthly).not.toBe(999);
     // Today is allowed (existing behaviour: due immediately).
     const today = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Africa/Cairo', year: 'numeric', month: '2-digit', day: '2-digit',
