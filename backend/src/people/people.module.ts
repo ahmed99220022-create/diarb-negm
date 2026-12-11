@@ -12,6 +12,7 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
+import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
   SubscriptionPaymentReceipt, AppConfig,
@@ -281,7 +282,15 @@ export class CourierLocationDto {
 export class PlanDto {
   @IsString() nameAr!: string;
   @IsOptional() @IsString() categoryId?: string;
-  @IsNumber() priceMonthly!: number;
+  @IsNumber() @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) priceMonthly!: number;
+  @IsOptional() features?: Record<string, unknown>;
+}
+/** R4-D460: real all-optional DTO for PATCH plans/:id (was Partial<>). */
+export class UpdatePlanDto {
+  @IsOptional() @IsString() nameAr?: string;
+  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsNumber({}, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' })
+  @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) priceMonthly?: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 
@@ -2652,6 +2661,10 @@ export class PeopleService {
   // every subscription on it): Ahmed-alone, like the sibling deletePlan.
   async createPlan(dto: PlanDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
+    // R4-D461 delta (review §6.3): service-layer negative guard, not
+    // DTO-only — a direct caller must not store a negative plan price
+    // (0 stays legit: a free plan). Arabic 400, before any save.
+    assertMoneyNotNegative(dto.priceMonthly, 'سعر الباقة الشهري');
     // Finish-line DATA — no new duplicate package names (see
     // assertPlanNameFree): the same name at a different price used
     // to be creatable from the owner panel with no check at all.
@@ -2684,7 +2697,8 @@ export class PeopleService {
    *  the new price opens a row from now, so arrears accrued before the
    *  change keep the old amount. Only the current and future months
    *  read the new price. */
-  async updatePlan(id: string, dto: Partial<PlanDto>, admin: AuthedUser) {
+  async updatePlan(id: string, rawDto: UpdatePlanDto, admin: AuthedUser) {
+    const dto = pickAllowed(rawDto, ['nameAr', 'categoryId', 'priceMonthly', 'features']);
     // R35 (D-65) — see createPlan: a plan price re-prices every
     // subscription on it, so the edit is Ahmed-alone.
     await this.assertOwner(admin, 'subscriptions.manage');
@@ -7485,7 +7499,7 @@ export class SubscriptionsController {
   }
   /** Fix round 14, B6 (note 40) — edit a subscription package's values. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: Partial<PlanDto>, @CurrentUser() u: AuthedUser) {
+  @Patch('plans/:id') updatePlan(@Param('id') id: string, @Body() dto: UpdatePlanDto, @CurrentUser() u: AuthedUser) {
     return this.svc.updatePlan(id, dto, u);
   }
   /** Fix round 17 — owner hard-delete of a subscription plan (§13.44).

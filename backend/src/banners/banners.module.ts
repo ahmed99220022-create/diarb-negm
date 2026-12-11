@@ -18,6 +18,7 @@ import { Banner, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { pickAllowed } from '../update-whitelist';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -30,6 +31,14 @@ export class CreateBannerDto {
   @IsString() @MinLength(1) text!: string;
   @IsOptional() @IsString() color?: string;
   @IsOptional() @IsNumber() sortOrder?: number;
+}
+/** R4-D460: real all-optional DTO for PATCH (was Partial<> = no pipe). */
+export class UpdateBannerDto {
+  @IsOptional() @IsString() @MinLength(1) title?: string;
+  @IsOptional() @IsString() @MinLength(1) text?: string;
+  @IsOptional() @IsString() color?: string;
+  @IsOptional() @IsNumber() sortOrder?: number;
+  @IsOptional() @IsBoolean() active?: boolean;
 }
 
 function presentBanner(b: Banner) {
@@ -73,7 +82,8 @@ export class BannersService {
     return presentBanner(await this.banners.save(b));
   }
 
-  async update(id: string, dto: Partial<CreateBannerDto> & { active?: boolean }) {
+  async update(id: string, rawDto: UpdateBannerDto) {
+    const dto = pickAllowed(rawDto, ['title', 'text', 'color', 'sortOrder', 'active']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('البانر غير موجود');
     const b = await this.banners.findOne({ where: { id } });
@@ -120,7 +130,7 @@ export class BannersController {
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() _u: AuthedUser, @Body() dto: Partial<CreateBannerDto> & { active?: boolean }) {
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() _u: AuthedUser, @Body() dto: UpdateBannerDto) {
     return this.svc.update(id, dto);
   }
 
