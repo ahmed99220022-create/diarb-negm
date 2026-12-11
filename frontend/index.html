@@ -3143,6 +3143,10 @@ function parseNavHash(h){
     if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
     if(h === 'mine') return {page:'mine', cat:null, biz:null, q:''};
+    /* R4-D446: وجهة إشعار push (#notif/<kind>/<id>) — تُفتح على
+       الطلب/الحجز/التبويب المعني بحسب دور المستلم، لا الجذر. */
+    var nm = h.match(/^notif\/(order|booking|delivery|ticket|viewing|refund|service_request|job|ad|report|product|vendor|finance|admin)\/([A-Za-z0-9][A-Za-z0-9-]{0,63})$/);
+    if(nm) return {page:'mine', cat:null, biz:null, q:'', notifKind:nm[1], notifId:nm[2]};
     return null;
   }catch(e){ return null; }
 }
@@ -3156,6 +3160,9 @@ function applyNavHash(replace){
     if(v.page === 'cat'){ try{ if(typeof S !== 'undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){} }
     view = v;
     render();
+    if(v.notifKind && typeof openNotifDestination === 'function'){
+      try{ openNotifDestination(v.notifKind, v.notifId, null); }catch(e){}
+    }
     try{ history[replace ? 'replaceState' : 'pushState']({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
     window.scrollTo(0,0);
     return true;
@@ -31383,6 +31390,10 @@ function w4BellActionButtons(n){
   } else if(k === 'booking_review' && n.data.bookingId){
     /* R35 (item 29) — new bookings carry 'booking_review'. */
     h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="w4BellOpenBooking(\'' + n.data.bookingId + '\',\'' + n.id + '\')">فتح الحجز</button>';
+  } else if(k === 'open_destination' && n.data.destination && n.data.destination.kind && n.data.destination.id){
+    /* R4-D446: إشعار بلا زر إجراء خاص لكن بوجهة معروفة — زر «فتح»
+       يوجّه بحسب دور المستلم (عميل: حسابي، تاجر/موظف: لوحته، مالك: مركز العمليات). */
+    h += '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="openNotifDestination(\'' + n.data.destination.kind + '\',\'' + n.data.destination.id + '\',\'' + n.id + '\')">فتح</button>';
   } else if(k === 'delivery_review' && n.data.deliveryId){
     /* R35 (item 29 / D-58) — delivery tasks and accept/reject notices
        carry 'delivery_review'. */
@@ -31637,6 +31648,161 @@ function w4BellOpenBooking(bookingId, notifId){
     if(typeof w4IsOwner === 'function' && w4IsOwner()){ w4OpsShowBooking(bookingId); return; }
   }catch(e){}
   try{ w15OpenPanel('vendor'); vendorTab='bookings'; render(); }catch(e){ render(); }
+}
+/* R4-D446 + دلتا: توجيه وجهة الإشعار بحسب دور/صلاحية المستلم الحالي.
+   المالك/موظف المنصة صاحب الصلاحية لتبويب الإدارة المعني، صاحب النشاط
+   وموظف فريقه صاحب الصلاحية للوحة النشاط بالتبويب المعني، المندوب
+   للوحته، والعميل لـ«حسابي» حيث يعيش العنصر فعلًا. وجهة لا تُفتح بهذا
+   الحساب/الصلاحية تبقى في الجرس بصدق (رسالة + فتح الجرس، بلا تعليم
+   كمقروء) — لا سقوط لتبويب عام مضلل. */
+function openNotifDestination(kind, id, notifId){
+  var isOwner = false, isVendorSide = false, isCourier = false;
+  var ownsBiz = false, svcBiz = false, loggedIn = false, isStaff = false;
+  var teamPerms = [];
+  try{ isOwner = (typeof w4IsOwner === 'function' && w4IsOwner()) &&
+    !(typeof actingAs !== 'undefined' && actingAs); }catch(e){}
+  try{ isStaff = (typeof EMP_SESSION !== 'undefined' && !!EMP_SESSION); }catch(e){}
+  try{ loggedIn = (typeof accountActive === 'function' && accountActive()); }catch(e){}
+  try{
+    var memberships = (typeof S !== 'undefined' && S && S.meTeamMemberships) || [];
+    memberships.forEach(function(m){
+      (m.permissions || []).forEach(function(c){ teamPerms.push(c); });
+      var tb = (typeof bizOf === 'function') ? bizOf(m.vendorId) : null;
+      if(tb && (tb.cat === 'transport' || tb.cat === 'homesvc')) svcBiz = true;
+    });
+    var mine = (typeof S !== 'undefined' && S && S.currentCustomerId)
+      ? (S.businesses || []).filter(function(bx){ return bx.ownerId === S.currentCustomerId; }) : [];
+    ownsBiz = mine.length > 0;
+    mine.forEach(function(bx){ if(bx.cat === 'transport' || bx.cat === 'homesvc') svcBiz = true; });
+    isVendorSide = !!(typeof S !== 'undefined' && S &&
+      (S.meRole === 'vendor' || memberships.length || ownsBiz));
+    isCourier = !!(typeof S !== 'undefined' && S && (S.meRole === 'courier' || S.meCourier));
+  }catch(e){}
+  function routed(){
+    if(notifId && typeof w4MarkNotifRead === 'function') w4MarkNotifRead(notifId);
+    try{ closeModal(); }catch(e){}
+  }
+  function stayInBell(msg){
+    try{ toast(msg || 'الإشعار ده مالوش صفحة تتفتح بحسابك الحالي — تفاصيله موجودة هنا في الإشعارات.', true); }catch(e){}
+    try{ if(typeof openNotifications === 'function') openNotifications(); }catch(e){}
+  }
+  function adminTabGo(tab){ routed(); w15OpenPanel('admin', tab); }
+  function vendorTabGo(tab){ routed(); w15OpenPanel('vendor'); vendorTab = tab; render(); }
+  function staffCanAdminTab(tab){
+    if(isOwner) return true;
+    if(!isStaff) return false;
+    try{ return (typeof adminTabVisible === 'function') && adminTabVisible(tab); }catch(e){ return false; }
+  }
+  if(kind === 'order' || kind === 'refund'){
+    if(isOwner && kind === 'order'){ routed(); w4BellOpenOrder(id, null); return; }
+    if(isVendorSide){ vendorTabGo('orders'); return; }
+    routed(); mineTab = 'orders'; goMine(); return;
+  }
+  if(kind === 'booking' || kind === 'viewing'){
+    if(isOwner && kind === 'booking'){ routed(); w4BellOpenBooking(id, null); return; }
+    if(isVendorSide){ vendorTabGo('bookings'); return; }
+    routed(); mineTab = 'orders'; goMine(); return;
+  }
+  if(kind === 'delivery'){
+    if(isOwner){ adminTabGo('delivery'); return; }
+    if(isCourier){ routed(); w15OpenPanel('courier'); return; }
+    if(isVendorSide){ vendorTabGo('orders'); return; }
+    routed(); mineTab = 'tracking'; goMine(); return;
+  }
+  if(kind === 'ticket'){
+    if(isOwner){ routed(); w4BellOpenTicket(id, null); return; }
+    routed(); mineTab = 'help'; goMine(); return;
+  }
+  if(kind === 'service_request'){
+    /* مالك المنصة: إدارة طلبات الخدمة؛ نشاط نقل/خدمات منزلية (صاحبه أو
+       موظف فريقه صاحب orders.view): تبويب الطلبات الواردة؛ العميل صاحب
+       الطلب: طلباته في «حسابي» مفلترة على طلبات الخدمة. */
+    if(isOwner){ adminTabGo('ownerops'); return; }
+    if(svcBiz && (ownsBiz || teamPerms.indexOf('orders.view') > -1)){
+      vendorTabGo('svcreq');
+      try{
+        if(typeof w3FetchVendorSvcReqs === 'function'){
+          var _p = w3FetchVendorSvcReqs();
+          if(_p && _p.then) _p.then(function(){ try{ render(); }catch(e){} });
+        }
+      }catch(e){}
+      return;
+    }
+    if(loggedIn){
+      routed(); mineTab = 'orders'; goMine();
+      try{ mineFilterType = 'svcreq'; render(); }catch(e){}
+      return;
+    }
+    stayInBell('سجّل دخولك بحسابك الأول عشان تفتح طلب الخدمة — الإشعار موجود هنا في الجرس.');
+    return;
+  }
+  if(kind === 'ad'){
+    /* مراجعة الإعلانات للإدارة (صلاحية ads)، وإعلانات النشاط لصاحبه —
+       تبويب الإعلانات في لوحة النشاط للصاحب بس، فموظف الفريق يبقى
+       إشعاره في الجرس بصدق بدل تبويب يرتد لغيره. */
+    if(staffCanAdminTab('adsreview')){ adminTabGo('adsreview'); return; }
+    if(ownsBiz){ vendorTabGo('ads'); return; }
+    stayInBell('إدارة الإعلانات لصاحب النشاط وإدارة المنصة — تفاصيل الإشعار موجودة هنا في الجرس.');
+    return;
+  }
+  if(kind === 'report'){
+    /* البلاغات عند إدارة المنصة (تبويب البلاغات)؛ المُبلِّغ لا قائمة
+       بلاغات له — نتيجة بلاغه في نص الإشعار نفسه بالجرس. */
+    var reportsPerm = false;
+    try{
+      var sp = (typeof S !== 'undefined' && S && S.serverPerms) || [];
+      reportsPerm = sp.indexOf('*') > -1 || sp.indexOf('admin.*') > -1 ||
+        sp.indexOf('admin.reports') > -1;
+    }catch(e){}
+    if(staffCanAdminTab('reports') || (isStaff && reportsPerm)){ adminTabGo('reports'); return; }
+    stayInBell('متابعة البلاغات عند إدارة المنصة — نتيجة بلاغك مكتوبة في الإشعار هنا في الجرس.');
+    return;
+  }
+  if(kind === 'product'){
+    /* منتج رجع متوفر: صفحة نشاطه حيث يُطلب فعلًا؛ صاحب النشاط/موظف
+       منتجاته لتبويب المنتجات. منتج غير ظاهر حاليًا يبقى في الجرس. */
+    var prod = null;
+    try{ (S.products || []).forEach(function(px){ if(px && px.id === id) prod = px; }); }catch(e){}
+    if(prod && prod.biz){
+      var prodOwn = false, prodTeam = false;
+      try{
+        prodOwn = (S.businesses || []).some(function(bx){
+          return bx.id === prod.biz && bx.ownerId === S.currentCustomerId; });
+        ((S.meTeamMemberships) || []).forEach(function(m){
+          if(m.vendorId === prod.biz && (m.permissions || []).some(function(c){
+            return c.indexOf('products.') === 0; })) prodTeam = true;
+        });
+      }catch(e){}
+      if(prodOwn || prodTeam){ vendorTabGo('products'); return; }
+      routed(); goBiz(prod.biz); return;
+    }
+    stayInBell('المنتج ده مش ظاهر دلوقتي (يمكن اتشال أو لسه بيتحمّل) — الإشعار موجود هنا في الجرس.');
+    return;
+  }
+  if(kind === 'finance'){
+    /* تنبيهات الميزانية/المستحقات/المصروفات المتكررة لأصحاب صلاحية
+       budget والمالك بس — أبدًا مدفوعات العميل في «حسابي». */
+    var canBudget = isOwner;
+    if(!canBudget && isStaff){
+      try{ canBudget = (typeof budgetCanView === 'function') && budgetCanView(); }catch(e){}
+    }
+    if(canBudget){
+      var finTab = (id === 'receivables' || id === 'recurring') ? id : 'budget-alerts';
+      adminTabGo(finTab); return;
+    }
+    stayInBell('التنبيهات المالية دي لأصحاب صلاحية الميزانية ومالك المنصة — تفاصيل الإشعار موجودة هنا في الجرس.');
+    return;
+  }
+  if(kind === 'vendor'){
+    if(ownsBiz){ vendorTabGo('sub'); return; }
+    routed(); view = {page:'biz', cat:null, biz:id, q:''}; render(); window.scrollTo(0,0); return;
+  }
+  if(kind === 'job'){
+    try{ routed(); goCat('jobs'); }catch(e){ stayInBell(); }
+    return;
+  }
+  if(kind === 'admin' && isOwner){ adminTabGo('users'); return; }
+  stayInBell();
 }
 function w4BellOpenDelivery(deliveryId, notifId, orderId){
   if(notifId) w4MarkNotifRead(notifId);

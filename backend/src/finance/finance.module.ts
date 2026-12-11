@@ -24,6 +24,7 @@ import {
   EmployeeCommissionRate, VendorTeamMember,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
@@ -2721,18 +2722,18 @@ export class FinanceService {
       const recipients = recurringReminderRecipients(item, ownerIds);
       const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
       for (const userId of recipients) {
+        const _prep = prepareNotification(userId, 'recurring_reminder', titleAr, bodyAr, {
+          alertId: alert.id, ruleId: item.ruleId,
+          categoryId: item.categoryId, categoryName: item.categoryName,
+          level, amount: round2(item.amount), dueDate: item.dueDate,
+          label: item.label,
+        });
         await this.notifications.save(this.notifications.create({
-          userId, type: 'recurring_reminder', titleAr, bodyAr,
-          data: {
-            alertId: alert.id, ruleId: item.ruleId,
-            categoryId: item.categoryId, categoryName: item.categoryName,
-            level, amount: round2(item.amount), dueDate: item.dueDate,
-            label: item.label,
-          },
+          userId, type: 'recurring_reminder', titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
         }));
         try {
           const res = await this.push.sendToUser(userId, {
-            title: titleAr, body: bodyAr, url: '/',
+            title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
             tag: `recurring-reminder-${alert.id}`,
           });
           pushSummary.attempted = true;
@@ -2881,16 +2882,16 @@ export class FinanceService {
       const recipients = await this.budgetAlertRecipients();
       const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
       for (const userId of recipients) {
+        const _prep = prepareNotification(userId, 'budget_alert', titleAr, bodyAr, {
+          alertId: alert.id, categoryId, categoryName: catName,
+          month, level, usedPercent: alert.usedPercent == null ? null : Number(alert.usedPercent),
+        });
         await this.notifications.save(this.notifications.create({
-          userId, type: 'budget_alert', titleAr, bodyAr,
-          data: {
-            alertId: alert.id, categoryId, categoryName: catName,
-            month, level, usedPercent: alert.usedPercent == null ? null : Number(alert.usedPercent),
-          },
+          userId, type: 'budget_alert', titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
         }));
         try {
           const res = await this.push.sendToUser(userId, {
-            title: titleAr, body: bodyAr, url: '/',
+            title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
             tag: `budget-alert-${alert.id}`,
           });
           pushSummary.attempted = true;
@@ -3701,17 +3702,17 @@ export class FinanceService {
       const recipients = await this.receivableAlertRecipients(level, item, ctx);
       const pushSummary = { attempted: false, reason: null as string | null, subscriptions: 0, sent: 0, failed: 0 };
       for (const userId of recipients) {
+        const _prep = prepareNotification(userId, 'receivable_alert', titleAr, bodyAr, {
+          alertId: alert.id, receivableId: item.id, kind: item.kind,
+          level, amount: round2(item.amount), dueDate: item.dueDate ?? null,
+          ref: item.ref ?? null,
+        });
         await this.notifications.save(this.notifications.create({
-          userId, type: 'receivable_alert', titleAr, bodyAr,
-          data: {
-            alertId: alert.id, receivableId: item.id, kind: item.kind,
-            level, amount: round2(item.amount), dueDate: item.dueDate ?? null,
-            ref: item.ref ?? null,
-          },
+          userId, type: 'receivable_alert', titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
         }));
         try {
           const r = await this.push.sendToUser(userId, {
-            title: titleAr, body: bodyAr, url: '/',
+            title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
             tag: `receivable-alert-${alert.id}`,
           });
           pushSummary.attempted = true;

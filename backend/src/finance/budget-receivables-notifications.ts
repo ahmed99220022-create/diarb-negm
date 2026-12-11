@@ -23,7 +23,7 @@
 // المرسلة. بند عمولة الموظف معرّفه لكل موظف (empcomm:<employeeId>)
 // لا لكل طلب — فيُنبَّه مرة واحدة عن عمولته القائمة، ولو نمت
 // العمولة بعدها لا يُعاد التنبيه إلا إن تغيّر معرّف البند.
-import { round2 } from './finance-buckets';
+import { dateAr, moneyAr } from '../notification-copy';
 import type { ReceivableItem, ReceivableKind } from './budget-receivables';
 
 /** مستوى تنبيه المستحق: 'due_soon' = قادم خلال 7 أيام،
@@ -123,8 +123,8 @@ export function receivableAlertTitleAr(level: ReceivableNotifyLevel, item: Recei
 
 /** نص الإشعار داخل التطبيق: المبلغ + تاريخ الاستحقاق + الطرفان. */
 export function receivableAlertBodyAr(level: ReceivableNotifyLevel, item: ReceivableItem): string {
-  const amount = `${round2(item.amount)} ج.م`;
-  const due = item.dueDate ?? '—';
+  const amount = moneyAr(item.amount);
+  const due = item.dueDate ? dateAr(item.dueDate) : '—';
   const debtor = item.debtorName ?? '—';
   const creditor = item.creditorName ?? '—';
   if (level === 'overdue') {

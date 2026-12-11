@@ -17,6 +17,7 @@ import {
   UseGuards, NotFoundException, BadRequestException, ConflictException,
   ValidationPipe,
 } from '@nestjs/common';
+import { prepareNotification, reportActionAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
@@ -91,7 +92,9 @@ export class ReportsService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
+    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row). Failure isolation is MANDATORY: a push failure —
@@ -101,7 +104,7 @@ export class ReportsService {
     const bid = data.bookingId != null ? String(data.bookingId) : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -225,7 +228,7 @@ export class ReportsService {
       await this.notify(r.reporterId, 'report', _f32decided,
         dto.action === 'dismiss'
           ? `راجع مالك المنصة بلاغك ${r.no} عن «${r.targetLabel ?? ''}» ولم يتخذ إجراءً بشأنه${note ? ` — ${note}` : ''}`
-          : `اتخذ مالك المنصة إجراءً بشأن بلاغك ${r.no} عن «${r.targetLabel ?? ''}» (${r.actionTaken ?? dto.action})${note ? ` — ${note}` : ''}`,
+          : `اتخذ مالك المنصة إجراءً بشأن بلاغك ${r.no} عن «${r.targetLabel ?? ''}» (${reportActionAr(r.actionTaken ?? dto.action)})${note ? ` — ${note}` : ''}`,
         { reportId: r.id, kind: r.kind, targetId: r.targetId, no: r.no, actionTaken: r.actionTaken ?? dto.action, senderName: 'مالك المنصة' });
     }
     return { ...presentReport(r), ...affected };

@@ -76,14 +76,14 @@ describe('budget-alerts — pure math', () => {
   });
 
   it('تسميات وعناوين ونصوص عربية تحمل الفئة والشهر والنسبة والمبالغ', () => {
-    expect(budgetAlertLevelAr('warning')).toContain('80%');
+    expect(budgetAlertLevelAr('warning')).toContain('80٪');
     expect(budgetAlertLevelAr('over')).toContain('تجاوز');
     const title = budgetAlertTitleAr('warning', 'رواتب الموظفين', '2026-12');
     expect(title).toContain('رواتب الموظفين');
-    expect(title).toContain('2026-12');
+    expect(title).toContain('ديسمبر 2026');
     const body = budgetAlertBodyAr('over', 'إيجارات', '2026-12', 105, 5000, 5250);
     expect(body).toContain('إيجارات');
-    expect(body).toContain('105%');
+    expect(body).toContain('105٪');
     expect(body).toContain('5250');
     expect(body).toContain('5000');
     // بلا نسبة (مخطط صفر) يظهر شرطة لا NaN.

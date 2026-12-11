@@ -327,7 +327,7 @@ describe('F32 vendor — receipt notification carries the full facts', () => {
     const notes = await get('/notifications?limit=100', v.token);
     expect(notes.status).toBe(200);
     const list = Array.isArray(notes.body) ? notes.body : [];
-    const note = list.find((n: any) => n.titleAr === 'إيصال دفع جديد');
+    const note = list.find((n: any) => n.titleAr === 'إيصال دفع جديد لطلب');
     expect(note).toBeTruthy();
     const text = `${note.titleAr} — ${note.bodyAr}`;
     expect(text).toContain(String(total));

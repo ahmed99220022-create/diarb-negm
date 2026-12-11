@@ -26,6 +26,7 @@ import {
   Module, Injectable, Controller, Get, Post, Delete, Param,
   UseGuards, BadRequestException, NotFoundException,
 } from '@nestjs/common';
+import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -131,27 +132,20 @@ export class StockWatchService {
     for (const w of rows) {
       const lastMs = w.lastNotifiedStockoutAt ? new Date(w.lastNotifiedStockoutAt).getTime() : null;
       if (lastMs !== null && lastMs === eventMs) continue; // already notified for THIS stockout event
-      await this.notifications.save(this.notifications.create({
-        userId: w.userId,
-        type: 'back_in_stock',
-        titleAr: `«${p.nameAr}» رجع متوفر`,
-        bodyAr: vendorName
+      const _prep = prepareNotification(w.userId, 'back_in_stock', `«${p.nameAr}» رجع متوفر`,
+        vendorName
           ? `المنتج «${p.nameAr}» من «${vendorName}» بقى متوفر تاني — اطلبه قبل ما يخلص.`
           : `المنتج «${p.nameAr}» بقى متوفر تاني — اطلبه قبل ما يخلص.`,
-        data: {
-          productId: p.id, vendorId: p.vendorId, productName: p.nameAr,
-          senderName: vendorName || undefined,
-        },
+        { productId: p.id, vendorId: p.vendorId, productName: p.nameAr, merchantName: vendorName || null });
+      await this.notifications.save(this.notifications.create({
+        userId: w.userId, type: 'back_in_stock',
+        titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
       }));
       // Push, best-effort: no VAPID keys / dead endpoint / push
       // outage must never fail the restock or the in-app row.
       try {
         await this.push.sendToUser(w.userId, {
-          title: `«${p.nameAr}» رجع متوفر`,
-          body: vendorName
-            ? `المنتج «${p.nameAr}» من «${vendorName}» بقى متوفر تاني.`
-            : `المنتج «${p.nameAr}» بقى متوفر تاني.`,
-          url: '/',
+          title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url,
           tag: `back-in-stock-${p.id}-${eventMs}`,
         });
       } catch { /* best effort — the in-app notification already exists */ }

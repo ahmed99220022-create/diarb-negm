@@ -20,6 +20,7 @@ import {
   UseGuards, HttpCode, NotFoundException, ForbiddenException,
   BadRequestException, ValidationPipe,
 } from '@nestjs/common';
+import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, In, DataSource } from 'typeorm';
@@ -90,12 +91,14 @@ export class ReviewsService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
+    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     const oid = data.orderId != null ? String(data.orderId) : '';
     const bid = data.bookingId != null ? String(data.bookingId) : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }

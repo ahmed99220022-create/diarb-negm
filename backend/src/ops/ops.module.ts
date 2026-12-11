@@ -10,6 +10,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, Query,
 } from '@nestjs/common';
+import { prepareNotification, roleAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
@@ -342,7 +343,9 @@ export class OpsService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
+    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
     // the in-app row, so ticket replies, vendor approvals, job and
@@ -354,7 +357,7 @@ export class OpsService {
     const bid = data.bookingId != null ? String(data.bookingId) : '';
     const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
     try {
-      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      await this.push.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
@@ -861,7 +864,7 @@ export class OpsService {
     const saved = await this.team.save(m);
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
-      `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${saved.role}).`,
+      `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}).`,
       { vendorId, teamMemberId: saved.id, actorId: user.id });
     return { ...saved, name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
   }
@@ -1511,7 +1514,7 @@ export class OpsService {
       // the business in the body AND in `data` (same pattern as B6).
       const _r15submitter = await this.users.findOne({ where: { id: user.id } });
       const _r15adv = await this.vendors.findOne({ where: { id: vendorId } });
-      await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} ج.م` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
+      await this.notifyAdmins('ad', kind === 'listing' ? 'إعلان مبوب جديد بانتظار الموافقة' : 'إعلان جديد بانتظار الموافقة', `إعلان جديد من «${_r15submitter?.fullName ?? 'عميل'}» — «${_r15adv?.nameAr ?? ''}»: «${dto.titleAr}»${kind === 'listing' && itemPrice ? ` — السعر: ${itemPrice} جنيه` : ''} — راجعه ووافق عليه ليظهر`, { adId: ad.id, actionKind: 'ad_review', customerId: user.id, customerName: _r15submitter?.fullName ?? null, merchantName: _r15adv?.nameAr ?? null, vendorId: vendorId! });
     }
     return ad;
   }

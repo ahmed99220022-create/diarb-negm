@@ -15,7 +15,7 @@
 // القراءة من تقرير المقارنة نفسه، فلا يمكن أن تختلف عن المصروفات
 // المسجلة. تنبيه بلا ميزانية لا يُرسَل أبدًا: فئة بلا صف Budget في
 // الشهر لا عتبة لها (الخدمة لا تستدعي الفحص إلا لفئة لها ميزانية).
-import { round2 } from './finance-buckets';
+import { moneyAr, monthAr, percentAr } from '../notification-copy';
 import type { BudgetComparisonRow } from './budget-planning';
 
 /** عتبة التحذير: مصروفات الفئة وصلت 80% من ميزانيتها الشهرية.
@@ -73,14 +73,14 @@ export function newlyCrossedLevels(
 
 /** تسمية المستوى بالعربية للعرض (القائمة + الإشعار). */
 export function budgetAlertLevelAr(level: BudgetAlertLevel): string {
-  return level === 'warning' ? 'وصل 80% من الميزانية' : 'تجاوز الميزانية';
+  return level === 'warning' ? 'وصل 80٪ من الميزانية' : 'تجاوز الميزانية';
 }
 
 /** عنوان الإشعار داخل التطبيق لمستوى ما. */
 export function budgetAlertTitleAr(level: BudgetAlertLevel, categoryName: string, month: string): string {
   return level === 'warning'
-    ? `اقتربت فئة «${categoryName}» من ميزانيتها (${month})`
-    : `تجاوزت فئة «${categoryName}» ميزانيتها (${month})`;
+    ? `اقتربت فئة «${categoryName}» من ميزانيتها (${monthAr(month)})`
+    : `تجاوزت فئة «${categoryName}» ميزانيتها (${monthAr(month)})`;
 }
 
 /** نص الإشعار داخل التطبيق: النسبة والمخطط والفعلي وقت الإرسال. */
@@ -88,9 +88,9 @@ export function budgetAlertBodyAr(
   level: BudgetAlertLevel, categoryName: string, month: string,
   usedPercent: number | null, planned: number, actual: number,
 ): string {
-  const pct = usedPercent == null ? '—' : `${round2(usedPercent)}%`;
-  const money = `المصروف الفعلي ${round2(actual)} ج.م من ميزانية ${round2(planned)} ج.م`;
+  const pct = usedPercent == null ? '—' : percentAr(usedPercent);
+  const money = `المصروف الفعلي ${moneyAr(actual)} من ميزانية ${moneyAr(planned)}`;
   return level === 'warning'
-    ? `وصلت مصروفات فئة «${categoryName}» في شهر ${month} إلى ${pct} من الميزانية — ${money}.`
-    : `تجاوزت مصروفات فئة «${categoryName}» في شهر ${month} الميزانية بنسبة ${pct} — ${money}.`;
+    ? `وصلت مصروفات فئة «${categoryName}» في شهر ${monthAr(month)} إلى ${pct} من الميزانية — ${money}.`
+    : `تجاوزت مصروفات فئة «${categoryName}» في شهر ${monthAr(month)} الميزانية بنسبة ${pct} — ${money}.`;
 }

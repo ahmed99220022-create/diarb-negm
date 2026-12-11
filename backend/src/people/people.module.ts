@@ -6,6 +6,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, Optional, Inject,
 } from '@nestjs/common';
+import { prepareNotification, paymentMethodAr, roleAr, permissionsAr, walletProviderAr, nameOrAr, suspensionReasonAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
@@ -19,7 +20,7 @@ import {
   CommissionStatement, VendorTeamMember, VendorTeamInvitation, BookableResource,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
+import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -1390,7 +1391,7 @@ export class PeopleService {
       role === 'courier' ? 'دعوة للانضمام مندوبًا لشركة توصيل' : 'دعوة للانضمام لفريق نشاط',
       role === 'courier'
         ? `دعتك شركة «${vendor.nameAr}» للانضمام مندوبًا تابعًا لها. اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش تابعًا لها ولا يظهر انتماؤك باسمها.`
-        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${role}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`,
+        : `دعاك نشاط «${vendor.nameAr}» للانضمام لفريقه بدور «${roleAr(role)}». اقبل الدعوة من حسابك لو موافق — من غير قبولك ما تبقاش عضوًا في الفريق.`,
       { invitationId: inv.id, vendorId: vendor.id, merchantName: vendor.nameAr, role, senderName: vendor.nameAr });
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
@@ -1590,12 +1591,12 @@ export class PeopleService {
     const { inv, me, courier, courierCreated, teamRow } = outcome;
     if (!accept) {
       await this.notify(vendor.ownerId, 'team_invitation', 'رُفضت دعوة انضمام',
-        `رفض «${me?.fullName ?? 'العميل'}» دعوة الانضمام لفريق نشاط «${vendor.nameAr}» بدور «${inv.role}».`,
+        `رفض «${me?.fullName ?? 'العميل'}» دعوة الانضمام لفريق نشاط «${vendor.nameAr}» بدور «${roleAr(inv.role)}».`,
         { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
       return this.invitationView(inv, me?.fullName ?? null, vendor.nameAr);
     }
     await this.notify(vendor.ownerId, 'team_invitation', 'قُبلت دعوة انضمام',
-      `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${inv.role}» وبقى تابعًا له.`,
+      `قبل «${me?.fullName ?? 'العميل'}» دعوة الانضمام لنشاط «${vendor.nameAr}» بدور «${roleAr(inv.role)}» وبقى تابعًا له.`,
       { invitationId: inv.id, vendorId: vendor.id, senderName: me?.fullName ?? null });
     // R4-D407 — لا نسخة مرآة للمدعو الفاعل عن قبوله هو؛ صاحب
     // النشاط أخذ إشعار القبول فوق، والمدعو عرف بالدعوة أصلًا.
@@ -1637,7 +1638,7 @@ export class PeopleService {
       }));
     }
     await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
-      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${clean.length ? clean.join('، ') : 'بلا صلاحيات لوحة'}.`,
+      `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)}.`,
       { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
     await this.audit.save(this.audit.create({
       actorId: user.id, actorName: await this.auditActorName(user.id),
@@ -1977,10 +1978,8 @@ export class PeopleService {
    *    (UPDATE بشرط IS NULL) قبل الإرسال — تحديثان متزامنان يعبران
    *    الحد لا يرسلان إلا مرة واحدة، وكل تحديث لاحق يرى العلَم
    *    فيتخطى المهمة.
-   *  - الإرسال: جرس داخل التطبيق (السجل الدائم، عبر notify) + push
-   *    ويب best-effort بوسم قصير (courierNearbyPushTag، ≤ 32 حرفًا —
-   *    قيد web-push 4.0.0، انظر P0-14). فشل الـ push — ومنه غياب
-   *    إعداد VAPID (503) — لا يفشل تحديث الموقع أبدًا.
+   *  - الإرسال: جرس + push واحد عبر notify (وسم order-<id> ووجهة
+   *    الطلب) — R4-D447 حذف الـpush الثاني المكرر بوسم مختلف.
    *  - عزل الفشل: أي استثناء في هذا المسار كله يُبتلع هنا؛ تحديث
    *    الموقع الحي نفسه لا يتأثر أبدًا بالإشعار.
    *  - مهمة المجموعة القريبة (groupOrderIds): مشوار واحد لعنوان
@@ -2016,15 +2015,11 @@ export class PeopleService {
           courierId: c.id, customerId: order.userId,
           merchantName: vendor?.nameAr ?? null, vendorId: order.vendorId,
         });
-        // Push ويب — جهد إضافي فقط: غياب الإعداد (503) أو أي فشل
-        // إرسال لا يمس الجرس ولا تحديث الموقع.
-        if (this.push) {
-          try {
-            await this.push.sendToUser(order.userId, {
-              title: titleAr, body: bodyAr, url: '/', tag: courierNearbyPushTag(order.id),
-            });
-          } catch { /* best-effort only */ }
-        }
+        // R4-D447: لا push ثانٍ هنا — notify() أعلاه يرسل الـpush
+        // أصلًا بوسم order-<id> ووجهة الطلب؛ الثاني بوسم مختلف كان
+        // يصل العميل إشعارين متطابقين لا يدمجهما المتصفح. العقد
+        // القائم (مرة واحدة لكل مهمة بعلم courierNearbyNotifiedAt)
+        // كما هو: مهمة/حالة جديدة بعلم جديد تُشعِر من جديد.
       }
     } catch { /* عزل كامل: الإشعار لا يُسقِط تحديث الموقع أبدًا */ }
   }
@@ -4321,7 +4316,7 @@ export class PeopleService {
     // loaded + verified above (finish-line DATA orphan guard), so no
     // second lookup is needed here.
     await this.notifyAdmins('subscription', 'اشتراك جديد',
-      `اشتراك جديد لنشاط «${vendor?.nameAr ?? vendorId}» — خطة ${plan.nameAr ?? planId}`,
+      `اشتراك جديد لنشاط «${nameOrAr(vendor?.nameAr, 'نشاط غير محدد')}» — خطة ${nameOrAr(plan.nameAr, 'غير محددة')}`,
       { subscriptionId: saved.id, vendorId, merchantName: vendor?.nameAr ?? null });
     return saved;
   }
@@ -4341,7 +4336,7 @@ export class PeopleService {
     const bits: string[] = [];
     if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
     if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
-    for (const [k, n] of Object.entries(pay?.wallets ?? {})) bits.push(`محفظة ${k} ${n}`);
+    for (const [k, n] of Object.entries(pay?.wallets ?? {})) bits.push(`${walletProviderAr(k)} ${n}`);
     return bits.length ? bits.join('، ') : 'تواصل مع المالك لبيانات الدفع';
   }
 
@@ -5287,10 +5282,10 @@ export class PeopleService {
     if (v) {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
       await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
-        `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — حسابك نشط، واشتراكك شغال لحد ${endDay}.`,
+        `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(opts.method)}) — حسابك نشط، واشتراكك شغال لحد ${endDay}.`,
         { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', subscriptionReceiptId: opts.receiptId ?? null, paidUntil: endDay });
       await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفعة اشتراك نشاطكم',
-        `سجّل المالك استلام اشتراك «${v.nameAr}» (${opts.method}) — الاشتراك شغال لحد ${endDay}.`,
+        `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(opts.method)}) — الاشتراك شغال لحد ${endDay}.`,
         { vendorId: v.id, subscriptionId: s.id, method: opts.method, senderName: 'مالك المنصة', paidUntil: endDay });
     }
     // تدفق التفعيل: «تم الاستلام» دي هي اللي بتفعّل التاجر المعلّق.
@@ -5395,15 +5390,15 @@ export class PeopleService {
     }));
     // F32: via notify() — adds sender + best-effort push.
     await this.notify(v.ownerId, 'commission', 'تم تسجيل دفعة العمولة',
-      `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      `سجّل المالك استلام عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
       { vendorId, amount, method, senderName: 'مالك المنصة' });
     await this.notifyTeamPaymentsView(v, 'commission', 'تم تسجيل دفعة العمولة',
-      `سجّل المالك استلام عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      `سجّل المالك استلام عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
       { vendorId, amount, method, senderName: 'مالك المنصة' });
     // R35 (S11-D-06) — commission payments were audit + vendor-notice
     // only; the owner (who records the receipt) gets the bell record too.
     await this.notifyAdmins('subscription', 'تم دفع عمولة نقدًا',
-      `تم دفع عمولة ${amount} جنيه (${method}) من نشاط «${v.nameAr}»`,
+      `تم دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}) من نشاط «${v.nameAr}»`,
       { vendorId, merchantName: v.nameAr, amount, method });
     return { vendorId, amount, method, paidAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription' };
   }
@@ -6074,7 +6069,7 @@ export class PeopleService {
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
     await this.notifyAdmins('subscription', 'إيصال اشتراك جديد بانتظار تأكيدك',
-      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع اشتراك ${amountMonthly} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
       { vendorId, merchantName: v.nameAr, subscriptionReceiptId: saved.id, amount: amountMonthly, method, receiptNumber: receiptNumber || null });
     return { ...saved, vendorName: v.nameAr };
   }
@@ -6151,7 +6146,7 @@ export class PeopleService {
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
     await this.notifyAdmins('subscription', 'إيصال عمولة جديد بانتظار تأكيدك',
-      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${method}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
+      `أرسل صاحب نشاط «${v.nameAr}» إيصال دفع عمولة ${amount} جنيه (${paymentMethodAr(method)}${receiptNumber ? ' — إيصال ' + receiptNumber : ''}) — أكّد الاستلام من لوحة الاشتراكات.`,
       { vendorId, merchantName: v.nameAr, subscriptionReceiptId: saved.id, amount, method, receiptNumber: receiptNumber || null, kind: 'commission' });
     return { ...saved, vendorName: v.nameAr };
   }
@@ -6322,10 +6317,10 @@ export class PeopleService {
         }));
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
-          `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+          `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
           { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, alreadySettled: true, senderName: 'مالك المنصة' });
         await this.notifyTeamPaymentsView(v, 'commission', 'تم تأكيد إيصال عمولة نشاطكم',
-          `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+          `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
           { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
         return { ...r, alreadySettled: true };
       }
@@ -6347,10 +6342,10 @@ export class PeopleService {
       }));
       // F32: via notify() — adds sender + best-effort push.
       await this.notify(v.ownerId, 'commission', 'تم تأكيد إيصال عمولتك',
-        `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+        `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
         { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
       await this.notifyTeamPaymentsView(v, 'commission', 'تم تأكيد إيصال عمولة نشاطكم',
-        `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${r.method}) من نشاط «${v.nameAr}».`,
+        `أكّد المالك استلام عمولة ${Number(r.amount)} جنيه (${paymentMethodAr(r.method)}) من نشاط «${v.nameAr}».`,
         { vendorId: v.id, subscriptionReceiptId: r.id, amount: Number(r.amount), method: r.method, senderName: 'مالك المنصة' });
       return { ...r };
     }
@@ -6388,10 +6383,10 @@ export class PeopleService {
       if (v) {
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفعة اشتراكك',
-          `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}) — حسابك نشط.`,
+          `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(r.method)}) — حسابك نشط.`,
           { vendorId: v.id, subscriptionId: r.subscriptionId ?? null, method: r.method, subscriptionReceiptId: r.id, alreadySettled: true, senderName: 'مالك المنصة' });
         await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفعة اشتراك نشاطكم',
-          `سجّل المالك استلام اشتراك «${v.nameAr}» (${r.method}).`,
+          `سجّل المالك استلام اشتراك «${v.nameAr}» (${paymentMethodAr(r.method)}).`,
           { vendorId: v.id, method: r.method, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
       }
       await this.onSubscriptionPaymentConfirmed(r.vendorId, admin.id);
@@ -6465,12 +6460,12 @@ export class PeopleService {
       await this.notify(v.ownerId, isCommission ? 'commission' : 'subscription',
         isCommission ? 'إيصال عمولتك لم يُعتمد' : 'إيصال اشتراكك لم يُعتمد',
         isCommission
-          ? `لم يعتمد المالك إيصال دفع عمولة «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`
-          : `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
+          ? `لم يعتمد المالك إيصال دفع عمولة «${v.nameAr}» (${paymentMethodAr(r.method)})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`
+          : `لم يعتمد المالك إيصال دفع اشتراك «${v.nameAr}» (${paymentMethodAr(r.method)})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''} — راجع بيانات التحويل وأعد الإرسال.`,
         { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
       await this.notifyTeamPaymentsView(v, isCommission ? 'commission' : 'subscription',
         isCommission ? 'إيصال عمولة نشاطكم لم يُعتمد' : 'إيصال اشتراك نشاطكم لم يُعتمد',
-        `لم يعتمد المالك إيصال دفع ${isCommission ? 'عمولة' : 'اشتراك'} «${v.nameAr}» (${r.method})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''}.`,
+        `لم يعتمد المالك إيصال دفع ${isCommission ? 'عمولة' : 'اشتراك'} «${v.nameAr}» (${paymentMethodAr(r.method)})${r.rejectReason ? ' — السبب: ' + r.rejectReason : ''}.`,
         { vendorId: v.id, subscriptionReceiptId: r.id, senderName: 'مالك المنصة' });
     }
     await this.audit.save(this.audit.create({
@@ -6676,14 +6671,22 @@ export class PeopleService {
       details: { reason },
     }));
     // F32: via notify()/notifyAdmins — adds sender + best-effort push.
+    // R4-D449/D445: التعليق اليدوي لا يُعلَّل بتأخر السداد، والسبب
+    // للأدمن بالعربي لا manual/owed … EGP خامًا.
+    const manual = reason === 'manual';
     await this.notify(v.ownerId, 'subscription_suspended', 'تم تعليق نشاطك مؤقتًا',
-      `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
+      manual
+        ? `تم تعليق نشاط «${v.nameAr}» مؤقتًا بقرار من إدارة المنصة — تواصل مع الإدارة لمعرفة التفاصيل وإعادة التفعيل.`
+        : `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب ${suspensionReasonAr(reason)} — سدّد المستحق (نقدي أو محفظة أو إنستاباي أو حساب بنكي) ليعود النشاط للعمل فورًا.`,
       { vendorId, reason, senderName: 'مالك المنصة' });
     await this.notifyTeamPaymentsView(v, 'subscription_suspended', 'تم تعليق نشاطكم مؤقتًا',
-      `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري.`,
+      manual
+        ? `تم تعليق نشاط «${v.nameAr}» مؤقتًا بقرار من إدارة المنصة.`
+        : `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب ${suspensionReasonAr(reason)}.`,
       { vendorId, reason, senderName: 'مالك المنصة' });
-    await this.notifyAdmins('subscription_suspended', 'تم تعليق نشاط بسبب تأخر السداد',
-      `تم تعليق نشاط «${v.nameAr}» مؤقتًا بسبب تأخر سداد الاشتراك الشهري (${reason}).`,
+    await this.notifyAdmins('subscription_suspended',
+      manual ? 'تم تعليق نشاط يدويًا' : 'تم تعليق نشاط بسبب تأخر السداد',
+      `تم تعليق نشاط «${v.nameAr}» مؤقتًا — السبب: ${suspensionReasonAr(reason)}.`,
       { vendorId, reason }, actorId ? [actorId] : []);
     return v;
   }
@@ -7041,8 +7044,10 @@ export class PeopleService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
+    titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
     const notifications = tx ? tx.mgr.getRepository(Notification) : this.notifications;
-    await notifications.save(notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    await notifications.save(notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // R4-D440: الـpush (شبكة) ونسخ المرآة (قراءة صفوف ملتزمة) لا
     // يصلحان داخل معاملة الموافقة — كانا سيحتجزون اتصالها ويرون
     // جرسًا غير ملتزم بعد. مع tx يُرحَّلان لما بعد الالتزام؛ بلا tx
@@ -7055,7 +7060,7 @@ export class PeopleService {
       const bid = data.bookingId != null ? String(data.bookingId) : '';
       const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
       try {
-        await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+        await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: _prep.url, tag });
       } catch {
         // Best-effort only: the bell row above is the durable record.
       }
@@ -7204,6 +7209,8 @@ export class PeopleService {
     // data). Owner-only powers (vendor/courier approvals, refunds,
     // tickets, ads) are still stripped for non-owners.
     const OWN_ACTION_KINDS = ['viewing_review', 'receipt_review', 'order_review', 'booking_review', 'delivery_review',
+      // R4-D446: زر «فتح» لوجهة الإشعار يخص سجل المستلم نفسه.
+      'open_destination',
       // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): التذكير يخص
       // طلب المستلم نفسه، مثل order_review — يبقى actionKind في
       // الجرس عشان زر «فتح الطلب» يظهر للعميل والتاجر والموظف.

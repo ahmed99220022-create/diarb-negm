@@ -640,7 +640,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     // «إيصال رقم undefined» for a photo-only receipt.
     const bell = await req('GET', '/notifications?limit=100', vTok);
     expect(bell.status).toBe(200);
-    const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد');
+    const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب');
     expect(note).toBeTruthy();
     expect(note.data.receiptPhotoUrl).toBe(photo);
     expect(note.bodyAr).toContain('صورة الإيصال');
@@ -679,7 +679,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(row.receiptNumber).toBe(rn);
     expect(row.receiptPhotoUrl).toBe(photo);
     const bell = await req('GET', '/notifications?limit=100', vTok);
-    const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد');
+    const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب');
     expect(note).toBeTruthy();
     expect(note.bodyAr).toContain('إيصال رقم');
     expect(note.bodyAr).toContain(rn);

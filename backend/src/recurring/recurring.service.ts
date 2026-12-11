@@ -16,6 +16,7 @@
 import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException,
 } from '@nestjs/common';
+import { prepareNotification } from '../notification-copy';
 import { InjectRepository } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository } from 'typeorm';
@@ -109,7 +110,12 @@ export class RecurringService {
 
   // إشعار جرس للعميل (نفس نمط commerce/jobs: صف Notification — بلا دفع وبلا طلب).
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data }));
+    // R4-D448/D446: نص نظيف + مرسل + وجهة في data — القناة كما هي
+    // (جرس فقط؛ إضافة push قرار منتج لا يُنفَّذ صامتًا).
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, data);
+    await this.notifications.save(this.notifications.create({
+      userId, type, titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
+    }));
   }
 
   /** تحقق من بنود سلة ضد تاجر: المنتج موجود، لنفس التاجر، ومتاح. */
