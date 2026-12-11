@@ -292,13 +292,18 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
   it('تغطية إجراءات التدقيق: كل أكواد الباكند الفعلية عربية', () => {
     // استخراج الأكواد الفعلية من الباكند كما تُكتب في سجل التدقيق:
     // action: 'x.y' + مساعدات log/audit + ternary + تعدادات القوالب
-    // الديناميكية الستة كاملة (D451 دلتا2): كل قالب action: `...`
-    // في الباكند يجب أن يكون واحدًا منها (حارس أسفل)، وقيمه
-    // القابلة للوصول من التحقق/الاتحادات/DTO مزروعة هنا كلها:
+    // الديناميكية الثمانية كاملة (D451 دلتا3): ستة قوالب action: `...`
+    // وقالبا مساعد this.log(...) في ops (verification_document.${status}
+    // وad.${status}) — كل قالب تدقيق في الباكند بأي صيغة معروفة يجب
+    // أن يكون واحدًا منها (حارس أسفل)، وقيمه القابلة للوصول من
+    // التحقق/الاتحادات/DTO مزروعة هنا كلها:
     // vendor.${status} اتحاد VendorStatus، user.${status} تحقق
     // setUserStatus (active/suspended/banned)، canReview/canAds
     // allow/deny، report.${dto.action} ‏@IsIn، courier.${status}
-    // اتحاد CourierStatus شاملًا pending_approval الكامنة.
+    // اتحاد CourierStatus شاملًا pending_approval الكامنة،
+    // verification_document.${status} اتحاد reviewDocument
+    // (approved/rejected)، ad.${status} اتحاد reviewAd
+    // (approved/rejected/stopped/banned).
     const root = path.join(__dirname);
     const codes = new Set<string>([
       'vendor.pending', 'vendor.approved', 'vendor.rejected',
@@ -309,8 +314,12 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       'report.ban', 'report.disable', 'report.dismiss',
       'courier.pending_approval', 'courier.approved',
       'courier.rejected', 'courier.suspended',
+      'verification_document.approved', 'verification_document.rejected',
+      'ad.approved', 'ad.rejected', 'ad.stopped', 'ad.banned',
     ]);
     const templates = new Set<string>();
+    const concats = new Set<string>();
+    const varActions = new Set<string>();
     const walk = (dir: string) => {
       for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, e.name);
@@ -329,29 +338,67 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
               if (m[2]) codes.add(m[2]);
             }
           }
-          // أي قالب تدقيق ديناميكي جديد بلا تعداد مزروع يفشل هنا
-          const tre = /action:\s*`([^`]+)`/g;
-          let tm: RegExpExecArray | null;
-          while ((tm = tre.exec(src))) templates.add(tm[1]);
+          // أي قالب تدقيق ديناميكي جديد بلا تعداد مزروع يفشل هنا —
+          // بكل الصيغ المعروفة (D451 دلتا3): action: `...` (بمسافة
+          // قبل النقطتين أو بدونها)، auditAction: `...`، وقالب
+          // وسيطًا ثانيًا لمساعدات this.log/audit/logExpense/
+          // logReceivablesAudit (الوسيط الثاني هو كود التدقيق؛
+          // قوالب الوسائط اللاحقة مثل resourceId ليست أكوادًا)
+          const tres = [
+            /action\s*:\s*`([^`]+)`/g,
+            /auditAction\s*:\s*`([^`]+)`/g,
+            /(?:this\.(?:log|audit|logExpense|logReceivablesAudit)|logExpense|logReceivablesAudit)\s*\(\s*[^,()]+,\s*`([^`]+)`/g,
+          ];
+          for (const tre of tres) {
+            let tm: RegExpExecArray | null;
+            while ((tm = tre.exec(src))) templates.add(tm[1]);
+          }
+          // دمج سلاسل 'x.' + y كود تدقيق: لا وجود له اليوم، وأي
+          // ظهور جديد يفشل حتى يُزرع تعداده ويُسمّى
+          const cres = [
+            /(?:action|auditAction)\s*:\s*'([a-z][\w-]*\.)'\s*\+/g,
+            /(?:this\.(?:log|audit|logExpense|logReceivablesAudit)|logExpense|logReceivablesAudit)\s*\(\s*[^,()]+,\s*'([a-z][\w-]*\.)'\s*\+/g,
+          ];
+          for (const cre of cres) {
+            let cm: RegExpExecArray | null;
+            while ((cm = cre.exec(src))) concats.add(cm[1]);
+          }
+          // كود تدقيق بمتغير action: someVar — المعروفة بالضبط
+          // أسفل (opts.auditAction قيمتاه الحرفيتان مستخرجتان،
+          // LOGIN_AUDIT_ACTION = 'user.login' مزروع، q.action
+          // فلتر استعلام وr.action تمرير قراءة لا كتابة)؛
+          // 'string' إعلان نوع في توقيعات المساعدات لا كود
+          const vre = /action\s*:\s*([A-Za-z_$][\w$.]*)\s*[,}]/g;
+          let vm: RegExpExecArray | null;
+          while ((vm = vre.exec(src))) {
+            if (vm[1] !== 'string') varActions.add(vm[1]);
+          }
         }
       }
     };
     walk(root);
-    // القوالب الديناميكية الستة المعروفة فقط — قالب سابع يعني
-    // تعدادًا جديدًا يجب زرعه أعلاه وتسميته قبل أن يمر الاختبار
+    // القوالب الديناميكية الثمانية المعروفة فقط — قالب تاسع بأي
+    // صيغة معروفة يعني تعدادًا جديدًا يجب زرعه أعلاه وتسميته
+    // قبل أن يمر الاختبار، ولا دمج سلاسل ولا متغير كود جديد
     expect([...templates].sort()).toEqual([
+      'ad.${status}',
       'courier.${status}',
       'report.${dto.action}',
       'user.${status}',
       'user.canAds.${canAds ? \'allow\' : \'deny\'}',
       'user.canReview.${canReview ? \'allow\' : \'deny\'}',
       'vendor.${status}',
+      'verification_document.${status}',
     ]);
-    // D451 دلتا2: 217 كودًا محروسًا (216 قابلًا للوصول +
-    // courier.pending_approval الكامنة) — الاستخراج الحرفي وحده
-    // كان 203، و14 كود قالب لم تكن فيه (9 بلا تسمية + user.suspended
-    // وcourier.approved/rejected/suspended بتسمية لكن بلا حارس)
-    expect(codes.size).toBeGreaterThanOrEqual(217);
+    expect([...concats]).toEqual([]);
+    expect([...varActions].sort()).toEqual([
+      'LOGIN_AUDIT_ACTION', 'opts.auditAction', 'q.action', 'r.action',
+    ]);
+    // D451 دلتا3: الكون الفعلي 223 كودًا محروسًا بالضبط (222
+    // قابلًا للوصول + courier.pending_approval الكامنة): 199 من
+    // الأنماط الحرفية + بذور/تعدادات القوالب الثمانية — منها
+    // أكواد قالبَي this.log الستة التي أغفلها عدّ دلتا2 (217)
+    expect(codes.size).toBe(223);
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);
@@ -372,7 +419,9 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       .toBe('إرسال دعوة — فريق النشاط');
     // أكواد القوالب الديناميكية التي سقطت generic في مراجعة دلتا D451
     expect(fns.actionLabelAr('user.active')).toBe('تفعيل الحساب — مستخدم');
-    expect(fns.actionLabelAr('user.banned')).toBe('حظر الحساب — مستخدم');
+    // banned فعل محايد (دلتا3): يخدم user.banned وad.banned معًا
+    // بلا تصادم — «حظر — مستخدم»/«حظر — إعلان» لا «حظر الحساب — إعلان»
+    expect(fns.actionLabelAr('user.banned')).toBe('حظر — مستخدم');
     expect(fns.actionLabelAr('user.canReview.allow'))
       .toBe('السماح بالتقييمات — مستخدم');
     expect(fns.actionLabelAr('user.canReview.deny'))
@@ -389,6 +438,34 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
       .toBe('تجاهل البلاغ دون إجراء — بلاغ');
     expect(fns.actionLabelAr('courier.pending_approval'))
       .toBe('بانتظار الاعتماد — مسؤول توصيل');
+    // أكواد قالبَي this.log في ops (دلتا3) بتسميات دقيقة
+    expect(fns.actionLabelAr('verification_document.approved'))
+      .toBe('اعتماد — مستند توثيق');
+    expect(fns.actionLabelAr('verification_document.rejected'))
+      .toBe('رفض — مستند توثيق');
+    expect(fns.actionLabelAr('ad.approved')).toBe('اعتماد — إعلان');
+    expect(fns.actionLabelAr('ad.rejected')).toBe('رفض — إعلان');
+    expect(fns.actionLabelAr('ad.stopped')).toBe('إيقاف — إعلان');
+    expect(fns.actionLabelAr('ad.banned')).toBe('حظر — إعلان');
+    // إصابات rtl-i18n التسع الخاصة بالفرع (سطر ACTION_VERB_AR)
+    // أُصلحت بصياغة مصرية: تعذّر×3 ومؤقتًا وحذف×5
+    expect(fns.actionLabelAr('booking.refund_unresolvable'))
+      .toBe('استرداد ماقدرناش نحلّه — حجز');
+    expect(fns.actionLabelAr('receipt.photo_unfetchable'))
+      .toBe('ماقدرناش نجيب صورة الإيصال — إيصال');
+    expect(fns.actionLabelAr('refund.payout_photo_unfetchable'))
+      .toBe('ماقدرناش نجيب صورة إثبات الصرف — استرداد');
+    expect(fns.actionLabelAr('vendor.activation_paused'))
+      .toBe('إيقاف التفعيل لفترة مؤقتة — نشاط');
+    expect(fns.actionLabelAr('product.deleted')).toBe('مسح — منتج');
+    expect(fns.actionLabelAr('expense.category_deleted'))
+      .toBe('مسح فئة — مصروف');
+    expect(fns.actionLabelAr('admin.reset_deleted'))
+      .toBe('مسح بيانات إعادة التعيين — إدارة المنصة');
+    expect(fns.actionLabelAr('admin.storage_deleted'))
+      .toBe('مسح ملف من التخزين — إدارة المنصة');
+    expect(fns.actionLabelAr('budget.recurring_rule_deleted'))
+      .toBe('مسح قاعدة مصروف متكرر — ميزانية');
     // المجهول وحده يبقى generic آمنًا بلا كود خام
     expect(fns.actionLabelAr('future.thing')).toBe('إجراء مسجل');
     expect(fns.statusLabelAr('receipt_submitted')).toBe('تم إرسال الإيصال');
