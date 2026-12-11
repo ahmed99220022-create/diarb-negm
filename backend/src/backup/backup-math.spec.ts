@@ -22,6 +22,11 @@ describe('backup — Cairo time', () => {
     // postgres-date يرجع عمود date كائن Date؛ String().slice كان
     // «Fri Dec 11» فبانر «مفيش نسخة ليلية جاهزة» ظهر رغم الجاهزة.
     expect(nightlyDateKey(new Date('2026-12-11T00:00:00Z'))).toBe('2026-12-11');
+    // الحالة الحقيقية: TZ=Africa/Cairo فعمود date يعود منتصف ليل
+    // القاهرة المحلي (2026-12-10T22:00Z) — getUTCDate كان يرجع أمس
+    // فبقي البانر ظاهرًا بعد إصلاح UTC (تحقق حي 22:37).
+    expect(nightlyDateKey(new Date(2026, 11, 11))).toBe('2026-12-11');
+    expect(nightlyDateKey(new Date('2026-12-10T22:00:00Z'))).toBe('2026-12-11');
     expect(nightlyDateKey('2026-12-11')).toBe('2026-12-11');
     expect(nightlyDateKey('2026-12-11T00:00:00.000Z')).toBe('2026-12-11');
     expect(nightlyDateKey(null)).toBeNull();

@@ -52,15 +52,18 @@ export function cairoParts(now: Date): CairoParts {
 }
 
 /** مفتاح تاريخ الليلة YYYY-MM-DD من قيمة عمود date كما تعود من
- *  pg: كائن Date عند منتصف ليل UTC (postgres-date) أو نص ISO.
+ *  pg: كائن Date عند منتصف الليل المحلي (postgres-date) أو نص ISO.
  *  عيب حي 2026-12-11: String(Date).slice(0,10) = «Fri Dec 11»
  *  فلا يطابق تاريخ اليوم أبدًا ويظهر بانر «مفيش نسخة ليلية جاهزة»
- *  رغم وجود نسخة جاهزة في القائمة. */
+ *  رغم وجود نسخة جاهزة في القائمة. وبقي البانر بعد إصلاح UTC:
+ *  الخادم TZ=Africa/Cairo (main.ts) فمنتصف ليل القاهرة =
+ *  22:00 UTC في اليوم السابق، وgetUTCDate يرجع أمس. الحل:
+ *  تاريخ القاهرة نفسه من اللحظة — يصح لمنتصف ليل القاهرة
+ *  (00:00 قاهرة = نفس اليوم) ولمنتصف ليل UTC (02:00 قاهرة). */
 export function nightlyDateKey(value: unknown): string | null {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) return null;
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`;
+    return cairoParts(value).date;
   }
   if (typeof value === 'string') {
     const m = value.match(/^\d{4}-\d{2}-\d{2}/);
