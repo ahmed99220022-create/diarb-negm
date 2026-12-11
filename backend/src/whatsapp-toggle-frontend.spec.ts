@@ -30,7 +30,12 @@ describe('WhatsApp toggle — frontend pins', () => {
   });
 
   it('تفعيل بلا ربط يفتح صفحة التفعيل في تبويب جديد', () => {
-    expect(HTML).toContain("window.open(res.activationUrl, '_blank')");
+    // R4-D428: dynamic URLs open only through openSafeUrl (https
+    // allowlist + noopener,noreferrer); a refused URL shows an honest
+    // toast instead of opening anything.
+    expect(HTML).toContain('openSafeUrl(res.activationUrl)');
+    expect(HTML).not.toContain("window.open(res.activationUrl");
+    expect(HTML).toContain('رابط التفعيل اللي رجع من المنصة غير صالح');
     expect(HTML).toContain('needsConnection');
   });
 

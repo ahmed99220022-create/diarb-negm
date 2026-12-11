@@ -31,7 +31,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="light dark" />
-    <link rel="icon" href="data:," />
+    <link rel="icon" type="image/png" sizes="48x48" href="./favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <!-- R55 — PWA manifest (needed for Add to Home Screen, which is
          the only way iPhone/iPad can receive web push, iOS 16.4+).
          Relative href so it resolves under /diarb-negm/ on Pages. -->
@@ -735,46 +736,18 @@ var BIZ_SEED = [
   ['b-nws1','أخبار ديرب نجم','news','أونلاين',4.3,'—','على مدار الساعة','أخبار المدينة والقرى التابعة من مصادر معتمدة إداريًا قبل النشر.'],
   ['b-nws2','فعاليات ومناسبات الشرقية','news','أونلاين',4.2,'—','على مدار الساعة','فعاليات رياضية وثقافية ومبادرات مجتمعية في ديرب نجم والشرقية.']
 ];
-/* ---- Product photos (Ahmed 2026-11-25 20:11): every product shows a photo that
-   matches the item itself (not a generic category icon). Stable public URLs
-   (Unsplash + one Wikimedia Commons knafeh photo), all verified live (HTTP 200);
-   10 of them were visually checked pixel-by-pixel. Two candidates were REJECTED
-   after the visual check (a rose photo for sugar, cleaning products for cough
-   syrup) and replaced. If a photo ever fails to load, prodCard falls back to
-   the category icon. md8 reuses p15's image (both are pills) — see QA report. */
-var IMG_U = 'https://images.unsplash.com/';
-var PROD_IMG = {
-  p1: IMG_U+'photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=640&q=70',
-  p2: IMG_U+'photo-1512058564366-18510be2db19?auto=format&fit=crop&w=640&q=70',
-  p3: IMG_U+'photo-1547592180-85f173990554?auto=format&fit=crop&w=640&q=70',
-  p4: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/c/c8/K%C3%BCnefe.jpg/500px-K%C3%BCnefe.jpg',
-  p5: IMG_U+'photo-1600271886742-f049cd451bba?auto=format&fit=crop&w=640&q=70',
-  p6: IMG_U+'photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=640&q=70',
-  p7: IMG_U+'photo-1474979266404-7eaacbcd87c5?auto=format&fit=crop&w=640&q=70',
-  p8: IMG_U+'photo-1586201375761-83865001e31c?auto=format&fit=crop&w=640&q=70',
-  p9: IMG_U+'photo-1610725664285-7c57e6eeac3f?auto=format&fit=crop&w=640&q=70',
-  p10: IMG_U+'photo-1592924357228-91a4daadcfea?auto=format&fit=crop&w=640&q=70',
-  p11: IMG_U+'photo-1445205170230-053b83016050?auto=format&fit=crop&w=640&q=70',
-  p12: IMG_U+'photo-1441986300917-64674bd600d8?auto=format&fit=crop&w=640&q=70',
-  p13: IMG_U+'photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=640&q=70',
-  p19: IMG_U+'photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=640&q=70',
-  p21: IMG_U+'photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70',
-  p22: IMG_U+'photo-1511707171634-5f897ff02aa9?auto=format&fit=crop&w=640&q=70',
-  p14: IMG_U+'photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=640&q=70',
-  p20: IMG_U+'photo-1583863788434-e58a36330cf0?auto=format&fit=crop&w=640&q=70',
-  p15: IMG_U+'photo-1471864190281-a93a3070b6de?auto=format&fit=crop&w=640&q=70',
-  p16: IMG_U+'photo-1556228720-195a672e8a03?auto=format&fit=crop&w=640&q=70',
-  p17: IMG_U+'photo-1529900748604-07564a03e7a6?auto=format&fit=crop&w=640&q=70',
-  p18: IMG_U+'photo-1522778119026-d647f0596c20?auto=format&fit=crop&w=640&q=70'
-};
-var BIZ_SEED_IMG = {
-  'b-food1': PROD_IMG['p1'], 'b-gro1': PROD_IMG['p7'], 'b-gro2': PROD_IMG['p10'],
-  'b-fash1': PROD_IMG['p12'], 'b-mob1': PROD_IMG['p21'], 'b-mob2': PROD_IMG['p22'],
-  'b-pha1': PROD_IMG['p15'], 'b-sports1': PROD_IMG['p17'],
-  'b-shp1': 'https://images.pexels.com/photos/26736140/pexels-photo-26736140/free-photo-of-black-elegant-leather-handbag-against-white-background.jpeg?auto=compress&w=1260&h=750&dpr=1',
-  'b-shp2': 'https://upload.wikimedia.org/wikipedia/commons/thumb/b/b3/Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg/960px-Bottle_of_L%27Aimant_perfume_-_Coty_-1927-1.jpg',
-  'b-car1': 'https://upload.wikimedia.org/wikipedia/commons/thumb/5/52/2019_Hyundai_Elantra_Sedan.jpg/960px-2019_Hyundai_Elantra_Sedan.jpg'
-};
+/* ---- R4-D430: seed photos are LOCAL only. The old Unsplash/Pexels/
+   Wikimedia hotlink maps (PROD_IMG/BIZ_SEED_IMG) were removed: a hotlink
+   can break or need licence attribution, and these maps fed local
+   seed/migration paths that could reach live data. Seed products now
+   fall back to the locally generated default image / category icon
+   (defaultProductImg / __prodFallback) and seed businesses show no
+   photo until a real upload exists. NOTE: backend seed rows may still
+   carry hotlink imageUrls from before — those render through the
+   onerror fallback below and need a separate backend/licence decision;
+   no NEW hotlink is introduced from the frontend. */
+var PROD_IMG = {};
+var BIZ_SEED_IMG = {};
 var PROD_SEED = [
   /* vendor's own products (b-food1) */
   ['p1','b-food1','مشويات مشكلة (1 كجم)',250,300,'كباب وكفتة وريش على الفحم مع أرز بسمتي وسلطات.',12,'#a35a10','food',148],
@@ -2211,6 +2184,50 @@ function actAsBarHTML(){
    وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+/* R4-D428 — scheme allowlist for every dynamic (server/user) URL.
+   esc() only escapes HTML; a poisoned javascript:/data:text/html/http:
+   value stayed clickable. safeUrl returns '' for anything not allowed:
+   - external links: https:// only (Google Maps/billing/activation/wa.me)
+   - tel: only with {tel:true} and a plain digit number
+   - receipt/prescription/CV-style images: {image:true} also allows
+     data:image/(png|jpeg|webp|gif) (legacy base64 rows) — never SVG
+     (a navigated data:image/svg+xml can run script)
+   - <img src>: {img:true} additionally allows data:image/svg+xml
+     (the locally generated default product image; SVG in <img> cannot
+     run script) and same-origin relative paths
+   Callers must treat '' as "no link" (hide it / fall back), never render
+   an empty href that reloads the page. */
+function safeUrl(u, opts){
+  opts = opts || {};
+  var v = String(u == null ? '' : u).trim();
+  if(!v) return '';
+  if(/^https:\/\/[^\s"'<>]+$/i.test(v)) return v;
+  if(opts.tel && /^tel:\+?[0-9]{3,15}$/.test(v)) return v;
+  if((opts.image || opts.img) && /^data:image\/(png|jpe?g|webp|gif);/i.test(v)) return v;
+  if(opts.img && /^data:image\/svg\+xml;/i.test(v)) return v;
+  if(opts.img && /^\/(?!\/)[^\s"'<>]*$/.test(v)) return v;
+  return '';
+}
+function safeHref(u, opts){ return esc(safeUrl(u, opts)); }
+/* R4-D428: the only window.open route for dynamic URLs — allowlist +
+   explicit noopener,noreferrer (window.open without features is weaker
+   than a _blank link in older engines). Returns false when refused. */
+function openSafeUrl(u, opts){
+  var v = safeUrl(u, opts);
+  if(!v) return false;
+  window.open(v, '_blank', 'noopener,noreferrer');
+  return true;
+}
+/* R4-D430: shared broken-image fallback for dynamic <img> (was prodCard
+   only). One-shot: clears onerror first so a failing fallback can never
+   loop, then hides the element (cards keep their icon/band layout). */
+window.__imgFallback = function(el){
+  if(!el || el.__dnImgFb) return;
+  el.__dnImgFb = 1;
+  el.onerror = null;
+  el.removeAttribute('src');
+  el.style.display = 'none';
+};
 function ltr(x){ return '<bdi dir="ltr">'+esc(x)+'</bdi>'; }
 /* F32 RTL: isolate LTR tokens (order/refund/booking codes, phones, emails)
    inside Arabic sentences with Unicode isolates (U+2066 LRI … U+2069 PDI)
@@ -2901,7 +2918,7 @@ function bizCard(b){
   var _star = '<button title="'+(_fav?'إزالة من المفضلة':'إضافة إلى المفضلة')+'" onclick="toggleFavVendor(\''+b.id+'\')" style="position:absolute;top:8px;inset-inline-end:8px;border:0;background:transparent;font-size:1.3rem;cursor:pointer;z-index:2;text-shadow:0 1px 4px rgba(0,0,0,.45);color:'+(_fav?'#ffd34d':'rgba(255,255,255,.9)')+'">'+(_fav?'★':'☆')+'</button>';
   return '<article class="card biz-card" style="cursor:pointer;position:relative" onclick="if(event.target.closest(\'button\')||event.target.closest(\'a\'))return;goBiz(\''+b.id+'\')">'
     + _star
-    + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '')
+    + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
     + '<div class="biz-band" style="background:linear-gradient(140deg,'+b.colorFor+','+ shade(b.colorFor) +')">'
     + trustBadgeHTML(b.id)
     + '<span class="bic">'+icon(c?c.icon:'store')+'</span><b>'+(_t ? esc(_t)+' ' : '')+esc(b.name)+'</b></div>'
@@ -2979,7 +2996,7 @@ function renderMapPage(){
   h += '<div class="panel-head"><h1>الأماكن والمناطق</h1></div>'
      + '<p class="muted" style="margin-top:0">مناطق تغطية ' + esc(cityName()) + ' وقراها ورسوم التوصيل فيها — والمواقع الحقيقية على جوجل مابس من صفحة كل نشاط والقائمة أسفله.</p>';
   h += '<div class="notice notice-gold" style="margin-bottom:14px">' + icon('info') + '<span><b>الموقع الحقيقي:</b> زر «الموقع في جوجل مابس» في صفحة كل نشاط وفي القائمة أسفله يفتح جوجل مابس نفسه على طول (التطبيق على الموبايل أو الموقع) — بروابط خارجية رسمية لا تحتاج أي مفتاح API ولا بطاقة: بالإحداثيات إن سجّلها النشاط، وإلا بحثًا باسمه ومنطقته.</span></div>'
-     + '<div style="margin-bottom:14px"><a class="btn btn-green" href="' + esc(cityCenterMapsUrl()) + '" target="_blank" rel="noopener">' + icon('pin') + ' افتح مركز ' + esc(cityName()) + ' في جوجل مابس</a></div>';
+     + '<div style="margin-bottom:14px"><a class="btn btn-green" href="' + safeHref(cityCenterMapsUrl()) + '" target="_blank" rel="noopener noreferrer">' + icon('pin') + ' افتح مركز ' + esc(cityName()) + ' في جوجل مابس</a></div>';
   /* منتقي منطقة المستخدم (مرجع «الأقرب») + فلتر القسم */
   h += '<section class="card form-card" style="margin-bottom:14px"><div class="grid" style="grid-template-columns:1fr 1fr;gap:10px">'
      + '<div class="field"><label for="map-origin">منطقتي (مرجع «الأقرب»)</label><select id="map-origin" onchange="mapOrigin=this.value;render()">'
@@ -3022,7 +3039,7 @@ function renderMapPage(){
     h += '<div class="grid biz-grid">';
     list.forEach(function(b){
       var z = bizZoneId(b);
-      h += '<article class="card biz-card">' + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-body">'
+      h += '<article class="card biz-card">' + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-body">'
         + '<b>' + esc(b.name) + '</b>' + openNowBadgeHTML(b)
         + '<div class="biz-meta"><span>' + icon('pin') + esc(b.area) + '</span></div>'
         + '<div class="biz-meta"><span>المنطقة: ' + esc(z ? zoneName(z) : 'غير محددة من اسم المكان') + '</span>'
@@ -3425,8 +3442,8 @@ function locationUrl(b){
 }
 function locationLinkHTML(b){
   /* Zone-to-zone (2026-12-08): رابط اتجاهات جوجل المسجَّل للنشاط الأول (directionsUrl من الخادم) — وإلا رابط بحث جوجل مابس كما قبل. */
-  if(b && b.directionsUrl) return '<a class="btn btn-green btn-sm" href="' + esc(b.directionsUrl) + '" target="_blank" rel="noopener">' + icon('pin') + ' اتجاهات الوصول (جوجل مابس)</a>';
-  return '<a class="btn btn-green btn-sm" href="' + esc(locationUrl(b)) + '" target="_blank" rel="noopener">' + icon('pin') + ' الموقع في جوجل مابس</a>';
+  if(b && safeUrl(b.directionsUrl)) return '<a class="btn btn-green btn-sm" href="' + safeHref(b.directionsUrl) + '" target="_blank" rel="noopener noreferrer">' + icon('pin') + ' اتجاهات الوصول (جوجل مابس)</a>';
+  return '<a class="btn btn-green btn-sm" href="' + safeHref(locationUrl(b)) + '" target="_blank" rel="noopener noreferrer">' + icon('pin') + ' الموقع في جوجل مابس</a>';
 }
 /* رابط فتح مركز المدينة في جوجل مابس بإحداثياته الحقيقية من إعدادات المدينة */
 function cityCenterMapsUrl(){
@@ -5068,7 +5085,7 @@ function renderAffectedBookings(bizId, res){
     h += '<div class="card row-card"><div class="grow">'
       + '<label class="small" style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="vh-aff-check" data-idx="'+i+'" style="width:17px;height:17px" /> <b class="t">'+esc(it.kindAr || (it.kind === 'viewing' ? 'معاينة' : 'حجز'))+' — '+esc(it.resourceName || '')+'</b></label>'
       + ' <span class="small muted">'+esc(num)+'</span><br />'
-      + '<span>العميل: <b>'+esc(it.customerName || '—')+'</b>'+(it.customerPhone ? ' — <a href="tel:'+esc(it.customerPhone)+'">'+esc(it.customerPhone)+'</a>' : '')+'</span><br />'
+      + '<span>العميل: <b>'+esc(it.customerName || '—')+'</b>'+(it.customerPhone ? ' — <a href="'+safeHref('tel:'+String(it.customerPhone).replace(/[^0-9+]/g,''),{tel:true})+'">'+esc(it.customerPhone)+'</a>' : '')+'</span><br />'
       + '<span class="small muted">المعاد القديم: '+esc(it.date || '')+' '+esc(tm)+(it.totalPrice != null ? ' — الإجمالي: '+egp(Number(it.totalPrice)||0) : '')+' — الحالة: '+esc(it.status || '')+'</span>'
       + '<div class="form-grid" style="margin-top:8px"><div class="field"><label for="vh-aff-date-'+i+'">التاريخ الجديد</label><input id="vh-aff-date-'+i+'" type="date" value="'+esc(it.date || '')+'" /></div>'
       + '<div class="field"><label for="vh-aff-time-'+i+'">الوقت الجديد</label><input id="vh-aff-time-'+i+'" type="time" value="'+esc(it.startTime || '')+'" /></div></div>'
@@ -6455,7 +6472,7 @@ function vendorProducts(b){
   if(_vfin.data && _vfin.data.byProduct) _vfin.data.byProduct.forEach(function(r){ if(r && r.id) _soldByProduct[r.id] = Number(r.sold || 0); });
   prods.forEach(function(p){
     var _sold = (_vfin.data && Object.prototype.hasOwnProperty.call(_soldByProduct, p.id)) ? _soldByProduct[p.id] : null;
-    h += '<div class="card row-card"><img src="'+esc(p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : ''))+'" alt="'+esc(p.name)+'" style="width:46px;height:46px;object-fit:cover;border-radius:10px;flex:none" />'
+    h += '<div class="card row-card"><img src="'+safeHref(p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : ''),{img:true})+'" alt="'+esc(p.name)+'" style="width:46px;height:46px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'
       + '<div class="grow"><b class="t">'+esc(p.name)+'</b> '+(p.kind==='service' ? '<span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+(p.active===false?'<span class="pill pill-off">موقوف — مخفي عن المستخدمين</span>':(typeof reviewPill==='function'?reviewPill(p):'<span class="pill pill-paid">ظاهر للمستخدمين</span>'))+'<br />'
       + '<span class="price">'+egp(p.price)+'</span>'+(p.oldPrice?' <span class="old-price">'+egp(p.oldPrice)+'</span>':'')
       + ' <span class="muted small">— '+(isOpenQty(p) ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+' — مبيعات سابقة: '+(_sold === null ? (_vfin.loading ? 'جاري تحميل…' : '—') : fmt(_sold))+'</span><br />'
@@ -6519,7 +6536,7 @@ function vendorOrders(myOrders){
   h += '<div class="grid" id="w45-vendor-ord-grid" style="gap:10px">';
   myOrders.forEach(function(o){
     h += '<div class="card row-card"><div class="grow"><b class="t">طلب '+esc(o.no||'')+' — '+esc(w4TitledCustomerName(o)||'صاحب الطلب')+'</b> '+orderPill(o.status)+'<br />'
-      + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(o.receiptPhotoUrl ? ' — <a href="'+esc(o.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+'</span><br />'
+      + '<span class="small muted">'+esc(bizOf(o.biz)?bizOf(o.biz).name:'')+w3OrderPhonesHTML(o)+(o.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b>' : '')+(safeUrl(o.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(o.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+'</span><br />'
       + '<span>'+esc(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
       + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
@@ -7067,7 +7084,7 @@ function waEnable(){
       window.__waBusy = false;
       if(typeof W4 !== 'undefined' && W4) W4.waStatus = res;
       if(res && res.needsConnection && res.activationUrl){
-        window.open(res.activationUrl, '_blank');
+        if(!openSafeUrl(res.activationUrl)){ toast('رابط التفعيل اللي رجع من المنصة غير صالح — حاول تاني أو تواصل مع الدعم.', true); try{ render(); }catch(e){} return; }
         toast('الربط مع Meta لسه متعملش — اتفتحت صفحة التفعيل جاهزة على التأكيد. بعد ما تخلص الربط اضغط «تحقق من الربط» وبعدها «تفعيل».');
       } else {
         toast('تم تفعيل تنبيهات واتساب — رسايل المعاملات هتوصل للمعنيين على واتساب.');
@@ -7134,7 +7151,7 @@ function waCheckConnection(){
 function waOpenActivation(){
   var u = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.activationUrl) ? W4.waStatus.activationUrl : '';
   if(!u){ toast('مفيش صفحة تفعيل متاحة دلوقتي.', true); return; }
-  window.open(u, '_blank');
+  if(!openSafeUrl(u)) toast('رابط التفعيل غير صالح — حاول تاني أو تواصل مع الدعم.', true);
 }
 function waCopyWebhook(){
   var u = (typeof W4 !== 'undefined' && W4 && W4.waStatus && W4.waStatus.webhookUrl) ? W4.waStatus.webhookUrl : '';
@@ -7410,7 +7427,7 @@ function adminMerchants(){
     + '<div class="field"><label for="mf-cat">القسم *</label><select id="mf-cat">'+vendorCatOptions('')+'</select>'+classifiedAdHintHTML(false)+'</div>'
     + '<div class="field"><label for="mf-phone">رقم الهاتف *</label><input id="mf-phone" required placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-area">المنطقة</label><input id="mf-area" placeholder="وسط البلد" value="وسط البلد" /></div>'
-    + '<div class="field"><label>موقع النشاط (GPS) *</label><div class="small muted" style="margin-bottom:6px">إحداثيات النشاط إجبارية — رسوم التوصيل تُحسب منها، والعميل يوصله رابط الاتجاهات. حدّدها من GPS أو اكتبها بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="mf-lat">خط العرض (Latitude)</label><input id="mf-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" /></div><div class="field"><label for="mf-lng">خط الطول (Longitude)</label><input id="mf-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'mf-lat\',\'mf-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
+    + '<div class="field"><label>موقع النشاط (GPS) *</label><div class="small muted" style="margin-bottom:6px">إحداثيات النشاط إجبارية — رسوم التوصيل تُحسب منها، والعميل يوصله رابط الاتجاهات. حدّدها من GPS أو اكتبها بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="mf-lat">خط العرض (Latitude)</label><input id="mf-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" /></div><div class="field"><label for="mf-lng">خط الطول (Longitude)</label><input id="mf-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'mf-lat\',\'mf-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a></div></div>'
     + '<div class="field"><label for="mf-bank">رقم الحساب البنكي (اختياري — بيانات الدفع المباشر)</label><input id="mf-bank" dir="ltr" placeholder="رقم الحساب البنكي لصاحب النشاط" /></div>'
     + '<div class="field"><label for="mf-bankname">اسم البنك (اختياري — مع رقم الحساب البنكي)</label><input id="mf-bankname" placeholder="مثال: البنك الأهلي المصري" /></div>'
     + '<div class="field"><label for="mf-vodafone">فودافون كاش (اختياري)</label><input id="mf-vodafone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
@@ -7753,16 +7770,16 @@ function setMonthsActive(bizId, months){
   saveState(); render();
   toast('تم تحديث مدة نشاط «'+b.name+'» إلى '+m+' شهر.');
 }
-/* صاحب النشاط يرسل مستندًا للمراجعة (من لوحته) — بلا أي بيانات حساسة جديدة، الاسم بس */
+/* R4-D427: رفع مستند التوثيق غير متاح دلوقتي — بصدق، بلا نجاح كاذب.
+   العقد الحالي لا يدعم رفعًا آمنًا: POST /uploads/photo يقبل صورًا فقط
+   (jpeg/png/webp ≤5MB) ويضعها في دلو Supabase عام (public) برابط عام،
+   ومستندات التوثيق (بطاقة/سجل تجاري) حسّاسة لا يجوز وضعها برابط عام؛
+   وPOST /badges/.../documents يقبل fileUrl نصيًا بلا أي تحقق. القديم
+   كان يرسل رابطًا وهميًا ويقول «اتبعت للمراجعة» ولا ملف عند الإدارة.
+   لحد ما يتوفر رفع خاص (دلو خاص + رابط موقّع + تحقق نوع/حجم خادميًا)
+   لا نطلب مستندًا ولا ندّعي إرساله؛ طلب الشارة نفسه لا ينكسر. */
 function submitVendorDoc(){
-  var name = (document.getElementById('trust-doc-name')||{value:''}).value.trim();
-  if(!name){ toast('اكتب اسم المستند الأول (مثال: السجل التجاري).', true); return; }
-  var t = trustOf(VENDOR_BIZ);
-  t.docs.unshift({id:'doc'+Date.now(), name:name, status:'pending', reason:'', time: nowStr()});
-  t.history.unshift({date: nowStr(), action:'doc-submit', by: 'صاحب النشاط', note:'أرسل مستند «'+name+'» للمراجعة.'});
-  addLog('أرسل صاحب النشاط «'+(bizOf(VENDOR_BIZ)||{}).name+'» مستند «'+name+'» لمراجعة الإدارة.');
-  saveState(); render();
-  toast('اتبعت المستند «'+name+'» إلى الإدارة للمراجعة — هتظهر نتيجته هنا.');
+  toast('رفع مستندات التوثيق غير متاح دلوقتي، ومش مطلوب منك تبعت أي مستند. هنعلن هنا أول ما تتوفر طريقة رفع آمنة.', true);
 }
 /* الإدارة تراجع مستندًا: اعتماد أو رفض مع سبب إلزامي عند الرفض */
 function reviewVendorDoc(bizId, docId, approve){
@@ -7814,15 +7831,14 @@ function vendorTrustBoxHTML(b){
   var def = TRUST_BADGES[t.badge];
   var pendingDocs = t.docs.filter(function(d){ return d.status==='pending'; }).length;
   var h = '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">توثيق نشاطي ' + trustBadgeHTML(b.id) + ' </h3>'
-    + '<p class="small muted" style="margin:0 0 10px">الشارات تُمنح من الإدارة بعد استيفاء معايير التحقق بس — <b>لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان</b>. أكمل المعايير أدناه وأرسل مستنداتك للمراجعة.</p>'
+    + '<p class="small muted" style="margin:0 0 10px">الشارات تُمنح من الإدارة بعد استيفاء معايير التحقق بس — <b>لا تُمنح أي شارة مقابل دفع اشتراك أو إعلان</b>. أكمل المعايير أدناه.</p>'
     + '<div class="kv"><span>شارتك الحالية</span><b>'+esc(def.label)+'</b></div>'
     + '<div class="kv"><span>الهاتف موثَّق</span><b>'+(t.criteria.phoneVerified ? 'نعم ✓' : 'لا — اطلب من الإدارة توثيقه بعد التحقق')+'</b></div>'
     + '<div class="kv"><span>بيانات النشاط مكتملة</span><b>'+(trustDocsComplete(b) ? 'نعم ✓' : 'لا — أكمل الوصف وساعات العمل وطريقة دفع على طول واحدة على الأقل')+'</b></div>'
-    + '<div class="kv"><span>المستندات معتمَدة</span><b>'+(t.criteria.docsApproved ? 'نعم ✓' : (pendingDocs ? pendingDocs+' مستند قيد المراجعة' : 'لا — أرسل مستندًا أدناه'))+'</b></div>'
+    + '<div class="kv"><span>المستندات معتمَدة</span><b>'+(t.criteria.docsApproved ? 'نعم ✓' : (pendingDocs ? pendingDocs+' مستند قيد المراجعة' : 'لا — رفع المستندات غير متاح دلوقتي'))+'</b></div>'
     + '<div class="kv"><span>شكاوى مفتوحة على نشاطك</span><b>'+trustOpenComplaints(b.id)+'</b></div>'
     + '<div class="kv"><span>مدة النشاط</span><b>'+(t.criteria.monthsActive||0)+' شهر</b></div>'
-    + '<div class="form-grid" style="margin-top:10px"><div class="field"><label for="trust-doc-name">اسم المستند الذي تريد إرساله للمراجعة</label><input id="trust-doc-name" placeholder="مثال: السجل التجاري" /></div></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="submitVendorDoc()">إرسال المستند للمراجعة</button></div>';
+    + '<div class="notice notice-gold" style="margin-top:10px">'+icon('info')+'<span><b>رفع مستندات التوثيق غير متاح دلوقتي</b> — مش مطلوب منك تبعت أي مستند (بطاقة أو سجل تجاري) من هنا، ومفيش حاجة هتتبعت للإدارة من الصفحة دي. أول ما تتوفر طريقة رفع آمنة هنعلن عنها هنا.</span></div>';
   if(t.docs.length){
     h += '<div class="sec-head" style="margin-top:12px"><h2>مستنداتي</h2><span class="line"></span></div>'
       + t.docs.map(function(d){ return '<div class="kv"><span>'+esc(d.name)+' — '+esc(d.time)+'</span><b>'+({pending:'قيد المراجعة', approved:'معتمَد ✓', rejected:'مرفوض'})[d.status]+(d.reason ? ' — '+esc(d.reason) : '')+'</b></div>'; }).join('');
@@ -8848,7 +8864,7 @@ function w8RefundRowHTML(r, who){
     /* Refund loop — حالة الدفع: بانتظار دفع التاجر / بانتظار تأكيد
        العميل / نزاع — نص واحد موحّد في كل شاشة. */
     + (r.payoutState ? '<br /><span class="small">'+esc(w8PayoutStateText(r.payoutState))+'</span>' : '')
-    + (r.proofSubmittedAt ? '<br /><span class="small">إثبات تحويل التاجر: '+(r.receiptNumber ? 'رقم الإيصال <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.payoutMethod ? ' — عبر '+esc(methodLabel(r.payoutMethod)) : '')+(r.proofImageUrl ? ' — <a href="'+esc(r.proofImageUrl)+'" target="_blank" rel="noopener">صورة الإثبات</a>' : '')+(r.proofNote ? ' — '+esc(r.proofNote) : '')+' — أُرفق: '+esc(w3FmtCairo(r.proofSubmittedAt))+'</span>' : '')
+    + (r.proofSubmittedAt ? '<br /><span class="small">إثبات تحويل التاجر: '+(r.receiptNumber ? 'رقم الإيصال <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.payoutMethod ? ' — عبر '+esc(methodLabel(r.payoutMethod)) : '')+(safeUrl(r.proofImageUrl,{image:true}) ? ' — <a href="'+safeHref(r.proofImageUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإثبات</a>' : '')+(r.proofNote ? ' — '+esc(r.proofNote) : '')+' — أُرفق: '+esc(w3FmtCairo(r.proofSubmittedAt))+'</span>' : '')
     /* S4b (G4, fix-s4-n1) — the refund destination is PINNED to the
        original payment: show the method + reference on every refund
        row (owner, vendor, customer). No pin (null) = the original
@@ -8856,7 +8872,7 @@ function w8RefundRowHTML(r, who){
     + (r.refundDestination ? '<br /><span class="small">يُرد على نفس وسيلة الدفع الأصلية: <b>'+esc(methodLabel(r.refundDestination.method))+'</b>'+(r.refundDestination.reference ? ' — المرجع <b dir="ltr">'+esc(r.refundDestination.reference)+'</b>' : '')+'</span>' : '')
     + (r.reason ? '<br /><span class="small muted">سبب المستخدم: '+esc(r.reason)+'</span>' : '')
     + (r.status==='rejected' ? '<br /><span class="small">سبب الرفض من الإدارة: <b>'+esc(r.rejectReason||'—')+'</b></span>' : '')
-    + (r.proofImageUrl ? '<br /><span class="small">إثبات الدفع كاش: <a href="'+esc(r.proofImageUrl)+'" target="_blank" rel="noopener">عرض الصورة</a>'+(r.proofNote ? ' — '+esc(r.proofNote) : '')+'</span>' : '')
+    + (safeUrl(r.proofImageUrl,{image:true}) ? '<br /><span class="small">إثبات الدفع كاش: <a href="'+safeHref(r.proofImageUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">عرض الصورة</a>'+(r.proofNote ? ' — '+esc(r.proofNote) : '')+'</span>' : '')
     + (r.cashHold ? '<br /><span class="small"><b>المبلغ محجوز للدفع كاش</b> — ماينفعش صرفه في طلب آخر حتى تُرفق الإثبات أو تلغي الحجز.</span>' : '')
     + '</div>';
   var acts = '';
@@ -9233,7 +9249,7 @@ function adminPendingReceipts(){
       var srvId = (r.kind==='order' ? r.orderId : r.bookingId) || '';
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
         + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-        + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+        + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
         /* R64: مسح الإيصال — التبويب payments لا __owner__، فالزر خلف
            بوابة مالك inline والمعالج يفحص المالك الأول. معرّف الإيصال
            r.id (صف GET /payments/pending-receipts) لا معرّف الطلب. */
@@ -9752,7 +9768,7 @@ function w3CourierLivePositionHTML(d){
     var fresh = mins != null && mins < 10;
     var ago = mins == null ? '' : (mins === 0 ? ' — آخر تحديث: الآن' : (mins < 60 ? ' — آخر تحديث: منذ ' + mins + ' دقيقة' : ' — آخر تحديث: منذ أكثر من ساعة'));
     return '<div class="notice ' + (fresh ? 'notice-green' : 'notice-gold') + '" style="margin-top:10px">' + icon('pin') + '<span><b>الموقع الحي لمسؤول التوصيل' + (fresh ? '' : ' (قد يكون غير محدّث)') + ':</b> '
-      + '<a href="https://www.google.com/maps/search/?api=1&query=' + d.courierLat + ',' + d.courierLng + '" target="_blank" rel="noopener">افتح موقعه الآن في جوجل مابس</a>'
+      + '<a href="https://www.google.com/maps/search/?api=1&query=' + d.courierLat + ',' + d.courierLng + '" target="_blank" rel="noopener noreferrer">افتح موقعه الآن في جوجل مابس</a>'
       + esc(ago) + '</span></div>';
   }
   return '<div class="notice notice-gold" style="margin-top:10px">'+icon('pin')+'<span>مسؤول التوصيل لم يشارك موقعه الحي بعد — بيظهر موقعه هنا أول ما يشاركه (الموقع مطلوب طول فترة التوصيل).</span></div>';
@@ -10037,7 +10053,7 @@ function vendorPaymentsTab(b){
     var label = (r.kind==='order' ? 'طلب ' : 'حجز ') + (r.orderNumber||r.bookingNumber||'');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
       + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
       + (mir ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">لم يصلني الدفع</button></div>'
              : '<div class="row-actions"><span class="small muted">جاري تحميل بيانات الطلب/الحجز…</span></div>')
       + '</div>';
@@ -12408,7 +12424,7 @@ function medResultsHTML(){
     var h = '<div class="grid" style="gap:9px">';
     list.forEach(function(m){
       var b = bizOf(m.biz);
-      h += '<div class="card row-card">' + (m.img ? '<img src="'+esc(m.img)+'" alt="'+esc(m.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
+      h += '<div class="card row-card">' + (m.img ? '<img src="'+safeHref(m.img,{img:true})+'" alt="'+esc(m.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />' : '') + '<div class="grow"><b class="t">'+esc(m.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — '+esc(b?b.area:'')+'</span><br /><span class="muted small">السعر: </span><b class="price">'+egp(m.price)+'</b> — التوافر: '+(m.avail ? '<span class="pill pill-paid">متوفر</span>' : '<span class="pill pill-late">غير متوفر دلوقتي</span>')
         + '</div><div class="row-actions">'+(m.avail && m.biz ? '<button class="btn btn-gold btn-sm" onclick="orderMed(\''+m.id+'\')">اطلب الدواء للتوصيل</button>' : '<span class="small muted">اطلب بديلًا أو ارفع روشتة</span>')+'</div></div>';
     });
     return h + '</div>';
@@ -13871,7 +13887,7 @@ function vendorRxTab(b){
     if(!t && r.serverId && typeof W3!=='undefined' && W3){ (W3.vendorDeliveries||[]).forEach(function(x){ if(x.orderId===r.serverId) sd=x; }); }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="demo-badge">'+ltr(r.no)+'</span> '+rxPill(r.status)+'<br />'
       + '<span class="small"><b>صاحب الطلب:</b> '+esc(w4TitledCustomerName(r) || '—')+w3OrderPhonesInline(r)+'</span><br />'
-      + (r.rxImage ? '<a href="'+esc(r.rxImage)+'" target="_blank" rel="noopener"><img src="'+esc(r.rxImage)+'" alt="صورة الروشتة" style="max-width:150px;max-height:150px;border-radius:8px;margin-top:6px" /></a><br />' : '')
+      + (r.rxImage ? (safeUrl(r.rxImage,{image:true}) ? '<a href="'+safeHref(r.rxImage,{image:true})+'" target="_blank" rel="noopener noreferrer"><img src="'+safeHref(r.rxImage,{img:true})+'" alt="صورة الروشتة" style="max-width:150px;max-height:150px;border-radius:8px;margin-top:6px" onerror="window.__imgFallback(this)" /></a><br />' : '') : '')
       + '<span class="small muted">'+(r.kind==='rx' ? 'طلب روشتة — راجع الأدوية وحدّد السعر مع المستخدم قبل الصرف (لا تُصرف أدوية الروشتات المقيدة إلا بوصفة سارية)' : 'طلب دواء مباشر')+(r.price? ' — '+egp(r.price) : ' — السعر لم يُحدد بعد')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+' — '+esc(r.time)+'</span><br />'
       + '<span class="small muted">الدفع: '+(r.paid ? 'مدفوع ('+(r.payMethod?methodLabel(r.payMethod):'')+')' : (r.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من الصيدلي' : (r.price>0 ? 'غير مدفوع بعد — بانتظار دفع المستخدم المسبق' : 'بانتظار تحديد السعر')))+' — مسؤول التوصيل: '+(t ? (t.courier ? esc(courierName(t.courier))+' ('+taskPill(t.status).replace(/<[^>]+>/g,'')+')' : 'في المجمّع بانتظار قبول مسؤول توصيل') : (sd ? ('مهمة التوصيل في المجمّع ('+({pending:'بانتظار قبول مسؤول توصيل', accepted:'قبلها مسؤول توصيل', picked_up:'استلمها مسؤول التوصيل', on_way:'في الطريق', delivered:'تم التوصيل', cancelled:'ملغاة'})[sd.status]||sd.status+')') : 'لا مهمة بعد — تُنشأ عند الدفع'))+'</span>'
       + rxStepsHTML(r.status)+'</div>'
@@ -17746,7 +17762,7 @@ function imgUploadHTML(key, current){
   var src = imgVal(key, current || '');
   return '<div class="img-up">'
     + '<input type="file" id="imgfile-'+key+'" accept="image/*" style="display:none" onchange="onImgPicked(\''+key+'\', this)" />'
-    + '<div class="img-up-prev" id="imgprev-'+key+'">'+(src ? '<img src="'+esc(src)+'" alt="معاينة الصورة المرفوعة" />' : '<span class="muted small">لا توجد صورة بعد</span>')+'</div>'
+    + '<div class="img-up-prev" id="imgprev-'+key+'">'+(src ? '<img src="'+safeHref(src,{img:true})+'" alt="معاينة الصورة المرفوعة" onerror="window.__imgFallback(this)" />' : '<span class="muted small">لا توجد صورة بعد</span>')+'</div>'
     + '<div class="img-up-actions">'
     + '<button type="button" class="btn btn-soft btn-sm" onclick="document.getElementById(\'imgfile-'+key+'\').click()">'+icon('plus')+' ارفع صورة</button>'
     + '<button type="button" class="btn btn-ghost btn-sm" id="imgclear-'+key+'" onclick="clearImg(\''+key+'\')"'+(src ? '' : ' style="display:none"')+'>إزالة الصورة</button>'
@@ -17770,7 +17786,7 @@ function onImgPicked(key, input){
         IMG_TMP[key] = cv.toDataURL('image/jpeg', 0.82);
       }catch(e){ IMG_TMP[key] = rd.result; }
       var pv = document.getElementById('imgprev-' + key);
-      if(pv) pv.innerHTML = '<img src="'+IMG_TMP[key]+'" alt="معاينة الصورة المرفوعة" />';
+      if(pv) pv.innerHTML = '<img src="'+safeHref(IMG_TMP[key],{img:true})+'" alt="معاينة الصورة المرفوعة" onerror="window.__imgFallback(this)" />';
       var cl = document.getElementById('imgclear-' + key);
       if(cl) cl.style.display = '';
       toast('تم تحميل الصورة ومعاينتها — ستُحفظ مع البيانات عند إتمام الحفظ.');
@@ -18115,7 +18131,7 @@ function renderJoinTab(){
       + '<div class="field"><label for="jrs-cat">قسم نشاطك *</label><select id="jrs-cat">'+vendorCatOptions(jrSelCats[0]||'')+'</select>'+classifiedAdHintHTML(true)+'</div></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-phone">رقم الموبايل للتواصل *</label><input id="jrs-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(JRS.phone || cu.phone || '')+'" oninput="JRS.phone=this.value; jrSaveDraft()" /></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-area">منطقة نشاطك *</label><input id="jrs-area" placeholder="مثال: وسط البلد — شارع النصر" value="'+esc(JRS.area||'')+'" oninput="JRS.area=this.value; jrSaveDraft()" /></div>'
-      + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس (اضغط مطولًا على مكان نشاطك وانسخ الرقمين).</div><div class="form-grid"><div class="field"><label for="jrs-lat">خط العرض (Latitude)</label><input id="jrs-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(JRS.lat||'')+'" oninput="JRS.lat=this.value; jrSaveDraft()" /></div><div class="field"><label for="jrs-lng">خط الطول (Longitude)</label><input id="jrs-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(JRS.lng||'')+'" oninput="JRS.lng=this.value; jrSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'jrs-lat\',\'jrs-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
+      + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس (اضغط مطولًا على مكان نشاطك وانسخ الرقمين).</div><div class="form-grid"><div class="field"><label for="jrs-lat">خط العرض (Latitude)</label><input id="jrs-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(JRS.lat||'')+'" oninput="JRS.lat=this.value; jrSaveDraft()" /></div><div class="field"><label for="jrs-lng">خط الطول (Longitude)</label><input id="jrs-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(JRS.lng||'')+'" oninput="JRS.lng=this.value; jrSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'jrs-lat\',\'jrs-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a></div></div>'
       + '<div class="field" style="margin-top:10px"><label for="jrs-detail">رسالتك لمالك المنصة (اختياري)</label><textarea id="jrs-detail" rows="2" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعايز أعلن عن منتجاتي على المنصة" oninput="JRS.detail=this.value; jrSaveDraft()">'+esc(JRS.detail||'')+'</textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitJoinRequest(\'sell\')">إرسال طلب الإعلان لمالك المنصة</button></div>';
   }
@@ -18937,7 +18953,7 @@ function obApplyManualGeo(){
 }
 function obGeoStatusHTML(){
   if(OB && typeof OB.d.lat === 'number' && typeof OB.d.lng === 'number'){
-    return 'الإحداثيات المسجلة: <b dir="ltr">' + OB.d.lat.toFixed(6) + '، ' + OB.d.lng.toFixed(6) + '</b> — <a href="https://www.google.com/maps/search/?api=1&query=' + OB.d.lat + ',' + OB.d.lng + '" target="_blank" rel="noopener">عرض في جوجل مابس</a>';
+    return 'الإحداثيات المسجلة: <b dir="ltr">' + OB.d.lat.toFixed(6) + '، ' + OB.d.lng.toFixed(6) + '</b> — <a href="https://www.google.com/maps/search/?api=1&query=' + OB.d.lat + ',' + OB.d.lng + '" target="_blank" rel="noopener noreferrer">عرض في جوجل مابس</a>';
   }
   return '<span class="muted">لم يُحدَّد موقع النشاط بعد — اضغط الزر لتحديده من موقعك الحالي.</span>';
 }
@@ -18974,7 +18990,7 @@ function w3VendorLocationBannerHTML(b){
     + '<div class="form-grid"><div class="field"><label for="w3vl-area">المنطقة *</label><input id="w3vl-area" value="'+esc(b.area||'')+'" placeholder="مثال: وسط البلد — شارع النصر" /></div>'
     + '<div class="field"><label for="w3vl-lat">خط العرض (Latitude) *</label><input id="w3vl-lat" dir="ltr" inputmode="decimal" value="'+(typeof b.lat === 'number' ? b.lat : '')+'" placeholder="30.751545" /></div>'
     + '<div class="field"><label for="w3vl-lng">خط الطول (Longitude) *</label><input id="w3vl-lng" dir="ltr" inputmode="decimal" value="'+(typeof b.lng === 'number' ? b.lng : '')+'" placeholder="31.457491" /></div></div>'
-    + '<div class="form-actions" style="margin-top:10px"><button class="btn btn-gold btn-sm" type="button" onclick="w3GeoFillInputs(\'w3vl-lat\',\'w3vl-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a><button class="btn btn-green" type="button" onclick="w3SaveVendorLocation()">حفظ موقع نشاطي</button></div></section>';
+    + '<div class="form-actions" style="margin-top:10px"><button class="btn btn-gold btn-sm" type="button" onclick="w3GeoFillInputs(\'w3vl-lat\',\'w3vl-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a><button class="btn btn-green" type="button" onclick="w3SaveVendorLocation()">حفظ موقع نشاطي</button></div></section>';
 }
 function w3SaveVendorLocation(){
   var b = (typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) ? bizOf(VENDOR_BIZ) : null;
@@ -18996,7 +19012,7 @@ function w3SaveVendorLocation(){
 /* Zone-to-zone (2026-12-08): بطاقة بيانات الاستلام من المحل بعد إنشاء طلب استلام — منطقة النشاط + رابط الاتجاهات + التعليمات، بلا رسوم توصيل. */
 function w3PickupInfoHTML(pi){
   if(!pi) return '';
-  return '<div class="notice notice-green" style="margin-top:10px">'+icon('check')+'<span><b>استلام من المحل — بلا رسوم توصيل ولا مندوب توصيل.</b><br />عنوان النشاط: <b>'+esc(pi.vendorArea||'')+'</b>'+(pi.vendorCity ? ' — '+esc(pi.vendorCity) : '')+'<br />'+(pi.directionsUrl ? '<a href="'+esc(pi.directionsUrl)+'" target="_blank" rel="noopener">اتجاهات الوصول في جوجل مابس</a><br />' : '')+'<span class="small muted">'+esc(pi.instructionsAr||'')+'</span>'+(pi.locationComplete===false ? '<br /><span class="small muted">تنبيه: هذا النشاط لم يحدّد دبوس موقعه بعد — العنوان أعلاه هو منطقته المسجلة.</span>' : '')+'</span></div>';
+  return '<div class="notice notice-green" style="margin-top:10px">'+icon('check')+'<span><b>استلام من المحل — بلا رسوم توصيل ولا مندوب توصيل.</b><br />عنوان النشاط: <b>'+esc(pi.vendorArea||'')+'</b>'+(pi.vendorCity ? ' — '+esc(pi.vendorCity) : '')+'<br />'+(safeUrl(pi.directionsUrl) ? '<a href="'+safeHref(pi.directionsUrl)+'" target="_blank" rel="noopener noreferrer">اتجاهات الوصول في جوجل مابس</a><br />' : '')+'<span class="small muted">'+esc(pi.instructionsAr||'')+'</span>'+(pi.locationComplete===false ? '<br /><span class="small muted">تنبيه: هذا النشاط لم يحدّد دبوس موقعه بعد — العنوان أعلاه هو منطقته المسجلة.</span>' : '')+'</span></div>';
 }
 /* Zone-to-zone (2026-12-08): طريقة الاستلام المختارة لنشاط في نافذة تأكيد الطلب (توصيل افتراضيًا). */
 function w3PickedDeliveryType(bid){
@@ -19019,7 +19035,7 @@ function w3DeliveryTypeChanged(){
     if(!note) return;
     if(w3PickedDeliveryType(bid)==='pickup'){
       var b = bizOf(bid);
-      var dir = (b && b.directionsUrl) ? ' <a href="'+esc(b.directionsUrl)+'" target="_blank" rel="noopener">اتجاهات الوصول في جوجل مابس</a>' : '';
+      var dir = (b && safeUrl(b.directionsUrl)) ? ' <a href="'+safeHref(b.directionsUrl)+'" target="_blank" rel="noopener noreferrer">اتجاهات الوصول في جوجل مابس</a>' : '';
       note.innerHTML = 'استلام من المحل — بلا رسوم توصيل ولا عنوان توصيل. عنوان النشاط: <b>'+esc(b ? (b.area||'') : '')+'</b>.'+dir;
     } else {
       note.textContent = (ctx.addr ? 'يوصلك مسؤول التوصيل إلى عنوانك المختار أعلاه.' : 'للتوصيل ضيف عنوان الأول — أو اختر «استلام من المحل».');
@@ -19081,7 +19097,7 @@ function renderOnboarding(){
     if(OB.products.length){
       h += '<div class="grid" style="gap:8px;margin-top:14px">';
       OB.products.forEach(function(p, i){
-        h += '<div class="card row-card">'+'<img src="'+esc(p.img || defaultProductImg({name:p.name, desc:p.desc||'', cat:(OB.d&&OB.d.cat)||'', kind:p.kind||''}))+'" alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" />'+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— '+(p.quantityType==='open' ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+i+')">مسح</button></div></div>';
+        h += '<div class="card row-card">'+'<img src="'+safeHref(p.img || defaultProductImg({name:p.name, desc:p.desc||'', cat:(OB.d&&OB.d.cat)||'', kind:p.kind||''}),{img:true})+'" alt="'+esc(p.name)+'" style="width:56px;height:56px;object-fit:cover;border-radius:10px;flex:none" onerror="window.__imgFallback(this)" />'+'<div class="grow"><b class="t">'+esc(p.name)+'</b>'+(p.kind==='service' ? ' <span class="pill pill-new">خدمة قابلة للحجز</span>' : '')+'<br /><span class="price">'+egp(p.price)+'</span> <span class="muted small">— '+(p.quantityType==='open' ? 'كمية مفتوحة' : 'المخزون: '+p.stock)+'</span>'+(p.sizes && p.sizes.length ? '<br /><span class="muted small">المقاسات: '+esc(p.sizes.join('، '))+'</span>' : '')+'</div><div class="row-actions"><button class="btn btn-danger btn-sm" onclick="obRemoveProduct('+i+')">مسح</button></div></div>';
       });
       h += '</div>';
     }
@@ -19318,7 +19334,7 @@ function openAdvertise(){
     + '<div class="field" style="margin-top:10px"><label for="adv-cat">قسم نشاطك *</label><select id="adv-cat">'+vendorCatOptions(advSelCats[0]||'')+'</select>'+classifiedAdHintHTML(true)+'</div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-phone">رقم الموبايل للتواصل *</label><input id="adv-phone" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+esc(ADV.phone || (cu ? (cu.phone||'') : ''))+'" oninput="ADV.phone=this.value; advSaveDraft()" /></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-area">منطقة نشاطك *</label><input id="adv-area" placeholder="مثال: وسط البلد — شارع النصر" value="'+esc(ADV.area||'')+'" oninput="ADV.area=this.value; advSaveDraft()" /></div>'
-    + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="adv-lat">خط العرض (Latitude)</label><input id="adv-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(ADV.lat||'')+'" oninput="ADV.lat=this.value; advSaveDraft()" /></div><div class="field"><label for="adv-lng">خط الطول (Longitude)</label><input id="adv-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(ADV.lng||'')+'" oninput="ADV.lng=this.value; advSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'adv-lat\',\'adv-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener">اختيار الدبوس من جوجل مابس</a></div></div>'
+    + '<div class="field" style="margin-top:10px"><label>موقع نشاطك (GPS) *</label><div class="small muted" style="margin-bottom:6px">موقع نشاطك إجباري — بدونه لن يُقبل الطلب. حدّده من GPS أو اكتبه بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="adv-lat">خط العرض (Latitude)</label><input id="adv-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" value="'+esc(ADV.lat||'')+'" oninput="ADV.lat=this.value; advSaveDraft()" /></div><div class="field"><label for="adv-lng">خط الطول (Longitude)</label><input id="adv-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" value="'+esc(ADV.lng||'')+'" oninput="ADV.lng=this.value; advSaveDraft()" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'adv-lat\',\'adv-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="adv-msg">رسالتك لمالك المنصة</label><textarea id="adv-msg" rows="3" placeholder="مثال: أنا صاحب مطعم في وسط البلد وعاوز أعلن عن منتجاتي عشان أقدر أنزّلها في قسم المطاعم" oninput="ADV.msg=this.value; advSaveDraft()">'+esc(ADV.msg||'')+'</textarea></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitAdvertise()">إرسال الرسالة لمالك المنصة</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
@@ -20175,8 +20191,8 @@ function trackContact(kind, id){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>رقم التواصل — '+esc(contactTitle(kind, id))+'</h3>'
     + '<div class="kv"><span>الرقم</span><b dir="ltr" style="font-size:1.2rem">'+esc(num)+'</b></div>'
     + '<p class="small muted">اتسجّلت هذه الضغطة عند إدارة المنصة للمتابعة (مشاهدات الإعلانات وأرقام التواصل تصل لمالك المنصة بتفاصيلها).</p>'
-    + '<div class="form-actions"><a class="btn btn-green btn-sm" href="'+esc(cl.tel)+'">'+icon('tel')+' اتصال</a>'
-    + (cl.wa ? '<a class="btn btn-green btn-sm" href="'+esc(cl.wa)+'" target="_blank" rel="noopener">مراسلة واتساب</a>' : '')
+    + '<div class="form-actions"><a class="btn btn-green btn-sm" href="'+safeHref(cl.tel,{tel:true})+'">'+icon('tel')+' اتصال</a>'
+    + (cl.wa ? '<a class="btn btn-green btn-sm" href="'+safeHref(cl.wa)+'" target="_blank" rel="noopener noreferrer">مراسلة واتساب</a>' : '')
     + '<button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
 function migratePhase12(){
@@ -20580,7 +20596,7 @@ function prodCard(p, showBiz){
   var imgHtml;
   /* لا منتج بلا صورة: القديم بلا صورة يظهر بالافتراضي المناسب. */
   var _pImg = p.img || (typeof defaultProductImg === 'function' ? defaultProductImg(p) : '');
-  if(_pImg){ imgHtml = '<img src="'+esc(_pImg)+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+p.id+'\')" />'; }
+  if(_pImg){ imgHtml = '<img src="'+safeHref(_pImg,{img:true})+'" alt="'+esc(p.name)+'" onerror="this.parentNode.innerHTML=window.__prodFallback(\''+p.id+'\')" />'; }
   else { imgHtml = icon(p.icon||'box'); }
   var off = (p.oldPrice && p.oldPrice>p.price) ? '<span class="off">خصم '+Math.round((1-p.price/p.oldPrice)*100)+'%</span>' : '';
   var isSvc = (typeof w8IsServiceProduct === 'function') ? w8IsServiceProduct(p) : false;
@@ -20711,7 +20727,7 @@ function renderBizPage(){
   var h = '<nav class="crumb"><button onclick="goHome()">الرئيسية</button> ‹ <button onclick="goCat(\''+b.cat+'\')">'+esc(c?c.name:'')+'</button> ‹ <span>'+esc(b.name)+'</span></nav>';
   if(b.reviewStatus==='pending') h += '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span>هذا النشاط <b>قيد مراجعة إدارة المنصة</b> — لن يظهر للمستخدمين في القوائم قبل اعتماد المالك.</span></div>';
   h += '<section class="card" style="overflow:hidden">'
-     + (b.img ? '<img src="'+esc(b.img)+'" alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" />' : '')
+     + (b.img ? '<img src="'+safeHref(b.img,{img:true})+'" alt="'+esc(b.name)+'" style="width:100%;height:190px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '')
      + '<div class="biz-band" style="background:linear-gradient(140deg,'+(c?c.color:'#11603f')+','+shade(c?c.color:'#11603f')+');height:auto;padding:20px 18px">'
      + '<span class="bic">'+icon(c?c.icon:'store')+'</span>'
      + '<div><b style="font-size:1.3rem">'+esc(b.name)+'</b><div style="font-size:.9rem;opacity:.9">'+esc(c?c.name:'')+'</div></div></div>'
@@ -21872,7 +21888,7 @@ function adminHosting(){
   if(canPay){
     h += '<div class="form-actions"><button class="btn btn-green" onclick="wHostInitiatePayment()" ' + ((H.payBusy) ? 'disabled' : '') + '>' + (H.payBusy ? 'جاري التسجيل…' : 'تسجيل طلب ترقية إلى Hobby (5 دولار/شهر)') + '</button></div>';
     if(H.payResult){
-      h += '<p style="margin:10px 0 0">طُلبت الترقية بتاريخ ' + esc((H.payResult.requestedAt || '').slice(0, 10)) + ' — رقم الطلب: <b>' + esc(H.payResult.id || '') + '</b><br /><a href="' + esc(H.payResult.billingUrl || 'https://railway.com/account/billing') + '" target="_blank" rel="noopener">فتح صفحة فوترة Railway</a> <span class="small muted">(الدفع هناك محتاج بطاقة — غير مسموح دلوقتي)</span></p>';
+      h += '<p style="margin:10px 0 0">طُلبت الترقية بتاريخ ' + esc((H.payResult.requestedAt || '').slice(0, 10)) + ' — رقم الطلب: <b>' + esc(H.payResult.id || '') + '</b><br /><a href="' + (safeHref(H.payResult.billingUrl) || 'https://railway.com/account/billing') + '" target="_blank" rel="noopener noreferrer">فتح صفحة فوترة Railway</a> <span class="small muted">(الدفع هناك محتاج بطاقة — غير مسموح دلوقتي)</span></p>';
     }
   } else {
     h += '<p class="small muted" style="margin:10px 0 0">أنت بصلاحية متابعة بس — طلب الترقية/الدفع يحتاج صلاحية «الدفع وتغيير مزود الاستضافة» من المالك.</p>';
@@ -22148,7 +22164,7 @@ function adminExpenses(){
     h += '<div class="sec-head"><h2>تفصيلة المصروفات</h2><span class="line"></span><p>' + fmt(items.length) + ' مصروف</p></div>'
       + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><thead><tr><th>التاريخ</th><th>الفئة</th><th>البيان</th><th>المبلغ</th><th>أضافه</th><th>الإيصال</th>' + (manage ? '<th>إجراءات</th>' : '') + '</tr></thead><tbody>';
     items.forEach(function(i){
-      h += '<tr><td>' + esc(i.date || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + esc(i.createdByName || '—') + '</td><td>' + (i.receiptUrl ? '<a href="' + esc(i.receiptUrl) + '" target="_blank" rel="noopener">عرض الإيصال</a>' : '—') + '</td>'
+      h += '<tr><td>' + esc(i.date || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + esc(i.createdByName || '—') + '</td><td>' + (safeUrl(i.receiptUrl,{image:true}) ? '<a href="' + safeHref(i.receiptUrl, {image:true}) + '" target="_blank" rel="noopener noreferrer">عرض الإيصال</a>' : '—') + '</td>'
         + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="expEdit(\'' + esc(i.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="expDel(\'' + esc(i.id) + '\',\'' + esc((i.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
         + '</tr>';
     });
@@ -22996,7 +23012,7 @@ function w2VendorAccountHTML(b){
       var st = r.status === 'confirmed' ? 'مؤكد' : r.status === 'rejected' ? 'مرفوض' : 'بانتظار تأكيد المالك';
       h += '<div class="card row-card"><div class="grow"><b class="t">' + (r.kind === 'commission' ? 'عمولة' : 'اشتراك') + ' — ' + egp(Number(r.amount) || 0) + '</b> — <span class="small muted">' + esc(typeof subPayMethodLabel === 'function' ? subPayMethodLabel(r.method) : r.method) + ' — ' + esc(st) + '</span><br />'
         + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
-        + (r.receiptPhotoUrl ? ' — <a href="' + esc(r.receiptPhotoUrl) + '" target="_blank" rel="noopener">صورة الإيصال</a>' : '')
+        + (safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="' + safeHref(r.receiptPhotoUrl, {image:true}) + '" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')
         + (r.rejectReason ? ' — السبب: ' + esc(r.rejectReason) : '')
         + ' — اتبعت: ' + esc(r.createdAt ? w3FmtCairoDate(r.createdAt) : '—') + '</span></div></div>';
     });
@@ -23367,7 +23383,14 @@ var W8_CV_DATA = {};
 function w8OpenCv(id){
   var data = W8_CV_DATA[id];
   if(!data){ toast('لا يوجد ملف سيرة ذاتية مرفق بهذا التقديم.', true); return; }
-  window.open(data, '_blank');
+  /* R4-D428: CV data URLs are a documented contract (PDF/image upload,
+     w8ReadCvFile) but the server stores the string unvalidated — only
+     pdf/image data URLs may open; anything else (html/svg/script) is
+     refused instead of navigating to it. */
+  if(!/^data:(application\/pdf|image\/(png|jpe?g|webp|gif));/i.test(String(data))){
+    toast('صيغة ملف السيرة الذاتية غير مدعومة للفتح هنا — اطلب من المتقدم ملف PDF أو صورة.', true); return;
+  }
+  window.open(data, '_blank', 'noopener,noreferrer');
 }
 function w8LoadVendorApplications(){
   if(W8_VENDOR_APPS && Date.now() - W8_VENDOR_APPS_AT < 30000) return Promise.resolve(W8_VENDOR_APPS);
@@ -23727,7 +23750,7 @@ function listingCard(l, showReport){
      badge and never a sale price. (S3-02 decision, Ahmed 2026-12-02
      «حل كل مشاكلك بنفسك»: estate payment is direct buyer↔seller —
      spec §8 defines no platform payment — stated on the card.) */
-  var __img = (l.img && (String(l.img).indexOf('http') === 0 || String(l.img).indexOf('data:') === 0 || String(l.img).indexOf('/') === 0)) ? '<img src="'+esc(l.img)+'" alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="this.remove()" />' : '';
+  var __img = safeUrl(l.img,{img:true}) ? '<img src="'+safeHref(l.img,{img:true})+'" alt="'+esc(l.title)+'" style="width:100%;height:180px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '';
   return '<article class="card biz-card"><div class="biz-band" style="background:linear-gradient(140deg,'+l.color+','+shade(l.color)+')">'+listingDemoBadge(l)+'<span class="bic">'+icon(l.kind==='estate'?'home':(l.kind==='cars'?'car':'tag'))+'</span><b>'+esc(l.title)+'</b></div>'
     + __img
     + '<div class="biz-body"><div class="biz-meta"><span class="pill pill-new">'+esc(l.type)+'</span>'+(l.isSponsored ? '<span class="pill" style="background:#f3e5b8;color:#8a6d1f">ممول</span>' : '')+'<span>'+icon('pin')+esc(l.areaName)+'</span>'+(l.size? '<span>المساحة: '+l.size+' م²</span>' : '')+'</div>'
@@ -23976,7 +23999,7 @@ function carsExtraHTML(){
       h += '<div class="grid biz-grid">';
       wsProds.forEach(function(p){
         var vb = bizOf(p.biz);
-        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+        h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+safeHref(p.img,{img:true})+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
           + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
           + '<p>'+esc(p.desc||'')+'</p>'
           + '<div class="biz-meta"><span>الورشة: '+esc(vb?vb.name:'')+'</span></div>'
@@ -23993,7 +24016,7 @@ function carsExtraHTML(){
     h += '<div class="grid biz-grid">';
     vehProds.forEach(function(p){
       var vb = bizOf(p.biz);
-      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+esc(p.img)+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
+      h += '<article class="card biz-card" onclick="if(event.target.closest(\'button\'))return;goBiz(\''+p.biz+'\')">' + (p.img ? '<img src="'+safeHref(p.img,{img:true})+'" alt="'+esc(p.name)+'" style="width:100%;height:120px;object-fit:cover;display:block" onerror="window.__imgFallback(this)" />' : '') + '<div class="biz-band" style="background:linear-gradient(140deg,#4a5a6a,#232c34)"><span class="bic">'+icon('car')+'</span><b>'+esc(p.name)+'</b></div>'
         + '<div class="biz-body"><div class="biz-meta"><span>'+icon('pin')+esc(vb?vb.area:'')+'</span></div>'
         + '<p>'+esc(p.desc||'')+'</p>'
         + '<div class="biz-meta"><span>المعرض: '+esc(vb?vb.name:'')+'</span></div>'
@@ -26443,8 +26466,16 @@ function w3ValidReceiptNo(v){
   return s.length>=4 && s.length<=64 && /^[0-9A-Za-z\-]+$/.test(s) ? s : null;
 }
 /* ================= S4 — OCR لصورة الإيصال (tesseract.js، مجاني، بلا مفتاح) =================
-   عند رفع صورة الإيصال تُقرأ في المتصفح نفسه (tesseract.js v5 من CDN،
+   عند رفع صورة الإيصال تُقرأ في المتصفح نفسه (tesseract.js من CDN،
    يُحمَّل كسولًا عند أول صورة — لا CDN في الصفحة أصلًا قبل هذا) ويُملأ
+   R4-D429: الإصدار مثبّت بالكامل 5.1.1 (كان @5 العائم) للسكربت
+   والـ worker والـ core WASM. بيانات اللغة ara+eng تأتي من حزم
+   ‎@tesseract.js-data/<lang>‎ المنفصلة لكل لغة، وlangPath الواحد لا
+   يخدم لغتين من مجلدين مختلفين، فتُترك على افتراضي المكتبة المثبّتة.
+   لا SRI: حساب hash موثوق يحتاج جلب بايتات الملف من مصدر موثوق وقت
+   التطوير، وهو غير متاح في بيئة الإصلاح دي — لا نخترع hash؛ التثبيت
+   الكامل + fallback اليدوي هو التقوية الحالية، وSRI بند متابعة عند
+   أول فرصة تحقق شبكي موثوق. فشل أي جزء صامت والإدخال اليدوي بديل كامل.
    حقل رقم الإيصال لوحده بأفضل تطابق — والحقل يبقى قابلًا للتعديل،
    ولو لم يجد OCR رقم يُترك فارغ للإدخال اليدوي. الـ OCR راحة بس:
    قاعدتا الأمان (تفرّد الرقم + بصمة الصورة) تُفرضان في الخادم ولا
@@ -26457,7 +26488,7 @@ function w3LoadTesseract(){
   if(__w3TessLoading) return __w3TessLoading;
   __w3TessLoading = new Promise(function(resolve, reject){
     var s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
     s.onload = function(){ resolve(window.Tesseract || null); };
     s.onerror = function(){ __w3TessLoading = null; reject(new Error('ماقدرناش نحمّل مكتبة قراءة الإيصالات')); };
     document.head.appendChild(s);
@@ -26523,7 +26554,16 @@ function w3OcrReceiptPhoto(file){
   if(note) note.textContent = 'جاري قراءة رقم الإيصال من الصورة…';
   w3LoadTesseract().then(function(T){
     if(!T) throw new Error('no tesseract');
-    return T.recognize(file, 'ara+eng');
+    return T.createWorker('ara+eng', undefined, {
+      workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+      corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1'
+    }).then(function(worker){
+      return worker.recognize(file).then(function(res){
+        return worker.terminate().then(function(){ return res; }, function(){ return res; });
+      }, function(err){
+        return worker.terminate().then(function(){ throw err; }, function(){ throw err; });
+      });
+    });
   }).then(function(res){
     var text = (res && res.data && res.data.text) || '';
     var ref = w3ExtractReceiptRef(text);
@@ -26599,15 +26639,15 @@ function w3AskRejectReason(refType, refId){
 /* R60: رقم الإيصال أو صورة الإيصال — أيٌّ منهما دليل دفع كافٍ. */
 function w3HasReceipt(ent){ return !!(ent && (ent.receiptNumber || ent.receiptPhotoUrl)); }
 function w3ReceiptPhotoThumb(url){
-  if(!url) return '';
-  return '<a href="'+esc(url)+'" target="_blank" rel="noopener"><img src="'+esc(url)+'" alt="صورة الإيصال" style="max-width:120px;max-height:120px;border-radius:8px;border:1px solid var(--line);display:block;margin-top:6px" /></a>';
+  if(!safeUrl(url,{image:true})) return '';
+  return '<a href="'+safeHref(url,{image:true})+'" target="_blank" rel="noopener noreferrer"><img src="'+safeHref(url,{img:true})+'" alt="صورة الإيصال" style="max-width:120px;max-height:120px;border-radius:8px;border:1px solid var(--line);display:block;margin-top:6px" onerror="window.__imgFallback(this)" /></a>';
 }
 /* R60: نص «الإيصال المُرسل» لشاشات التفاصيل — الرقم و/أو الصورة. */
 function w3SentReceiptKV(ent){
   if(!w3HasReceipt(ent)) return '';
   var h = '';
   if(ent.receiptNumber) h += '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(ent.receiptNumber)+'</b></div>';
-  if(ent.receiptPhotoUrl) h += '<div class="kv"><span>صورة الإيصال المُرسل</span><span><a href="'+esc(ent.receiptPhotoUrl)+'" target="_blank" rel="noopener">عرض الصورة</a></span></div>' + w3ReceiptPhotoThumb(ent.receiptPhotoUrl);
+  if(safeUrl(ent.receiptPhotoUrl,{image:true})) h += '<div class="kv"><span>صورة الإيصال المُرسل</span><span><a href="'+safeHref(ent.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">عرض الصورة</a></span></div>' + w3ReceiptPhotoThumb(ent.receiptPhotoUrl);
   return h;
 }
 function w3ReceiptHasPhoto(){ try{ return !!imgVal('w3-receipt-photo', ''); }catch(e){ return false; } }
@@ -27697,7 +27737,7 @@ function w3OpenRequestMoneyLine(o){
   var h = '<span class="muted small">كاش عند التسليم — بلا أي دفع إلكتروني ولا خصم من المحفظة.</span><br />';
   if(o.purchaseAmount!=null){
     h += '<span class="small">المندوب اشترى بـ: <b class="price">'+egp(o.purchaseAmount)+'</b></span>'
-      + (o.purchaseReceiptPhotoUrl ? ' <a href="'+esc(o.purchaseReceiptPhotoUrl)+'" target="_blank" rel="noopener">صورة إيصال المحل</a>' : '')
+      + (safeUrl(o.purchaseReceiptPhotoUrl,{image:true}) ? ' <a href="'+safeHref(o.purchaseReceiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة إيصال المحل</a>' : '')
       + '<br /><span class="small">الكاش المستحق عند التسليم: <b class="price">'+egp(o.cashTotalDue!=null ? o.cashTotalDue : o.payableTotal)+'</b></span><br />';
   } else {
     h += '<span class="small muted">لسه المندوب مشتراش — مبلغ الشراء هيظهر هنا قبل التسليم.</span><br />';
@@ -28835,7 +28875,7 @@ function w3LastKnownLocationHTML(){
   var when = '';
   try{ when = w3FmtCairo(at); }catch(e){ when = ''; }
   return '<div class="kv" style="margin-top:6px"><span>آخر موقع معروف</span><b>'
-    + '<a href="https://www.google.com/maps/search/?api=1&query=' + Number(c.lat) + ',' + Number(c.lng) + '" target="_blank" rel="noopener">' + esc(when) + '</a>'
+    + '<a href="https://www.google.com/maps/search/?api=1&query=' + Number(c.lat) + ',' + Number(c.lng) + '" target="_blank" rel="noopener noreferrer">' + esc(when) + '</a>'
     + ' <span class="small muted">(' + esc(age) + ')</span></b></div>';
 }
 function w3GeoEnable(){
@@ -31666,7 +31706,7 @@ function w4PendingSubReceiptsHTML(){
     var meth = (typeof subPayMethodLabel === 'function') ? subPayMethodLabel(r.method) : r.method;
     h += '<div class="card row-card"><div class="grow"><b class="t">' + esc(r.vendorName || 'نشاط') + ' — ' + egp(Number(r.amount) || 0) + '</b>' + (r.kind ? ' <span class="pill ' + (r.kind === 'commission' ? 'pill-gold' : 'pill-conf') + '">' + (r.kind === 'commission' ? 'عمولة' : 'اشتراك') + '</span>' : '') + ' — <span class="small muted">' + esc(meth) + '</span><br />'
       + '<span class="small muted">رقم الإيصال: <b dir="ltr">' + esc(r.receiptNumber || '—') + '</b>'
-      + (r.receiptPhotoUrl ? ' — <a href="' + esc(r.receiptPhotoUrl) + '" target="_blank" rel="noopener">عرض صورة الإيصال</a>' : '')
+      + (safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="' + safeHref(r.receiptPhotoUrl, {image:true}) + '" target="_blank" rel="noopener noreferrer">عرض صورة الإيصال</a>' : '')
       + (r.ownerName ? ' — ' + (r.ownerTitle ? esc(r.ownerTitle) : 'صاحب النشاط') + ': <b>' + esc(r.ownerName) + '</b>' : '')
       + (r.ownerPhone ? ' — <span dir="ltr">' + esc(r.ownerPhone) + '</span>' : '')
       + ' — اتبعت: ' + esc(r.createdAt ? w3FmtCairoDate(r.createdAt) : '—') + '</span></div>'
@@ -33679,15 +33719,10 @@ function w4BadgeCriteria(bizId){
   return {verified: verified, trusted: trusted, premium_partner: premium};
 }
 submitVendorDoc = function(){
-  var name = ((document.getElementById('trust-doc-name') || {value: ''}).value || '').trim();
-  if(!name){ toast('اكتب اسم المستند الأول (مثال: السجل التجاري).', true); return; }
-  var bizId = null;
-  try{ bizId = VENDOR_BIZ; }catch(e){}
-  if(!bizId){ toast('ماقدرناش نحدّد نشاطك.', true); return; }
-  apiPost('/badges/vendors/' + bizId + '/documents', {docType: name, fileUrl: 'https://example.invalid/' + encodeURIComponent(name)}).then(function(){
-    toast('اتبعت المستند «' + name + '» إلى الإدارة للمراجعة — هتظهر نتيجته هنا.');
-    w4SyncBadge(bizId).then(function(){ render(); });
-  }).catch(function(e){ w4Err(e); });
+  /* R4-D427: see the local submitVendorDoc — no fake fileUrl, no false
+     success. Nothing is posted until a private, validated document
+     upload exists server-side. */
+  toast('رفع مستندات التوثيق غير متاح دلوقتي، ومش مطلوب منك تبعت أي مستند. هنعلن هنا أول ما تتوفر طريقة رفع آمنة.', true);
 };
 adminTrust = function(){
   /* F22 (role-audit): بيانات التوثيق كانت «لم تُحمَّل بعد» للجميع لأن
@@ -43260,11 +43295,11 @@ function w45EditMe(){
   try{ isVendor = (S.meRole === 'vendor') || (S.meVendorIds && S.meVendorIds.length > 0) || (typeof VENDOR_BIZ !== 'undefined' && !!VENDOR_BIZ); }catch(e){}
   var wa = 'https://wa.me/201091463109';
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تعديل بياناتي</h3>'
-    + '<div class="notice notice-gold">' + icon('info') + '<span><b>تغيير البريد الإلكتروني أو رقم الهاتف يحتاج موافقة الإدارة.</b><br />تواصل مع الإدارة على واتساب <a href="' + wa + '" target="_blank" rel="noopener"><b dir="ltr">01091463109</b></a> واطلب تغيير بياناتك — وستُحدَّث بعد موافقة الإدارة.</span></div>'
+    + '<div class="notice notice-gold">' + icon('info') + '<span><b>تغيير البريد الإلكتروني أو رقم الهاتف يحتاج موافقة الإدارة.</b><br />تواصل مع الإدارة على واتساب <a href="' + safeHref(wa) + '" target="_blank" rel="noopener noreferrer"><b dir="ltr">01091463109</b></a> واطلب تغيير بياناتك — وستُحدَّث بعد موافقة الإدارة.</span></div>'
     + '<p class="small" style="margin:10px 0 0">' + (isVendor ? 'بصفتك صاحب نشاط: تقدر تغير <b>كلمة المرور</b> من هنا، و<b>بيانات الدفع الخاصة بنشاطك</b> من لوحة نشاطك — أما الاسم والإيميل والهاتف فبموافقة الإدارة (واتساب أعلاه).' : 'بصفتك عميل: تقدر تغير <b>كلمة المرور بس</b> من هنا — أما الاسم والإيميل والهاتف فبموافقة الإدارة (واتساب أعلاه).') + '</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();openChangePass()">تغيير كلمة المرور</button>'
     + (isVendor ? '<button class="btn btn-gold" onclick="closeModal();w15OpenPanel(\'vendor\');vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
-    + '<a class="btn btn-soft" href="' + wa + '" target="_blank" rel="noopener">واتساب الإدارة — 01091463109</a><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+    + '<a class="btn btn-soft" href="' + safeHref(wa) + '" target="_blank" rel="noopener noreferrer">واتساب الإدارة — 01091463109</a><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
 }
 
 /* --- role rename (PATCH /admin/roles/:id {name}) --- */
@@ -44311,7 +44346,7 @@ function wfinCostsHTML(view){
   if(!st.costs) return h + '<div class="empty">جاري تحميل التكاليف…</div>';
   if(st.costs.length){
     h += '<div style="overflow-x:auto"><table class="fin-table"><thead><tr><th>التاريخ</th><th>الفئة</th><th>البيان</th><th>المبلغ</th><th>الإيصال</th></tr></thead><tbody>';
-    st.costs.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.categoryName || 'غير مصنّف') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td><td>' + (c.receiptUrl ? '<a href="' + esc(c.receiptUrl) + '" target="_blank" rel="noopener">عرض</a>' : '—') + '</td></tr>'; });
+    st.costs.forEach(function(c){ h += '<tr><td>' + esc(c.date || '') + '</td><td>' + esc(c.categoryName || 'غير مصنّف') + '</td><td>' + esc(c.label || '—') + '</td><td>' + egp(Number(c.amount || 0)) + '</td><td>' + (safeUrl(c.receiptUrl,{image:true}) ? '<a href="' + safeHref(c.receiptUrl, {image:true}) + '" target="_blank" rel="noopener noreferrer">عرض</a>' : '—') + '</td></tr>'; });
     h += '</tbody></table></div>';
   } else h += '<div class="empty">لا توجد تكاليف مسجلة في هذه الفترة.</div>';
   /* تصدير التكاليف: الزر يظهر بس حين حمّل الخادم التكاليف فعلًا
