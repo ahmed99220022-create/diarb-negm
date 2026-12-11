@@ -17,6 +17,7 @@ import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, isActivityFrozen } from '../commission-freeze';
 import { InjectRepository } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository } from 'typeorm';
@@ -146,6 +147,8 @@ export class RecurringService {
     const vendor = await this.vendors.findOne({ where: { id: v.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): لا طلبات دورية جديدة لنشاط مجمّد.
+    if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     if (v.addressId) {
       if (!UUID_RE.test(v.addressId)) throw new NotFoundException('العنوان غير موجود');

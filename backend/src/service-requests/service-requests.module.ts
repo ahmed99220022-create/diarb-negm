@@ -44,6 +44,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
+import { shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -115,6 +116,9 @@ export class ServiceRequestsService {
    *  The owner (all active admins) and every type-matching vendor
    *  owner are now notified on creation. */
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;

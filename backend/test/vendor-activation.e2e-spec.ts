@@ -487,8 +487,10 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const after = await listStatements(v.id);
     expect(after[0].escalatedAt).toBeTruthy();
     expect(await vendorStatus(v.id)).toBe('approved');
-    // المفوَّض: تاجر جديد + كشف جديد + تأخير 8 أيام → التصعيد يروح
-    // للمفوَّض وحده، والمالك ميجيلوش تصعيد عن الكشف ده.
+    // المفوَّض: تاجر جديد + كشف جديد + تأخير 8 أيام → إشعار التأخر
+    // يروح لأحمد وللمفوَّض معًا (قاعدة أحمد 2026-12-11: إشعار لأحمد
+    // وللموظف صاحب صلاحية التواصل مع التاجر وفريقه لمطالبتهم
+    // بالعمولة — مش واحد بدل التاني).
     const delegate = await freshUser();
     const setDel = await req('PATCH', '/subscriptions/admin/commission-escalation-delegate', admin, { userId: delegate.id });
     expect([200, 201]).toContain(setDel.status);
@@ -500,7 +502,7 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const stmt2Id = stmts2[0].id as string;
     await runReminders(shiftDays(today, 8));
     expect(hasBell(await bells(delegate.token), 'commission_late_escalation', v2.id, stmt2Id)).toBe(true);
-    expect(hasBell(await bells(admin), 'commission_late_escalation', v2.id, stmt2Id)).toBe(false);
+    expect(hasBell(await bells(admin), 'commission_late_escalation', v2.id, stmt2Id)).toBe(true);
     // تنظيف: إلغاء التفويض عشان ميأثرش على سويتات تانية.
     const clearDel = await req('PATCH', '/subscriptions/admin/commission-escalation-delegate', admin, { userId: null });
     expect([200, 201]).toContain(clearDel.status);

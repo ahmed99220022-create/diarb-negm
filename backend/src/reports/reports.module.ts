@@ -28,6 +28,7 @@ import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEv
 import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -87,6 +88,9 @@ export class ReportsService {
    *  notify(). Reports had only notifyAdmins, so the reporter could
    *  never be told the outcome of his own report. */
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     const d: Record<string, unknown> = { ...data };
     if (d.senderName == null) {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;

@@ -1556,6 +1556,8 @@ function buildServerState(srvCats, srvVendors, srvProducts, srvResources, srvAds
          owner-approved 0% reads as "never set" and falls back to the
          global 10% (see bizCommRate). */
       commissionExplicit: !!v.commissionExplicit,
+    /* تجميد النشاط لتأخر العمولة (أحمد 2026-12-11) — من الخادم. */
+    activityFrozen: !!v.activityFrozen,
       /* REV-W2: نموذج الإيراد من الخادم (subscription | commission | both) —
          يغيب قبل عقد W1 فيبقى undefined ويحسمه bizRevenueModel. */
       revenueModel: v.revenueModel || undefined,
@@ -2443,7 +2445,7 @@ function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
 var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية'};
-var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية'};
+var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -19117,7 +19119,11 @@ function adminGrants(){
       + '<div class="row-actions"><label class="small" style="font-weight:800">القسم <select onchange="ownerSetBizCat(\''+b.id+'\', this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)">'
       + vendorCatOptions(b.cat||'')
       + '</select></label>'
-      + '<button class="btn '+(b.active ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerToggleBiz(\''+b.id+'\')">'+(b.active ? 'إيقاف النشاط' : ((b.status === 'pending' || b.status === 'rejected') ? 'اعتماد وتفعيل' : 'تفعيل النشاط'))+'</button></div></div>';
+      + '<button class="btn '+(b.active ? 'btn-danger' : 'btn-green')+' btn-sm" onclick="ownerToggleBiz(\''+b.id+'\')">'+(b.active ? 'إيقاف النشاط' : ((b.status === 'pending' || b.status === 'rejected') ? 'اعتماد وتفعيل' : 'تفعيل النشاط'))+'</button>'
+      /* تجميد النشاط لتأخر العمولة (أحمد 2026-12-11) — زر واضح
+         جنب إيقاف النشاط، والشارة بتبان لو النشاط مجمّد. */
+      + (b.activityFrozen ? '<span class="pill pill-late">مجمّد</span><button class="btn btn-green btn-sm" onclick="w4FreezeBiz(\''+b.id+'\', false)">فك تجميد النشاط</button>' : '<button class="btn btn-danger btn-sm" onclick="w4FreezeBiz(\''+b.id+'\', true)">تجميد النشاط</button>')
+      + '</div></div>';
   });
   h += '</div>';
   /* فريق التوصيل: الاعتماد والإيقاف */
@@ -19267,6 +19273,44 @@ function ownerToggleBiz(bizId){
   addLog((b.active ? 'فعّل' : 'أوقف')+' المالك النشاط «'+b.name+'».');
   saveState(); render();
   toast('تم حفظ حالة النشاط واتسجّلت في سجل العمليات.');
+}
+/* تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): الزر عند أحمد/
+   الموظف صاحب صلاحية subscriptions.manage — الخادم هو الحارس
+   (POST /subscriptions/vendor/:id/freeze). التجميد: التاجر وفريقه
+   قراءة بس (تقارير ومنتجات) لحد سداد المستحقات، والفك عند الدفع
+   تلقائيًا أو يدويًا من هنا. */
+function w4FreezeBiz(bizId, frozen){
+  var b = bizOf(bizId); if(!b) return;
+  if(!b.uuid || typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){
+    toast('تجميد النشاط بيتم من الخادم — سجّل دخولك الأول.', true); return;
+  }
+  if(frozen && typeof confirm === 'function'
+    && !confirm('تجميد نشاط «' + b.name + '»؟ التاجر وفريقه هيبقوا قراءة بس (تقارير ومنتجات) — لا رفع ولا تغيير سعر ولا استقبال طلبات ولا إشعارات نشاط، لحد ما يدفعوا المستحقات.')){
+    return;
+  }
+  apiPost('/subscriptions/vendor/' + b.uuid + '/freeze', {frozen: !!frozen}).then(function(){
+    return apiGet('/vendors/' + b.uuid);
+  }).then(function(v){
+    try{ if(v) upsertBizFromServer(v); }catch(e){}
+    render();
+    toast(frozen ? 'اتجمّد النشاط — التاجر وفريقه قراءة بس لحد سداد العمولة.' : 'اتفك تجميد النشاط ورجع يشتغل بصلاحياته كاملة.');
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نغيّر تجميد النشاط.', true); render(); });
+}
+/* تمديد مهلة عمولة التاجر (أحمد 2026-12-11): أحمد أو صاحب
+   الصلاحية يمدد بالأيام — الخادم يحرّك موعد التأخر ويشعر التاجر. */
+function w4ExtendCommission(bizId){
+  var b = bizOf(bizId); if(!b) return;
+  if(!b.uuid || typeof apiPost !== 'function' || typeof getToken !== 'function' || !getToken()){
+    toast('تمديد المهلة بيتم من الخادم — سجّل دخولك الأول.', true); return;
+  }
+  var days = (typeof prompt === 'function') ? prompt('تمديد مهلة عمولة نشاط «' + b.name + '» بكام يوم؟ (من 1 لـ90)', '7') : null;
+  if(days === null || days === '') return;
+  var n = parseInt(days, 10);
+  if(!n || n < 1 || n > 90){ toast('اكتب عدد أيام صحيح من 1 لـ90.', true); return; }
+  apiPost('/subscriptions/vendor/' + b.uuid + '/commission-extend', {days: n}).then(function(r){
+    render();
+    toast('اتمددت مهلة العمولة' + (r && r.dueOn ? ' لحد ' + r.dueOn : '') + ' ووصل إشعار للتاجر.');
+  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نمدد مهلة العمولة.', true); });
 }
 function ownerSetCourierStatus(cid, st){
   if(guardOwnerOnly('منح الصلاحيات وتغيير النشاط')) return;
@@ -32505,6 +32549,21 @@ function w4SubRow(b){
   /* زر إعادة التفعيل يظهر كلما كان النشاط موقوفًا على الخادم نفسه — لا ربطًا
      بحالة الاشتراك وحدها — ويعيد النشاط والاشتراك معًا */
   if(b.status === 'suspended') h += '<button class="btn btn-green btn-sm" onclick="w4SubReactivate(\'' + b.id + '\')">إعادة تفعيل النشاط</button>';
+  /* تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): زر واضح عند
+     أحمد/الموظف صاحب صلاحية التواصل مع التاجر وفريقه
+     (subscriptions.manage) + تمديد مهلة العمولة. التجميد قراءة
+     فقط للتاجر وفريقه لحد سداد المستحقات. */
+  try{
+    if(typeof hasCode === 'function' && hasCode('subscriptions.manage')){
+      if(b.activityFrozen){
+        h += '<span class="pill pill-late">النشاط مجمّد — قراءة بس لحد سداد العمولة</span>'
+          + '<button class="btn btn-green btn-sm" onclick="w4FreezeBiz(\'' + b.id + '\', false)">فك تجميد النشاط</button>';
+      } else {
+        h += '<button class="btn btn-danger btn-sm" onclick="w4FreezeBiz(\'' + b.id + '\', true)">تجميد النشاط</button>';
+      }
+      h += '<button class="btn btn-ghost btn-sm" onclick="w4ExtendCommission(\'' + b.id + '\')">تمديد مهلة العمولة</button>';
+    }
+  }catch(e){}
   return h + '</div></div>';
 }
 adminSubs = function(){

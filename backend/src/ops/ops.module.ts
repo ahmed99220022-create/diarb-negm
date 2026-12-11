@@ -53,6 +53,7 @@ import {
 import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
 import { bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus } from '../finance/finance-buckets';
 import type { CommissionRateRow } from '../employee-commission';
+import { ACTIVITY_FROZEN_MESSAGE_AR, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 /** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
  *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
  *  النشاط. أي تغيير هناك يجب أن ينعكس هنا. */
@@ -374,6 +375,9 @@ export class OpsService {
     private people: PeopleService,  ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -1394,6 +1398,18 @@ export class OpsService {
     // never a Postgres uuid-syntax 500 from vendorOrAdmin's findOne.
     if (dto.vendorId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(dto.vendorId)) {
       throw new BadRequestException('معرّف النشاط غير صحيح');
+    }
+    // تجميد النشاط (أحمد 2026-12-11): لا رفع إعلانات لنشاط مجمّد
+    // من التاجر وفريقه — قراءة فقط لحد سداد المستحقات؛ المالك مستثنى.
+    if (dto.vendorId && user.role !== 'admin') {
+      const frozenVendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
+      if (frozenVendor && isActivityFrozen(frozenVendor)
+        && (frozenVendor.ownerId === user.id
+          || await this.team.findOne({
+            where: { vendorId: frozenVendor.id, userId: user.id, status: 'active' },
+          }))) {
+        throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+      }
     }
     const kind: 'campaign' | 'listing' = dto.kind ?? 'campaign';
     // Fix round 14 (B4 — notes 36 + 12): the «النوع» must be one of
