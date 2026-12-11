@@ -367,7 +367,11 @@ describe('idea2 delivery companies + couriers (Ahmed 2026-12-10)', () => {
     expect(rm.body.affiliationLabel).toBe('حر');
     expect(rm.body.companyId ?? null).toBeNull();
     const bell = await bellTypes(courierUser.token);
-    expect(bell.filter((n) => n.type === 'courier_company').length).toBeGreaterThanOrEqual(2);
+    // R4-D407: لا نسخة للمدعو عن قبوله هو — إشعار courier_company
+    // الوحيد للمندوب هو إشعار الإزالة ده بالضبط.
+    const companyNotices = bell.filter((n) => n.type === 'courier_company');
+    expect(companyNotices.length).toBe(1);
+    expect(String(companyNotices[0].titleAr ?? companyNotices[0].title ?? '')).toContain('تمت إزالتك');
     const team = await req('GET', `/vendors/${companyVendor.id}/team`, companyOwner.token);
     expect((team.body as any[]).some((m) => m.userId === courierUser.id && m.role === 'courier')).toBe(false);
     const st = await req('GET', '/couriers/me/statement', courierUser.token);
