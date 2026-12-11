@@ -49,6 +49,7 @@ import {
   normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount,
   mergeRolePermissionsFromMap, dashboardCounterVisibility,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
+  permissionsBeyondCeiling,
 } from '../role-permissions';
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
@@ -197,6 +198,22 @@ export class AdminService {
    *  DB-role check createVendorByOwner already uses.) */
   private async assertOwner(admin: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(this.ds, admin, granted);
+  }
+  /** سقف التصعيد الذاتي (قرار افتراضي فريق D، 2026-12-11): حامل
+   *  `admin.roles` الممنوح يدير الأدوار داخل صلاحياته هو بس — إنشاء
+   *  أو تعديل أو إسناد دور فيه صلاحية مش عنده مرفوض 403، فالمنح
+   *  الجزئي ما يبقاش منحًا كليًا من الباب الخلفي. المالك (دور
+   *  admin في قاعدة البيانات) بلا سقف: هو اللي بيمنح أصلًا. */
+  private async assertGrantWithinCeiling(admin: AuthedUser, codes: string[]) {
+    const db = await this.users.findOne({ where: { id: admin.id } });
+    if (db?.role === 'admin') return;
+    const { permissions } = await effectivePermissions(this.ds, admin);
+    const beyond = permissionsBeyondCeiling(codes, permissions);
+    if (beyond.length) {
+      throw new ForbiddenException(
+        `ماينفعش تمنح صلاحية مش عندك أصلًا (${beyond.join(', ')}) — منح الصلاحيات الأوسع لمالك المنصة بس`,
+      );
+    }
   }
   /** F32 (notifs-matrix): AdminService has no notify() helper (house
    *  pattern here: directory reads go through the shared DataSource).
@@ -362,6 +379,7 @@ export class AdminService {
     const existing = await this.roles.findOne({ where: { name } });
     if (existing) throw new ConflictException(`في دور اسمه «${name}» أصلًا — اختر اسم تاني`);
     const permissions = this.permsOf(dto.permissions);
+    await this.assertGrantWithinCeiling(admin, permissions);
     const saved = await this.roles.save(this.roles.create({
       name, permissions, description: dto.description ?? undefined,
     }));
@@ -395,9 +413,11 @@ export class AdminService {
     // save used to silently strip admin.reports / tickets.* / …).
     // An explicit empty array/map clears the role's permissions.
     if (dto.permissions !== undefined) {
-      r.permissions = Array.isArray(dto.permissions)
+      const next = Array.isArray(dto.permissions)
         ? this.permsOf(dto.permissions)
         : this.permsMergeOf(r.permissions ?? [], dto.permissions);
+      await this.assertGrantWithinCeiling(admin, next);
+      r.permissions = next;
     }
     if (dto.description !== undefined) r.description = dto.description ?? undefined;
     const saved = await this.roles.save(r);
@@ -468,6 +488,7 @@ export class AdminService {
     if (dto.customRoleId) {
       role = await this.resolveRole(dto.customRoleId);
       if (!role) throw new NotFoundException('الدور غير موجود');
+      await this.assertGrantWithinCeiling(admin, role.permissions ?? []);
     }
     if (dto.scopeVendorId) {
       // R55: a non-UUID scopeVendorId must 404, never reach Postgres as a uuid cast and 500.
