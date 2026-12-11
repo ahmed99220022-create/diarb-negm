@@ -2947,6 +2947,17 @@ export class CommerceService {
      *  a 400 — the method is what the prepaid gate and the vendor's
      *  payment confirmation run on. */
     const isRx = !dto.items || dto.items.length === 0;
+    // Guest/customer round 1 (2026-12-12): an empty-items order is a
+    // prescription (Rx) order — pharmacies only. Without this gate any
+    // customer could create a zero-total, item-less order at a
+    // restaurant/shop (verified live on the test env: 201 at a
+    // restaurant), polluting the vendor panel and notifications.
+    if (isRx) {
+      const cat = vendor.categoryId ? await this.categories.findOne({ where: { id: vendor.categoryId } }) : null;
+      if (cat?.slug !== 'pharmacies') {
+        throw new BadRequestException('الطلب من غير أصناف ده طلب روشتة للصيدليات بس — اختر أصنافك الأول');
+      }
+    }
     if (!isRx && !dto.paymentMethod) {
       throw new BadRequestException('اختر طريقة الدفع للطلب');
     }
