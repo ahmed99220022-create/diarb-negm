@@ -2057,7 +2057,22 @@ export class PeopleService {
   async updateLocation(userId: string, lat: number, lng: number) {
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('ملف المندوب غير موجود');
-    if (c.status !== 'approved') throw new ForbiddenException('المندوب لسه مش معتمد');
+    if (c.status !== 'approved') {
+      // جولة 1 فريق 5 (مندوب حر): الإيقاف يمنع المهام الجديدة، لكن
+      // المندوب الموقوف أثناء مهمة جارية يقدر ينهيها (setDeliveryStatus
+      // لا يمنعه) — فمنع GPS عنه كان يكسر تتبع العميل وإشعار القرب
+      // ويخالف إلزام الموقع طول التوصيل. الموقوف صاحب مهمة نشطة
+      // (accepted/picked_up/on_way) يبث موقعه لإنهائها بس؛ بلا مهمة
+      // نشطة يفضل 403 زي أي غير معتمد.
+      const active = c.status === 'suspended' ? await this.deliveries.findOne({
+        where: [
+          { courierId: c.id, status: 'accepted' },
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      }) : null;
+      if (!active) throw new ForbiddenException('المندوب لسه مش معتمد');
+    }
     c.lat = lat; c.lng = lng; c.lastLocationAt = new Date();
     const saved = await this.couriers.save(c);
     // تنبيه «المندوب قرب منك» (فكرة 8) — بعد حفظ الموقع الحي مباشرة.

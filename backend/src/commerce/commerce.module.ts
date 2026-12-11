@@ -1604,6 +1604,8 @@ export class CommerceService {
     const readyInMinutes = readyAtMs == null ? null : Math.max(0, Math.ceil((readyAtMs - Date.now()) / 60000));
     const pickupWindowEnd = readyAtMs != null && d.pickupWindowMinutes != null
       ? new Date(readyAtMs + d.pickupWindowMinutes * 60000) : null;
+    // الموقع الحي يظهر أثناء المهمة النشطة فقط (انظر courierLat تحت).
+    const livePositionVisible = d.status === 'accepted' || d.status === 'picked_up' || d.status === 'on_way';
     return {
       ...d,
       // بطاقة مهمة المندوب — الجاهزية ونافذة الاستلام + لقطتا وقت
@@ -1676,8 +1678,13 @@ export class CommerceService {
       // (accept deliberately proceeds without one, R15 — but the
       // vendor must SEE that, not discover it later). Fresh = reported
       // inside the F17 10-minute window.
-      courierHasLocation: !!(c && c.lat != null && c.lng != null),
-      courierHasFreshLocation: !!(c && c.lat != null && c.lng != null && c.lastLocationAt
+      // جولة 1 فريق 5 (مندوب حر): الموقع الحي للمهمة النشطة بس
+      // (accepted/picked_up/on_way — نفس نافذة العرض في الواجهة).
+      // قبل الإصلاح كان صف المهمة المسلَّمة/الملغاة يفضل كاشفًا
+      // إحداثيات المندوب الحالية للعميل السابق للأبد، فيقدر يتبّعه
+      // وهو بيوصّل لغيره. بعد انتهاء المهمة: لا إحداثيات ولا وقت.
+      courierHasLocation: !!(livePositionVisible && c && c.lat != null && c.lng != null),
+      courierHasFreshLocation: !!(livePositionVisible && c && c.lat != null && c.lng != null && c.lastLocationAt
         && new Date(c.lastLocationAt).getTime() >= Date.now() - FRESH_LOCATION_MINUTES * 60 * 1000),
       // R35 (S5-D6): the courier's ACTUAL live position, for the
       // customer tracking tab (and the vendor/owner rows) — the free
@@ -1686,9 +1693,9 @@ export class CommerceService {
       // schematic). Null when the courier shares nothing — never a
       // fabricated pin. Decimal columns come back as strings from
       // Postgres, so coerce with Number() (same trap as delivery-math).
-      courierLat: c && c.lat != null ? Number(c.lat) : null,
-      courierLng: c && c.lng != null ? Number(c.lng) : null,
-      courierLastLocationAt: c?.lastLocationAt ?? null,
+      courierLat: livePositionVisible && c && c.lat != null ? Number(c.lat) : null,
+      courierLng: livePositionVisible && c && c.lng != null ? Number(c.lng) : null,
+      courierLastLocationAt: livePositionVisible ? (c?.lastLocationAt ?? null) : null,
       groupOrderIds: groupIds,
       groupOrderNumbers: groupOrders.map((g) => g.orderNumber),
       groupVendorNames: [...new Set(groupOrders.map((g) => vById.get(g.vendorId ?? '')?.nameAr).filter(Boolean))],
