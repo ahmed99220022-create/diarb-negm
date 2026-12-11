@@ -425,15 +425,7 @@ export const STAFF_ROLE_DEFS: { name: string; description: string; permissions: 
   },
 ];
 
-/** سقف التصعيد الذاتي (قرار افتراضي فريق D، 2026-12-11 — «حل كل
- *  مشاكلك بنفسك»): موظف المنصة الممنوح `admin.roles` يدير الأدوار
- *  داخل سقف صلاحياته هو بس — ما يمنحش (إنشاء/تعديل/إسناد) صلاحية
- *  مش عنده أصلًا، فمنح إدارة الأدوار ما يتحولش لمنح كل حاجة.
- *  المالك (`*`) بلا سقف. بترجع الأكواد اللي بره السقف مرتبة. */
-export function permissionsBeyondCeiling(
-  requested: string[], ceiling: string[],
-): string[] {
-  if (ceiling.includes('*')) return [];
-  const own = new Set(ceiling);
-  return [...new Set(requested)].filter((c) => !own.has(c)).sort();
-}
+/** قاعدة أحمد (2026-12-11 19:37) ألغت «سقف منح = صلاحيات المانح»
+ *  (permissionsBeyondCeiling القديمة): موظف المنصة لا يمنح أصلًا
+ *  مهما كانت صلاحياته، فالحارس بقى assertPlatformOwnerOnly في
+ *  rbac.ts — مالك المنصة بس يمنح/يعدّل/يسحب صلاحيات موظفيه. */

@@ -36,7 +36,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -876,7 +876,7 @@ export class OpsService {
     }));
   }
   async addTeamMember(vendorId: string, user: AuthedUser, dto: TeamMemberDto) {
-    await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(await this.vendorOrAdmin(vendorId, user), user);
     // فكرة 2 (توضيحات أحمد 2026-12-10): مفيش إضافة لفريق نشاط من
     // غير قبول العميل — الإضافة المباشرة بقت دعوة معلّقة، والقبول
     // وحده ينشئ صف الفريق بالدور والصلاحيات المعروضة. البحث الآمن
@@ -887,7 +887,7 @@ export class OpsService {
     });
   }
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
-    await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(await this.vendorOrAdmin(vendorId, user), user);
     const dto = pickAllowed(rawDto, ['role', 'permissions', 'status']);
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
@@ -912,7 +912,7 @@ export class OpsService {
     return { ...saved, name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
-    await this.vendorOrAdmin(vendorId, user);
+    assertActivityOwnerOnly(await this.vendorOrAdmin(vendorId, user), user);
     // R55: a non-UUID memberId must 404, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(memberId)) throw new NotFoundException('عضو الفريق غير موجود');
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
@@ -2391,6 +2391,8 @@ export class OpsService {
   }
 
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
+    // قاعدة أحمد (2026-12-11): إنشاء سجل موظف منصة خطوة منح — لمالك المنصة بس.
+    await assertPlatformOwnerOnly(this.ds, user);
     // R55: non-UUID user/department/manager ids must 404, never reach Postgres as uuid casts and 500.
     if (!UUID_RE.test(dto.userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: dto.userId } });
@@ -2474,6 +2476,10 @@ export class OpsService {
     // R4-D460: userId/id are NOT writable — Object.assign below only
     // ever sees this whitelist.
     const dto = pickAllowed(rawDto, ['jobTitle', 'departmentId', 'managerId', 'hireDate', 'accountStatus']);
+    // تغيير حالة حساب الموظف (تفعيل/إيقاف/إنهاء) منح/سحب صلاحيات
+    // فعلي — لمالك المنصة بس (أحمد 2026-12-11). باقي التعديلات
+    // (مسمى/إدارة) تفويض زي ما هي.
+    if (dto.accountStatus !== undefined) await assertPlatformOwnerOnly(this.ds, user);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
@@ -2551,7 +2557,7 @@ export class OpsService {
    *  entry (`employee.deleted`); the audit log itself is NEVER deleted. */
   async deleteEmployee(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
+    await assertPlatformOwnerOnly(this.ds, user);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
@@ -2601,6 +2607,8 @@ export class OpsService {
     return `Diarb-Temp-${crypto.randomBytes(6).toString('base64url')}`;
   }
   async createEmployeeWithUser(user: AuthedUser, dto: EmployeeWithUserDto) {
+    // قاعدة أحمد (2026-12-11): إنشاء سجل موظف منصة خطوة منح — لمالك المنصة بس.
+    await assertPlatformOwnerOnly(this.ds, user);
     // Fix round 5, H9 — resolve the person FIRST. The old code looked
     // the phone up and 409'd («Phone already registered») whenever the
     // phone belonged to an existing account — so assigning an existing

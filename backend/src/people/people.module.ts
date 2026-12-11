@@ -28,7 +28,7 @@ import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity'
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, effectivePermissions } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -1243,7 +1243,7 @@ export class PeopleService {
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: user.id } });
     if (!me || (me.role !== 'admin' && vendor.ownerId !== user.id)) {
-      throw new ForbiddenException('صاحب نشاط الشركة بس هو اللي يدير مناديبها');
+      throw new ForbiddenException('صاحب النشاط بس هو اللي يدير مناديب شركته وصلاحياتهم — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته');
     }
     const cat = await this.ds.getRepository(Category).findOne({ where: { id: vendor.categoryId } });
     if (!cat || cat.slug !== 'transport') {
@@ -1345,10 +1345,23 @@ export class PeopleService {
     await this.assertOwner(user, 'vendors.manage');
     return vendor;
   }
+  /** قاعدة أحمد (2026-12-11 19:37): منح/تعديل/سحب صلاحيات موظفي
+   *  النشاط لصاحب النشاط بس — موظف التاجر/الشركة ما يمنحش ولا
+   *  يعدّل صلاحيات حد خالص مهما كانت صلاحياته (حتى
+   *  vendor_team.manage)، وموظف المنصة/مالكها بره نطاق النشاط.
+   *  القراءة (قائمة الفريق/الدعوات) زي ما هي — القفل على المنح. */
+  private async vendorGrantOwnerOnly(vendorId: string, user: AuthedUser) {
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    const vendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    assertActivityOwnerOnly(vendor, user);
+    return vendor;
+  }
   /** بحث آمن عن عميل مسجّل بالاسم + الموبايل بالظبط. النتيجة الاسم
    *  بس عند التطابق — لا معرّف ولا رقم ولا أي بيانات تانية. */
   async searchTeamCandidate(vendorId: string, user: AuthedUser, name?: string, phone?: string) {
-    await this.vendorOwnerOrAdmin(vendorId, user);
+    // البحث خطوة في منح الصلاحيات (إضافة موظف) — لصاحب النشاط بس.
+    await this.vendorGrantOwnerOnly(vendorId, user);
     const target = await this.resolveTeamCandidate(name, phone);
     return target ? { found: true, name: target.fullName } : { found: false, name: null };
   }
@@ -1379,7 +1392,9 @@ export class PeopleService {
     // دور المندوب لشركة توصيل معتمَدة بس (بوابة القسم والاعتماد).
     const vendor = role === 'courier'
       ? (await this.vendorCompanyOrThrow(vendorId, user)).vendor
-      : await this.vendorOwnerOrAdmin(vendorId, user);
+      : await this.vendorGrantOwnerOnly(vendorId, user);
+    // الشركة بس لموظفيها/مناديبها: صاحب نشاط الشركة نفسه، لا موظفها ولا مالك المنصة.
+    if (role === 'courier') assertActivityOwnerOnly(vendor, user);
     const permissions = this.cleanTeamPermissions(dto.permissions);
     // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
     // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
@@ -1457,7 +1472,7 @@ export class PeopleService {
    *  الدعوة — إلغاء وقبول متزامنان لا ينجحان معًا أبدًا؛ الخاسر 409
    *  عربي واضح، وإشعار الإلغاء يطلع مرة واحدة من الفائز بعد الالتزام. */
   async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
-    const vendor = await this.vendorOwnerOrAdmin(vendorId, user);
+    const vendor = await this.vendorGrantOwnerOnly(vendorId, user);
     if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
     const inv = await this.ds.transaction(async (tx) => {
       const row = await tx.findOne(VendorTeamInvitation, {
@@ -1636,6 +1651,7 @@ export class PeopleService {
    *  يوصل الموظف، ونسخته للشركة ما تتكررش لصاحبها الفاعل. */
   async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
+    assertActivityOwnerOnly(vendor, user);
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
@@ -1668,6 +1684,7 @@ export class PeopleService {
    *  وتوصيلاته اللي فاتت تفضل في سجله وكشفه هو. */
   async removeCompanyCourier(vendorId: string, user: AuthedUser, courierId: string) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
+    assertActivityOwnerOnly(vendor, user);
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) {

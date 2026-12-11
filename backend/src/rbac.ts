@@ -352,6 +352,39 @@ export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
  *  الحماية الباقية: حماية التسلسل (موظف ما يمسحش مديره) وحماية
  *  المالك لنفسه (isProtectedUser) — دول ما اتلمسوش.
  *  بلا صلاحيات مسماة = مالك بس زي ما كان (مسارات بلا كود منح). */
+/** قاعدة أحمد (2026-12-11 19:37): منح/تعديل/سحب الصلاحيات لصاحب
+ *  النشاط بس — الموظف ما يمنحش ولا يعدّل صلاحيات حد خالص مهما كانت
+ *  صلاحياته هو (حتى لو معاه admin.roles أو vendor_team.manage أو كل
+ *  الصلاحيات). التاجر بس لموظفيه، الشركة بس لموظفيها/مناديبها،
+ *  ومالك المنصة بس لموظفي المنصة. القاعدة دي أشد من «سقف منح =
+ *  صلاحيات المانح» القديمة وبتلغيها عمليًا: الموظف لا يمنح أصلًا.
+ *  التفويض الكامل لباقي الشغل (تنفيذ الأفعال الممنوحة) زي ما هو —
+ *  القفل هنا على فعل المنح نفسه بس. */
+export const PERM_GRANT_PLATFORM_OWNER_ONLY =
+  'منح أو تعديل أو سحب الصلاحيات لمالك المنصة بس — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته';
+export const PERM_GRANT_ACTIVITY_OWNER_ONLY =
+  'منح أو تعديل أو سحب صلاحيات الموظفين لصاحب النشاط بس — الموظف ما يمنحش ولا يعدّل صلاحيات حد مهما كانت صلاحياته';
+
+/** منح صلاحيات موظفي المنصة: مالك المنصة (دور admin في قاعدة
+ *  البيانات) بس — أي موظف منصة، مهما كانت صلاحياته الممنوحة، 403. */
+export async function assertPlatformOwnerOnly(
+  ds: DataSource | EntityManager, user: AuthedUser,
+): Promise<void> {
+  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  if (db?.role === 'admin') return;
+  throw new ForbiddenException(PERM_GRANT_PLATFORM_OWNER_ONLY);
+}
+
+/** منح صلاحيات موظفي نشاط (تاجر أو شركة توصيل): صاحب النشاط نفسه
+ *  بس — موظف النشاط/الشركة وموظف المنصة ومالك المنصة بره نطاقه،
+ *  أي حد غير صاحب النشاط 403. */
+export function assertActivityOwnerOnly(
+  vendor: { ownerId: string }, user: AuthedUser,
+): void {
+  if (vendor.ownerId === user.id) return;
+  throw new ForbiddenException(PERM_GRANT_ACTIVITY_OWNER_ONLY);
+}
+
 export async function assertOwnerOrGranted(
   ds: DataSource | EntityManager, user: AuthedUser, grantedPermissions: string[] = [],
 ): Promise<void> {
