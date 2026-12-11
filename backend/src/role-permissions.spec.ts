@@ -5,6 +5,7 @@ import {
   isGrantablePermission, roleCan, roleMatrixTickCount,
   dashboardCounterVisibility, mergeRolePermissionsFromMap,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
+  permissionsBeyondCeiling,
 } from './role-permissions';
 import { ADMIN_PERMISSIONS, TEAM_GRANTABLE_PERMISSIONS } from './rbac';
 
@@ -419,5 +420,28 @@ describe('role permissions — hosting panel (2026-12-08)', () => {
       { orders: { r: 0, w: 0, a: 0, d: 0, m: 0 } },
     );
     expect(kept).toEqual(['hosting.pay', 'hosting.view']);
+  });
+});
+
+describe('permissionsBeyondCeiling — سقف التصعيد الذاتي لموظف المنصة', () => {
+  const own = ['admin.roles', 'orders.view', 'tickets.manage'];
+  it('a subset of own permissions is grantable (no escalation)', () => {
+    expect(permissionsBeyondCeiling(['orders.view'], own)).toEqual([]);
+    expect(permissionsBeyondCeiling(own, own)).toEqual([]);
+    expect(permissionsBeyondCeiling([], own)).toEqual([]);
+  });
+  it('granting a permission the actor does not hold is beyond the ceiling', () => {
+    expect(permissionsBeyondCeiling(['admin.users'], own)).toEqual(['admin.users']);
+    expect(permissionsBeyondCeiling(
+      ['orders.view', 'refunds.execute', 'admin.config'], own,
+    )).toEqual(['admin.config', 'refunds.execute']);
+  });
+  it('the owner wildcard has no ceiling', () => {
+    expect(permissionsBeyondCeiling(['admin.users', 'refunds.execute'], ['*']))
+      .toEqual([]);
+  });
+  it('duplicates collapse and the result is sorted', () => {
+    expect(permissionsBeyondCeiling(['b.view', 'a.view', 'b.view'], []))
+      .toEqual(['a.view', 'b.view']);
   });
 });
