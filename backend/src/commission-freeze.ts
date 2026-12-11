@@ -18,7 +18,7 @@
 //
 // الوحدة دي هي المصدر الواحد لحساب المهلة ولقرار كتم إشعار النشاط
 // وقت التجميد، عشان كل الوحدات (people/catalog/commerce/...) تتفق.
-import type { DataSource } from 'typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
 import { Vendor, VendorTeamMember } from './entities';
 
 /** صلاحية «التواصل مع التاجر وفريقه لمطالبتهم بالعمولة» — نفس بوابة
@@ -123,9 +123,17 @@ export function isActivityNotificationForFreeze(
 /** قرار الكتم الكامل وقت التجميد: إشعار نشاط + النشاط مجمّد فعلًا +
  *  المستلم صاحب النشاط أو عضو فريق نشط فيه. أي فشل قراءة = لا كتم
  *  (الإشعار يوصل) — الكتم ميزة تجميد، مش بوابة أمان، وفشله ما
- *  يكسرش العملية اللي بتنادي notify أبدًا. */
+ *  يكسرش العملية اللي بتنادي notify أبدًا.
+ *  R4-D440 (انحدار التجميد): اللي بينادي من داخل معاملة محتفظة
+ *  باتصال pool (موافقة الشروط/التجربة/الرسوم) لازم يمرر مدير
+ *  المعاملة نفسه مش الـDataSource — القراءة من الـpool وهي
+ *  المعاملة محتفظة باتصالها تعيد احتجاز اتصالين لكل طلب، ودفعة
+ *  12 موافقة لأنشطة مختلفة (pool max 10) تجمد ذاتيًا: العشرة
+ *  المحتجَزون يستنوا اتصالًا ثانيًا والاتنين اللي في الطابور
+ *  يموتوا بـconnectionTimeout ‏500. EntityManager وDataSource
+ *  الاتنين عندهم getRepository، فالقراءة على نفس الاتصال. */
 export async function shouldSuppressFrozenNotification(
-  ds: DataSource,
+  dsOrMgr: DataSource | EntityManager,
   userId: string,
   type: string,
   data: Record<string, unknown> | null | undefined,
@@ -133,10 +141,10 @@ export async function shouldSuppressFrozenNotification(
   try {
     if (!isActivityNotificationForFreeze(userId, type, data)) return false;
     const vendorId = String((data as Record<string, unknown>).vendorId);
-    const v = await ds.getRepository(Vendor).findOne({ where: { id: vendorId } });
+    const v = await dsOrMgr.getRepository(Vendor).findOne({ where: { id: vendorId } });
     if (!v || !(v as Vendor).activityFrozen) return false;
     if (v.ownerId === userId) return true;
-    const teamRow = await ds.getRepository(VendorTeamMember).findOne({
+    const teamRow = await dsOrMgr.getRepository(VendorTeamMember).findOne({
       where: { vendorId, userId, status: 'active' },
     });
     return !!teamRow;

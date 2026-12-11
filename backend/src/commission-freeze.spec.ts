@@ -5,8 +5,10 @@
 import {
   addDaysToDayStr, commissionStatementDueOn, isCommissionStatementLate,
   extendedDueOn, isActivityNotificationForFreeze, isActivityFrozen,
+  shouldSuppressFrozenNotification,
   COMMISSION_REMINDER_DAYS,
 } from './commission-freeze';
+import { Vendor, VendorTeamMember } from './entities';
 
 describe('مهلة كشف العمولة والتأخر', () => {
   it('المهلة الأصلية أسبوع بعد يوم الكشف، والتأخر من اليوم اللي بعده', () => {
@@ -75,6 +77,26 @@ describe('كتم إشعارات النشاط وقت التجميد', () => {
   it('إشعار بلا vendorId مش إشعار نشاط', () => {
     expect(isActivityNotificationForFreeze(ownerId, 'order', {})).toBe(false);
     expect(isActivityNotificationForFreeze(ownerId, 'order', null)).toBe(false);
+  });
+  it('قرار الكتم الكامل يقرأ من مدير معاملة (EntityManager) زي الـDataSource — R4-D440', async () => {
+    // اللي بينادي من داخل معاملة محتفظة باتصال pool يمرر mgr
+    // المعاملة؛ الدالة لازم تشتغل عليه بنفس النتيجة.
+    const mgrLike = (vendor: any, teamRow: any) => ({
+      getRepository: (entity: any) => ({
+        findOne: async () => (entity === Vendor ? vendor : entity === VendorTeamMember ? teamRow : null),
+      }),
+    }) as any;
+    const frozen = { id: vendorId, ownerId, activityFrozen: true };
+    await expect(shouldSuppressFrozenNotification(
+      mgrLike(frozen, null), ownerId, 'order', { vendorId })).resolves.toBe(true);
+    await expect(shouldSuppressFrozenNotification(
+      mgrLike(frozen, { id: 't1' }), '33333333-3333-4333-8333-333333333333',
+      'order', { vendorId })).resolves.toBe(true);
+    await expect(shouldSuppressFrozenNotification(
+      mgrLike({ ...frozen, activityFrozen: false }, null), ownerId,
+      'order', { vendorId })).resolves.toBe(false);
+    await expect(shouldSuppressFrozenNotification(
+      mgrLike(frozen, null), ownerId, 'commission_due_reminder', { vendorId })).resolves.toBe(false);
   });
   it('isActivityFrozen يقرأ العلم بس', () => {
     expect(isActivityFrozen({ activityFrozen: true })).toBe(true);
