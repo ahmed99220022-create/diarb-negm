@@ -246,7 +246,15 @@ export class SubscriptionSchedulerService {
             if (vendor.status === 'pending' || vendor.status === 'rejected') continue;
             // R65 — commission-only vendors are skipped entirely: no
             // subscription dues, reminders or suspension exist for them.
+            // (متأخرات تاريخية قبل التبديل لعمولة-فقط تفضل في
+            // الملخص للتحصيل، بلا إيقاف اشتراك على نموذج عمولة.)
             if (vendor.revenueModel === 'commission') continue;
+            // فترة تجربة سارية: النشاط شغال بصلاحيات كاملة وبلا
+            // رسوم على أيامها — لا إيقاف ولا تذكير اشتراك أثناءها
+            // (إصلاح فلوس 2026-12-11؛ كان بيتحسب شهرها دينًا
+            // ويتوقف النشاط بعد يوم السماح).
+            if ((vendor as any).activationState === 'trial'
+              && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= today)) continue;
             // A business the owner switched OFF himself is never
             // touched by the payment job (same rule as markCashPaid).
             if (vendor.status === 'suspended' && vendor.manuallySuspended) continue;
@@ -271,7 +279,10 @@ export class SubscriptionSchedulerService {
             // the same summary the snapshot already carries.
             const firstMonth = (summary?.startsAt as string | null)?.slice(0, 7) ?? null;
             const paidMonths = (summary?.paidMonths ?? []) as string[];
-            const oldest = oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
+            // أقدم شهر مستحق فعلًا (مبلغه > 0) — شهور التجربة/
+            // العمولة-فقط صفرية لا تبدأ ساعة الإيقاف.
+            const oldest = (summary?.oldestOwedMonth as string | null)
+              ?? oldestUnpaidMonth(firstMonth, paidMonths, today.slice(0, 7));
             const lastPaidDay = summary?.lastPaidAt ? dayStr(new Date(summary.lastPaidAt)) : null;
             // النموذج المتدحرج (أحمد 2026-12-09): التاجر الذي له شهر
             // مفعّل (paidUntil) يُقاس إيقافه بنهاية ذلك الشهر + فترة

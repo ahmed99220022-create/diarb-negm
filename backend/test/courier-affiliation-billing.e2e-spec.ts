@@ -328,7 +328,7 @@ describe('courier affiliation + delivery-company billing', () => {
     expect(Number(subMonth2.amount)).toBe(500);
   });
 
-  it('(7) payments: subscription month recorded once (dup 409), balance drops, finance report shows DCP- lines', async () => {
+  it('(7) payments: partial month stays due + top-up + caps (dup 409 when settled), balance drops, finance report shows DCP- lines', async () => {
     const tag = `f${Date.now()}`;
     const c = await makeCompany(admin, tag, 'both', 300, 10);
     const courier = await freshCourier(admin, c.id as string, `دفع-${tag}`);
@@ -336,24 +336,48 @@ describe('courier affiliation + delivery-company billing', () => {
     const before = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
     const dueBefore = Number((before.body.totals as any)?.due ?? 0);
     expect(dueBefore).toBeGreaterThan(0);
-    // Subscription payment for the current month.
+    // Partial subscription payment: the month is NOT zeroed —
+    // the remainder stays due and can be topped up (money fix
+    // 2026-12-11; a partial used to settle the whole month and
+    // the dup guard then blocked any completion).
     const pay = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
-      kind: 'subscription', amount: 300, method: 'cash', periodStart: monthStart(),
+      kind: 'subscription', amount: 100, method: 'cash', periodStart: monthStart(),
     });
     expect([200, 201]).toContain(pay.status);
-    // Same month twice is a conflict.
+    const midBilling = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
+    const midMonth = ((midBilling.body.subscription as any).months as any[])
+      .find((m) => m.month === monthStart().slice(0, 7));
+    expect(Number(midMonth.paid)).toBe(100);
+    expect(Number(midMonth.due)).toBe(200);
+    // Overpaying the month's remainder is capped.
+    const over = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'subscription', amount: 250, method: 'cash', periodStart: monthStart(),
+    });
+    expect(over.status).toBe(400);
+    // Top up the remainder: now the month is settled.
+    const topUp = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'subscription', amount: 200, method: 'cash', periodStart: monthStart(),
+    });
+    expect([200, 201]).toContain(topUp.status);
+    // Same month again (fully paid) is a conflict.
     const dup = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
       kind: 'subscription', amount: 300, method: 'cash', periodStart: monthStart(),
     });
     expect(dup.status).toBe(409);
-    // Commission payment (any amount) is accepted.
+    // Commission payment is capped at the commission balance.
+    const comBalance = Number(((midBilling.body.commission as any)?.balance) ?? 0);
+    expect(comBalance).toBeGreaterThan(0);
+    const comOver = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
+      kind: 'commission', amount: comBalance + 50, method: 'instapay',
+    });
+    expect(comOver.status).toBe(400);
     const com = await req('POST', `/admin/delivery-companies/${c.id}/payments`, admin, {
-      kind: 'commission', amount: 50, method: 'instapay',
+      kind: 'commission', amount: comBalance, method: 'instapay',
     });
     expect([200, 201]).toContain(com.status);
     const after = await req('GET', `/admin/delivery-companies/${c.id}/billing`, admin);
-    expect(Number((after.body.totals as any)?.paid ?? 0)).toBe(350);
-    expect(Number((after.body.totals as any)?.balance ?? 0)).toBeCloseTo(dueBefore - 350, 2);
+    expect(Number((after.body.totals as any)?.paid ?? 0)).toBeCloseTo(300 + comBalance, 2);
+    expect(Number((after.body.totals as any)?.balance ?? 0)).toBeCloseTo(dueBefore - 300 - comBalance, 2);
     // Owner finance report carries the company payment lines.
     const rep = await req('GET', '/finance/report', admin);
     expect(rep.status).toBe(200);

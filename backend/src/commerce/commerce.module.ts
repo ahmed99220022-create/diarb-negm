@@ -3162,6 +3162,7 @@ export class CommerceService {
         storedPercent: Number(vendor.commissionPercent ?? 0),
         commissionExplicit: vendor.commissionExplicit,
         globalPct: parseGlobalCommissionRate(globalPctRow?.value),
+        trialActive: (vendor as any).activationState === 'trial' && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= dayStr(new Date())!),
       });
       const snapRate = _snap.rate;
       const snapAccrues = _snap.accrues;
@@ -7892,6 +7893,13 @@ export class CommerceService {
     const _r15mn2 = r.vendorName ?? (await this.merchantNameOf(r.vendorId));
     await this.notify(r.userId, 'refund', 'تم اعتماد الاسترداد',
       `اعتُمد استرداد ${Number(r.amount)} جنيه (${r.requestNumber}) من «${_r15mn2 ?? 'النشاط'}» — أُضيف إلى «محفظتي»`, { refundRequestId: r.id, merchantName: _r15mn2, vendorId: r.vendorId });
+    // استرداد معتمد بعد كشف عمولة: متبقي الكشف يتسوّى على
+    // المستحق الحقيقي فورًا، بلا رصيد وهمي (إصلاح فلوس
+    // 2026-12-11). جهد إضافي — التسوية اليومية/عند القراءة
+    // بتعوّض أي فشل هنا، والاسترداد نفسه التزم خلاص.
+    if (r.vendorId) {
+      await this.people.reconcileCommissionStatements(r.vendorId).catch(() => undefined);
+    }
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (v) {
       const _r15cn3P = await this.customerPersonOf(r.userId);
@@ -10333,6 +10341,7 @@ export class CommerceService {
       storedPercent: Number(vendor.commissionPercent ?? 0),
       commissionExplicit: vendor.commissionExplicit,
       globalPct: parseGlobalCommissionRate(bkGlobalPctRow?.value),
+      trialActive: (vendor as any).activationState === 'trial' && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= dayStr(new Date())!),
     });
     const bkSnapRate = _bkSnap.rate;
     const bkSnapAccrues = _bkSnap.accrues;
@@ -10684,6 +10693,7 @@ export class CommerceService {
       storedPercent: Number(vendor.commissionPercent ?? 0),
       commissionExplicit: vendor.commissionExplicit,
       globalPct: parseGlobalCommissionRate(svcGlobalPctRow?.value),
+      trialActive: (vendor as any).activationState === 'trial' && (!(vendor as any).trialEndsAt || String((vendor as any).trialEndsAt).slice(0, 10) >= dayStr(new Date())!),
     });
     const svcSnapRate = _svcSnap.rate;
     const svcSnapAccrues = _svcSnap.accrues;

@@ -12,7 +12,7 @@ import { PeopleService } from './people/people.module';
 import {
   AppConfig, AuditLog, Booking, Category, Notification, Order,
   PlanPriceHistory, RefundRequest, Subscription, SubscriptionPayment,
-  SubscriptionPlan, User, Vendor, VendorTeamMember, WalletLedgerEntry,
+  SubscriptionPlan, User, Vendor, VendorTeamMember, VendorTermsHistory, WalletLedgerEntry,
 } from './entities';
 
 const VENDOR_ID = '11111111-2222-4333-8444-555555555555';
@@ -67,6 +67,12 @@ function makeService(opts: { tryLocked: boolean; vendor: any }) {
     [SubscriptionPayment, empty], [RefundRequest, empty],
     [WalletLedgerEntry, empty], [PlanPriceHistory, empty],
     [Order, empty], [Booking, empty],
+    // سجل شروط التاجر (إصلاح فلوس 2026-12-11): منح التجربة/
+    // تطبيق الشروط بيكتب صفوفه على mgr نفسه.
+    [VendorTermsHistory, {
+      find: async () => [], create: (x: any) => x,
+      save: async (x: any) => x, update: async () => ({}),
+    }],
   ]);
   const mgr: any = {
     query: async (sql: string, params: any[]) => {
@@ -87,7 +93,7 @@ function makeService(opts: { tryLocked: boolean; vendor: any }) {
   });
   for (const name of ['vendors', 'users', 'team', 'audit', 'subs', 'plans',
     'payments', 'refunds', 'walletLedger', 'priceHistory', 'config',
-    'appConfig', 'notifications']) svc[name] = trap(name);
+    'appConfig', 'notifications', 'vendorTermsHistory']) svc[name] = trap(name);
   svc.push = undefined;
   return { svc, used, bells, vendor };
 }

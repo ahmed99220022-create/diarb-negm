@@ -1,0 +1,234 @@
+// حسابات شروط التاجر التاريخية — دوال نقية بلا قاعدة بيانات ولا Nest
+// (نفس نمط delivery-company-math.ts لشركة التوصيل).
+//
+// ليه السجل ده؟ تغيير الرسوم/تبديل نموذج الإيراد كان بيسري بأثر
+// رجعي: applyPendingTerms بيبدّل خطة الاشتراك فكل الشهور غير
+// المدفوعة تتسعّر بالسعر الجديد، وبوابة النموذج الحالية في ملخص
+// الاشتراك كانت بتصفّر عمولة/اشتراك الماضي كله عند التبديل، وفترة
+// التجربة كانت بتتحسب شهر اشتراك مستحق ويتوقف النشاط أثناءها.
+// الحل: كل تغيير شروط بيقفل صف السجل المفتوح ويفتح صفًا جديدًا
+// (validFrom/validTo) — الشهر/الطلب يُسعَّر من الصف الساري وقتها،
+// وفترة التجربة صف kind='trial' بمبلغ/عمولة صفر فلا تستحق شيئًا.
+import { monthBoundsOf } from '../calendar';
+import { subscriptionAccrues, commissionAccrues } from '../commission';
+import { round2 } from '../money';
+
+export type VendorTermsKind = 'terms' | 'trial';
+
+export type VendorTermsRow = {
+  revenueModel: string | null;
+  amountMonthly: number;
+  commissionPercent: number;
+  kind?: VendorTermsKind | string | null;
+  validFrom: Date | string;
+  validTo?: Date | string | null;
+};
+
+export type VendorTermsFallback = {
+  revenueModel: string | null;
+  amountMonthly: number;
+  commissionPercent: number;
+};
+
+function ts(d: Date | string | null | undefined): number {
+  if (!d) return NaN;
+  return new Date(d).getTime();
+}
+
+/** صف الشروط الساري في شهر تقويمي — نفس قاعدة التداخل في
+ *  priceAtMonth/rateRowCoveringMonth: الصف الذي يغطي الشهر
+ *  (validFrom <= آخر يوم والـ validTo فارغ أو بعد أول يوم)،
+ *  والأحدث validFrom يفوز (شهر التغيير بالسعر الجديد، والشهور
+ *  قبله مجمّدة بسعرها). شهر قبل أول سجل → أقدم صف (الشروط
+ *  الأصلية المزروعة عند أول تغيير). شهر بعد نهاية آخر صف بلا
+ *  صف مفتوح (تجربة خلصت ولسه مفيش صف بعدها) → null، والمتصل
+ *  يستخدم الشروط الحالية — التجربة ما تفضلش صفر للأبد. */
+export function vendorTermsRowCoveringMonth(
+  history: VendorTermsRow[],
+  yyyyMm: string,
+): VendorTermsRow | null {
+  if (!history.length) return null;
+  const { first, last } = monthBoundsOf(yyyyMm);
+  const firstTs = new Date(first + 'T00:00:00').getTime();
+  const lastTs = new Date(last + 'T23:59:59').getTime();
+  let best: VendorTermsRow | null = null;
+  let earliest: VendorTermsRow | null = null;
+  let lastEnded: VendorTermsRow | null = null;
+  for (const h of history) {
+    const fromTs = ts(h.validFrom);
+    if (isNaN(fromTs)) continue;
+    if (!earliest || fromTs < ts(earliest.validFrom)) earliest = h;
+    const toTs = h.validTo ? ts(h.validTo) : Infinity;
+    if (fromTs <= lastTs && toTs > firstTs) {
+      if (!best || fromTs >= ts(best.validFrom)) best = h;
+    }
+    if (toTs <= firstTs && (!lastEnded || toTs > ts(lastEnded.validTo))) lastEnded = h;
+  }
+  if (best) return best;
+  if (lastEnded) return null; // بعد آخر صف منتهٍ — الشروط الحالية تحكم
+  return earliest;
+}
+
+/** صف الشروط الساري في لحظة (عمولة طلب/حجز بلا لقطة): الصف الذي
+ *  validFrom <= اللحظة < validTo، والأحدث يفوز. لحظة قبل أول سجل
+ *  → أقدم صف؛ لحظة بعد نهاية آخر صف بلا مفتوح → null (الحالية). */
+export function vendorTermsRowAtDate(
+  history: VendorTermsRow[],
+  at: Date | string,
+): VendorTermsRow | null {
+  if (!history.length) return null;
+  const atTs = ts(at);
+  if (isNaN(atTs)) return null;
+  let best: VendorTermsRow | null = null;
+  let earliest: VendorTermsRow | null = null;
+  let endedBefore = false;
+  for (const h of history) {
+    const fromTs = ts(h.validFrom);
+    if (isNaN(fromTs)) continue;
+    if (!earliest || fromTs < ts(earliest.validFrom)) earliest = h;
+    const toTs = h.validTo ? ts(h.validTo) : Infinity;
+    if (fromTs <= atTs && toTs > atTs) {
+      if (!best || fromTs >= ts(best.validFrom)) best = h;
+    }
+    if (toTs <= atTs) endedBefore = true;
+  }
+  if (best) return best;
+  if (endedBefore) return null;
+  return earliest;
+}
+
+/** هل اللحظة دي داخل فترة تجربة مسجلة؟ (طلبات التجربة بلا رسوم
+ *  حتى لو لقطتها القديمة قالت تستحق — اللقطة اتكتبت قبل ما
+ *  التجربة تتصفّر في المنشأ.) */
+export function vendorInTrialAt(history: VendorTermsRow[], at: Date | string): boolean {
+  const row = vendorTermsRowAtDate(history, at);
+  return row?.kind === 'trial';
+}
+
+/** مبلغ الاشتراك المستحق عن شهر: من صف الشروط الساري فيه —
+ *  صفر إن كان الشهر تجربة أو نموذج الصف عمولة-فقط. بلا صف
+ *  يغطي الشهر (مفيش سجل، أو شهر بعد تجربة منتهية) → الشروط
+ *  الحالية، لكن بسعر الخطة التاريخي الذي يمرره المتصل في
+ *  fallback.amountMonthly (priceAtMonth) حتى لا يُعاد تسعير
+ *  شهر قديم بسعر خطة اتعدّل بعدها. */
+export function vendorSubscriptionDueForMonth(
+  history: VendorTermsRow[],
+  fallback: VendorTermsFallback,
+  yyyyMm: string,
+): number {
+  const row = vendorTermsRowCoveringMonth(history, yyyyMm);
+  if (!row) {
+    return subscriptionAccrues(fallback.revenueModel)
+      ? round2(Number(fallback.amountMonthly) || 0) : 0;
+  }
+  if (row.kind === 'trial') return 0;
+  return subscriptionAccrues(row.revenueModel)
+    ? round2(Number(row.amountMonthly) || 0) : 0;
+}
+
+/** شروط عمولة معاملة بلا لقطة في لحظتها: من صف السجل الساري —
+ *  التجربة/الاشتراك-فقط لا تستحق، والنسبة نسبة الصف لا الحالية
+ *  (تبديل النموذج/النسبة لا يرجع على طلبات قبلها). بلا صف يغطي
+ *  اللحظة → الشروط الحالية (نسبة فعالة محسوبة عند المتصل شاملة
+ *  الافتراضي العام). */
+export function vendorCommissionTermsAt(
+  history: VendorTermsRow[],
+  fallback: { revenueModel: string | null; effectivePercent: number },
+  at: Date | string,
+): { accrues: boolean; percent: number } {
+  const row = vendorTermsRowAtDate(history, at);
+  if (!row) {
+    const accrues = commissionAccrues(fallback.revenueModel);
+    return { accrues, percent: accrues ? Number(fallback.effectivePercent) || 0 : 0 };
+  }
+  if (row.kind === 'trial' || !commissionAccrues(row.revenueModel)) {
+    return { accrues: false, percent: 0 };
+  }
+  return { accrues: true, percent: Number(row.commissionPercent) || 0 };
+}
+
+/** شهور الاشتراك المستحقة فعلًا من قائمة غير المدفوعة: كل شهر
+ *  بمبلغه المجمّد، والشهور صفرية الاستحقاق (تجربة/عمولة-فقط/0)
+ *  برّه — فلا تُحسب متأخرات ولا توقّف النشاط. */
+export function owedSubscriptionMonths(
+  unpaid: string[],
+  dueForMonth: (yyyyMm: string) => number,
+): { month: string; amount: number }[] {
+  const out: { month: string; amount: number }[] = [];
+  for (const mm of unpaid) {
+    const amount = round2(dueForMonth(mm));
+    if (amount > 0) out.push({ month: mm, amount });
+  }
+  return out;
+}
+
+// ── كشف العمولة الشهري ──────────────────────────────────────────
+
+/** مبلغ كشف فترة بعينها: العمولة المتراكمة حتى نهاية الفترة
+ *  (accruedThroughPeriod — طلبات/حجوزات شهرها <= الفترة، بعد
+ *  خصم الاستردادات المعتمدة) ناقص كل ما دُفع من عمولة وناقص
+ *  متبقي الكشوف المفتوحة الأقدم/المساوية. قبل كده الكشف كان
+ *  بالمستحق التراكمي كله لحظة التشغيل — كسب الشهر الحالي
+ *  (غير المستحق بعد) كان بيتلبس فترة الشهر المنتهي، خصوصًا
+ *  عند تعويض فوات يوم 1 أو تشغيل يدوي متأخر. */
+export function commissionStatementAmountForPeriod(args: {
+  accruedThroughPeriod: number;
+  commissionPaidTotal: number;
+  openStatementRemaining: number;
+}): number {
+  return Math.max(0, round2(
+    Number(args.accruedThroughPeriod || 0)
+    - Number(args.commissionPaidTotal || 0)
+    - Number(args.openStatementRemaining || 0),
+  ));
+}
+
+export type OpenStatementRow = {
+  id: string;
+  period: string;
+  amount: number;
+  paidAmount: number;
+  status: string;
+};
+
+/** تسوية الكشوف المفتوحة على المستحق الحقيقي الحالي: استرداد
+ *  معتمد بعد إنشاء الكشف بيقلّل العمولة المتراكمة، فمتبقي
+ *  الكشف كان يفضل أكبر من المستحق — رصيد وهمي ما يقدرش
+ *  التاجر يسدده أصلًا (سقف الدفع عند المستحق) ويفضل يطارد
+ *  بالتذكيرات/التصعيد/التجميد. هنا المتبقي الكلي يُخفَّض
+ *  لحد المستحق الحالي، من أحدث كشف أولًا (الاسترداد غالبًا
+ *  على كسب حديث) حتى لا يتأثر استحقاق الشهور الأقدم.
+ *  مبلغ الكشف لا ينزل تحت ما دُفع منه؛ واللي اتغطى بالكامل
+ *  يبقى 'paid'. ترجع الصفوف المعدّلة بس. */
+export function reconcileOpenStatements(
+  open: OpenStatementRow[],
+  owedTotal: number,
+): { id: string; amount: number; paidAmount: number; status: string }[] {
+  const rows = open
+    .filter((s) => s.status === 'pending' || s.status === 'partial')
+    .map((s) => ({
+      id: s.id,
+      period: s.period,
+      amount: round2(Number(s.amount) || 0),
+      paidAmount: round2(Number(s.paidAmount) || 0),
+      status: s.status,
+    }))
+    .sort((a, b) => a.period.localeCompare(b.period));
+  let remaining = round2(rows.reduce(
+    (sum, s) => sum + Math.max(0, s.amount - s.paidAmount), 0));
+  let excess = round2(remaining - Math.max(0, round2(Number(owedTotal) || 0)));
+  if (excess <= 0.009) return [];
+  const changed: { id: string; amount: number; paidAmount: number; status: string }[] = [];
+  for (let i = rows.length - 1; i >= 0 && excess > 0.009; i--) {
+    const s = rows[i];
+    const due = round2(s.amount - s.paidAmount);
+    if (due <= 0) continue;
+    const cut = Math.min(due, excess);
+    s.amount = round2(s.amount - cut);
+    excess = round2(excess - cut);
+    s.status = s.amount <= s.paidAmount + 0.009 ? 'paid'
+      : s.paidAmount > 0.009 ? 'partial' : 'pending';
+    changed.push({ id: s.id, amount: s.amount, paidAmount: s.paidAmount, status: s.status });
+  }
+  return changed;
+}

@@ -1,0 +1,12 @@
+-- إصلاح فلوس 2026-12-11: سجل شروط التاجر التاريخي
+-- (vendor_terms_history — تجميد سعر الشهور القديمة، فترة تجربة
+-- بلا رسوم، تبديل نموذج الإيراد للأمام بس؛ انظر
+-- src/people/vendor-terms-math.ts).
+-- ENABLE ROW LEVEL SECURITY, no policies, no FORCE — نفس وضع
+-- r4-payment-reference-claims-rls.sql. سجل/احتياطي بس: الباك إند
+-- بيفرض RLS بنفسه عند كل إقلاع على كل جداول الكيانات
+-- (src/rls.ts)، لأن مفيش حاجة بتشغّل سلسلة الهجرات في مسار
+-- النشر. الجدول نفسه بيتنشأ بـ synchronize عند أول إقلاع؛ شغّل
+-- ده بعد الإقلاع ده على نشر synchronize مقفول (IF EXISTS
+-- ساكت قبله).
+ALTER TABLE IF EXISTS vendor_terms_history ENABLE ROW LEVEL SECURITY;

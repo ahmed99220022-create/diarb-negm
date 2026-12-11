@@ -158,3 +158,42 @@ describe('computeCompanyBilling', () => {
     expect(b.commission.totalAccrued).toBe(0);
   });
 });
+
+describe('computeCompanyBilling — دفعة جزئية (إصلاح فلوس 2026-12-11)', () => {
+  const base = {
+    companyId: 'c1', createdAt: '2026-11-15', revenueModel: 'subscription',
+    subscriptionAmountMonthly: 300, commissionPercent: 0,
+    history: hist([{ subscriptionAmountMonthly: 300, validFrom: '2026-11-15T00:00:00' }]),
+    deliveries: [], now: NOW,
+  };
+  it('دفعة جزئية 100 من 300 لا تصفّر الشهر — الباقي 200 مستحق', () => {
+    const b = computeCompanyBilling({
+      ...base,
+      payments: [{ kind: 'subscription', amount: 100, paidAt: '2026-11-20T10:00:00', periodStart: '2026-11-01', periodEnd: '2026-11-30' }],
+    });
+    expect(b.subscription.months.find((m) => m.month === '2026-11'))
+      .toMatchObject({ amount: 300, paid: 100, due: 200 });
+    expect(b.subscription.totalDue).toBe(500); // 200 نوفمبر + 300 ديسمبر
+    expect(b.totals.balance).toBe(500);
+  });
+  it('تكملة الجزئي بدفعة تانية لنفس الشهر تسدده', () => {
+    const b = computeCompanyBilling({
+      ...base,
+      payments: [
+        { kind: 'subscription', amount: 100, paidAt: '2026-11-20T10:00:00', periodStart: '2026-11-01', periodEnd: '2026-11-30' },
+        { kind: 'subscription', amount: 200, paidAt: '2026-11-25T10:00:00', periodStart: '2026-11-01', periodEnd: '2026-11-30' },
+      ],
+    });
+    expect(b.subscription.months.find((m) => m.month === '2026-11'))
+      .toMatchObject({ amount: 300, paid: 300, due: 0 });
+    expect(b.subscription.totalDue).toBe(300);
+  });
+  it('زيادة مدفوعة قديمة أرضيتها صفر — لا مستحق سالب', () => {
+    const b = computeCompanyBilling({
+      ...base,
+      payments: [{ kind: 'subscription', amount: 450, paidAt: '2026-11-20T10:00:00', periodStart: '2026-11-01', periodEnd: '2026-11-30' }],
+    });
+    expect(b.subscription.months.find((m) => m.month === '2026-11')?.due).toBe(0);
+    expect(b.subscription.totalDue).toBe(300);
+  });
+});

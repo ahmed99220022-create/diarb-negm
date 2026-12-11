@@ -1688,6 +1688,33 @@ export class PlanPriceHistory {
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
+/** سجل شروط التاجر التاريخي (إصلاح فلوس 2026-12-11 — نفس قاعدة
+ *  DeliveryCompanyRateHistory): تغيير الرسوم أو تبديل نموذج
+ *  الإيراد لا يسري بأثر رجعي أبدًا. كل تغيير بيقفل الصف المفتوح
+ *  (validTo = لحظة التطبيق) ويفتح صفًا جديدًا، فشهر الاشتراك
+ *  يُسعَّر من الصف الساري فيه وعمولة الطلب بلا لقطة من صف لحظته.
+ *  فترة التجربة صف kind='trial' بمبلغ/عمولة صفر وvalidTo = اليوم
+ *  بعد نهايتها — شهورها لا تستحق اشتراكًا ولا عمولة ولا توقّف
+ *  النشاط. أول تغيير على تاجر بلا سجل بيزرع صف الشروط القديمة
+ *  من بداية اشتراكه حتى تتجمّد متأخراته بسعرها. يُنشئه
+ *  synchronize؛ وRLS بيتلقط تلقائيًا عند الإقلاع (rls.ts —
+ *  ALTER TABLE ... ENABLE ROW LEVEL SECURITY لكل جدول كيان). */
+@Entity('vendor_terms_history')
+@Index(['vendorId'])
+@Index(['validFrom'])
+export class VendorTermsHistory {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column() vendorId!: string;
+  /** 'terms' = شروط سارية؛ 'trial' = فترة تجربة بلا رسوم. */
+  @Column({ type: 'varchar', default: 'terms' }) kind!: 'terms' | 'trial';
+  @Column({ type: 'varchar', nullable: true }) revenueModel?: 'subscription' | 'commission' | 'both' | null;
+  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 }) amountMonthly!: number;
+  @Column({ type: 'decimal', precision: 5, scale: 2, default: 0 }) commissionPercent!: number;
+  @Column({ type: 'timestamptz' }) validFrom!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) validTo?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 /** R35 (D-1) — a merchant's subscription-payment receipt, pending the
  *  owner's confirmation. The merchant pays OUTSIDE the app (transfer
  *  from his own wallet/InstaPay/bank app to Ahmed's registered details,
@@ -3524,7 +3551,7 @@ export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
-  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, SubscriptionPaymentReceipt, CommissionStatement, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
+  SubscriptionPlan, Subscription, SubscriptionPayment, PlanPriceHistory, VendorTermsHistory, SubscriptionPaymentReceipt, CommissionStatement, DeliveryFee, DeliveryFeeMatrix, Notification, RoleEntity,  AuditLog, AppConfig,
   VendorVerification, VerificationDocument, VendorViolation,
   SupportTicket, TicketReply, TicketInternalNote,
   VendorTeamMember, VendorTeamInvitation, CompanyTask, AdCampaign, AdPayment, NewsItem, Report,

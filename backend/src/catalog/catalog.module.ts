@@ -2411,7 +2411,19 @@ export class CatalogService {
     // terms EDIT (an omitted % must leave his stored % alone); a
     // vendor WITHOUT one is getting his FIRST terms (an omitted %
     // means "apply the server-side default").
-    const hadSubscription = !!(await this.subs.findOne({ where: { vendorId: id } }));
+    const prevSubRow = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'ASC' } });
+    const hadSubscription = !!prevSubRow;
+    // الشروط قبل التعديل — تتجمّد في سجل شروط التاجر عند أي
+    // تغيير فعلي (إصلاح فلوس 2026-12-11: تغيير الرسوم/تبديل
+    // النموذج كان بيسري على المتأخرات والعمولة الماضية).
+    const prevPlanRow = prevSubRow
+      ? await this.plans.findOne({ where: { id: prevSubRow.planId } }).catch(() => null)
+      : null;
+    const beforeTerms = {
+      revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+      amountMonthly: prevPlanRow ? Number(prevPlanRow.priceMonthly) : 0,
+      commissionPercent: Number(v.commissionPercent ?? 0),
+    };
     // Fix round 15 (R-31a): honour the owner's publishing-section
     // choice — applied BEFORE any plan resolution, because the plan
     // is chosen for the vendor's CURRENT section. Unknown category:
@@ -2599,6 +2611,20 @@ export class CatalogService {
         }
       }
     }
+    // سجل الشروط التاريخي: تعديل على تاجر قائم بس (أول تعيين
+    // مفيش ماضي يتجمّد) — الجديد لقدام، والقديم مجمّد على
+    // شهوره ومعاملاته. بلا تغيير فعلي الدالة نفسها بتسكت.
+    if (hadSubscription) {
+      await this.people.recordVendorTermsChange(id, {
+        before: beforeTerms,
+        after: {
+          revenueModel: effectiveModel,
+          amountMonthly: plan ? Number(plan.priceMonthly) : beforeTerms.amountMonthly,
+          commissionPercent: Number(v.commissionPercent ?? 0),
+        },
+        baselineFrom: prevSubRow?.startsAt ?? v.createdAt,
+      });
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
       resourceId: id, details: {
@@ -2770,6 +2796,9 @@ export class CatalogService {
         // accumulated across E2E fixture deletions). DELETE
         // /admin/users/:id already deleted both; now both paths agree.
         `DELETE FROM subscription_payments WHERE "vendorId" = '${vid}';` +
+        // سجل شروط التاجر التاريخي يموت مع نشاطه (إصلاح فلوس
+        // 2026-12-11) — وإلا فضل صفوف يتيمة بلا نشاط.
+        `DELETE FROM vendor_terms_history WHERE "vendorId" = '${vid}';` +
         `DELETE FROM subscriptions WHERE "vendorId" = '${vid}';` +
         // R64 Path A (D21-B7) — إيصالات دفع اشتراك النشاط تذهب معه
         // (نفس قاعدة D1-2: إيصال الاشتراك يموت مع اشتراكه).
