@@ -36,7 +36,7 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
     // خانة «إدارة» بس فعّالة للكوبونات — الباقي معطّل مع شرح، في الرسمين
     expect(count("d[0]==='coupons' && k[0]!=='m'")).toBe(1);
     expect(count("d[0] === 'coupons' && k[0] !== 'm'")).toBe(1);
-    expect(count('صلاحية الكوبونات هي «إدارة» بس (coupons.manage)')).toBe(2);
+    expect(count('صلاحية الكوبونات هي «إدارة» بس — باقي الخانات لا تمنح شيئًا')).toBe(2);
     expect(HTML).toContain("if(domain === 'coupons' && key !== 'm')");
   });
 

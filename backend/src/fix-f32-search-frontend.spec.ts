@@ -34,7 +34,10 @@ function slice(from: string, to: string): string {
 const AUDIT_SRC = slice('function w4SyncAudit(){', '/* R19 (P19-2)');
 const DIR_SRC = slice('function w4DirSearch(showAll){', 'function w4DirBaseRoleAr');
 const BELL_SRC = slice('/* F32 (search-export) مسترجعة: بحث الخادم في الجرس', '/* R18 (P18-21');
-const APPR_SRC = slice('var __wfinApprPage = 0;', 'function wfinCostsByCategoryHTML');
+// R4-D451: صف الاعتماد يعرض الدور/الإجراء بتسميات عربية
+// (roleLabelAr/actionLabelAr) — تُستخرج معه حتى يُنفَّذ كما في الصفحة.
+const LABEL_AR_SRC = slice('function arHasArabic', '/* ملخص تفاصيل سجل التدقيق');
+const APPR_SRC = LABEL_AR_SRC + slice('var __wfinApprPage = 0;', 'function wfinCostsByCategoryHTML');
 const LEDGER_MORE_SRC = slice('function wfinLoadLedgerMore(view){', '/* التقرير الكامل');
 
 const tick = () => new Promise<void>((r) => setTimeout(r, 0));
