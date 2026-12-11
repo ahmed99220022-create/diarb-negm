@@ -2986,6 +2986,16 @@ export class CatalogService {
     if (typeof dto.description === 'string' && dto.description.trim().length > PRODUCT_DESCRIPTION_MAX) {
       throw new BadRequestException(`الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
     }
+    // R1 team7: نفس حدود Excel في اليدوي/التعديل — المقاسات كانت
+    // بلا حد يدويًا (200 مقاس دخلت) ووحدة البيع أي نص («parsec»).
+    const sizes = normalizeSizes((dto as { sizes?: string[] | string | null }).sizes);
+    if (sizes && sizes.join('،').length > 255) {
+      throw new BadRequestException('المقاسات طويلة أوي — قلّلها.');
+    }
+    if (dto.unit !== undefined && dto.unit !== null && String(dto.unit).trim() !== ''
+      && !['piece', 'kilo', 'liter', 'pack'].includes(String(dto.unit).trim())) {
+      throw new BadRequestException('وحدة البيع مش معروفة — اختر: قطعة أو كيلو أو لتر أو عبوة.');
+    }
   }
 
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
