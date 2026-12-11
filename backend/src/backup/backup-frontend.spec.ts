@@ -25,17 +25,17 @@ describe('platform backup — frontend pins', () => {
     expect(HTML).toContain('آخر 7 نسخ ليلية');
   });
 
-  it('قائمة بالتاريخ والحجم وتنزيل وحذف بتأكيد لكل نسخة', () => {
+  it('قائمة بالتاريخ والحجم وتنزيل ومسح بتأكيد لكل نسخة', () => {
     expect(HTML).toContain('النسخ الموجودة');
     expect(HTML).toContain('wBackupDownload(');
     expect(HTML).toContain('wBackupDelete(');
-    expect(HTML).toContain('حذف النسخة دي نهائيًا؟');
+    expect(HTML).toContain('تمسح النسخة دي خالص؟');
     expect(HTML).toContain('/admin/backups/');
     expect(HTML).toContain('/admin/backups/status');
   });
 
   it('صلاحية admin.backup قابلة للمنح من محرر الأدوار بتحذير صريح', () => {
-    expect(HTML).toContain("['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل وحذف)']");
+    expect(HTML).toContain("['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)']");
   });
 
   it('D-BK1: محرر الأدوار يرفض admin.backup على دور أساسي', () => {

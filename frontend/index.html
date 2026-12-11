@@ -10731,7 +10731,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق'],['coupons','الكوبونات (إدارة)'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل وحذف)'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['bookings.reschedule','إعادة جدولة الحجوزات']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق'],['coupons','الكوبونات (إدارة)'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['bookings.reschedule','إعادة جدولة الحجوزات']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    المسح. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -44881,13 +44881,13 @@ function wBackupCreate(){
 }
 function wBackupDelete(id, label){
   var B = wBackupState(); if(!B || B.busy) return;
-  if(!confirm('حذف النسخة دي نهائيًا؟ (' + label + ') مش هتقدر ترجعها بعد الحذف.')) return;
+  if(!confirm('تمسح النسخة دي خالص؟ (' + label + ') مش هتقدر ترجعها بعد المسح.')) return;
   B.busy = true; render();
   apiDelete('/admin/backups/' + id).then(function(){
-    B.busy = false; toast('اتحذفت النسخة.'); wBackupLoad();
+    B.busy = false; toast('اتمسحت النسخة.'); wBackupLoad();
   }).catch(function(e){
     B.busy = false; render();
-    toast((e && e.message) || 'فشل الحذف', true);
+    toast((e && e.message) || 'فشل المسح', true);
   });
 }
 function adminBackup(){
@@ -44897,7 +44897,7 @@ function adminBackup(){
   if(!B.data && !B.loading && !B.error){ wBackupLoad(); }
   var h = '<div class="panel-head"><h1>النسخ الاحتياطي</h1><span class="demo-badge">للمالك بس</span>'
     + ' <button class="btn btn-ghost btn-sm" onclick="wBackupLoad()">تحديث الآن</button></div>'
-    + '<div class="notice notice-gold" style="margin-bottom:14px"><span><b>النسخ دي فيها بيانات حقيقية كاملة</b> (كل جداول قاعدة البيانات وإعدادات المنصة). نزّلها واحفظها في مكان آمن، وما ترفعهاش لأي مكان عام أبدًا. النسخة الليلية بتتعمل تلقائيًا 3 الفجر بتوقيت القاهرة وبيتحفظ بآخر 7 نسخ ليلية.</span></div>';
+    + '<div class="notice notice-gold" style="margin-bottom:14px"><span><b>النسخ دي فيها بيانات حقيقية كاملة</b> (كل جداول قاعدة البيانات وإعدادات المنصة). نزّلها واحفظها في مكان آمن، وما ترفعهاش لأي مكان عام أبدًا. النسخة الليلية بتتعمل لوحدها 3 الفجر بتوقيت القاهرة وبيتحفظ بآخر 7 نسخ ليلية.</span></div>';
   if(B.error && !B.data){
     return h + '<div class="notice notice-red"><span>' + esc(B.error) + '</span></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="wBackupLoad()">إعادة المحاولة</button></div>';
@@ -44936,7 +44936,7 @@ function adminBackup(){
         ? '<button class="btn btn-green btn-sm" onclick="wBackupDownload(\'' + r.id + '\',\'' + esc(r.fileName) + '\')" ' + (B.dlBusy === r.id ? 'disabled' : '') + '>' + (B.dlBusy === r.id ? 'جاري التنزيل…' : 'تنزيل') + '</button>'
         : '')
       + (r.status !== 'running'
-        ? ' <button class="btn btn-ghost btn-sm" onclick="wBackupDelete(\'' + r.id + '\',\'' + kindAr + ' ' + esc(when) + '\')">حذف</button>'
+        ? ' <button class="btn btn-ghost btn-sm" onclick="wBackupDelete(\'' + r.id + '\',\'' + kindAr + ' ' + esc(when) + '\')">امسح</button>'
         : '')
       + '</div>';
   });

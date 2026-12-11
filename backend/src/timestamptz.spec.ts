@@ -81,7 +81,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // (idea1 vendor employees, 2026-12-10) = 184.
     // + 1 for Vendor.termsAgreedAt (vendor activation flow,
     // 2026-12-10) = 185.
-    expect(timestamptz).toBe(185);
+    // + 3 for the platform backup (PlatformBackup.createdAt/
+    // finishedAt/heartbeatAt — النسخة الاحتياطية، 2026-12-11) = 188.
+    expect(timestamptz).toBe(188);
     await ds.destroy().catch(() => undefined);
   });
 });
