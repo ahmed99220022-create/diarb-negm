@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 18 files and skips them on the second run.
+#     run-all.sh records all 19 files and skips them on the second run.
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
 #     (incl. degenerate ' - . ' / '   ' -> NULL, Arabic-Indic digits,
@@ -65,6 +65,7 @@ FILES=(
   r3fix-order-idempotency-fingerprint.sql
   r3fix-commission-statement-last-reminded.sql
   r3fix-settlement-unique.sql
+  r4-payment-reference-claims-rls.sql
 )
 
 # ---------------------------------------------------------------- test 1: empty DB
@@ -75,11 +76,11 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records all 18, then skips all 18.
+# run-all.sh on the empty DB records all 19, then skips all 19.
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 18 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 19 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 18 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 19 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 
 # ---------------------------------------------------------------- test 2: fixture DB
