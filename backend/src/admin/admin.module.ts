@@ -38,7 +38,7 @@ import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -49,7 +49,6 @@ import {
   normalizeRolePermissions, rolePermissionsToMap, roleMatrixTickCount,
   mergeRolePermissionsFromMap, dashboardCounterVisibility,
   STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS,
-  permissionsBeyondCeiling,
 } from '../role-permissions';
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
@@ -202,21 +201,13 @@ export class AdminService {
   private async assertOwner(admin: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(this.ds, admin, granted);
   }
-  /** سقف التصعيد الذاتي (قرار افتراضي فريق D، 2026-12-11): حامل
-   *  `admin.roles` الممنوح يدير الأدوار داخل صلاحياته هو بس — إنشاء
-   *  أو تعديل أو إسناد دور فيه صلاحية مش عنده مرفوض 403، فالمنح
-   *  الجزئي ما يبقاش منحًا كليًا من الباب الخلفي. المالك (دور
-   *  admin في قاعدة البيانات) بلا سقف: هو اللي بيمنح أصلًا. */
-  private async assertGrantWithinCeiling(admin: AuthedUser, codes: string[]) {
-    const db = await this.users.findOne({ where: { id: admin.id } });
-    if (db?.role === 'admin') return;
-    const { permissions } = await effectivePermissions(this.ds, admin);
-    const beyond = permissionsBeyondCeiling(codes, permissions);
-    if (beyond.length) {
-      throw new ForbiddenException(
-        `ماينفعش تمنح صلاحية مش عندك أصلًا (${beyond.join(', ')}) — منح الصلاحيات الأوسع لمالك المنصة بس`,
-      );
-    }
+  /** قاعدة أحمد (2026-12-11 19:37): منح/تعديل/سحب صلاحيات موظفي
+   *  المنصة لمالك المنصة بس — موظف المنصة ما يمنحش ولا يعدّل
+   *  صلاحيات حد خالص مهما كانت صلاحياته (حتى admin.roles). ده
+   *  بيلغي عمليًا «سقف منح = صلاحيات المانح» القديم: الموظف لا
+   *  يمنح أصلًا، فمفيش سقف يتحسب. */
+  private async assertGrantOwnerOnly(admin: AuthedUser) {
+    await assertPlatformOwnerOnly(this.ds, admin);
   }
   /** F32 (notifs-matrix): AdminService has no notify() helper (house
    *  pattern here: directory reads go through the shared DataSource).
@@ -399,12 +390,11 @@ export class AdminService {
     }
   }
   async createRole(dto: RoleDto, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.roles');
+    await this.assertGrantOwnerOnly(admin);
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الدور إجباري');
     const permissions = this.permsOf(dto.permissions);
     this.assertBackupNotOnBaseRole(name, permissions);
-    await this.assertGrantWithinCeiling(admin, permissions);
     const existing = await this.roles.findOne({ where: { name } });
     if (existing) throw new ConflictException(`في دور اسمه «${name}» أصلًا — اختر اسم تاني`);
     const saved = await this.roles.save(this.roles.create({
@@ -418,7 +408,7 @@ export class AdminService {
     return this.presentRole(saved);
   }
   async updateRole(id: string, rawDto: UpdateRoleDto, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.roles');
+    await this.assertGrantOwnerOnly(admin);
     // R4-D460: only these fields are writable — id/createdAt/etc. never.
     const dto = pickAllowed(rawDto, ['name', 'permissions', 'description']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -445,7 +435,6 @@ export class AdminService {
       const next = Array.isArray(dto.permissions)
         ? this.permsOf(dto.permissions)
         : this.permsMergeOf(r.permissions ?? [], dto.permissions);
-      await this.assertGrantWithinCeiling(admin, next);
       r.permissions = next;
     }
     if (dto.description !== undefined) r.description = dto.description ?? undefined;
@@ -468,7 +457,7 @@ export class AdminService {
    *  first — POST /admin/users/:id/assign-role {customRoleId: null}),
    *  and the deletion is audit-logged. */
   async deleteRole(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.roles');
+    await this.assertGrantOwnerOnly(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
@@ -512,7 +501,7 @@ export class AdminService {
     // R35 (D-66) — assigning/revoking a staff role is Ahmed-alone:
     // a custom role holding admin.*-adjacent powers must never be
     // handed out by anyone but the DB-role owner.
-    await this.assertOwner(admin, 'admin.roles');
+    await this.assertGrantOwnerOnly(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
@@ -521,7 +510,6 @@ export class AdminService {
     if (dto.customRoleId) {
       role = await this.resolveRole(dto.customRoleId);
       if (!role) throw new NotFoundException('الدور غير موجود');
-      await this.assertGrantWithinCeiling(admin, role.permissions ?? []);
     }
     if (dto.scopeVendorId) {
       // R55: a non-UUID scopeVendorId must 404, never reach Postgres as a uuid cast and 500.
@@ -608,7 +596,7 @@ export class AdminService {
    *  Owner-only (DB role), audit-logged, idempotent (granting an
    *  already-granted capability is a no-op success). */
   async grantUser(userId: string, dto: GrantDto, admin: AuthedUser) {
-    await this.assertOwner(admin, 'vendors.approve', 'admin.users');
+    await this.assertGrantOwnerOnly(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
@@ -619,7 +607,7 @@ export class AdminService {
     throw new BadRequestException("نوع المنح لازم يكون بيع أو توصيل");
   }
   async revokeUser(userId: string, dto: GrantDto, admin: AuthedUser) {
-    await this.assertOwner(admin, 'vendors.approve', 'admin.users');
+    await this.assertGrantOwnerOnly(admin);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
@@ -1153,7 +1141,7 @@ export class AdminService {
    *  reached any other browser). POST /reviews reads this flag
    *  server-side on every submit. */
   async setUserCanReview(id: string, canReview: boolean, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.users');
+    await this.assertGrantOwnerOnly(admin);
     if (typeof canReview !== 'boolean')
       throw new BadRequestException('صلاحية التقييم لازم تكون نعم أو لا');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1178,7 +1166,7 @@ export class AdminService {
    *  setUserCanReview exactly (same guards, same audit shape).
    *  POST /ads reads this flag server-side on every create. */
   async setUserCanAds(id: string, canAds: boolean, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.users');
+    await this.assertGrantOwnerOnly(admin);
     if (typeof canAds !== 'boolean')
       throw new BadRequestException('صلاحية الإعلانات لازم تكون نعم أو لا');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1204,7 +1192,7 @@ export class AdminService {
    *  customer is notified that online payment works again. A customer
    *  who was never locked gets a harmless no-op success. */
   async unlockOnlinePay(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.users');
+    await this.assertGrantOwnerOnly(admin);
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');

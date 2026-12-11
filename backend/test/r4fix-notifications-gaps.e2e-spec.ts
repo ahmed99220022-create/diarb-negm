@@ -348,7 +348,7 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(d2.counts).toEqual({ owner: 1, reviewEmp: 1, customer: 0 });
   });
 
-  it('D418: إزالة عضو فريق بالأدمن تصل صاحب النشاط، وبالصاحب نفسه بلا نسخة فاعل', async () => {
+  it('D418: إزالة عضو فريق بصاحب النشاط بلا نسخة فاعل، ومالك المنصة بره النطاق (أحمد 2026-12-11)', async () => {
     const victim = await freshCustomer('عضو مزال فجوات إشعارات اختبار');
     await inviteAndAccept(vendorOwner, vendor.id, victim, ['orders.view']);
     const team = await req('GET', `/vendors/${vendor.id}/team`, vendorOwner.token);
@@ -356,10 +356,17 @@ describe('r4fix notifications gaps D411-D419', () => {
     expect(row).toBeTruthy();
     const people = { owner: vendorOwner, victim };
     let before = await snap(people);
-    const del = await req('DELETE', `/vendors/${vendor.id}/team/${row.id}`, admin);
-    expect([200, 201]).toContain(del.status);
+    // قاعدة أحمد (2026-12-11): سحب صلاحيات موظف التاجر للتاجر بس —
+    // مالك المنصة نفسه ما يشيلش عضو فريق نشاط (403، بلا إشعارات).
+    const delAdmin = await req('DELETE', `/vendors/${vendor.id}/team/${row.id}`, admin);
+    expect(delAdmin.status).toBe(403);
     let d = await delta(people, before);
-    expect(d.counts).toEqual({ owner: 1, victim: 1 });
+    expect(d.counts).toEqual({ owner: 0, victim: 0 });
+    before = await snap(people);
+    const del = await req('DELETE', `/vendors/${vendor.id}/team/${row.id}`, vendorOwner.token);
+    expect([200, 201]).toContain(del.status);
+    d = await delta(people, before);
+    expect(d.counts).toEqual({ owner: 0, victim: 1 });
 
     const victim2 = await freshCustomer('عضو مزال بصاحبه فجوات اختبار');
     await inviteAndAccept(vendorOwner, vendor.id, victim2, ['orders.view']);

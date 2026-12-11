@@ -5713,7 +5713,13 @@ function isVendorOwner(){
 }
 /* حارس إدارة الفريق — للمالك بس؛ عضو الفريق لا يدير الفريق أبدًا */
 function guardVendorOwner(label){
-  if(!vendorStaff) return false;
+  /* قاعدة أحمد (2026-12-11): منح/تعديل/سحب صلاحيات الموظفين لصاحب
+     النشاط بس — الموظف الحقيقي (عضوية فريق من الخادم) زي جلسة
+     vendorStaff المحلية بالظبط: لا يمنح ولا يعدّل صلاحيات حد مهما
+     كانت صلاحياته، والخادم يرجّع 403 كمان. */
+  var _isEmp = !!vendorStaff;
+  try{ if(!_isEmp && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isTeamEmployeeOf === 'function') _isEmp = isTeamEmployeeOf(VENDOR_BIZ); }catch(e){}
+  if(!_isEmp) return false;
   toast(label + ' — متاح لصاحب النشاط بس، ولستَ أنت صاحبه.', true);
   addLog('مُنع إجراء (' + label + ') — متاح لصاحب النشاط بس، والفاعل عضو فريق.');
   saveState();
@@ -11801,7 +11807,8 @@ function deleteDept(deptId){
   toast('حُذف القسم «'+d.name+'».');
 }
 function saveCustomerPerms(cuId){
-  if(guardPerm('merchants','a','حظر/إيقاف المستخدمين وتعديل صلاحياتهم')) return;
+  /* منح/سحب صلاحيات (تقييمات/إعلانات) لمالك المنصة بس (أحمد 2026-12-11). */
+  if(guardOwnerOnly('تعديل صلاحيات المستخدمين')) return;
   /* R35 (D-23): المستخدم من دليل الخادم W4.users الأول (مثل
      ownerToggleCustomer) — مرآة S.customers المحلية تحمل المالك بس في
      وضع الخادم، فالبحث فيها وحدها كان يفشل لكل مستخدم خادم آخر بـ
@@ -35036,6 +35043,10 @@ var __w4orig_toggleTeamMember = (typeof toggleTeamMember === 'function') ? toggl
 var __w4orig_resetTeamPass = (typeof resetTeamPass === 'function') ? resetTeamPass : null;
 
 vendorTeamTab = function(b){
+  /* الموظف لا يرى شاشة منح الصلاحيات أصلًا (أحمد 2026-12-11). */
+  try{ if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(b.id)) return ''; }catch(e){}
+  /* وغير صاحب النشاط نفسه (موظف منصة/مالكها) لا يرى أزرار المنح. */
+  try{ if(b.ownerId && S.currentCustomerId && b.ownerId !== S.currentCustomerId) return ''; }catch(e){}
   var bizId = b.id;
   if(!W4.teamLoaded[bizId] || (Date.now() - (W4.teamLoaded[bizId] || 0) > 60000)){
     w4SyncTeam(bizId).then(function(){ try{ render(); }catch(e){} });
@@ -35175,6 +35186,9 @@ function i2FetchCompany(bizId){
 }
 function i2CompanyCardHTML(b){
   if(!b || b.cat !== 'transport') return '';
+  /* موظف/مندوب الشركة لا يرى أزرار منح الصلاحيات (أحمد 2026-12-11). */
+  try{ if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(b.id)) return ''; }catch(e){}
+  try{ if(b.ownerId && S.currentCustomerId && b.ownerId !== S.currentCustomerId) return ''; }catch(e){}
   i2FetchCompany(b.id);
   var c = I2.company;
   var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">مناديب شركتي — موظفون تابعون لها</h3>'
@@ -35209,6 +35223,7 @@ function i2CompanyCardHTML(b){
   return h + '</section>';
 }
 function i2SearchCourier(bizId){
+  if(guardVendorOwner('بحث إضافة مندوب')) return;
   var name = ((document.getElementById('i2-name') || {}).value || '').trim();
   var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
   var box = document.getElementById('i2-search-result');
@@ -35222,6 +35237,7 @@ function i2SearchCourier(bizId){
     }).catch(function(e){ w4Err(e); });
 }
 function i2InviteCourier(bizId){
+  if(guardVendorOwner('دعوة مندوبين الشركة')) return;
   var name = ((document.getElementById('i2-name') || {}).value || '').trim();
   var phone = ((document.getElementById('i2-phone') || {}).value || '').trim();
   if(!name || !phone){ toast('اكتب الاسم الكامل ورقم الموبايل معًا الأول.', true); return; }
@@ -35232,13 +35248,15 @@ function i2InviteCourier(bizId){
     }).catch(function(e){ w4Err(e); });
 }
 function i2RemoveCourier(bizId, courierId){
+  if(guardVendorOwner('إزالة مندوبين الشركة')) return;
   apiDelete('/vendors/' + bizId + '/delivery-company/couriers/' + courierId).then(function(){
     toast('اتشال المندوب من شركتك وبقى حرًا — وصله إشعار بالإزالة.');
     I2.companyAt = 0; i2FetchCompany(bizId); render();
   }).catch(function(e){ w4Err(e); });
 }
 function i2CourierPerms(bizId, courierId){
-  var opts = [['orders.view','عرض الطلبات'],['deliveries.view','عرض التوصيلات'],['deliveries.assign','إسناد التوصيلات'],['products.view','عرض المنتجات'],['vendor_team.manage','إدارة الفريق']];
+  if(guardVendorOwner('ضبط صلاحيات المندوبين')) return;
+  var opts = [['orders.view','عرض الطلبات'],['deliveries.view','عرض التوصيلات'],['deliveries.assign','إسناد التوصيلات'],['products.view','عرض المنتجات'],['vendor_team.manage','عرض الفريق (المنح لصاحب الشركة بس)']];
   var cur = [];
   try{ ((I2.company || {}).couriers || []).forEach(function(cr){ if(cr.id === courierId) cur = cr.permissions || []; }); }catch(e){}
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>صلاحيات المندوب عند الشركة</h3>'
@@ -35249,6 +35267,7 @@ function i2CourierPerms(bizId, courierId){
     + '<div class="form-actions"><button class="btn btn-green" onclick="i2SaveCourierPerms(\'' + bizId + '\',\'' + courierId + '\')">حفظ الصلاحيات</button></div>');
 }
 function i2SaveCourierPerms(bizId, courierId){
+  if(guardVendorOwner('ضبط صلاحيات المندوبين')) return;
   var perms = [];
   ['orders.view','deliveries.view','deliveries.assign','products.view','vendor_team.manage'].forEach(function(code){
     var el = document.getElementById('i2-perm-' + code);
@@ -35321,6 +35340,7 @@ if(__i2orig_renderCourier){
    والموظف يدخل لوحة النشاط من حسابه بصلاحياته بس. */
 var I1 = { invitations: null, invitationsAt: 0, pending: {}, pendingAt: {} };
 function i1SearchEmployee(bizId){
+  if(guardVendorOwner('بحث إضافة موظف')) return;
   var name = ((document.getElementById('tm-name') || {}).value || '').trim();
   var phone = ((document.getElementById('tm-phone') || {}).value || '').trim();
   var box = document.getElementById('tm-search-result');
@@ -35350,6 +35370,7 @@ function i1PendingInvitationsHTML(bizId){
   return h + '</section>';
 }
 function i1CancelInvitation(bizId, invitationId){
+  if(guardVendorOwner('إلغاء دعوات الفريق')) return;
   apiDelete('/vendors/' + bizId + '/team-invitations/' + invitationId).then(function(){
     toast('اتلغت الدعوة — وصل العميل إشعار بالإلغاء.');
     I1.pendingAt[bizId] = 0; render();
@@ -44449,6 +44470,7 @@ function w45EditMe(){
 
 /* --- role rename (PATCH /admin/roles/:id {name}) --- */
 function w45RenameRole(roleId){
+  if(typeof guardOwnerOnly === 'function' && guardOwnerOnly('إدارة الأدوار والصلاحيات')) return;
   var el = document.getElementById('w45-role-name-' + roleId);
   var name = el ? el.value.trim() : '';
   if(!name){ toast('اسم الدور مطلوب.', true); return; }
