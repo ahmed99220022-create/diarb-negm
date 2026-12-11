@@ -133,7 +133,9 @@ describe('booking money', () => {
   });
   it('a receipt-submitted booking with a deposit paid holds the unpaid remainder', () => {
     const m = bookingMoney({ status: 'awaiting_payment_confirmation', paymentStatus: 'receipt_submitted', totalPrice: 10000, paidAmount: 3000, approvedRefundAmount: 0 });
-    expect(m.paid).toBe(0);
+    // العربون المحصّل يبقى مدفوعًا أثناء انتظار تأكيد إيصال الباقي
+    // (كان يصفر فيختفي من المدفوع والمستحقات).
+    expect(m.paid).toBe(3000);
     expect(m.hold).toBe(7000);
   });
   it('a refunded booking: paid stays the money received, net is zero after a full refund', () => {
@@ -181,14 +183,14 @@ describe('booking money', () => {
     expect(m.commission).toBe(50);
   });
   it('audit-decisions-6: a confirmed booking awaiting balance-receipt confirmation still accrues commission on the collected deposit', () => {
-    // العربون 200 اتأكد قبل كده؛ إيصال الباقي لسه بانتظار التأكيد
-    // (paid=0 في السطر) — العمولة على العربون المحصّل 20، مش صفر.
+    // العربون 200 اتأكد قبل كده؛ إيصال الباقي لسه بانتظار التأكيد —
+    // paid يبقى العربون والعمولة عليه 20، مش صفر.
     const m = bookingMoney({
       status: 'confirmed', paymentStatus: 'receipt_submitted', totalPrice: 500, paidAmount: 200,
       approvedRefundAmount: 0, paymentMethod: 'instapay',
       commissionRate: 10, commissionAccrues: true,
     });
-    expect(m.paid).toBe(0);
+    expect(m.paid).toBe(200);
     expect(m.commission).toBe(20);
   });
   it('audit-decisions-6: an unpaid booking (mark-paid declaration only, nothing collected) accrues no commission', () => {
@@ -212,7 +214,7 @@ describe('payment method helpers', () => {
 });
 
 describe('computeTotals', () => {
-  it('profit follows paid + subscription + adRevenue - refunded - costs - employeeCommission', () => {
+  it('profit = commission + subscription + adRevenue - costs - employeeCommission (paid/refunded مال تاجر)', () => {
     const t = computeTotals({
       lines: [
         { paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 },
@@ -230,11 +232,12 @@ describe('computeTotals', () => {
     expect(t.netSales).toBe(80);
     expect(t.commission).toBe(10);
     expect(t.gross).toBe(165);
-    // تصحيح 2026-12-08 (قرار أحمد: عمولة التاجر دخل): كانت 480
-    // حين كانت العمولة المستلمة تُطرح خطأً؛ الآن 490.
-    expect(t.profit).toBe(100 + 300 + 150 - 20 - 40);
+    // إيراد المنصة = عمولة 10 + اشتراك 300 + إعلانات 150؛ المدفوع
+    // 100 والمسترد 20 أموال تجار لا يدخلان الربح.
+    expect(t.platformRevenue).toBe(10 + 300 + 150);
+    expect(t.profit).toBe(10 + 300 + 150 - 40);
     expect(t.employeeCommission).toBe(0);
-    expect(t.profitFormula).toBe('paid + subscription + adRevenue - refunded - costs - employeeCommission');
+    expect(t.profitFormula).toBe('commission + subscription + adRevenue - costs - employeeCommission');
   });
 
   it('employee commission is the only commission expense: it reduces profit', () => {
@@ -248,13 +251,12 @@ describe('computeTotals', () => {
     });
     expect(t.employeeCommission).toBe(5);
     expect(t.commission).toBe(10); // عمولة التاجر دخل — لا تُطرح
-    expect(t.profit).toBe(100 - 5);
+    expect(t.profit).toBe(10 - 5);
   });
 
-  it('عمولة التجار دخل مضمّن في المدفوع: لا تغيّر الربح', () => {
-    // نفس المدفوع والاشتراك والإعلانات والمسترد والتكاليف، بعمولة
-    // 10 مرة و0 مرة — الربح واحد في الحالتين، لأن العمولة شريحة
-    // من المدفوع لا تُطرح ولا تُضاف مرة ثانية.
+  it('عمولة التجار هي إيراد المنصة: تغيّر الربح، والمدفوع لا يغيّره', () => {
+    // نفس المدفوع (مال التاجر) بعمولة 10 مرة و0 مرة — الربح يفرق
+    // بالعمولة وحدها.
     const withComm = computeTotals({
       lines: [{ paid: 100, supplied: 100, hold: 0, refunded: 0, commission: 10, gross: 115, netSales: 100 }],
       buckets: ['sold'],
@@ -265,8 +267,8 @@ describe('computeTotals', () => {
       buckets: ['sold'],
       subscription: 0, adRevenue: 0, costs: 0,
     });
-    expect(withComm.profit).toBe(100);
-    expect(noComm.profit).toBe(100);
+    expect(withComm.profit).toBe(10);
+    expect(noComm.profit).toBe(0);
     expect(withComm.commission).toBe(10);
   });
 
@@ -279,12 +281,10 @@ describe('computeTotals', () => {
       subscription: 300, adRevenue: 0, costs: 0,
       commissionSettled: 10,
     });
-    // العمولة المسددة للمالك (10) لا تدخل المعادلة أصلًا — وعمولة
-    // التاجر المتراكمة (10) دخلٌ مضمّن في المدفوع فلا تُطرح هي
-    // الأخرى (تصحيح اتجاه العمولة، أحمد 2026-12-08): الربح = مدفوع
-    // + اشتراك − مسترد − تكاليف − عمولة موظفين (0 هنا) = 400.
+    // العمولة المسددة (10) لا تدخل؛ المتراكمة (10) هي الإيراد:
+    // الربح = عمولة 10 + اشتراك 300 = 310 (المدفوع مال التاجر).
     expect(t.commissionSettled).toBe(10);
-    expect(t.profit).toBe(100 + 300);
+    expect(t.profit).toBe(10 + 300);
   });
 
   it('commissionSettled defaults to 0 when not supplied', () => {

@@ -33,7 +33,7 @@ import { normalizeReceiptRef } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import type { EntityManager } from 'typeorm';
-import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf } from '../rbac';
@@ -42,7 +42,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
-import { assertMoneyCap, assertNumericCap, assertPasswordByteCap } from '../input-limits';
+import { assertMoneyCap, assertNumericCap, assertPasswordByteCap, isRealDateStr } from '../input-limits';
 import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
 import {
   FREE_LISTINGS_LIMIT, FREE_LISTINGS_LIMIT_MESSAGE_AR, FREE_LISTINGS_LIMIT_STEPS_AR,
@@ -2899,10 +2899,13 @@ export class OpsService {
       if (!emp) throw new NotFoundException('الموظف غير موجود');
       scopedEmployeeIds = [emp.id];
     }
-    const from = q.from ? new Date(`${q.from}T00:00:00.000Z`) : null;
-    const to = q.to ? new Date(`${q.to}T23:59:59.999Z`) : null;
-    if (from && Number.isNaN(from.getTime())) throw new BadRequestException('تاريخ البدء لازم يكون بصيغة YYYY-MM-DD');
-    if (to && Number.isNaN(to.getTime())) throw new BadRequestException('تاريخ النهاية لازم يكون بصيغة YYYY-MM-DD');
+    // حدود اليوم بتوقيت القاهرة لا UTC: طلب 01:00 القاهرة أول
+    // الشهر كان يقع في الشهر السابق بحدود UTC (00:00Z = 02:00
+    // القاهرة شتاءً) فتضيع عمولته من فترة شهره.
+    if (q.from && !isRealDateStr(q.from)) throw new BadRequestException('تاريخ البدء لازم يكون بصيغة YYYY-MM-DD');
+    if (q.to && !isRealDateStr(q.to)) throw new BadRequestException('تاريخ النهاية لازم يكون بصيغة YYYY-MM-DD');
+    const from = q.from ? cairoDayStartInstant(q.from) : null;
+    const to = q.to ? new Date(cairoDayStartInstant(addCalendarDays(q.to, 1)).getTime() - 1) : null;
     if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     let vendorFilter: Vendor | null = null;
     if (q.vendorId) {

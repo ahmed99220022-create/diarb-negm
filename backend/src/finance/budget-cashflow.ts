@@ -9,13 +9,14 @@
 //    الاشتراكات + الإعلانات + الاستردادات المعتمدة + التحصيل النقدي +
 //    التكاليف، فالسلسلة لا تخترع مالًا ولا تعيد حسابه.
 //  - الصافي اليومي = داخل − خارج. معادلة الربح الثابتة لم تُمس:
-//    paid + subscription + adRevenue − commission − refunded − costs.
+//    commission + subscription + adRevenue − costs − employeeCommission.
 //  - المتوقع: اشتراكات مستحقة/قرب استحقاقها من بيانات الاشتراكات
 //    (آخر اشتراك نشط لكل تاجر: تاريخ الاستحقاق = endsAt، والمبلغ =
 //    سعر الباقة الشهري الحالي). لا مصروفات قادمة مسجلة في النظام
 //    اليوم — انظر CASHFLOW_GAPS.
 
 import { round2 } from '../money';
+import { subscriptionAccrues } from '../commission';
 
 /** صف دفتر واحد — الحقول التي يحتاجها التجميع فقط. */
 export interface CashflowLedgerRow {
@@ -57,6 +58,10 @@ export interface DueSubscriptionInput {
   status: string;
   /** سعر الباقة الشهري الحالي (جنيه) — null إن لم تُعرف الباقة. */
   priceMonthly: number | null;
+  /** نموذج إيراد التاجر: 'commission' = عمولة فقط، لا اشتراك
+   *  مستحق أصلًا — توقّع اشتراك له اختراع مال. غيابه = اشتراك
+   *  (سلوك قديم). */
+  revenueModel?: string | null;
 }
 
 /** صف في الإيرادات المتوقعة. */
@@ -183,6 +188,7 @@ export function dueSubscriptions(
   const horizonEnd = addDays(today, horizonDays);
   const out: ForecastDueRow[] = [];
   for (const s of subs) {
+    if (!subscriptionAccrues(s.revenueModel)) continue;
     if (s.status === 'cancelled' || s.status === 'suspended') continue;
     if (s.priceMonthly == null || Number(s.priceMonthly) <= 0) continue;
     if (!s.endsAt || s.endsAt > horizonEnd) continue;

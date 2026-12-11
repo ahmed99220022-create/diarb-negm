@@ -2,8 +2,8 @@
 // CSV خادمي مبني من الردود القانونية نفسها (GET /finance/report +
 // /finance/ledger + /finance/costs): لا حساب جديد هنا إطلاقًا —
 // الأرقام منسوخة من التقرير كما هي، فلا يمكن أن يختلف الملف عن
-// الشاشة. معادلة الربح الثابتة (paid + subscription + adRevenue −
-// commission − refunded − costs) لا تُمسّ؛ الربح يُنسخ من
+// الشاشة. معادلة الربح (commission + subscription + adRevenue −
+// costs − employeeCommission)؛ الربح يُنسخ من
 // totals.profit كما هو، لا يُعاد حسابه من السطور.
 // الدوال نقية (بلا Nest وبلا قاعدة بيانات) حتى يغطيها الـ unit spec
 // دون تشغيل أي شيء — نفس نمط finance-buckets.ts.
