@@ -49,7 +49,8 @@ import {
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
 import type { RefundComputation, RefundRuleKey, RefundBands } from '../refund-rules';
 import type { PaymentMethod, VisitReason, ViewingStatus, PaymentDetails, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser } from '../common';
+import { isCategoryActive, resourceBookingAllowedInCategory, resourcePubliclyVisible, canSeePatientFollowUpState, CATEGORY_DISABLED_MESSAGE_AR } from '../category-gates';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian-mobile validation + the legacy-placeholder gate for
  *  the phone fallbacks (see common.ts). */
@@ -731,10 +732,16 @@ function validateOutingsSubtype(
 
 // ---------- أقسام بلا دفع (أحمد 2026-12-09 — 3 تعديلات) ----------
 // سلَج قسم التاجر من categoryId؛ null لو مفيش قسم مربوط.
-async function vendorCategorySlug(vendor: Vendor, categories: Repository<Category>): Promise<string | null> {
-  if (!vendor.categoryId) return null;
-  const cat = await categories.findOne({ where: { id: vendor.categoryId } });
-  return cat?.slug ?? null;
+/** بوابات الأقسام: قسم النشاط لازم يكون مفعّلًا لأي بيع/حجز جديد —
+ *  القسم المعطّل كان بيختفي من الرئيسية بس والطلب/الحجز شغالين.
+ *  صف قسم مفقود يقفل برضه (fail closed). يرجع صف القسم لإعادة
+ *  استعمال سلَجه في بوابات «بلا دفع» من غير قراءة تانية. */
+async function assertVendorCategoryActive(vendor: Vendor, categories: Repository<Category>): Promise<Category> {
+  const cat = vendor.categoryId
+    ? await categories.findOne({ where: { id: vendor.categoryId } })
+    : null;
+  if (!isCategoryActive(cat)) throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
+  return cat!;
 }
 
 // Fix round 14 (B4 — note 22): hall pricing matrix. Seasons (northern
@@ -2849,6 +2856,8 @@ export class CommerceService {
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
     if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
+    // بوابات الأقسام: لا بيع من نشاط قسمه معطّل.
+    const _orderCat = await assertVendorCategoryActive(vendor, this.categories);
     // تدفق التفعيل: نشاط معلّق/واقف مؤقتًا ما يستقبلش طلبات.
     try { await this.people.assertVendorActivated(vendor.id); }
     catch { throw new BadRequestException('النشاط واقف مؤقتًا ومش بيستقبل طلبات دلوقتي'); }
@@ -2871,7 +2880,7 @@ export class CommerceService {
     // a booking-section customer was told "هذا القسم بلا دفع داخل
     // التطبيق" although the section DOES take in-app payment via
     // booking. No-payment sections keep the contact-only message.
-    const _orderSlug = await vendorCategorySlug(vendor, this.categories);
+    const _orderSlug = _orderCat.slug;
     if (!isOrderCategorySlug(_orderSlug)) {
       if (isNoPaymentCategorySlug(_orderSlug)) {
         throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
@@ -8821,7 +8830,8 @@ export class CommerceService {
     // بتاع التأجير بيعمل مورد تأجير ('rental') بس، وممنوع عليه
     // أي نوع تاني؛ وتاجر سيارات غير تأجير مبيعملش مورد أصلًا.
     // نوع 'rental' نفسه محجوز لتاجر تأجير سيارات بس.
-    const vendorSlug = await vendorCategorySlug(v, this.categories);
+    // بوابات الأقسام: لا مورد قابل للحجز جديد في قسم معطّل.
+    const vendorSlug = (await assertVendorCategoryActive(v, this.categories)).slug;
     if (dto.type === 'rental') {
       if (vendorSlug !== 'cars' || !isRentalCarsKind(v.carsKind)) {
         throw new BadRequestException('مورد التأجير لتاجر تأجير سيارات بس');
@@ -9009,7 +9019,18 @@ export class CommerceService {
     Object.assign(r, rest, doctor);
     return presentResource(await this.resources.save(r));
   }
-  async listResources(vendorId?: string, type?: string) {
+  /** بوابات الأقسام/الاعتماد: المورد يظهر للعامة بس ونشاطه معتمد
+   *  وقسمه مفعّل — موارد الأنشطة غير المعتمدة كانت بتتسرب من
+   *  GET /resources العامة. صاحب النشاط والمالك يشوفوا مواردهم
+   *  دايمًا (لوحاتهم). */
+  private async resourceVisibleTo(r: BookableResource, requester?: AuthedUser): Promise<boolean> {
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (!v) return false;
+    if (requester && (requester.id === v.ownerId || requester.role === 'admin')) return true;
+    const cat = v.categoryId ? await this.categories.findOne({ where: { id: v.categoryId } }) : null;
+    return resourcePubliclyVisible(v.status, cat);
+  }
+  async listResources(vendorId?: string, type?: string, requester?: AuthedUser) {
     // Fix round 8 — deterministic order (createdAt ASC): the E2E suite
     // takes resources[0] by type and the doctor[0] MUST be the kids
     // clinic (150 / 09:00–17:00, created first). Without an order the
@@ -9019,15 +9040,41 @@ export class CommerceService {
       where: { ...(vendorId ? { vendorId } : {}), ...(type ? { type } : {}) },
       order: { createdAt: 'ASC' },
     });
-    return rows.map((r) => presentResource(r));
+    if (!rows.length) return [];
+    // Visibility in bulk: vendor + category maps, no N+1.
+    const vids = [...new Set(rows.map((r) => r.vendorId))];
+    const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
+    const vendorById = new Map(vs.map((v) => [v.id, v]));
+    const catIds = [...new Set(vs.map((v) => v.categoryId).filter(Boolean))];
+    const cats = catIds.length ? await this.categories.find({ where: catIds.map((id) => ({ id })) }) : [];
+    const catById = new Map(cats.map((c) => [c.id, c]));
+    const visible = rows.filter((r) => {
+      const v = vendorById.get(r.vendorId);
+      if (!v) return false;
+      if (requester && (requester.id === v.ownerId || requester.role === 'admin')) return true;
+      return resourcePubliclyVisible(v.status, catById.get(v.categoryId) ?? null);
+    });
+    return visible.map((r) => presentResource(r));
   }
-  async getResource(id: string) {
+  /** Ungated read for INTERNAL flows (createBooking re-checks vendor
+   *  status/category itself and must keep its precise Arabic errors;
+   *  setHallPricing checks ownership right after). Public reads go
+   *  through getResource below. */
+  private async getResourceRaw(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
     const r = await this.resources.findOne({ where: { id } });
     if (!r) throw new NotFoundException('المورد غير موجود');
     // Fix round 15 (R-07) — presented (both follow-up casings).
     return presentResource(r);
+  }
+  async getResource(id: string, requester?: AuthedUser) {
+    const r = await this.getResourceRaw(id);
+    // مورد نشاط غير معتمد/قسم معطّل = 404 للعامة (وجوده نفسه مخفي).
+    if (!(await this.resourceVisibleTo(r as BookableResource, requester))) {
+      throw new NotFoundException('المورد غير موجود');
+    }
+    return r;
   }
   /** Fix round 15 (R-07) — `GET /resources/:id/followups`: the
    *  doctor's follow-up configuration, in one call, under BOTH
@@ -9039,19 +9086,48 @@ export class CommerceService {
    *  follow-up's ordinal + price, and whether the allowance is
    *  exhausted («الإعادات خلصت ولازم كشف جديد»). Without a patient
    *  name, `patient` is null and only the configuration is returned.
+   *  بوابات الأقسام: حالة المريض بالاسم لا تُقرأ إلا للمريض نفسه/
+   *  الحساب الحاجز له/صاحب النشاط/المالك — الضيف ياخد الإعدادات بس.
    *  Non-doctor resources are a 400. */
-  async getDoctorFollowUps(resourceId: string, patientNameRaw?: string) {
+  async getDoctorFollowUps(resourceId: string, patientNameRaw?: string, requester?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(resourceId)) throw new NotFoundException('المورد غير موجود');
     const row = await this.resources.findOne({ where: { id: resourceId } });
     if (!row) throw new NotFoundException('المورد غير موجود');
+    // مورد طبيب نشاطه غير معتمد/قسمه معطّل لا يُقرأ علنًا (نفس
+    // بوابة GET /resources) — صاحب النشاط والمالك بس.
+    if (!(await this.resourceVisibleTo(row, requester))) {
+      throw new NotFoundException('المورد غير موجود');
+    }
     if (row.type !== 'doctor') {
       throw new BadRequestException('المتابعات لموارد الأطباء بس');
     }
     const settings = doctorSettingsOf(row);
     const patientName = patientNameRaw ? normalizePatientName(patientNameRaw) : '';
     let patient: Record<string, unknown> | null = null;
-    if (patientName) {
+    // حالة متابعات مريض بالاسم ليست للضيف ولا لأي حساب غريب يكتب
+    // الاسم: المريض نفسه، أو الحساب اللي حجز له عند الطبيب ده، أو
+    // صاحب النشاط/المالك. غير كده الإعدادات بس وpatient=null.
+    let maySeePatient = false;
+    if (patientName && requester) {
+      const vendor = await this.vendors.findOne({ where: { id: row.vendorId } });
+      const account = await this.users.findOne({ where: { id: requester.id } });
+      let bookedForPatient = false;
+      if (account && normalizePatientName(account.fullName ?? '') !== patientName
+        && requester.id !== vendor?.ownerId && account.role !== 'admin') {
+        const mine = await this.bookings.find({ where: { resourceId: row.id, userId: requester.id } });
+        bookedForPatient = mine.some((b) => normalizePatientName(b.patientName ?? '') === patientName);
+      }
+      maySeePatient = canSeePatientFollowUpState({
+        requesterId: requester.id,
+        isAdmin: account?.role === 'admin',
+        vendorOwnerId: vendor?.ownerId ?? null,
+        patientName,
+        accountName: account ? normalizePatientName(account.fullName ?? '') : null,
+        bookedForPatient,
+      });
+    }
+    if (patientName && maySeePatient) {
       const st = await this.followUpState(this.bookings, row.id, patientName, settings);
       const remaining = Math.max(0, st.allowed - st.used);
       patient = {
@@ -9096,7 +9172,7 @@ export class CommerceService {
    *  slot labelled by the hour records exactly slotMinutes; D8d/D-DOC-1).
    *  Field day/night prices are exposed here too so the listing and
    *  the booking charge agree. */
-  async availability(resourceId: string, date: string) {
+  async availability(resourceId: string, date: string, requester?: AuthedUser) {
     // Fix round 6, I3 — a missing/malformed date used to query with
     // `date: undefined` (TypeORM drops it, so the booked list silently
     // covered ALL dates) instead of failing. The widget always sends a
@@ -9104,7 +9180,7 @@ export class CommerceService {
     if (!isRealDateStr(date)) {
       throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
-    const r = await this.getResource(resourceId);
+    const r = await this.getResource(resourceId, requester);
     const booked = await this.bookings.find({
       where: { resourceId, date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
     });
@@ -9290,14 +9366,14 @@ export class CommerceService {
       throw new BadRequestException('نسبة زيادة الخميس لازم تكون أكبر من صفر وأقصاها 200٪');
     }
   }
-  async getHallPricing(resourceId: string) {
-    const r = await this.getResource(resourceId);
+  async getHallPricing(resourceId: string, requester?: AuthedUser) {
+    const r = await this.getResource(resourceId, requester);
     if (r.type !== 'hall') throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
     const p = await this.hallPricing.findOne({ where: { resourceId } });
     return presentHallPricing(r, p);
   }
   async setHallPricing(user: AuthedUser, resourceId: string, dto: HallPricingDto) {
-    const r = await this.getResource(resourceId);
+    const r = await this.getResourceRaw(resourceId);
     await this.assertHallOwner(user, r);
     this.validateHallPricingDto(dto);
     const existing = await this.hallPricing.findOne({ where: { resourceId } });
@@ -9326,11 +9402,11 @@ export class CommerceService {
    *  startTime ("HH:MM"). Without a matrix, the quote falls back to
    *  the resource's own day/night rates with the default 20% Thursday
    *  premium. */
-  async hallPrice(resourceId: string, date: string, timeOfDay?: string, startTime?: string) {
+  async hallPrice(resourceId: string, date: string, timeOfDay?: string, startTime?: string, requester?: AuthedUser) {
     if (!isRealDateStr(date)) {
       throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
-    const r = await this.getResource(resourceId);
+    const r = await this.getResource(resourceId, requester);
     if (r.type !== 'hall') throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
     let tod: 'day' | 'night';
     if (timeOfDay === 'day' || timeOfDay === 'night') tod = timeOfDay;
@@ -10102,7 +10178,7 @@ export class CommerceService {
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
-    const r = await this.getResource(dto.resourceId);
+    const r = await this.getResourceRaw(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('المورد ده مش نشط دلوقتي');
     // R35 fix (Fields D5, Doctors D10/D11) — server-side date/time
     // validation for EVERY booking type (it used to exist only for
@@ -10141,6 +10217,14 @@ export class CommerceService {
     // تجميد النشاط (أحمد 2026-12-11): لا استقبال طلبات/حجوزات جديدة.
     if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
+    // بوابات الأقسام: (أ) لا حجز في قسم معطّل. (ب) لا حجز مدفوع في
+    // قسم «بلا دفع» حتى لو وُجد مورد (قديم/منقول/تغيّر نوع السيارات)
+    // — createResource وcreateServiceBooking كانا مقفولين وده كان
+    // الباب المفتوح. استثناء واحد: تأجير سيارات على مورد تأجير.
+    const _bkCat = await assertVendorCategoryActive(vendor, this.categories);
+    if (!resourceBookingAllowedInCategory(_bkCat.slug, vendor.carsKind, r.type)) {
+      throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
+    }
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
     // cannot pay ONLINE, so he cannot book a vendor whose policy needs
     // online payment (online_full / split_*). A vendor whose policy is
@@ -10616,7 +10700,9 @@ export class CommerceService {
     // حجز خدمة لتاجر في قسم بلا دفع مرفوض (عقارات/وظائف/حكومية/
     // مبوبة/أخبار/سيارات بيعًا وصيانةً — «حتى الصيانة زيها برده»).
     // صيانة المنازل (home-services) مش في القايمة — حجزها مدفوع مقصود.
-    if (isNoPaymentCategorySlug(await vendorCategorySlug(vendor, this.categories))) {
+    // بوابات الأقسام: لا حجز خدمة في قسم معطّل برضه.
+    const _svcCat = await assertVendorCategoryActive(vendor, this.categories);
+    if (isNoPaymentCategorySlug(_svcCat.slug)) {
       throw new BadRequestException('هذا القسم بلا دفع داخل التطبيق — تواصل مباشرة مع صاحب النشاط');
     }
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
@@ -13745,23 +13831,30 @@ export class OrderChatController {
 @Controller('resources')
 export class ResourcesController {
   constructor(private svc: CommerceService) {}
-  @Get() list(@Query('vendorId') vendorId?: string, @Query('type') type?: string) {
-    return this.svc.listResources(vendorId, type);
+  // OptionalJwtGuard: الضيف يشوف موارد المعتمدين في أقسام مفعّلة
+  // بس؛ صاحب النشاط/المالك يشوفوا مواردهم دايمًا.
+  @UseGuards(OptionalJwtGuard)
+  @Get() list(@Query('vendorId') vendorId?: string, @Query('type') type?: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.listResources(vendorId, type, u);
   }
-  @Get(':id') get(@Param('id') id: string) { return this.svc.getResource(id); }
-  @Get(':id/availability') availability(@Param('id') id: string, @Query('date') date: string) {
-    return this.svc.availability(id, date);
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) { return this.svc.getResource(id, u); }
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id/availability') availability(@Param('id') id: string, @Query('date') date: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.availability(id, date, u);
   }
   /** Fix round 15 (R-07) — the follow-up endpoint the UI was 404ing
    *  on: the doctor's follow-up config + (with ?patientName=) that
    *  patient's used/remaining state. Public, like availability. */
-  @Get(':id/followups') followups(@Param('id') id: string, @Query('patientName') patientName?: string) {
-    return this.svc.getDoctorFollowUps(id, patientName);
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id/followups') followups(@Param('id') id: string, @Query('patientName') patientName?: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.getDoctorFollowUps(id, patientName, u);
   }
   /** Fix round 14 (B4 — note 22): the hall's pricing matrix (public
    *  read) and the owner's set endpoint (hall-pricing.manage — the
    *  hall OWNER, never the admin, sets his prices). */
-  @Get(':id/hall-pricing') hallPricing(@Param('id') id: string) { return this.svc.getHallPricing(id); }
+  @UseGuards(OptionalJwtGuard)
+  @Get(':id/hall-pricing') hallPricing(@Param('id') id: string, @CurrentUser() u?: AuthedUser) { return this.svc.getHallPricing(id, u); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('hall-pricing.manage')
   @Patch(':id/hall-pricing') setHallPricing(
     @Param('id') id: string, @CurrentUser() u: AuthedUser,
@@ -13772,10 +13865,12 @@ export class ResourcesController {
    *  day/night (or startTime), the correct price (Thursday premium
    *  applied automatically). Public: the customer picks the time and
    *  the system gives the price, before any booking. */
+  @UseGuards(OptionalJwtGuard)
   @Get(':id/hall-price') hallPrice(
     @Param('id') id: string, @Query('date') date: string,
-    @Query('timeOfDay') timeOfDay?: string, @Query('startTime') startTime?: string) {
-    return this.svc.hallPrice(id, date, timeOfDay, startTime);
+    @Query('timeOfDay') timeOfDay?: string, @Query('startTime') startTime?: string,
+    @CurrentUser() u?: AuthedUser) {
+    return this.svc.hallPrice(id, date, timeOfDay, startTime, u);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('resources.create')
   @Post('vendor/:vendorId') create(

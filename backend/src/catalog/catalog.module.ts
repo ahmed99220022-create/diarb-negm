@@ -63,6 +63,7 @@ import { pickAllowed } from '../update-whitelist';
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
 import { ACTIVITY_FROZEN_MESSAGE_AR, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import { isCategoryActive, categorySlugChangeAllowed, CATEGORY_DISABLED_MESSAGE_AR, PROTECTED_CATEGORY_SLUG_MESSAGE_AR } from '../category-gates';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
@@ -804,6 +805,22 @@ export class CatalogService {
     const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
     return new Map(cats.map((c) => [c.id, c.slug]));
   }
+  /** بوابات الأقسام: قسم معطّل = لا انضمام/اعتماد/نقل نشاط إليه،
+   *  ولا ظهور عام لأنشطته (البحث/الرابط المباشر/المنتجات). المالك
+   *  وصاحب النشاط بس يشوفوا النشاط في قسم معطّل (لوحاتهم). */
+  private async assertCategoryActiveById(categoryId: string): Promise<Category> {
+    const cat = await this.cats.findOne({ where: { id: categoryId } });
+    if (!cat) throw new NotFoundException('القسم غير موجود');
+    if (!isCategoryActive(cat)) throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
+    return cat;
+  }
+  private async inactiveCategoryIds(ids: string[]): Promise<Set<string>> {
+    const uniq = [...new Set(ids.filter(Boolean))];
+    if (!uniq.length) return new Set();
+    const cats = await this.cats.find({ where: uniq.map((id) => ({ id })) });
+    const active = new Set(cats.filter((c) => isCategoryActive(c)).map((c) => c.id));
+    return new Set(uniq.filter((id) => !active.has(id)));
+  }
   private async enrichVendorRow(v: Vendor, full: boolean, summary?: any, visibility?: { namesVisible?: boolean; moneyVisible?: boolean; phoneVisible?: boolean }) {
     const slugs = await this.categorySlugMap([v.categoryId]);
     return enrichVendor(this.subs, this.plans, v, full, summary ?? (await this.summaryFor(v.id)), this.users, {
@@ -983,6 +1000,11 @@ export class CatalogService {
       if (await this.categoryNameTaken(nameAr, id)) throw new ConflictException('يوجد قسم بهذا الاسم بالفعل.');
       dto = { ...dto, nameAr };
     }
+    // بوابات الأقسام: slug قسم «بلا دفع» ثابت في الاتجاهين — تغييره
+    // (ولو بيد المالك) يحوّل قسمًا محظور الدفع لمدفوع أو العكس.
+    if (!categorySlugChangeAllowed(c.slug, dto.slug)) {
+      throw new BadRequestException(PROTECTED_CATEGORY_SLUG_MESSAGE_AR);
+    }
     if (dto.slug !== undefined && dto.slug !== c.slug && await this.categorySlugTaken(dto.slug, id)) {
       throw new ConflictException('يوجد قسم بهذا المعرف (slug) بالفعل.');
     }
@@ -1081,6 +1103,9 @@ export class CatalogService {
     // enrichment (loadSubscriptionContext reads the stored categoryId
     // back as a Category uuid), so it must be rejected before the save.
     if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
+    // بوابات الأقسام: لا انضمام تاجر لقسم معطّل (قبل الـdedup —
+    // طلب قديم في قسم اتعطّل لا يُعاد تقديمه كأنه جديد).
+    const joinCat = await this.assertCategoryActiveById(dto.categoryId);
     // «فاتح دلوقتي» — مواعيد العمل/الإجازة في طلب الانضمام نفسه
     // بتتحقق هنا برضه (الـ DTO بيبيّضها بس): قيمة غلط متتخزنش.
     if (dto.workingDays !== undefined || dto.workingHours !== undefined
@@ -1150,8 +1175,7 @@ export class CatalogService {
     // carsKind مرفوضة (نشاط واحد = قسم واحد = نوع واحد). القسم
     // بيتجاب هنا عشان سلَجه — و404 للقسم المفقود أحسن من 500
     // لاحقًا في loadSubscriptionContext (R55).
-    const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
-    if (!cat) throw new NotFoundException('القسم غير موجود');
+    const cat = joinCat;
     await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     let carsKind: string | null = null;
     if (cat.slug === 'cars') {
@@ -1200,8 +1224,9 @@ export class CatalogService {
     if (!UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
     const owner = await this.users.findOne({ where: { id: dto.ownerId } });
     if (!owner) throw new NotFoundException('حساب صاحب النشاط غير موجود');
-    const cat = await this.ds.getRepository(Category).findOne({ where: { id: dto.categoryId } });
-    if (!cat) throw new NotFoundException('القسم غير موجود');
+    // بوابات الأقسام: حتى إنشاء المالك المباشر لا يدخل قسمًا معطّلًا
+    // (يفعّل القسم الأول لو قصده يفتحه).
+    const cat = await this.assertCategoryActiveById(dto.categoryId);
     // قسم السيارات — النوع الفرعي (أحمد 2026-12-09): نفس قاعدة
     // createVendor — للسيارات بس (بلا قيمة = 'used')؛ في قسم
     // تاني مرفوضة.
@@ -1377,6 +1402,13 @@ export class CatalogService {
         order: { createdAt: 'DESC' },
       });
     }
+    // بوابات الأقسام: بحث/قائمة العامة لا تُظهر أنشطة قسم معطّل
+    // (كانت الرئيسية بس اللي تخفيه). المالك/الموظف المخول وصاحب
+    // النشاط (ownScope) يشوفوا زي قبل كده.
+    if (publicOnly && out.length) {
+      const inactive = await this.inactiveCategoryIds(out.map((v) => v.categoryId));
+      if (inactive.size) out = out.filter((v) => !inactive.has(v.categoryId));
+    }
     if (from || to) {
       out = out.filter((v) => {
         const day = dayStr(new Date(v.createdAt)) ?? '';
@@ -1440,6 +1472,14 @@ export class CatalogService {
     // still read it (maySeeNonApproved covers the first two).
     if (v.status !== 'approved' && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId) {
       throw new NotFoundException('النشاط غير موجود');
+    }
+    // بوابات الأقسام: الرابط المباشر لنشاط في قسم معطّل = 404 للعامة
+    // (نفس معاملة غير المعتمد) — المالك/المخول وصاحب النشاط بس.
+    {
+      const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+      if (!isCategoryActive(cat) && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId) {
+        throw new NotFoundException('النشاط غير موجود');
+      }
     }
     // R35 — full values only to the vendor's owner, the platform owner,
     // or a customer with a live order/booking with this vendor. Every
@@ -1716,6 +1756,8 @@ export class CatalogService {
         if (!UUID_RE.test(catId)) throw new NotFoundException('القسم غير موجود');
         const cat = await this.ds.getRepository(Category).findOne({ where: { id: catId } });
         if (!cat) throw new NotFoundException('القسم غير موجود');
+        // بوابات الأقسام: نقل نشاط لقسم معطّل مرفوض (يفعّله الأول).
+        if (!isCategoryActive(cat)) throw new BadRequestException(CATEGORY_DISABLED_MESSAGE_AR);
         if (v.status === 'approved') {
           await this.assertClassifiedsSingleActivity(catId, v.nameAr);
           await this.assertNoApprovedNameTwin(catId, v.nameAr, id);
@@ -1939,6 +1981,13 @@ export class CatalogService {
     if (status === 'approved' && prevStatus !== 'approved') {
       await this.assertClassifiedsSingleActivity(categoryId ?? v.categoryId, v.nameAr);
     }
+    // بوابات الأقسام: اعتماد جديد (أو نقل لقسم جديد مع الاعتماد) في
+    // قسم معطّل مرفوض قبل أي نقل/حفظ — إعادة اعتماد صورية لمعتمد
+    // أصلًا لا تُكسر (بوابة البيع/الحجز تقفل قسمه المعطّل أصلًا).
+    if (status === 'approved'
+      && (prevStatus !== 'approved' || (categoryId && categoryId !== v.categoryId))) {
+      await this.assertCategoryActiveById(categoryId ?? v.categoryId);
+    }
     // Fix round 15 (R-31a): the owner's publishing-section choice may
     // ride along with the status call (the two-step approve flow is
     // PATCH status + PATCH terms). Apply it FIRST so the G1 auto-terms
@@ -2116,6 +2165,9 @@ export class CatalogService {
     }
     // R1-D202: قبل أي تعديل (جالب/قسم) — اعتماد مبوبة غير المدمج مرفوض.
     await this.assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr);
+    // بوابات الأقسام: لا اعتماد انضمام في قسم معطّل (القسم النهائي
+    // بعد اختيار المالك) — قبل أي نقل قسم أو قلب حالة.
+    await this.assertCategoryActiveById(dto.categoryId ?? v.categoryId);
     // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
     // الموظف المختار عند الاعتماد يُسجَّل على التاجر قبل قلب الحالة،
     // فيبقى مع الصف مهما حصل بعدها. غيابه = «مباشر» (NULL).
@@ -3114,7 +3166,17 @@ export class CatalogService {
       .leftJoin('p.vendor', 'v');
     if (!ownVendor && !isAdmin) qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
-    const rows = await qb.orderBy('p.createdAt', 'DESC').getMany();
+    let rows = await qb.orderBy('p.createdAt', 'DESC').getMany();
+    // بوابات الأقسام: منتجات قسم معطّل لا تظهر للعامة (بحث/قائمة).
+    if (!ownVendor && !isAdmin && rows.length) {
+      const vids = [...new Set(rows.map((r) => r.vendorId))];
+      const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
+      const inactive = await this.inactiveCategoryIds(vs.map((v) => v.categoryId));
+      if (inactive.size) {
+        const catByVendor = new Map(vs.map((v) => [v.id, v.categoryId]));
+        rows = rows.filter((r) => !inactive.has(catByVendor.get(r.vendorId) ?? ''));
+      }
+    }
     const flagged = await this.attachProductFlags(await this.presentProductRows(rows), caller);
     // F32 DISCOVERY — favorites-first: a signed-in caller who asks
     // for it gets pinned products first (stable within each group).
@@ -3135,6 +3197,11 @@ export class CatalogService {
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!caller && !!v && (caller.id === v.ownerId || caller.role === 'admin');
     if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
+    // بوابات الأقسام: منتج نشاط في قسم معطّل = 404 للعامة بالرابط المباشر.
+    if (v && !privileged) {
+      const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
+      if (!isCategoryActive(cat)) throw new NotFoundException('المنتج غير موجود');
+    }
     const [flagged] = await this.attachProductFlags(await this.presentProductRows([p]), caller);
     return flagged;
   }
@@ -3282,6 +3349,8 @@ export class CatalogService {
       // vendor the public cannot buy from yet — pending vendors stay
       // out of public product discovery until approved.
       .andWhere('v.status = :approved', { approved: 'approved' })
+      // بوابات الأقسام: مقارنة الأسعار لا تشمل قسمًا معطّلًا.
+      .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id = v."categoryId" AND c."isActive" = true)')
       .orderBy('p.price', 'ASC')
       .getMany();
     return rows.map((p) => ({
@@ -3301,8 +3370,11 @@ export class CatalogService {
   async searchDrugs(q?: string) {
     // Fix round 21, pass 2 (D1): only APPROVED pharmacies are
     // searchable — a pending pharmacy's drugs must not leak publicly.
+    const pharmCat = await this.cats.findOne({ where: { slug: 'pharmacies' } });
+    // بوابات الأقسام: قسم الصيدليات معطّل = بحث الأدوية فاضي.
+    if (!isCategoryActive(pharmCat)) return [];
     const pharmacies = await this.vendors.find({
-      where: { categoryId: (await this.cats.findOne({ where: { slug: 'pharmacies' } }))?.id ?? '', status: 'approved' },
+      where: { categoryId: pharmCat!.id, status: 'approved' },
     });
     const ids = pharmacies.map((v) => v.id);
     if (!ids.length) return [];

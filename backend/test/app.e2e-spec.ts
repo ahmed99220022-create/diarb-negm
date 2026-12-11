@@ -1050,17 +1050,16 @@ describe('Round 15 — doctors: dual-casing follow-ups + GET /resources/:id/foll
     expect(body.followUps.map((f: any) => Number(f.price))).toEqual(doc.followUpPrices.map(Number));
   });
 
-  it('(c) GET followups?patientName (fresh patient): used 0, remaining == allowed, not exhausted', async () => {
+  it('(c) GET followups?patientName as GUEST: config only, patient state withheld', async () => {
+    // fix-category-gates: حالة متابعات مريض بالاسم ليست للضيف —
+    // الإعدادات بس وpatient=null (الحالة للمريض/الحاجز/المالك،
+    // مغطاة في fix-category-gates.e2e-spec).
     const doc = await firstDoctor();
     const name = encodeURIComponent('مريض اختبار جديد أحمد');
     const { status, body } = await get(`/resources/${doc.id}/followups?patientName=${name}`);
     expect(status).toBe(200);
-    expect(body.patient).toBeTruthy();
-    expect(body.patient.followUpsUsed).toBe(0);
-    expect(body.patient.followUpsAllowed).toBe(body.followUpCount);
-    expect(body.patient.followUpsRemaining).toBe(body.followUpCount);
-    expect(body.patient.exhausted).toBe(false);
-    expect(body.patient.nextFollowUpOrdinal).toBe(1);
+    expect(body.patient).toBeNull();
+    expect(body.followUpCount).toBe(doc.followUpCount);
   });
 
   it('(d) availability doctorSettings carries both casings', async () => {
