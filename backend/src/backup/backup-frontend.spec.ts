@@ -37,4 +37,13 @@ describe('platform backup — frontend pins', () => {
   it('صلاحية admin.backup قابلة للمنح من محرر الأدوار بتحذير صريح', () => {
     expect(HTML).toContain("['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل وحذف)']");
   });
+
+  it('D-BK1: محرر الأدوار يرفض admin.backup على دور أساسي', () => {
+    expect(HTML).toContain("domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1");
+    expect(HTML).toContain('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي');
+  });
+
+  it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
+    expect(HTML).toContain("apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})");
+  });
 });

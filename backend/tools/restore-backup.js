@@ -6,6 +6,10 @@
 // حدود صارمة: يرفض أي قاعدة فيها جداول public قائمة (لا كتابة فوق
 // حي أبدًا)، يتحقق من بصمة الملف إن أُعطيت، وبعد الاستعادة يقارن
 // عدّ كل جدول وبصمة محتواه بالبيان — اختلاف واحد = فشل بصوت عالٍ.
+// حدود موثقة: الملف كله في الذاكرة؛ فشل منتصف الطريق يترك جداول
+// جزئية ترفض إعادة التشغيل حتى تنظيف يدوي؛ جدول بلا PK بصمته
+// بترتيب ctid؛ matviews/aggregates/قيود domains/سياسات restrictive
+// غير ملتقطة أصلًا (لا شيء منها في التطبيق حاليًا).
 // المنح (grants) لا تُعاد عمياءً: تُراجَع يدويًا بفحص RLS في الدليل،
 // ولا يُمنح PUBLIC/anon شيئًا من هنا.
 'use strict';
@@ -39,10 +43,17 @@ function canonicalRow(row) {
 function denormalize(value, column) {
   if (value === null || value === undefined) return null;
   const type = column.type || '';
-  if (typeof value === 'object' && !Array.isArray(value) && value.__bytea_b64) {
+  // نوع العمود أولًا (دلتا صغيرة 4): قيمة jsonb مشروعة بشكل
+  // {"__bytea_b64": "..."} تبقى JSON كما هي، لا تتحول Buffer.
+  if (type === 'jsonb' || type === 'json') return JSON.stringify(value);
+  if (Array.isArray(value) && type.endsWith('[]')) {
+    const elemType = type.slice(0, -2);
+    return value.map((v) => denormalize(v, { type: elemType }));
+  }
+  if (type === 'bytea' && typeof value === 'object' && !Array.isArray(value)
+    && typeof value.__bytea_b64 === 'string') {
     return Buffer.from(value.__bytea_b64, 'base64');
   }
-  if (type === 'jsonb' || type === 'json') return JSON.stringify(value);
   return value;
 }
 
@@ -262,4 +273,7 @@ async function main() {
   }
 }
 
-main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
+if (require.main === module) {
+  main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
+}
+module.exports = { denormalize, canonicalRow, normalizeValue };

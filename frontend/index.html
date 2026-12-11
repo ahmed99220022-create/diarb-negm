@@ -10892,6 +10892,12 @@ function setPerm(roleId, domain, key, on){
   try{ (W4.roles || []).forEach(function(x){ if(x.id === roleId) srv = x; }); }catch(e){}
   var r = roleOf(roleId);
   if(!r && !srv){ toast('ماقدرناش نلاقي هذا الدور.', true); return; }
+  /* D-BK1: admin.backup على دور أساسي = كل عميل/تاجر ينزّل القاعدة
+     كاملة — ممنوعة هنا والخادم يرفضها كمان؛ دور مخصص بس. */
+  var _bkRoleName = (srv && srv.name) || (r ? r.name : '');
+  if(domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1){
+    toast('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي — اعمل دورًا مخصصًا وامنحها له صراحةً.', true); render(); return;
+  }
   var permsMap = null;
   if(srv){ permsMap = _rolePerms(srv); if(!permsMap[domain]) permsMap[domain] = {r:0,w:0,a:0,d:0,m:0}; permsMap[domain][key] = on ? 1 : 0; }
   if(r){ if(!r.perms[domain]) r.perms[domain] = {r:0,w:0,a:0,d:0,m:0}; r.perms[domain][key] = on ? 1 : 0; permsMap = r.perms; }
@@ -44862,7 +44868,7 @@ function wBackupCreate(){
   var B = wBackupState(); if(!B || B.busy) return;
   if(!confirm('النسخة الاحتياطية الكاملة فيها كل بيانات التطبيق والمستخدمين، وهتتنزّل على جهازك. احفظها في مكان آمن وما ترفعهاش لأي مكان عام. نكمل؟')) return;
   B.busy = true; render();
-  apiPost('/admin/backups', {}, {timeoutMs: 300000, retries: 0}).then(function(res){
+  apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0}) /* 31د > مهلة الخادم 30د — قاعدة كبيرة لا تطلع «فشل» والنسخة تكمل */.then(function(res){
     B.busy = false;
     toast('اتعملت النسخة (' + wBackupFmtSize(res.sizeBytes) + ') — جاري التنزيل…');
     wBackupLoad();

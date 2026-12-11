@@ -14,9 +14,11 @@ import type { Request, Response } from 'express';
 import { CurrentUser, JwtAuthGuard } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions } from '../rbac';
-import { User } from '../entities';
-import { BACKUP_PERMISSION } from './backup-math';
+import { RoleEntity, User } from '../entities';
+import { backupAccessAllowed } from './backup-math';
 import { BackupActor, BackupService } from './backup.service';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 @Injectable()
 export class BackupGuard implements CanActivate {
@@ -25,22 +27,48 @@ export class BackupGuard implements CanActivate {
     private backups: BackupService,
   ) {}
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
-    const req = ctx.switchToHttp().getRequest<Request & { user?: AuthedUser }>();
+    const req = ctx.switchToHttp().getRequest<Request & {
+      user?: AuthedUser; backupActor?: BackupActor;
+    }>();
     const user = req.user;
     if (!user) throw new ForbiddenException('لازم تسجل دخولك الأول');
     const dbUser = await this.ds.getRepository(User).findOne({ where: { id: user.id } });
-    if (dbUser?.role === 'admin' && dbUser.status === 'active') return true;
-    const { permissions } = await effectivePermissions(this.ds, user);
-    if (permissions.includes(BACKUP_PERMISSION)) return true;
+    // D-BK1: الحكم من الدور المخصص الفعّال نفسه لا من
+    // effectivePermissions المدمجة — إضافات صفوف الأدوار الأساسية
+    // (customer/vendor/courier) لا تُحتسب أبدًا، والمقيّد بنطاق
+    // تاجر لا يصل. effectivePermissions هنا لنشاط الدور فقط
+    // (موظف موقوف = customRoleId فعّال null) وللنطاق.
+    const eff = await effectivePermissions(this.ds, user);
+    let customRole: RoleEntity | null = null;
+    if (eff.customRoleId) {
+      customRole = UUID_RE.test(eff.customRoleId)
+        ? await this.ds.getRepository(RoleEntity).findOne({ where: { id: eff.customRoleId } })
+        : await this.ds.getRepository(RoleEntity).findOne({ where: { name: eff.customRoleId } });
+    }
+    const verdict = backupAccessAllowed({
+      userRole: dbUser?.role ?? null,
+      userStatus: dbUser?.status ?? null,
+      customRoleName: customRole?.name ?? null,
+      customRolePermissions: customRole?.permissions ?? null,
+      scopeVendorId: eff.scopeVendorId,
+    });
+    if (verdict) {
+      req.backupActor = {
+        id: user.id,
+        label: dbUser?.fullName ?? 'user',
+        role: verdict === 'owner' ? 'owner' : `granted:${customRole?.name}`,
+      };
+      return true;
+    }
     await this.backups.auditAccessDenied(
-      { id: user.id, label: dbUser?.fullName ?? 'user' },
+      { id: user.id, label: dbUser?.fullName ?? 'user', role: dbUser?.role },
       `${req.method} ${req.path}`, req.ip);
     throw new ForbiddenException('النسخ الاحتياطي للمالك بس أو لمن منحه المالك الصلاحية صراحةً');
   }
 }
 
-function actorOf(user: AuthedUser): BackupActor {
-  return { id: user.id, label: 'owner-or-granted' };
+function actorOf(user: AuthedUser, req: Request & { backupActor?: BackupActor }): BackupActor {
+  return req.backupActor ?? { id: user.id, label: 'owner-or-granted' };
 }
 
 @Controller('admin/backups')
@@ -63,7 +91,7 @@ export class BackupController {
   @Post()
   async create(@CurrentUser() user: AuthedUser, @Req() req: Request) {
     const row = await this.backups.createManual(
-      actorOf(user), req.ip, req.headers['user-agent']);
+      actorOf(user, req), req.ip, req.headers['user-agent']);
     return {
       id: row.id, kind: row.kind, status: row.status, fileName: row.fileName,
       sizeBytes: Number(row.sizeBytes), sha256: row.sha256,
@@ -85,12 +113,16 @@ export class BackupController {
       res.setHeader('X-Backup-Sha256', row.sha256 ?? '');
     }
     try {
-      await this.backups.download(actorOf(user), id, async (buf) => {
+      await this.backups.download(actorOf(user, req), id, async (buf) => {
         if (!res.write(buf)) await new Promise<void>((r) => res.once('drain', r));
       }, req.ip, req.headers['user-agent']);
       res.end();
     } catch (e) {
       if (!res.headersSent) {
+        // لا تخرج ترويسات ملف (Content-Length/Disposition) مع خطأ JSON.
+        res.removeHeader('Content-Disposition');
+        res.removeHeader('Content-Length');
+        res.removeHeader('X-Backup-Sha256');
         const status = (e as { status?: number }).status ?? 500;
         res.status(status).json({
           statusCode: status,
@@ -105,7 +137,7 @@ export class BackupController {
 
   @Delete(':id')
   remove(@CurrentUser() user: AuthedUser, @Param('id') id: string, @Req() req: Request) {
-    return this.backups.remove(actorOf(user), id, req.ip, req.headers['user-agent']);
+    return this.backups.remove(actorOf(user, req), id, req.ip, req.headers['user-agent']);
   }
 }
 

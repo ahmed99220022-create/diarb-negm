@@ -49,6 +49,9 @@ import {
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
 import { userActivationStatus, ownerActivationFlags } from './activation';
+// D-BK1: admin.backup لا تُكتب على دور أساسي أبدًا (إضافاته تصل
+// كل حامل للقدرة) — دور مخصص غير مقيد بنطاق تاجر فقط.
+import { BACKUP_PERMISSION, isBaseRoleName } from '../backup/backup-math';
 // R64 Path A (D17) — سجل التشغيل الواحد المشترك مع ResetService.
 import { inflightUserDeletes, resetFlight } from '../single-flight';
 
@@ -333,13 +336,21 @@ export class AdminService {
       details: { roleId, userId },
     }));
   }
+  /** D-BK1: رفض admin.backup على الأدوار الأساسية الأربعة. */
+  private assertBackupNotOnBaseRole(name: string, permissions: string[]): void {
+    if (isBaseRoleName(name) && permissions.includes(BACKUP_PERMISSION)) {
+      throw new BadRequestException(
+        'صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي (عميل/تاجر/مندوب/مالك) — اعمل دورًا مخصصًا وامنحها له صراحةً');
+    }
+  }
   async createRole(dto: RoleDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('Role name is required');
+    const permissions = this.permsOf(dto.permissions);
+    this.assertBackupNotOnBaseRole(name, permissions);
     const existing = await this.roles.findOne({ where: { name } });
     if (existing) throw new ConflictException(`A role named '${name}' already exists`);
-    const permissions = this.permsOf(dto.permissions);
     const saved = await this.roles.save(this.roles.create({
       name, permissions, description: dto.description ?? undefined,
     }));
@@ -378,6 +389,9 @@ export class AdminService {
         : this.permsMergeOf(r.permissions ?? [], dto.permissions);
     }
     if (dto.description !== undefined) r.description = dto.description ?? undefined;
+    // D-BK1: الحكم على الاسم والصلاحيات النهائيين معًا (خريطة
+    // المحرر قد تُبقي admin.backup مزروعة سابقًا على دور أساسي).
+    this.assertBackupNotOnBaseRole(r.name, r.permissions ?? []);
     const saved = await this.roles.save(r);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'role.updated', resourceType: 'role',
@@ -453,6 +467,13 @@ export class AdminService {
       if (!UUID_RE.test(dto.scopeVendorId)) throw new NotFoundException('Scope vendor not found');
       const scope = await this.ds.getRepository(Vendor).findOne({ where: { id: dto.scopeVendorId } });
       if (!scope) throw new NotFoundException('Scope vendor not found');
+    }
+    // D-BK1: منح admin.backup لا يسري إلا بدور مخصص غير أساسي
+    // وبلا نطاق تاجر — الرفض هنا صريح بدل منح صامت لا يعمل.
+    if (role && (role.permissions ?? []).includes(BACKUP_PERMISSION)
+      && (isBaseRoleName(role.name) || dto.scopeVendorId)) {
+      throw new BadRequestException(
+        'صلاحية النسخ الاحتياطي تُمنح بدور مخصص غير مقيد بنطاق تاجر بس');
     }
     const prevRole = u.customRoleId ? await this.resolveRole(u.customRoleId) : null;
     // Explicit null (not undefined): revoking must CLEAR the column.

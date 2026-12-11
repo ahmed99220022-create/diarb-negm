@@ -2,7 +2,12 @@
 import {
   cairoParts, backupFileName, nightlyDecision, retentionVictims,
   quotaVerdict, canonicalRow, DEFAULT_DB_QUOTA_BYTES,
+  backupAccessAllowed, isBaseRoleName, nightlyFailureStats,
+  runBackupBuild, streamGzipToChunks,
 } from './backup-math';
+import type { BackupCancel } from './backup-math';
+import { gunzipSync } from 'zlib';
+import { randomBytes } from 'crypto';
 
 describe('backup — Cairo time', () => {
   it('winter: UTC+2, summer DST: UTC+3 (Africa/Cairo zone, no fixed offset)', () => {
@@ -93,5 +98,154 @@ describe('backup — canonical row serialization', () => {
     expect(a).toContain('__bytea_b64');
     expect(canonicalRow({ n: BigInt('9007199254740993') })).toContain('9007199254740993');
     expect(canonicalRow({ x: null })).toBe('{"x":null}');
+  });
+});
+
+
+describe('backup — D-BK1 access verdict (base-role extras never count)', () => {
+  const base = {
+    userRole: 'customer', userStatus: 'active',
+    customRoleName: null, customRolePermissions: null, scopeVendorId: null,
+  };
+  it('active owner passes; suspended owner does not', () => {
+    expect(backupAccessAllowed({ ...base, userRole: 'admin' })).toBe('owner');
+    expect(backupAccessAllowed({ ...base, userRole: 'admin', userStatus: 'suspended' })).toBeNull();
+  });
+  it('plain customer/vendor/courier never pass, even if base row held the permission', () => {
+    // الحارس لا يمرر إضافات الدور الأساسي أصلًا: بلا دور مخصص = رفض.
+    for (const role of ['customer', 'vendor', 'courier']) {
+      expect(backupAccessAllowed({ ...base, userRole: role })).toBeNull();
+    }
+  });
+  it('custom role named as a base role never passes', () => {
+    for (const name of ['admin', 'customer', 'vendor', 'courier', ' Customer ']) {
+      expect(backupAccessAllowed({
+        ...base, customRoleName: name, customRolePermissions: ['admin.backup'],
+      })).toBeNull();
+      expect(isBaseRoleName(name)).toBe(true);
+    }
+  });
+  it('unscoped custom role with explicit admin.backup passes; scoped or wildcard-only does not', () => {
+    expect(backupAccessAllowed({
+      ...base, customRoleName: 'backup-keeper', customRolePermissions: ['admin.backup'],
+    })).toBe('granted');
+    expect(backupAccessAllowed({
+      ...base, customRoleName: 'backup-keeper',
+      customRolePermissions: ['admin.backup'], scopeVendorId: 'v-1',
+    })).toBeNull();
+    expect(backupAccessAllowed({
+      ...base, customRoleName: 'backup-keeper', customRolePermissions: ['*'],
+    })).toBeNull();
+    expect(backupAccessAllowed({
+      ...base, userStatus: 'suspended',
+      customRoleName: 'backup-keeper', customRolePermissions: ['admin.backup'],
+    })).toBeNull();
+  });
+});
+
+describe('backup — nightly quota failures do not burn attempts', () => {
+  it('three quota refusals then space frees: zero attempts counted', () => {
+    const failed = [0, 1, 2].map((i) => ({
+      error: 'مساحة القاعدة قربت تمتلئ — النسخة اترفضت حمايةً للتطبيق',
+      finishedAt: new Date(Date.UTC(2026, 0, 15, 1, i * 20)),
+      createdAt: new Date(Date.UTC(2026, 0, 15, 1, i * 20)),
+    }));
+    expect(nightlyFailureStats(failed))
+      .toEqual({ failedAttempts: 0, lastFailedAtMs: null, quotaFailed: true });
+  });
+  it('real failures still count with their last time', () => {
+    const stats = nightlyFailureStats([
+      { error: 'فشل إنشاء النسخة', finishedAt: '2026-01-15T01:00:00Z', createdAt: '2026-01-15T01:00:00Z' },
+      { error: 'مساحة القاعدة وصلت حد الخطر أثناء الإنشاء — النسخة اتوقفت', finishedAt: '2026-01-15T01:20:00Z', createdAt: '2026-01-15T01:20:00Z' },
+    ]);
+    expect(stats.failedAttempts).toBe(1);
+    expect(stats.lastFailedAtMs).toBe(Date.parse('2026-01-15T01:00:00Z'));
+    expect(stats.quotaFailed).toBe(true);
+  });
+});
+
+describe('backup — D-BK2 abort actually stops the stream', () => {
+  it('quota-abort mid-write: producer wakes, no hang, root error preserved', async () => {
+    const cancel: BackupCancel = { aborted: false, reason: '' };
+    let flushed = 0;
+    let produced = 0;
+    const started = Date.now();
+    await expect(streamGzipToChunks({
+      chunkBytes: 64 * 1024,
+      cancel,
+      flushChunk: async () => {
+        flushed++;
+        if (flushed === 2) {
+          cancel.aborted = true;
+          cancel.reason = 'quota-abort';
+          throw new Error('quota-abort');
+        }
+      },
+      produce: async (write) => {
+        // بيانات غير قابلة للضغط: قطع حقيقية تتوالى والمنتج
+        // ينتظر drain فعلًا حين يموت المستهلك.
+        for (let i = 0; i < 200; i++) {
+          produced++;
+          await write(randomBytes(48 * 1024).toString('base64'));
+        }
+      },
+    })).rejects.toThrow('quota-abort');
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(flushed).toBe(2);
+    expect(produced).toBeLessThan(200);
+    expect(cancel.aborted).toBe(true);
+  }, 15000);
+
+  it('happy path round-trips and reports size/sha of the gzip bytes', async () => {
+    const cancel: BackupCancel = { aborted: false, reason: '' };
+    const chunks: Buffer[] = [];
+    const payload = JSON.stringify({ hello: 'نسخة', rows: [1, 2, 3] });
+    const out = await streamGzipToChunks({
+      chunkBytes: 16,
+      cancel,
+      flushChunk: async (buf) => { chunks.push(Buffer.from(buf)); },
+      produce: async (write) => { await write(payload); },
+    });
+    const joined = Buffer.concat(chunks);
+    expect(joined.length).toBe(out.sizeBytes);
+    expect(gunzipSync(joined).toString('utf8')).toBe(payload);
+    expect(out.sha256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('producer error destroys gzip and settles the consumer', async () => {
+    const cancel: BackupCancel = { aborted: false, reason: '' };
+    await expect(streamGzipToChunks({
+      chunkBytes: 1024,
+      cancel,
+      flushChunk: async () => undefined,
+      produce: async (write) => {
+        await write(randomBytes(8192).toString('base64'));
+        throw new Error('verify-mismatch:users');
+      },
+    })).rejects.toThrow('verify-mismatch:users');
+    expect(cancel.aborted).toBe(true);
+  }, 15000);
+});
+
+describe('backup — D-BK2 timeout cancels and waits for settle', () => {
+  it('timeout rejects only after the build observed cancel and finished', async () => {
+    let settled = false;
+    const started = Date.now();
+    await expect(runBackupBuild(async (cancel) => {
+      while (!cancel.aborted) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      settled = true;
+      throw new Error(cancel.reason);
+    }, 50)).rejects.toThrow('backup-timeout');
+    expect(settled).toBe(true);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(75);
+  }, 15000);
+
+  it('build error propagates after settle; success passes through', async () => {
+    await expect(runBackupBuild(async () => { throw new Error('quota-abort'); }, 5000))
+      .rejects.toThrow('quota-abort');
+    await expect(runBackupBuild(async () => 42, 5000)).resolves.toBe(42);
   });
 });

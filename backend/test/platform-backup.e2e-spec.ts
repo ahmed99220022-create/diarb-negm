@@ -7,6 +7,8 @@
 // حذف، وصفوف تدقيق backup.*.
 import { createHash } from 'crypto';
 import { gunzipSync } from 'zlib';
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { Client } = require('pg');
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
@@ -162,6 +164,82 @@ describe('platform backup — owner button, nightly storage, audit', () => {
     expect((await req('GET', '/admin/backups', granted.token)).status).toBe(403);
   });
 
+  it('D-BK1: admin.backup planted in the base customer role row still gives a plain customer 403 everywhere', async () => {
+    const dbUrl = process.env.DATABASE_URL || process.env.E2E_DB_URL;
+    expect(dbUrl).toBeTruthy();
+    const db = new Client({ connectionString: dbUrl });
+    await db.connect();
+    const customer = await freshCustomer();
+    let original: unknown = null;
+    try {
+      const row = (await db.query(
+        `SELECT id, permissions FROM roles WHERE name = 'customer'`)).rows[0];
+      expect(row).toBeTruthy();
+      original = row.permissions;
+      const planted = [...new Set([...(row.permissions ?? []), 'admin.backup'])];
+      await db.query(
+        `UPDATE roles SET permissions = $1::jsonb WHERE id = $2`,
+        [JSON.stringify(planted), row.id]);
+      // الزرع فعّال فعلًا في الصلاحيات المدمجة — ومع ذلك الحارس يرفض.
+      const eff = await req('GET', '/auth/permissions', customer.token);
+      expect(eff.body.permissions).toContain('admin.backup');
+      for (const [method, path] of [
+        ['GET', '/admin/backups'], ['POST', '/admin/backups'],
+        ['GET', '/admin/backups/status'],
+        ['GET', `/admin/backups/${backupId}/download`],
+        ['DELETE', `/admin/backups/${backupId}`],
+      ] as const) {
+        expect((await req(method, path, customer.token)).status).toBe(403);
+      }
+      // وكتابتها عبر API على الدور الأساسي مرفوضة أصلًا.
+      const upd = await req('PATCH', `/admin/roles/${row.id}`, owner, {
+        permissions: ['admin.backup'],
+      });
+      expect(upd.status).toBe(400);
+      const cre = await req('POST', '/admin/roles', owner, {
+        name: 'customer', permissions: ['admin.backup'],
+      });
+      expect(cre.status).toBe(400);
+    } finally {
+      if (original !== null) {
+        await db.query(
+          `UPDATE roles SET permissions = $1::jsonb WHERE name = 'customer'`,
+          [JSON.stringify(original)]);
+      }
+      await db.end();
+    }
+  });
+
+  it('D-BK1: scoped assignment of a backup role is refused; non-UUID ids are 404 not 500', async () => {
+    const dbUrl = process.env.DATABASE_URL || process.env.E2E_DB_URL;
+    expect(dbUrl).toBeTruthy();
+    const db = new Client({ connectionString: dbUrl });
+    await db.connect();
+    try {
+      const vendor = (await db.query(
+        `SELECT id FROM vendors ORDER BY "createdAt" LIMIT 1`)).rows[0];
+      expect(vendor).toBeTruthy();
+      const target = await freshCustomer();
+      const role = await req('POST', '/admin/roles', owner, {
+        name: `backup-scoped-${Date.now()}`, permissions: ['admin.backup'],
+      });
+      expect([200, 201]).toContain(role.status);
+      const assign = await req('POST', `/admin/users/${target.id}/assign-role`, owner, {
+        customRoleId: role.body.id, scopeVendorId: vendor.id,
+      });
+      expect(assign.status).toBe(400);
+      expect((await req('GET', '/admin/backups', target.token)).status).toBe(403);
+    } finally {
+      await db.end();
+    }
+    const dl = await fetch(`${BASE}/admin/backups/not-a-uuid/download`, {
+      headers: { Authorization: `Bearer ${owner}` },
+    });
+    expect(dl.status).toBe(404);
+    await dl.arrayBuffer();
+    expect((await req('DELETE', '/admin/backups/not-a-uuid', owner)).status).toBe(404);
+  });
+
   it('audit rows exist for created/downloaded/denied/grant/revoke', async () => {
     const { status, body } = await req(
       'GET', '/admin/audit-log?q=backup&limit=200', owner);
@@ -170,6 +248,7 @@ describe('platform backup — owner button, nightly storage, audit', () => {
       Array<Record<string, unknown>>;
     const actions = rows.map((r) => String(r.action));
     expect(actions).toContain('backup.created');
+    expect(actions).toContain('backup.download_started');
     expect(actions).toContain('backup.downloaded');
     expect(actions).toContain('backup.access_denied');
     expect(actions).toContain('backup.permission_granted');

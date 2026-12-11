@@ -21,15 +21,17 @@ import {
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
-import { createGzip } from 'zlib';
 import {
   BACKUP_FORMAT_VERSION, DEFAULT_DB_QUOTA_BYTES, FAILED_KEEP_DAYS,
   NIGHTLY_ALERT_HOUR_CAIRO, QUOTA_ABORT_RATIO, STALE_RUNNING_MS,
   backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDecision,
-  normalizedRow, quotaVerdict, retentionVictims,
+  nightlyFailureStats, normalizedRow, quotaVerdict, retentionVictims,
+  runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
 } from './backup-math';
+import type { BackupCancel } from './backup-math';
 
-export interface BackupActor { id: string | null; label: string }
+export interface BackupActor { id: string | null; label: string; role?: string }
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export interface BackupRow {
   id: string; kind: string; status: string; nightlyDateCairo: string | null;
   createdAt: Date; finishedAt: Date | null; createdBy: string | null;
@@ -97,7 +99,13 @@ export class BackupService {
           `SELECT to_regclass('public.platform_backups') AS b,
                   to_regclass('public.platform_backup_chunks') AS c`,
         );
-        if (!exists[0]?.b || !exists[0]?.c) return; // synchronize لم ينشئ بعد
+        if (!exists[0]?.b || !exists[0]?.c) {
+          // دلتا صغيرة 2: لا صمت ولا تخبئة نتيجة سلبية — فشل صريح
+          // (الـcatch تحت يصفّر schemaReady فيُعاد الفحص كل نداء)
+          // حتى يعمل synchronize أو تُشغَّل هجرة platform-backup.sql.
+          console.error('[backup] platform_backups tables missing — run synchronize or migrations/platform-backup.sql; backup stays fail-closed');
+          throw new Error('backup-tables-missing');
+        }
         await this.ds.query(
           `CREATE UNIQUE INDEX IF NOT EXISTS "UQ_platform_backups_one_running"
              ON public.platform_backups ((1)) WHERE "status" = 'running'`);
@@ -123,20 +131,39 @@ export class BackupService {
   }
 
   // ---------- تدقيق (جدول audit_log القائم، أحداث backup.*) ----------
+  private async auditInsert(
+    actor: BackupActor, action: string, backupId: string | null,
+    details: Record<string, unknown>, ip?: string, userAgent?: string,
+  ): Promise<void> {
+    await this.ds.query(
+      `INSERT INTO audit_log ("actorId", "actorName", "actorRole", action,
+         "resourceType", "resourceId", details)
+       VALUES ($1, $2, $3, $4, 'platform_backup', $5, $6::jsonb)`,
+      [actor.id, actor.label.slice(0, 200),
+        actor.role ?? (actor.id ? null : 'system'), action, backupId,
+        JSON.stringify({ ...details, ...(ip ? { ip } : {}), ...(userAgent ? { userAgent: userAgent.slice(0, 200) } : {}) })],
+    );
+  }
   async audit(
     actor: BackupActor, action: string, backupId: string | null,
     details: Record<string, unknown>, ip?: string, userAgent?: string,
   ): Promise<void> {
     try {
-      await this.ds.query(
-        `INSERT INTO audit_log ("actorId", "actorName", "actorRole", action,
-           "resourceType", "resourceId", details)
-         VALUES ($1, $2, $3, $4, 'platform_backup', $5, $6::jsonb)`,
-        [actor.id, actor.label, actor.id ? null : 'system', action, backupId,
-          JSON.stringify({ ...details, ...(ip ? { ip } : {}), ...(userAgent ? { userAgent: userAgent.slice(0, 200) } : {}) })],
-      );
+      await this.auditInsert(actor, action, backupId, details, ip, userAgent);
     } catch (e) {
       console.error('[backup] audit write failed:', (e as Error).message);
+    }
+  }
+  /** D-BK3: تدقيق فشل-مغلق — إن تعذّرت كتابته لا يخرج التنزيل. */
+  async auditStrict(
+    actor: BackupActor, action: string, backupId: string | null,
+    details: Record<string, unknown>, ip?: string, userAgent?: string,
+  ): Promise<void> {
+    try {
+      await this.auditInsert(actor, action, backupId, details, ip, userAgent);
+    } catch (e) {
+      console.error('[backup] strict audit write failed:', (e as Error).message);
+      throw new HttpException('تعذّر تسجيل التدقيق — التنزيل اتوقف حمايةً للبيانات', 500);
     }
   }
 
@@ -285,11 +312,12 @@ export class BackupService {
     }, 20_000);
     const maxMs = Number(process.env.BACKUP_MAX_MINUTES ?? 30) * 60_000;
     try {
-      const result = await Promise.race([
-        this.buildAndStore(id, lease, kind, commit, startedAt),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('backup-timeout')), maxMs)),
-      ]);
+      // D-BK2: المهلة تضبط علم الإلغاء وتنتظر استقرار البناء
+      // (تحرّر الـrunner/اللقطة) قبل وسم failed وحذف القطع تحت.
+      const result = await runBackupBuild(
+        (cancel) => this.buildAndStore(id, lease, kind, commit, startedAt, cancel),
+        maxMs,
+      );
       const upd = await this.ds.query(
         `UPDATE platform_backups
             SET status = 'ready', "finishedAt" = now(), "sizeBytes" = $3,
@@ -325,6 +353,7 @@ export class BackupService {
         }
       }).catch(() => undefined);
       await this.audit(actor, 'backup.failed', id, { kind, reason: reason.slice(0, 120) }, ip, ua);
+      if (reason === 'quota-abort') await this.notifyOwnerQuota();
       if (e instanceof HttpException) throw e;
       throw new HttpException('فشل إنشاء النسخة الاحتياطية — مفيش ملف ناقص اتقدّم كنسخة', 500);
     } finally {
@@ -335,20 +364,23 @@ export class BackupService {
   /** المساران داخل لقطة واحدة + ضغط وقطع وكتابة مسيّجة. */
   private async buildAndStore(
     id: string, lease: string, kind: string, commit: string, startedAt: Date,
+    cancel: BackupCancel,
   ): Promise<{ sizeBytes: number; sha256: string; tablesCount: number; rowsTotal: number; manifest: unknown }> {
     const runner: QueryRunner = this.ds.createQueryRunner();
     await runner.connect();
     try {
+      throwIfBackupCancelled(cancel);
       await runner.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const schema = await this.readSchema(runner);
+      const schema = await this.readSchema(runner, cancel);
       const tables: Array<Record<string, unknown>> = [];
       const settings: Record<string, unknown[]> = {};
       let rowsTotal = 0;
       // المسار الأول: عدّ + بصمة كل جدول داخل اللقطة نفسها.
       for (const t of schema.tables) {
+        throwIfBackupCancelled(cancel);
         const { count, hash, rows } = await this.scanTable(
           runner, t,
-          PLATFORM_SETTINGS_TABLES.includes(t.name as string));
+          PLATFORM_SETTINGS_TABLES.includes(t.name as string), cancel);
         t.row_count = count;
         t.content_sha256 = hash;
         rowsTotal += count;
@@ -375,6 +407,9 @@ export class BackupService {
           'مخططا auth/storage الداخليان غير منسوخين — النطاق public',
           'الصور/الإيصالات في Supabase Storage (bucket photos) ملفات خارج القاعدة: النسخة تحمل روابطها فقط لا محتواها؛ ما كان data URL داخل القاعدة منسوخ مع صفوفه',
           'جدولا تخزين النسخ مستثنيان من المحتوى (موثق في excluded) وصف تدقيق إنشاء هذه النسخة يُكتب بعد اكتمالها فليس داخلها',
+          'حدود تغطية المخطط: materialized views وaggregate functions وقيود domains وسياسات RLS التقييدية (restrictive) غير ملتقطة — لا شيء منها في التطبيق حاليًا، وإن أُضيف واحد وجب توسيع النسخ قبل الاعتماد عليها',
+          'جدول بلا مفتاح أساسي تُحسب بصمته بترتيب ctid — تحقق الاستعادة قد يختلف ترتيبه؛ كل جداول التطبيق الحالية بمفاتيح أساسية',
+          'أداة الاستعادة تقرأ الملف كله في الذاكرة، وفشل منتصف الاستعادة يترك جداول جزئية ترفض إعادة التشغيل حتى تنظيف يدوي للقاعدة الهدف الفارغة',
         ],
       };
       const header = {
@@ -389,14 +424,12 @@ export class BackupService {
         platform_settings: settings,
       };
 
-      // المسار الثاني: بثّ JSON مضغوطًا إلى قطع مسيّجة.
-      const gzip = createGzip({ level: 6 });
-      const fileHash = createHash('sha256');
-      let sizeBytes = 0;
+      // المسار الثاني: بثّ JSON مضغوطًا إلى قطع مسيّجة — قابل
+      // للإلغاء فعليًا (D-BK2): quota-abort/lease-lost/مهلة توقف
+      // المنتج والمستهلك معًا ويستقر البناء قبل تحرّر الـrunner.
       let seq = 0;
-      let pending: Buffer[] = [];
-      let pendingBytes = 0;
       const flushChunk = async (buf: Buffer) => {
+        throwIfBackupCancelled(cancel);
         const ins = await this.ds.query(
           `INSERT INTO platform_backup_chunks ("backupId", seq, data)
            SELECT $1, $2, $3
@@ -405,66 +438,59 @@ export class BackupService {
            RETURNING seq`,
           [id, seq, buf, lease],
         );
-        if (!ins.length) throw new Error('lease-lost');
+        if (!ins.length) {
+          cancel.aborted = true;
+          cancel.reason = 'lease-lost';
+          throw new Error('lease-lost');
+        }
         seq++;
         // إجهاض الحصة أثناء الكتابة (90%) — لا تمتلئ قاعدة التطبيق بنسختها.
         if (seq % 4 === 0) {
           const ratio = (await this.dbBytes()) / this.quotaBytes();
-          if (ratio >= QUOTA_ABORT_RATIO) throw new Error('quota-abort');
-        }
-      };
-      const gzDone = (async () => {
-        for await (const chunk of gzip) {
-          const buf = chunk as Buffer;
-          fileHash.update(buf);
-          sizeBytes += buf.length;
-          pending.push(buf);
-          pendingBytes += buf.length;
-          while (pendingBytes >= CHUNK_BYTES) {
-            const joined = Buffer.concat(pending);
-            await flushChunk(joined.subarray(0, CHUNK_BYTES));
-            const rest = joined.subarray(CHUNK_BYTES);
-            pending = rest.length ? [Buffer.from(rest)] : [];
-            pendingBytes = rest.length;
+          if (ratio >= QUOTA_ABORT_RATIO) {
+            cancel.aborted = true;
+            cancel.reason = 'quota-abort';
+            throw new Error('quota-abort');
           }
         }
-        if (pendingBytes > 0) await flushChunk(Buffer.concat(pending));
-      })();
-      // منع unhandled rejection إن فشل البث قبل await gzDone.
-      gzDone.catch(() => undefined);
-
-      const write = async (s: string) => {
-        if (!gzip.write(s)) await new Promise<void>((r) => gzip.once('drain', r));
+        throwIfBackupCancelled(cancel);
       };
       const headerJson = JSON.stringify(header);
-      await write(`${headerJson.slice(0, -1)},"tables":{`);
-      let firstTable = true;
-      for (const t of tables) {
-        const name = t.name as string;
-        await write(`${firstTable ? '' : ','}${JSON.stringify(name)}:[`);
-        firstTable = false;
-        const verifyHash = createHash('sha256');
-        let verifyCount = 0;
-        let firstRow = true;
-        await this.eachBatch(runner, t, async (rows) => {
-          for (const row of rows) {
-            verifyHash.update(`${canonicalRow(row)}\n`);
-            verifyCount++;
-            await write(`${firstRow ? '' : ','}${JSON.stringify(normalizedRow(row))}`);
-            firstRow = false;
+      const streamed = await streamGzipToChunks({
+        chunkBytes: CHUNK_BYTES,
+        cancel,
+        flushChunk,
+        produce: async (write) => {
+          await write(`${headerJson.slice(0, -1)},"tables":{`);
+          let firstTable = true;
+          for (const t of tables) {
+            throwIfBackupCancelled(cancel);
+            const name = t.name as string;
+            await write(`${firstTable ? '' : ','}${JSON.stringify(name)}:[`);
+            firstTable = false;
+            const verifyHash = createHash('sha256');
+            let verifyCount = 0;
+            let firstRow = true;
+            await this.eachBatch(runner, t, async (rows) => {
+              for (const row of rows) {
+                verifyHash.update(`${canonicalRow(row)}\n`);
+                verifyCount++;
+                await write(`${firstRow ? '' : ','}${JSON.stringify(normalizedRow(row))}`);
+                firstRow = false;
+              }
+            }, cancel);
+            await write(']');
+            if (verifyCount !== t.row_count || verifyHash.digest('hex') !== t.content_sha256) {
+              throw new Error(`verify-mismatch:${name}`);
+            }
           }
-        });
-        await write(']');
-        if (verifyCount !== t.row_count || verifyHash.digest('hex') !== t.content_sha256) {
-          throw new Error(`verify-mismatch:${name}`);
-        }
-      }
-      await write('}}');
-      gzip.end();
-      await gzDone;
+          await write('}}');
+        },
+      });
+      throwIfBackupCancelled(cancel);
       await runner.query('COMMIT');
       return {
-        sizeBytes, sha256: fileHash.digest('hex'),
+        sizeBytes: streamed.sizeBytes, sha256: streamed.sha256,
         tablesCount: tables.length, rowsTotal, manifest,
       };
     } catch (e) {
@@ -493,12 +519,14 @@ export class BackupService {
   private async eachBatch(
     runner: QueryRunner, table: Record<string, unknown>,
     fn: (rows: Array<Record<string, unknown>>) => Promise<void>,
+    cancel?: BackupCancel,
   ): Promise<void> {
     const pk = table.primary_key as string[];
     const order = pk.length
       ? pk.map(quoteIdent).join(', ')
       : 'ctid';
     for (let offset = 0; ; offset += BATCH_ROWS) {
+      throwIfBackupCancelled(cancel);
       const rows = await runner.query(
         `SELECT ${this.selectList(table)} FROM public.${quoteIdent(table.name as string)} ORDER BY ${order} LIMIT $1 OFFSET $2`,
         [BATCH_ROWS, offset],
@@ -511,6 +539,7 @@ export class BackupService {
 
   private async scanTable(
     runner: QueryRunner, table: Record<string, unknown>, collect: boolean,
+    cancel?: BackupCancel,
   ): Promise<{ count: number; hash: string; rows: unknown[] | null }> {
     const hash = createHash('sha256');
     let count = 0;
@@ -521,12 +550,12 @@ export class BackupService {
         count++;
         if (collect) collected.push(normalizedRow(row));
       }
-    });
+    }, cancel);
     return { count, hash: hash.digest('hex'), rows: collect ? collected : null };
   }
 
   /** مخطط public كاملًا من الكتالوج داخل اللقطة. */
-  private async readSchema(runner: QueryRunner): Promise<{
+  private async readSchema(runner: QueryRunner, cancel?: BackupCancel): Promise<{
     pgMajor: number;
     tables: Array<Record<string, unknown>>;
     sequences: unknown[];
@@ -544,6 +573,7 @@ export class BackupService {
         WHERE t.schemaname = 'public' ORDER BY t.tablename`);
     const tables: Array<Record<string, unknown>> = [];
     for (const tr of tableRows) {
+      throwIfBackupCancelled(cancel);
       if (EXCLUDED_TABLES.includes(tr.name)) continue;
       const columns = await q(
         `SELECT a.attname AS name,
@@ -703,6 +733,8 @@ export class BackupService {
 
   // ---------- قائمة/حذف/تنزيل ----------
   async getRow(id: string): Promise<BackupRow | null> {
+    // معرّف غير UUID = غير موجود (404) لا كاست Postgres يطلع 500.
+    if (!UUID_RE.test(id)) return null;
     const rows = await this.ds.query(
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt", "finishedAt",
               "createdBy", "fileName", "sizeBytes", sha256, "formatVersion",
@@ -719,7 +751,11 @@ export class BackupService {
       `SELECT id, kind, status, "nightlyDateCairo", "createdAt", "finishedAt",
               "createdBy", "fileName", "sizeBytes", sha256, "formatVersion",
               "appCommit", "tablesCount", "rowsTotal", error, "attemptNo"
-         FROM platform_backups ORDER BY "createdAt" DESC LIMIT 100`);
+         FROM platform_backups
+        WHERE status IN ('ready', 'running')
+           OR id IN (SELECT id FROM platform_backups WHERE status = 'failed'
+                      ORDER BY "createdAt" DESC LIMIT 50)
+        ORDER BY "createdAt" DESC`);
     const [dbBytes, backupsBytes] = await Promise.all([this.dbBytes(), this.backupsBytes()]);
     const quota = this.quotaBytes();
     const verdict = quotaVerdict({ dbBytes, quotaBytes: quota, backupsBytes, lastReadyBytes: null });
@@ -774,7 +810,11 @@ export class BackupService {
     return { deleted: true };
   }
 
-  /** بثّ التنزيل من القطع بترتيبها — بلا رابط عام ولا موقّع. */
+  /** بثّ التنزيل من القطع بترتيبها — بلا رابط عام ولا موقّع.
+   *  D-BK3: تدقيق download_started صارم قبل أي بايت (فشل مغلق)،
+   *  عدّ البايتات وبصمتها أثناء البث ومقارنتهما بـsizeBytes/sha256
+   *  — الناقص (حذف أثناء التنزيل مثلًا) يُدقَّق download_failed
+   *  ويُرمي ليُقطع الرد، ولا يُدقَّق downloaded أبدًا. */
   async download(
     actor: BackupActor, id: string,
     write: (buf: Buffer) => Promise<void>, ip?: string, ua?: string,
@@ -786,18 +826,46 @@ export class BackupService {
     if (!row || row.status !== 'ready') {
       throw new NotFoundException('النسخة دي مش جاهزة للتنزيل');
     }
+    const expectedBytes = Number(row.sizeBytes);
+    await this.auditStrict(actor, 'backup.download_started', id, {
+      kind: row.kind, sizeBytes: expectedBytes, sha256: row.sha256,
+    }, ip, ua);
     let offset = 0;
-    for (;;) {
-      const chunks = await this.ds.query(
-        `SELECT seq, data FROM platform_backup_chunks
-          WHERE "backupId" = $1 AND seq >= $2 ORDER BY seq LIMIT 8`, [id, offset]);
-      if (!chunks.length) break;
-      for (const c of chunks) await write(c.data as Buffer);
-      offset = Number(chunks[chunks.length - 1].seq) + 1;
-      if (chunks.length < 8) break;
+    let bytesSent = 0;
+    const hash = createHash('sha256');
+    try {
+      for (;;) {
+        const chunks = await this.ds.query(
+          `SELECT seq, data FROM platform_backup_chunks
+            WHERE "backupId" = $1 AND seq >= $2 ORDER BY seq LIMIT 8`, [id, offset]);
+        if (!chunks.length) break;
+        for (const c of chunks) {
+          if (Number(c.seq) !== offset) {
+            throw new Error(`backup-chunk-gap:${offset}`);
+          }
+          const buf = c.data as Buffer;
+          hash.update(buf);
+          bytesSent += buf.length;
+          await write(buf);
+          offset++;
+        }
+        if (chunks.length < 8) break;
+      }
+      if (bytesSent !== expectedBytes) {
+        throw new Error(`backup-size-mismatch:${bytesSent}/${expectedBytes}`);
+      }
+      if (row.sha256 && hash.digest('hex') !== row.sha256) {
+        throw new Error('backup-sha-mismatch');
+      }
+    } catch (e) {
+      await this.audit(actor, 'backup.download_failed', id, {
+        kind: row.kind, bytesSent, sizeBytes: expectedBytes,
+        reason: (e as Error).message.slice(0, 120),
+      }, ip, ua);
+      throw e;
     }
     await this.audit(actor, 'backup.downloaded', id, {
-      kind: row.kind, sizeBytes: Number(row.sizeBytes), sha256: row.sha256,
+      kind: row.kind, sizeBytes: expectedBytes, bytesSent, sha256: row.sha256,
     }, ip, ua);
     return row;
   }
@@ -833,7 +901,13 @@ export class BackupService {
   // ---------- فحص الجدولة الليلي (كل دقيقة من مؤقّت التطبيق) ----------
   async nightlyTick(now = new Date()): Promise<string> {
     if (!this.enabled()) return 'disabled';
-    await this.ensureSchema();
+    try {
+      await this.ensureSchema();
+    } catch (e) {
+      // جداول غائبة = فشل مغلق بصوت عالٍ في اللوج، بلا رمي كل دقيقة.
+      console.error('[backup] nightly tick blocked:', (e as Error).message);
+      return 'schema-missing';
+    }
     await this.reapStale();
     const today = cairoParts(now).date;
     const tonight = await this.ds.query(
@@ -843,19 +917,17 @@ export class BackupService {
     const hasTonight = tonight.some((r: { status: string }) =>
       r.status === 'ready' || r.status === 'running');
     const failed = tonight.filter((r: { status: string }) => r.status === 'failed');
-    const lastFailed = failed[0];
-    const quotaFailed = failed.some((r: { error: string | null }) =>
-      (r.error ?? '').includes('مساحة القاعدة'));
+    // رفضات الحصة لا تُحتسب من محاولات الليلة (دلتا صغيرة 3).
+    const stats = nightlyFailureStats(failed);
     let quotaBlocked = false;
-    if (quotaFailed && !hasTonight) {
+    if (stats.quotaFailed && !hasTonight) {
       const ratio = (await this.dbBytes()) / this.quotaBytes();
       quotaBlocked = ratio >= 0.8;
     }
     const decision = nightlyDecision(now, {
       hasTonight,
-      failedAttempts: failed.length,
-      lastFailedAtMs: lastFailed
-        ? new Date(lastFailed.finishedAt ?? lastFailed.createdAt).getTime() : null,
+      failedAttempts: stats.failedAttempts,
+      lastFailedAtMs: stats.lastFailedAtMs,
       quotaBlocked,
     });
     if (decision.action === 'wait') return `wait:${decision.reason}`;

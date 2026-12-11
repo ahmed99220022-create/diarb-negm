@@ -2,6 +2,11 @@
 // تغطيها اختبارات الوحدة: توقيت القاهرة، قرار الليلة، الاحتفاظ
 // بآخر 7، حد الحصة الصلب، اسم الملف، والتسلسل القانوني للصفوف
 // (نفسه في أداة الاستعادة backend/tools/restore-backup.js).
+// دلتا المراجعة D-BK1/D-BK2: حكم الوصول وبثّ gzip القابل للإلغاء
+// هنا أيضًا (zlib/crypto فقط) لأن خدمة Nest لا تُستورد في jest
+// (‏@nestjs/typeorm ESM) — المنطق الخطر نفسه مغطى وحدةً.
+import { createHash } from 'crypto';
+import { createGzip } from 'zlib';
 
 export const BACKUP_PERMISSION = 'admin.backup';
 export const BACKUP_FORMAT_VERSION = 1;
@@ -175,4 +180,188 @@ export function normalizedRow(row: Record<string, unknown>): Record<string, unkn
   const out: Record<string, unknown> = {};
   for (const k of Object.keys(row)) out[k] = normalizeValue(row[k]);
   return out;
+}
+
+/** الأدوار الأساسية الأربعة — صفوفها في جدول roles قابلة للتعديل
+ *  وإضافاتها تندمج في effectivePermissions لكل حامل للقدرة، فلو
+ *  حملت admin.backup وصلت النسخة الكاملة لكل عميل/تاجر/مندوب
+ *  (ثغرة D-BK1). الصلاحية لا تُحتسب منها أبدًا ولا تُكتب عليها. */
+export const BASE_ROLE_NAMES: readonly string[] = [
+  'admin', 'customer', 'vendor', 'courier',
+];
+export function isBaseRoleName(name: string | null | undefined): boolean {
+  return !!name && BASE_ROLE_NAMES.includes(name.trim().toLowerCase());
+}
+
+export interface BackupAccessInput {
+  userRole: string | null;
+  userStatus: string | null;
+  /** اسم الدور المخصص الفعّال (customRoleId بعد فحص نشاط الموظف)
+   *  أو null — إضافات الأدوار الأساسية لا تدخل الحكم أصلًا. */
+  customRoleName: string | null;
+  customRolePermissions: string[] | null;
+  scopeVendorId: string | null;
+}
+
+/** D-BK1: يقبل فقط مالكًا نشطًا، أو دورًا مخصصًا (غير أساسي)
+ *  يحمل admin.backup صراحةً وبلا نطاق تاجر. '*' في دور مخصص لا
+ *  تكفي — المنح صريح بالاسم. */
+export function backupAccessAllowed(
+  input: BackupAccessInput,
+): 'owner' | 'granted' | null {
+  if (input.userStatus !== 'active') return null;
+  if (input.userRole === 'admin') return 'owner';
+  if (input.scopeVendorId) return null;
+  if (!input.customRoleName || isBaseRoleName(input.customRoleName)) return null;
+  if (!(input.customRolePermissions ?? []).includes(BACKUP_PERMISSION)) return null;
+  return 'granted';
+}
+
+/** إحصاء فشل الليلة: رفضات/إجهاضات الحصة لا تُحتسب من محاولات
+ *  الليلة الثلاث (دلتا صغيرة 3) — إن تحررت مساحة تُعاد المحاولة
+ *  في الليلة نفسها بدل انتظار الليلة التالية. */
+export function nightlyFailureStats(
+  failed: Array<{ error: string | null; finishedAt: unknown; createdAt: unknown }>,
+): { failedAttempts: number; lastFailedAtMs: number | null; quotaFailed: boolean } {
+  const isQuota = (e: string | null) => (e ?? '').includes('مساحة القاعدة');
+  const nonQuota = failed.filter((r) => !isQuota(r.error));
+  const last = nonQuota[0];
+  return {
+    failedAttempts: nonQuota.length,
+    lastFailedAtMs: last
+      ? new Date((last.finishedAt ?? last.createdAt) as string).getTime()
+      : null,
+    quotaFailed: failed.some((r) => isQuota(r.error)),
+  };
+}
+
+// ---------- D-BK2: إلغاء البناء واستقراره ----------
+export interface BackupCancel { aborted: boolean; reason: string }
+
+export function throwIfBackupCancelled(cancel?: BackupCancel | null): void {
+  if (cancel?.aborted) throw new Error(cancel.reason || 'backup-cancelled');
+}
+
+/** يشغّل البناء بمهلة حقيقية: المهلة (أو أي خطأ) تضبط علم
+ *  الإلغاء ثم تنتظر استقرار البناء فعليًا قبل إعادة الرمي —
+ *  لا سباق Promise.race يترك البناء حيًا ممسكًا بلقطته واتصاله.
+ *  وسم failed وحذف القطع في المستدعي يحدثان بعد هذا الانتظار. */
+export async function runBackupBuild<T>(
+  build: (cancel: BackupCancel) => Promise<T>,
+  maxMs: number,
+): Promise<T> {
+  const cancel: BackupCancel = { aborted: false, reason: '' };
+  const buildPromise = build(cancel);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      cancel.aborted = true;
+      cancel.reason = 'backup-timeout';
+      reject(new Error('backup-timeout'));
+    }, maxMs);
+  });
+  try {
+    return await Promise.race([buildPromise, timeout]);
+  } catch (e) {
+    cancel.aborted = true;
+    if (!cancel.reason) cancel.reason = (e as Error).message || 'backup-cancelled';
+    // استقرار البناء قبل أي وسم/حذف: الـrunner يتحرر داخل build.
+    await buildPromise.catch(() => undefined);
+    throw e;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** بثّ JSON مضغوطًا إلى قطع: المنتج يكتب، والمستهلك يقطّع ويكتب
+ *  القطع (flushChunk قد يرمي quota-abort/lease-lost). أي رمي من
+ *  المستهلك يضبط الإلغاء ويدمّر gzip فيستيقظ المنتج المنتظر
+ *  drain فورًا بدل التعليق على ستريم ميت (D-BK2)، والعكس: خطأ
+ *  المنتج يدمّر gzip وينتظر استقرار المستهلك قبل الرمي. */
+export async function streamGzipToChunks(opts: {
+  produce: (write: (s: string) => Promise<void>) => Promise<void>;
+  flushChunk: (buf: Buffer) => Promise<void>;
+  chunkBytes: number;
+  cancel: BackupCancel;
+}): Promise<{ sizeBytes: number; sha256: string }> {
+  const { cancel } = opts;
+  const gzip = createGzip({ level: 6 });
+  const fileHash = createHash('sha256');
+  let sizeBytes = 0;
+  let pending: Buffer[] = [];
+  let pendingBytes = 0;
+  let streamError: Error | null = null;
+  const gzDone = (async () => {
+    for await (const chunk of gzip) {
+      const buf = chunk as Buffer;
+      fileHash.update(buf);
+      sizeBytes += buf.length;
+      pending.push(buf);
+      pendingBytes += buf.length;
+      while (pendingBytes >= opts.chunkBytes) {
+        const joined = Buffer.concat(pending);
+        await opts.flushChunk(joined.subarray(0, opts.chunkBytes));
+        const rest = joined.subarray(opts.chunkBytes);
+        pending = rest.length ? [Buffer.from(rest)] : [];
+        pendingBytes = rest.length;
+      }
+    }
+    if (pendingBytes > 0) {
+      throwIfBackupCancelled(cancel);
+      await opts.flushChunk(Buffer.concat(pending));
+    }
+  })().catch((e: Error) => {
+    // Premature close التابع لتدمير gzip بعد خطأ منتج/مهلة ليس
+    // السبب الجذري — السبب هو ما ضبط الإلغاء أولًا.
+    if (!cancel.aborted || cancel.reason === e.message) streamError = e;
+    cancel.aborted = true;
+    if (!cancel.reason) cancel.reason = e.message || 'backup-cancelled';
+    gzip.destroy();
+    throw e;
+  });
+  // منع unhandled rejection إن فشل المنتج قبل await gzDone.
+  gzDone.catch(() => undefined);
+
+  const write = async (s: string): Promise<void> => {
+    throwIfBackupCancelled(cancel);
+    if (gzip.destroyed) throw new Error(cancel.reason || 'backup-cancelled');
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        gzip.off('error', onError);
+        gzip.off('close', onClose);
+        gzip.off('drain', onDrain);
+      };
+      const onError = (e: Error) => { cleanup(); reject(e); };
+      const onClose = () => {
+        cleanup();
+        reject(new Error(cancel.reason || 'backup-cancelled'));
+      };
+      const onDrain = () => { cleanup(); resolve(); };
+      gzip.once('error', onError);
+      gzip.once('close', onClose);
+      if (gzip.write(s)) {
+        cleanup();
+        resolve();
+      } else {
+        gzip.once('drain', onDrain);
+      }
+    });
+    throwIfBackupCancelled(cancel);
+  };
+
+  try {
+    await opts.produce(write);
+    throwIfBackupCancelled(cancel);
+    gzip.end();
+    await gzDone;
+  } catch (e) {
+    cancel.aborted = true;
+    if (!cancel.reason) cancel.reason = (e as Error).message || 'backup-cancelled';
+    gzip.destroy();
+    await gzDone.catch(() => undefined);
+    // خطأ المستهلك (quota-abort/lease-lost) هو السبب الجذري حتى
+    // لو استيقظ المنتج بخطأ إلغاء تابع له.
+    throw streamError ?? e;
+  }
+  return { sizeBytes, sha256: fileHash.digest('hex') };
 }
