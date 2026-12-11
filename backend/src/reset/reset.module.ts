@@ -17,7 +17,7 @@ import * as bcrypt from 'bcrypt';
 import { randomUUID } from 'crypto';
 import {
   User, Vendor, Product, Order, OrderItem, OrderStatusHistory, Booking,
-  BookableResource, Delivery, Courier, Notification, PaymentReceipt,
+  BookableResource, Delivery, Courier, Notification, PaymentReceipt, PaymentReferenceClaim,
   PaymentConfirmation, RefundRequest, WalletLedgerEntry, Review,
   CompanyTask, PushSubscription, Subscription, SubscriptionPayment,
   SubscriptionPaymentReceipt, PlanPriceHistory, Report, AdCampaign,
@@ -941,6 +941,12 @@ export class ResetService {
       await del(OrderStatusHistory, plan.deletedOrderHistoryIds);
       await del(PaymentConfirmation, plan.deletedPaymentConfirmationIds);
       await del(PaymentReceipt, plan.deletedReceiptIds);
+      // R4-D409 — مطالبات مرجع الدفع لأصحاب محذوفين تتمسح معاهم،
+      // وإلا حجزت المرجع للأبد بعد مسح إيصالاته.
+      if (plan.deletedUserIds.length) {
+        await tx.getRepository(PaymentReferenceClaim)
+          .delete({ ownerId: In(plan.deletedUserIds) } as never);
+      }
       await del(RefundRequest, plan.deletedRefundIds);
       await del(Delivery, plan.deletedDeliveryIds);
       await del(Order, plan.deletedOrderIds);
@@ -1208,7 +1214,12 @@ export class ResetService {
         const adIds = ads.map((a) => a.id);
         await tx.getRepository(AdPayment).delete({ adId: In(adIds) } as never);
         await tx.query(`DELETE FROM notifications WHERE data ->> 'adId' = ANY($1)`, [adIds]);
+        const creatorIds = [...new Set(ads.map((a) => a.createdById).filter(Boolean))] as string[];
         await tx.getRepository(AdCampaign).delete({ id: In(adIds) } as never);
+        if (creatorIds.length) {
+          await tx.getRepository(PaymentReferenceClaim)
+            .delete({ ownerId: In(creatorIds), kind: 'ad' } as never);
+        }
         cleared = true;
       });
       return cleared;
@@ -1273,6 +1284,8 @@ export class ResetService {
       await delIn(AdPayment, 'adId', adIds);
       await delIn(AdCampaign, 'id', adIds);
       await delIn(SubscriptionPaymentReceipt, 'vendorId', [vendorId]);
+      // R4-D409 — مطالبات مراجع قسم الديمو (عملاؤه وصاحب نشاطه).
+      await delIn(PaymentReferenceClaim, 'ownerId', [...customerIds, ownerId]);
       await delIn(SubscriptionPayment, 'vendorId', [vendorId]);
       await delIn(Subscription, 'vendorId', [vendorId]);
       await delIn(Review, 'vendorId', [vendorId]);

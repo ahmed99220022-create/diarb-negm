@@ -81,7 +81,14 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // (idea1 vendor employees, 2026-12-10) = 184.
     // + 1 for Vendor.termsAgreedAt (vendor activation flow,
     // 2026-12-10) = 185.
-    expect(timestamptz).toBe(185);
+    // + 1 for PaymentReferenceClaim.createdAt (R4-D409 cross-type
+    // payment-reference claim table, added in ba799bc on
+    // r4fix-payment-terms; explicit
+    // @CreateDateColumn({ type: 'timestamptz' }) in entities.ts,
+    // not a naive timestamp — the count was simply not updated
+    // when the entity landed, which the agree-race partial CI gate
+    // at b6c3294 surfaced as Expected 185 / Received 186) = 186.
+    expect(timestamptz).toBe(186);
     await ds.destroy().catch(() => undefined);
   });
 });

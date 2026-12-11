@@ -30,6 +30,7 @@ import { PeopleModule, PeopleService } from '../people/people.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
 import { normalizeReceiptRef } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
+import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
@@ -1122,22 +1123,27 @@ export class OpsService {
     if (!norm) return { crossMethod: false };
     const rows = await (mgr ? mgr.getRepository(PaymentReceipt) : this.adReceipts)
       .find({ where: { receiptNumberNorm: norm } });
-    const clash = rows.find((r) => r.method === method && r.status !== 'rejected' && r.adId !== adId);
+    const clash = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status !== 'rejected' && r.adId !== adId);
     if (clash) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
         message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected' && r.adId !== adId);
+    const rejectedSameMethod = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status === 'rejected' && r.adId !== adId);
     if (rejectedSameMethod && rejectedSameMethod.userId !== customerId) {
       throw new ConflictException({
         error: 'DUPLICATE_RECEIPT_NUMBER',
         message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const crossMethod = rows.some((r) => r.method !== method && r.adId !== adId);
-    return { crossMethod };
+    const crossMethod = rows.some((r) => !paymentMethodsCompatible(method, r.method) && r.adId !== adId);
+    // R4-D409 — ولا يثبت دفع اشتراك/عمولة تاجر كمان (الاتجاه ده كان
+    // ناقص: اشتراك أولًا ثم إعلان بنفس المرجع كان بيعدي).
+    const cross = await assertPaymentReferenceFree(mgr ?? this.ds.manager, {
+      method, receiptNumber, submitterId: customerId, tables: ['subscription'],
+    });
+    return { crossMethod: crossMethod || cross.crossMethod };
   }
   /** F32-ADS — campaign-side half of the duplicate-receipt rule (see
    *  createAd): campaign receipts live on the ad row (no ad_receipts
@@ -1155,7 +1161,8 @@ export class OpsService {
       select: { id: true, receiptNumber: true, paymentMethod: true, status: true, createdById: true },
     });
     const same = rows.filter(
-      (a) => a.paymentMethod === method && normalizeReceiptRef(a.receiptNumber ?? '') === norm,
+      (a) => !!a.paymentMethod && paymentMethodsCompatible(method, a.paymentMethod)
+        && normalizeReceiptRef(a.receiptNumber ?? '') === norm,
     );
     if (same.some((a) => a.status !== 'rejected')) {
       throw new ConflictException({
@@ -1388,7 +1395,7 @@ export class OpsService {
     // reference both passed the check and both inserted (one
     // transfer paying for two campaigns). Same two-layer pattern
     // as F1a/F1b: (1) in-process serialisation on the shared
-    // `receipt-ref:<method>:<norm>` key (the same key order/booking
+    // `receipt-ref:<norm>` key (R4-D409, the same key order/booking
     // receipt submits take, so an ad create also serialises
     // against those), (2) a pg advisory xact lock inside the
     // create transaction (multi-instance backstop) with the
@@ -1405,6 +1412,16 @@ export class OpsService {
         await this.assertAdCampaignReceiptFree(dto.receiptNumber!.trim(), dto.paymentMethod!.trim() as PaymentMethod, user.id, mgr);
       }
       const adsRepo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
+      // R4-D409 — atomic cross-type claim in the same transaction as
+      // the campaign insert (a rollback frees it; the idempotent
+      // replay was already re-checked inside the lock above, and a
+      // same-owner claim is held, never double-claimed).
+      if (paidReceipt) {
+        await claimPaymentReference(mgr ?? this.ds.manager, {
+          method: dto.paymentMethod!.trim(), receiptNumber: dto.receiptNumber!.trim(),
+          ownerId: user.id, kind: 'ad', recordId: null,
+        });
+      }
       let replayed = false;
       const ad = await adsRepo.save(adsRepo.create({
       vendorId: vendorId!, package: dto.package, titleAr: dto.titleAr,
@@ -1468,7 +1485,7 @@ export class OpsService {
     } else {
       const method = dto.paymentMethod!.trim();
       const norm = normalizeReceiptRef(dto.receiptNumber!.trim());
-      created = await runReceiptSerialized([`receipt-ref:${method}:${norm}`], async () => {
+      created = await runReceiptSerialized([receiptRefLockKey(norm!)], async () => {
         // Idempotent replay re-check INSIDE the lock (R3-D130): a
         // concurrent retry with the same key returns the original
         // campaign — it must not fall into the duplicate-reference
@@ -1482,7 +1499,7 @@ export class OpsService {
         }
         return this.ds.transaction(async (mgr) => {
           await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-            [`ad-receipt-ref:${method}:${norm}`]);
+            [receiptRefLockKey(norm!)]);
           return createLocked(mgr);
         });
       });

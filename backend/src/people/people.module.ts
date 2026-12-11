@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
+import { Repository, DataSource, EntityManager, In, IsNull, Brackets, QueryFailedError } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, Min, Max, IsNotEmpty, IsIn } from 'class-validator';
 import { vendorTitleFor, normalizeGender } from '../vendor-titles';
 import {
@@ -22,6 +22,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, courierNearbyPushTag, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
+import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
@@ -44,6 +45,14 @@ import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
  *  empty list), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** R4-D440 — سياق معاملة موافقة الشروط: كل عمل الانتقال (قراءة/
+ *  كتابة/إشعار جرس/تدقيق) على مدير معاملة الـadvisory نفسه، فلا
+ *  تحتجز الموافقة اتصالين من الـpool (المحتجَز + عامل) ولا تجمد
+ *  دفعة موافقات لأنشطة مختلفة ذاتيًا. afterCommit: آثار جانبية لا
+ *  تصلح داخل المعاملة (push شبكي + نسخ مرآة تقرأ صفوفًا ملتزمة)
+ *  تُنفَّذ بعد الالتزام وتحرير الاتصال، وبجهد إضافي لا يفشل الرد. */
+type TermsTx = { mgr: EntityManager; afterCommit: Array<() => Promise<void>> };
 
 /** R35 (D-56/D9) — an address MUST carry a non-empty street and a
  *  delivery contact phone: the spec requires a phone to reach the
@@ -628,6 +637,21 @@ export class PeopleService {
    *  مسار له كود منح. بلا كود = مالك بس. */
   private async assertOwner(user: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(this.ds, user, granted);
+  }
+  /** R4-D440 — نفس assertOwner لكن على اتصال معاملة قائمة. */
+  private async assertOwnerTx(tx: TermsTx | undefined, user: AuthedUser, ...granted: string[]) {
+    await assertOwnerOrGranted(tx ? tx.mgr : this.ds, user, granted);
+  }
+  /** R4-D440 — قراءة/كتابة جانبية «جهد إضافي» داخل معاملة الموافقة:
+   *  على اتصالات منفصلة كان فشلها يُبتلع ويكمل الانتقال؛ داخل
+   *  المعاملة أي خطأ SQL يُجهضها كلها (25P02 لاحقًا). SAVEPOINT
+   *  يعيد دلالة «الفشل يُبتلع» من غير اتصال ثانٍ. آثار afterCommit
+   *  تُدمج عند النجاح فقط حتى لا يُدفع push لجرس تراجع. */
+  private async termsSavepoint<T>(tx: TermsTx, fn: (tx: TermsTx) => Promise<T>): Promise<T> {
+    const buffered: Array<() => Promise<void>> = [];
+    const out = await tx.mgr.transaction((mgr) => fn({ mgr, afterCommit: buffered }));
+    tx.afterCommit.push(...buffered);
+    return out;
   }
   /** Resolve a courier affiliation input to the stored pair
    *  (companyId, company name) — courier-affiliation billing,
@@ -2077,9 +2101,14 @@ export class PeopleService {
   /** R35 (P1-6) — the tier table from the DB, seeded from
    *  DEFAULT_SUBSCRIPTION_TIERS on first read. Never falls back to
    *  the constant except to seed the row. */
-  async getCategoryTiers(): Promise<{ category: string; size: string; amount: number }[]> {
+  async getCategoryTiers(tx?: TermsTx): Promise<{ category: string; size: string; amount: number }[]> {
     if (this.tiersCache && Date.now() - this.tiersCache.at < 5 * 60 * 1000) return this.tiersCache.tiers;
-    const row = await this.config.findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } }).catch(() => null);
+    const config = tx ? tx.mgr.getRepository(AppConfig) : this.config;
+    const readRow = (repo: Repository<AppConfig>) =>
+      repo.findOne({ where: { key: PeopleService.SUBSCRIPTION_TIERS_KEY } }).catch(() => null);
+    const row = tx
+      ? await this.termsSavepoint(tx, (t) => readRow(t.mgr.getRepository(AppConfig)))
+      : await readRow(config);
     let tiers: { category: string; size: string; amount: number }[] | null = null;
     if (row && Array.isArray(row.value)) {
       tiers = (row.value as any[])
@@ -2088,7 +2117,9 @@ export class PeopleService {
     }
     if (!tiers) {
       tiers = PeopleService.DEFAULT_SUBSCRIPTION_TIERS.map((t) => ({ ...t }));
-      await this.config.save(this.config.create({
+      // R4-D440: داخل معاملة قائمة لا نزرع صف الإعدادات — فشل إدراج
+      // متزامن كان سيُجهض المعاملة كلها؛ أول نداء بلا معاملة يزرعه.
+      if (!tx) await config.save(config.create({
         key: PeopleService.SUBSCRIPTION_TIERS_KEY,
         value: tiers,
         description: 'Monthly subscription tiers by category + size (EGP/month). Owner-editable; 0 = no subscription.',
@@ -2153,8 +2184,8 @@ export class PeopleService {
   /** R35 (P1-6) — the monthly amount for a category (+ size). Exact
    *  size match first, then the category's 'standard' tier, else 0
    *  (no subscription). */
-  async getTierAmount(categorySlug: string, size: string = PeopleService.DEFAULT_TIER_SIZE): Promise<number> {
-    const tiers = await this.getCategoryTiers();
+  async getTierAmount(categorySlug: string, size: string = PeopleService.DEFAULT_TIER_SIZE, tx?: TermsTx): Promise<number> {
+    const tiers = await this.getCategoryTiers(tx);
     const exact = tiers.find((t) => t.category === categorySlug && t.size === size);
     if (exact) return exact.amount;
     const std = tiers.find((t) => t.category === categorySlug && t.size === PeopleService.DEFAULT_TIER_SIZE);
@@ -2217,26 +2248,29 @@ export class PeopleService {
    *  created plan whose price differs from the category tier is
    *  therefore named «باقة <category> — <amount> جنيه»; only a
    *  recreation at exactly the tier amount keeps the plain tier name. */
-  async planForCategoryAmount(categoryId: string, amount: number): Promise<SubscriptionPlan> {
-    const catRepo = this.vendors.manager.getRepository(Category);
-    const cat = await catRepo.findOne({ where: { id: categoryId } }).catch(() => null);
+  async planForCategoryAmount(categoryId: string, amount: number, tx?: TermsTx): Promise<SubscriptionPlan> {
+    const mgr = tx ? tx.mgr : this.ds.manager;
+    const plansRepo = tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans;
+    const readCat = (m: EntityManager) =>
+      m.getRepository(Category).findOne({ where: { id: categoryId } }).catch(() => null);
+    const cat = tx ? await this.termsSavepoint(tx, (t) => readCat(t.mgr)) : await readCat(mgr);
     const slug = (cat as any)?.slug as string | undefined;
-    const plans = await this.plans.find({ where: { priceMonthly: amount, isActive: true } });
+    const plans = await plansRepo.find({ where: { priceMonthly: amount, isActive: true } });
     const byCategoryId = plans.find((p) => p.categoryId === categoryId);
     if (byCategoryId) return byCategoryId;
     if (slug) {
       const byFeature = plans.find((p) => (p.features as any)?.category === slug);
       if (byFeature) return byFeature;
     }
-    const tier = slug ? await this.getTierAmount(slug) : null;
+    const tier = slug ? await this.getTierAmount(slug, PeopleService.DEFAULT_TIER_SIZE, tx) : null;
     const nameAr = cat
       ? (tier !== null && Number(amount) === Number(tier) ? `باقة ${cat.nameAr}` : `باقة ${cat.nameAr} — ${Number(amount)} جنيه`)
       : `باقة ${amount} جنيه`;
     // Finish-line DATA — same-name collision guard as tierPlanFor:
     // a live plan already named this at a different price must not
     // gain a twin (the price lookup above already excluded it).
-    const safeName = await this.collisionFreePlanName(nameAr, amount);
-    return this.plans.save(this.plans.create({
+    const safeName = await this.collisionFreePlanName(nameAr, amount, tx);
+    return plansRepo.save(plansRepo.create({
       nameAr: safeName, priceMonthly: amount, categoryId,
       features: slug ? { category: slug } : {},
     }));
@@ -2613,9 +2647,9 @@ export class PeopleService {
    *  createPlan): if a live plan already carries the computed name
    *  at a DIFFERENT price, the new plan takes the amount-suffixed
    *  name instead of creating a second row under the same name. */
-  private async collisionFreePlanName(baseName: string, amount: number): Promise<string> {
+  private async collisionFreePlanName(baseName: string, amount: number, tx?: TermsTx): Promise<string> {
     const norm = baseName.trim().toLowerCase();
-    const plans = await this.plans.find({ where: { isActive: true } });
+    const plans = await (tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans).find({ where: { isActive: true } });
     const clash = plans.find((p) => (p.nameAr ?? '').trim().toLowerCase() === norm && Number(p.priceMonthly) !== Number(amount));
     return clash ? `${baseName.trim()} — ${Number(amount)} جنيه` : baseName.trim();
   }
@@ -4283,8 +4317,10 @@ export class PeopleService {
   // ----------------------------------------------------------------
 
   /** بيانات دفع المالك كنص عربي للإشعارات (فاضي = تواصل مع المالك). */
-  private async ownerPaymentDetailsAr(): Promise<string> {
-    const pay = await this.getOwnerPaymentDetails().catch(() => null);
+  private async ownerPaymentDetailsAr(tx?: TermsTx): Promise<string> {
+    const pay = tx
+      ? await this.termsSavepoint(tx, (t) => this.getOwnerPaymentDetails(t)).catch(() => null)
+      : await this.getOwnerPaymentDetails().catch(() => null);
     const bits: string[] = [];
     if (pay?.bankName || pay?.bankAccount) bits.push(`حساب بنكي ${[pay.bankName, pay.bankAccount].filter(Boolean).join(' ')}`);
     if (pay?.instapay) bits.push(`إنستاباي ${pay.instapay}`);
@@ -4295,21 +4331,24 @@ export class PeopleService {
   /** عرض حالة التفعيل للواجهة والبوابة معًا. بيانات دفع المالك
    *  بتظهر بس بعد ضغطة «موافق» (pending_payment / وقف وافق ولسه
    *  مدفعش) — قبلها التفاصيل بس. */
-  async vendorActivationView(vendorId: string, caller?: AuthedUser) {
+  async vendorActivationView(vendorId: string, caller?: AuthedUser, tx?: TermsTx) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
-    let v = await this.vendors.findOne({ where: { id: vendorId } });
+    const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
+    const users = tx ? tx.mgr.getRepository(User) : this.users;
+    const team = tx ? tx.mgr.getRepository(VendorTeamMember) : this.team;
+    let v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (caller) {
-      const me = await this.users.findOne({ where: { id: caller.id } });
-      const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
+      const me = await users.findOne({ where: { id: caller.id } });
+      const teamRow = await team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
       const teamOk = Array.isArray(teamRow?.permissions)
         && (teamRow.permissions.includes('payments.view') || teamRow.permissions.includes('subscriptions.view'));
       if (me?.role !== 'admin' && v.ownerId !== caller.id && !teamOk) {
         // موظف منصة ممنوح subscriptions.manage يقرأ الحالة برضه.
-        await this.assertOwner(caller, 'subscriptions.manage');
+        await this.assertOwnerTx(tx, caller, 'subscriptions.manage');
       }
     }
-    v = await this.applyDueActivationTransition(v);
+    v = await this.applyDueActivationTransition(v, undefined, tx);
     const p = normalizePendingTerms(v.pendingTerms);
     const today = dayStr(new Date())!;
     const powersOn = activationPowersOn(v.activationState, v.trialEndsAt, today, v.status);
@@ -4330,14 +4369,16 @@ export class PeopleService {
       termsDetailsAr: p ? termsDetailsAr(p) : null,
       needsAgreement,
       needsPayment,
-      ownerPaymentDetails: needsPayment ? await this.getOwnerPaymentDetails() : null,
+      ownerPaymentDetails: needsPayment ? await this.getOwnerPaymentDetails(tx) : null,
     };
   }
 
   /** انتقالات مستحقة اليوم: انتهاء تجربة / تاريخ تنفيذ رسوم.
    *  كسول (البوابة والعرض) + المهمة اليومية — الحالة نفسها هي
    *  مانع التكرار، فالإشعار يتبعت مرة واحدة عند الانتقال بس. */
-  async applyDueActivationTransition(v: Vendor, todayOverride?: string): Promise<Vendor> {
+  async applyDueActivationTransition(v: Vendor, todayOverride?: string, tx?: TermsTx): Promise<Vendor> {
+    const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
+    const audit = tx ? tx.mgr.getRepository(AuditLog) : this.audit;
     const today = todayOverride || dayStr(new Date())!;
     const p = normalizePendingTerms(v.pendingTerms);
     const t = dueActivationTransition({
@@ -4345,15 +4386,16 @@ export class PeopleService {
     });
     if (!t) return v;
     if (t === 'apply_fee_change' && p) {
-      await this.applyPendingTerms(v, p);
+      await this.applyPendingTerms(v, p, tx);
       v.activationState = 'active';
       v.pendingTerms = null;
       v.trialEndsAt = null;
-      await this.vendors.save(v);
+      await vendors.save(v);
       // R4-D420: صفر/صفر إشعاره الإعلامي الواحد اتبعت عند إنشاء
       // التغيير (zeroFeeNotifiedAt) فالتطبيق صامت — لا إشعار
       // ثانٍ. شروط صفر قديمة من قبل الإصلاح بلا العلامة: صاحبها
       // أخذ طلب موافقة زمان، فيأخذ الإعلامي الصحيح عند التطبيق.
+      // (اتحاد دمج payment: كل الحفظ/الإشعارات على tx واحدة.)
       const zeroAlreadyNotified = termsAreZero(p) && !!p.zeroFeeNotifiedAt;
       if (!zeroAlreadyNotified) {
         const zero = termsAreZero(p);
@@ -4362,15 +4404,15 @@ export class PeopleService {
           zero
             ? `بدأ تطبيق رسوم صفر على نشاط «${v.nameAr}» من النهاردة — من غير اشتراك ولا عمولة، ومش محتاج توافق ولا تدفع حاجة.`
             : `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' });
+          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
         await this.notifyTeamPaymentsView(v, 'vendor_terms_applied',
           zero ? 'رسوم نشاطكم بقت صفر' : 'اتطبقت الرسوم الجديدة',
           zero
             ? `بدأ تطبيق رسوم صفر على نشاط «${v.nameAr}» من النهاردة — من غير اشتراك ولا عمولة.`
-            : `بدأ تطبيق الرسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' });
+            : `بدأ تطبيق رسوم الجديدة على نشاط «${v.nameAr}» من النهاردة: ${termsDetailsAr(p)}.`,
+          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
       }
-      await this.audit.save(this.audit.create({
+      await audit.save(audit.create({
         action: 'vendor.fee_change_applied', resourceType: 'vendor', resourceId: v.id,
         details: { vendorId: v.id, ...p },
       }));
@@ -4380,29 +4422,29 @@ export class PeopleService {
       v.activationState = 'active';
       v.pendingTerms = null;
       v.trialEndsAt = null;
-      await this.vendors.save(v);
+      await vendors.save(v);
       await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
         `خلصت فترة تجربة نشاط «${v.nameAr}» وحسابك شغال بصلاحيات التاجر كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
+        { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
       await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
         `خلصت فترة تجربة نشاط «${v.nameAr}» والنشاط شغال بصلاحيات كاملة.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
+        { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
       return v;
     }
     // وقف مؤقت: تجربة خلصت أو تاريخ رسوم عدى بلا إكمال.
     v.activationState = 'paused_terms';
     if (p) v.pendingTerms = { ...p, pausedNotifiedAt: new Date().toISOString() } as unknown as Record<string, unknown>;
-    await this.vendors.save(v);
+    await vendors.save(v);
     const why = t === 'trial_expired_paused'
       ? `خلصت فترة تجربة نشاط «${v.nameAr}»`
       : `جه تاريخ تنفيذ الرسوم الجديدة على نشاط «${v.nameAr}»`;
     await this.notify(v.ownerId, 'vendor_terms_paused', 'نشاطك واقف مؤقتًا — كمّل الموافقة على الشروط',
       `${why} — الشروط: ${p ? termsDetailsAr(p) : ''}. اضغط «موافق»${p && p.amountMonthly > 0 ? ' وادفع الاشتراك وأرسل الإيصال، وبعد ما المالك يضغط «تم الاستلام»' : ''} عشان نشاطك يرجع يشتغل على طول.`,
-      { vendorId: v.id, amountMonthly: p?.amountMonthly ?? 0, commissionPercent: p?.commissionPercent ?? 0, senderName: 'مالك المنصة' });
+      { vendorId: v.id, amountMonthly: p?.amountMonthly ?? 0, commissionPercent: p?.commissionPercent ?? 0, senderName: 'مالك المنصة' }, tx);
     await this.notifyTeamPaymentsView(v, 'vendor_terms_paused', 'نشاطكم واقف مؤقتًا — مستني موافقة صاحب النشاط على الشروط',
       `${why} — النشاط واقف مؤقتًا لحد ما صاحب النشاط يوافق على الشروط${p && p.amountMonthly > 0 ? ' ويدفع الاشتراك' : ''}.`,
-      { vendorId: v.id, senderName: 'مالك المنصة' });
-    await this.audit.save(this.audit.create({
+      { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
+    await audit.save(audit.create({
       action: 'vendor.activation_paused', resourceType: 'vendor', resourceId: v.id,
       details: { vendorId: v.id, reason: t, pendingTerms: p },
     }));
@@ -4412,21 +4454,23 @@ export class PeopleService {
   /** تطبيق الشروط المعلّقة فعليًا: ربط خطة الاشتراك بالمبلغ
    *  الجديد + نسبة العمولة + النموذج. (الرسوم القديمة تفضل شغالة
    *  لحد لحظة التطبيق دي — تاريخ التنفيذ أو إكمال التدفق بعده.) */
-  private async applyPendingTerms(v: Vendor, p: PendingTerms): Promise<void> {
+  private async applyPendingTerms(v: Vendor, p: PendingTerms, tx?: TermsTx): Promise<void> {
+    const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
+    const subs = tx ? tx.mgr.getRepository(Subscription) : this.subs;
     v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel) as Vendor['revenueModel'];
     v.commissionPercent = p.commissionPercent;
     v.commissionExplicit = true;
-    await this.vendors.save(v);
+    await vendors.save(v);
     if (subscriptionAccrues(v.revenueModel)) {
-      const plan = await this.planForCategoryAmount(v.categoryId, p.amountMonthly);
-      const existing = await this.subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
+      const plan = await this.planForCategoryAmount(v.categoryId, p.amountMonthly, tx);
+      const existing = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'DESC' } });
       if (existing) {
         existing.planId = plan.id;
-        await this.subs.save(existing);
+        await subs.save(existing);
       } else {
         const now = new Date();
         const ends = new Date(now); ends.setMonth(ends.getMonth() + 1);
-        await this.subs.save(this.subs.create({
+        await subs.save(subs.create({
           vendorId: v.id, planId: plan.id,
           startsAt: dayStr(now)!, endsAt: dayStr(ends)!, status: 'active',
         }));
@@ -4537,12 +4581,46 @@ export class PeopleService {
    *  الدفع + «تم الاستلام». أثناء التجربة الموافقة بتتسجل
    *  والتجربة تكمل لنهايتها. */
   async agreeVendorTerms(user: AuthedUser, vendorId: string) {
+    // R4-D410 — موافقة الشروط انتقال مرة واحدة: تسلسل داخل العملية
+    // على مفتاح النشاط (نفس مفتاح تغيير الرسوم/منح التجربة حتى لا
+    // تتقاطع كتابة الشروط المعلقة) + قفل advisory عبر العمليات
+    // محتفظ به طوال الانتقال وإشعاراته. الفائز وحده يغيّر الحالة
+    // ويُشعر؛ المتزامن الخاسر 409 عربي، والتكرار التسلسلي بعد
+    // اكتمال الموافقة idempotent بلا إشعار جديد (العقد القائم).
+    return runReceiptSerialized([`vendor-terms:${vendorId}`], async (contended) => {
+      const afterCommit: Array<() => Promise<void>> = [];
+      const result = await this.ds.transaction(async (mgr) => {
+        // R4-D410 عبر العمليات: try أولًا — فشله يعني أن عملية أخرى
+        // تحمل القفل الآن، فهذا النداء خاسر متزامن (contended) حتى
+        // لو لم تره خريطة أقفال هذه العملية؛ ثم الانتظار الحاجب
+        // كالمعتاد. داخل عملية واحدة ينجح الـtry دائمًا عند الوصول
+        // هنا (التسلسل in-process سلّم الدور)، فلا يتغير سلوكها.
+        const key = `vendor-terms:${vendorId}`;
+        const rows = await mgr.query(
+          'SELECT pg_try_advisory_xact_lock(hashtext($1)) AS locked', [key]);
+        const got = rows?.[0]?.locked === true || rows?.[0]?.locked === 't';
+        if (!got) {
+          await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+        }
+        // R4-D440: الانتقال كله على mgr — اتصال واحد لكل موافقة.
+        return this.agreeVendorTermsLocked(contended || !got, user, vendorId,
+          { mgr, afterCommit });
+      });
+      // push/مرآة بعد الالتزام وتحرير الاتصال؛ جهد إضافي لا يفشل
+      // ردًا التزم خلاص (وعند إجهاض المعاملة لا تُنفَّذ أصلًا).
+      for (const fn of afterCommit) { try { await fn(); } catch { /* best-effort */ } }
+      return result;
+    });
+  }
+  private async agreeVendorTermsLocked(contended: boolean, user: AuthedUser, vendorId: string, tx: TermsTx) {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
-    let v = await this.vendors.findOne({ where: { id: vendorId } });
+    const vendors = tx.mgr.getRepository(Vendor);
+    const audit = tx.mgr.getRepository(AuditLog);
+    let v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== user.id) throw new ForbiddenException('صاحب النشاط بس هو اللي يوافق على شروطه');
     const beforeP = normalizePendingTerms(v.pendingTerms);
-    v = await this.applyDueActivationTransition(v);
+    v = await this.applyDueActivationTransition(v, undefined, tx);
     const p = normalizePendingTerms(v.pendingTerms);
     // R4-D420: ضغطة «موافق» قديمة/زائدة على رسوم 0/0 لا تصنع
     // بوابة ولا إشعارًا — لو التاريخ وصل اتطبقت خلاص في الفحص
@@ -4551,20 +4629,31 @@ export class PeopleService {
       return this.vendorActivationView(v.id, user);
     }
     if (!p) throw new ConflictException('مفيش شروط معلّقة مستنية موافقتك');
-    if (p.agreedAt && v.activationState !== 'trial') {
-      return this.vendorActivationView(v.id, user);
+    if (p.agreedAt) {
+      // R4-D410 — الموافقة اتسجلت خلاص (بما فيها أثناء التجربة،
+      // اللي كانت بتعيد الإشعار في كل ضغطة): المتزامن الخاسر 409
+      // عربي، والتكرار التسلسلي idempotent بنفس شكل رد الفائز
+      // وبلا إشعار أو تغيير إضافي.
+      if (contended) {
+        throw new ConflictException('وافقت على الشروط خلاص — الموافقة بتتسجل مرة واحدة بس');
+      }
+      const view = await this.vendorActivationView(v.id, user, tx);
+      if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
+        return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(tx), needsPayment: true };
+      }
+      return view;
     }
     const today = dayStr(new Date())!;
     p.agreedAt = new Date().toISOString();
     v.termsAgreedAt = new Date();
     if (v.activationState === 'trial') {
       v.pendingTerms = p as unknown as Record<string, unknown>;
-      await this.vendors.save(v);
+      await vendors.save(v);
       await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الشروط',
         p.amountMonthly > 0
-          ? `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} — ادفع الاشتراك وأرسل الإيصال قبل نهايتها عشان تكمل من غير وقف. بيانات الدفع: ${await this.ownerPaymentDetailsAr()}.`
+          ? `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} — ادفع الاشتراك وأرسل الإيصال قبل نهايتها عشان تكمل من غير وقف. بيانات الدفع: ${await this.ownerPaymentDetailsAr(tx)}.`
           : `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). تجربتك شغالة لحد ${String(v.trialEndsAt).slice(0, 10)} وبعدها حسابك يكمل مفعّل على طول.`,
-        { vendorId: v.id, senderName: 'مالك المنصة' });
+        { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
     } else {
       const next = stateAfterAgreement({ pendingTerms: p, today });
       if (next === 'active' && p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate
@@ -4573,42 +4662,42 @@ export class PeopleService {
         // قبل التاريخ يكمّل التدفق (بيانات الدفع تظهر دلوقتي).
         v.activationState = 'active';
         v.pendingTerms = p as unknown as Record<string, unknown>;
-        await this.vendors.save(v);
+        await vendors.save(v);
         await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الرسوم الجديدة',
-          `وافقت على رسوم نشاط «${v.nameAr}» الجديدة (${termsDetailsAr(p)}) اللي هتبتدي ${p.effectiveDate}. ادفع الاشتراك وأرسل الإيصال قبل التاريخ ده عشان نشاطك ما يقفش. بيانات الدفع: ${await this.ownerPaymentDetailsAr()}.`,
-          { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' });
+          `وافقت على رسوم نشاط «${v.nameAr}» الجديدة (${termsDetailsAr(p)}) اللي هتبتدي ${p.effectiveDate}. ادفع الاشتراك وأرسل الإيصال قبل التاريخ ده عشان نشاطك ما يقفش. بيانات الدفع: ${await this.ownerPaymentDetailsAr(tx)}.`,
+          { vendorId: v.id, effectiveDate: p.effectiveDate, senderName: 'مالك المنصة' }, tx);
       } else if (next === 'active') {
         // اكتمل التدفق: طبّق الشروط (رسوم جديدة وصل تاريخها أو
         // عمولة بس) وفعّل.
-        if (p.kind === 'fee_change') await this.applyPendingTerms(v, p);
+        if (p.kind === 'fee_change') await this.applyPendingTerms(v, p, tx);
         v.activationState = 'active';
         v.pendingTerms = null;
         v.trialEndsAt = null;
-        await this.vendors.save(v);
+        await vendors.save(v);
         await this.notify(v.ownerId, 'vendor_activated', 'تم الموافقة على كونك تاجر',
           `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}) وصلاحيات التاجر اتفعّلت كاملة${p.commissionPercent > 0 ? ' — العمولة بتتحسب وتدفع نهاية كل شهر' : ''}.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' });
+          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
         await this.notifyTeamPaymentsView(v, 'vendor_activated', 'اتفعّل نشاطكم',
           `وافق صاحب نشاط «${v.nameAr}» على الشروط والنشاط بقى شغال بصلاحيات كاملة.`,
-          { vendorId: v.id, senderName: 'مالك المنصة' });
+          { vendorId: v.id, senderName: 'مالك المنصة' }, tx);
       } else {
         v.activationState = 'pending_payment';
         v.pendingTerms = p as unknown as Record<string, unknown>;
-        await this.vendors.save(v);
+        await vendors.save(v);
         await this.notify(v.ownerId, 'vendor_terms_agreed', 'وافقت على الشروط — ادفع الاشتراك',
-          `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). ادفع ${p.amountMonthly} جنيه على: ${await this.ownerPaymentDetailsAr()}، وأرسل الإيصال (رقم أو صورة) من تبويب «الاشتراك الشهري» — وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل وشهرك يبتدي من وقتها.`,
-          { vendorId: v.id, amountMonthly: p.amountMonthly, senderName: 'مالك المنصة' });
+          `وافقت على شروط نشاط «${v.nameAr}» (${termsDetailsAr(p)}). ادفع ${p.amountMonthly} جنيه على: ${await this.ownerPaymentDetailsAr(tx)}، وأرسل الإيصال (رقم أو صورة) من تبويب «الاشتراك الشهري» — وبعد ما المالك يضغط «تم الاستلام» صلاحياتك تتفعّل وشهرك يبتدي من وقتها.`,
+          { vendorId: v.id, amountMonthly: p.amountMonthly, senderName: 'مالك المنصة' }, tx);
       }
     }
-    await this.audit.save(this.audit.create({
+    await audit.save(audit.create({
       actorId: user.id, action: 'vendor.terms_agreed', resourceType: 'vendor', resourceId: v.id,
       details: { vendorId: v.id, pendingTerms: p, activationState: v.activationState },
     }));
-    const view = await this.vendorActivationView(v.id, user);
+    const view = await this.vendorActivationView(v.id, user, tx);
     // بيانات الدفع تظهر بعد الموافقة حتى لو لسه في التجربة/قبل
     // تاريخ الرسوم — التاجر يقدر يدفع بدري ويكمّل.
     if (p.amountMonthly > 0 && !p.paidConfirmedAt) {
-      return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(), needsPayment: true };
+      return { ...view, ownerPaymentDetails: await this.getOwnerPaymentDetails(tx), needsPayment: true };
     }
     return view;
   }
@@ -4617,6 +4706,17 @@ export class PeopleService {
    *  لتاجر معلّق أو واقف — تدخّل المالك المشروع بدل سماح النشر
    *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
   async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
+    // R4-D440 فحص مجاور: منح التجربة وتغيير الرسوم بلا advisory
+    // وبلا معاملة محتجزة — كل استعلام checkout/release، فلا عيب
+    // احتجاز اتصالين ولا جمود pool هنا. التسلسل in-process على
+    // نفس مفتاح agree يكفي النسخة الواحدة الحالية؛ عبر العمليات
+    // سباق agree×grant/change غير مُسلسَل (فجوة كامنة أقدم من
+    // D410، تُرقَّم وتُصلح قبل أي نسخة ثانية — لا توسع صامت هنا
+    // لأن تمرير mgr عبر subscriptionSummary دلتا مستقلة).
+    return runReceiptSerialized([`vendor-terms:${vendorId}`],
+      () => this.grantVendorTrialLocked(admin, vendorId, dto));
+  }
+  private async grantVendorTrialLocked(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
     await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -4668,6 +4768,12 @@ export class PeopleService {
    *  R4-D420: نتيجة 0/0 استثناء — تطبيق مباشر عند التاريخ
    *  بإشعار إعلامي واحد، بلا موافقة وبلا وقف. */
   async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
+    amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
+  }) {
+    return runReceiptSerialized([`vendor-terms:${vendorId}`],
+      () => this.changeVendorFeesLocked(admin, vendorId, dto));
+  }
+  private async changeVendorFeesLocked(admin: AuthedUser, vendorId: string, dto: {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
   }) {
     await this.assertOwner(admin, 'subscriptions.manage', 'vendors.manage');
@@ -5579,8 +5685,9 @@ export class PeopleService {
     return this.getOwnerPaymentDetails();
   }
 
-  async getOwnerPaymentDetails() {
-    const row = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
+  async getOwnerPaymentDetails(tx?: TermsTx) {
+    const row = await (tx ? tx.mgr.getRepository(AppConfig) : this.appConfig)
+      .findOne({ where: { key: 'owner_payment_details' } });
     const v = (row?.value ?? {}) as Record<string, any>;
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange']) {
@@ -5646,7 +5753,7 @@ export class PeopleService {
     const norm = normalizeReceiptRef(receiptNumber);
     if (!norm) return;
     const rows = await this.subReceipts.find({ where: { receiptNumberNorm: norm } });
-    const clash = rows.find((r) => r.method === method && r.status !== 'rejected'
+    const clash = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status !== 'rejected'
       && !(r.kind === kind && r.vendorId === vendorId));
     if (clash) {
       throw new ConflictException({
@@ -5654,7 +5761,7 @@ export class PeopleService {
         message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    const rejectedSameMethod = rows.find((r) => r.method === method && r.status === 'rejected'
+    const rejectedSameMethod = rows.find((r) => paymentMethodsCompatible(method, r.method) && r.status === 'rejected'
       && !(r.kind === kind && r.vendorId === vendorId));
     if (rejectedSameMethod && rejectedSameMethod.submittedBy !== submittedBy) {
       throw new ConflictException({
@@ -5662,26 +5769,14 @@ export class PeopleService {
         message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
       });
     }
-    // Cross-table: the same number proving a customer payment.
-    const compatible = (m: string) =>
-      method === 'wallet' ? ['vodafone_cash', 'etisalat_cash', 'orange_cash'].includes(m)
-        : method === 'instapay' ? m === 'instapay'
-        : method === 'bank_transfer' ? m === 'bank_transfer' : false;
-    const customerRows = await this.paymentReceipts.find({ where: { receiptNumberNorm: norm } });
-    const customerClash = customerRows.find((r) => compatible(r.method) && r.status !== 'rejected');
-    if (customerClash) {
-      throw new ConflictException({
-        error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
-      });
-    }
-    const customerRejected = customerRows.find((r) => compatible(r.method) && r.status === 'rejected');
-    if (customerRejected && customerRejected.userId !== submittedBy) {
-      throw new ConflictException({
-        error: 'DUPLICATE_RECEIPT_NUMBER',
-        message: 'رقم المرجع ده مستخدم قبل كده — كل عملية دفع ليها رقم مرجعي واحد مبيتكررش',
-      });
-    }
+    // R4-D409 — cross-table: the same number must not already prove
+    // a customer payment (order/booking) OR a paid ad. Compatibility
+    // (wallet↔cash wallets, bank↔bank_transfer) lives in
+    // payment-reference.ts and is symmetric with the other surfaces.
+    await assertPaymentReferenceFree(this.ds.manager, {
+      method, receiptNumber, submitterId: submittedBy,
+      tables: ['payment', 'ad'],
+    });
   }
 
   /** دفع المستحقات (أحمد 2026-12-08): تدقيق صورة إيصال المستحقات
@@ -5782,7 +5877,7 @@ export class PeopleService {
     // R3 F1a (D126) — serialised per vendor+kind and per reference.
     const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
     const keys = [`sub-submit:${vendorId}:subscription`];
-    if (norm && dto?.method) keys.push(`receipt-ref:${dto.method}:${norm}`);
+    if (norm) keys.push(receiptRefLockKey(norm));
     return runReceiptSerialized(keys,
       () => this.submitSubscriptionReceiptLocked(user, vendorId, dto));
   }
@@ -5836,12 +5931,20 @@ export class PeopleService {
     // submitter only; cross-table check against customer receipts).
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
-    const saved = await this.saveSubReceiptRow(this.subReceipts.create({
+    const subRefClaim = receiptNumber
+      ? await claimPaymentReference(this.ds.manager, {
+          method, receiptNumber, ownerId: user.id, kind: 'subscription', recordId: vendorId,
+        })
+      : null;
+    let saved;
+    try {
+    saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: (s as any)?.id ?? null, kind: 'subscription', amount: amountMonthly, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
     }));
+    } catch (e) { await subRefClaim?.release(); throw e; }
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
@@ -5864,7 +5967,7 @@ export class PeopleService {
   async submitCommissionReceipt(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
     const norm = dto?.receiptNumber ? normalizeReceiptRef(String(dto.receiptNumber)) : null;
     const keys = [`sub-submit:${vendorId}:commission`];
-    if (norm && dto?.method) keys.push(`receipt-ref:${dto.method}:${norm}`);
+    if (norm) keys.push(receiptRefLockKey(norm));
     return runReceiptSerialized(keys,
       () => this.submitCommissionReceiptLocked(user, vendorId, dto));
   }
@@ -5905,12 +6008,20 @@ export class PeopleService {
     // S4 — same uniqueness rule as the subscription path.
     if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
     const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
-    const saved = await this.saveSubReceiptRow(this.subReceipts.create({
+    const commRefClaim = receiptNumber
+      ? await claimPaymentReference(this.ds.manager, {
+          method, receiptNumber, ownerId: user.id, kind: 'commission', recordId: vendorId,
+        })
+      : null;
+    let saved;
+    try {
+    saved = await this.saveSubReceiptRow(this.subReceipts.create({
       vendorId, subscriptionId: null, kind: 'commission', amount, method,
       receiptNumber: receiptNumber || null, receiptNumberNorm: normalizeReceiptRef(receiptNumber || null),
       receiptPhotoUrl: receiptPhotoUrl || null, receiptPhotoHash,
       status: 'pending', submittedBy: user.id,
     }));
+    } catch (e) { await commRefClaim?.release(); throw e; }
     // Notify the owner (every active admin) — he must confirm it.
     // F32: via notifyAdmins — adds the best-effort push; the vendor is
     // the sender (merchantName + vendorId feed the derivation).
@@ -6794,7 +6905,7 @@ export class PeopleService {
    *  the recipient's own records, not on owner powers. */
   /** R35 (S11-D-06) — owner notifications for subscription money
    *  events. Same notify/notifyAdmins pattern as commerce/ops. */
-  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, tx?: TermsTx) {
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -6805,54 +6916,65 @@ export class PeopleService {
       if (d.customerId != null && String(d.customerId) === String(userId) && d.merchantName) d.senderName = d.merchantName;
       else if (d.customerName) d.senderName = d.customerName;
     }
-    await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: d }));
-    // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
-    // push (commerce had this since R60; the other modules only wrote
-    // the in-app row, so ticket replies, vendor approvals, job and
-    // subscription notices never woke a device). Failure isolation is
-    // MANDATORY: a push failure — including unconfigured VAPID
-    // (sendToUser throws 503 push-not-configured) — must NEVER fail
-    // the transition that called notify. Swallow everything.
-    const oid = data.orderId != null ? String(data.orderId) : '';
-    const bid = data.bookingId != null ? String(data.bookingId) : '';
-    const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
-    try {
-      await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
-    } catch {
-      // Best-effort only: the bell row above is the durable record.
-    }
-    // إشعارات مزدوجة (فكرة 2 — أحمد 2026-12-10): إشعار شغل لموظف/
-    // مندوب تابع يروح نسخة منه لشركته/التاجر بتاعه معًا، من غير
-    // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
-    // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
-    try {
-      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
-      const _key = mirrorEventKey(type, titleAr, d);
-      for (const _ownerId of _owners) {
-        if (_key) {
-          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
-          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
-        }
-        await this.notify(_ownerId, type, titleAr,
-          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
+    const notifications = tx ? tx.mgr.getRepository(Notification) : this.notifications;
+    await notifications.save(notifications.create({ userId, type, titleAr, bodyAr, data: d }));
+    // R4-D440: الـpush (شبكة) ونسخ المرآة (قراءة صفوف ملتزمة) لا
+    // يصلحان داخل معاملة الموافقة — كانا سيحتجزون اتصالها ويرون
+    // جرسًا غير ملتزم بعد. مع tx يُرحَّلان لما بعد الالتزام؛ بلا tx
+    // نفس السلوك القائم حرفيًا.
+    const sideEffects = async () => {
+      // F32 (notifs-matrix) — every bell row ALSO gets a best-effort
+      // web push; failure isolation is MANDATORY (incl. unconfigured
+      // VAPID 503) and must NEVER fail the calling transition.
+      const oid = data.orderId != null ? String(data.orderId) : '';
+      const bid = data.bookingId != null ? String(data.bookingId) : '';
+      const tag = oid ? `order-${oid}` : bid ? `booking-${bid}` : undefined;
+      try {
+        await this.push?.sendToUser(userId, { title: titleAr, body: bodyAr, url: '/', tag });
+      } catch {
+        // Best-effort only: the bell row above is the durable record.
       }
-    } catch { /* best-effort — الأصلي وصل خلاص */ }
+      // إشعارات مزدوجة (فكرة 2 — أحمد 2026-12-10): نسخة لشركة/
+      // تاجر الموظف/المندوب التابع، بلا تكرار لنفس الشخص أو الحدث؛
+      // النسخة نفسها ما تتمسّخش وأي فشل يُبتلع.
+      try {
+        const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
+        const _key = mirrorEventKey(type, titleAr, d);
+        for (const _ownerId of _owners) {
+          if (_key) {
+            const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
+            if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
+          }
+          await this.notify(_ownerId, type, titleAr,
+            `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
+            { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
+        }
+      } catch { /* best-effort — الأصلي وصل خلاص */ }
+    };
+    if (tx) tx.afterCommit.push(sideEffects);
+    else await sideEffects();
   }
   /** فكرة 1 — تسويات/عمولة: نسخة إشعار التاجر لموظفينه النشطين
    *  اللي معاهم payments.view صراحةً (إشعار مزدوج موظف+تاجر). */
   private async notifyTeamPaymentsView(
     vendor: Vendor, type: string, titleAr: string, bodyAr: string,
-    data: Record<string, unknown>,
+    data: Record<string, unknown>, tx?: TermsTx,
   ): Promise<void> {
-    try {
-      const rows = await this.team.find({ where: { vendorId: vendor.id, status: 'active' } });
+    const run = async (t?: TermsTx) => {
+      const team = t ? t.mgr.getRepository(VendorTeamMember) : this.team;
+      const rows = await team.find({ where: { vendorId: vendor.id, status: 'active' } });
       for (const row of rows) {
         if (row.userId === vendor.ownerId) continue;
         if (!Array.isArray(row.permissions) || !row.permissions.includes('payments.view')) continue;
         await this.notify(row.userId, type, titleAr, bodyAr,
-          { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId });
+          { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId }, t);
       }
+    };
+    try {
+      // R4-D440: داخل معاملة الموافقة تحت SAVEPOINT حتى لا يُجهض
+      // فشل نسخة الموظف (جهد إضافي) الانتقال نفسه.
+      if (tx) await this.termsSavepoint(tx, run);
+      else await run();
     } catch { /* نسخة الموظف جهد إضافي */ }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
