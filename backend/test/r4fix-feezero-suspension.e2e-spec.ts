@@ -5,6 +5,11 @@
 // بلا سبب/مدة/اعتراض، والمكرر بلا تغيير صفر.
 // دلتا معرّفات بالضبط لكل مراقب. HTTP حقيقي على $API_BASE
 // بقاعدة مزروعة طازجة (نفس نمط r4fix-notifications-gaps).
+
+// R4-D445..D450: نص الإشعار يعرض التاريخ بالعربي («10 فبراير 2027»)
+// لا ISO خامًا — التوقع بنفس الصيغة لا أضعف.
+const MONTHS_AR_T = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+const dateArT = (iso: string) => { const [y, m, d] = iso.split('-'); return `${Number(d)} ${MONTHS_AR_T[Number(m) - 1]} ${y}`; };
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -183,7 +188,7 @@ describe('r4fix feezero + suspension D420/D421', () => {
     let fresh = await delta(people, before);
     expect(fresh.owner).toHaveLength(1);
     expect(fresh.owner[0].titleAr).toContain('هتبقى صفر');
-    expect(fresh.owner[0].bodyAr).toContain(eff);
+    expect(fresh.owner[0].bodyAr).toContain(dateArT(eff));
     expect(fresh.payEmp).toHaveLength(1);
     // شغال بالقديم قبل التاريخ، وضغطة موافق زائدة لا تطبق بدري ولا تُشعر
     expect([200, 201]).toContain((await tryProduct(owner.token, vendor.id)).status);

@@ -99,6 +99,12 @@ function yesterday(): string {
   return datePlus(-1);
 }
 
+
+// R4-D445..D450: نص الإشعار يعرض التاريخ بالعربي («10 فبراير 2027»)
+// لا ISO خامًا — التوقع بنفس الصيغة لا أضعف.
+const MONTHS_AR_T = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+const dateArT = (iso: string) => { const [y, m, d] = iso.split('-'); return `${Number(d)} ${MONTHS_AR_T[Number(m) - 1]} ${y}`; };
+
 describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
   const D0 = datePlus(60); // closure day
   const D1 = datePlus(61); // move target
@@ -273,8 +279,8 @@ describe('vendor emergency reschedule (Ahmed 2026-12-09)', () => {
     expect(bell.status).toBe(200);
     const note = ((bell.body as any[])).find((n: any) => n.data?.bookingId === b1.id && n.titleAr === 'تم تغيير موعد حجزك');
     expect(note).toBeTruthy();
-    expect(note.bodyAr).toContain(D1);
-    expect(note.bodyAr).toContain(D0);
+    expect(note.bodyAr).toContain(dateArT(D1));
+    expect(note.bodyAr).toContain(dateArT(D0));
     expect(note.bodyAr).toContain(b1.bookingNumber);
     const audit = await get('/admin/audit-log?action=booking.rescheduled&limit=50', admin);
     expect(audit.status).toBe(200);
