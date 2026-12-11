@@ -188,7 +188,7 @@ describe('team13 r1 notifications', () => {
     expect(fresh.some((n) => /اضغط «موافق»|ادفع الاشتراك|أرسل الإيصال/.test(n.bodyAr))).toBe(false);
 
     // تغيير لرسوم مدفوعة ثم الرجوع لصفر/صفر: إشعار إعلامي واحد.
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server = Cairo day; jest may be UTC
     const fc1 = await req('POST', `/subscriptions/vendor/${join.body.id}/change-fees`, admin.token, {
       revenueModel: 'both', amountMonthly: 100, commissionPercent: 5, effectiveDate: today,
     });

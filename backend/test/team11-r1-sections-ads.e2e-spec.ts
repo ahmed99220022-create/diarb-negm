@@ -22,10 +22,13 @@ async function loginAs(phone: string, pw?: string): Promise<string> {
   expect([200, 201]).toContain(status);
   return body.token as string;
 }
+// Server dates are Cairo days; jest may run in UTC (22:00-24:00 UTC is
+// already tomorrow in Cairo), so compute the day in Africa/Cairo.
 const day = (n: number) => {
-  const d = new Date(); d.setDate(d.getDate() + n);
-  const p = (x: number) => String(x).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  const cairoToday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date());
+  const d = new Date(`${cairoToday}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
 };
 let seq = 0;
 const rcpt = () => `T11R1-${Date.now()}-${seq++}`;
