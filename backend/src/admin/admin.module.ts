@@ -54,6 +54,9 @@ import {
 // جولة إصلاح الأدوار (F12) — تنسيق وقت القاهرة وحلّ دور الفاعل.
 import { formatCairoDateTime, actorRoleLabel } from '../audit-format';
 import { userActivationStatus, ownerActivationFlags } from './activation';
+// D-BK1: admin.backup لا تُكتب على دور أساسي أبدًا (إضافاته تصل
+// كل حامل للقدرة) — دور مخصص غير مقيد بنطاق تاجر فقط.
+import { BACKUP_PERMISSION, isBaseRoleName } from '../backup/backup-math';
 // R64 Path A (D17) — سجل التشغيل الواحد المشترك مع ResetService.
 import { inflightUserDeletes, resetFlight } from '../single-flight';
 
@@ -372,14 +375,38 @@ export class AdminService {
    *  unique index (500). Now: owner-only (DB role), duplicate name
    *  is a clean 409, the permissions map form is accepted, and the
    *  creation is audit-logged. */
+  /** منح/سحب صلاحية النسخ الاحتياطي (admin.backup) عبر دور — حدث
+   *  تدقيق باسمه فوق حدث الدور العام، بلا أي بيانات مستخدمين. */
+  private async auditBackupPermissionChange(
+    admin: AuthedUser, before: string[], after: string[],
+    roleId: string, userId: string | null,
+  ): Promise<void> {
+    const had = before.includes('admin.backup');
+    const has = after.includes('admin.backup');
+    if (had === has) return;
+    await this.audit.save(this.audit.create({
+      actorId: admin.id,
+      action: has ? 'backup.permission_granted' : 'backup.permission_revoked',
+      resourceType: 'platform_backup', resourceId: undefined,
+      details: { roleId, userId },
+    }));
+  }
+  /** D-BK1: رفض admin.backup على الأدوار الأساسية الأربعة. */
+  private assertBackupNotOnBaseRole(name: string, permissions: string[]): void {
+    if (isBaseRoleName(name) && permissions.includes(BACKUP_PERMISSION)) {
+      throw new BadRequestException(
+        'صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي (عميل/تاجر/مندوب/مالك) — اعمل دورًا مخصصًا وامنحها له صراحةً');
+    }
+  }
   async createRole(dto: RoleDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الدور إجباري');
+    const permissions = this.permsOf(dto.permissions);
+    this.assertBackupNotOnBaseRole(name, permissions);
+    await this.assertGrantWithinCeiling(admin, permissions);
     const existing = await this.roles.findOne({ where: { name } });
     if (existing) throw new ConflictException(`في دور اسمه «${name}» أصلًا — اختر اسم تاني`);
-    const permissions = this.permsOf(dto.permissions);
-    await this.assertGrantWithinCeiling(admin, permissions);
     const saved = await this.roles.save(this.roles.create({
       name, permissions, description: dto.description ?? undefined,
     }));
@@ -387,6 +414,7 @@ export class AdminService {
       actorId: admin.id, action: 'role.created', resourceType: 'role',
       resourceId: saved.id, resourceName: name, details: { permissions },
     }));
+    await this.auditBackupPermissionChange(admin, [], permissions, saved.id, null);
     return this.presentRole(saved);
   }
   async updateRole(id: string, rawDto: UpdateRoleDto, admin: AuthedUser) {
@@ -397,6 +425,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('الدور غير موجود');
+    const permsBefore = [...(r.permissions ?? [])];
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
       if (!name) throw new BadRequestException('اسم الدور إجباري');
@@ -420,11 +449,15 @@ export class AdminService {
       r.permissions = next;
     }
     if (dto.description !== undefined) r.description = dto.description ?? undefined;
+    // D-BK1: الحكم على الاسم والصلاحيات النهائيين معًا (خريطة
+    // المحرر قد تُبقي admin.backup مزروعة سابقًا على دور أساسي).
+    this.assertBackupNotOnBaseRole(r.name, r.permissions ?? []);
     const saved = await this.roles.save(r);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'role.updated', resourceType: 'role',
       resourceId: id, resourceName: saved.name, details: { permissions: saved.permissions },
     }));
+    await this.auditBackupPermissionChange(admin, permsBefore, saved.permissions ?? [], id, null);
     return this.presentRole(saved);
   }
   /** Fix round 15 follow-up (B15-6) — delete was owner-only in the
@@ -496,6 +529,14 @@ export class AdminService {
       const scope = await this.ds.getRepository(Vendor).findOne({ where: { id: dto.scopeVendorId } });
       if (!scope) throw new NotFoundException('نشاط النطاق غير موجود');
     }
+    // D-BK1: منح admin.backup لا يسري إلا بدور مخصص غير أساسي
+    // وبلا نطاق تاجر — الرفض هنا صريح بدل منح صامت لا يعمل.
+    if (role && (role.permissions ?? []).includes(BACKUP_PERMISSION)
+      && (isBaseRoleName(role.name) || dto.scopeVendorId)) {
+      throw new BadRequestException(
+        'صلاحية النسخ الاحتياطي تُمنح بدور مخصص غير مقيد بنطاق تاجر بس');
+    }
+    const prevRole = u.customRoleId ? await this.resolveRole(u.customRoleId) : null;
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.
     u.customRoleId = role ? role.id : null;
@@ -507,6 +548,21 @@ export class AdminService {
       resourceType: 'user',
       resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId },
     }));
+    // النسخ الاحتياطي: إسناد/سحب دور يحمل admin.backup حدث منح/سحب
+    // للصلاحية نفسها يُدقَّق باسمه (backup.permission_granted/_revoked).
+    if (role && (role.permissions ?? []).includes('admin.backup')) {
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'backup.permission_granted',
+        resourceType: 'platform_backup', resourceId: undefined,
+        details: { roleId: role.id, userId },
+      }));
+    } else if (prevRole && (prevRole.permissions ?? []).includes('admin.backup')) {
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'backup.permission_revoked',
+        resourceType: 'platform_backup', resourceId: undefined,
+        details: { roleId: prevRole.id, userId, via: 'role-unassigned' },
+      }));
+    }
     // FINISH-LINE (notifications-audit): granting/revoking a staff
     // role was audit-log-only — the employee never learned his powers
     // changed (or were taken away).

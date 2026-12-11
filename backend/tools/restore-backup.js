@@ -1,0 +1,279 @@
+#!/usr/bin/env node
+// استعادة نسخة احتياطية كاملة (diarb-negm-backup format_version 1)
+// على قاعدة فارغة معزولة — من DDL البيان نفسه، لا من هجرات التطبيق.
+// الاستخدام:
+//   RESTORE_DATABASE_URL=postgres://... node tools/restore-backup.js <file.json.gz> [--sha256 <hex>]
+// حدود صارمة: يرفض أي قاعدة فيها جداول public قائمة (لا كتابة فوق
+// حي أبدًا)، يتحقق من بصمة الملف إن أُعطيت، وبعد الاستعادة يقارن
+// عدّ كل جدول وبصمة محتواه بالبيان — اختلاف واحد = فشل بصوت عالٍ.
+// حدود موثقة: الملف كله في الذاكرة؛ فشل منتصف الطريق يترك جداول
+// جزئية ترفض إعادة التشغيل حتى تنظيف يدوي؛ جدول بلا PK بصمته
+// بترتيب ctid؛ matviews/aggregates/قيود domains/سياسات restrictive
+// غير ملتقطة أصلًا (لا شيء منها في التطبيق حاليًا).
+// المنح (grants) لا تُعاد عمياءً: تُراجَع يدويًا بفحص RLS في الدليل،
+// ولا يُمنح PUBLIC/anon شيئًا من هنا.
+'use strict';
+const fs = require('fs');
+const zlib = require('zlib');
+const crypto = require('crypto');
+const { Client } = require('pg');
+
+function quoteIdent(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
+
+// نفس التسلسل القانوني في src/backup/backup-math.ts حرفيًا.
+function normalizeValue(v) {
+  if (v === null || v === undefined) return null;
+  if (Buffer.isBuffer(v)) return { __bytea_b64: v.toString('base64') };
+  if (v instanceof Date) return v.toISOString();
+  if (typeof v === 'bigint') return v.toString();
+  if (Array.isArray(v)) return v.map(normalizeValue);
+  if (typeof v === 'object') {
+    const out = {};
+    for (const k of Object.keys(v).sort()) out[k] = normalizeValue(v[k]);
+    return out;
+  }
+  return v;
+}
+function canonicalRow(row) {
+  const out = {};
+  for (const k of Object.keys(row).sort()) out[k] = normalizeValue(row[k]);
+  return JSON.stringify(out);
+}
+
+function denormalize(value, column) {
+  if (value === null || value === undefined) return null;
+  const type = column.type || '';
+  // نوع العمود أولًا (دلتا صغيرة 4): قيمة jsonb مشروعة بشكل
+  // {"__bytea_b64": "..."} تبقى JSON كما هي، لا تتحول Buffer.
+  if (type === 'jsonb' || type === 'json') return JSON.stringify(value);
+  if (Array.isArray(value) && type.endsWith('[]')) {
+    const elemType = type.slice(0, -2);
+    return value.map((v) => denormalize(v, { type: elemType }));
+  }
+  if (type === 'bytea' && typeof value === 'object' && !Array.isArray(value)
+    && typeof value.__bytea_b64 === 'string') {
+    return Buffer.from(value.__bytea_b64, 'base64');
+  }
+  return value;
+}
+
+async function main() {
+  const file = process.argv[2];
+  const shaIdx = process.argv.indexOf('--sha256');
+  const expectedSha = shaIdx > -1 ? process.argv[shaIdx + 1] : null;
+  const url = process.env.RESTORE_DATABASE_URL;
+  if (!file || !url) {
+    console.error('usage: RESTORE_DATABASE_URL=... node tools/restore-backup.js <file.json.gz> [--sha256 <hex>]');
+    process.exit(2);
+  }
+  const gz = fs.readFileSync(file);
+  const sha = crypto.createHash('sha256').update(gz).digest('hex');
+  console.log(`file sha256=${sha} size=${gz.length}`);
+  if (expectedSha && expectedSha !== sha) {
+    console.error('SHA MISMATCH — توقف، الملف مش مطابق للبصمة المحفوظة');
+    process.exit(1);
+  }
+  const doc = JSON.parse(zlib.gunzipSync(gz).toString('utf8'));
+  if (doc.format !== 'diarb-negm-backup' || doc.format_version !== 1) {
+    console.error('صيغة غير معروفة:', doc.format, doc.format_version);
+    process.exit(1);
+  }
+  console.log(`app_commit=${doc.app_commit} kind=${doc.kind} created=${doc.created_at_utc} tables=${doc.manifest.tables_count} rows=${doc.manifest.rows_total}`);
+
+  const client = new Client({ connectionString: url });
+  await client.connect();
+  try {
+    const existing = await client.query(
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public'`);
+    if (existing.rows.length) {
+      console.error('القاعدة الهدف مش فارغة (فيها جداول public) — الاستعادة على قاعدة نظيفة معزولة بس. توقف.');
+      process.exit(1);
+    }
+    const objs = doc.manifest.schema_objects || {};
+    // 1) امتدادات/enums/domains/تسلسلات/دوال
+    for (const ext of objs.extensions || []) {
+      if (ext.name === 'plpgsql') continue;
+      await client.query(`CREATE EXTENSION IF NOT EXISTS ${quoteIdent(ext.name)}`).catch((e) => {
+        console.warn(`extension ${ext.name}: ${e.message} (تابع — قد تكون غير متاحة في هذه البيئة)`);
+      });
+    }
+    for (const en of objs.enums || []) {
+      const labels = en.labels.map((l) => `'${String(l).replace(/'/g, "''")}'`).join(', ');
+      await client.query(`CREATE TYPE public.${quoteIdent(en.name)} AS ENUM (${labels})`);
+    }
+    for (const d of objs.domains || []) {
+      let sql = `CREATE DOMAIN public.${quoteIdent(d.name)} AS ${d.base_type}`;
+      if (d.default) sql += ` DEFAULT ${d.default}`;
+      if (d.not_null) sql += ' NOT NULL';
+      await client.query(sql);
+    }
+    for (const seq of doc.manifest.sequences || []) {
+      // تسلسل identity الداخلي يُنشأ مع عموده — إنشاؤه هنا يخلق نسخة
+      // ثانية ويضيع ضبط القيمة. يُضبط بعد الجداول بـ pg_get_serial_sequence.
+      if (seq.owned_kind === 'identity') continue;
+      const def = seq.definition || {};
+      const type = def.data_type === 'bigint' ? 'bigint' : def.data_type === 'smallint' ? 'smallint' : 'integer';
+      await client.query(
+        `CREATE SEQUENCE public.${quoteIdent(seq.name)} AS ${type}
+           START WITH ${Number(def.start_value) || 1}
+           INCREMENT BY ${Number(def.increment) || 1}
+           ${def.cycle ? 'CYCLE' : 'NO CYCLE'}`);
+    }
+    for (const fn of objs.functions || []) {
+      await client.query(fn).catch((e) => console.warn(`function skipped: ${e.message}`));
+    }
+    // 2) جداول بأعمدتها (generated/identity/defaults كما في البيان)
+    for (const t of doc.manifest.tables) {
+      const cols = t.columns.map((c) => {
+        let s = `${quoteIdent(c.name)} ${c.type}`;
+        if (c.generated) s += ` GENERATED ALWAYS AS (${c.generated}) STORED`;
+        else if (c.identity === 'always') s += ' GENERATED ALWAYS AS IDENTITY';
+        else if (c.identity === 'by_default') s += ' GENERATED BY DEFAULT AS IDENTITY';
+        else if (c.default) s += ` DEFAULT ${c.default}`;
+        if (!c.nullable && !c.generated) s += ' NOT NULL';
+        return s;
+      });
+      await client.query(`CREATE TABLE public.${quoteIdent(t.name)} (${cols.join(', ')})`);
+    }
+    // ربط التسلسلات المملوكة بعد إنشاء الجداول
+    for (const seq of doc.manifest.sequences || []) {
+      if (seq.owned_by && seq.owned_kind !== 'identity') {
+        const [tbl, col] = seq.owned_by.split('.');
+        await client.query(
+          `ALTER SEQUENCE public.${quoteIdent(seq.name)} OWNED BY public.${quoteIdent(tbl)}.${quoteIdent(col)}`,
+        ).catch((e) => console.warn(`sequence owned_by ${seq.name}: ${e.message}`));
+      }
+    }
+    // 3) إدخال الصفوف (بلا generated، وتجاوز identity لحفظ القيم)
+    for (const t of doc.manifest.tables) {
+      const rows = doc.tables[t.name] || [];
+      const insertCols = t.columns.filter((c) => !c.generated);
+      const hasIdentity = insertCols.some((c) => c.identity);
+      const colSql = insertCols.map((c) => quoteIdent(c.name)).join(', ');
+      for (let i = 0; i < rows.length; i += 200) {
+        const batch = rows.slice(i, i + 200);
+        const values = [];
+        const params = [];
+        batch.forEach((row, bi) => {
+          const ph = insertCols.map((c, ci) => {
+            params.push(denormalize(row[c.name], c));
+            return `$${bi * insertCols.length + ci + 1}`;
+          });
+          values.push(`(${ph.join(', ')})`);
+        });
+        await client.query(
+          `INSERT INTO public.${quoteIdent(t.name)} (${colSql})
+           ${hasIdentity ? 'OVERRIDING SYSTEM VALUE' : ''} VALUES ${values.join(', ')}`,
+          params);
+      }
+    }
+    // 4) PK/قيود/فهارس/triggers/RLS — على مرحلتين: PK وunique/check
+    // لكل الجداول الأول، وبعدين FK (المرجع لازم يكون فريدًا قبل ربطه).
+    for (const t of doc.manifest.tables) {
+      if (t.primary_key && t.primary_key.length) {
+        await client.query(
+          `ALTER TABLE public.${quoteIdent(t.name)} ADD PRIMARY KEY (${t.primary_key.map(quoteIdent).join(', ')})`);
+      }
+      for (const con of t.constraints || []) {
+        if (con.kind === 'fk' || con.kind === 'exclusion') continue;
+        await client.query(
+          `ALTER TABLE public.${quoteIdent(t.name)} ADD CONSTRAINT ${quoteIdent(con.name)} ${con.definition}`);
+      }
+    }
+    for (const t of doc.manifest.tables) {
+      for (const con of t.constraints || []) {
+        if (con.kind !== 'fk' && con.kind !== 'exclusion') continue;
+        await client.query(
+          `ALTER TABLE public.${quoteIdent(t.name)} ADD CONSTRAINT ${quoteIdent(con.name)} ${con.definition}`);
+      }
+      for (const idx of t.indexes || []) {
+        if (idx.constraint_backed) continue; // فهرس القيد اتعمل مع القيد
+        await client.query(idx.definition).catch((e) => {
+          if (!/already exists/.test(e.message)) throw e;
+        });
+      }
+      for (const trg of t.triggers || []) await client.query(trg);
+      if (t.rls && t.rls.enabled) {
+        await client.query(`ALTER TABLE public.${quoteIdent(t.name)} ENABLE ROW LEVEL SECURITY`);
+        if (t.rls.force) {
+          await client.query(`ALTER TABLE public.${quoteIdent(t.name)} FORCE ROW LEVEL SECURITY`);
+        }
+        for (const p of t.rls.policies || []) {
+          const roles = (p.roles || []).join(', ');
+          let sql = `CREATE POLICY ${quoteIdent(p.name)} ON public.${quoteIdent(t.name)} FOR ${p.cmd}`;
+          if (roles) sql += ` TO ${roles}`;
+          if (p.qual) sql += ` USING (${p.qual})`;
+          if (p.with_check) sql += ` WITH CHECK (${p.with_check})`;
+          await client.query(sql);
+        }
+      }
+    }
+    // 5) views بعد الجداول والقيود
+    for (const v of objs.views || []) {
+      await client.query(`CREATE VIEW public.${quoteIdent(v.name)} AS ${v.definition}`);
+    }
+    // 6) ضبط التسلسلات
+    for (const seq of doc.manifest.sequences || []) {
+      if (seq.last_value === null || seq.last_value === undefined) continue;
+      if (seq.owned_kind === 'identity' && seq.owned_by) {
+        const [tbl, col] = seq.owned_by.split('.');
+        const r = await client.query('SELECT pg_get_serial_sequence($1, $2) AS seq',
+          [`public.${quoteIdent(tbl)}`, col]);
+        if (r.rows[0].seq) {
+          await client.query('SELECT setval($1::regclass, $2::bigint, $3)',
+            [r.rows[0].seq, seq.last_value, !!seq.is_called]);
+        }
+      } else {
+        await client.query('SELECT setval($1::regclass, $2::bigint, $3)',
+          [`public.${quoteIdent(seq.name)}`, seq.last_value, !!seq.is_called]);
+      }
+    }
+    // 7) تحقق: عدّ + بصمة محتوى كل جدول مقابل البيان
+    let failures = 0;
+    for (const t of doc.manifest.tables) {
+      const order = t.primary_key && t.primary_key.length
+        ? t.primary_key.map(quoteIdent).join(', ') : 'ctid';
+      const hash = crypto.createHash('sha256');
+      let count = 0;
+      // نفس قراءة الخدمة: date/timestamp بلا منطقة نصًا (لا زحزحة يوم).
+      const textTypes = new Set(['date', 'timestamp without time zone',
+        'time without time zone', 'time with time zone', 'interval']);
+      const selectList = t.columns.map((c) => textTypes.has(c.type)
+        ? `${quoteIdent(c.name)}::text AS ${quoteIdent(c.name)}`
+        : quoteIdent(c.name)).join(', ');
+      for (let offset = 0; ; offset += 1000) {
+        const res = await client.query(
+          `SELECT ${selectList} FROM public.${quoteIdent(t.name)} ORDER BY ${order} LIMIT 1000 OFFSET $1`, [offset]);
+        if (!res.rows.length) break;
+        for (const row of res.rows) { hash.update(canonicalRow(row) + '\n'); count++; }
+        if (res.rows.length < 1000) break;
+      }
+      const digest = hash.digest('hex');
+      const ok = count === t.row_count && digest === t.content_sha256;
+      if (!ok) {
+        failures++;
+        console.error(`MISMATCH ${t.name}: count ${count} vs ${t.row_count}, hash ${digest.slice(0, 12)} vs ${String(t.content_sha256).slice(0, 12)}`);
+      }
+    }
+    for (const v of objs.views || []) {
+      await client.query(`SELECT * FROM public.${quoteIdent(v.name)} LIMIT 0`);
+    }
+    const rls = await client.query(
+      `SELECT count(*)::int AS total,
+              count(*) FILTER (WHERE rowsecurity)::int AS rls_on
+         FROM pg_tables WHERE schemaname = 'public'`);
+    console.log(`tables=${rls.rows[0].total} rls_on=${rls.rows[0].rls_on}`);
+    if (failures) {
+      console.error(`الاستعادة فشلت التحقق في ${failures} جدول — لا تُعتبر ناجحة`);
+      process.exit(1);
+    }
+    console.log('RESTORE OK — كل الجداول مطابقة للبيان عدًّا وبصمة');
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+if (require.main === module) {
+  main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
+}
+module.exports = { denormalize, canonicalRow, normalizeValue };

@@ -3448,6 +3448,56 @@ export class BudgetAlert {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 
+/** النسخة الاحتياطية الكاملة (أحمد 2026-12-11) — صف لكل نسخة.
+ *  المحتوى نفسه في platform_backup_chunks (قطع bytea)؛ هذا الصف
+ *  بيانات وصفية فقط. قفل الإنشاء الواحد = فهرس فريد جزئي على
+ *  status='running' وقيد الليلة الفريد الجزئي على nightly_date_cairo
+ *  (running/ready فقط) — يُنشآن في هجرة platform-backup.sql ويُفرضان
+ *  عند الإقلاع من BackupService.ensureSchema (نفس درس rls.ts: لا
+ *  مشغّل هجرات في مسار الإقلاع). RLS تُفعَّل في الهجرة نفسها وعند
+ *  الإقلاع عبر enforceRlsOnAllTables (بلا policies، بلا FORCE). */
+@Entity('platform_backups')
+@Index(['status', 'createdAt'])
+@Index(['kind', 'nightlyDateCairo'])
+export class PlatformBackup {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  /** 'manual' | 'nightly' */
+  @Column({ type: 'varchar', length: 10 }) kind!: string;
+  /** 'running' | 'ready' | 'failed' */
+  @Column({ type: 'varchar', length: 10, default: 'running' }) status!: string;
+  /** تاريخ الليلة بتقويم القاهرة (لليلي فقط). */
+  @Column({ type: 'date', nullable: true }) nightlyDateCairo?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) finishedAt?: Date | null;
+  /** المالك/الممنوح لليدوي؛ null لليلي (الفاعل system في التدقيق). */
+  @Column({ type: 'uuid', nullable: true }) createdBy?: string | null;
+  @Column({ type: 'varchar' }) fileName!: string;
+  @Column({ type: 'bigint', default: 0 }) sizeBytes!: string;
+  @Column({ type: 'varchar', length: 64, nullable: true }) sha256?: string | null;
+  @Column({ type: 'int', default: 1 }) formatVersion!: number;
+  /** إصدار التطبيق وقت النسخ — إلزامي، غيابه يُفشل الإنشاء. */
+  @Column({ type: 'varchar' }) appCommit!: string;
+  @Column({ type: 'int', default: 0 }) tablesCount!: number;
+  @Column({ type: 'bigint', default: 0 }) rowsTotal!: string;
+  /** بيان النسخة (عدّ كل جدول وبصمته والمخطط) — بلا بيانات مستخدمين. */
+  @Column({ type: 'jsonb', nullable: true }) manifest?: Record<string, unknown> | null;
+  /** سبب فشل مختصر (بلا بيانات وبلا أسرار) + كود آلي في details التدقيق. */
+  @Column({ type: 'varchar', nullable: true }) error?: string | null;
+  @Column({ type: 'int', default: 1 }) attemptNo!: number;
+  @Column({ type: 'timestamptz', nullable: true }) heartbeatAt?: Date | null;
+  /** رمز تسييج مالك صف running — كل كتابة مشروطة به وبقاء running. */
+  @Column({ type: 'uuid', nullable: true }) leaseToken?: string | null;
+}
+
+/** قطعة من ملف النسخة المضغوط النهائي (~1MB). حذف النسخة يحذف
+ *  قطعها (FK ON DELETE CASCADE في الهجرة؛ الخدمة تحذف صراحة أيضًا). */
+@Entity('platform_backup_chunks')
+export class PlatformBackupChunk {
+  @Column({ type: 'uuid', primary: true }) backupId!: string;
+  @Column({ type: 'int', primary: true }) seq!: number;
+  @Column({ type: 'bytea' }) data!: Buffer;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -3469,4 +3519,5 @@ export const ALL_ENTITIES = [
   Favorite, StockWatcher,
   ServiceRequestQuote, NewsItem, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
-  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,];
+  RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
+  PlatformBackup, PlatformBackupChunk,];

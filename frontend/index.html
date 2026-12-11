@@ -2442,8 +2442,8 @@ var DOC_TYPE_AR = {national_id:'بطاقة الرقم القومي', trade_licen
 function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
-var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق'};
-var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف'};
+var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية'};
+var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -7481,6 +7481,7 @@ function renderAdmin(){
   else if(adminTab==='tasks' && typeof adminInternalTasks==='function') h += adminInternalTasks();
   else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
   else if(adminTab==='settings') h += adminSettings();
+  else if(adminTab==='backup' && typeof adminBackup === 'function') h += adminBackup();
   else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
@@ -11369,7 +11370,7 @@ function deleteBanner(id){
    يطابق خانات المصفوفة. المجالات هنا الآن كل مجالات الخادم
    (role-permissions.ts: GRANTABLE_DOMAINS) بمسمياتها المحلية،
    فكل صلاحية مخزّنة لها خانة في المصفوفة. */
-var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق'],['coupons','الكوبونات (إدارة)'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['bookings.reschedule','إعادة جدولة الحجوزات'],['orders.confirm_payment','تأكيد إيصالات الطلبات'],['bookings.confirm_payment','تأكيد إيصالات الحجوزات'],['orders.update_status','تحديث حالة الطلبات'],['orders.cancel','إلغاء الطلبات'],['bookings.cancel','إلغاء الحجوزات'],['deliveries.assign','إسناد مسؤولي التوصيل'],['refunds.execute','تنفيذ الاستردادات'],['refunds.cash_proof','إثبات دفع الاستردادات'],['vendors.update_own','تعديل النشاط نفسه']];
+var PERM_DOMAINS = [['cats','الأقسام'],['merchants','أصحاب الأنشطة'],['orders','الطلبات'],['bookings','الحجوزات'],['payments','المدفوعات'],['subs','الاشتراكات'],['marketing','التسويق'],['coupons','الكوبونات (إدارة)'],['ads','الإعلانات'],['products','المنتجات'],['tickets','التذاكر والدعم'],['notifications','الإشعارات'],['deliveries','التوصيل'],['refunds','الاستردادات'],['wallet','المحفظة'],['badges','الشارات والتوثيق'],['addresses','العناوين'],['hall-pricing','أسعار القاعات والمعاينة'],['viewing','طلبات المعاينة'],['myorders','طلباتي'],['tasks','المهام الداخلية'],['ops','مركز العمليات'],['expenses','مصروفات الشركة'],['budget','قائمة الدخل (الميزانية)'],['employee_commissions','عمولات الموظفين (التجار اللي جابهم)'],['admin.reports','التقارير المالية'],['tickets.assign','إسناد التذاكر'],['hosting','متابعة الاستضافة والرصيد'],['hosting.pay','الدفع وتغيير مزود الاستضافة'],['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)'],['stale_orders.cancel','إلغاء الطلبات المتأخرة'],['bookings.reschedule','إعادة جدولة الحجوزات'],['orders.confirm_payment','تأكيد إيصالات الطلبات'],['bookings.confirm_payment','تأكيد إيصالات الحجوزات'],['orders.update_status','تحديث حالة الطلبات'],['orders.cancel','إلغاء الطلبات'],['bookings.cancel','إلغاء الحجوزات'],['deliveries.assign','إسناد مسؤولي التوصيل'],['refunds.execute','تنفيذ الاستردادات'],['refunds.cash_proof','إثبات دفع الاستردادات'],['vendors.update_own','تعديل النشاط نفسه']];
 /* F13: مفتاح خامس 'm' = إدارة (manage) — كود مستقل عند الخادم
    (role-permissions.ts: m -> '<domain>.manage')، لا يعني الاعتماد ولا
    المسح. كان _rolePerms يفكّ 'manage' إلى r+w+a+d الأربعة، فقرأ
@@ -11381,9 +11382,9 @@ var PERM_KEYS = [['r','قراءة'],['w','كتابة/تعديل'],['a','اعتم
    subscriptions)، والخانة الخاملة — بلا أي حارس/خدمة تقرأ كودها —
    معطّلة فلا يعلّمها المالك ظنًا أنها تمنح. صف الكود الكامل
    خانته «قراءة» وحدها وتمنح الكود نفسه. */
-var PERM_FULL_CODE_ROWS = {'admin.reports':1,'tickets.assign':1,'hosting.pay':1,'stale_orders.cancel':1,'bookings.reschedule':1,'orders.confirm_payment':1,'bookings.confirm_payment':1,'orders.update_status':1,'orders.cancel':1,'bookings.cancel':1,'deliveries.assign':1,'refunds.execute':1,'refunds.cash_proof':1,'vendors.update_own':1};
+var PERM_FULL_CODE_ROWS = {'admin.backup':1,'admin.reports':1,'tickets.assign':1,'hosting.pay':1,'stale_orders.cancel':1,'bookings.reschedule':1,'orders.confirm_payment':1,'bookings.confirm_payment':1,'orders.update_status':1,'orders.cancel':1,'bookings.cancel':1,'deliveries.assign':1,'refunds.execute':1,'refunds.cash_proof':1,'vendors.update_own':1};
 var PERM_REAL_CODES = {};
-('addresses.manage ads.create ads.view ads.manage badges.view badges.manage bookings.view bookings.create bookings.cancel bookings.confirm_payment bookings.reschedule bookings.delete budget.view budget.manage categories.view categories.manage coupons.manage couriers.approve couriers.manage couriers.delete deliveries.view deliveries.accept deliveries.assign deliveries.update_status deliveries.delete departments.manage employee_commissions.view employee_commissions.manage employees.manage expenses.view expenses.manage hall-pricing.view hall-pricing.manage hosting.view hosting.pay jobs.apply jobs.create myorders.view notifications.view ops.view payments.view orders.view orders.create orders.cancel orders.confirm_payment orders.update_status orders.delete products.view products.create products.update products.delete receipts.delete refunds.view refunds.create refunds.execute refunds.cash_proof refunds.delete resources.create reviews.delete seekers.create service_requests.view service_requests.create service_requests.manage service_requests.delete settlements.delete stale_orders.cancel subscriptions.view subscriptions.manage subscriptions.delete tasks.manage tickets.view tickets.create tickets.manage tickets.assign tickets.delete user_reports.delete vendor_team.manage vendors.view vendors.create vendors.approve vendors.manage vendors.update_own viewing.view viewing.create viewing.manage wallet.view admin.reports admin.users admin.config admin.roles admin.audit admin.delivery_fees admin.reset admin.seed_demo admin.storage company_tasks.delete').split(' ').forEach(function(c){ PERM_REAL_CODES[c] = 1; });
+('addresses.manage ads.create ads.view ads.manage badges.view badges.manage bookings.view bookings.create bookings.cancel bookings.confirm_payment bookings.reschedule bookings.delete budget.view budget.manage categories.view categories.manage coupons.manage couriers.approve couriers.manage couriers.delete deliveries.view deliveries.accept deliveries.assign deliveries.update_status deliveries.delete departments.manage employee_commissions.view employee_commissions.manage employees.manage expenses.view expenses.manage hall-pricing.view hall-pricing.manage hosting.view hosting.pay jobs.apply jobs.create myorders.view notifications.view ops.view payments.view orders.view orders.create orders.cancel orders.confirm_payment orders.update_status orders.delete products.view products.create products.update products.delete receipts.delete refunds.view refunds.create refunds.execute refunds.cash_proof refunds.delete resources.create reviews.delete seekers.create service_requests.view service_requests.create service_requests.manage service_requests.delete settlements.delete stale_orders.cancel subscriptions.view subscriptions.manage subscriptions.delete tasks.manage tickets.view tickets.create tickets.manage tickets.assign tickets.delete user_reports.delete vendor_team.manage vendors.view vendors.create vendors.approve vendors.manage vendors.update_own viewing.view viewing.create viewing.manage wallet.view admin.backup admin.reports admin.users admin.config admin.roles admin.audit admin.delivery_fees admin.reset admin.seed_demo admin.storage company_tasks.delete').split(' ').forEach(function(c){ PERM_REAL_CODES[c] = 1; });
 function permCellCodes(domain, key){
   if(PERM_FULL_CODE_ROWS[domain]) return key === 'r' ? [domain] : [];
   var dom = {cats:'categories', merchants:'vendors', subs:'subscriptions'}[domain] || domain;
@@ -11548,6 +11549,15 @@ function setPerm(roleId, domain, key, on){
      (نفس درس F-08) ولا يخزّن أكواد مجالات محلية خاملة. */
   if(on && permCellInert(domain, key)){ toast('هذه الخانة بلا مقابل في المنصة — لا تمنح أي صلاحية.', true); render(); return; }
   if(domain === 'coupons' && key !== 'm'){ toast('صلاحية الكوبونات هي «إدارة» بس — علّم خانة إدارة في صف الكوبونات.', true); render(); return; }
+  /* D-BK1: admin.backup على دور أساسي = كل عميل/تاجر ينزّل القاعدة
+     كاملة — ممنوعة هنا والخادم يرفضها كمان؛ دور مخصص بس. */
+  var _bkSrv = null;
+  try{ (W4.roles || []).forEach(function(x){ if(x.id === roleId) _bkSrv = x; }); }catch(e){}
+  var _bkLocal = (S.roles || []).filter(function(x){ return x.id === roleId; })[0] || null;
+  var _bkRoleName = (_bkSrv && _bkSrv.name) || (_bkLocal ? _bkLocal.name : '');
+  if(domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1){
+    toast('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي — اعمل دورًا مخصصًا وامنحها له صراحةً.', true); render(); return;
+  }
   var r = null; S.roles.forEach(function(x){ if(x.id===roleId) r=x; }); if(!r) return;
   var prevOn = !!(r.perms[domain] && r.perms[domain][key]);
   if(!r.perms[domain]) r.perms[domain] = {};
@@ -16703,6 +16713,7 @@ function adminTabVisible(tab){
      wHostHasSrvPerm لا canNow، لأن canNow('hosting','m') يبحث عن
      كود 'hosting.manage' غير الموجود أصلًا. */
   if(tab === 'hosting') return wHostCanView();
+  if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView() && window.__backupEnabled === true;
   return canNow(d, 'r');
 }
 function vendorVis(k){
@@ -22367,6 +22378,7 @@ function renderAdmin(){
     }
     return '<div class="panel-head"><h1>لوحة تحكم المنصة</h1></div><div class="empty">جاري تحميل صلاحيات جلستك من المنصة… لحظات وتظهر لك أقسام اللوحة المسموحة لك بس.</div>';
   }
+  if(typeof wBackupProbe === 'function') wBackupProbe();
   if(!adminTab || !adminTabVisible(adminTab)) adminTab = 'dash';
   /* D-12: إعادة إطلاق المزامنات العالقة عند رسم أي تبويب (العمليات/الدعم/الاشتراكات…) */
   try{ if(typeof w4KickStaleSyncs === 'function') w4KickStaleSyncs(); }catch(e){}
@@ -22379,7 +22391,7 @@ function renderAdmin(){
     {g:'المال والتسويات', tabs:[['finance','القسم المالي والتسويات'],['budget','قائمة الدخل'],['budget-compare','مقارنة الفترات'],['cashflow','التدفق كاش'],['receivables','المستحقات (ليه وعليه)'],['budget-planning','الميزانية التخطيطية'],['recurring','مصروفات متكررة'],['budget-alerts','تنبيهات الميزانية'],['pendreceipts','تحويلات بانتظار تأكيدي'],['refunds','الاستردادات ('+w9MenuCount(((typeof W4!=='undefined' && W4 && W4.refundsSrv)||[]).filter(function(r){return r.status==='pending'||r.status==='cash_pending_admin';}).length, !!((typeof W4!=='undefined' && W4 && W4.refundsSrv)))+' قيد الانتظار)'],['receipt-review','مراجعة رفض الإيصالات'],['comm','العمولات والمتابعة'],['empcomm','عمولات الموظفين'],['expenses','مصروفات الشركة']]},
     {g:'المحتوى والإعلانات', tabs:[['offers','العروض والكوبونات والأسعار'],['banners','البنرات'],['adsreview','مراجعة الإعلانات ('+w9MenuCount((S.listings||[]).filter(function(l){return l.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['adscamp','إدارة الإعلانات المدفوعة ('+w9MenuCount(((S.adCampaignsAdmin||[]).filter(function(a){return a.status==='pending';}).length), !!(typeof W4!=='undefined' && W4 && W4.adsSynced))+' قيد المراجعة)'],['newsadmin','إدارة الأخبار']]},
     {g:'الطلبات والدعم', tabs:[['joinreq','طلبات الانضمام ('+w9MenuCount((S.joinRequests||[]).filter(function(r){return r.status==='pending';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' قيد المراجعة)'],['reports','البلاغات ('+w9MenuCount((S.reports||[]).filter(function(r){return r.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastSync>0))+' جديد)'],['complaints','الشكاوى والاقتراحات ('+w9MenuCount((S.complaints||[]).filter(function(c){return c.status==='new';}).length, !!(typeof W4!=='undefined' && W4 && W4.lastTicketSync>0))+' جديدة)'],['support','الدعم ('+((typeof W4!=='undefined' && W4 && W4.ticketKpis != null && W4.ticketKpis.open != null) ? (W4.ticketKpis.open+' مفتوحة') : ((typeof W4!=='undefined' && W4 && W4.lastTicketSync > 0) ? (w4OpenTicketCount()+' مفتوحة') : '…'))+')'],['tasks','المهام الداخلية ('+w9MenuCount((S.internalTasks||[]).filter(function(t){return ['done','cancelled'].indexOf(t.status)===-1;}).length, !!(typeof W4!=='undefined' && W4 && W4.tasks))+' نشطة)'],['ordersbookings','الطلبات والحجوزات ('+w10OrdersBookingsCount()+')'],['ownerops','إدارة الوظائف وطلبات الخدمة والمعاينات والأطباء']]},
-    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
+    {g:'الفريق والإعدادات', tabs:[['roles','الأدوار والصلاحيات'],['grants','منح الصلاحيات وتغيير النشاط'],['settings','إعدادات المنصة'],['backup','النسخ الاحتياطي'],['hosting','الاستضافة والرصيد'],['loyalty','النقاط والمكافآت'+(loyaltySettings().visible ? '' : ' (مخفية)')],['log','سجل العمليات']]}  ];
   var adminOpts = '';
   adminGroups.forEach(function(gr){
     var inner = '';
@@ -22438,6 +22450,7 @@ function renderAdmin(){
   else if(adminTab==='ordersbookings' && typeof adminOrdersBookings==='function') h += adminOrdersBookings();
   else if(adminTab==='ownerops' && typeof w45OwnerOps==='function') h += w45OwnerOps();
   else if(adminTab==='settings') h += adminSettings();
+  else if(adminTab==='backup' && typeof adminBackup === 'function') h += adminBackup();
   else if(adminTab==='hosting') h += adminHosting();
   else if(adminTab==='comm') h += adminComm();
   else if(adminTab==='expenses') h += adminExpenses();
@@ -33290,7 +33303,7 @@ function _rolePerms(r){
   /* F13: الأكواد الكاملة (بلا فعل قابل للاشتقاق) مجالٌ بذاتها — 'admin.reports'
      خانة قراءة في مجال 'admin.reports'، و'tickets.assign' كذلك — كما
      يحوّلها الخادم (rolePermissionsFromMap) تمام. */
-  var fullCodeMap = {'admin.reports': 'admin.reports', 'tickets.assign': 'tickets.assign', 'vendors.update_own': 'vendors.update_own', 'orders.confirm_payment': 'orders.confirm_payment', 'bookings.confirm_payment': 'bookings.confirm_payment', 'refunds.cash_proof': 'refunds.cash_proof', 'refunds.execute': 'refunds.execute', 'hosting.pay': 'hosting.pay', 'stale_orders.cancel': 'stale_orders.cancel', 'bookings.reschedule': 'bookings.reschedule', 'orders.update_status': 'orders.update_status', 'orders.cancel': 'orders.cancel', 'bookings.cancel': 'bookings.cancel', 'deliveries.assign': 'deliveries.assign'};
+var fullCodeMap = {'admin.reports': 'admin.reports', 'tickets.assign': 'tickets.assign', 'vendors.update_own': 'vendors.update_own', 'orders.confirm_payment': 'orders.confirm_payment', 'bookings.confirm_payment': 'bookings.confirm_payment', 'refunds.cash_proof': 'refunds.cash_proof', 'refunds.execute': 'refunds.execute', 'hosting.pay': 'hosting.pay', 'stale_orders.cancel': 'stale_orders.cancel', 'bookings.reschedule': 'bookings.reschedule', 'orders.update_status': 'orders.update_status', 'orders.cancel': 'orders.cancel', 'bookings.cancel': 'bookings.cancel', 'deliveries.assign': 'deliveries.assign', 'admin.backup': 'admin.backup'};
   var allKeys = ['r', 'w', 'a', 'd', 'm'];
   var grant = function(dom, keys){
     if(!dom) return;
@@ -45964,6 +45977,169 @@ function prodImportResultHTML(){
     h += '<p class="small muted" style="margin:8px 0 0">اللي اتضاف: '
       + r.created.map(function(c){ return esc(c.name); }).join('، ') + '</p>';
   }
+  return h;
+}
+
+/* ================= النسخ الاحتياطي الكامل (2026-12-11) =================
+   قسم لوحة المالك: زر «نسخة احتياطية كاملة» فوري + قائمة النسخ
+   (يدوية + ليلية آخر 7) بالتاريخ والحجم والتنزيل والحذف. القسم
+   مخفي تمامًا عمّن لا يحمل admin.backup (المالك دائمًا) ومخفي قبل
+   تفعيل الميزة على الخادم (PLATFORM_BACKUP_ENABLED) — الخادم هو
+   الحكم في الحالتين (403). النسخ فيها بيانات حقيقية: تحذير دائم. */
+function wBackupCanView(){
+  if(typeof actingAs !== 'undefined' && actingAs){
+    var sp = null;
+    try{
+      var emp = null;
+      (W4.employees || []).forEach(function(x){ if(x && x.id === actingAs) emp = x; });
+      var rid = emp ? w4EmpCustomRoleId(emp) : '';
+      if(rid) (W4.roles || []).forEach(function(x){ if(x && x.id === rid) sp = x; });
+    }catch(e){}
+    if(sp && Array.isArray(sp.permissions)) return sp.permissions.indexOf('*') > -1 || sp.permissions.indexOf('admin.backup') > -1;
+    var r = null; try{ r = actingRole(); }catch(e){}
+    if(r && Array.isArray(r.permissions)) return r.permissions.indexOf('*') > -1 || r.permissions.indexOf('admin.backup') > -1;
+    if(typeof w4IsOwner === 'function' && w4IsOwner()) return false;
+  }
+  try{ if(typeof w4IsOwner === 'function' && w4IsOwner()) return true; }catch(e){}
+  if(typeof S !== 'undefined' && S && Array.isArray(S.serverPerms)){
+    return S.serverPerms.indexOf('*') > -1 || S.serverPerms.indexOf('admin.backup') > -1;
+  }
+  return false;
+}
+function wBackupProbe(){
+  if(window.__backupEnabled !== undefined || window.__backupProbing) return;
+  if(!wBackupCanView()) return;
+  window.__backupProbing = true;
+  apiGet('/admin/backups/status').then(function(res){
+    window.__backupEnabled = !!(res && res.enabled);
+    window.__backupProbing = false;
+    if(window.__backupEnabled) render();
+  }).catch(function(){ window.__backupEnabled = false; window.__backupProbing = false; });
+}
+function wBackupState(){
+  if(typeof W4 === 'undefined' || !W4) return null;
+  if(!W4.backup) W4.backup = {};
+  return W4.backup;
+}
+function wBackupLoad(){
+  var B = wBackupState(); if(!B || B.loading) return;
+  B.loading = true; B.error = null;
+  apiGet('/admin/backups', {timeoutMs: 60000}).then(function(res){
+    B.data = res; B.loading = false;
+    if(adminTab === 'backup') render();
+  }).catch(function(e){
+    B.loading = false; B.error = (e && e.message) ? e.message : 'ماقدرناش نحمّل قائمة النسخ';
+    if(adminTab === 'backup') render();
+  });
+}
+function wBackupFmtSize(n){
+  n = Number(n || 0);
+  if(n < 1024) return n + ' بايت';
+  if(n < 1024 * 1024) return (n / 1024).toFixed(1) + ' كيلوبايت';
+  return (n / (1024 * 1024)).toFixed(2) + ' ميجابايت';
+}
+function wBackupDownload(id, fileName){
+  var B = wBackupState(); if(!B || B.dlBusy) return;
+  B.dlBusy = id; render();
+  var headers = {};
+  var tok = getToken(); if(tok) headers['Authorization'] = 'Bearer ' + tok;
+  fetch(API_BASE + '/admin/backups/' + id + '/download', {headers: headers}).then(function(res){
+    if(!res.ok) return res.text().then(function(t){
+      var msg = 'فشل التنزيل (' + res.status + ')';
+      try{ var d = JSON.parse(t); if(d && d.message) msg = String(d.message); }catch(e){}
+      throw new Error(msg);
+    });
+    return res.blob();
+  }).then(function(blob){
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url; link.download = fileName || 'diarb-negm-backup.json.gz';
+    document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 2000);
+    B.dlBusy = null; render();
+    toast('اتنزّلت النسخة — احفظها في مكان آمن، فيها بيانات حقيقية.');
+  }).catch(function(e){
+    B.dlBusy = null; render();
+    toast((e && e.message) || 'فشل التنزيل', true);
+  });
+}
+function wBackupCreate(){
+  var B = wBackupState(); if(!B || B.busy) return;
+  if(!confirm('النسخة الاحتياطية الكاملة فيها كل بيانات التطبيق والمستخدمين، وهتتنزّل على جهازك. احفظها في مكان آمن وما ترفعهاش لأي مكان عام. نكمل؟')) return;
+  B.busy = true; render();
+  apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0}) /* 31د > مهلة الخادم 30د — قاعدة كبيرة لا تطلع «فشل» والنسخة تكمل */.then(function(res){
+    B.busy = false;
+    toast('اتعملت النسخة (' + wBackupFmtSize(res.sizeBytes) + ') — جاري التنزيل…');
+    wBackupLoad();
+    wBackupDownload(res.id, res.fileName);
+  }).catch(function(e){
+    B.busy = false; render();
+    toast((e && e.message) || 'فشل إنشاء النسخة', true);
+    wBackupLoad();
+  });
+}
+function wBackupDelete(id, label){
+  var B = wBackupState(); if(!B || B.busy) return;
+  if(!confirm('تمسح النسخة دي خالص؟ (' + label + ') مش هتقدر ترجعها بعد المسح.')) return;
+  B.busy = true; render();
+  apiDelete('/admin/backups/' + id).then(function(){
+    B.busy = false; toast('اتمسحت النسخة.'); wBackupLoad();
+  }).catch(function(e){
+    B.busy = false; render();
+    toast((e && e.message) || 'فشل المسح', true);
+  });
+}
+function adminBackup(){
+  if(!wBackupCanView() || window.__backupEnabled !== true) return '';
+  var B = wBackupState();
+  if(!B) return '';
+  if(!B.data && !B.loading && !B.error){ wBackupLoad(); }
+  var h = '<div class="panel-head"><h1>النسخ الاحتياطي</h1><span class="demo-badge">للمالك بس</span>'
+    + ' <button class="btn btn-ghost btn-sm" onclick="wBackupLoad()">تحديث الآن</button></div>'
+    + '<div class="notice notice-gold" style="margin-bottom:14px"><span><b>النسخ دي فيها بيانات حقيقية كاملة</b> (كل جداول قاعدة البيانات وإعدادات المنصة). نزّلها واحفظها في مكان آمن، وما ترفعهاش لأي مكان عام أبدًا. النسخة الليلية بتتعمل لوحدها 3 الفجر بتوقيت القاهرة وبيتحفظ بآخر 7 نسخ ليلية.</span></div>';
+  if(B.error && !B.data){
+    return h + '<div class="notice notice-red"><span>' + esc(B.error) + '</span></div>'
+      + '<div class="form-actions"><button class="btn btn-green" onclick="wBackupLoad()">إعادة المحاولة</button></div>';
+  }
+  if(!B.data){
+    return h + '<div class="empty">جاري تحميل قائمة النسخ…</div>';
+  }
+  var d = B.data, t = d.totals || {};
+  if(d.alert) h += '<div class="notice notice-red" style="margin-bottom:14px"><span><b>' + esc(d.alert) + '</b></span></div>';
+  h += '<section class="card form-card" style="margin-bottom:16px">'
+    + '<div style="display:flex;gap:18px;flex-wrap:wrap;font-size:1.02rem">'
+    + '<span>إجمالي حجم النسخ: <b>' + wBackupFmtSize(t.backupsBytes) + '</b></span>'
+    + '<span>حجم قاعدة البيانات: <b>' + wBackupFmtSize(t.dbBytes) + '</b> (' + Number(t.dbPercent || 0) + '% من الحصة)</span></div>'
+    + '<p class="small muted" style="margin:8px 0 0">' + esc(d.coverageNote || '') + '</p>'
+    + '<div class="form-actions"><button class="btn btn-green" onclick="wBackupCreate()" ' + (B.busy ? 'disabled' : '') + '>'
+    + (B.busy ? 'جاري إنشاء النسخة…' : 'نسخة احتياطية كاملة') + '</button></div></section>';
+  var rows = d.backups || [];
+  if(!rows.length){
+    h += '<div class="empty">لسه مفيش نسخ — اعمل أول نسخة بالزر اللي فوق، والليلية هتتعمل لوحدها 3 الفجر.</div>';
+    return h;
+  }
+  h += '<section class="card form-card"><div class="sec-head"><h2>النسخ الموجودة</h2><span class="line"></span></div>';
+  rows.forEach(function(r){
+    var kindAr = r.kind === 'nightly' ? 'ليلية' : 'يدوية';
+    var statusAr = r.status === 'ready' ? 'جاهزة' : (r.status === 'running' ? 'شغالة دلوقتي…' : 'فشلت');
+    var when = String(r.createdAtCairo || r.createdAt || '').replace(' Africa/Cairo', ' بتوقيت القاهرة');
+    h += '<div class="card row-card" style="box-shadow:none;margin-bottom:8px"><div class="grow">'
+      + '<b>' + kindAr + ' — ' + statusAr + '</b> <span class="small muted">' + esc(when) + '</span><br />'
+      + '<span class="small muted">الحجم: ' + wBackupFmtSize(r.sizeBytes)
+      + (r.tablesCount ? ' — ' + r.tablesCount + ' جدول، ' + Number(r.rowsTotal || 0) + ' سجل' : '')
+      + (r.attemptNo > 1 ? ' — محاولة ' + r.attemptNo : '')
+      + (r.sha256 ? '<br />البصمة: ' + esc(String(r.sha256).slice(0, 16)) + '…' : '')
+      + (r.error ? '<br />' + esc(r.error) : '')
+      + '</span></div>'
+      + (r.status === 'ready'
+        ? '<button class="btn btn-green btn-sm" onclick="wBackupDownload(\'' + r.id + '\',\'' + esc(r.fileName) + '\')" ' + (B.dlBusy === r.id ? 'disabled' : '') + '>' + (B.dlBusy === r.id ? 'جاري التنزيل…' : 'تنزيل') + '</button>'
+        : '')
+      + (r.status !== 'running'
+        ? ' <button class="btn btn-ghost btn-sm" onclick="wBackupDelete(\'' + r.id + '\',\'' + kindAr + ' ' + esc(when) + '\')">امسح</button>'
+        : '')
+      + '</div>';
+  });
+  h += '</section>';
   return h;
 }
 </script>

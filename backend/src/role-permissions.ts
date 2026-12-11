@@ -84,7 +84,7 @@ const GRANTABLE_FULL_CODES: ReadonlySet<string> = new Set([
   // غير قابل للمنح (هو هوية المالك نفسه، مش صلاحية).
   'admin.reports', 'admin.users', 'admin.config', 'admin.roles',
   'admin.audit', 'admin.delivery_fees', 'admin.reset',
-  'admin.seed_demo', 'admin.storage',
+  'admin.seed_demo', 'admin.storage', 'admin.backup',
   'company_tasks.delete', 'user_reports.delete',
   'tickets.assign',
   'vendors.update_own',

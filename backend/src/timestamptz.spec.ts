@@ -88,7 +88,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // not a naive timestamp — the count was simply not updated
     // when the entity landed, which the agree-race partial CI gate
     // at b6c3294 surfaced as Expected 185 / Received 186) = 186.
-    expect(timestamptz).toBe(186);
+    // + 3 for the platform backup (PlatformBackup.createdAt/
+    // finishedAt/heartbeatAt — النسخة الاحتياطية، 2026-12-11) = 189.
+    expect(timestamptz).toBe(189);
     await ds.destroy().catch(() => undefined);
   });
 });

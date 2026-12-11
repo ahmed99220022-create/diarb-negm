@@ -398,7 +398,9 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // قابلًا للوصول + courier.pending_approval الكامنة): 199 من
     // الأنماط الحرفية + بذور/تعدادات القوالب الثمانية — منها
     // أكواد قالبَي this.log الستة التي أغفلها عدّ دلتا2 (217)
-    expect(codes.size).toBe(223);
+    // + 8 أكواد backup.* الملتقطة بالأنماط الحرفية (النسخة
+    // الاحتياطية، 2026-12-11) = 231.
+    expect(codes.size).toBe(231);
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);

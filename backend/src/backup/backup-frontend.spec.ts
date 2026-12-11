@@ -1,0 +1,49 @@
+// النسخ الاحتياطي الكامل — دبابيس مصدر الواجهة (أحمد 2026-12-11).
+// القسم مخفي تمامًا عمّن لا يحمل admin.backup ومخفي قبل تفعيل
+// الميزة على الخادم؛ السلوك الخادمي في platform-backup.e2e-spec.
+import * as fs from 'fs';
+import * as path from 'path';
+
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'frontend', 'index.html'), 'utf-8');
+
+describe('platform backup — frontend pins', () => {
+  it('تبويب النسخ الاحتياطي في لوحة المالك بشرط الصلاحية والتفعيل', () => {
+    expect(HTML).toContain("['backup','النسخ الاحتياطي']");
+    expect(HTML).toContain("if(tab === 'backup') return (typeof wBackupCanView === 'function') && wBackupCanView() && window.__backupEnabled === true;");
+    expect(HTML).toContain("adminTab==='backup'");
+    expect(HTML).toContain('function adminBackup()');
+    expect(HTML).toContain("if(!wBackupCanView() || window.__backupEnabled !== true) return '';");
+  });
+
+  it('زر نسخة كاملة + تأكيد + تحذير بيانات حقيقية', () => {
+    expect(HTML).toContain('نسخة احتياطية كاملة');
+    expect(HTML).toContain('onclick="wBackupCreate()"');
+    expect(HTML).toContain('النسخ دي فيها بيانات حقيقية كاملة');
+    expect(HTML).toContain('ما ترفعهاش لأي مكان عام');
+    expect(HTML).toContain('3 الفجر بتوقيت القاهرة');
+    expect(HTML).toContain('آخر 7 نسخ ليلية');
+  });
+
+  it('قائمة بالتاريخ والحجم وتنزيل ومسح بتأكيد لكل نسخة', () => {
+    expect(HTML).toContain('النسخ الموجودة');
+    expect(HTML).toContain('wBackupDownload(');
+    expect(HTML).toContain('wBackupDelete(');
+    expect(HTML).toContain('تمسح النسخة دي خالص؟');
+    expect(HTML).toContain('/admin/backups/');
+    expect(HTML).toContain('/admin/backups/status');
+  });
+
+  it('صلاحية admin.backup قابلة للمنح من محرر الأدوار بتحذير صريح', () => {
+    expect(HTML).toContain("['admin.backup','النسخ الاحتياطي الكامل (إنشاء وتنزيل ومسح)']");
+  });
+
+  it('D-BK1: محرر الأدوار يرفض admin.backup على دور أساسي', () => {
+    expect(HTML).toContain("domain === 'admin.backup' && on && ['admin','customer','vendor','courier'].indexOf(_bkRoleName) > -1");
+    expect(HTML).toContain('صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي');
+  });
+
+  it('مهلة إنشاء الواجهة أطول من مهلة الخادم (31د مقابل 30د)', () => {
+    expect(HTML).toContain("apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0})");
+  });
+});
