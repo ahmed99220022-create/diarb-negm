@@ -1,0 +1,410 @@
+// Perf (2026-12-12, branch perf-gzip-etag) — gzip + ETag/304 + cache
+// للقوائم العامة، من غير dependency جديدة (zlib/crypto من Node نفسه).
+//
+// ليه: قياس قبل التعديل على seed محلي (main 03a8caa) — GET /products
+// ‏125,787B وGET /vendors ‏93,070B وGET /resources ‏11,623B، كلها JSON
+// عربي من غير Content-Encoding ومن غير Cache-Control. Express كان
+// بيبعت weak ETag وبيرد 304 على If-None-Match، بس من غير Cache-Control
+// المتصفح بيعيد التحقق كل مرة والسيرفر بيبني الرد كامل من القاعدة
+// قبل ما يقارن الـETag — فالـ304 كان بيوفّر بايتات الشبكة بس، مش
+// شغل القاعدة (وهو أصل أزمة egress بتاعة Supabase).
+//
+// اللي بيحصل هنا، بترتيب الأهمية:
+// 1) gzip لأي رد قابل للضغط (JSON/text) ‏>= 1KB لما العميل يقبله.
+// 2) القوائم العامة (allowlist تحت، GET من غير Authorization/Cookie
+//    بس): Cache-Control: public, max-age + stale-while-revalidate،
+//    وكاش ذاكرة على السيرفر بنفس الـTTL — فالطلب المتكرر لا يوصل
+//    للمتصفح-للسيرفر أصلًا (داخل max-age)، ولو وصل (عميل تاني/إعادة
+//    تحقق) بيرد من الذاكرة من غير ما يلمس القاعدة.
+// 3) ETag قوي (SHA-256) لكل GET/HEAD ناجح، مختلف لنسخة gzip عن
+//    identity، و304 فاضي لما If-None-Match يطابق. ده بيحل محل
+//    ETag بتاع Express (مقفول في main.ts) عشان النسختين والكاش
+//    يبقوا متسقين.
+//
+// أمان الكاش:
+// - أي طلب فيه Authorization أو Cookie عمره ما بياخد ولا بيخزّن في
+//   الكاش العام (ردود التاجر/المسجل بتختلف عن الضيف — أرقام التليفون
+//   مثلًا بتظهر للمسجل بس)، وبياخد private, no-cache + ETag: إعادة
+//   تحقق رخيصة (304) من غير ما أي كاش مشترك يخزّن رد خاص.
+// - Vary: Accept-Encoding, Authorization على القوائم العامة عشان
+//   الكاشات المشتركة متخلطش نسخة الضيف بنسخة المسجل ولا المضغوط
+//   بغير المضغوط.
+// - أي mutation ناجحة (غير مسارات مستثناة زي /auth و/notifications)
+//   بتمسح كاش السيرفر كله — بسيط ومحافظ؛ نسخة المتصفح بتفضل لحد
+//   max-age (30-60 ثانية) وهو حد القدم المقصود.
+// - الأخطاء وردود no-store (تنزيل النسخة الاحتياطية) وSet-Cookie
+//   والملفات (Content-Disposition) بتعدي زي ما هي من غير ضغط/كاش.
+import { createHash } from 'crypto';
+import { gzip as gzipAsync } from 'zlib';
+import { promisify } from 'util';
+
+const gzip = promisify(gzipAsync);
+
+/** أصغر حجم يستاهل ضغط — تحت كده الـgzip ممكن يكبّر الرد. */
+export const GZIP_MIN_BYTES = 1024;
+/** سقف التجميع في الذاكرة؛ أكبر من كده بيعدي streaming زي ما هو. */
+export const MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+
+export interface PublicCacheRule {
+  pattern: RegExp;
+  maxAgeSec: number;
+}
+
+/** القوائم العامة اللي بتتقرأ من غير تسجيل وردّها واحد لكل الضيوف.
+ *  محافظة عمدًا: مفيش /coupons (أكواد خصم)، مفيش /couriers ولا
+ *  /delivery-companies (بيانات أشخاص)، مفيش أي حاجة فيها حالة
+ *  مستخدم. الـTTL قصير لأن الأسعار/المخزون/الفتح بيتغيروا. */
+export const PUBLIC_CACHE_RULES: PublicCacheRule[] = [
+  { pattern: /^\/categories$/, maxAgeSec: 60 },
+  { pattern: /^\/vendors$/, maxAgeSec: 30 },
+  { pattern: /^\/vendors\/[^/]+$/, maxAgeSec: 30 },
+  { pattern: /^\/vendors\/[^/]+\/products$/, maxAgeSec: 30 },
+  { pattern: /^\/products$/, maxAgeSec: 30 },
+  { pattern: /^\/products\/[^/]+$/, maxAgeSec: 30 },
+  { pattern: /^\/resources$/, maxAgeSec: 30 },
+  { pattern: /^\/banners$/, maxAgeSec: 60 },
+  { pattern: /^\/news$/, maxAgeSec: 60 },
+  { pattern: /^\/jobs$/, maxAgeSec: 60 },
+  { pattern: /^\/drugs$/, maxAgeSec: 60 },
+  { pattern: /^\/reviews$/, maxAgeSec: 30 },
+  { pattern: /^\/delivery-fees(\/matrix)?$/, maxAgeSec: 60 },
+  { pattern: /^\/public-settings$/, maxAgeSec: 60 },
+  { pattern: /^\/ads\/(active|types|areas|packages)$/, maxAgeSec: 60 },
+  { pattern: /^\/refunds\/policy$/, maxAgeSec: 300 },
+];
+
+export function publicCacheRule(path: string): PublicCacheRule | undefined {
+  return PUBLIC_CACHE_RULES.find((r) => r.pattern.test(path));
+}
+
+/** mutation على المسارات دي مبتغيّرش أي قائمة عامة، فمبتمسحش الكاش
+ *  (تسجيل الدخول والإشعارات والمفضلة بتحصل كتير لكل مستخدم). */
+const NO_INVALIDATE_PREFIXES = [
+  '/auth', '/notifications', '/push', '/favorites', '/stock-watch',
+  '/tickets', '/tasks', '/wallet', '/finance', '/reports',
+];
+
+const COMPRESSIBLE = /^(application\/json|application\/javascript|text\/|image\/svg\+xml|application\/xml)/i;
+
+export function acceptsGzip(header: string | undefined): boolean {
+  if (!header) return false;
+  let gzipQ: number | undefined;
+  let starQ: number | undefined;
+  for (const part of header.split(',')) {
+    const [name, ...params] = part.trim().split(';');
+    const qParam = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+    const q = qParam ? Number(qParam.slice(2)) : 1;
+    if (name.trim().toLowerCase() === 'gzip') gzipQ = q;
+    if (name.trim() === '*') starQ = q;
+  }
+  return (gzipQ ?? starQ ?? 0) > 0;
+}
+
+/** ETag قوي من جسم الرد نفسه؛ نسخة gzip ليها ETag مختلف لأنها
+ *  تمثيل مختلف على السلك (strong validator لازم يفرّق). */
+export function etagFor(body: Buffer, encoding: 'gzip' | 'identity'): string {
+  const hash = createHash('sha256').update(body).digest('base64url').slice(0, 27);
+  return `"${body.length.toString(16)}-${hash}${encoding === 'gzip' ? '-gz' : ''}"`;
+}
+
+/** مقارنة If-None-Match بمعنى RFC 9110: قائمة، `*`، ومقارنة ضعيفة
+ *  (بنقارن بعد نزع W/). */
+export function ifNoneMatchMatches(header: string | undefined, etag: string): boolean {
+  if (!header) return false;
+  const strip = (t: string) => t.trim().replace(/^W\//, '');
+  return header.split(',').some((t) => {
+    const v = strip(t);
+    return v === '*' || v === strip(etag);
+  });
+}
+
+interface CacheEntry {
+  body: Buffer;
+  gzipped?: Buffer;
+  contentType: string;
+  storedAt: number;
+  maxAgeSec: number;
+}
+
+/** كاش ذاكرة للقوائم العامة: TTL لكل مدخل، سقف عدد وحجم، إخلاء
+ *  الأقدم (Map بيحفظ ترتيب الإدخال). عملية واحدة على Railway، فده
+ *  كفاية ومفيش Redis ولا dependency. */
+export class PublicResponseCache {
+  private entries = new Map<string, CacheEntry>();
+  private totalBytes = 0;
+
+  constructor(
+    private maxEntries = 200,
+    private maxTotalBytes = 20 * 1024 * 1024,
+    private now: () => number = () => Date.now(),
+  ) {}
+
+  get(key: string): (CacheEntry & { ageSec: number }) | undefined {
+    const e = this.entries.get(key);
+    if (!e) return undefined;
+    const ageMs = this.now() - e.storedAt;
+    if (ageMs >= e.maxAgeSec * 1000) {
+      this.delete(key);
+      return undefined;
+    }
+    return { ...e, ageSec: Math.floor(ageMs / 1000) };
+  }
+
+  set(key: string, entry: Omit<CacheEntry, 'storedAt'>): void {
+    if (entry.body.length > this.maxTotalBytes) return;
+    this.delete(key);
+    this.entries.set(key, { ...entry, storedAt: this.now() });
+    this.totalBytes += entry.body.length;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxTotalBytes) {
+      const oldest = this.entries.keys().next().value as string;
+      this.delete(oldest);
+    }
+  }
+
+  /** خزّن نسخة gzip المحسوبة على المدخل نفسه عشان متتحسبش كل مرة. */
+  setGzipped(key: string, gzipped: Buffer): void {
+    const e = this.entries.get(key);
+    if (e) e.gzipped = gzipped;
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  private delete(key: string): void {
+    const e = this.entries.get(key);
+    if (e) {
+      this.totalBytes -= e.body.length;
+      this.entries.delete(key);
+    }
+  }
+}
+
+function appendVary(res: any, values: string[]): void {
+  const existing = res.getHeader?.('Vary');
+  const parts = new Set<string>(
+    (Array.isArray(existing) ? existing.join(',') : existing ?? '')
+      .split(',').map((s: string) => s.trim()).filter(Boolean),
+  );
+  for (const v of values) parts.add(v);
+  res.setHeader('Vary', [...parts].join(', '));
+}
+
+export interface HttpPerfOptions {
+  cache?: PublicResponseCache;
+}
+
+/** Middleware واحد بيعمل التلاتة. يتركّب بدري في main.ts قبل
+ *  الـroutes، وETag بتاع Express يتقفل هناك. */
+export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
+  const cache = options.cache ?? new PublicResponseCache();
+
+  return function httpPerf(req: any, res: any, next: () => void): void {
+    const method = (req.method ?? 'GET').toUpperCase();
+    const path: string = req.path ?? String(req.url ?? '').split('?')[0];
+    const isGetLike = method === 'GET' || method === 'HEAD';
+    const hasCredentials = Boolean(req.headers?.authorization || req.headers?.cookie);
+    const rule = isGetLike && !hasCredentials ? publicCacheRule(path) : undefined;
+    const cacheKey = rule ? `${path}?${String(req.url ?? '').split('?')[1] ?? ''}` : undefined;
+    const wantGzip = acceptsGzip(req.headers?.['accept-encoding']);
+
+    // مسح الكاش بعد أي mutation ناجحة ممكن تغيّر قائمة عامة.
+    if (!isGetLike && !NO_INVALIDATE_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))) {
+      res.once('finish', () => {
+        if (res.statusCode < 400) cache.clear();
+      });
+    }
+
+    // رد من كاش السيرفر: من غير controller ومن غير قاعدة بيانات.
+    if (rule && cacheKey && method === 'GET') {
+      const hit = cache.get(cacheKey);
+      if (hit) {
+        void serveBody(req, res, {
+          body: hit.body,
+          gzipped: hit.gzipped,
+          contentType: hit.contentType,
+          status: 200,
+          cacheControl: publicCacheControl(rule.maxAgeSec),
+          vary: ['Accept-Encoding', 'Authorization'],
+          wantGzip,
+          isGetLike,
+          extraHeaders: { 'X-Cache': 'HIT', Age: String(hit.ageSec) },
+          onGzipped: (gz) => cache.setGzipped(cacheKey, gz),
+        });
+        return;
+      }
+    }
+
+    // HEAD: Express/Node بيحذف الجسم قبل ما يوصلنا، فمفيش جسم نحسب
+    // منه ETag أو نضغطه — بنسيب Content-Length زي ما Express حطه
+    // (لازم يطابق GET) ونضيف Cache-Control/Vary بس.
+    if (method === 'HEAD') {
+      const origEndHead = res.end.bind(res);
+      res.end = (chunk?: any, ...rest: any[]) => {
+        res.end = origEndHead;
+        if (!res.getHeader?.('Cache-Control')) {
+          res.setHeader('Cache-Control', res.statusCode >= 400 ? 'no-store' : rule ? publicCacheControl(rule.maxAgeSec) : 'private, no-cache');
+        }
+        appendVary(res, rule ? ['Accept-Encoding', 'Authorization'] : ['Accept-Encoding']);
+        return origEndHead(chunk, ...rest);
+      };
+      next();
+      return;
+    }
+
+    // تجميع الرد لحد ما يخلص، وبعدين قرار واحد: كاش/ضغط/ETag/304.
+    const chunks: Buffer[] = [];
+    let buffered = 0;
+    let passthrough = false;
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const origWriteHead = res.writeHead.bind(res);
+    let headArgs: any[] | undefined;
+
+    const flushPassthrough = () => {
+      passthrough = true;
+      if (headArgs && !res.headersSent) origWriteHead(...headArgs);
+      for (const c of chunks) origWrite(c);
+      chunks.length = 0;
+    };
+
+    res.writeHead = (...args: any[]) => {
+      headArgs = args;
+      // حالة/هيدرز ممكن تتبدل قبل الإرسال الفعلي؛ statusCode بيتظبط هنا.
+      if (typeof args[0] === 'number') res.statusCode = args[0];
+      return res;
+    };
+    res.write = (chunk: any, ...rest: any[]) => {
+      if (passthrough) return origWrite(chunk, ...rest);
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === 'string' ? rest[0] : undefined);
+      chunks.push(buf);
+      buffered += buf.length;
+      if (buffered > MAX_BUFFER_BYTES) flushPassthrough();
+      const cb = rest.find((a) => typeof a === 'function');
+      cb?.();
+      return true;
+    };
+    res.end = (chunk?: any, ...rest: any[]) => {
+      if (passthrough) return origEnd(chunk, ...rest);
+      if (chunk && typeof chunk !== 'function') {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === 'string' ? rest[0] : undefined);
+        chunks.push(buf);
+        buffered += buf.length;
+      }
+      const cb = [chunk, ...rest].find((a) => typeof a === 'function');
+      const body = Buffer.concat(chunks);
+      chunks.length = 0;
+      // استرجاع الأصلي قبل الإرسال عشان serveBody يكتب على طول.
+      res.write = origWrite;
+      res.end = origEnd;
+      res.writeHead = origWriteHead;
+
+      const status = res.statusCode ?? 200;
+      const contentType = String(res.getHeader?.('Content-Type') ?? '');
+      const existingCc = String(res.getHeader?.('Cache-Control') ?? '');
+      const bypass =
+        Boolean(res.getHeader?.('Content-Encoding')) ||
+        Boolean(res.getHeader?.('Content-Disposition')) ||
+        Boolean(res.getHeader?.('Set-Cookie')) ||
+        existingCc.includes('no-store') ||
+        status === 204 || status === 304 ||
+        (contentType !== '' && !COMPRESSIBLE.test(contentType)) ||
+        body.length > MAX_BUFFER_BYTES;
+      if (bypass) {
+        if (headArgs && !res.headersSent) origWriteHead(...headArgs);
+        return origEnd(body, cb);
+      }
+
+      const cacheable = Boolean(rule && cacheKey && method === 'GET' && status === 200);
+      if (cacheable && rule && cacheKey) {
+        cache.set(cacheKey, { body, contentType, maxAgeSec: rule.maxAgeSec });
+      }
+      const cacheControl = existingCc
+        ? existingCc
+        : cacheable && rule
+          ? publicCacheControl(rule.maxAgeSec)
+          : status >= 400 || !isGetLike || path.startsWith('/auth/')
+            ? 'no-store'
+            : 'private, no-cache';
+
+      void serveBody(req, res, {
+        body,
+        contentType,
+        status,
+        cacheControl,
+        vary: rule ? ['Accept-Encoding', 'Authorization'] : ['Accept-Encoding'],
+        wantGzip,
+        isGetLike,
+        extraHeaders: rule && method === 'GET' && status === 200 ? { 'X-Cache': 'MISS' } : undefined,
+        onGzipped: cacheable && cacheKey ? (gz) => cache.setGzipped(cacheKey, gz) : undefined,
+      }).then(() => cb?.());
+      return res;
+    };
+
+    next();
+  };
+}
+
+function publicCacheControl(maxAgeSec: number): string {
+  return `public, max-age=${maxAgeSec}, stale-while-revalidate=${maxAgeSec * 2}`;
+}
+
+interface ServeArgs {
+  body: Buffer;
+  gzipped?: Buffer;
+  contentType: string;
+  status: number;
+  cacheControl: string;
+  vary: string[];
+  wantGzip: boolean;
+  isGetLike: boolean;
+  extraHeaders?: Record<string, string>;
+  onGzipped?: (gz: Buffer) => void;
+}
+
+async function serveBody(req: any, res: any, a: ServeArgs): Promise<void> {
+  const method = (req.method ?? 'GET').toUpperCase();
+  const compressible = a.contentType === '' || COMPRESSIBLE.test(a.contentType);
+  const useGzip = a.wantGzip && compressible && a.body.length >= GZIP_MIN_BYTES && a.status !== 204;
+
+  let out = a.body;
+  if (useGzip) {
+    out = a.gzipped ?? (await gzip(a.body, { level: 6 }));
+    if (!a.gzipped) a.onGzipped?.(out);
+  }
+
+  if (a.contentType) res.setHeader('Content-Type', a.contentType);
+  res.setHeader('Cache-Control', a.cacheControl);
+  appendVary(res, a.vary);
+  if (a.extraHeaders) {
+    for (const [k, v] of Object.entries(a.extraHeaders)) res.setHeader(k, v);
+  }
+  if (useGzip) res.setHeader('Content-Encoding', 'gzip');
+  else res.removeHeader?.('Content-Encoding');
+
+  // ETag/304 للقراءات الناجحة بس؛ إعادة التحقق بعد ما الـauth
+  // والـguards اشتغلوا خلاص (الـmiddleware بيغلّف الرد، مش بيسبقه)
+  // إلا في حالة كاش القوائم العامة وهي أصلًا من غير credentials.
+  if (a.isGetLike && a.status === 200) {
+    const etag = etagFor(a.body, useGzip ? 'gzip' : 'identity');
+    res.setHeader('ETag', etag);
+    if (ifNoneMatchMatches(req.headers?.['if-none-match'], etag)) {
+      res.removeHeader?.('Content-Type');
+      res.removeHeader?.('Content-Length');
+      res.removeHeader?.('Content-Encoding');
+      res.statusCode = 304;
+      res.end();
+      return;
+    }
+  }
+
+  res.statusCode = a.status;
+  res.setHeader('Content-Length', String(out.length));
+  if (method === 'HEAD') res.end();
+  else res.end(out);
+}
