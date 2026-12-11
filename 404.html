@@ -1205,14 +1205,14 @@ var S = null;
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
-/* R52 — build stamp: '624dbed' is replaced with the short commit sha
+/* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
    at deploy time (tools/stamp-version.sh) and the same value is published
    in version.json, so a tab running an older deploy can detect the newer
    one (live R51 re-check 2026-12-05 ran a stale tab: the wrong-code toast
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '624dbed';
+var DN_BUILD = 'aad0108';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -2457,7 +2457,7 @@ function docTypeLabelAr(v){ return enumLabelAr(DOC_TYPE_AR, v, 'مستند'); }
 /* إجراء سجل التدقيق: أكواد «مورد.فعل» تُركَّب عربيًا من جزأيها،
    والنص العربي الحر يمر، وغير المعروف «إجراء مسجل» بلا كود خام. */
 var ACTION_RESOURCE_AR = {user:'مستخدم', vendor:'نشاط', order:'طلب', booking:'حجز', delivery:'توصيلة', delivery_company:'شركة توصيل', courier:'مسؤول توصيل', courier_company:'شركة توصيل', employee:'موظف', customer:'عميل', commission:'عمولة', coupon:'كوبون', ad:'إعلان', application:'طلب توظيف', badge:'شارة', banner:'بانر', category:'قسم', department:'إدارة', job:'وظيفة', news:'خبر', seeker:'باحث عن عمل', task:'مهمة', ticket:'تذكرة', whatsapp:'واتساب', hosting:'استضافة', admin:'إدارة المنصة', budget:'ميزانية', expense:'مصروف', company_task:'مهمة شركة', 'hall-pricing':'أسعار القاعات', subscription:'اشتراك', refund:'استرداد', receipt:'إيصال', product:'منتج', review:'تقييم', settlement:'تسوية', zone:'منطقة', city:'المدينة', team:'فريق', invitation:'دعوة', owner_payment_details:'بيانات دفع المالك', plan:'باقة اشتراك', rating:'تقييم', receivables:'مستحقات', resource:'مورد حجز', role:'دور', service_request:'طلب خدمة', user_report:'بلاغ مستخدم', vendor_team:'فريق النشاط', viewing_request:'طلب معاينة', report:'بلاغ', verification_document:'مستند توثيق', backup:'نسخة احتياطية'};
-var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية'};
+var ACTION_VERB_AR = {created:'إنشاء', updated:'تحديث', deleted:'مسح', approved:'اعتماد', rejected:'رفض', cancelled:'إلغاء', canceled:'إلغاء', confirmed:'تأكيد', login:'تسجيل دخول', violation:'مخالفة', granted:'منح', revoked:'سحب', assigned:'إسناد', rescheduled:'إعادة جدولة', refunded:'استرداد', completed:'إكمال', expired:'انتهاء', edited:'تعديل', enabled:'تفعيل', disabled:'تعطيل', receipt_confirmed:'تأكيد إيصال الدفع', receipt_confirmed_after_cancel:'تأكيد إيصال بعد الإلغاء', receipt_rejected:'رفض إيصال الدفع', receipt_submitted:'إرسال إيصال الدفع', receipt_already_settled:'إيصال مسوّى من قبل', payment_confirmed:'تأكيد الدفع', cash_confirmed:'تأكيد استلام الكاش', expired_unpaid:'انتهاء دون دفع', refund_unresolvable:'استرداد ماقدرناش نحلّه', availability_changed:'تغيير الإتاحة', company_set:'تعيين الشركة', profile_updated:'تحديث الملف', password_reset:'إعادة تعيين كلمة المرور', commission_marked_paid:'تعليم العمولة مدفوعة', commission_rate_set:'ضبط نسبة العمولة', recruiter_changed:'تغيير المسؤول عن الاستقطاب', phone_verified:'توثيق الهاتف', sender_changed:'تغيير المرسل', payment_requested:'طلب دفع', switch_requested:'طلب تبديل', ledger_reversed:'عكس قيد مالي', cash_paid:'دفع كاش', late_escalated:'تصعيد تأخير', statement_created:'إنشاء كشف', statement_reconciled:'تسوية كشف العمولة', escalation_delegate_set:'تعيين مفوّض التصعيد', deadline_extended:'تمديد مهلة العمولة', activity_frozen:'تجميد النشاط', activity_unfrozen:'فك تجميد النشاط', online_pay_locked:'قفل الدفع الأونلاين', online_pay_unlocked:'فتح الدفع الأونلاين', receipt_strike:'مخالفة إيصال', apologized:'اعتذار', code_locked:'قفل الكود', code_unlocked:'فتح الكود', reassigned:'إعادة إسناد', courier_permissions_set:'ضبط صلاحيات مسؤول التوصيل', courier_removed:'إزالة مسؤول توصيل', linked_to_vendor:'ربط بنشاط', payment_recorded:'تسجيل دفع', partial_accepted:'قبول جزئي', partial_offered:'عرض جزئي', partial_rejected:'رفض جزئي', size_exchanged:'استبدال مقاس', stale_cancelled:'إلغاء لعدم الرد', stale_reminder:'تذكير بعدم الرد', status_forced:'فرض حالة', confirmed_forced:'فرض تأكيد', category_created:'إنشاء فئة', category_deleted:'مسح فئة', category_updated:'تحديث فئة', reset:'إعادة تعيين المنصة', reset_deleted:'مسح بيانات إعادة التعيين', reset_failed:'فشل إعادة التعيين', reset_password_failed:'فشل التحقق من كلمة مرور إعادة التعيين', reset_started:'بدء إعادة التعيين', seed_demo:'زرع بيانات تجريبية', storage_deleted:'مسح ملف من التخزين', alert_read:'قراءة تنبيه', alert_sent:'إرسال تنبيه', alerts_checked:'فحص التنبيهات', copied:'نسخ', recurring_generated:'توليد مصروف متكرر', recurring_reminder_sent:'إرسال تذكير مصروف متكرر', recurring_reminders_checked:'فحص تذكيرات المصروفات المتكررة', recurring_rule_created:'إنشاء قاعدة مصروف متكرر', recurring_rule_deleted:'مسح قاعدة مصروف متكرر', recurring_rule_updated:'تحديث قاعدة مصروف متكرر', set:'ضبط', price_updated:'تحديث السعر', recomputed:'إعادة حساب', dispute_opened:'فتح نزاع', dispute_rejected:'رفض النزاع', dispute_upheld:'تأييد النزاع', escalated:'تصعيد', photo_unfetchable:'ماقدرناش نجيب صورة الإيصال', payout_photo_unfetchable:'ماقدرناش نجيب صورة إثبات الصرف', cash_hold_released:'تحرير حجز الكاش', cash_hold_set:'حجز مبلغ كاش', cash_payout_approved:'اعتماد صرف كاش', cash_proof_submitted:'إرسال إثبات صرف كاش', customer_confirmed:'تأكيد العميل الاستلام', destination_healed:'تصحيح وجهة الاسترداد', payout_proof_submitted:'إرسال إثبات الصرف', request_created:'إنشاء طلب', grace_expired:'انتهاء فترة السماح', grace_extended:'تمديد فترة السماح', grace_until_healed:'تصحيح تاريخ انتهاء السماح', paid:'دفع', plan_bindings_healed:'تصحيح ربط الباقات', reminder_sent:'إرسال تذكير', seed_arrears_reset:'تصحيح متأخرات البذرة', tiers_updated:'تحديث الشرائح', activated:'تفعيل', grant_revoked:'سحب منحة', promoted_to_courier:'ترقية لمسؤول توصيل', promoted_to_vendor:'ترقية لصاحب نشاط', role_assigned:'إسناد دور', role_revoked:'سحب دور', activated_by_payment:'تفعيل بعد الدفع', activation_paused:'إيقاف التفعيل لفترة مؤقتة', category_changed:'تغيير القسم', emergency_closure_cleared:'إلغاء الإغلاق الطارئ', emergency_closure_set:'إغلاق طارئ', fee_change_applied:'تطبيق تغيير الرسوم', fee_change_requested:'طلب تغيير الرسوم', owner_created:'إنشاء حساب المالك', owner_repointed:'نقل الملكية لمالك آخر', payment_methods_updated:'تحديث طرق الدفع', pending:'بانتظار الاعتماد', prep_updated:'تحديث وقت التحضير', reactivated:'إعادة تفعيل', recruiter_set:'تعيين المسؤول عن الاستقطاب', suspended:'إيقاف', terms_agreed:'الموافقة على الشروط', terms_pending:'شروط بانتظار الموافقة', terms_set:'ضبط الشروط', trial_granted:'منح فترة تجربة', trial_started:'بدء فترة التجربة', wrongful_reject_strike:'مخالفة رفض إيصال بغير حق', invitation_accepted:'قبول دعوة', invitation_rejected:'رفض دعوة', invitation_sent:'إرسال دعوة', active:'تفعيل الحساب', banned:'حظر', pending_approval:'بانتظار الاعتماد', 'canReview.allow':'السماح بالتقييمات', 'canReview.deny':'منع التقييمات', 'canAds.allow':'السماح بنشر الإعلانات', 'canAds.deny':'منع نشر الإعلانات', ban:'حظر الإعلان المُبلَّغ عنه', disable:'تعطيل النشاط المُبلَّغ عنه', dismiss:'تجاهل البلاغ دون إجراء', stopped:'إيقاف', access_denied:'رفض الوصول', failed:'فشل الإنشاء', download_started:'بدء التنزيل', download_failed:'فشل التنزيل', downloaded:'تنزيل', permission_granted:'منح الصلاحية', permission_revoked:'سحب الصلاحية'};
 function actionLabelAr(v){
   if(v == null || v === '') return '—';
   var key = String(v);
@@ -2893,7 +2893,7 @@ function notifyNewVersion(){
 }
 function checkAppVersion(){
   try{
-    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '624dbed') return;
+    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '__DN_BUILD__') return;
     if(typeof fetch !== 'function') return;
     fetch('version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
       if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
@@ -18053,7 +18053,7 @@ function exportStatsCSV(){
   var t = st.data.totals || {};
   rows.push([]);
   rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
-  rows.push(['الربح (مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
+  rows.push(['الربح (عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
   var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
@@ -41263,19 +41263,19 @@ function adminBudgetCompare(){
   var head = '<thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">الحالية</th><th scope="col" style="text-align:end">السابقة</th><th scope="col" style="text-align:end">الفرق</th><th scope="col" style="text-align:end">النسبة</th></tr></thead>';
   /* الإيرادات — الزيادة خير. */
   h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">إيرادات مقارنة الفترات: الحالية مقابل السابقة</caption>' + head + '<tbody>'
-    + budgetCompareRowHTML('مدفوعات مؤكدة', c.paid, true, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة بس')
+    + budgetCompareRowHTML('مدفوعات مؤكدة (مال التجار)', c.paid, true, 'أموال العملاء للتجار — إخبارية، لا تدخل إيرادات المنصة')
     + budgetCompareRowHTML('اشتراكات', c.subscription, true, 'مدفوعات اشتراكات مؤكدة في الفترة')
     + budgetCompareRowHTML('إعلانات', c.adRevenue, true, 'إيراد الإعلانات المدفوعة المؤكدة في الفترة')
-    + budgetCompareRowHTML('عمولة تجار (دخل مضمّن في المدفوع)', c.commission, true, 'عمولة المنصة على الطلبات الأونلاين المباعة — دخل مضمّن في «مدفوع» فلا تُطرح ولا تُضاف')
+    + budgetCompareRowHTML('عمولة تجار', c.commission, true, 'عمولة المنصة على الطلبات المباعة — إيراد المنصة الأول')
     + budgetCompareRowHTML('إجمالي الإيرادات', c.revenueTotal, true, null, true)
     + '</tbody></table></div>';
-  /* المصروفات — الزيادة شر. عمولة التجار دخل مضمّن في «المدفوع»
-     فهي في الإيرادات أعلاه لا هنا؛ والمصروف الوحيد من العمولات
+  /* المصروفات — الزيادة شر. عمولة التجار إيراد أعلاه لا هنا؛
+     والمسترد مال تاجر إخباري خارج الإجمالي؛ والمصروف الوحيد من العمولات
      هو عمولة الموظفين (إحالة). والعمولة المسددة فعلًا إخبارية لا
      تدخل المعادلة. */
   h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مصروفات مقارنة الفترات: الحالية مقابل السابقة</caption>' + head + '<tbody>'
     + budgetCompareRowHTML('عمولة موظفين (إحالة)', c.employeeCommission, false, 'عمولة الموظف اللي جاب التاجر، المتراكمة في الفترة — مصروف يُطرح في الربح')
-    + budgetCompareRowHTML('مسترد', c.refunded, false, 'استردادات معتمدة في الفترة')
+    + budgetCompareRowHTML('مسترد (مال التجار)', c.refunded, false, 'استردادات معتمدة في الفترة — إخبارية، أثرها في العمولة الصافية')
     + budgetCompareRowHTML('تكاليف المنصة', c.costs, false, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيل فئاتها يأتي مع فرع مصروفات الشركة حين يكتمل')
     + budgetCompareRowHTML('إجمالي المصروفات', c.expensesTotal, false, null, true)
     + '</tbody></table></div>';
@@ -45708,9 +45708,9 @@ function wfinTotalsHTML(t, opts){
     + (opts.extra ? statCard('wallet', 'اشتراك مدفوع', egp(Number(t.subscription || 0)), 'مدفوعات اشتراكات مؤكدة في الفترة') : '')
     + (opts.extra ? statCard('tag', 'إعلانات مدفوعة', egp(Number(t.adRevenue || 0)), 'إيراد الإعلانات المدفوعة المؤكدة في الفترة') : '')
     + (opts.extra ? statCard('wallet', 'عمولة مسددة للمالك', egp(Number(t.commissionSettled || 0)), 'عمولات سُددت للمالك فعلًا في الفترة — رقم إخباري، لا يدخل في معادلة الربح') : '')
-    + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'مدفوع + اشتراك + إعلانات − عمولة موظفين − مسترد − تكاليف — عمولة التجار دخل مضمّن في المدفوع')
+    + statCard('wallet', 'الربح', egp(Number(t.profit || 0)), 'عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف — المدفوع مال التاجر لا إيراد منصة')
     + '</div>'
-    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = مدفوع (' + egp(Number(t.paid || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − عمولة موظفين (' + egp(Number(t.employeeCommission || 0)) + ') − مسترد (' + egp(Number(t.refunded || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — عمولة التجار (' + egp(Number(t.commission || 0)) + ') دخل للمنصة مضمّن في المدفوع فلا تُطرح ولا تُضاف؛ إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
+    + '<p class="small muted" style="margin:6px 0 14px">معادلة الربح: <b>الربح = عمولة (' + egp(Number(t.commission || 0)) + ') + اشتراك (' + egp(Number(t.subscription || 0)) + ') + إعلانات (' + egp(Number(t.adRevenue || 0)) + ') − عمولة موظفين (' + egp(Number(t.employeeCommission || 0)) + ') − تكاليف (' + egp(Number(t.costs || 0)) + ') = ' + egp(Number(t.profit || 0)) + '</b> — المدفوع (' + egp(Number(t.paid || 0)) + ') والمسترد (' + egp(Number(t.refunded || 0)) + ') أموال تجار لا إيراد/مصروف منصة؛ إجمالي المبالغ (قبل التصفية): ' + egp(Number(t.gross || 0)) + '.</p>';
 }
 function wfinAggTableHTML(title, rows, kind){
   if(!rows || !rows.length) return '';
@@ -45981,10 +45981,8 @@ function wfinMyReportHTML(view, title){
    (totals) + GET /finance/costs الحالي (تكاليف المنصة المسجلة).
    معادلة الربح — بلا أي حساب جديد هنا (بعد تصحيح اتجاه العمولة
    بقرار أحمد 2026-12-08 «طالعة من التاجر وداخلة عندي»):
-     الإيرادات = مدفوع + اشتراك + إعلانات
-       (منها: عمولة التجار المستحقة — دخل للمنصة، جزء من المدفوع
-        فتُعرض ولا تُضاف مرة ثانية)
-     المصروفات = عمولة موظفين (إحالة) + مسترد + تكاليف
+     الإيرادات = عمولة + اشتراك + إعلانات (المدفوع مال التاجر)
+     المصروفات = عمولة موظفين (إحالة) + تكاليف (المسترد مال تاجر)
      الصافي = الإيرادات − المصروفات = totals.profit من الخادم.
    نقطة ربط مصروفات الشركة: فرع fix-company-expenses لم يكتمل بعد؛
    حين يكتمل ستُغذّى التكاليف منه عبر totals.costs نفسه (مصروفات
@@ -46012,15 +46010,14 @@ function budgetCanManage(){
 function budgetPLCompute(t){
   t = t || {};
   var paid = Number(t.paid || 0), sub = Number(t.subscription || 0), ad = Number(t.adRevenue || 0);
-  /* عمولة التجار دخل للمنصة (قرار أحمد 2026-12-08: «طالعة من التاجر
-     وداخلة عندي») — شريحة من «المدفوع» فتُعرض في الإيرادات ولا تُضاف
-     إلى الإجمالي. وعمولة الموظفين (إحالة) هي وحدها سطر مصروف من نوع
+  /* عمولة التجار دخل المنصة — بند الإيراد الأول؛ المدفوع مال
+     التاجر إخباري خارج الإجمالي. وعمولة الموظفين (إحالة) هي وحدها سطر مصروف من نوع
      العمولة (تُمرَّر من totals.employeeCommission — المتراكمة في
      الفترة على طلبات/حجوزات التجار اللي جابهم الموظف). */
   var vendorComm = Number(t.commission || 0), empComm = Number(t.employeeCommission || 0);
   var ref = Number(t.refunded || 0), costs = Number(t.costs || 0);
-  var rev = Math.round((paid + sub + ad) * 100) / 100;
-  var exp = Math.round((empComm + ref + costs) * 100) / 100;
+  var rev = Math.round((vendorComm + sub + ad) * 100) / 100;
+  var exp = Math.round((empComm + costs) * 100) / 100;
   var net = Math.round((rev - exp) * 100) / 100;
   var serverProfit = (t.profit == null) ? null : (Math.round(Number(t.profit) * 100) / 100);
   return {paid: paid, subscription: sub, adRevenue: ad, vendorCommission: vendorComm,
@@ -46074,11 +46071,11 @@ function adminBudgetPL(){
     + '<div class="field"><label for="wfin-from-budget">من تاريخ</label><input id="wfin-from-budget" type="date" value="' + esc(st.from || '') + '" onchange="wfinSet(\'budget\',\'from\',this.value)" /></div>'
     + '<div class="field"><label for="wfin-to-budget">إلى تاريخ</label><input id="wfin-to-budget" type="date" value="' + esc(st.to || '') + '" onchange="wfinSet(\'budget\',\'to\',this.value)" /></div>'
     + '</div><p class="small muted" style="margin:8px 0 0">الفترة: ' + esc(d.from || st.from || 'البداية') + ' → ' + esc(d.to || st.to || 'اليوم') + ' — النطاق: ' + esc(d.scope || 'budget') + '</p></section>';
-  /* الإيرادات — عمولة التجار سطر إيراد (دخل للمنصة، جزء من
-     «المدفوعات المؤكدة» أعلاه فلا تُضاف مرة ثانية). */
+  /* الإيرادات — عمولة + اشتراك + إعلانات؛ المدفوع مال التاجر
+     سطر إخباري خارج الإجمالي. */
   h += '<div class="sec-head"><h2>الإيرادات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">إيرادات الفترة حسب البند</caption><thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">المبلغ</th></tr></thead><tbody>'
-    + budgetPLRowHTML('مدفوعات مؤكدة', pl.paid, 'أموال مستلمة فعلًا في الفترة — المدفوعات المؤكدة بس، لا المبالغ غير المسددة')
-    + budgetPLRowHTML('عمولة التجار المستحقة', pl.vendorCommission, 'دخل للمنصة — طالعة من التاجر وداخلة عندي؛ جزء من «مدفوعات مؤكدة» أعلاه فلا تُضاف مرة ثانية')
+    + budgetPLRowHTML('مدفوعات مؤكدة (مال التجار)', pl.paid, 'أموال العملاء للتجار — إخبارية، لا تدخل إيرادات المنصة')
+    + budgetPLRowHTML('عمولة التجار المستحقة', pl.vendorCommission, 'دخل للمنصة — طالعة من التاجر وداخلة عندي')
     + budgetPLRowHTML('اشتراكات', pl.subscription, 'مدفوعات اشتراكات مؤكدة في الفترة')
     + budgetPLRowHTML('إعلانات', pl.adRevenue, 'إيراد الإعلانات المدفوعة المؤكدة في الفترة')
     + '<tr><td><b>إجمالي الإيرادات</b></td><td style="text-align:end"><b>' + egp(pl.revenueTotal) + '</b></td></tr>'
@@ -46087,7 +46084,7 @@ function adminBudgetPL(){
      عمولة التجار دخل فهي في الإيرادات أعلاه لا هنا. */
   h += '<div class="sec-head"><h2>المصروفات</h2><span class="line"></span></div><div style="overflow-x:auto"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">مصروفات الفترة حسب البند</caption><thead><tr><th scope="col">البند</th><th scope="col" style="text-align:end">المبلغ</th></tr></thead><tbody>'
     + budgetPLRowHTML('عمولة موظفين (إحالة)', pl.employeeCommission, 'مصروف على المنصة — عمولة الموظف اللي جاب التاجر، المتراكمة في الفترة')
-    + budgetPLRowHTML('مسترد', pl.refunded, 'استردادات معتمدة في الفترة')
+    + budgetPLRowHTML('مسترد (مال التجار)', pl.refunded, 'استردادات معتمدة في الفترة — إخبارية، أثرها في العمولة الصافية فلا تُطرح هنا')
     + budgetPLRowHTML('تكاليف المنصة', pl.costs, 'تكاليف مسجلة في الفترة (GET /finance/costs) — تفصيلها أدناه')
     + '<tr><td><b>إجمالي المصروفات</b></td><td style="text-align:end"><b>' + egp(pl.expensesTotal) + '</b></td></tr>'
     + '</tbody></table></div>';
@@ -46096,7 +46093,7 @@ function adminBudgetPL(){
   var netVal = (pl.serverProfit == null ? pl.net : pl.serverProfit);
   h += '<div class="notice ' + (isProfit ? 'notice-green' : 'notice-red') + '" style="margin:14px 0"><span><b style="font-size:1.25rem">' + (isProfit ? 'صافي ربح: ' : 'صافي خسارة: ') + egp(netVal) + '</b><br />'
     + 'الإيرادات (' + egp(pl.revenueTotal) + ') − المصروفات (' + egp(pl.expensesTotal) + ') = ' + egp(netVal)
-    + ' — المعادلة: مدفوع (' + egp(pl.paid) + ') + اشتراك (' + egp(pl.subscription) + ') + إعلانات (' + egp(pl.adRevenue) + ') − عمولة موظفين (' + egp(pl.employeeCommission) + ') − مسترد (' + egp(pl.refunded) + ') − تكاليف (' + egp(pl.costs) + '). عمولة التجار (' + egp(pl.vendorCommission) + ') دخل مضمّن في المدفوع فلا تُطرح ولا تُضاف.</span></div>';
+    + ' — المعادلة: عمولة (' + egp(pl.vendorCommission) + ') + اشتراك (' + egp(pl.subscription) + ') + إعلانات (' + egp(pl.adRevenue) + ') − عمولة موظفين (' + egp(pl.employeeCommission) + ') − تكاليف (' + egp(pl.costs) + '). المدفوع (' + egp(pl.paid) + ') والمسترد (' + egp(pl.refunded) + ') أموال تجار لا إيراد/مصروف منصة.</span></div>';
   if(!pl.matches) h += '<div class="notice notice-red"><span><b>تنبيه مطابقة:</b> الصافي المحسوب من السطور (' + egp(pl.net) + ') يختلف عن ربح الخادم (' + egp(pl.serverProfit) + ') — المعروض أعلاه ربح الخادم، والفرق يحتاج مراجعة.</span></div>';
   h += wfinBudgetCostsHTML(st);
   /* نقطة ربط مصروفات الشركة (فرع fix-company-expenses — لم يكتمل
