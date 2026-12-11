@@ -24,7 +24,7 @@ import { createHash, randomUUID } from 'crypto';
 import {
   BACKUP_FORMAT_VERSION, DEFAULT_DB_QUOTA_BYTES, FAILED_KEEP_DAYS,
   NIGHTLY_ALERT_HOUR_CAIRO, QUOTA_ABORT_RATIO, STALE_RUNNING_MS,
-  backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDecision,
+  backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDateKey, nightlyDecision,
   nightlyFailureStats, normalizedRow, quotaVerdict, retentionVictims,
   runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
 } from './backup-math';
@@ -762,10 +762,10 @@ export class BackupService {
     const today = cairoParts(new Date());
     const tonightReady = rows.some((r) =>
       r.kind === 'nightly' && r.status === 'ready'
-      && String(r.nightlyDateCairo).slice(0, 10) === today.date);
+      && nightlyDateKey(r.nightlyDateCairo) === today.date);
     const tonightFailed = rows.filter((r) =>
       r.kind === 'nightly' && r.status === 'failed'
-      && String(r.nightlyDateCairo).slice(0, 10) === today.date);
+      && nightlyDateKey(r.nightlyDateCairo) === today.date);
     const alert = !tonightReady && today.hour >= NIGHTLY_ALERT_HOUR_CAIRO
       ? 'مفيش نسخة ليلية جاهزة لليوم — راجع سبب الفشل تحت أو اعمل نسخة يدوية دلوقتي'
       : verdict.warn
@@ -777,8 +777,7 @@ export class BackupService {
         ...r,
         sizeBytes: Number(r.sizeBytes), rowsTotal: Number(r.rowsTotal),
         createdAtCairo: cairoIso(new Date(r.createdAt)),
-        nightlyDateCairo: r.nightlyDateCairo
-          ? String(r.nightlyDateCairo).slice(0, 10) : null,
+        nightlyDateCairo: nightlyDateKey(r.nightlyDateCairo),
       })),
       totals: {
         backupsBytes, dbBytes, quotaBytes: quota,

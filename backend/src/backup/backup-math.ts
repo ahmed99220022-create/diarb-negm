@@ -51,6 +51,24 @@ export function cairoParts(now: Date): CairoParts {
   };
 }
 
+/** مفتاح تاريخ الليلة YYYY-MM-DD من قيمة عمود date كما تعود من
+ *  pg: كائن Date عند منتصف ليل UTC (postgres-date) أو نص ISO.
+ *  عيب حي 2026-12-11: String(Date).slice(0,10) = «Fri Dec 11»
+ *  فلا يطابق تاريخ اليوم أبدًا ويظهر بانر «مفيش نسخة ليلية جاهزة»
+ *  رغم وجود نسخة جاهزة في القائمة. */
+export function nightlyDateKey(value: unknown): string | null {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return null;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${value.getUTCFullYear()}-${pad(value.getUTCMonth() + 1)}-${pad(value.getUTCDate())}`;
+  }
+  if (typeof value === 'string') {
+    const m = value.match(/^\d{4}-\d{2}-\d{2}/);
+    return m ? m[0] : null;
+  }
+  return null;
+}
+
 export function cairoIso(now: Date): string {
   const p = cairoParts(now);
   const pad = (n: number) => String(n).padStart(2, '0');

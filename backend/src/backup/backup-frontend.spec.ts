@@ -18,7 +18,13 @@ describe('platform backup — frontend pins', () => {
 
   it('زر نسخة كاملة + تأكيد + تحذير بيانات حقيقية', () => {
     expect(HTML).toContain('نسخة احتياطية كاملة');
-    expect(HTML).toContain('onclick="wBackupCreate()"');
+    // عيب حي 2026-12-11: confirm() المتصفح اتلغى بصمت فبان الزر
+    // ميت — التأكيد داخل التطبيق بزر صريح ورسالة فورية.
+    expect(HTML).toContain('onclick="wBackupCreateAsk()"');
+    expect(HTML).toContain('onclick="wBackupCreate()">أيوه، اعمل النسخة</button>');
+    expect(HTML).toContain('onclick="wBackupCreateCancel()"');
+    expect(HTML).toContain("toast('جاري إنشاء النسخة الاحتياطية الكاملة…')");
+    expect(HTML).not.toContain("if(!confirm('النسخة الاحتياطية الكاملة");
     expect(HTML).toContain('النسخ دي فيها بيانات حقيقية كاملة');
     expect(HTML).toContain('ما ترفعهاش لأي مكان عام');
     expect(HTML).toContain('3 الفجر بتوقيت القاهرة');

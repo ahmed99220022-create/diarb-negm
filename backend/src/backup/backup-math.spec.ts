@@ -1,6 +1,6 @@
 // اختبارات وحدة — دوال النسخ الاحتياطي النقية (قاهرة/ليلة/احتفاظ/حصة).
 import {
-  cairoParts, backupFileName, nightlyDecision, retentionVictims,
+  cairoParts, backupFileName, nightlyDateKey, nightlyDecision, retentionVictims,
   quotaVerdict, canonicalRow, DEFAULT_DB_QUOTA_BYTES,
   backupAccessAllowed, isBaseRoleName, nightlyFailureStats,
   runBackupBuild, streamGzipToChunks,
@@ -17,6 +17,16 @@ describe('backup — Cairo time', () => {
     expect(cairoParts(new Date('2026-07-15T00:00:00Z'))).toMatchObject({ date: '2026-07-15', hour: 3 });
     // قبل منتصف الليل UTC بساعة = 02:00 قاهرة اليوم التالي شتويًا
     expect(cairoParts(new Date('2026-01-15T23:30:00Z'))).toMatchObject({ date: '2026-01-16', hour: 1 });
+  });
+  it('nightlyDateKey: pg date column (Date at UTC midnight) matches Cairo date key — live banner bug 2026-12-11', () => {
+    // postgres-date يرجع عمود date كائن Date؛ String().slice كان
+    // «Fri Dec 11» فبانر «مفيش نسخة ليلية جاهزة» ظهر رغم الجاهزة.
+    expect(nightlyDateKey(new Date('2026-12-11T00:00:00Z'))).toBe('2026-12-11');
+    expect(nightlyDateKey('2026-12-11')).toBe('2026-12-11');
+    expect(nightlyDateKey('2026-12-11T00:00:00.000Z')).toBe('2026-12-11');
+    expect(nightlyDateKey(null)).toBeNull();
+    expect(nightlyDateKey('Fri Dec 11')).toBeNull();
+    expect(nightlyDateKey(new Date('invalid'))).toBeNull();
   });
   it('file name carries kind, Cairo stamp with seconds and short id', () => {
     const name = backupFileName('nightly', new Date('2026-01-15T01:02:03Z'), 'abcdef12-3456-7890');
