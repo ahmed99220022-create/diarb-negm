@@ -32,6 +32,7 @@ import { IsString, MaxLength } from 'class-validator';
 import { randomBytes } from 'crypto';
 import type { Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
+import { maskPhonesForPush } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, assertOwnerOrGranted } from '../rbac';
@@ -287,7 +288,12 @@ export class WhatsappService {
       const u = await this.users.findOne({ where: { id: userId } });
       const to = u?.phone ? toE164Egyptian(u.phone) : null;
       if (!to) return { ok: false, skipped: 'no-phone' };
-      return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name, [titleAr, bodyAr]);
+      // تدقيق الإشعارات الأخير (2026-12-11): رسالة واتساب تظهر في
+      // معاينة شاشة القفل زي الـpush بالضبط — نفس حجب رقم العميل
+      // وبيانات الدفع/البريد عند نقطة الإرسال؛ الجرس داخل التطبيق
+      // يفضل كاملًا لصاحب الحق.
+      return await this.sendTemplate(to, WHATSAPP_TEMPLATES[0].name,
+        [maskPhonesForPush(titleAr), maskPhonesForPush(bodyAr)]);
     } catch {
       return { ok: false, error: 'send-failed' };
     }
