@@ -236,11 +236,18 @@ describe('S1: سرية كود التسليم + سباق التأكيد (DEL-01/0
     // الكود نفسه لم يتغير عبر الدورة (سلوك S4 الحالي — موثق لا مُصلح هنا).
     expect(await customerCode(customer.token, delivery.id)).toBe(code);
 
-    const reassign = await req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: c2.courierId, reason: 'اختبار' });
+    // c2 رفض العرض قبل كده — إعادة الإسناد له مرفوضة بالتصميم
+    // (S10-D2: الرافض مستبعد من إعادة الإسناد) وبلا تسريب برضه.
+    const reassignDeclined = await req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: c2.courierId, reason: 'اختبار' });
+    expect(reassignDeclined.status).toBe(400);
+    expectNoCode(reassignDeclined.body, code, 'reassign-to-declined');
+
+    const c3 = await freshCourier();
+    const reassign = await req('POST', `/deliveries/${delivery.id}/reassign`, admin, { courierId: c3.courierId, reason: 'اختبار' });
     expect([200, 201]).toContain(reassign.status);
     expectNoCode(reassign.body, code, 'reassign-to-owner');
 
-    const acc2 = await req('POST', `/deliveries/${delivery.id}/accept`, c2.token);
+    const acc2 = await req('POST', `/deliveries/${delivery.id}/accept`, c3.token);
     expect([200, 201]).toContain(acc2.status);
     expectNoCode(acc2.body, code, 'accept-after-reassign');
   });
