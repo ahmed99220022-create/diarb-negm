@@ -278,8 +278,8 @@ describe('R4 accessibility A7 — programmatic labels on money/recurring/code/ch
 });
 
 describe('R4 accessibility — invariants kept', () => {
-  it('40 script blocks, Arabic RTL document', () => {
-    expect((html.match(/<\/script>/g) || []).length).toBe(40);
+  it('41 script blocks, Arabic RTL document', () => {
+    expect((html.match(/<\/script>/g) || []).length).toBe(41);
     expect(html).toContain('<html lang="ar" dir="rtl">');
   });
 });

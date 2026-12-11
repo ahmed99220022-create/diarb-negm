@@ -253,7 +253,7 @@ describe('script blocks', () => {
       else if (cur) cur.push(line);
       else if (t.startsWith('<script>') && t.endsWith('</script>')) blocks.push(t.slice(8, -9));
     }
-    expect(blocks).toHaveLength(40);
+    expect(blocks).toHaveLength(41);
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });

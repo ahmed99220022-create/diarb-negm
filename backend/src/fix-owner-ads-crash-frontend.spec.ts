@@ -172,7 +172,7 @@ describe('owner ads tab crash (subRevenue) + counter flicker', () => {
     }
     // 40 = 39 base + Excel import block (Phase A-1); a 41st '<script'
     // grep hit sits inside a comment, not a real block.
-    expect(blocks).toHaveLength(40);
+    expect(blocks).toHaveLength(41);
     for (const b of blocks) expect(() => new vm.Script(b)).not.toThrow();
   });
 });

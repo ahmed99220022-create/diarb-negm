@@ -15,6 +15,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { CommerceModule } from '../commerce/commerce.module';
+import { PushModule } from '../push/push.module';
 import {
   RecurringService, CreateRecurringOrderDto, ConfirmDraftDto,
 } from './recurring.service';
@@ -67,6 +68,7 @@ export class RecurringController {
   imports: [
     TypeOrmModule.forFeature([RecurringOrder, RecurringOrderDraft, Vendor, Product, Address, Notification, User]),
     CommerceModule,
+    PushModule,
   ],
   providers: [RecurringService],
   controllers: [RecurringController],

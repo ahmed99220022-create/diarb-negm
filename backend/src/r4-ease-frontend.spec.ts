@@ -2,7 +2,7 @@
 // D601 خانات منح منتجات منفصلة ترسل المختار فقط وتعرض الحالي بدقة؛
 // D602 «خدمة» تخفي/تعطّل حقول المنتج وتعود مع «منتج»؛
 // D603 مقاسات الأزياء إلزامية بعلامة * وتركيز عند الرفض؛
-// D604 كتلة سكربت Excel داخل body بإغلاق واحد وكتل 40/40؛
+// D604 كتلة سكربت Excel داخل body بإغلاق واحد وكتل 41/41؛
 // D605 مقاسات w45-p-sizes (تعديل المالك) إلزامية للأزياء فقط كـ D603؛
 // D606 رسالة 403 العربية المحددة من الخادم تظهر كما هي (لا النص العام
 // المضلّل) والإنجليزية تبقى بالنص العام؛
@@ -330,7 +330,7 @@ describe('R4-D607 — خدمة الأزياء بلا مقاسات، ومنتجه
 });
 
 describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body', () => {
-  it('إغلاق body/html واحد وكتل سكربت 40/40', () => {
+  it('إغلاق body/html واحد وكتل سكربت 41/41', () => {
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
@@ -338,8 +338,8 @@ describe('R4-D604 — بنية HTML سليمة وسكربت Excel داخل body'
       + (html.includes('<script>try{var _t') ? 1 : 0);
     const closes = lines.filter((l) => l === '</script>').length
       + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
-    expect(opens).toBe(40);
-    expect(closes).toBe(40);
+    expect(opens).toBe(41);
+    expect(closes).toBe(41);
     // لا محتوى بعد </html> إلا فراغ
     expect(html.slice(html.indexOf('</html>') + '</html>'.length).trim())
       .toBe('');

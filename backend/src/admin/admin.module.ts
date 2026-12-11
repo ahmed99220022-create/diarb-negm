@@ -31,7 +31,7 @@ import {
   PushSubscription, SubscriptionPaymentReceipt,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
 } from '../entities';
-import { PushModule, PushService } from '../push/push.module';
+import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
@@ -193,6 +193,7 @@ export class AdminService {
     // approve/suspend paths (setVendorStatus / createVendorByOwner) so a
     // grant is exactly an approval, never a parallel re-implementation.
     private catalog: CatalogService,
+    private realtime?: RealtimeService,
   ) {}
 
   /** Fix round 15 follow-up (B15-2/B15-6) — these powers are the
@@ -567,6 +568,7 @@ export class AdminService {
         : 'سحب مالك المنصة دورك الوظيفي — عادت صلاحياتك إلى حساب عميل عادي',
       data: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, senderName: 'مالك المنصة' },
     }));
+    try { this.realtime?.emit(userId, { kind: 'notification', tag: 'role', at: Date.now() }); } catch { /* */ }
     return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
   }
 

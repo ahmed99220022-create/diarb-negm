@@ -17,6 +17,8 @@ import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
+import { RealtimeService } from '../push/push.module';
+import { Optional } from '@nestjs/common';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, isActivityFrozen } from '../commission-freeze';
 import { InjectRepository } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -107,6 +109,7 @@ export class RecurringService {
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(User) private users: Repository<User>,
     private commerce: CommerceService,
+    @Optional() private realtime?: RealtimeService,
   ) {}
 
   // إشعار جرس للعميل (نفس نمط commerce/jobs: صف Notification — بلا دفع وبلا طلب).
@@ -117,6 +120,7 @@ export class RecurringService {
     await this.notifications.save(this.notifications.create({
       userId, type, titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
     }));
+    try { this.realtime?.emit(userId, { kind: 'notification', tag: type, at: Date.now() }); } catch { /* */ }
   }
 
   /** تحقق من بنود سلة ضد تاجر: المنتج موجود، لنفس التاجر، ومتاح. */

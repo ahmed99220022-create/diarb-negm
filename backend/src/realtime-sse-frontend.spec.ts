@@ -1,0 +1,28 @@
+// عميل SSE في الواجهة: اتصال بتوكن، تحديث فوري عند الإشارة،
+// إعادة اتصال بتراجع، وpolling البطيء احتياطي (2-4 دقائق).
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
+const html = readFileSync(join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf8');
+
+describe('realtime SSE frontend', () => {
+  it('يتصل بـ/push/events بتوكن Bearer ويقرأ التدفق', () => {
+    expect(html).toContain("API_BASE + '/push/events'");
+    expect(html).toContain("'Accept': 'text/event-stream'");
+    expect(html).toContain('res.body.getReader()');
+  });
+  it('الإشارة تحدّث الإشعارات والطلبات فورًا وترسم بأمان', () => {
+    expect(html).toContain('function dnRtRefresh()');
+    expect(html).toContain('w4SyncNotifs()');
+    expect(html).toContain('w4SyncMyOrders()');
+    expect(html).toContain('w6SafeRender()');
+  });
+  it('إعادة اتصال بتراجع لحد 30 ثانية ووقف بلا توكن', () => {
+    expect(html).toContain('Math.min(30000, __dnRt.backoff * 2)');
+    expect(html).toContain('if(!tok){ dnRtStop(); return; }');
+  });
+  it('polling البطيء لسه موجود احتياطيًا', () => {
+    expect(html).toContain('dnPollIntervalMs');
+    expect(html).toContain('120000');
+  });
+});
