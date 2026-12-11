@@ -43,7 +43,7 @@ import {
   DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
 } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import type { AuthedUser } from '../common';
@@ -902,6 +902,9 @@ export class CatalogService {
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    // R4-D454 (train 22): stamp event identity on the prepared data so
+    // an explicit row from this module also suppresses the work mirror.
+    await stampNotificationEventKey(this.ds, type, _prep.data);
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
@@ -921,7 +924,7 @@ export class CatalogService {
     // R4-D417: مرآة الشغل (موظف→تاجر/مندوب→شركة) — كانت الوحدة بلا مرآة.
     await dispatchWorkMirror(this.ds, this.notifications,
       (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-      userId, type, titleAr, bodyAr, d);
+      userId, type, titleAr, bodyAr, _prep.data);
   }
   /** The owner's bell: every admin user is notified of join requests. */
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {

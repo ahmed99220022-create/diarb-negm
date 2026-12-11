@@ -37,7 +37,7 @@ import {
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category, Notification,
   ServiceRequestQuote, AuditLog } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
@@ -127,6 +127,9 @@ export class ServiceRequestsService {
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    // R4-D454 (train 22): stamp event identity on the prepared data so
+    // an explicit row from this module also suppresses the work mirror.
+    await stampNotificationEventKey(this.ds, type, _prep.data);
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
@@ -147,7 +150,7 @@ export class ServiceRequestsService {
     // المندوب لا تصل تاجره/شركته.
     await dispatchWorkMirror(this.ds, this.notifications,
       (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-      userId, type, titleAr, bodyAr, d);
+      userId, type, titleAr, bodyAr, _prep.data);
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });

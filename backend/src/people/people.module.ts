@@ -34,7 +34,7 @@ import {
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
   feeEffectiveDateError, mergeFeeChangeTerms, feeChangeNoopError,
 } from '../vendor-activation';
-import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
+import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
@@ -7078,6 +7078,8 @@ export class PeopleService {
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    // R4-D454 + notification-copy: stamp event identity on prepared data.
+    await stampNotificationEventKey(this.ds, type, _prep.data);
     const notifications = tx ? tx.mgr.getRepository(Notification) : this.notifications;
     await notifications.save(notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // R4-D440: الـpush (شبكة) ونسخ المرآة (قراءة صفوف ملتزمة) لا
@@ -7100,17 +7102,12 @@ export class PeopleService {
       // تاجر الموظف/المندوب التابع، بلا تكرار لنفس الشخص أو الحدث؛
       // النسخة نفسها ما تتمسّخش وأي فشل يُبتلع.
       try {
-        const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
-        const _key = mirrorEventKey(type, titleAr, d);
-        for (const _ownerId of _owners) {
-          if (_key) {
-            const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
-            if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
-          }
-          await this.notify(_ownerId, type, titleAr,
-            `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-            { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
-        }
+        // R4-D454: الحساب والكتم مركزيان في company-notify (دور
+        // المستلم + نطاق النشاط + هوية الحدث لا العنوان) — يحل محل
+        // المرآة الداخلية القديمة بمفتاح العنوان.
+        await dispatchWorkMirror(this.ds, this.notifications,
+          (uid, t, title, body, data) => this.notify(uid, t, title, body, data),
+          userId, type, titleAr, bodyAr, _prep.data);
       } catch { /* best-effort — الأصلي وصل خلاص */ }
     };
     if (tx) tx.afterCommit.push(sideEffects);

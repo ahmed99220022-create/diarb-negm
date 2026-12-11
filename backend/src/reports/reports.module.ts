@@ -24,7 +24,7 @@ import { Repository, DataSource } from 'typeorm';
 import { IsString, IsIn, IsOptional, IsBoolean, MaxLength } from 'class-validator';
 import { Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
-import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -94,6 +94,9 @@ export class ReportsService {
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    // R4-D454 (train 22): stamp event identity on the prepared data so
+    // an explicit row from this module also suppresses the work mirror.
+    await stampNotificationEventKey(this.ds, type, _prep.data);
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
@@ -112,7 +115,7 @@ export class ReportsService {
     // المندوب لا تصل تاجره/شركته.
     await dispatchWorkMirror(this.ds, this.notifications,
       (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
-      userId, type, titleAr, bodyAr, d);
+      userId, type, titleAr, bodyAr, _prep.data);
   }
 
   async createReport(user: AuthedUser, dto: CreateReportDto) {

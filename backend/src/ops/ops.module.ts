@@ -37,7 +37,7 @@ import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
-import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
+import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
@@ -381,6 +381,11 @@ export class OpsService {
     }
     const _prep = prepareNotification(userId, type, titleAr, bodyAr, d);
     titleAr = _prep.titleAr; bodyAr = _prep.bodyAr;
+    // R4-D454 + notification-copy (train 14): prepare first, then stamp
+    // the event identity on the PREPARED data, and save that stamped
+    // data — neither side alone (copy-only loses dedup, stamp-only
+    // loses sender/destination cleaning).
+    await stampNotificationEventKey(this.ds, type, _prep.data);
     await this.notifications.save(this.notifications.create({ userId, type, titleAr, bodyAr, data: _prep.data }));
     // F32 (notifs-matrix) — every bell row ALSO gets a best-effort web
     // push (commerce had this since R60; the other modules only wrote
@@ -402,17 +407,11 @@ export class OpsService {
     // تكرار لنفس الشخص ولا لنفس الحدث عند نفس الشركة. النسخة
     // نفسها ما تتمسّخش (mirroredForUserId) وأي فشل يُبتلع.
     try {
-      const _owners = await mirrorOwnersForWorkNotification(this.ds, userId, type, d);
-      const _key = mirrorEventKey(type, titleAr, d);
-      for (const _ownerId of _owners) {
-        if (_key) {
-          const _seen = await this.notifications.find({ where: { userId: _ownerId, type } });
-          if (_seen.some((n) => (n.data as any)?.mirrorEventKey === _key)) continue;
-        }
-        await this.notify(_ownerId, type, titleAr,
-          `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-          { ...d, mirroredForUserId: userId, mirrorEventKey: _key });
-      }
+      // R4-D454: الحساب والكتم مركزيان في company-notify (دور
+      // المستلم + نطاق النشاط + هوية الحدث لا العنوان).
+      await dispatchWorkMirror(this.ds, this.notifications,
+        (uid, t, title, body, data) => this.notify(uid, t, title, body, data),
+        userId, type, titleAr, bodyAr, _prep.data);
     } catch { /* best-effort — الأصلي وصل خلاص */ }
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {

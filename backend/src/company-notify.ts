@@ -8,8 +8,31 @@
 // تتمسّخش تاني (لا حلقة)، ونفس الشخص ما ياخدش نسختين، ونفس حدث
 // الشغل (مهمة/طلب) ما يوصلش الشركة مرتين لو عندها مندوبين كتير
 // وصلهم نفس البث (الفحص عند المرسل بمفتاح الحدث).
+//
+// R4-D454 (G12b حالة 1): المرآة كانت تُحسب من هوية المستلم وحده،
+// فإشعار «تم استلام طلبك» الموجّه للشخص بصفته عميلًا عند نشاط هو
+// موظف فيه اتمسخ لصاحب النشاط فوق إشعاره الصريح «طلب جديد» عن
+// الطلب نفسه (+2 لحدث واحد، وبنص مخاطب للعميل). الإصلاح جذري
+// بثلاث طبقات، كلها هنا مركزيًا عشان كل الوحدات ترثها:
+//  1) دور المستلم في الحدث: إشعار العميل/طالب الخدمة (customerId
+//     هو المستلم، أو المستلم هو صاحب الطلب/الحجز/طلب الخدمة في
+//     القاعدة) ليس إشعار شغل عند صاحب عمله — لا مرآة أصلًا، مهما
+//     كان ترتيب إرسال الصريح والعميل في التدفق.
+//  2) نطاق الفريق: مرآة موظف الفريق لصاحب النشاط المذكور في
+//     vendorId فقط؛ إشعار بلا vendorId (مهمة منصة داخلية task أو
+//     شغل منصة آخر) لا يُمسخ لأصحاب كل أنشطته. مهمة المنصة بلا
+//     vendorId لا تُمسخ لأي صاحب نشاط/شركة (بقية G12b الثابتة).
+//  3) هوية الحدث لا العنوان: كل صف إشعار شغل يُختم بـ
+//     data.eventKey = كيان الحدث + مرحلته (حالة الكيان وقت
+//     الإشعار)، فنسخ الحدث الواحد بعناوين مختلفة حسب الدور
+//     («طلب جديد» للصاحب / «تم استلام طلبك» للعميل) تشترك في
+//     الهوية نفسها، ومراحل الكيان المختلفة تختلف. المرآة تُكتم
+//     إن كان الصاحب مستلمًا صريحًا (أو أخذ مرآة) لنفس الهوية.
 import type { DataSource } from 'typeorm';
-import { Courier, DeliveryCompany, Vendor, VendorTeamMember } from './entities';
+import {
+  Booking, CompanyTask, Courier, Delivery, DeliveryCompany, Order,
+  ServiceRequest, Vendor, VendorTeamInvitation, VendorTeamMember,
+} from './entities';
 
 /** أنواع إشعارات الشغل اللي تتمسّخ للشركة/التاجر. الإشعارات
  *  الشخصية (محفظة، استرداد كعميل، حساب) ما تروحش لصاحب الشغل. */
@@ -23,6 +46,136 @@ export const WORK_NOTIFICATION_TYPES = new Set([
   'job', 'review', 'ad',
 ]);
 
+/** حقول هوية كيان الحدث بترتيب الأولوية: أول حقل موجود هو كيان
+ *  الحدث (إشعار توصيل يحمل deliveryId+orderId كيانه التوصيلة). */
+const EVENT_ENTITY_FIELDS = [
+  'deliveryId', 'orderId', 'bookingId', 'invitationId',
+  'serviceRequestId', 'requestId', 'jobId', 'applicationId',
+  'reviewId', 'adId', 'viewingRequestId', 'refundRequestId',
+  'taskId', 'courierId', 'teamMemberId',
+] as const;
+
+export function eventEntityOf(
+  data: Record<string, unknown>,
+): { field: string; id: string } | null {
+  for (const field of EVENT_ENTITY_FIELDS) {
+    const v = data[field];
+    if (v != null && String(v) !== '') return { field, id: String(v) };
+  }
+  return null;
+}
+
+/** مفتاح هوية الحدث النقي: كيان + مرحلة، بلا عنوان وبلا نوع —
+ *  نفس الحدث بعناوين/أنواع مختلفة حسب دور المستلم مفتاحه واحد،
+ *  ومرحلة تانية لنفس الكيان مفتاحها مختلف. المرحلة الصريحة في
+ *  data (eventStage/status) أو الممرّرة تكسب؛ بلا مرحلة يبقى
+ *  المفتاح على مستوى الكيان (احتياط فقط). */
+export function mirrorEventKey(
+  type: string,
+  data: Record<string, unknown>,
+  stage?: string | null,
+): string | null {
+  void type; // الهوية للحدث لا لنوع الإشعار ولا عنوانه
+  if (typeof data.eventKey === 'string' && data.eventKey) return data.eventKey;
+  if (data.eventId != null && String(data.eventId) !== '') {
+    return `event:${String(data.eventId)}`;
+  }
+  const entity = eventEntityOf(data);
+  if (!entity) return null;
+  const st = stage
+    ?? (typeof data.eventStage === 'string' ? data.eventStage : null)
+    ?? (typeof data.status === 'string' ? data.status : null);
+  return `${entity.field}:${entity.id}:${st ?? 'event'}`;
+}
+
+/** مرحلة الكيان الحالية من القاعدة (حالة + حالة دفع/إيصال حيث
+ *  وجدت) — هي مميّز مرحلة الحدث وقت الإشعار. فشل القراءة يرجّع
+ *  null فيبقى المفتاح على مستوى الكيان، ولا يكسر الإشعار. */
+async function entityStage(
+  ds: DataSource,
+  field: string,
+  id: string,
+): Promise<string | null> {
+  try {
+    const repo = (e: any) => ds.getRepository(e);
+    let row: any = null;
+    switch (field) {
+      case 'deliveryId': row = await repo(Delivery).findOne({ where: { id } }); break;
+      case 'orderId': row = await repo(Order).findOne({ where: { id } }); break;
+      case 'bookingId': row = await repo(Booking).findOne({ where: { id } }); break;
+      case 'invitationId': row = await repo(VendorTeamInvitation).findOne({ where: { id } }); break;
+      case 'serviceRequestId':
+      case 'requestId': row = await repo(ServiceRequest).findOne({ where: { id } }); break;
+      case 'taskId': row = await repo(CompanyTask).findOne({ where: { id } }); break;
+      case 'courierId': row = await repo(Courier).findOne({ where: { id } }); break;
+      case 'teamMemberId': row = await repo(VendorTeamMember).findOne({ where: { id } }); break;
+      default: return null;
+    }
+    if (!row?.status) return null;
+    return [row.status, row.paymentStatus, row.receiptStatus]
+      .filter((x) => x != null && x !== '')
+      .join('/');
+  } catch {
+    return null;
+  }
+}
+
+/** هوية الحدث الكاملة لهذا الإشعار (كيان + مرحلته الحالية).
+ *  تُختم في data.eventKey عند كتابة كل صف إشعار شغل، ففحص
+ *  «المستلم الصريح لنفس الحدث» يقارن هويات مختومة وقت الحدث،
+ *  لا حالة الكيان المتغيرة لاحقًا ولا عناوين الأدوار. */
+export async function notificationEventKey(
+  ds: DataSource,
+  type: string,
+  data: Record<string, unknown>,
+): Promise<string | null> {
+  const direct = mirrorEventKey(type, data);
+  if (!direct || !direct.endsWith(':event')) return direct;
+  const entity = eventEntityOf(data);
+  if (!entity) return direct;
+  const stage = await entityStage(ds, entity.field, entity.id);
+  return stage ? mirrorEventKey(type, data, stage) : direct;
+}
+
+/** ختم هوية الحدث على بيانات إشعار شغل قبل حفظ الصف. الأنواع غير
+ *  الشغلية لا تُختم (لا مرآة لها ولا فحص صريح ضدها). أي فشل
+ *  يُبتلع — الختم جهد إضافي لا يكسر الإشعار الأصلي. */
+export async function stampNotificationEventKey(
+  ds: DataSource,
+  type: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  if (!WORK_NOTIFICATION_TYPES.has(type) || data.eventKey) return;
+  try {
+    const key = await notificationEventKey(ds, type, data);
+    if (key) data.eventKey = key;
+  } catch { /* بلا ختم: فحص المرآة يقع على احتياط الكيان الحديث */ }
+}
+
+/** هل المستلم مخاطب بصفته عميل الحدث (صاحب الطلب/الحجز/طلب
+ *  الخدمة)؟ عندها الإشعار شخصي لهذا الدور ولا يُمسخ لصاحب عمله
+ *  حتى لو كان موظفًا/مندوبًا عنده (جذر R4-D454). */
+async function recipientIsEventCustomer(
+  ds: DataSource,
+  userId: string,
+  data: Record<string, unknown>,
+): Promise<boolean> {
+  if (data.customerId != null && String(data.customerId) === userId) return true;
+  if (data.applicantId != null && String(data.applicantId) === userId) return true;
+  if (data.requesterId != null && String(data.requesterId) === userId) return true;
+  const checks: Array<[unknown, any]> = [
+    [data.orderId, Order],
+    [data.bookingId, Booking],
+    [data.serviceRequestId ?? data.requestId, ServiceRequest],
+  ];
+  for (const [id, entity] of checks) {
+    if (id == null || String(id) === '') continue;
+    const row = await ds.getRepository(entity).findOne({ where: { id: String(id) } });
+    if (row && String((row as any).userId) === userId) return true;
+  }
+  return false;
+}
+
 export async function mirrorOwnersForWorkNotification(
   ds: DataSource,
   userId: string,
@@ -31,28 +184,38 @@ export async function mirrorOwnersForWorkNotification(
 ): Promise<string[]> {
   if (!WORK_NOTIFICATION_TYPES.has(type)) return [];
   if (data.mirroredForUserId) return []; // النسخة ما تتمسّخش
+  // مهمة المنصة الداخلية (CompanyTask) بلا نشاط: شغل منصة لا يخص
+  // تاجرًا/شركة توصيل، فلا مرآة لأصحاب أنشطة المسنَد إليه ولا
+  // لشركته (بقية G12b). مهمة مستقبلية منسوبة لنشاط بـ vendorId
+  // تظل قابلة للمسخ لصاحب ذلك النشاط وحده.
+  if (type === 'task' && !data.vendorId) return [];
   const owners = new Set<string>();
   try {
+    // دور العميل يكسب هوية الموظف/المندوب: لا مرآة لإشعار عميل.
+    if (await recipientIsEventCustomer(ds, userId, data)) return [];
     // مندوب شركة: صاحب الشركة (التاجر) ياخد نسخة إشعارات شغله.
     const courier = await ds.getRepository(Courier).findOne({ where: { userId } });
     if (courier?.companyId) {
       const company = await ds.getRepository(DeliveryCompany).findOne({ where: { id: courier.companyId } });
       if (company?.ownerUserId) owners.add(company.ownerUserId);
     }
-    // موظف فريق نشاط: صاحب النشاط ياخد نسخة إشعارات شغل نشاطه.
-    // لو الإشعار شايل vendorId، النسخة لصاحب النشاط ده بس؛ من غيره
-    // (إشعار فريق/مهمة عام) لكل نشاط هو موظف نشط فيه.
-    const teamRows = await ds.getRepository(VendorTeamMember).find({
-      where: { userId, status: 'active' },
-    });
-    const vendorIds = teamRows
-      .map((r) => r.vendorId)
-      .filter((id) => !data.vendorId || String(data.vendorId) === id);
-    if (vendorIds.length) {
-      const vendors = await ds.getRepository(Vendor).find({
-        where: vendorIds.map((id) => ({ id })),
+    // موظف فريق نشاط: صاحب النشاط المذكور في الإشعار وحده ياخد
+    // نسخة شغل نشاطه. بلا vendorId لا نطاق نشاط للإشعار (شغل
+    // منصة/عام) فلا مرآة لأصحاب كل أنشطته — كان هذا تسرب مهمة
+    // المنصة وكل إشعار عام لأصحاب الأنشطة.
+    if (data.vendorId) {
+      const teamRows = await ds.getRepository(VendorTeamMember).find({
+        where: { userId, status: 'active' },
       });
-      for (const v of vendors) owners.add(v.ownerId);
+      const vendorIds = teamRows
+        .map((r) => r.vendorId)
+        .filter((id) => String(data.vendorId) === id);
+      if (vendorIds.length) {
+        const vendors = await ds.getRepository(Vendor).find({
+          where: vendorIds.map((id) => ({ id })),
+        });
+        for (const v of vendors) owners.add(v.ownerId);
+      }
     }
   } catch {
     return []; // النسخة جهد إضافي — فشلها ما يكسرش الإشعار الأصلي
@@ -62,42 +225,63 @@ export async function mirrorOwnersForWorkNotification(
   return [...owners];
 }
 
-/** مفتاح حدث الشغل لمنع تكرار النسخة عند الشركة: نفس المهمة/الطلب
- *  اللي وصل كذا مندوب عند نفس الشركة يوصلها مرة واحدة. */
-export function mirrorEventKey(type: string, titleAr: string, data: Record<string, unknown>): string | null {
-  const id = data.deliveryId ?? data.orderId ?? data.bookingId ?? data.invitationId
-    ?? data.serviceRequestId ?? data.requestId ?? data.jobId ?? data.applicationId
-    ?? data.reviewId ?? data.adId ?? data.viewingRequestId ?? data.refundRequestId ?? null;
-  return id ? `${type}:${String(id)}:${titleAr}` : null;
-}
-
-/** R4-D417 — إرسال نسخة المرآة المشترك لكل الوحدات: نفس منطق
- *  commerce/people/ops (مفتاح حدث يمنع تكرار نفس الحدث عند نفس
- *  الصاحب، والنسخة نفسها لا تتمسّخ). الوحدات اللي كانت بلا مرآة
- *  (service-requests/catalog/jobs/reports/reviews) تستدعيه من
- *  notify() بتاعتها بعد الإشعار الأصلي. أي فشل يُبتلع عند المستدعي. */
 export type NotifyFn = (
   userId: string, type: string, titleAr: string, bodyAr: string,
   data: Record<string, unknown>,
 ) => Promise<void>;
 
+/** صفوف قديمة/وحدات بلا ختم eventKey: تُعدّ مستلمًا صريحًا لنفس
+ *  الحدث فقط إن حملت كيان الحدث نفسه ووصلت في دفعة الحدث نفسها
+ *  (نافذة قصيرة)، فلا تكتم مرآة مرحلة لاحقة لنفس الكيان. */
+const UNSTAMPED_EXPLICIT_WINDOW_MS = 10 * 60 * 1000;
+
+function ownerAlreadyHasEvent(
+  rows: Array<{ data: unknown; createdAt?: unknown }>,
+  key: string | null,
+  data: Record<string, unknown>,
+): boolean {
+  if (!key) return false;
+  const entity = eventEntityOf(data);
+  const now = Date.now();
+  return rows.some((n) => {
+    const d = (n.data ?? {}) as Record<string, unknown>;
+    if (d.eventKey === key || d.mirrorEventKey === key) return true;
+    if (d.eventKey || d.mirrorEventKey || !entity) return false;
+    if (String(d[entity.field] ?? '') !== entity.id) return false;
+    const at = n.createdAt ? new Date(n.createdAt as any).getTime() : NaN;
+    return Number.isFinite(at) && now - at <= UNSTAMPED_EXPLICIT_WINDOW_MS;
+  });
+}
+
+/** إرسال نسخة المرآة المشترك لكل الوحدات: يحسب الأصحاب المستحقين
+ *  (بدور المستلم ونطاق النشاط أعلاه)، ويكتم النسخة عن صاحب أخذ
+ *  إشعارًا صريحًا أو مرآة لنفس هوية الحدث — بلا اعتبار للعنوان
+ *  أو النوع — فلا ازدواج لحدث واحد عند نفس الشخص، وتبقى مرآة
+ *  الشغل المشروعة لمن لم يُشعَر صراحة. أي فشل يُبتلع عند المستدعي. */
 export async function dispatchWorkMirror(
   ds: DataSource,
-  notifications: { find: (opts: unknown) => Promise<Array<{ data: unknown }>> },
+  notifications: {
+    find: (opts: unknown) => Promise<Array<{ data: unknown; createdAt?: unknown }>>;
+  },
   notify: NotifyFn,
   userId: string, type: string, titleAr: string, bodyAr: string,
   data: Record<string, unknown>,
 ): Promise<void> {
   const owners = await mirrorOwnersForWorkNotification(ds, userId, type, data);
-  const key = mirrorEventKey(type, titleAr, data);
+  if (!owners.length) return;
+  const key = await notificationEventKey(ds, type, data);
   for (const ownerId of owners) {
     if (key) {
-      const seen = await notifications.find({ where: { userId: ownerId, type } });
-      if (seen.some((n) => (n.data as any)?.mirrorEventKey === key)) continue;
+      const seen = await notifications.find({
+        where: { userId: ownerId },
+        order: { createdAt: 'DESC' },
+        take: 500,
+      });
+      if (ownerAlreadyHasEvent(seen, key, data)) continue;
     }
     await notify(ownerId, type, titleAr,
       `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
-      { ...data, mirroredForUserId: userId, mirrorEventKey: key });
+      { ...data, eventKey: key, mirroredForUserId: userId, mirrorEventKey: key });
   }
 }
 
