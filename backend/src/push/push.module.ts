@@ -26,10 +26,11 @@
 // public-key endpoint reports {configured:false} and every mutating
 // endpoint answers 503 push-not-configured; the app otherwise works.
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Body,
+  Module, Injectable, Controller, Get, Post, Delete, Body, Sse,
   UseGuards, BadRequestException, ServiceUnavailableException,
-  Inject, Optional, Logger,
+  Inject, Optional, Logger, MessageEvent,
 } from '@nestjs/common';
+import { Observable, Subject, interval, merge, map, finalize } from 'rxjs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -167,6 +168,54 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
   return { publicKey, privateKey, subject };
 }
 
+
+/** تحديث لحظي خفيف (SSE) — قلق أحمد 2026-12-12 من تأخر الاستجابة
+ *  بعد كبح polling: الخادم يبعت إشارة صغيرة (~80 بايت، بلا عنوان
+ *  ولا نص ولا بيانات حساسة) لحظة إنشاء أي إشعار للمستخدم، والواجهة
+ *  تحدّث الإشعارات/الطلبات فورًا. نبضة قلب كل 25 ثانية (~30 بايت)
+ *  تُبقي الاتصال حيًا عبر Railway. polling البطيء (2-4 دقائق) يفضل
+ *  احتياطيًا لو الاتصال وقع. حد 5 اتصالات للمستخدم (تبويبات/أجهزة). */
+export interface RealtimeEvent { kind: string; tag?: string | null; at: number }
+
+@Injectable()
+export class RealtimeService {
+  private streams = new Map<string, Set<Subject<MessageEvent>>>();
+
+  emit(userId: string, event: RealtimeEvent): number {
+    const set = this.streams.get(userId);
+    if (!set || set.size === 0) return 0;
+    const msg: MessageEvent = { type: 'dn', data: event };
+    let n = 0;
+    for (const subj of set) { try { subj.next(msg); n++; } catch { /* ميت */ } }
+    return n;
+  }
+
+  stream(userId: string): Observable<MessageEvent> {
+    let set = this.streams.get(userId);
+    if (!set) { set = new Set(); this.streams.set(userId, set); }
+    if (set.size >= 5) {
+      // أقدم اتصال يُقفل لصالح الجديد (تبويب قديم منسي).
+      const oldest = set.values().next().value as Subject<MessageEvent>;
+      set.delete(oldest); try { oldest.complete(); } catch { /* */ }
+    }
+    const subj = new Subject<MessageEvent>();
+    set.add(subj);
+    const heartbeat = interval(25000).pipe(
+      map((): MessageEvent => ({ type: 'ping', data: { at: Date.now() } })),
+    );
+    return merge(subj.asObservable(), heartbeat).pipe(
+      finalize(() => {
+        set.delete(subj);
+        if (set.size === 0) this.streams.delete(userId);
+      }),
+    );
+  }
+
+  connectionCount(userId: string): number {
+    return this.streams.get(userId)?.size ?? 0;
+  }
+}
+
 @Injectable()
 export class PushService {
   private readonly logger = new Logger(PushService.name);
@@ -174,6 +223,7 @@ export class PushService {
   constructor(
     @InjectRepository(PushSubscription) private subs: Repository<PushSubscription>,
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
+    @Optional() private realtime?: RealtimeService,
   ) {}
 
   // هل إشعارات الويب مهيأة (مفاتيح VAPID موجودة)؟
@@ -257,6 +307,9 @@ export class PushService {
   async sendToUser(userId: string, payload: PushPayload): Promise<{
     subscriptions: number; sent: number; failed: number; results: PushSendResult[];
   }> {
+    // إشارة لحظية للتبويب المفتوح قبل أي فحص VAPID — تشتغل حتى لو
+    // إشعارات الويب مش مهيأة، وبلا أي نص/بيانات حساسة.
+    try { this.realtime?.emit(userId, { kind: 'notification', tag: payload.tag ?? null, at: Date.now() }); } catch { /* */ }
     const cfg = this.requireConfigured();
     void cfg;
     const rows = await this.subs.find({ where: { userId } });
@@ -326,7 +379,14 @@ export class PushService {
 
 @Controller('push')
 export class PushController {
-  constructor(private push: PushService) {}
+  constructor(private push: PushService, private realtime: RealtimeService) {}
+
+  /** قناة التحديث اللحظي (SSE) للمستخدم الحالي — إشارات صغيرة بس. */
+  @UseGuards(JwtAuthGuard)
+  @Sse('events')
+  events(@CurrentUser() user: AuthedUser): Observable<MessageEvent> {
+    return this.realtime.stream(user.id);
+  }
 
   /** Public: the frontend needs the public key to subscribe, and the
    *  configured flag to hide the toggle when push is not set up. */
@@ -364,6 +424,7 @@ export class PushController {
   imports: [TypeOrmModule.forFeature([PushSubscription])],
   controllers: [PushController],
   providers: [
+    RealtimeService,
     PushService,
     {
       provide: PUSH_SENDER_TOKEN,
@@ -371,6 +432,6 @@ export class PushController {
         webpush.sendNotification(sub, payload, options),
     },
   ],
-  exports: [PushService],
+  exports: [PushService, RealtimeService],
 })
 export class PushModule {}

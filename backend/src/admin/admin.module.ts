@@ -31,7 +31,7 @@ import {
   PushSubscription, SubscriptionPaymentReceipt,
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
 } from '../entities';
-import { PushModule, PushService } from '../push/push.module';
+import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
@@ -173,6 +173,7 @@ export class ResetDto {
 export class AdminService {
   constructor(
     private push: PushService,
+    private realtime: RealtimeService,
     @InjectRepository(RoleEntity) private roles: Repository<RoleEntity>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
@@ -567,6 +568,7 @@ export class AdminService {
         : 'سحب مالك المنصة دورك الوظيفي — عادت صلاحياتك إلى حساب عميل عادي',
       data: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, senderName: 'مالك المنصة' },
     }));
+    try { this.realtime.emit(userId, { kind: 'notification', tag: 'role', at: Date.now() }); } catch { /* */ }
     return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
   }
 

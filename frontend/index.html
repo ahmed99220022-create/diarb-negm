@@ -46739,6 +46739,89 @@ try{
   }
 }catch(e){}
 try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
+/* ===== تحديث لحظي خفيف SSE (2026-12-12) =====
+   الخادم يبعت إشارة صغيرة لحظة أي إشعار/طلب جديد للمستخدم، فالشاشة
+   تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
+   بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
+   تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null };
+function dnRtRefresh(){
+  try{
+    if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
+    if(Date.now() - __dnRt.lastAt < 3000){ __dnRt.dirty = true;
+      if(!__dnRt.timer) __dnRt.timer = setTimeout(function(){ __dnRt.timer=null; if(__dnRt.dirty){ __dnRt.dirty=false; dnRtRefresh(); } }, 3100);
+      return;
+    }
+    __dnRt.lastAt = Date.now(); __dnRt.dirty = false;
+    if(typeof w4IsAuthed !== 'function' || !w4IsAuthed()) return;
+    var jobs = [];
+    try{ if(typeof w4SyncNotifs === 'function') jobs.push(w4SyncNotifs()); }catch(e){}
+    try{ if(typeof w4SyncMyOrders === 'function') jobs.push(w4SyncMyOrders()); }catch(e){}
+    try{ if(typeof w4SyncTasks === 'function') jobs.push(w4SyncTasks()); }catch(e){}
+    try{ if(typeof w4SyncTickets === 'function') jobs.push(w4SyncTickets()); }catch(e){}
+    try{ if(typeof w4IsOwner === 'function' && w4IsOwner() && typeof w4SyncOps === 'function') jobs.push(w4SyncOps()); }catch(e){}
+    Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){ return null; }); })).then(function(){
+      try{ if(typeof w6SafeRender === 'function') w6SafeRender(); }catch(e){}
+      try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+    });
+  }catch(e){}
+}
+function dnRtStop(){
+  try{ if(__dnRt.ctrl) __dnRt.ctrl.abort(); }catch(e){}
+  __dnRt.ctrl = null; __dnRt.token = '';
+}
+function dnRtConnect(){
+  try{
+    var tok = (typeof getToken === 'function') ? getToken() : '';
+    if(!tok){ dnRtStop(); return; }
+    if(__dnRt.ctrl && __dnRt.token === tok) return;
+    dnRtStop();
+    __dnRt.token = tok;
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    __dnRt.ctrl = ctrl;
+    fetch(API_BASE + '/push/events', {
+      headers: { 'Authorization': 'Bearer ' + tok, 'Accept': 'text/event-stream' },
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function(res){
+      if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
+      __dnRt.backoff = 2000;
+      var reader = res.body.getReader();
+      var dec = new TextDecoder();
+      var buf = '';
+      function pump(){
+        return reader.read().then(function(r){
+          if(r.done) throw new Error('sse closed');
+          buf += dec.decode(r.value, { stream:true });
+          var idx;
+          while((idx = buf.indexOf('\n\n')) >= 0){
+            var block = buf.slice(0, idx); buf = buf.slice(idx + 2);
+            if(block.indexOf('event: dn') >= 0 || block.indexOf('"kind":"notification"') >= 0) dnRtRefresh();
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function(){
+      if(__dnRt.ctrl === ctrl) __dnRt.ctrl = null;
+      /* إعادة اتصال بتراجع 2ث→30ث؛ polling البطيء بيغطي الفجوة */
+      var wait = __dnRt.backoff;
+      __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);
+      setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, wait);
+    });
+  }catch(e){}
+}
+try{
+  /* فحص محلي رخيص كل 5 ثوانٍ لبدء/وقف القناة مع الدخول والخروج */
+  setInterval(function(){ try{ dnRtConnect(); }catch(e){} }, 5000);
+  setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, 2500);
+  if(typeof document !== 'undefined' && document.addEventListener){
+    document.addEventListener('visibilitychange', function(){
+      try{ if(!document.hidden && __dnRt.dirty) dnRtRefresh(); }catch(e){}
+    });
+  }
+}catch(e){}
+try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(e){}
+
 </script>
 
 </body>
