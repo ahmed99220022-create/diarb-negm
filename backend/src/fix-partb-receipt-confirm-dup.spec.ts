@@ -51,6 +51,9 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
     const sandbox: Record<string, unknown> = {
       console,
       toast: () => undefined,
+      // R4-D453: w8OwnerRejectReceipt now starts with guardCode(...);
+      // the extracted function needs the helper defined (allow here).
+      guardCode: () => false,
       w6ConfirmDo: (_t: string, _x: string, _b: string, fn: Function) => { captured = fn; },
       apiPost: (p: string) => { posted.push(p); return Promise.resolve({}); },
       w8LoadPendingReceipts: () => Promise.resolve({}),
@@ -77,6 +80,9 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
     const sandbox: Record<string, unknown> = {
       console,
       toast: () => undefined,
+      // R4-D453: w8OwnerRejectReceipt now starts with guardCode(...);
+      // the extracted function needs the helper defined (allow here).
+      guardCode: () => false,
       w6ConfirmDo: (_t: string, _x: string, _b: string, fn: Function) => { captured = fn; },
       apiPost: () => Promise.resolve({}),
       w8LoadPendingReceipts: () => Promise.resolve({}),
@@ -87,6 +93,34 @@ describe('Part-B item 4 — receipt rejection asks first', () => {
     vm.runInContext(REJECT_SRC, ctx);
     (ctx as any).w8OwnerRejectReceipt('order', '');
     expect(captured).toBeNull();
+  });
+
+  it('guardCode deny blocks confirm and POST; code is per-kind (R4-D453)', () => {
+    const seen: string[][] = [];
+    let captured: any = null;
+    const posted: string[] = [];
+    const sandbox: Record<string, unknown> = {
+      console,
+      toast: () => undefined,
+      guardCode: (code: string, label: string) => { seen.push([code, label]); return true; },
+      w6ConfirmDo: (_t: string, _x: string, _b: string, fn: Function) => { captured = fn; },
+      apiPost: (p: string) => { posted.push(p); return Promise.resolve({}); },
+      w8LoadPendingReceipts: () => Promise.resolve({}),
+      w8RefreshAndRender: () => undefined,
+      render: () => undefined,
+    };
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(REJECT_SRC, ctx);
+    (ctx as any).w8OwnerRejectReceipt('order', 'ord-9');
+    (ctx as any).w8OwnerRejectReceipt('booking', 'bk-123');
+    expect(seen).toEqual([
+      ['orders.confirm_payment', 'رفض إيصالات الدفع'],
+      ['bookings.confirm_payment', 'رفض إيصالات الدفع'],
+    ]);
+    expect(captured).toBeNull();
+    expect(posted).toEqual([]);
+    // Guard must run before the confirm dialog opens.
+    expect(REJECT_SRC.indexOf('guardCode(')).toBeLessThan(REJECT_SRC.indexOf('w6ConfirmDo('));
   });
 });
 

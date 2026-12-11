@@ -62,8 +62,11 @@ describe('R4-D601 — منح صلاحيات المنتجات خانات منفص
     expect(labels).toContain('تعديل المنتجات');
     expect(labels).toContain('مسح المنتجات');
     // باقي الصلاحيات كما هي بلا كسر
+    // R4-D453/P-01: حزمتا الحجوزات/الإيصالات فُصلتا خاناتٍ مفردة
+    // كما فُصلت المنتجات هنا — لم تعدا خانتي منح.
     for (const k of ['viewOrders', 'updateOrderStatus', 'viewBookings',
-      'manageBookings', 'viewPayments', 'confirmReceipts']) {
+      'cancelBookings', 'rescheduleBookings', 'viewPayments',
+      'confirmOrderReceipts', 'confirmBookingReceipts']) {
       expect(keys).toContain(k);
     }
   });

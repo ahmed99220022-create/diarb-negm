@@ -33,10 +33,11 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
     expect(HTML).not.toContain('التسويق والكوبونات');
     expect(HTML).toContain("coupons:'coupons'");
     expect(HTML).toContain("coupons: 'coupons'");
-    // خانة «إدارة» بس فعّالة للكوبونات — الباقي معطّل مع شرح، في الرسمين
-    expect(count("d[0]==='coupons' && k[0]!=='m'")).toBe(1);
-    expect(count("d[0] === 'coupons' && k[0] !== 'm'")).toBe(1);
-    expect(count('صلاحية الكوبونات هي «إدارة» بس — باقي الخانات لا تمنح شيئًا')).toBe(2);
+    // خانة «إدارة» بس فعّالة للكوبونات — R4-D453/P-02 عمّم التعطيل
+    // على كل خانة خاملة عبر permCellInert في الرسمين (coupons.manage
+    // الكود الحقيقي الوحيد للكوبونات، فباقي خاناتها خاملة تلقائيًا).
+    expect(count('permCellInert(d[0], k[0])')).toBe(2);
+    expect(HTML).toContain('coupons.manage');
     expect(HTML).toContain("if(domain === 'coupons' && key !== 'm')");
   });
 
