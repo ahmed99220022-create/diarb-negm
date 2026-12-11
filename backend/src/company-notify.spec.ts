@@ -229,3 +229,34 @@ describe('R4-D454 إرسال المرآة: كتم الصريح وبقاء الم
       { deliveryId: 'delivery-1', mirroredForUserId: 'someone' })).toEqual([]);
   });
 });
+
+describe('R4-D454 train 22: recurring stage transitions are distinct events', () => {
+  it('unsuspend mirror is not suppressed by the original approval mirror (same stage)', async () => {
+    // Courier approved (mirror to company, stage 'approved'), later
+    // suspended, then unsuspended back to 'approved': entity+stage
+    // identity alone collides with the approval mirror and the company
+    // never hears the unsuspend (r4fix-notifications-gaps D415, CI
+    // pipeline #50). Transition instances carry distinct eventIds.
+    const rows: any[] = [{
+      userId: COMPANY_OWNER, type: 'courier', titleAr: 'تم اعتماد حساب التوصيل',
+      data: { courierId: 'courier-1', eventKey: 'event:courier-status-approval', mirrorEventKey: 'event:courier-status-approval' },
+      createdAt: new Date(),
+    }];
+    const sent: any[] = [];
+    const notify = async (userId: string, type: string, titleAr: string, bodyAr: string, data: any) => {
+      const row = { userId, type, titleAr, bodyAr, data, createdAt: new Date() };
+      sent.push(row); rows.push(row);
+    };
+    const bell = { find: async ({ where }: any) => rows.filter((r) => r.userId === where.userId) };
+    await dispatchWorkMirror(fakeDs(baseTables()), bell, notify, COURIER_USER, 'courier',
+      'اتفعّل حساب التوصيل من جديد', 'فكّ مالك المنصة إيقاف حسابك',
+      { courierId: 'courier-1', eventId: 'courier-status-unsuspend' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].userId).toBe(COMPANY_OWNER);
+    // The SAME transition instance re-broadcast still dedups.
+    await dispatchWorkMirror(fakeDs(baseTables()), bell, notify, COURIER_USER, 'courier',
+      'اتفعّل حساب التوصيل من جديد', 'نفس الانتقال',
+      { courierId: 'courier-1', eventId: 'courier-status-unsuspend' });
+    expect(sent).toHaveLength(1);
+  });
+});

@@ -35,6 +35,7 @@ import {
   feeEffectiveDateError, mergeFeeChangeTerms, feeChangeNoopError,
 } from '../vendor-activation';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
+import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
@@ -1806,6 +1807,13 @@ export class PeopleService {
     // re-promote the role (the courier was already approved once).
     const prevStatus = c.status;
     c.status = status;
+    // R4-D454 (train 22): a courier status transition is a RECURRING
+    // stage (approve -> suspend -> unsuspend returns to 'approved'),
+    // so entity+stage identity would suppress the company mirror of
+    // the unsuspend as a duplicate of the original approval mirror.
+    // Each transition instance carries its own eventId; the explicit
+    // courier row and its company mirror share it, later cycles differ.
+    const courierEventId = `courier-status-${randomUUID()}`;
     await this.couriers.save(c);
     await this.audit.save(this.audit.create({
       actorId: adminId, action: `courier.${status}`, resourceType: 'courier', resourceId: id,
@@ -1833,7 +1841,7 @@ export class PeopleService {
         courierProfileIncomplete(c)
           ? 'اعتمد مالك المنصة حساب التوصيل الخاص بك — أكمل بيانات التوصيل (وسيلة النقل ومناطق التغطية) من صفحة «بيانات التوصيل» لتظهر لك مهام التوصيل.'
           : 'اعتمد مالك المنصة حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك الآن.',
-        { courierId: c.id, senderName: 'مالك المنصة' });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
     }
     // Fix round 18 (B-03): suspending notifies the courier (mirrors the
     // approve notification; same type/data shape). The status alone
@@ -1843,19 +1851,19 @@ export class PeopleService {
       // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
       await this.notify(c.userId, 'courier', 'تم إيقاف حساب التوصيل مؤقتًا',
         'أوقف مالك المنصة حساب التوصيل الخاص بك مؤقتًا — لن تصلك مهام جديدة حتى يعيد تفعيله.',
-        { courierId: c.id, senderName: 'مالك المنصة' });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
     }
     // R4-D415: الرفض وفك الإيقاف كانا صامتين — المندوب يعرف،
     // وشركته تأخذ مرآة نوع courier (انتماؤه باقٍ في الحالتين).
     if (status === 'rejected' && prevStatus !== 'rejected') {
       await this.notify(c.userId, 'courier', 'لم يُعتمد حساب التوصيل',
         'راجع مالك المنصة طلب انضمامك كمسؤول توصيل ولم يعتمده — تواصل مع الإدارة لو عندك استفسار.',
-        { courierId: c.id, senderName: 'مالك المنصة' });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
     }
     if (status === 'approved' && prevStatus === 'suspended') {
       await this.notify(c.userId, 'courier', 'اتفعّل حساب التوصيل من جديد',
         'فكّ مالك المنصة إيقاف حساب التوصيل الخاص بك — مهام التوصيل مفتوحة لك من جديد.',
-        { courierId: c.id, senderName: 'مالك المنصة' });
+        { courierId: c.id, senderName: 'مالك المنصة', eventId: courierEventId });
     }
     return this.courierView(c);
   }

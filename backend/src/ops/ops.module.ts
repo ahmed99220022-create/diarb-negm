@@ -903,7 +903,7 @@ export class OpsService {
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
       `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}).`,
-      { vendorId, teamMemberId: saved.id, actorId: user.id });
+      { vendorId, teamMemberId: saved.id, actorId: user.id, eventId: `team-update-${crypto.randomUUID()}` });
     return { ...saved, name: memberUser?.fullName ?? null, fullName: memberUser?.fullName ?? null };
   }
   async removeTeamMember(vendorId: string, memberId: string, user: AuthedUser) {
@@ -930,16 +930,19 @@ export class OpsService {
     // F32 (notifs-matrix): being removed from a vendor's team told the
     // member NOTHING — mirror of the add notification above.
     const _f32v = await this.vendors.findOne({ where: { id: vendorId } });
+    // R4-D454 (train 22): removal is one event instance shared by the
+    // member row, its mirror and the explicit owner row below.
+    const removeEventId = `team-remove-${crypto.randomUUID()}`;
     await this.notify(m.userId, 'team', 'تمت إزالتك من فريق نشاط',
       `أزالك «${_f32v?.nameAr ?? 'صاحب النشاط'}» من فريق نشاطه`,
-      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط', actorId: user.id });
+      { vendorId, merchantName: _f32v?.nameAr ?? null, teamMemberId: memberId, senderName: _f32v?.nameAr ?? 'صاحب النشاط', actorId: user.id, eventId: removeEventId });
     // R4-D418: الحذف قبل الإشعار قطع المرآة — صاحب النشاط يعرف
     // إزالة عضو فريقه صراحةً لو الفاعل أدمن/مدير موظف مش هو.
     if (_f32v?.ownerId && _f32v.ownerId !== user.id && _f32v.ownerId !== m.userId) {
       const _rmUser = await this.users.findOne({ where: { id: m.userId } });
       await this.notify(_f32v.ownerId, 'team', 'اتشال عضو من فريق نشاطك',
         `اتشال «${_rmUser?.fullName ?? 'عضو الفريق'}» من فريق نشاط «${_f32v.nameAr}»`,
-        { vendorId, merchantName: _f32v.nameAr, teamMemberId: memberId, actorId: user.id });
+        { vendorId, merchantName: _f32v.nameAr, teamMemberId: memberId, actorId: user.id, eventId: removeEventId });
     }
     return { deleted: true };
   }
