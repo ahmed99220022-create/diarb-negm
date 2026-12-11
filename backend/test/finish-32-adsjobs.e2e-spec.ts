@@ -84,12 +84,15 @@ async function seededRestaurant() {
   return { vendorId: vendor.id as string, productId: prod.id as string, price: Number(prod.price) };
 }
 
+// Server dates are Cairo days; jest may run in UTC (22:00-24:00 UTC is
+// already tomorrow in Cairo), so anchor on the Africa/Cairo date.
 function addDays(d: Date, n: number) {
-  const c = new Date(d);
-  c.setDate(c.getDate() + n);
+  const cairoDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(d);
+  const c = new Date(`${cairoDay}T00:00:00Z`);
+  c.setUTCDate(c.getUTCDate() + n);
   return c.toISOString().slice(0, 10);
 }
-const todayStr = () => new Date().toISOString().slice(0, 10);
+const todayStr = () => addDays(new Date(), 0);
 
 let rcptSeq = 0;
 const rcpt = (p: string) => `${p}-F32-${Date.now().toString(36)}-${rcptSeq++}`;
