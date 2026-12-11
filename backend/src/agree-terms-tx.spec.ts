@@ -67,7 +67,20 @@ function makeService(opts: { tryLocked: boolean; vendor: any }) {
     },
     transaction: async (fn: any) => fn(mgr),
   };
-  svc.ds = { transaction: async (fn: any) => fn(mgr) };
+  // R4-D440 freeze regression: reading through the DataSource (a
+  // second pool connection) while the transaction holds its own is
+  // exactly what re-broke the 12-burst after commission-late-freeze
+  // (the frozen-notification check in notify used this.ds). Record
+  // any such escape — the suppression check swallows errors, so a
+  // throwing trap alone would pass silently; the winner case asserts
+  // no 'ds-repo:' entry was recorded.
+  svc.ds = {
+    transaction: async (fn: any) => fn(mgr),
+    getRepository: (entity: any) => {
+      used.push(`ds-repo:${entity?.name}`);
+      throw new Error(`DataSource repository ${entity?.name} used — second connection`);
+    },
+  };
   const trap = (name: string) => new Proxy({}, {
     get: () => { throw new Error(`default repository ${name} used — second connection`); },
   });
@@ -93,6 +106,11 @@ describe('R4-D440 agree-terms single-connection + cross-process loser', () => {
     expect(used).toContain('try-lock');
     expect(used).not.toContain('blocking-lock');
     expect(used.some((u) => u.startsWith('repo:'))).toBe(true);
+    // Freeze-regression guard: notify's frozen-suppression check
+    // (vendor_terms_agreed carries a vendorId and is not a
+    // freeze-allowed type, so it really queries) must read through
+    // mgr, never the DataSource/pool.
+    expect(used.some((u) => u.startsWith('ds-repo:'))).toBe(false);
   });
 
   it('cross-process loser: try-lock failed, winner already agreed — Arabic 409, no bell', async () => {

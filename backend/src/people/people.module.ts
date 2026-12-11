@@ -7293,7 +7293,11 @@ export class PeopleService {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
     // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل،
     // وإشعاراته كعميل عادي توصل عادي.
-    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
+    // R4-D440: داخل معاملة الشروط الفحص على mgr المعاملة نفسه —
+    // على this.ds كان بيطلب اتصال pool ثانيًا والمعاملة محتفظة
+    // باتصالها، فدفعة 12 موافقة تجمد ذاتيًا (pool max 10) واللي
+    // في الطابور يرجع 500 بعد connectionTimeout.
+    if (await shouldSuppressFrozenNotification(tx ? tx.mgr : this.ds, userId, type, data)) return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
