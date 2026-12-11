@@ -92,6 +92,10 @@ import {
   bookingCommissionEligible, commissionSnapshotFor,
   isRentalCarsKind, isNoPaymentCarsVendor,
 } from '../commission';
+import {
+  ACTIVITY_FROZEN_MESSAGE_AR, ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR,
+  isActivityFrozen, shouldSuppressFrozenNotification,
+} from '../commission-freeze';
 // دوال سعة الحجوزات النقية (ملف منفصل — شوف booking-capacity.ts).
 import {
   minutesOf, BOOKING_HOLD_MS, isStaleAwaitingBooking,
@@ -1634,6 +1638,10 @@ export class CommerceService {
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل،
+    // وإشعاراته كعميل عادي توصل عادي.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     // F32 RTL: isolate LTR tokens (order/refund/booking codes, phones,
     // emails) inside the Arabic notice so the bell renders them in order.
     titleAr = isolateLtrAr(titleAr);
@@ -2787,6 +2795,8 @@ export class CommerceService {
       if (prior) return this.getOrder(prior.id, user);
     }
     if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): لا استقبال طلبات/حجوزات جديدة.
+    if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
     if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
@@ -3798,6 +3808,11 @@ export class CommerceService {
     if (statusActorKind === 'team' && status === 'cancelled'
       && !(await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))) {
       throw new ForbiddenException('تعديل الطلب ده لصاحب النشاط بس');
+    }
+    // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — التاجر وفريقه
+    // ما يغيّروش حالة طلبات وقت التجميد؛ المالك مستثنى.
+    if (statusActorKind !== 'admin' && isActivityFrozen(v)) {
+      throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
     if (!status || typeof status !== 'string') {
       throw new BadRequestException('الحالة إجبارية');
@@ -8536,6 +8551,8 @@ export class CommerceService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('النشاط ده مش بتاعك');
+    // تجميد النشاط (أحمد 2026-12-11): لا رفع موارد جديدة وقت التجميد.
+    if (user.role !== 'admin' && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // الجديد لا ينشئ موردًا قابلًا للحجز قبل تأكيد دفع أول اشتراك —
     // المالك مستثنى.
@@ -8621,6 +8638,8 @@ export class CommerceService {
     if (!r) throw new NotFoundException('المورد غير موجود');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('المورد ده مش بتاعك');
+    // تجميد النشاط (أحمد 2026-12-11): لا تعديل مورد ولا سعره وقت التجميد.
+    if (user.role !== 'admin' && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل مورد لقسم تاني مرفوض.
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
@@ -9208,6 +9227,8 @@ export class CommerceService {
     // a suspended or not-yet-approved vendor takes no viewing
     // requests (and no meeting appointments) either.
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): لا استقبال طلبات/حجوزات جديدة.
+    if (isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (v.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
@@ -9840,6 +9861,8 @@ export class CommerceService {
     // all — a pending (or suspended) vendor's resource could be
     // booked. Checkout is approved-vendors only.
     if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): لا استقبال طلبات/حجوزات جديدة.
+    if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
     // cannot pay ONLINE, so he cannot book a vendor whose policy needs
@@ -10300,6 +10323,8 @@ export class CommerceService {
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
     if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): لا استقبال طلبات/حجوزات جديدة.
+    if (isActivityFrozen(vendor)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     // Fix round 23 (X3): a PENDING vendor takes no service bookings
     // either — checkout is approved-vendors only.
     if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');

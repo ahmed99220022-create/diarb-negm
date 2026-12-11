@@ -20,7 +20,12 @@ import {
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
   CommissionStatement, VendorTeamMember, VendorTeamInvitation, BookableResource,
+  RoleEntity, Employee,
 } from '../entities';
+import {
+  COMMISSION_CONTACT_PERMISSION, commissionStatementDueOn,
+  isCommissionStatementLate, extendedDueOn, shouldSuppressFrozenNotification,
+} from '../commission-freeze';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
@@ -5505,6 +5510,10 @@ export class PeopleService {
         st = fresh;
       }
     }
+    // فك التجميد عند الدفع (أحمد 2026-12-11): كل مسارات دفع
+    // العمولة المؤكدة (إيصال/كاش) تعدي من هنا، فالفك التلقائي
+    // هنا يغطيها كلها. فشله لا يلغي الدفعة المسجلة خلاص.
+    try { await this.maybeUnfreezeAfterCommissionPayment(vendorId); } catch { /* الدفعة اتسجلت — الفك اليدوي موجود */ }
     return applied;
   }
 
@@ -5688,7 +5697,17 @@ export class PeopleService {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
-    return this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const rows = await this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    // مهلة كل كشف وحالة تأخره (أحمد 2026-12-11) — الواجهة تعرض
+    // «المهلة لحد كذا» وزر التمديد/التجميد على أساسها.
+    const today = dayStr(new Date())!;
+    return rows.map((st) => ({
+      ...st,
+      dueOn: commissionStatementDueOn(dayStr(st.createdAt)!, st.extendedUntil),
+      late: st.status !== 'paid'
+        && isCommissionStatementLate(today, dayStr(st.createdAt)!, st.extendedUntil),
+      activityFrozen: !!v.activityFrozen,
+    }));
   }
 
   /** المفوَّض لقرارات مدفوعات التجار (تصعيد تأخير العمولة): يحدده
@@ -5730,12 +5749,49 @@ export class PeopleService {
     return d.userId;
   }
 
-  /** سويب تذكيرات/تصعيد تأخير العمولة (الحالة ج): يُستدعى من المهمة
-   *  اليومية كل يوم، ومن زر المالك اليدوي (يقبل تاريخًا صريحًا
-   *  للاختبار والتشغيل اليدوي — افتراضيًا اليوم). لكل كشف معلّق:
-   *  - عمره ≤ 7 أيام: تذكير يومي واحد للتاجر (بلا تكرار في اليوم).
-   *  - عمره > 7 أيام ولم يُصعَّد بعد: إشعار واحد للمالك/المفوَّض
-   *    (قرار بشري — بلا إيقاف ولا بوابة)، ويُعلَّم escalatedAt.
+  /** الموظفون أصحاب صلاحية التواصل مع التاجر وفريقه لمطالبتهم
+   *  بالعمولة (أحمد 2026-12-11): كل مستخدم نشط دوره المخصص يحمل
+   *  subscriptions.manage (وسجل موظفه نشط إن وُجد — نفس قاعدة
+   *  effectivePermissions: الموقوف/المنتهي صلاحياته واقفة)، زائد
+   *  المفوَّض المضبوط من اللوحة. المالكون برّه القائمة (بيوصلهم
+   *  إشعارهم بصفتهم أحمد)، وصاحب النشاط نفسه برّه (مايطالبش نفسه). */
+  private async commissionContactEmployeeIds(excludeUserId?: string): Promise<string[]> {
+    const ids = new Set<string>();
+    const roles = await this.ds.getRepository(RoleEntity).find();
+    const roleIds = roles
+      .filter((r) => Array.isArray(r.permissions)
+        && r.permissions.includes(COMMISSION_CONTACT_PERMISSION))
+      .map((r) => r.id);
+    if (roleIds.length) {
+      const holders = await this.users.find({
+        where: { customRoleId: In(roleIds), status: 'active' },
+      });
+      for (const u of holders) {
+        if (u.role === 'admin') continue;
+        const emp = await this.ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+        if (emp && emp.accountStatus !== 'active') continue;
+        ids.add(u.id);
+      }
+    }
+    const delegate = await this.commissionEscalationTarget();
+    if (delegate) {
+      const du = await this.users.findOne({ where: { id: delegate } });
+      if (du && du.role !== 'admin') ids.add(delegate);
+    }
+    if (excludeUserId) ids.delete(excludeUserId);
+    return [...ids];
+  }
+
+  /** سويب تذكيرات/تصعيد تأخير العمولة (الحالة ج + قاعدة أحمد
+   *  2026-12-11): يُستدعى من المهمة اليومية كل يوم، ومن زر المالك
+   *  اليدوي (يقبل تاريخًا صريحًا للاختبار والتشغيل اليدوي —
+   *  افتراضيًا اليوم). لكل كشف معلّق:
+   *  - لسه في المهلة (أسبوع بعد الكشف، أو لحد extendedUntil بعد
+   *    تمديد): تذكير يومي واحد للتاجر (بلا تكرار في اليوم).
+   *  - عدّى المهلة ولم يُصعَّد بعد: إشعار تأخر لأحمد (المالكون)
+   *    وللموظف صاحب صلاحية التواصل مع التاجر وفريقه معًا
+   *    لمطالبتهم بالعمولة، ويُعلَّم escalatedAt. لا تجميد تلقائي —
+   *    التجميد بزر أحمد/صاحب الصلاحية بس.
    *  الكشف «المعلّق» هنا = المتبقي منه > 0 (pending أو partial). */
   async runCommissionReminderSweep(todayStr?: string) {
     // R3-D129 — concurrent sweeps (daily job + owner button) both
@@ -5761,8 +5817,12 @@ export class PeopleService {
       const v = await this.vendors.findOne({ where: { id: st.vendorId } });
       if (!v) { skipped++; continue; }
       const createdDay = dayStr(st.createdAt)!;
-      const ageDays = calendarDayDiff(createdDay, today); // R4-D426: عمر تقويمي، لا مللي ثانية عبر DST
-      if (ageDays <= 7) {
+      // مهلة الكشف: أسبوع بعد الإنشاء، أو المهلة الممدودة
+      // (extendedUntil) لو أحمد/صاحب الصلاحية مدّد — التأخر يبدأ
+      // من اليوم اللي بعد آخر يوم مهلة (أحمد 2026-12-11).
+      const dueOn = commissionStatementDueOn(createdDay, st.extendedUntil);
+      const late = isCommissionStatementLate(today, createdDay, st.extendedUntil);
+      if (!late) {
         // تذكير يومي واحد لكل كشف (بلا تكرار في اليوم نفسه).
         const recent = await this.notifications.createQueryBuilder('n')
           .where('n."userId" = :userId', { userId: v.ownerId })
@@ -5780,8 +5840,8 @@ export class PeopleService {
            RETURNING id`, [st.id, today]);
         if (!claimedRows?.length) { skipped++; continue; }
         await this.notify(v.ownerId, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
-          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء أسبوع التذكير.`,
-          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
+          `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه — ادفعها وأرسل الإيصال من تبويب «العمولة» قبل انتهاء مهلتك (${dueOn}).`,
+          { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, dueOn, senderName: 'مالك المنصة' });
         await this.notifyTeamPaymentsView(v, 'commission_due_reminder', `تذكير: عمولة شهر ${st.period} مستحقة`,
           `عمولة نشاط «${v.nameAr}» عن شهر ${st.period} لسه مستحقة: ${remaining} جنيه.`,
           { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, senderName: 'مالك المنصة' });
@@ -5797,24 +5857,21 @@ export class PeopleService {
            RETURNING id`, [st.id]);
         if (!escRows?.length) { skipped++; continue; }
         st.escalatedAt = new Date();
-        // التصعيد: إشعار واحد للمالك أو المفوَّض — قرار بشري.
-        const target = await this.commissionEscalationTarget();
-        const daysLate = ageDays - 7;
-        if (target) {
-          await this.notify(target, 'commission_late_escalation', `تأخير عمولة — قرار مطلوب منك`,
-            `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
-            { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
-        } else {
-          await this.notifyAdmins('commission_late_escalation', `تأخير عمولة — قرار مطلوب`,
-            `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} بعد أسبوع التذكير عن دفع عمولة شهر ${st.period} (${remaining} جنيه) — راجع أمره واتخذ قرارك (التصعيد إشعار فقط — لا إيقاف تلقائي).`,
-            { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, senderName: 'مالك المنصة' });
+        // تأخر العمولة (أحمد 2026-12-11): إشعار لأحمد (المالكون)
+        // وللموظف صاحب صلاحية التواصل مع التاجر وفريقه معًا
+        // لمطالبتهم بالعمولة — مش واحد بدل التاني. الموظف يقدر
+        // يمدد المهلة أو يجمّد النشاط من لوحته؛ لا تجميد تلقائي.
+        const employeeIds = await this.commissionContactEmployeeIds(v.ownerId);
+        const daysLate = calendarDayDiff(dueOn, today);
+        const lateBody = `تاجر نشاط «${v.nameAr}» تأخر ${daysLate} ${daysLate === 1 ? 'يوم' : 'أيام'} عن دفع عمولة شهر ${st.period} (${remaining} جنيه) بعد انتهاء مهلته (${dueOn}) — تواصل مع التاجر وفريقه وطالبه بالعمولة، أو مدّد مهلته، أو جمّد النشاط من زر «تجميد النشاط».`;
+        const lateData = { vendorId: v.id, statementId: st.id, period: st.period, amount: remaining, daysLate, dueOn, senderName: 'مالك المنصة' };
+        await this.notifyAdmins('commission_late_escalation', `تأخير عمولة — مطالبة مطلوبة`, lateBody, lateData);
+        for (const employeeId of employeeIds) {
+          await this.notify(employeeId, 'commission_late_escalation', `تأخير عمولة — طالب التاجر وفريقه`, lateBody, lateData);
         }
-        // R4-D419 دلتا: لا نسخة تصعيد للتاجر المتأخر ولا لفريقه
-        // المالي — وصول نسخة لهما قرار تحصيل لأحمد (بند 22) غير
-        // محسوم؛ التصعيد للمفوَّض/المالك بس لحد ما يقرر مكتوبًا.
         await this.audit.save(this.audit.create({
-          actorId: target ?? undefined, action: 'commission.late_escalated', resourceType: 'commission_statement',
-          resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, escalatedTo: target ?? 'owner' },
+          action: 'commission.late_escalated', resourceType: 'commission_statement',
+          resourceId: st.id, resourceName: v.nameAr, details: { vendorId: v.id, period: st.period, amount: remaining, daysLate, dueOn, escalatedTo: 'owner+commission-contact-employees', employeeIds },
         }));
         escalated++;
         escalatedStatements.push(st.id);
@@ -5823,6 +5880,148 @@ export class PeopleService {
       }
     }
     return { date: today, reminded, escalated, skipped, remindedStatements, escalatedStatements };
+  }
+
+  /** تمديد مهلة تاجر متأخر/مستحق العمولة (أحمد 2026-12-11): أحمد
+   *  أو الموظف صاحب صلاحية التواصل (subscriptions.manage) يمدد —
+   *  {days: 1..90} تُضاف لآخر مهلة قائمة (أو لليوم لو عدّت)، أو
+   *  {until: 'YYYY-MM-DD'} تاريخ صريح بعد المهلة الحالية. التمديد
+   *  يسري على كل كشوف التاجر المفتوحة (أو كشف بعينه بـstatementId)،
+   *  ويصفّر escalatedAt فيتصعّد التأخر من جديد لو عدّت المهلة
+   *  الجديدة بلا دفع. التاجر وفريقه المالي يصلهم إشعار بالمهلة
+   *  الجديدة. التمديد لا يفك تجميدًا قائمًا — الفك بالدفع أو يدويًا. */
+  async extendCommissionDeadline(
+    actor: AuthedUser, vendorId: string,
+    dto: { days?: unknown; until?: unknown; statementId?: string },
+  ) {
+    await this.assertOwner(actor, COMMISSION_CONTACT_PERMISSION);
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    const today = dayStr(new Date())!;
+    let open = await this.commissionStatements.find({
+      where: { vendorId, status: In(['pending', 'partial']) },
+      order: { createdAt: 'ASC' },
+    });
+    open = open.filter((st) => round2(Number(st.amount) - Number(st.paidAmount)) > 0.009);
+    if (dto?.statementId) {
+      if (!UUID_RE.test(dto.statementId)) throw new NotFoundException('كشف العمولة غير موجود');
+      open = open.filter((st) => st.id === dto.statementId);
+      if (!open.length) throw new NotFoundException('كشف العمولة غير موجود أو مسدد خلاص');
+    }
+    if (!open.length) {
+      throw new BadRequestException('مفيش عمولة مفتوحة على النشاط ده عشان تتمدد مهلتها');
+    }
+    const extended: { statementId: string; period: string; dueOn: string }[] = [];
+    for (const st of open) {
+      const currentDueOn = commissionStatementDueOn(dayStr(st.createdAt)!, st.extendedUntil);
+      const dueOn = extendedDueOn({ today, currentDueOn, days: dto?.days, until: dto?.until });
+      if (!dueOn) {
+        throw new BadRequestException('حدد التمديد بأيام (من 1 لـ90) أو بتاريخ مهلة جديد بعد المهلة الحالية');
+      }
+      st.extendedUntil = dueOn;
+      st.extendedById = actor.id;
+      st.escalatedAt = null;
+      await this.commissionStatements.save(st);
+      extended.push({ statementId: st.id, period: st.period, dueOn });
+    }
+    const lastDueOn = extended.map((e) => e.dueOn).sort().slice(-1)[0];
+    await this.audit.save(this.audit.create({
+      actorId: actor.id, action: 'commission.deadline_extended', resourceType: 'vendor',
+      resourceId: v.id, resourceName: v.nameAr,
+      details: { vendorId: v.id, extended, dueOn: lastDueOn },
+    }));
+    await this.notify(v.ownerId, 'commission_extension', 'اتمددت مهلة دفع العمولة',
+      `اتمددت مهلة دفع عمولة نشاط «${v.nameAr}» لحد ${lastDueOn} — ادفع المستحقات وأرسل الإيصال من تبويب «العمولة» قبل التاريخ ده.`,
+      { vendorId: v.id, dueOn: lastDueOn, senderName: 'مالك المنصة' });
+    await this.notifyTeamPaymentsView(v, 'commission_extension', 'اتمددت مهلة دفع عمولة نشاطكم',
+      `اتمددت مهلة دفع عمولة نشاط «${v.nameAr}» لحد ${lastDueOn}.`,
+      { vendorId: v.id, dueOn: lastDueOn, senderName: 'مالك المنصة' });
+    return { vendorId: v.id, dueOn: lastDueOn, extended };
+  }
+
+  /** إشعار التاجر وفريقه كله (مش المالي بس) بالتجميد/فكه — الفريق
+   *  كله قراءة فقط وقت التجميد فلازم الكل يعرف. */
+  private async notifyVendorAndTeam(
+    v: Vendor, type: string, titleAr: string, bodyAr: string,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    await this.notify(v.ownerId, type, titleAr, bodyAr, { ...data, vendorId: v.id, senderName: 'مالك المنصة' });
+    const rows = await this.team.find({ where: { vendorId: v.id, status: 'active' } });
+    for (const row of rows) {
+      if (row.userId === v.ownerId) continue;
+      await this.notify(row.userId, type, titleAr, bodyAr, { ...data, vendorId: v.id, senderName: 'مالك المنصة' });
+    }
+  }
+
+  /** زر «تجميد النشاط» / فكه (أحمد 2026-12-11): أحمد أو صاحب
+   *  صلاحية subscriptions.manage. التجميد: التاجر وفريقه قراءة فقط
+   *  (تقارير ومنتجات) — لا رفع ولا تغيير سعر ولا استقبال طلبات ولا
+   *  إشعارات نشاط؛ يدفعوا المستحقات ويتمتعوا بصلاحيات العميل
+   *  العادي بس (الحارس في catalog/commerce/ops + كتم الإشعارات في
+   *  notify كل وحدة). الفك اليدوي بنفس الزر، والتلقائي عند سداد
+   *  كل الكشوف المفتوحة (maybeUnfreezeAfterCommissionPayment). */
+  async setVendorActivityFrozen(
+    actor: AuthedUser, vendorId: string,
+    dto: { frozen?: unknown; reason?: unknown },
+  ) {
+    await this.assertOwner(actor, COMMISSION_CONTACT_PERMISSION);
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    if (typeof dto?.frozen !== 'boolean') {
+      throw new BadRequestException('حدد: تجميد النشاط ولا فك تجميده؟');
+    }
+    return this.applyActivityFrozen(v, dto.frozen, actor.id,
+      typeof dto.reason === 'string' ? dto.reason.trim().slice(0, 255) : null);
+  }
+
+  /** تطبيق التجميد/الفك نفسه (يدوي من الزر أو تلقائي عند الدفع):
+   *  حالة واحدة على صف التاجر + تدقيق + إشعار للتاجر وفريقه.
+   *  تكرار نفس الحالة بلا أثر (idempotent) وبلا إشعار مكرر. */
+  private async applyActivityFrozen(
+    v: Vendor, frozen: boolean, actorId: string | null, reason: string | null,
+  ) {
+    if (!!v.activityFrozen === frozen) {
+      return { vendorId: v.id, activityFrozen: frozen, changed: false };
+    }
+    v.activityFrozen = frozen;
+    v.frozenAt = frozen ? new Date() : null;
+    v.frozenById = frozen ? actorId : null;
+    v.freezeReason = frozen ? reason : null;
+    await this.vendors.save(v);
+    await this.audit.save(this.audit.create({
+      actorId: actorId ?? undefined,
+      action: frozen ? 'vendor.activity_frozen' : 'vendor.activity_unfrozen',
+      resourceType: 'vendor', resourceId: v.id, resourceName: v.nameAr,
+      details: { vendorId: v.id, reason: reason ?? null, automatic: actorId === null },
+    }));
+    if (frozen) {
+      await this.notifyVendorAndTeam(v, 'activity_frozen', 'اتجمّد نشاطك مؤقتًا',
+        `نشاط «${v.nameAr}» اتجمّد مؤقتًا لتأخر سداد العمولة — تقدر تشوف تقاريرك ومنتجاتك وتدفع المستحقات بس، ومفيش رفع منتجات ولا تغيير أسعار ولا استقبال طلبات لحد ما تسدد. بعد السداد يرجع النشاط يشتغل على طول.`,
+        { reason: reason ?? null });
+    } else {
+      await this.notifyVendorAndTeam(v, 'activity_unfrozen', 'اتفك تجميد نشاطك',
+        `اتفك تجميد نشاط «${v.nameAr}» ورجع يشتغل بصلاحياته كاملة — تقدر ترفع منتجات وتغيّر أسعار وتستقبل طلبات من جديد.`,
+        {});
+    }
+    return { vendorId: v.id, activityFrozen: frozen, changed: true };
+  }
+
+  /** فك التجميد عند الدفع (أحمد 2026-12-11): بعد كل دفعة عمولة
+   *  مؤكدة، لو النشاط مجمّد ومفيش كشف عمولة مفتوح عليه متبقي،
+   *  يتفك التجميد تلقائيًا ويصل التاجر وفريقه إشعار الفك. */
+  async maybeUnfreezeAfterCommissionPayment(vendorId: string): Promise<boolean> {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v || !v.activityFrozen) return false;
+    const open = await this.commissionStatements.find({
+      where: { vendorId, status: In(['pending', 'partial']) },
+    });
+    const remaining = open.reduce(
+      (a, st) => a + Math.max(0, round2(Number(st.amount) - Number(st.paidAmount))), 0);
+    if (remaining > 0.009) return false;
+    const r = await this.applyActivityFrozen(v, false, null, null);
+    return r.changed;
   }
 
   // ---- R35 (D-1) — subscription payment: merchant -> Ahmed, real path ----
@@ -7074,6 +7273,10 @@ export class PeopleService {
   /** R35 (S11-D-06) — owner notifications for subscription money
    *  events. Same notify/notifyAdmins pattern as commerce/ops. */
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, tx?: TermsTx) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل،
+    // وإشعاراته كعميل عادي توصل عادي.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -7623,6 +7826,23 @@ export class SubscriptionsController {
     @CurrentUser() u: AuthedUser, @Body() b: { userId?: string | null }) {
     return this.svc.setCommissionEscalationDelegate(u, b ?? {});
   }
+  /** تمديد مهلة عمولة تاجر (أحمد 2026-12-11): أحمد أو صاحب
+   *  صلاحية التواصل مع التاجر وفريقه (subscriptions.manage).
+   *  {days} أو {until}، وstatementId اختياري لكشف بعينه. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/commission-extend') commissionExtend(
+    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { days?: unknown; until?: unknown; statementId?: string }) {
+    return this.svc.extendCommissionDeadline(u, id, b ?? {});
+  }
+  /** زر «تجميد النشاط» / فكه (أحمد 2026-12-11): {frozen: boolean,
+   *  reason?} — أحمد أو صاحب صلاحية subscriptions.manage. */
+  @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
+  @Post('vendor/:vendorId/freeze') vendorFreeze(
+    @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
+    @Body() b: { frozen?: unknown; reason?: unknown }) {
+    return this.svc.setVendorActivityFrozen(u, id, b ?? {});
+  }
   /** Fix round 10 (board D-01) — ONE call for the whole owner panel
    *  instead of 42 parallel per-vendor calls (see
    *  vendorSubscriptionViews): GET /subscriptions/batch?vendorIds=id1,id2,...
@@ -7892,6 +8112,7 @@ export class NotificationsController {
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
     DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment, CommissionStatement, VendorTeamMember, VendorTeamInvitation,
+    RoleEntity, Employee,
   ])],
   providers: [PeopleService, SubscriptionSchedulerService],
   controllers: [AddressesController, CouriersController, VendorTeamInvitationsController, MyTeamInvitationsController, VendorDeliveryCompanyController, DeliveryCompaniesController, DeliveryCompanyAdminController, SubscriptionsController, JoinRequestsController, NotificationsController],

@@ -62,6 +62,7 @@ import { pickAllowed } from '../update-whitelist';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
+import { ACTIVITY_FROZEN_MESSAGE_AR, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
@@ -630,6 +631,9 @@ async function enrichVendor(
     // panel can show WHY a business is off (owner-switched-off vs
     // suspended for non-payment).
     manuallySuspended: (v as Vendor).manuallySuspended ?? false,
+    // تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): علم حالة زي
+    // manuallySuspended — الواجهة تعرض شارة «مجمّد» وزر التجميد/الفك.
+    activityFrozen: !!(v as Vendor).activityFrozen,
     // R35 (S12-D-03): whether the owner explicitly set this vendor's
     // commission (any value incl. 0%) — the frontend's effective-rate
     // fallback needs it to tell an approved 0% from "never set". A
@@ -890,6 +894,9 @@ export class CatalogService {
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;
@@ -2850,6 +2857,9 @@ export class CatalogService {
     // تاجر (403) — البوابة قبل فحص الإيقاف عشان الرسالة تبقى واضحة.
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — لا رفع منتجات
+    // (إنشاء/استيراد) للتاجر وفريقه؛ المالك مستثنى.
+    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): منتج التاجر في قسمه بس.
     if (dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يكون في قسم نشاطك — التاجر قسم واحد بس');
@@ -2931,6 +2941,9 @@ export class CatalogService {
     }
     if (!isAdmin) await this.people.assertFirstSubscriptionPaid(vendorId);
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — لا رفع منتجات
+    // (إنشاء/استيراد) للتاجر وفريقه؛ المالك مستثنى.
+    if (!isAdmin && isActivityFrozen(v)) throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
     if (isNoProductPublishCategorySlug(cat?.slug)) {
       throw new BadRequestException('لا يمكن نشر منتجات في هذا القسم — القسم الحكومي والأخبار دليل وقراءة فقط');
@@ -3123,6 +3136,12 @@ export class CatalogService {
     }
     // Fix round 18 (B-05, OBS-2): no edits on a suspended vendor's stock.
     if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    // تجميد النشاط (أحمد 2026-12-11): لا تعديل منتج ولا خفض/تغيير
+    // سعر للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
+    if (isActivityFrozen(v)) {
+      const actor = await this.users.findOne({ where: { id: ownerId } });
+      if (!actor || actor.role !== 'admin') throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+    }
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل منتج لقسم تاني مرفوض.
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المنتج لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
@@ -3197,6 +3216,12 @@ export class CatalogService {
         && !(await this.teamHasProductPerm(ownerId, v.id, 'products.delete'))) {
         throw new ForbiddenException('المنتج ده مش بتاعك');
       }
+    }
+    // تجميد النشاط (أحمد 2026-12-11): قراءة فقط — لا حذف منتج
+    // للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
+    if (isActivityFrozen(v)) {
+      const actor = await this.users.findOne({ where: { id: ownerId } });
+      if (!actor || actor.role !== 'admin') throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
     }
     await this.products.remove(p);
     // R64 Path A (D19) — صورة المنتج في الدلو تُحذف مع المنتج

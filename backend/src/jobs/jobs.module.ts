@@ -20,6 +20,7 @@ import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normaliz
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
+import { shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -141,6 +142,9 @@ export class JobsService {
    *  application, a new job post, or a seeker profile never reached
    *  the owner's bell. Same notify/notifyAdmins pattern as commerce. */
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
+    // التاجر المجمّد وفريقه — المستحقات والتجميد/فكه بس اللي توصل.
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
     // FINISH-LINE (notifications-audit — fill-test sender labels):
     // derive the bell's «من:» sender once, from data the call sites
     // already carry: a notice TO the customer is FROM the merchant;

@@ -399,8 +399,11 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // الأنماط الحرفية + بذور/تعدادات القوالب الثمانية — منها
     // أكواد قالبَي this.log الستة التي أغفلها عدّ دلتا2 (217)
     // + 8 أكواد backup.* الملتقطة بالأنماط الحرفية (النسخة
-    // الاحتياطية، 2026-12-11) = 231.
-    expect(codes.size).toBe(231);
+    // الاحتياطية، 2026-12-11) = 231
+    // + 3 أكواد تأخر العمولة/تجميد النشاط (أحمد 2026-12-11:
+    // commission.deadline_extended + vendor.activity_frozen/
+    // activity_unfrozen) = 234.
+    expect(codes.size).toBe(234);
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);

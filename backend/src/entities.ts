@@ -647,6 +647,19 @@ export class Vendor {
    *  toggles it back on. A real approval (status 'approved') clears it.
    *  Added by synchronize (default false for all pre-existing rows). */
   @Column({ default: false }) manuallySuspended!: boolean;
+  /** تجميد النشاط لتأخر العمولة (أحمد 2026-12-11): زر «تجميد
+   *  النشاط» عند أحمد/صاحب صلاحية subscriptions.manage — التاجر
+   *  وفريقه قراءة فقط (تقارير ومنتجات)، لا رفع ولا تغيير سعر ولا
+   *  استقبال طلبات ولا إشعارات نشاط؛ يدفعوا المستحقات ويتمتعوا
+   *  بصلاحيات العميل العادي بس. فك التجميد عند سداد كل الكشوف
+   *  المفتوحة أو يدويًا بنفس الزر. مختلف عن الإيقاف (status/
+   *  manuallySuspended): النشاط يفضل معتمَدًا وظاهرًا، والكتابة
+   *  بس هي المقفولة. Added by synchronize (false للصفوف القديمة). */
+  @Column({ default: false }) activityFrozen!: boolean;
+  /** لحظة التجميد ومن جمّد وسببه (null = مش مجمّد). */
+  @Column({ type: 'timestamptz', nullable: true }) frozenAt?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) frozenById?: string | null;
+  @Column({ type: 'varchar', nullable: true }) freezeReason?: string | null;
   // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09) — أُلغي
   // 2026-12-10 وحلّ محله تدفق اعتماد/تفعيل التاجر تحت: مفيش سماح
   // نشر قبل التفعيل. العمود باقي للتوافق مع الصفوف القديمة بس،
@@ -3146,6 +3159,15 @@ export class CommissionStatement {
    *  مطالبة ذرّية عليه تمنع تذكيرين في اليوم نفسه تحت التزامن.
    *  يُنشئه synchronize؛ وهجرة SQL للتشغيل الحي. */
   @Column({ type: 'varchar', length: 10, nullable: true }) lastRemindedOn?: string | null;
+  /** تمديد مهلة التاجر (أحمد 2026-12-11): آخر يوم مهلة بعد التمديد
+   *  ('YYYY-MM-DD') — أحمد أو صاحب صلاحية subscriptions.manage
+   *  يمدد، فالتأخر/التصعيد يتحسب من اليوم ده بدل أسبوع الكشف،
+   *  ويتصفّر escalatedAt عشان يتصعّد من جديد لو عدّت المهلة
+   *  الجديدة بلا دفع. null = المهلة الأصلية (أسبوع بعد الكشف).
+   *  يُنشئه synchronize؛ وهجرة SQL للتشغيل الحي. */
+  @Column({ type: 'varchar', length: 10, nullable: true }) extendedUntil?: string | null;
+  /** من مدّد المهلة آخر مرة (users.id) — للتدقيق والعرض. */
+  @Column({ type: 'varchar', nullable: true }) extendedById?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
