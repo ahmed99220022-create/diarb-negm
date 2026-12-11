@@ -14,7 +14,7 @@ import { prepareNotification, roleAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
-import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsNumber, IsInt, IsArray, IsIn, IsDateString, IsBoolean, Min, Max, ArrayMaxSize, MaxLength } from 'class-validator';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import {
@@ -42,6 +42,7 @@ import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-noti
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
+import { assertMoneyCap, assertNumericCap, assertPasswordByteCap } from '../input-limits';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
 import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
@@ -103,8 +104,8 @@ function hourNum(t: string | null | undefined): number | null {
   return h + (Number.isNaN(m) ? 0 : m) / 60;
 }// ---------------- DTOs ----------------
 export class CreateDocDto {
-  @IsString() docType!: string;
-  @IsOptional() @IsString() fileUrl?: string;
+  @IsString() @MaxLength(255) docType!: string;
+  @IsOptional() @IsString() @MaxLength(2048) fileUrl?: string;
 }
 export class GrantBadgeDto {
   @IsString() @IsIn(['verified', 'trusted', 'premium_partner']) status!: BadgeStatus;
@@ -116,19 +117,19 @@ export class GrantBadgeDto {
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01). */
 export class SetRecruiterDto {
   /** Employee.id أو null/غياب = «مباشر / مفيش موظف». */
-  @IsOptional() @IsString() employeeId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) employeeId?: string | null;
 }
 export class SetCommissionRateDto {
   @IsNumber() @Min(0) @Max(100) ratePercent!: number;
 }
 export class MarkCommissionPaidDto {
-  @IsString() from!: string;
-  @IsString() to!: string;
+  @IsString() @MaxLength(64) from!: string;
+  @IsString() @MaxLength(64) to!: string;
 }
 export class ViolationDto {
-  @IsString() reason!: string;
+  @IsString() @MaxLength(2000) reason!: string;
   @IsOptional() @IsIn(['minor', 'major', 'critical']) severity?: 'minor' | 'major' | 'critical';
-  @IsOptional() @IsString() ticketId?: string;
+  @IsOptional() @IsString() @MaxLength(128) ticketId?: string;
 }
 export class CreateTicketDto {
   /** Fix round 6, I4 — the Help Center form sends aliases the old DTO
@@ -137,43 +138,43 @@ export class CreateTicketDto {
    *  'suggestion', 'inquiry'), and booking/order CODES (BK-... /
    *  DN-...) the user typed in. All are accepted and normalised in
    *  createTicket; `type` defaults to 'other' when omitted. */
-  @IsOptional() @IsString() type?: string;
+  @IsOptional() @IsString() @MaxLength(255) type?: string;
   /** R47 (a) — the user's own category: 'complaint' | 'suggestion' |
    *  'inquiry'. Persisted on the ticket so the creator's «تذاكري» and the
    *  admin «الدعم» list agree. When omitted, a type synonym that IS a
    *  category word ('complaint'/'suggestion'/'inquiry') is used as the
    *  category (see createTicket); anything else leaves it null. */
   @IsOptional() @IsIn(['complaint', 'suggestion', 'inquiry']) category?: string;
-  @IsOptional() @IsString() orderId?: string;
-  @IsOptional() @IsString() orderNumber?: string;
-  @IsOptional() @IsString() bookingId?: string;
-  @IsOptional() @IsString() bookingCode?: string;
-  @IsOptional() @IsString() subject?: string;
-  @IsOptional() @IsString() title?: string;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() message?: string;
-  @IsOptional() @IsString() details?: string;
+  @IsOptional() @IsString() @MaxLength(128) orderId?: string;
+  @IsOptional() @IsString() @MaxLength(64) orderNumber?: string;
+  @IsOptional() @IsString() @MaxLength(128) bookingId?: string;
+  @IsOptional() @IsString() @MaxLength(64) bookingCode?: string;
+  @IsOptional() @IsString() @MaxLength(255) subject?: string;
+  @IsOptional() @IsString() @MaxLength(255) title?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(5000) message?: string;
+  @IsOptional() @IsString() @MaxLength(5000) details?: string;
   @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
 }
 export class TicketReplyDto {
-  @IsString() body!: string;
+  @IsString() @MaxLength(10000) body!: string;
   @IsOptional() visibleToCustomer?: boolean;
 }
 export class TeamMemberDto {
   // فكرة 1 (تحقق مالي 2026-12-10): الدعوة بالاسم + الموبايل بس
   // (موبايل 100٪ + اسم ≥70٪) — userId ما عادش مدخلًا مقبولًا،
   // والـ whitelist بيسقطه فطلب بيه لوحده يرجع 400.
-  @IsString() @IsNotEmpty() name!: string;
-  @IsString() @IsNotEmpty() phone!: string;
-  @IsOptional() @IsString() role?: string;
-  @IsOptional() @IsArray() permissions?: string[];
+  @IsString() @IsNotEmpty() @MaxLength(255) name!: string;
+  @IsString() @IsNotEmpty() @MaxLength(32) phone!: string;
+  @IsOptional() @IsString() @MaxLength(255) role?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
 }
 export class CreateTaskDto {
   @IsString() @IsIn(['complaint', 'order', 'booking', 'ops_issue']) sourceType!: string;
-  @IsOptional() @IsString() sourceId?: string;
-  @IsString() titleAr!: string;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() assigneeId?: string;
+  @IsOptional() @IsString() @MaxLength(128) sourceId?: string;
+  @IsString() @MaxLength(255) titleAr!: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(128) assigneeId?: string;
   @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
   @IsOptional() @IsDateString() dueDate?: string;
 }
@@ -181,51 +182,51 @@ export class CreateAdDto {
   /** Optional for a resident listing (kind 'listing'): the server
    *  files it under the shared merged-ads activity. Required for a
    *  sponsored campaign. */
-  @IsOptional() @IsString() vendorId?: string;
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string;
   @IsString() @IsIn(['weekly', 'monthly']) package!: 'weekly' | 'monthly';
-  @IsString() titleAr!: string;
-  @IsOptional() @IsString() imageUrl?: string;
-  @IsOptional() @IsString() targetSectionId?: string;
-  @IsOptional() @IsString() targetZone?: string;
+  @IsString() @MaxLength(255) titleAr!: string;
+  @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string;
+  @IsOptional() @IsString() @MaxLength(128) targetSectionId?: string;
+  @IsOptional() @IsString() @MaxLength(255) targetZone?: string;
   /** Fix round 14 (B4 — note 36): the ad's «النوع» in the ONE merged
    *  ads section — must be one of AD_TYPES (GET /ads/types). */
-  @IsOptional() @IsString() adType?: string;
+  @IsOptional() @IsString() @MaxLength(255) adType?: string;
   /** Fix round 14 (B4 — note 12): target area — one of GET /ads/areas
    *  ('الكل' or a village/city name). */
-  @IsOptional() @IsString() area?: string;
+  @IsOptional() @IsString() @MaxLength(255) area?: string;
   /** R35 F-Ads (D9): the package price the client sends is NOT
    *  trusted — the server re-prices from its own package store and
    *  rejects a mismatch (400). Kept in the DTO so older callers'
    *  payloads still validate; the value is checked, never used. */
-  @IsNumber() price!: number;
+  @IsNumber() @Max(99999999.99) price!: number;
   /** Amount the customer paid while creating the ad (the app's single
    *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
    *  with the payment time; the ad still stays hidden until the owner
    *  approves it. */
-  @IsOptional() @IsNumber() paidAmount?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
   /** R35 F-Ads (D2-D5, D15): 'listing' = a market listing (free,
    *  item price in itemPrice); 'campaign' = a sponsored campaign. */
   @IsOptional() @IsIn(['campaign', 'listing']) kind?: 'campaign' | 'listing';
-  @IsOptional() @IsNumber() itemPrice?: number;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() contactPhone?: string;
-  @IsOptional() @IsInt() @Min(1) sizeSqm?: number;
-  @IsOptional() @IsString() features?: string;
+  @IsOptional() @IsNumber() @Max(99999999.99) itemPrice?: number;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(32) contactPhone?: string;
+  @IsOptional() @IsInt() @Min(1) @Max(1000000) sizeSqm?: number;
+  @IsOptional() @IsString() @MaxLength(5000) features?: string;
   /** R35 F-Ads (D8): receipt evidence for a paid campaign — a
    *  paidAmount > 0 without receiptNumber + paymentMethod is 400. */
-  @IsOptional() @IsString() receiptNumber?: string;
-  @IsOptional() @IsString() paymentMethod?: string;
+  @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
+  @IsOptional() @IsString() @MaxLength(255) paymentMethod?: string;
   /** R35 F-Ads (R35-SCOPE): idempotency key — re-sending the same
    *  key returns the original campaign instead of a duplicate. */
-  @IsOptional() @IsString() idempotencyKey?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 export class NewsDto {
-  @IsString() title!: string;
-  @IsString() body!: string;
-  @IsString() source!: string;
-  @IsOptional() @IsString() cat?: string;
+  @IsString() @MaxLength(255) title!: string;
+  @IsString() @MaxLength(10000) body!: string;
+  @IsString() @MaxLength(255) source!: string;
+  @IsOptional() @IsString() @MaxLength(255) cat?: string;
 }
 /** R35 F-Ads (suite fix): PATCH /news/:id is a PARTIAL update — the
  *  E2E (and any editor) may send only the changed field. The create
@@ -233,23 +234,23 @@ export class NewsDto {
  *  every field optional and updateNews merges only what is present
  *  (source stays mandatory at CREATE, never re-demanded on edit). */
 export class UpdateNewsDto {
-  @IsOptional() @IsString() title?: string;
-  @IsOptional() @IsString() body?: string;
-  @IsOptional() @IsString() source?: string;
-  @IsOptional() @IsString() cat?: string;
+  @IsOptional() @IsString() @MaxLength(255) title?: string;
+  @IsOptional() @IsString() @MaxLength(10000) body?: string;
+  @IsOptional() @IsString() @MaxLength(255) source?: string;
+  @IsOptional() @IsString() @MaxLength(255) cat?: string;
 }
 export class AdPackagesDto {
-  @IsArray() packages!: { id: string; name: string; days: number; price: number }[];
+  @IsArray() @ArrayMaxSize(10) packages!: { id: string; name: string; days: number; price: number }[];
 }
 export class DepartmentDto {
-  @IsString() nameAr!: string;
-  @IsOptional() @IsString() description?: string;
+  @IsString() @MaxLength(255) nameAr!: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
 }
 export class EmployeeDto {
-  @IsString() userId!: string;
-  @IsString() jobTitle!: string;
-  @IsOptional() @IsString() departmentId?: string;
-  @IsOptional() @IsString() managerId?: string;
+  @IsString() @MaxLength(128) userId!: string;
+  @IsString() @MaxLength(255) jobTitle!: string;
+  @IsOptional() @IsString() @MaxLength(128) departmentId?: string;
+  @IsOptional() @IsString() @MaxLength(128) managerId?: string;
   @IsOptional() @IsDateString() hireDate?: string;
 }
 /** R4-D460: real all-optional DTOs for the four PATCH routes below
@@ -258,27 +259,31 @@ export class EmployeeDto {
  *  team member userId/vendorId/name/phone, task sourceType/sourceId/
  *  createdById, employee userId. */
 export class UpdateTeamMemberDto {
-  @IsOptional() @IsString() role?: string;
-  @IsOptional() @IsArray() permissions?: string[];
+  // R4-D462 (train 19): same caps as TeamMemberDto.
+  @IsOptional() @IsString() @MaxLength(255) role?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
 }
 export class UpdateTaskDto {
-  @IsOptional() @IsString() titleAr?: string;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() assigneeId?: string | null;
+  // R4-D462 (train 19): same caps as CreateTaskDto.
+  @IsOptional() @IsString() @MaxLength(255) titleAr?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(128) assigneeId?: string | null;
   @IsOptional() @IsIn(['low', 'medium', 'high', 'urgent']) priority?: TicketPriority;
   @IsOptional() @IsDateString() dueDate?: string | null;
   @IsOptional() @IsIn(['open', 'in_progress', 'blocked', 'done', 'cancelled']) status?: CompanyTask['status'];
 }
 export class UpdateDepartmentDto {
-  @IsOptional() @IsString() nameAr?: string;
-  @IsOptional() @IsString() description?: string;
+  // R4-D462 (train 19): same caps as DepartmentDto.
+  @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 export class UpdateEmployeeDto {
-  @IsOptional() @IsString() jobTitle?: string;
-  @IsOptional() @IsString() departmentId?: string | null;
-  @IsOptional() @IsString() managerId?: string | null;
+  // R4-D462 (train 19): same caps as EmployeeDto.
+  @IsOptional() @IsString() @MaxLength(255) jobTitle?: string;
+  @IsOptional() @IsString() @MaxLength(128) departmentId?: string | null;
+  @IsOptional() @IsString() @MaxLength(128) managerId?: string | null;
   @IsOptional() @IsDateString() hireDate?: string | null;
   @IsOptional() @IsIn(['active', 'suspended', 'terminated']) accountStatus?: Employee['accountStatus'];
 }
@@ -293,14 +298,14 @@ export class UpdateEmployeeDto {
  *  did nothing. No temp password is issued for an existing user (he
  *  already has credentials) and his password is never touched. */
 export class EmployeeWithUserDto {
-  @IsString() fullName!: string;
-  @IsString() phone!: string;
-  @IsOptional() @IsString() email?: string;
-  @IsString() jobTitle!: string;
-  @IsOptional() @IsString() departmentId?: string;
-  @IsOptional() @IsString() managerId?: string;
+  @IsString() @MaxLength(255) fullName!: string;
+  @IsString() @MaxLength(32) phone!: string;
+  @IsOptional() @IsString() @MaxLength(254) email?: string;
+  @IsString() @MaxLength(255) jobTitle!: string;
+  @IsOptional() @IsString() @MaxLength(128) departmentId?: string;
+  @IsOptional() @IsString() @MaxLength(128) managerId?: string;
   @IsOptional() @IsDateString() hireDate?: string;
-  @IsOptional() @IsString() userId?: string;
+  @IsOptional() @IsString() @MaxLength(128) userId?: string;
 }
 
 const TICKET_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
@@ -728,6 +733,8 @@ export class OpsService {
     return this.notes.find({ where: { ticketId: id }, order: { createdAt: 'ASC' } });
   }
   async addInternalNote(id: string, user: AuthedUser, body: string) {
+    if (typeof body !== 'string' || !body.trim()) throw new BadRequestException('نص الملاحظة مطلوب');
+    if (body.length > 5000) throw new BadRequestException('نص الملاحظة طويل أوي — الحد الأقصى 5000 حرف'); // R4-D463 scalar body cap
     const t = await this.ticketOr404(id);
     if (!(await this.hasPerm(user, 'tickets.manage')) && t.assigneeId !== user.id) {
       throw new ForbiddenException('الملاحظات الداخلية لفريق المنصة بس');
@@ -1270,6 +1277,13 @@ export class OpsService {
     for (const x of pkgs) {
       if (!x || !Number.isInteger(Number(x.days)) || Number(x.days) < 1 || Number(x.price) < 0 || Number.isNaN(Number(x.price))) {
         throw new BadRequestException('كل باقة محتاجة أيام يوم واحد على الأقل وسعر صفر أو أكتر');
+      }
+      // R4-D462: package price/days ceilings (stored config feeds ad
+      // pricing decimal columns downstream).
+      assertMoneyCap(Number(x.price), 'سعر الباقة');
+      assertNumericCap(Number(x.days), 3650, 'أيام الباقة');
+      if (typeof x.name === 'string' && x.name.length > 255) {
+        throw new BadRequestException('اسم الباقة طويل أوي — الحد الأقصى 255 حرفًا');
       }
     }
     // R35 F-Ads: the name is display-only — default it when a caller
@@ -2309,7 +2323,7 @@ export class OpsService {
     const dById = new Map(deps.map((d) => [d.id, d.nameAr]));
     let out = list.map((e) => ({ ...e, user: uById.get(e.userId) ?? null, departmentName: e.departmentId ? (dById.get(e.departmentId) ?? null) : null }));
     if (opts.q?.trim()) {
-      const needle = opts.q.trim().toLowerCase();
+      const needle = opts.q.trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
       out = out.filter((e) =>
         (e.user?.fullName ?? '').toLowerCase().includes(needle)
         || (e.user?.phone ?? '').includes(needle)
@@ -2597,6 +2611,7 @@ export class OpsService {
   }
   async resetEmployeePassword(id: string, user: AuthedUser, newPassword: string) {
     if (!newPassword || newPassword.length < 6) throw new BadRequestException('كلمة المرور الجديدة لازم تكون 6 حروف على الأقل');
+    assertPasswordByteCap(newPassword); // R4-D463: bcrypt 72-byte cap (set only)
     // Security finish-line (2026-12-07): owner-only, like
     // tempPasswordForEmployee above — a grantable `employees.manage`
     // must never be enough to set another person's password.

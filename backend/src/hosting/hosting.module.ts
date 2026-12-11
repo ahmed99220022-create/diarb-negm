@@ -25,7 +25,7 @@ import {
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsIn } from 'class-validator';
+import { IsString, IsIn, MaxLength } from 'class-validator';
 import { Observable } from 'rxjs';
 import { AppConfig, AuditLog, User } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -65,7 +65,7 @@ const RAILWAY_USAGE_QUERY = `
 
 export class SwitchRequestDto {
   @IsString() @IsIn(['railway', 'render', 'zeabur']) provider!: string;
-  @IsString() newBaseUrl!: string;
+  @IsString() @MaxLength(2048) newBaseUrl!: string;
 }
 
 /** عدّاد طلبات عام: كل طلب HTTP يصل الباكند يرفع عدّاد التقدير. */

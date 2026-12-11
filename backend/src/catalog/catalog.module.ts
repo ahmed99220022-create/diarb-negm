@@ -34,7 +34,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, In, Not } from 'typeorm';
 import type { FindOptionsWhere } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max, IsInt, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsObject, IsBoolean, IsIn, IsArray, Matches, IsNotEmpty, Min, Max, IsInt, MaxLength, ArrayMaxSize } from 'class-validator';
 import {
   AppConfig, Category, Vendor, Product, User, Notification, AuditLog,
   Subscription, SubscriptionPlan, SubscriptionPayment, availablePaymentMethods,
@@ -56,6 +56,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 // «فاتح دلوقتي» (better-features فكرة 5) — حالة الفتح/الإغلاق
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
+import { assertMoneyCap } from '../input-limits';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
@@ -88,11 +89,11 @@ import {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class CategoryDto {
-  @IsString() nameAr!: string;
-  @IsOptional() @IsString() nameEn?: string;
-  @IsString() slug!: string;
-  @IsOptional() @IsString() icon?: string;
-  @IsOptional() @IsNumber() sortOrder?: number;
+  @IsString() @MaxLength(255) nameAr!: string;
+  @IsOptional() @IsString() @MaxLength(255) nameEn?: string;
+  @IsString() @MaxLength(128) slug!: string;
+  @IsOptional() @IsString() @MaxLength(255) icon?: string;
+  @IsOptional() @IsNumber() @Max(1000000) sortOrder?: number;
   // R35 (F-LocalOnly, D-71): the column exists on the entity (isActive,
   // default true) but the DTO never exposed it, so the owner enable/
   // disable toggle (toggleCat) had no server field to write to.
@@ -102,20 +103,21 @@ export class CategoryDto {
  *  ending in Object.assign — id/parentId/createdAt were writable).
  *  parentId is deliberately NOT writable here. */
 export class UpdateCategoryDto {
-  @IsOptional() @IsString() nameAr?: string;
-  @IsOptional() @IsString() nameEn?: string;
-  @IsOptional() @IsString() slug?: string;
-  @IsOptional() @IsString() icon?: string;
-  @IsOptional() @IsNumber() sortOrder?: number;
+  // R4-D462 (train 19): same caps as CategoryDto (silent-clean trap).
+  @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
+  @IsOptional() @IsString() @MaxLength(255) nameEn?: string;
+  @IsOptional() @IsString() @MaxLength(128) slug?: string;
+  @IsOptional() @IsString() @MaxLength(255) icon?: string;
+  @IsOptional() @IsNumber() @Max(1000000) sortOrder?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
 export class VendorDto {
-  @IsString() nameAr!: string;
-  @IsOptional() @IsString() nameEn?: string;
-  @IsString() categoryId!: string;
-  @IsOptional() @IsString() description?: string;
-  @IsOptional() @IsString() hours?: string;
-  @IsOptional() @IsString() city?: string;
+  @IsString() @MaxLength(255) nameAr!: string;
+  @IsOptional() @IsString() @MaxLength(255) nameEn?: string;
+  @IsString() @MaxLength(128) categoryId!: string;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
+  @IsOptional() @IsString() @MaxLength(1000) hours?: string;
+  @IsOptional() @IsString() @MaxLength(255) city?: string;
   /** Vendor location (2026-12-08 — Ahmed: every vendor registers his
    *  EXACT place — GPS pin / map pick + area). Required on BOTH
    *  registration paths (POST /vendors and POST /vendors/owner —
@@ -130,11 +132,11 @@ export class VendorDto {
   // موقع النشاط إجباري عند التسجيل (دبوس GPS + منطقة) — بلا موقع يرفض الطلب برسالة واضحة.
   @IsString({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
   @IsNotEmpty({ message: 'المنطقة مطلوبة — حدّد منطقة النشاط' })
-  area!: string;
+  @MaxLength(255) area!: string;
   /** قسم السيارات — النوع الفرعي (أحمد 2026-12-09): used (مستعملة)
    *  / new (جديدة) / rental (تأجير) / workshop (ورش صيانة). للسيارات
    *  بس؛ قيمة في قسم تاني مرفوضة، وسيارات بلا قيمة = 'used'. */
-  @IsOptional() @IsString() carsKind?: string;
+  @IsOptional() @IsString() @MaxLength(255) carsKind?: string;
   /** Business contact mobile — Egyptian mobile, 01 + 9 digits. */
   @IsOptional() @IsString() @Matches(/^01[0-9]{9}$/, { message: 'رقم الموبايل لازم يكون مصري (01 وبعده 9 أرقام)' }) phone?: string;
   /** R56 (F8, D-V1b-1): business photo — public URL returned by
@@ -142,7 +144,7 @@ export class VendorDto {
    *  The Vendor entity column already existed (seed heal only); the DTO
    *  never exposed it, so ValidationPipe (whitelist) stripped it and
    *  every picked vendor photo was silently lost. */
-  @IsOptional() @IsString() imageUrl?: string;
+  @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string;
   @IsNumber({}, { message: 'حدّد موقع النشاط على الخريطة — خط العرض (lat) مطلوب' })
   @Min(-90, { message: 'خط العرض (lat) يجب أن يكون بين -90 و 90' })
   @Max(90, { message: 'خط العرض (lat) يجب أن يكون بين -90 و 90' })
@@ -158,11 +160,11 @@ export class VendorDto {
    *  YYYY-MM-DD شاملة الطرفين، closedReason يظهر للعميل. التحقق
    *  في updateVendorProfile / createVendor عبر
    *  validateVendorClosedInput — الـ DTO بيبيّضها بس. */
-  @IsOptional() @IsArray() workingDays?: number[] | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(7) workingDays?: number[] | null;
   @IsOptional() @IsObject() workingHours?: { from: string; to: string } | null;
-  @IsOptional() @IsString() closedFrom?: string | null;
-  @IsOptional() @IsString() closedUntil?: string | null;
-  @IsOptional() @IsString() closedReason?: string | null;
+  @IsOptional() @IsString() @MaxLength(64) closedFrom?: string | null;
+  @IsOptional() @IsString() @MaxLength(64) closedUntil?: string | null;
+  @IsOptional() @IsString() @MaxLength(500) closedReason?: string | null;
 }
 /** Fix round 6, I1(a) — owner-created business (POST /vendors/owner).
  *  Same business fields as a join request, PLUS the owner the business
@@ -171,21 +173,21 @@ export class VendorDto {
  *  is created approved with REAL subscription terms — never a local
  *  «مدفوع» with no server row. */
 export class OwnerVendorDto extends VendorDto {
-  @IsString() ownerId!: string;
-  @IsOptional() @IsNumber() amountMonthly?: number;
-  @IsOptional() @IsNumber() commissionPercent?: number;
+  @IsString() @MaxLength(128) ownerId!: string;
+  @IsOptional() @IsNumber() @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber() @Max(100) commissionPercent?: number;
   /** R65 — the per-vendor revenue model (see VendorTermsDto). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
    *  الموظف اللي جاب التاجر (Employee.id)، يُختار من dropdown عند
    *  الاعتماد؛ غيابه = «مباشر / مفيش موظف» (NULL). يُتحقق منه في
    *  approveVendorJoin (موظف نشط موجود). */
-  @IsOptional() @IsString() recruitedByEmployeeId?: string;
+  @IsOptional() @IsString() @MaxLength(128) recruitedByEmployeeId?: string;
   /** تدفق التفعيل (أحمد 2026-12-10): اختيار المالك عند الاعتماد —
    *  'terms' «موافق ونطبق عليه الشروط» (الافتراضي) أو 'trial'
    *  «موافق ونديله فترة تجربة» مع trialDays. */
   @IsOptional() @IsIn(['terms', 'trial']) activationMode?: string;
-  @IsOptional() @IsNumber() trialDays?: number;
+  @IsOptional() @IsNumber() @Max(365) trialDays?: number;
 }
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
@@ -197,10 +199,10 @@ export class OwnerVendorDto extends VendorDto {
  *  section he REQUESTED (a restaurant stayed in «الملاعب والرياضة»)
  *  no matter what the owner picked at approval. */
 export class VendorTermsDto {
-  @IsOptional() @IsNumber() commissionPercent?: number;
-  @IsOptional() @IsString() planId?: string;
-  @IsOptional() @IsNumber() amountMonthly?: number;
-  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsNumber() @Max(100) commissionPercent?: number;
+  @IsOptional() @IsString() @MaxLength(128) planId?: string;
+  @IsOptional() @IsNumber() @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
    *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
    *  'commission' takes NO subscription terms (amountMonthly/planId
@@ -216,7 +218,7 @@ export class VendorTermsDto {
   /** تغيير الرسوم بتاريخ تنفيذ (أحمد 2026-12-10): لو اتبعت،
    *  التعديل يمشي تدفق الرسوم الجديدة (إشعار -> موافقة -> دفع)
    *  بدل التطبيق الفوري. */
-  @IsOptional() @IsString() effectiveDate?: string;
+  @IsOptional() @IsString() @MaxLength(64) effectiveDate?: string;
 }
 /** Fix round 5, H6 — one-call join approval (atomic): approve the
  *  pending vendor AND set its terms in a single owner call, optionally
@@ -229,14 +231,14 @@ export class VendorTermsDto {
  *  amountMonthly WINS (the owner's typed amount is the decision; the
  *  planId the frontend sends is only the category-tier default). */
 export class VendorApproveDto {
-  @IsOptional() @IsString() ownerId?: string;
-  @IsOptional() @IsNumber() amountMonthly?: number;
-  @IsOptional() @IsNumber() commissionPercent?: number;
-  @IsOptional() @IsString() planId?: string;
+  @IsOptional() @IsString() @MaxLength(128) ownerId?: string;
+  @IsOptional() @IsNumber() @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber() @Max(100) commissionPercent?: number;
+  @IsOptional() @IsString() @MaxLength(128) planId?: string;
   /** Fix round 15 (R-31a): the owner's publishing-section choice at
    *  approval — applied BEFORE the status flip, so the auto-terms
    *  (G1) are built for the CHOSEN section, not the requested one. */
-  @IsOptional() @IsString() categoryId?: string;
+  @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   /** R65 — the per-vendor revenue model chosen at approval (same
    *  rules as VendorTermsDto: 'commission' creates NO subscription
    *  row — amountMonthly/planId with it is 400 — and the model is
@@ -246,21 +248,21 @@ export class VendorApproveDto {
    *  used / new / rental / workshop. للسيارات بس؛ قيمة غلط أو
    *  في قسم تاني مرفوضة. بلا قيمة: يفضل النوع اللي في الطلب،
    *  وسيارات بلا نوع أصلًا = 'used'. */
-  @IsOptional() @IsString() carsKind?: string;
+  @IsOptional() @IsString() @MaxLength(255) carsKind?: string;
   /** أحمد 2026-12-09 (قسم واحد لكل تاجر): `categoryIds` أُلغي —
    *  التاجر قسم واحد بس (categoryId). أي `categoryIds` غير فاضٍ
    *  يترفض 400 من approveVendorJoin — الحقل متساب في الـ DTO
    *  عشان الرفض يبقى صريح بدل ما الـ whitelist يمسحه في صمت
    *  (كان N46: اعتماد متعدد الأقسام مع صفوف إخوة siblings). */
-  @IsOptional() @IsArray() categoryIds?: string[];
+  @IsOptional() @IsArray() @ArrayMaxSize(100) categoryIds?: string[];
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
    *  الموظف اللي جاب التاجر (Employee.id)؛ غيابه = «مباشر». */
-  @IsOptional() @IsString() recruitedByEmployeeId?: string;
+  @IsOptional() @IsString() @MaxLength(128) recruitedByEmployeeId?: string;
   /** تدفق التفعيل (أحمد 2026-12-10): اختيار المالك عند الاعتماد —
    *  'terms' «موافق ونطبق عليه الشروط» (الافتراضي) أو 'trial'
    *  «موافق ونديله فترة تجربة» مع trialDays. */
   @IsOptional() @IsIn(['terms', 'trial']) activationMode?: string;
-  @IsOptional() @IsNumber() trialDays?: number;
+  @IsOptional() @IsNumber() @Max(365) trialDays?: number;
 }
 /** Fix round 5, H6 — the business activation toggle, persisted.
  *  The frontend toggle used to flip a LOCAL `active` flag only, so a
@@ -278,14 +280,14 @@ export class PaymentDetailsDto {
    *  the new explicit list (validated server-side: known enableable
    *  codes only, ≥1 method, every enabled non-cash method needs a
    *  number — see validateVendorPaymentSave). */
-  @IsOptional() @IsArray() @IsString({ each: true }) enabledPaymentMethods?: PaymentMethod[] | null;
+  @IsOptional() @IsArray() @IsString({ each: true }) @MaxLength(32, { each: true }) @ArrayMaxSize(20) enabledPaymentMethods?: PaymentMethod[] | null;
   /** سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
    *  اللي يختار من الأربع أوضاع — online_full / cash_full /
    *  split_cash / split_online. اختياري: غيابه = السياسة الحالية
    *  زي ما هي. المالك (admin) مبيغيرهاش — قراءة بس (403 لو بعتها).
    *  العربون إجباري مع التقسيم (10–100000 جنيه). */
-  @IsOptional() @IsString() paymentMode?: string | null;
-  @IsOptional() @IsNumber() depositAmount?: number | null;
+  @IsOptional() @IsString() @MaxLength(255) paymentMode?: string | null;
+  @IsOptional() @IsNumber() @Max(99999999.99) depositAmount?: number | null;
 }
 export class ProductDto {
   /** حد الاسم = حد عموده (255) — نفس حد استيراد Excel. */
@@ -298,12 +300,12 @@ export class ProductDto {
   @IsString({ message: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.' })
   @IsNotEmpty({ message: 'وصف المنتج إجباري — اكتب وصفًا يظهر للعميل قبل الحفظ.' })
   @MaxLength(PRODUCT_DESCRIPTION_MAX) description!: string;
-  @IsString() categoryId!: string;
+  @IsString() @MaxLength(128) categoryId!: string;
   /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
   @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
-  price!: number;
-  @IsOptional() @IsNumber() oldPrice?: number | null;
-  @IsOptional() @IsString() unit?: string;
+  @Max(99999999.99) price!: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) oldPrice?: number | null;
+  @IsOptional() @IsString() @MaxLength(32) unit?: string;
   /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
    *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
   @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
@@ -313,7 +315,7 @@ export class ProductDto {
   @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;
   /** الصورة اختيارية إدخالًا: فارغة = افتراضي داخلي مناسب؛ المُدخلة
    *  لازم http(s) آمنة (R1-D402) — الخدمة تفرض وتولّد. */
-  @IsOptional() @IsString() imageUrl?: string | null;
+  @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   /** Fix round 10 follow-up (2026-11-29) — 'service' | 'product'
    *  (default 'product'); settable on product create/update so a
@@ -336,13 +338,15 @@ export class ProductDto {
 export class UpdateProductDto {
   @IsOptional() @IsString() @MaxLength(PRODUCT_NAME_MAX) nameAr?: string;
   @IsOptional() @IsString() @MaxLength(PRODUCT_DESCRIPTION_MAX) description?: string;
-  @IsOptional() @IsString() categoryId?: string;
-  @IsOptional() @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' }) price?: number;
-  @IsOptional() @IsNumber() oldPrice?: number | null;
-  @IsOptional() @IsString() unit?: string;
+  @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
+  // R4-D462 (train 19): same money caps as ProductDto (silent trap);
+  // the > 0 / oldPrice > price service contract stays as it was.
+  @IsOptional() @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' }) @Max(99999999.99) price?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) oldPrice?: number | null;
+  @IsOptional() @IsString() @MaxLength(32) unit?: string;
   @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
   @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;
-  @IsOptional() @IsString() imageUrl?: string | null;
+  @IsOptional() @IsString() @MaxLength(2048) imageUrl?: string | null;
   @IsOptional() @IsBoolean() isAvailable?: boolean;
   @IsOptional() @IsIn(['service', 'product']) kind?: 'service' | 'product';
   @IsOptional() sizes?: string[] | string | null;
@@ -1332,7 +1336,7 @@ export class CatalogService {
       // (case-insensitive substring on the name fields, plain substring
       // on phones); % and _ in the query are escaped so they match
       // literally.
-      const needle = q.trim().toLowerCase();
+      const needle = q.trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       const qb = this.vendors.createQueryBuilder('v');
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
@@ -2496,6 +2500,9 @@ export class CatalogService {
       if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
         throw new BadRequestException('قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر');
       }
+      // R4-D462: above decimal(10,2) this exploded later (plan
+      // creation / activation) far from its cause — reject here.
+      assertMoneyCap(dto.amountMonthly, 'الاشتراك الشهري');
       // Fix round 15 (R-31b): the plan is resolved for THIS vendor's
       // section at this amount — never any same-price plan of another
       // section (see PeopleService.planForCategoryAmount).
@@ -3091,6 +3098,9 @@ export class CatalogService {
     // vendorId/id/createdAt can never be mass-assigned.
     const dto = pickAllowed(rawDto, ['nameAr', 'description', 'categoryId', 'price', 'oldPrice', 'unit', 'stock', 'quantityType', 'imageUrl', 'isAvailable', 'kind', 'sizes']);
     this.assertProductTextLengths(dto);
+    // R4-D462 (train 19): service ceiling too (direct callers bypass DTO).
+    if (dto.price !== undefined) assertMoneyCap(dto.price, 'سعر المنتج');
+    if (dto.oldPrice !== undefined && dto.oldPrice !== null) assertMoneyCap(dto.oldPrice, 'السعر القديم');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المنتج غير موجود');
     const p = await this.products.findOne({ where: { id } });
@@ -3239,7 +3249,7 @@ export class CatalogService {
     });
     const ids = pharmacies.map((v) => v.id);
     if (!ids.length) return [];
-    const like = q ? `%${q}%` : null;
+    const like = q ? `%${q.slice(0, 200)}%` : null; // R4-D463 search ceiling
     const rows = await this.products
       .createQueryBuilder('p')
       .where('p.vendorId IN (:...ids)', { ids })

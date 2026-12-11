@@ -21,7 +21,7 @@ import { prepareNotification, reportActionAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
-import { IsString, IsIn, IsOptional, IsBoolean } from 'class-validator';
+import { IsString, IsIn, IsOptional, IsBoolean, MaxLength } from 'class-validator';
 import { Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
@@ -37,15 +37,15 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export class CreateReportDto {
   @IsIn(['ad', 'content']) kind!: 'ad' | 'content';
-  @IsString() targetId!: string;
-  @IsOptional() @IsString() targetLabel?: string;
-  @IsString() reason!: string;
+  @IsString() @MaxLength(128) targetId!: string;
+  @IsOptional() @IsString() @MaxLength(255) targetLabel?: string;
+  @IsString() @MaxLength(2000) reason!: string;
 }
 
 export class ActionReportDto {
   @IsIn(['ban', 'disable', 'dismiss']) action!: 'ban' | 'disable' | 'dismiss';
   @IsOptional() @IsBoolean() banOwner?: boolean;
-  @IsOptional() @IsString() note?: string;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
 }
 
 function presentReport(r: Report) {

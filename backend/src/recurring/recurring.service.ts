@@ -20,7 +20,7 @@ import { prepareNotification } from '../notification-copy';
 import { InjectRepository } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { Repository } from 'typeorm';
-import { IsString, IsOptional, IsInt, IsArray, IsIn, Min, Max, MaxLength, ValidateNested } from 'class-validator';
+import { IsString, IsOptional, IsInt, IsArray, IsIn, Min, Max, MaxLength, ValidateNested, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   RecurringOrder, RecurringOrderDraft, Vendor, Product, Address,
@@ -44,24 +44,24 @@ const PAYMENT_METHODS: PaymentMethod[] = [
 ];
 
 export class RecurringItemDto {
-  @IsString() productId!: string;
+  @IsString() @MaxLength(128) productId!: string;
   @IsInt() @Min(1) @Max(99) quantity!: number;
-  @IsOptional() @IsString() size?: string;
+  @IsOptional() @IsString() @MaxLength(64) size?: string;
 }
 export class CreateRecurringOrderDto {
   @IsString() @MaxLength(60) name!: string;
-  @IsString() vendorId!: string;
-  @IsArray() @ValidateNested({ each: true }) @Type(() => RecurringItemDto) items!: RecurringItemDto[];
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsArray() @ValidateNested({ each: true }) @Type(() => RecurringItemDto) @ArrayMaxSize(200) items!: RecurringItemDto[];
   @IsInt() @Min(0) @Max(6) dayOfWeek!: number;
-  @IsString() timeOfDay!: string;
-  @IsOptional() @IsString() addressId?: string;
+  @IsString() @MaxLength(16) timeOfDay!: string;
+  @IsOptional() @IsString() @MaxLength(128) addressId?: string;
   @IsOptional() @IsIn(['delivery', 'pickup']) deliveryType?: string;
-  @IsOptional() @IsString() paymentMethod?: string;
+  @IsOptional() @IsString() @MaxLength(255) paymentMethod?: string;
 }
 export class ConfirmDraftDto {
   /** طريقة الدفع لهذا الطلب — إن غابت تُستخدم طريقة الاشتراك
    *  المفضلة، وإن غابت هي الأخرى فالتأكيد 400. */
-  @IsOptional() @IsString() paymentMethod?: string;
+  @IsOptional() @IsString() @MaxLength(255) paymentMethod?: string;
 }
 
 type SweepReport = {

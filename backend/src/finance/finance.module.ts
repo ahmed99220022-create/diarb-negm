@@ -28,6 +28,7 @@ import { prepareNotification } from '../notification-copy';
 import { JwtAuthGuard, CurrentUser, dayStr, dayStart, dayEnd } from '../common';
 import type { AuthedUser } from '../common';
 import { effectivePermissions, PermissionsGuard, RequirePermissions } from '../rbac';
+import { assertRealDateStr, clampOffset, isRealDateStr } from '../input-limits';
 import { computeCourierStatement } from '../people/courier-statement';
 
 import {
@@ -105,8 +106,8 @@ const APPROVAL_ACTION_RE = /(confirmed|approve|approved|rejected|assigned|grante
 
 export class CreateCostDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
-  @IsString() @IsNotEmpty() label!: string;
-  @IsNumber() @Min(0.01) amount!: number;
+  @IsString() @IsNotEmpty() @MaxLength(255) label!: string;
+  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
   // مصروفات الشركة: الفئة والإيصال اختياريان (تكاليف قديمة بلا فئة).
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
@@ -116,7 +117,7 @@ export class CreateCostDto {
 export class CreateExpenseDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
   @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
-  @IsNumber() @Min(0.01) amount!: number;
+  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
 }
@@ -124,7 +125,7 @@ export class CreateExpenseDto {
 export class UpdateExpenseDto {
   @IsOptional() @IsString() @Matches(DATE_RE) date?: string;
   @IsOptional() @IsString() @MaxLength(300) label?: string;
-  @IsOptional() @IsNumber() @Min(0.01) amount?: number;
+  @IsOptional() @IsNumber() @Min(0.01) @Max(99999999.99) amount?: number;
   // null صراحةً = إزالة الفئة (يرجع «غير مصنّف»).
   @IsOptional() @IsUUID() categoryId?: string | null;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string | null;
@@ -142,24 +143,24 @@ export class UpdateExpenseCategoryDto {
 // الشهر YYYY-MM؛ والمبلغ المخطط لفئة في شهر واحد فقط (قيد فريد).
 export class CreateBudgetDto {
   @IsString() @IsNotEmpty() @IsUUID() categoryId!: string;
-  @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month!: string;
-  @IsNumber() @Min(0.01) amount!: number;
+  @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month!: string;
+  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
 }
 
 export class UpdateBudgetDto {
-  @IsNumber() @Min(0.01) amount!: number;
+  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
 }
 
 export class CopyBudgetsDto {
-  @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) fromMonth!: string;
-  @IsString() @IsNotEmpty() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) toMonth!: string;
+  @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) fromMonth!: string;
+  @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) toMonth!: string;
 }
 
 // ---- مصروفات متكررة وتذكيرات (شريحة الميزانية 7/8، Ahmed 2026-12-08) ----
 export class CreateRecurringRuleDto {
   @IsUUID() categoryId!: string;
   @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
-  @IsNumber() @Min(0.01) amount!: number;
+  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
   // يوم الشهر للاستحقاق (1–31)؛ إن زاد عن أيام الشهر يستحق آخر يوم فيه.
   @IsInt() @Min(1) @Max(31) dayOfMonth!: number;
 }
@@ -167,7 +168,7 @@ export class CreateRecurringRuleDto {
 export class UpdateRecurringRuleDto {
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(300) label?: string;
-  @IsOptional() @IsNumber() @Min(0.01) amount?: number;
+  @IsOptional() @IsNumber() @Min(0.01) @Max(99999999.99) amount?: number;
   @IsOptional() @IsInt() @Min(1) @Max(31) dayOfMonth?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -175,13 +176,13 @@ export class UpdateRecurringRuleDto {
 export class GenerateRecurringExpensesDto {
   // شهر التوليد YYYY-MM — افتراضيًا الشهر الحالي (تقويم القاهرة).
   // شهر مستقبلي 400 (لا توليد لما لم يحلّ).
-  @IsOptional() @IsString() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month?: string;
+  @IsOptional() @IsString() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month?: string;
 }
 
 // ---- تنبيهات تجاوز الميزانية (منسق ميزانية الشركة — شريحة 8، 2026-12-08) ----
 // الفحص اليدوي: الشهر الحالي افتراضيًا، أو شهر YYYY-MM صريح.
 export class CheckBudgetAlertsDto {
-  @IsOptional() @IsString() @Matches(/^\d{4}-(0[1-9]|1[0-2])$/) month?: string;
+  @IsOptional() @IsString() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month?: string;
 }
 
 /** تسميات الحالات وطرق الدفع بالعربية — نفس ألفاظ الواجهة. */
@@ -490,10 +491,12 @@ export class FinanceService {
   }
 
   private parseRange(q: { from?: string; to?: string }): { from: string | null; to: string | null; start: Date | null; end: Date | null } {
-    const from = q.from && DATE_RE.test(q.from) ? q.from : null;
-    const to = q.to && DATE_RE.test(q.to) ? q.to : null;
+    const from = q.from && isRealDateStr(q.from) ? q.from : null;
+    const to = q.to && isRealDateStr(q.to) ? q.to : null;
     if ((q.from && !from) || (q.to && !to)) {
-      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
+      // R4-D464: 2026-02-30 used to roll silently to Mar 2 via
+      // dayStart — an impossible date is an Arabic 400 now.
+      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     return {
@@ -1770,9 +1773,8 @@ export class FinanceService {
   async ledger(user: AuthedUser, q: { from?: string; to?: string; limit?: string; offset?: string }) {
     const rows = await this.ledgerRows(user, q);
     const limitRaw = Number(q.limit);
-    const offsetRaw = Number(q.offset);
     const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 500;
-    const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+    const offset = clampOffset(q.offset); // R4-D463: ?offset=1e30 ceiling
     const items = rows.slice(offset, offset + limit);
     return {
       items,
@@ -2087,6 +2089,7 @@ export class FinanceService {
 
   // سجّل تكلفة جديدة (المالك أو حامل budget.manage) — تظهر في التقرير وتُطرح من الربح.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
+    assertRealDateStr(dto.date, 'تاريخ التكلفة'); // R4-D464: regex-only DTO let 2026-02-30 500 at the date column
     await this.assertCanManageCosts(user);
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
@@ -2212,8 +2215,8 @@ export class FinanceService {
   // تقرير المصروفات: شهري افتراضيًا (الشهر الحالي) أو فترة من–إلى
   // + فلتر فئة؛ إجمالي كل فئة + الإجمالي العام + تفصيلة كل مصروف.
   async listExpenses(user: AuthedUser, q: { from?: string; to?: string; categoryId?: string }) {
-    if ((q.from && !DATE_RE.test(q.from)) || (q.to && !DATE_RE.test(q.to))) {
-      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
+    if ((q.from && !isRealDateStr(q.from)) || (q.to && !isRealDateStr(q.to))) {
+      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     if (q.from && q.to && q.from > q.to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     if (q.categoryId && !UUID_RE.test(q.categoryId)) throw new BadRequestException('معرّف التصنيف غير صحيح');
@@ -2243,6 +2246,7 @@ export class FinanceService {
   }
 
   async createExpense(user: AuthedUser, dto: CreateExpenseDto) {
+    assertRealDateStr(dto.date, 'تاريخ المصروف'); // R4-D464
     await this.ensureDefaultCategories();
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
@@ -2275,7 +2279,7 @@ export class FinanceService {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
-    if (dto.date !== undefined) row.date = dto.date;
+    if (dto.date !== undefined) { assertRealDateStr(dto.date, 'تاريخ المصروف'); row.date = dto.date; } // R4-D464
     if (dto.label !== undefined) {
       const label = dto.label.trim();
       if (!label) throw new BadRequestException('الاسم إجباري');
@@ -3008,8 +3012,7 @@ export class FinanceService {
     let limit = parseInt(opts.limit ?? '', 10);
     if (!Number.isFinite(limit)) limit = 500;
     limit = Math.min(1000, Math.max(1, limit));
-    let offset = parseInt(opts.offset ?? '', 10);
-    if (!Number.isFinite(offset) || offset < 0) offset = 0;
+    const offset = clampOffset(opts.offset); // R4-D463
     const rows = await this.audit.find({
       where, order: { createdAt: 'DESC' }, take: limit, skip: offset,
     });

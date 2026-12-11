@@ -24,7 +24,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize, ArrayMaxSize, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
@@ -61,6 +61,7 @@ import {
 } from '../order-idempotency';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
+import { assertMoneyCap, clampOffset } from '../input-limits';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
@@ -199,10 +200,13 @@ export function bookingPastError(date: string, startTime: string, today: string,
   }
   return null;
 }
-/** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي). */
+/** تاريخ حقيقي بصيغة YYYY-MM-DD (2027-02-30 مش حقيقي) — R4-D464
+ *  (train 19): same 2000–2100 window as input-limits.isRealDateStr,
+ *  so commerce dates reject year 9999 like every other module. */
 export function isRealDateStr(date: unknown): boolean {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const [y, m, d] = date.split('-').map(Number);
+  if (y < 2000 || y > 2100) return false;
   const dt = new Date(Date.UTC(y, m - 1, d));
   return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
 }
@@ -468,10 +472,12 @@ function coerceFollowUpPrices(v: unknown): number[] | null {
   } else {
     throw new BadRequestException('أسعار المتابعات لازم تكون بالجنيه، وكل سعر صفر أو أكتر (صفر يعني متابعة مجانية)');
   }
+  if (raw.length > 100) throw new BadRequestException('أسعار المتابعة كتير أوي — الحد الأقصى 100 سعر'); // R4-D463
   const nums = raw.map((p) => (typeof p === 'number' ? p : typeof p === 'string' && p.trim() !== '' ? Number(p.trim()) : NaN));
   if (nums.some((p) => typeof p !== 'number' || !Number.isFinite(p))) {
     throw new BadRequestException('أسعار المتابعات لازم تكون بالجنيه، وكل سعر صفر أو أكتر (صفر يعني متابعة مجانية)');
   }
+  for (const p of nums) assertMoneyCap(p, 'سعر المتابعة'); // R4-D462
   return nums;
 }
 /** Validate + normalize doctor-profile fields from a resource
@@ -567,8 +573,8 @@ function validateDoctorSettings(
   }
   if (merged.daysOff !== undefined) {
     if (merged.daysOff !== null) {
-      if (!Array.isArray(merged.daysOff) || merged.daysOff.some((d) => typeof d !== 'string' || !DATE_RE.test(d) || Number.isNaN(Date.parse(d)))) {
-        throw new BadRequestException('أيام الإجازة لازم تكون تواريخ بصيغة YYYY-MM-DD');
+      if (!Array.isArray(merged.daysOff) || merged.daysOff.some((d) => typeof d !== 'string' || !isRealDateStr(d))) {
+        throw new BadRequestException('أيام الإجازة لازم تكون تواريخ حقيقية بصيغة YYYY-MM-DD');
       }
       out.daysOff = [...new Set(merged.daysOff)].sort();
     } else out.daysOff = null;
@@ -776,18 +782,18 @@ export function presentHallPricing(
 }
 
 export class OrderItemDto {
-  @IsString() productId!: string;
+  @IsString() @MaxLength(128) productId!: string;
   @IsInt() @Min(1) @Max(MAX_QUANTITY, { message: 'كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.' }) quantity!: number;
   /** R35 fix (S1-D3) — chosen size for sized products (fashion).
    *  Validated against the product's sizes list in createOrder and
    *  stored on the order item, so a size exchange can swap it later. */
-  @IsOptional() @IsString() size?: string;
+  @IsOptional() @IsString() @MaxLength(64) size?: string;
 }
 /** R35 fix (S1-D3) — size-exchange request: swap ONE order item to a
  *  different size of the same product (same price, same product). */
 export class ExchangeOrderItemDto {
-  @IsString() itemId!: string;
-  @IsString() size!: string;
+  @IsString() @MaxLength(128) itemId!: string;
+  @IsString() @MaxLength(64) size!: string;
 }
 /** تعديل الطلب بعد الإرسال (فكرة 7 من better-features-PROPOSAL.md §ب):
  *  القائمة الكاملة الجديدة للبنود — تستبدل بنود الطلب كلها: تغيير كمية
@@ -797,25 +803,25 @@ export class ExchangeOrderItemDto {
  *  مبلغ. قائمة فارغة مرفوضة: الطلب لازم يفضل فيه بند واحد على الأقل
  *  (الحذف الكامل = إلغاء الطلب عبر POST /orders/:id/cancel). */
 export class EditOrderDto {
-  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => OrderItemDto) items!: OrderItemDto[];
+  @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => OrderItemDto) @ArrayMaxSize(200) items!: OrderItemDto[];
 }
 /** Fix round 14 (note 27) — multi-merchant delivery-fee quote, called by
  *  the checkout BEFORE the customer pays: the customer sees the fee per
  *  merchant + the total, and whether it is one trip or separate legs. */
 export class DeliveryFeeQuoteDto {
-  @IsArray() @IsString({ each: true }) vendorIds!: string[];
-  @IsOptional() @IsString() place?: string;
-  @IsOptional() @IsString() addressId?: string;
+  @IsArray() @IsString({ each: true }) @MaxLength(64, { each: true }) @ArrayMaxSize(1000) vendorIds!: string[];
+  @IsOptional() @IsString() @MaxLength(500) place?: string;
+  @IsOptional() @IsString() @MaxLength(128) addressId?: string;
 }
 export class CreateOrderDto {
-  @IsString() vendorId!: string;
-  @IsArray() @ValidateNested({ each: true }) @Type(() => OrderItemDto) items!: OrderItemDto[];
-  @IsOptional() @IsString() addressId?: string;
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsArray() @ValidateNested({ each: true }) @Type(() => OrderItemDto) @ArrayMaxSize(200) items!: OrderItemDto[];
+  @IsOptional() @IsString() @MaxLength(128) addressId?: string;
   /** R61 — the recipient's mobile for THIS order (the customer may send
    *  to a different person than the account holder, each time). Optional;
    *  when present it must be an Egyptian mobile (validated in
    *  createOrder) and is stored on the order, never on the address. */
-  @IsOptional() @IsString() deliveryPhone?: string;
+  @IsOptional() @IsString() @MaxLength(32) deliveryPhone?: string;
   /** تنبيه «المندوب قرب منك» (فكرة 8) — إحداثيات مكان التوصيل لهذا
    *  الطلب، يرسلها العميل اختياريًا مع الطلب (من موقعه الحالي عند
    *  الدفع). بلا إحداثيات لا قرب ولا إشعار — العنوان النصي وحده لا
@@ -827,24 +833,24 @@ export class CreateOrderDto {
    *  EMPTY items and NO paymentMethod (the pharmacist prices the
    *  prescription later); paymentMethod is required only when items
    *  are present (enforced in createOrder). */
-  @IsOptional() @IsString() paymentMethod?: PaymentMethod;
-  @IsOptional() @IsString() place?: string;
-  @IsOptional() @IsString() notes?: string;
+  @IsOptional() @IsString() @MaxLength(255) paymentMethod?: PaymentMethod;
+  @IsOptional() @IsString() @MaxLength(500) place?: string;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** R35 (D-13) — the prescription photo as a resized data URL
    *  (max 880px JPEG from the client). Stored in the order's
    *  rxImageDataUrl text column; the pharmacist opens the real image. */
-  @IsOptional() @IsString() rxImageDataUrl?: string;
+  @IsOptional() @IsString() @MaxLength(2000000) rxImageDataUrl?: string;
   /** Fix round 2 (D7) — server-side coupons: the customer sends only
    *  the CODE; the discount is validated + computed server-side in
    *  createOrder (CouponsService.resolveForOrder) and stored on the
    *  order (discount + couponCode). A client-sent amount is never
    *  trusted. Rx (empty-items) orders reject a coupon — there is no
    *  subtotal to discount yet. */
-  @IsOptional() @IsString() couponCode?: string;
+  @IsOptional() @IsString() @MaxLength(32) couponCode?: string;
   /** Fix round 14 (notes 27 + 31): client-generated checkout-group id
    *  (one UUID per multi-merchant checkout). Orders sharing it are one
    *  checkout; near merchants share ONE delivery job and ONE courier. */
-  @IsOptional() @IsString() deliveryGroupId?: string;
+  @IsOptional() @IsString() @MaxLength(128) deliveryGroupId?: string;
   /** Fix round 14 (notes 4/5 — refunds-only wallet): spend the
    *  customer's refund balance with THIS business on this order
    *  (auto-deduct from the next invoice). Default true — the balance
@@ -860,7 +866,7 @@ export class CreateOrderDto {
    *  العميل بدل إنشاء طلب ثانٍ — متزامنًا كان الإرسال أم
    *  متتاليًا، توصيلًا كان أم استلامًا. اختياري للتوافق مع
    *  العملاء القدامى (يحميهم deliveryGroupId للتوصيل). */
-  @IsOptional() @IsString() idempotencyKey?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** «اطلب أي حاجة» — طلب مفتوح من محل مش مسجل (مقترح المميزات (ب)
  *  فكرة 1): العميل يكتب اللي عاوزه + اسم المحل/المكان؛ بلا vendorId
@@ -868,29 +874,29 @@ export class CreateOrderDto {
  *  بس (ثمن الحاجة + الأجرة الثابتة حسب المنطقة)، والعنوان إلزامي
  *  (عنوان محفوظ أو place) عشان المندوب يعرف يوصّل. */
 export class CreateOpenRequestDto {
-  @IsString() @IsNotEmpty() requestText!: string;
-  @IsString() @IsNotEmpty() shopName!: string;
-  @IsOptional() @IsString() addressId?: string;
-  @IsOptional() @IsString() place?: string;
+  @IsString() @IsNotEmpty() @MaxLength(2000) requestText!: string;
+  @IsString() @IsNotEmpty() @MaxLength(255) shopName!: string;
+  @IsOptional() @IsString() @MaxLength(128) addressId?: string;
+  @IsOptional() @IsString() @MaxLength(500) place?: string;
   /** R61 — موبايل المستلم لهذا الطلب (اختياري؛ لازم موبايل مصري
    *  صالح لو اتبعت، زي createOrder). */
-  @IsOptional() @IsString() deliveryPhone?: string;
+  @IsOptional() @IsString() @MaxLength(32) deliveryPhone?: string;
   /** R2-OBS-DOUBLE-SUBMIT — نفس عقد idempotencyKey في CreateOrderDto. */
-  @IsOptional() @IsString() idempotencyKey?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** «اطلب أي حاجة» — المندوب يسجّل المبلغ اللي دفعه فعلًا من جيبه
  *  عند الشراء (+ صورة إيصال المحل اختياريًا). المبلغ يظهر للعميل
  *  فورًا — مفيش مفاجأة عند التسليم. */
 export class RecordPurchaseDto {
-  @IsNumber() amount!: number;
-  @IsOptional() @IsString() receiptPhotoUrl?: string;
+  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
 }
 export class CreateBookingDto {
-  @IsString() resourceId!: string;
-  @IsString() date!: string; // YYYY-MM-DD
-  @IsString() startTime!: string; // HH:MM
-  @IsOptional() @IsInt() @Min(1) hoursCount?: number;
-  @IsString() paymentMethod!: PaymentMethod;
+  @IsString() @MaxLength(128) resourceId!: string;
+  @IsString() @MaxLength(64) date!: string; // YYYY-MM-DD
+  @IsString() @MaxLength(16) startTime!: string; // HH:MM
+  @IsOptional() @IsInt() @Min(1) @Max(24) hoursCount?: number;
+  @IsString() @MaxLength(255) paymentMethod!: PaymentMethod;
   /** Fix round 14 — doctor visit reason (Ahmed note 20): the PATIENT
    *  chooses «كشف جديد» ('new') or «إعادة» ('followup') at booking.
    *  Defaults to 'new' for doctor bookings; ignored on non-doctor
@@ -899,11 +905,11 @@ export class CreateBookingDto {
   /** Fix round 14 — the patient's FOUR-PART name (الاسم الرباعي).
    *  Required for doctor bookings: when omitted, the account's
    *  fullName is used — and it must itself be four-part. */
-  @IsOptional() @IsString() patientName?: string;
+  @IsOptional() @IsString() @MaxLength(255) patientName?: string;
   /** Fix round 8 — optional product driving the price (per-service
    *  home-services pricing): must belong to the resource's vendor; when
    *  present, price/deposit come from the product, not the resource. */
-  @IsOptional() @IsString() productId?: string;
+  @IsOptional() @IsString() @MaxLength(128) productId?: string;
 }
 /** Fix round 8 (service bookings) — a priced service booked directly
  *  from a vendor's service product (home services, courses, car
@@ -913,17 +919,17 @@ export class CreateBookingDto {
  *  service booking without a priced service is meaningless); timeSlot is
  *  a day-part label or an HH:MM time. */
 export class CreateServiceBookingDto {
-  @IsString() vendorId!: string;
-  @IsString() productId!: string;
-  @IsString() date!: string; // YYYY-MM-DD
-  @IsString() timeSlot!: string; // morning | afternoon | evening | HH:MM
-  @IsString() paymentMethod!: PaymentMethod;
-  @IsOptional() @IsString() notes?: string;
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsString() @MaxLength(128) productId!: string;
+  @IsString() @MaxLength(64) date!: string; // YYYY-MM-DD
+  @IsString() @MaxLength(32) timeSlot!: string; // morning | afternoon | evening | HH:MM
+  @IsString() @MaxLength(255) paymentMethod!: PaymentMethod;
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** R35 (D-46): choosing a vendor quote — the booking is priced at
    *  the QUOTED price (not the catalog price) and the request is
    *  confirmed with this booking. The quote's product must match
    *  productId. */
-  @IsOptional() @IsString() quoteId?: string;
+  @IsOptional() @IsString() @MaxLength(128) quoteId?: string;
 }
 /** Day-part labels for service bookings (the frontend's createSvcBooking
  *  offers morning/afternoon/evening slots). HH:MM passes through. */
@@ -938,23 +944,23 @@ export const SERVICE_TIME_SLOTS: Record<string, string> = {
  *  booking totalPrice) — the delivery fee is cash on delivery and is
  *  NEVER part of it (note 31). */
 export class SubmitReceiptDto {
-  @IsString() method!: PaymentMethod;
+  @IsString() @MaxLength(255) method!: PaymentMethod;
   /** R60 — number and/or photo: at least one is required (enforced
    *  in validateReceiptInput, which the controllers actually use —
    *  this DTO is documentation, not the live validator). */
-  @IsOptional() @IsString() receiptNumber?: string;
-  @IsOptional() @IsString() receiptPhotoUrl?: string;
-  @IsNumber() amount!: number;
+  @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
+  @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
+  @IsNumber() @Max(99999999.99) amount!: number;
 }
 export class RejectReceiptDto {
-  @IsOptional() @IsString() reason?: string;
+  @IsOptional() @IsString() @MaxLength(2000) reason?: string;
 }
 export class CreateResourceDto {
-  @IsString() categoryId!: string;
-  @IsString() type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
+  @IsString() @MaxLength(128) categoryId!: string;
+  @IsString() @MaxLength(255) type!: string; // field | table | doctor | hall | lesson | outings | rental (تأجير سيارات — يوم كامل بسعر يومي)
   /** نوع مكان الألعاب (type='outings' بس): مفتاح معروف أو نص حر
    *  لنوع جديد (حتى 40 حرفًا)؛ غيرها 400. */
-  @IsOptional() @IsString() subtype?: string | null;
+  @IsOptional() @IsString() @MaxLength(255) subtype?: string | null;
   /** سعة الحجوزات (أحمد 2026-12-09): أقصى عدد حجوزات متزامنة
    *  في كل نص ساعة / كل ساعة. 1–50؛ null = الافتراضي 1.
    *  الملاعب والتأجير دايمًا 1 (الخادم بيفرضها). لازم تتسجل هنا عشان
@@ -962,26 +968,27 @@ export class CreateResourceDto {
    *  قبل ما الخدمة تشوفها. */
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?: number | null;
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHour?: number | null;
-  @IsString() nameAr!: string;
-  // R4-D461: resource money is never negative (service also enforces
-  // price > 0 except table/lesson, whose price is legitimately 0).
+  @IsString() @MaxLength(255) nameAr!: string;
+  // R4-D461+D462: resource money is never negative (service also
+  // enforces price > 0 except table/lesson) and never above the
+  // decimal(10,2) ceiling.
   @IsNumber({}, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' })
-  @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) pricePerUnit!: number;
+  @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) pricePerUnit!: number;
   /** Alias for pricePerUnit (the daytime rate) — the booking UI sends
    *  `dayPricePerUnit` (the name the availability endpoint returns), so
    *  the write path accepts it too. ONE price source: pricePerUnit IS the
    *  day rate; there is no second day-price column anywhere. */
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) dayPricePerUnit?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) nightPricePerUnit?: number;
-  @IsOptional() @IsNumber() nightFromHour?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) depositAmount?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number;
+  @IsOptional() @IsNumber() @Max(23) nightFromHour?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
   /** R35 — disabled slots, TWO shapes by resource type (see the
    *  BookableResource column): doctor hours as numbers 0–23 (D6),
    *  field hours as "HH:MM" strings (Fields D4). Declared here so
    *  the whitelisting ValidationPipe on PATCH /resources/:id does
    *  not strip it before the service sees it. */
-  @IsOptional() @IsArray() disabledSlots?: Array<string | number> | null;
-  @IsOptional() @IsString() depositRefundPolicy?: string;
+  @IsOptional() @IsArray() @ArrayMaxSize(48) disabledSlots?: Array<string | number> | null;
+  @IsOptional() @IsString() @MaxLength(2000) depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
   /** Fix round 14 — doctor profile fields (Ahmed notes 19/37): only
    *  valid on type='doctor' resources (rejected otherwise). workingDays
@@ -989,10 +996,10 @@ export class CreateResourceDto {
    *  dates; followUpCount = follow-ups allowed per patient per
    *  consultation (0–10); followUpPrices = EGP per follow-up ordinal
    *  ([1st, 2nd, ...], 0 = free). */
-  @IsOptional() @IsArray() workingDays?: number[] | null;
-  @IsOptional() @IsArray() daysOff?: string[] | null;
-  @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
-  @IsOptional() @IsArray() followUpPrices?: number[] | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(7) workingDays?: number[] | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(366) daysOff?: string[] | null;
+  @IsOptional() @IsInt() @Min(0) @Max(100) followUpCount?: number | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) followUpPrices?: number[] | null;
   /** Fix round 15 (R-07) — lowercase aliases the UI actually sends
    *  (`followupCount` / `followupPrices`). They MUST be declared here:
    *  the create endpoint runs a whitelisting ValidationPipe, which
@@ -1017,24 +1024,26 @@ export class CreateResourceDto {
  *  the DTO cannot see the stored type: the service enforces > 0 on
  *  price update except table/lesson (>= 0), aligning with create. */
 export class UpdateResourceDto {
-  @IsOptional() @IsString() categoryId?: string;
-  @IsOptional() @IsString() subtype?: string | null;
+  // R4-D462 (train 19): same caps as CreateResourceDto on every field
+  // (Min from massassign + caps from input-limits, together).
+  @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
+  @IsOptional() @IsString() @MaxLength(255) subtype?: string | null;
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHalfHour?: number | null;
   @IsOptional() @IsInt() @Min(1) @Max(50) maxBookingsPerHour?: number | null;
-  @IsOptional() @IsString() nameAr?: string;
+  @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
   @IsOptional() @IsNumber({}, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' })
-  @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) pricePerUnit?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) dayPricePerUnit?: number | null;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) nightPricePerUnit?: number | null;
-  @IsOptional() @IsNumber() nightFromHour?: number | null;
-  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) depositAmount?: number;
-  @IsOptional() @IsArray() disabledSlots?: Array<string | number> | null;
-  @IsOptional() @IsString() depositRefundPolicy?: string;
+  @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) pricePerUnit?: number;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number | null;
+  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number | null;
+  @IsOptional() @IsNumber() @Max(23) nightFromHour?: number | null;
+  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(48) disabledSlots?: Array<string | number> | null;
+  @IsOptional() @IsString() @MaxLength(2000) depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
-  @IsOptional() @IsArray() workingDays?: number[] | null;
-  @IsOptional() @IsArray() daysOff?: string[] | null;
-  @IsOptional() @IsInt() @Min(0) followUpCount?: number | null;
-  @IsOptional() @IsArray() followUpPrices?: number[] | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(7) workingDays?: number[] | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(366) daysOff?: string[] | null;
+  @IsOptional() @IsInt() @Min(0) @Max(100) followUpCount?: number | null;
+  @IsOptional() @IsArray() @ArrayMaxSize(100) followUpPrices?: number[] | null;
   @IsOptional() followupCount?: number | string | null;
   @IsOptional() followupPrices?: number[] | string | null;
   @IsOptional() doctorSettings?: Record<string, unknown>;
@@ -1046,13 +1055,13 @@ export class UpdateResourceDto {
  *  customer's claim that a delivered product is defective (the remedy
  *  is a replacement, amount 0 — no money moves). */
 export class CreateRefundDto {
-  @IsOptional() @IsString() orderId?: string;
-  @IsOptional() @IsString() bookingId?: string;
-  @IsOptional() @IsString() reason?: string;
+  @IsOptional() @IsString() @MaxLength(128) orderId?: string;
+  @IsOptional() @IsString() @MaxLength(128) bookingId?: string;
+  @IsOptional() @IsString() @MaxLength(2000) reason?: string;
   @IsOptional() @IsBoolean() defective?: boolean;
 }
 export class RejectRefundDto {
-  @IsOptional() @IsString() reason?: string;
+  @IsOptional() @IsString() @MaxLength(2000) reason?: string;
 }
 export class CashProofDto {
   // R35 (refunds D4) — the photo is REQUIRED: an empty proof used to
@@ -1060,29 +1069,29 @@ export class CashProofDto {
   // approveCashPayout zero the wallet with zero evidence on file.
   // The service also rejects blank strings (defence in depth — the
   // DTO is the gate, the service is the guarantee).
-  @IsString() @IsNotEmpty() proofImageUrl!: string;
-  @IsOptional() @IsString() proofNote?: string;
+  @IsString() @IsNotEmpty() @MaxLength(2000000) proofImageUrl!: string;
+  @IsOptional() @IsString() @MaxLength(2000) proofNote?: string;
 }
 
 /** Refund loop (2026-12-08) — إثبات التاجر لتحويل الاسترداد للعميل
  *  خارج السيستم: رقم الإيصال و/أو صورة الإثبات، على نفس الوسيلة
  *  الأصلية. واحد منهما على الأقل إجباري (الخدمة تفرض ذلك). */
 export class PayoutProofDto {
-  @IsOptional() @IsString() receiptNumber?: string;
-  @IsOptional() @IsString() proofImageUrl?: string;
-  @IsOptional() @IsString() payoutMethod?: string;
-  @IsOptional() @IsString() proofNote?: string;
+  @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
+  @IsOptional() @IsString() @MaxLength(2000000) proofImageUrl?: string;
+  @IsOptional() @IsString() @MaxLength(255) payoutMethod?: string;
+  @IsOptional() @IsString() @MaxLength(2000) proofNote?: string;
 }
 
 /** التوفير الجزئي (refund loop §7) — التاجر يقترح الأصناف غير
  *  المتوفرة: [{productId, quantity?}]؛ quantity الافتراضية = كامل
  *  كمية الصنف في الطلب. */
 export class PartialOfferDto {
-  @IsArray() @ValidateNested({ each: true }) @Type(() => PartialOfferItemDto) items!: PartialOfferItemDto[];
-  @IsOptional() @IsString() note?: string;
+  @IsArray() @ValidateNested({ each: true }) @Type(() => PartialOfferItemDto) @ArrayMaxSize(200) items!: PartialOfferItemDto[];
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
 }
 export class PartialOfferItemDto {
-  @IsString() @IsNotEmpty() productId!: string;
+  @IsString() @IsNotEmpty() @MaxLength(128) productId!: string;
   @IsOptional() @IsInt() @Min(1) @Max(MAX_QUANTITY, { message: 'كمية الصنف كبيرة أوي — الحد الأقصى 1000000 للصنف الواحد، راجع الرقم.' }) quantity?: number;
 }
 
@@ -1092,34 +1101,34 @@ export class PartialOfferItemDto {
  *  thursdayPremiumPercent defaults to 20 and must stay > 0 — Thursday
  *  costs more than any other day, every week. */
 export class HallPricingDto {
-  @IsNumber() dayPrice!: number;
-  @IsNumber() nightPrice!: number;
-  @IsOptional() @IsNumber() winterDayPrice?: number;
-  @IsOptional() @IsNumber() winterNightPrice?: number;
-  @IsOptional() @IsNumber() springDayPrice?: number;
-  @IsOptional() @IsNumber() springNightPrice?: number;
-  @IsOptional() @IsNumber() summerDayPrice?: number;
-  @IsOptional() @IsNumber() summerNightPrice?: number;
-  @IsOptional() @IsNumber() autumnDayPrice?: number;
-  @IsOptional() @IsNumber() autumnNightPrice?: number;
-  @IsOptional() @IsNumber() thursdayPremiumPercent?: number;
+  @IsNumber() @Max(99999999.99) dayPrice!: number;
+  @IsNumber() @Max(99999999.99) nightPrice!: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) winterDayPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) winterNightPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) springDayPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) springNightPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) summerDayPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) summerNightPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) autumnDayPrice?: number;
+  @IsOptional() @IsNumber() @Max(99999999.99) autumnNightPrice?: number;
+  @IsOptional() @IsNumber() @Max(1000) thursdayPremiumPercent?: number;
 }
 /** Viewing/inspection hours (note 23) — set by the ACTIVITY OWNER.
  *  days: JS getUTCDay numbers (0 = Sunday … 6 = Saturday). */
 export class ViewingHoursDto {
-  @IsString() fromTime!: string;
-  @IsString() toTime!: string;
-  @IsOptional() @IsInt() @Min(15) slotMinutes?: number;
-  @IsOptional() @IsArray() days?: number[];
-  @IsOptional() @IsString() notes?: string;
+  @IsString() @MaxLength(16) fromTime!: string;
+  @IsString() @MaxLength(16) toTime!: string;
+  @IsOptional() @IsInt() @Min(15) @Max(240) slotMinutes?: number;
+  @IsOptional() @IsArray() @ArrayMaxSize(7) days?: number[];
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
 }
 /** A viewing request (notes 25 + 26). */
 export class CreateViewingRequestDto {
-  @IsString() vendorId!: string;
-  @IsOptional() @IsString() resourceId?: string;
-  @IsString() date!: string; // YYYY-MM-DD
-  @IsString() startTime!: string; // "HH:MM"
-  @IsOptional() @IsString() notes?: string;
+  @IsString() @MaxLength(128) vendorId!: string;
+  @IsOptional() @IsString() @MaxLength(128) resourceId?: string;
+  @IsString() @MaxLength(64) date!: string; // YYYY-MM-DD
+  @IsString() @MaxLength(16) startTime!: string; // "HH:MM"
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   /** R35-HALLS (D-42): 'viewing' (inside the vendor's viewing hours)
    *  or 'meeting' (the hall-owner meeting appointment — same slot
    *  mechanics + overlap guard, no viewing-hours window). */
@@ -1131,9 +1140,9 @@ export class ViewingRequestStatusDto {
 /** R46 (owner-options) — reschedule a viewing request: a new date
  *  and/or start time (and/or notes). At least one field must change. */
 export class RescheduleViewingRequestDto {
-  @IsOptional() @IsString() date?: string; // YYYY-MM-DD
-  @IsOptional() @IsString() startTime?: string; // "HH:MM"
-  @IsOptional() @IsString() notes?: string;
+  @IsOptional() @IsString() @MaxLength(64) date?: string; // YYYY-MM-DD
+  @IsOptional() @IsString() @MaxLength(16) startTime?: string; // "HH:MM"
+  @IsOptional() @IsString() @MaxLength(2000) notes?: string;
 }
 
 @Injectable()
@@ -3377,8 +3386,13 @@ export class CommerceService {
     if (!isValidPurchaseAmount(amount)) {
       throw new BadRequestException('المبلغ لازم يكون رقم أكبر من صفر وأقصاه 1000000');
     }
+    // R4-D463: an over-long photo was silently slice()d, corrupting
+    // the data URL — reject it with a named Arabic 400 instead.
+    if (typeof dto?.receiptPhotoUrl === 'string' && dto.receiptPhotoUrl.trim().length > 200000) {
+      throw new BadRequestException('صورة الإيصال كبيرة أوي — ارفع صورة أصغر');
+    }
     const receiptPhotoUrl = typeof dto?.receiptPhotoUrl === 'string' && dto.receiptPhotoUrl.trim()
-      ? dto.receiptPhotoUrl.trim().slice(0, 200000)
+      ? dto.receiptPhotoUrl.trim()
       : null;
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
@@ -3510,10 +3524,9 @@ export class CommerceService {
    *  clients keep working, and the frontend caps what it renders. */
   private listPage(limit?: unknown, offset?: unknown): { take: number; skip: number } {
     const n = typeof limit === 'string' ? parseInt(limit, 10) : Number(limit);
-    const o = typeof offset === 'string' ? parseInt(offset, 10) : Number(offset);
     return {
       take: Number.isFinite(n) ? Math.min(Math.max(n, 1), 500) : 200,
-      skip: Number.isFinite(o) ? Math.max(o, 0) : 0,
+      skip: clampOffset(offset), // R4-D463: ?offset=1e30 ceiling
     };
   }
 
@@ -8572,6 +8585,10 @@ export class CommerceService {
     const capHour = dto.type === 'field' || dto.type === 'rental' ? null : coerceBookingCapacity(dto.maxBookingsPerHour, 'maxBookingsPerHour');
     // تأجير السيارات (أحمد 2026-12-09): السعر اليومي إجباري
     // (> 0) — هو اللي بيتحجز بيه اليوم كامل.
+    // R4-D462: decimal(10,2) ceilings on every resource money field.
+    assertMoneyCap(pricePerUnit, 'السعر');
+    assertMoneyCap(dto.nightPricePerUnit ?? 0, 'سعر الليل');
+    assertMoneyCap(dto.depositAmount ?? 0, 'العربون');
     if (dto.type === 'rental' && !(Number(pricePerUnit) > 0)) {
       throw new BadRequestException('سعر إيجار اليوم إجباري وأكبر من صفر');
     }
@@ -8628,6 +8645,12 @@ export class CommerceService {
     if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null) assertResourcePrice(dto.dayPricePerUnit);
     if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null) assertMoneyNotNegative(dto.nightPricePerUnit, 'سعر الليل');
     if (dto.depositAmount !== undefined) assertMoneyNotNegative(dto.depositAmount, 'مبلغ العربون');
+    // R4-D462 (train 19): decimal(10,2) ceilings on UPDATE too, service
+    // level (direct callers bypass the DTO @Max) — Min + cap together.
+    if (dto.pricePerUnit !== undefined) assertMoneyCap(dto.pricePerUnit, 'سعر المورد');
+    if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null) assertMoneyCap(dto.dayPricePerUnit, 'سعر المورد');
+    if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null) assertMoneyCap(dto.nightPricePerUnit, 'سعر الليل');
+    if (dto.depositAmount !== undefined) assertMoneyCap(dto.depositAmount, 'مبلغ العربون');
     // F1 root cause (live, 2026-11-28): the price-edit UI sends
     // `dayPricePerUnit` (the name the availability endpoint returns), but
     // this endpoint only persisted `pricePerUnit` — so a day price saved
@@ -8653,6 +8676,7 @@ export class CommerceService {
       // price past the flat-field guard.
       if (zeroPriceOk) assertMoneyNotNegative(nestedPrice, 'سعر الكشف');
       else assertMoneyPositive(nestedPrice, 'سعر الكشف');
+      assertMoneyCap(nestedPrice, 'سعر الكشف'); // R4-D462 ceiling too
       if (dto.pricePerUnit === undefined && dayPricePerUnit === undefined) {
         (rest as Partial<CreateResourceDto>).pricePerUnit = nestedPrice;
       }
@@ -8798,8 +8822,8 @@ export class CommerceService {
     // `date: undefined` (TypeORM drops it, so the booked list silently
     // covered ALL dates) instead of failing. The widget always sends a
     // date; a bad one is a 400 with a clear message, never a wrong list.
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
+    if (!isRealDateStr(date)) {
+      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     const r = await this.getResource(resourceId);
     const booked = await this.bookings.find({
@@ -8968,6 +8992,7 @@ export class CommerceService {
       if (n != null && (!Number.isFinite(n) || n < 0)) {
         throw new BadRequestException('أسعار القاعة لازم تكون أرقام صفر أو أكتر');
       }
+      if (n != null) assertMoneyCap(n, 'سعر القاعة'); // R4-D462
     }
     if (dto.dayPrice == null || dto.nightPrice == null) {
       throw new BadRequestException('سعر النهاري وسعر الليلي إجباريين');
@@ -9016,8 +9041,8 @@ export class CommerceService {
    *  the resource's own day/night rates with the default 20% Thursday
    *  premium. */
   async hallPrice(resourceId: string, date: string, timeOfDay?: string, startTime?: string) {
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
+    if (!isRealDateStr(date)) {
+      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     const r = await this.getResource(resourceId);
     if (r.type !== 'hall') throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
@@ -9120,8 +9145,8 @@ export class CommerceService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
+    if (!isRealDateStr(date)) {
+      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     const rows = await this.viewingRequests.find({
       where: [
@@ -9879,14 +9904,15 @@ export class CommerceService {
       if (isNoPaymentCarsVendor(vendor)) {
         throw new BadRequestException('مورد التأجير ده لتاجر تأجير سيارات بس — نوع نشاط التاجر اتغيّر');
       }
-      if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-        throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
+      if (!isRealDateStr(dto.date)) {
+        throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
       }
     }
     const hours = r.type === 'hall' || r.type === 'rental' ? 1 : (dto.hoursCount ?? 1);
     // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
     // offers 1–3 hours, and an unbounded count could book a whole day.
     if (hours < 1) throw new BadRequestException('عدد الساعات لازم يكون ساعة واحدة على الأقل');
+    if (hours > 24) throw new BadRequestException('عدد الساعات كبير أوي — الحد الأقصى 24 ساعة'); // R4-D462
     if ((r.type === 'field' || r.type === 'outings') && hours > 3) {
       throw new BadRequestException(
         r.type === 'outings'
@@ -9952,8 +9978,8 @@ export class CommerceService {
     let followUpOrdinal: number | null = null;
     let doctorSettings: DoctorSettingsResolved | null = null;
     if (r.type === 'doctor') {
-      if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-        throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
+      if (!isRealDateStr(dto.date)) {
+        throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
       }
       doctorSettings = doctorSettingsOf(r);
       if (doctorSettings.daysOff.includes(dto.date)) {

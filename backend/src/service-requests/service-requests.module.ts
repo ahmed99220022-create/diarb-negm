@@ -31,7 +31,7 @@ import { prepareNotification, statusAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsIn } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsIn, Max, MaxLength } from 'class-validator';
 import {
   ServiceRequest, SERVICE_REQUEST_TYPES, TRANSPORT_REQUEST_TYPES,
   SERVICE_REQUEST_TRANSITIONS, User, Vendor, Product, Category, Notification,
@@ -43,6 +43,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { assertMoneyCap, assertRealDateStr } from '../input-limits';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -54,34 +55,34 @@ export class CreateServiceRequestDto {
   /** One of SERVICE_REQUEST_TYPES (the frontend's SVC_TYPES list, or
    *  the transport form's TRN_TYPES list). */
   @IsString() @IsIn(SERVICE_REQUEST_TYPES) type!: string;
-  @IsString() area!: string;
+  @IsString() @MaxLength(255) area!: string;
   /** Cairo calendar day, YYYY-MM-DD. */
-  @IsString() date!: string;
+  @IsString() @MaxLength(64) date!: string;
   /** Preferred hour of day, 0–23 (the frontend's `timeHour`). */
-  @IsNumber() timeHour!: number;
-  @IsOptional() @IsString() description?: string;
+  @IsNumber() @Max(23) timeHour!: number;
+  @IsOptional() @IsString() @MaxLength(5000) description?: string;
   /** §14 transport (R35 D-22): pickup + destination. Optional on the
    *  wire — the transport form requires them, the home-service form
    *  never sends them. */
-  @IsOptional() @IsString() pickup?: string;
-  @IsOptional() @IsString() destination?: string;
+  @IsOptional() @IsString() @MaxLength(500) pickup?: string;
+  @IsOptional() @IsString() @MaxLength(500) destination?: string;
   /** Targeted request (R35 D-22): the id of the ONE approved vendor
    *  this request is addressed to (set by the vendor-page form).
    *  Absent = broadcast to every vendor matching the type. */
-  @IsOptional() @IsString() vendorId?: string;
+  @IsOptional() @IsString() @MaxLength(128) vendorId?: string;
 }
 export class UpdateServiceRequestDto {
   @IsString() @IsIn(['open', 'accepted', 'assigned', 'confirmed', 'done', 'cancelled']) status!: ServiceRequestStatus;
-  @IsOptional() @IsString() bookingId?: string;
+  @IsOptional() @IsString() @MaxLength(128) bookingId?: string;
 }
 /** R35 (D-46): a vendor's price quote on one request — one of his own
  *  kind='service' products + his price for THIS job + an optional
  *  note. The price may differ from the catalog price; choosing the
  *  quote books at the quoted price. */
 export class CreateQuoteDto {
-  @IsString() productId!: string;
-  @IsNumber() price!: number;
-  @IsOptional() @IsString() note?: string;
+  @IsString() @MaxLength(128) productId!: string;
+  @IsNumber() @Max(99999999.99) price!: number;
+  @IsOptional() @IsString() @MaxLength(2000) note?: string;
 }
 
 function requestNumber(): string {
@@ -292,9 +293,9 @@ export class ServiceRequestsService {
 
   async create(user: AuthedUser, dto: CreateServiceRequestDto) {
     if (!dto.area?.trim()) throw new BadRequestException('المنطقة إجبارية');
-    if (!dto.date || !/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
-    }
+    // R4-D464: Date.parse('2026-02-30') rolls to Mar 2 and then the
+    // date column 500s — reject impossible dates with an Arabic 400.
+    assertRealDateStr(dto.date, 'تاريخ الطلب');
     if (!Number.isInteger(dto.timeHour) || dto.timeHour < 0 || dto.timeHour > 23) {
       throw new BadRequestException('الساعة لازم تكون عددًا صحيحًا من 0 لـ23');
     }
@@ -472,6 +473,7 @@ export class ServiceRequestsService {
       }
     }
     if (!(dto.price > 0)) throw new BadRequestException('سعر العرض لازم يكون أكبر من صفر');
+    assertMoneyCap(dto.price, 'سعر العرض'); // R4-D462 decimal(10,2) ceiling
     const existing = await this.quotes.findOne({
       where: { requestId, vendorId: product.vendorId, status: 'open' },
     });

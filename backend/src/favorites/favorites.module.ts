@@ -27,7 +27,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { IsIn, IsString } from 'class-validator';
+import { IsIn, IsString, MaxLength } from 'class-validator';
 import { Favorite, Vendor, Product, VendorStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -38,7 +38,7 @@ export type FavoriteTargetType = (typeof FAVORITE_TARGET_TYPES)[number];
 
 export class PinFavoriteDto {
   @IsIn(FAVORITE_TARGET_TYPES) targetType!: FavoriteTargetType;
-  @IsString() targetId!: string;
+  @IsString() @MaxLength(128) targetId!: string;
 }
 
 @Injectable()

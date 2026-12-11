@@ -13,7 +13,7 @@ import { Repository, IsNull, Not } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
-import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
+import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
@@ -31,6 +31,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
+import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -78,16 +79,16 @@ function isFourPartName(name: string): boolean {
  *  alone (owner panel). A `role` key in the body is dropped by the
  *  whitelist ValidationPipe, and register() forces 'customer'. */
 export class RegisterDto {
-  @IsString() phone!: string;
-  @IsString() @MinLength(6) password!: string;
-  @IsString() fullName!: string;
-  @IsOptional() @IsString() city?: string;
+  @IsString() @MaxLength(32) phone!: string;
+  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) password!: string;
+  @IsString() @MaxLength(255) fullName!: string;
+  @IsOptional() @IsString() @MaxLength(255) city?: string;
   /** Optional gender at signup (male/female) — recorded as-is, NULL
    *  when omitted. Never inferred; an invalid value is rejected. */
   @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female';
 }
 export class LoginDto {
-  @IsString() phone!: string;
+  @IsString() @MaxLength(32) phone!: string;
   @IsString() password!: string;
 }
 /** Email signup (the app's form: name + email + password, no role choice).
@@ -98,20 +99,20 @@ export class LoginDto {
  *  an Egyptian mobile, unique across accounts. The frontend collects it
  *  at signup; legacy email-only accounts add it via PATCH /auth/me. */
 export class RegisterEmailDto {
-  @IsString() fullName!: string;
+  @IsString() @MaxLength(255) fullName!: string;
   @IsEmail() email!: string;
-  @IsString() @MinLength(6) password!: string;
-  @IsString() phone!: string;
+  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) password!: string;
+  @IsString() @MaxLength(32) phone!: string;
   /** Optional gender at signup — see RegisterDto. */
   @IsOptional() @IsIn(['male', 'female']) gender?: 'male' | 'female';
 }
 export class VerifyEmailDto {
   @IsEmail() email!: string;
-  @IsString() code!: string;
+  @IsString() @MaxLength(32) code!: string;
 }
 export class VerifyPhoneDto {
-  @IsString() phone!: string;
-  @IsString() code!: string;
+  @IsString() @MaxLength(32) phone!: string;
+  @IsString() @MaxLength(32) code!: string;
 }
 export class ResendCodeDto {
   @IsEmail() email!: string;
@@ -120,12 +121,12 @@ export class ResendCodeDto {
  *  an alias for the owner account (email ahmed99220022@gmail.com, role
  *  admin) — so it is validated as a plain string, not as an email address. */
 export class LoginEmailDto {
-  @IsString() email!: string;
+  @IsString() @MaxLength(254) email!: string;
   @IsString() password!: string;
 }
 export class ChangePasswordDto {
   @IsString() currentPassword!: string;
-  @IsString() @MinLength(6) newPassword!: string;
+  @IsString() @MinLength(6) @MaxLength(MAX_PASSWORD_BYTES) newPassword!: string;
 }
 /** R35 (F-LocalOnly, D-71): the «بيانات حسابك» save (saveRegProfile)
  *  edited the local customer mirror only. The display name now has a
@@ -141,7 +142,7 @@ export class UpdateMeDto {
    *  the 4-part/script checks live on the register paths only, so a
    *  legacy account is never blocked from adding its phone by its
    *  existing name). */
-  @IsOptional() @IsString() @MinLength(2) fullName?: string;
+  @IsOptional() @IsString() @MinLength(2) @MaxLength(255) fullName?: string;
   /** R61 — optional mobile for legacy email-only accounts (and for
    *  any account correcting its number). Same Egyptian-mobile format
    *  + uniqueness rule as registration; validated in updateMe().
@@ -150,7 +151,7 @@ export class UpdateMeDto {
    *  01091463109) — updateMe() rejects it; only ADDING a phone to an
    *  account that has none (R61/R44 legacy email-only) is allowed
    *  here. Email is not in this DTO at all (not editable). */
-  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsString() @MaxLength(32) phone?: string;
   /** The user sets/clears their own recorded gender ('male' |
    *  'female'; null clears it back to unknown). Invalid values are
    *  rejected — gender is never inferred. */
@@ -158,7 +159,7 @@ export class UpdateMeDto {
 }
 /** Owner impersonates an employee (fix round 3, F3 — «تصرّف كموظف»). */
 export class ImpersonateDto {
-  @IsString() employeeId!: string;
+  @IsString() @MaxLength(128) employeeId!: string;
 }
 
 @Injectable()
@@ -354,6 +355,7 @@ export class AuthService {
   }
 
   async register(dto: RegisterDto) {
+    assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
@@ -559,6 +561,7 @@ export class AuthService {
   }
 
   async registerEmail(dto: RegisterEmailDto) {
+    assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
     // R35 (D-69): four-part name, enforced server-side.
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
@@ -711,6 +714,7 @@ export class AuthService {
    *  temporary one (employee temp password / admin reset) — and clears the
    *  forced-change flag. */
   async changePassword(userId: string, dto: ChangePasswordDto) {
+    assertPasswordByteCap(dto.newPassword); // R4-D463: set only — currentPassword stays uncapped
     // Security finish-line (2026-12-07): the current-password guess
     // here had NO attempt limit — with a stolen token for a
     // mustChangePassword account, the old 4-digit temp password could
