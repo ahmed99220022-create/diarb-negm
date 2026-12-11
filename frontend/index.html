@@ -1230,7 +1230,7 @@ function apiAttempt(path, method, body, attempt, opts){
            trace). err.status / err.data are kept for callers that
            branch on them. */
         if(res.status === 429){
-          msg = /15\s*min/i.test(msg)
+          msg = /15\s*(min|دقيقة)/i.test(msg)
             ? 'محاولات كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة'
             : 'طلبات كثيرة جدًا — انتظر دقيقة وحاول مرة أخرى';
         } else if(res.status >= 500){
@@ -20971,7 +20971,7 @@ function verifyRegCode(){
        silently dead (live R50 re-check 2026-12-05). */
     var __vfSticky = function(msg){ if(typeof toastSticky === 'function') toastSticky(msg); else toast(msg, true); };
     var m = (err && err.message) || '';
-    if(/expired|invalid/i.test(m)){
+    if(/expired|invalid|انتهت صلاحيته/i.test(m)){
       __vfSticky('انتهت صلاحية هذا الكود — اضغط «إعادة إرسال الكود» ليصلك كود جديد على إيميلك.');
       return;
     }
@@ -24105,17 +24105,19 @@ try{ render(); }catch(e){}
 function srvErrMsg(err, fallback){
   if(err && err.isNetwork) return 'ماقدرناش نتصل بالمنصة… حاول تاني';
   var m = (err && err.message) || '';
-  if(/phone must be an Egyptian mobile/i.test(m)) return 'رقم هاتف النشاط غير صحيح — لازم يبدأ بـ 01 ويكون 11 رقمًا.';
+  if(/phone must be an Egyptian mobile|رقم الموبايل لازم يكون مصري/i.test(m)) return 'رقم هاتف النشاط غير صحيح — لازم يبدأ بـ 01 ويكون 11 رقمًا.';
   /* Finish-line onboarding: «Email already registered» كانت تمر كما
      هي (إنجليزية) من أي مسار يستخدم srvErrMsg — تُترجم وتوجّه للدخول. */
   if(/email already registered/i.test(m)) return 'الإيميل ده مسجّل في حساب تاني — سجّل دخولك بالإيميل والرقم السري بدل ما تعمل حساب جديد.';
-  if(/vendor not found/i.test(m) || (err && err.status === 404 && /not found/i.test(m))) return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
-  if(err && err.status === 403 && /delete/i.test(m)) return 'ماينفعش مسح حساب مالك المنصة';
+  /* R4-D502: رسائل NotFound بقت عربية من الخادم باسم الكيان نفسه؛
+     الإنجليزي يفضل احتياطيًا لخادم قديم، والعربي المحدد يمر كما هو. */
+  if(/vendor not found/i.test(m) || m === 'النشاط غير موجود') return 'النشاط غير موجود على المنصة — حُدّثت القائمة، جرّب مرة أخرى';
+  if(err && err.status === 403 && /delete|محمي وماينفعش يتمسح/i.test(m)) return 'ماينفعش مسح حساب مالك المنصة';
   if(err && err.status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء — إدارة المنتجات لصاحب النشاط أو موظف مخوّل بها، وبيانات الدفع لصاحب النشاط نفسه.';
   /* REV-F1-W1: رسالة الخادم الإنجليزية عن «عمولة بس + شروط اشتراك»
      كانت تظهر toast عابرًا 3.4 ثوانٍ بلا معنى للقارئ العربي — ترجمتها
      هنا حتى يفهم المالك السبب على طول إن ظهرت تاني. */
-  if(err && err.status === 400 && /commission-only vendor takes no subscription terms/i.test(m)) return 'نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — اتبعتت حقول اشتراك مع الطلب بالخطأ. حدّث الصفحة وحاول مرة أخرى.';
+  if(err && err.status === 400 && /commission-only vendor takes no subscription terms|عمولة بس.*لا يقبل/i.test(m)) return 'نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — اتبعتت حقول اشتراك مع الطلب بالخطأ. حدّث الصفحة وحاول مرة أخرى.';
   if(err && err.status === 400 && m) return m;
   return m || fallback;
 }
@@ -28856,7 +28858,7 @@ function w3CourierAccept(id){
     W3._accepting = false;
     /* R15: اعرض رسالة الخادم الحقيقية — «مشغول» ليست «سبقك إليها آخر». */
     var msg = (e&&e.message) || '';
-    if(e&&e.status===409 && /busy/i.test(msg)) msg = 'حالتك «مشغول» على المنصة رغم عدم وجود مهمة نشطة عندك — جرّب التبديل إلى «متاح» من حساب التوصيل وبعدين اقبل المهمة مرة أخرى.';
+    if(e&&e.status===409 && /busy|المندوب مشغول/i.test(msg)) msg = 'حالتك «مشغول» على المنصة رغم عدم وجود مهمة نشطة عندك — جرّب التبديل إلى «متاح» من حساب التوصيل وبعدين اقبل المهمة مرة أخرى.';
     else if(e&&e.status===409) msg = 'ماقدرناش نقبول المهمة — ' + msg;
     else if(!msg) msg = 'ماقدرناش نقبول المهمة — حاول مرة أخرى.';
     toast(msg, true);
@@ -31565,6 +31567,15 @@ function w4ChangeFees(vendorId){
     var comm = parseFloat(commEl.value);
     if(isNaN(comm) || comm < 0 || comm > 100){ toast('نسبة العمولة لازم تكون من 0 لـ100 (أو سيبها فاضية تفضل كما هي).', true); return; }
     body.commissionPercent = comm;
+  }
+  /* R4-D501: الحقلان فاضيين معًا = مفيش تغيير — ما نبعتش
+     {effectiveDate} لوحده فيخلق الخادم شروطًا معلقة بنفس القيم
+     وينبّه التاجر بالموافقة/الدفع وإلا الوقف. الخادم يرفض برضه
+     القيم المطابقة للحالية (الحقول مملوءة بها أصلًا). */
+  if(body.amountMonthly === undefined && body.commissionPercent === undefined){
+    toast('مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي', true);
+    if(amtEl) amtEl.focus(); else if(commEl) commEl.focus();
+    return;
   }
   var eff = dateEl ? dateEl.value : '';
   if(!eff){ toast('اختار تاريخ تنفيذ الرسوم الجديدة.', true); return; }
@@ -36459,12 +36470,12 @@ function w9DeleteRefusalMsg(e, kindAr, name){
   try{ m = String((e && e.message) || (e && e.data && e.data.message) || ''); }catch(_){}
   var nm = name ? ' «' + name + '»' : '';
   var n = null;
-  if(/live order/i.test(m)){
-    n = (/(\d+)\s+live order/i.exec(m) || [])[1] || '';
+  if(/live order|طلب نشط/i.test(m)){
+    n = (/(\d+)\s+(?:live order|طلب نشط)/i.exec(m) || [])[1] || '';
     return 'ماقدرناش نمسح ' + kindAr + nm + ' — عنده طلب نشط' + (n ? ' (' + n + ')' : '') + ' من مستخدم آخر؛ ألغِ الطلب أو أكمله الأول وبعدين أعد المحاولة. بقي في القائمة كما كان.';
   }
-  if(/unsettled refund/i.test(m)){
-    n = (/(\d+)\s+unsettled refund/i.exec(m) || [])[1] || '';
+  if(/unsettled refund|طلب استرداد لم يُحسم/i.test(m)){
+    n = (/(\d+)\s+(?:unsettled refund|طلب استرداد لم يُحسم)/i.exec(m) || [])[1] || '';
     return 'ماقدرناش نمسح ' + kindAr + nm + ' — عنده طلب استرداد لم يُحسم بعد' + (n ? ' (' + n + ')' : '') + '؛ احسم الاسترداد الأول وبعدين أعد المحاولة. بقي في القائمة كما كان.';
   }
   if(e && e.status === 409 && m){
@@ -39900,7 +39911,7 @@ if(__w10orig_w4Err){
     /* الكتم مقيّد بتدفق مسح الحساب بس: لا يُتجاهل الخطأ إلا أثناء
        استدعاء مسح المستخدم نفسه (العلم مضبوط حوله حصرًا) — في أي سياق
        آخر يظهر خطأ «User not found» كأي خطأ عادي */
-    if(/user not found/i.test(msg) && window.__w10suppressUserNotFound) return;
+    if((/user not found/i.test(msg) || msg === 'المستخدم غير موجود') && window.__w10suppressUserNotFound) return;
     return __w10orig_w4Err(e);
   };
 }

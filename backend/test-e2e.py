@@ -725,7 +725,7 @@ s, w5g = call("GET", f"/vendors/{w5_vid}", w5_tok)
 check("R22 W5: GET shows the new area", s == 200 and w5g.get("area") == "وسط البلد — شارع النصر", w5g.get("area"))
 # A different customer PATCHes the same vendor -> 403 'Not your vendor', area unchanged
 s, w5x = call("PATCH", f"/vendors/{w5_vid}", w5_other_tok, {"area": "منطقة الغير"})
-check("R22 W5: non-owner PATCH -> 403 Not your vendor", s == 403 and "Not your vendor" in str(w5x.get("message", "")), w5x)
+check("R22 W5: non-owner PATCH -> 403 Arabic not-your-vendor (R4-D502)", s == 403 and "النشاط ده مش بتاعك" in str(w5x.get("message", "")), w5x)
 s, w5g2 = call("GET", f"/vendors/{w5_vid}", w5_tok)
 check("R22 W5: area unchanged after non-owner attempt", s == 200 and w5g2.get("area") == "وسط البلد — شارع النصر", w5g2.get("area"))
 # Owner (admin) PATCHes the same pending vendor -> 200
@@ -788,7 +788,7 @@ check("deleted product is gone", s == 404, b)
 s, b = call("POST", "/couriers/register", customer, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"]})
 check("courier register without GPS ack rejected", s == 400, b)
 s, cour = call("POST", "/couriers/register", customer, {"vehicleType": "motorcycle", "coverageAreas": ["ديرب نجم"], "gpsAcknowledged": True})
-if s == 400 and "already exists" in str(cour.get("message")):  # re-run: profile from previous run
+if s == 400 and "ملف المندوب موجود أصلًا" in str(cour.get("message")):  # re-run: profile from previous run
     s, cour = call("GET", "/couriers/me", customer)
 check("courier register with GPS ack -> pending", s in (200, 201) and cour.get("status") == "pending_approval" and cour.get("gpsAcknowledged") is True, cour)
 
@@ -1832,15 +1832,45 @@ def _pad_name(n):
         parts.append("عام")
     return " ".join(parts)
 
+# Harness robustness (Python FULL gate 2026-12-11, run 48768892555):
+# the product's auth flood guard (main.ts, 300 req/min/IP on the
+# unauthenticated auth paths) is correct, but at CI speed this suite
+# creates test users fast enough to trip it mid-run — 1978 PASS /
+# 0 FAIL, then an AssertionError on a 429 from _mk_email_user. The
+# two test-user creation helpers below therefore wait out the guard
+# window and retry a BOUNDED number of times on 429 only. A 429 from
+# the guard never reaches the handler (no user row created, no code
+# consumed, no attempt counted) and is not itself counted as a hit,
+# so one wait longer than the 60 s window drains it; activation
+# codes live 10 minutes, so the same code still verifies after the
+# wait. Every non-429 status asserts exactly as before. Direct auth
+# calls elsewhere in the suite deliberately do NOT retry — in
+# particular the R35-D9 check that EXPECTS a 429 keeps its teeth,
+# and the guard itself is untouched.
+_AUTH_429_MAX_RETRIES = 4
+_AUTH_429_WAIT_S = 65
+def _auth_call_retry_429(label, fn):
+    for attempt in range(_AUTH_429_MAX_RETRIES + 1):
+        s, b = fn()
+        if s != 429 or attempt == _AUTH_429_MAX_RETRIES:
+            return s, b
+        print(f"NOTE harness: {label} -> 429 (auth flood guard); "
+              f"waiting {_AUTH_429_WAIT_S}s, retry {attempt + 1}/{_AUTH_429_MAX_RETRIES}")
+        time.sleep(_AUTH_429_WAIT_S)
+
 def w2_mk_email_user(prefix, full_name):
     """Register + verify an email user; returns (token, user_id). Same
     flow as the F6 block (R35: code comes from GET /auth/_test/last-code)."""
     full_name = _pad_name(full_name)
     email = f"{prefix}{int(time.time())}@example.com"
-    s, reg = call("POST", "/auth/register-email",
-                  body={"fullName": full_name, "email": email, "password": "secret123", "phone": _r61_phone()})
+    reg_body = {"fullName": full_name, "email": email, "password": "secret123", "phone": _r61_phone()}
+    s, reg = _auth_call_retry_429(
+        f"w2 register {email}",
+        lambda: call("POST", "/auth/register-email", body=reg_body))
     assert s in (200, 201) and reg.get("sent") is True, f"w2 register {email} -> {s} {reg}"
-    s, ver = call("POST", "/auth/verify-email", body={"email": email, "code": get_code(email)})
+    s, ver = _auth_call_retry_429(
+        f"w2 verify {email}",
+        lambda: call("POST", "/auth/verify-email", body={"email": email, "code": get_code(email)}))
     assert s in (200, 201) and ver.get("token"), f"w2 verify {email} -> {s} {ver}"
     return ver["token"], ver["id"], email
 
@@ -1886,7 +1916,7 @@ s, _w2_ref = call("DELETE", f"/admin/users/{_w2_ref_uid}", admin)
 _w2_ref_elapsed = time.time() - _w2_t0
 check("W2 refused delete is still 409 fast (<1s, plain guard — no DELETE_IN_PROGRESS)",
       s == 409 and _w2_ref_elapsed < 1 and _w2_ref.get("code") != "DELETE_IN_PROGRESS"
-      and "live order" in str(_w2_ref.get("message", "")), f"elapsed={_w2_ref_elapsed:.2f}s {str(_w2_ref)[:160]}")
+      and "طلب نشط من عملاء تانيين" in str(_w2_ref.get("message", "")), f"elapsed={_w2_ref_elapsed:.2f}s {str(_w2_ref)[:160]}")
 s, _w2_still = call("GET", f"/admin/users/{_w2_ref_uid}/details", admin)
 check("W2 refused delete leaves the user in place (no queue/registry entry)",
       s == 200 and (_w2_still.get("user") or {}).get("id") == _w2_ref_uid, f"got {s}")
@@ -2277,9 +2307,14 @@ check("G1 fixture vendors cleaned up", s == 200 and _b.get("deleted") is True, _
 def _mk_email_user(prefix, full_name):
     full_name = _pad_name(full_name)
     em = f"{prefix}{int(time.time())}{random.randint(100, 999)}@example.com"
-    s, reg = call("POST", "/auth/register-email", body={"fullName": full_name, "email": em, "password": "secret123", "phone": _r61_phone()})
+    reg_body = {"fullName": full_name, "email": em, "password": "secret123", "phone": _r61_phone()}
+    s, reg = _auth_call_retry_429(
+        f"register {em}",
+        lambda: call("POST", "/auth/register-email", body=reg_body))
     assert s in (200, 201) and reg.get("sent") is True, f"register {em} -> {s} {reg}"
-    s, ver = call("POST", "/auth/verify-email", body={"email": em, "code": get_code(em)})
+    s, ver = _auth_call_retry_429(
+        f"verify {em}",
+        lambda: call("POST", "/auth/verify-email", body={"email": em, "code": get_code(em)}))
     assert s in (200, 201) and ver.get("token"), f"verify {em} -> {s} {ver}"
     tok = ver["token"]
     s, me = call("GET", "/auth/me", tok)
@@ -2405,7 +2440,7 @@ check("H9 assign EXISTING user as employee by userId -> row exists, no temp pass
       s in (200, 201) and (_h9e.get("employee") or {}).get("userId") == _h9_uid and _h9e.get("tempPassword") is None and _h9e.get("existingUser") is True, _h9e)
 s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
 check("H9 second assign of the same user is 409 with a clear message",
-      s == 409 and "already" in str(_b.get("message", "")).lower(), _b)
+      s == 409 and "عنده سجل موظف أصلًا" in str(_b.get("message", "")), _b)
 _h9_phone = "0107777" + str(random.randint(1000, 9999))
 s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "password": "secret123"})
 check("H9 phone-path user registered", s in (200, 201), _h9preg)
@@ -2600,7 +2635,7 @@ s, _av = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DAT
 check("I3 availability returns day 150 / night 200 + hasNightRate true",
       s == 200 and float(_av.get("dayPricePerUnit") or 0) == 150 and float(_av.get("nightPricePerUnit") or 0) == 200 and _av.get("hasNightRate") is True, _av)
 s, _b = call("GET", f"/resources/{field_res['id']}/availability")
-check("I3 availability without date is a clear 400", s == 400 and "date" in str(_b.get("message", "")).lower(), _b)
+check("I3 availability without date is a clear 400", s == 400 and "التاريخ إجباري بصيغة YYYY-MM-DD" in str(_b.get("message", "")), _b)
 s, _b = call("GET", f"/resources/{field_res['id']}/availability?date=not-a-date")
 check("I3 availability with a malformed date is a clear 400", s == 400, _b)
 s, _avd = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
@@ -2618,7 +2653,7 @@ check("I4 vendor ticket with type=general + title/message aliases -> 201",
       s in (200, 201) and _tk1.get("status") == "new" and _tk1.get("type") == "other" and _tk1.get("subject") == "استفسار من التاجر" and _tk1.get("ticketNumber", "").startswith("TK-"), _tk1)
 s, _tk2 = call("POST", "/tickets", _r6tk_tok, {"type": "bogus_type", "subject": "x", "description": "x"})
 check("I4 unknown ticket type is a clear 400 (not a 500)",
-      s == 400 and "type must be" in str(_tk2.get("message", "")), _tk2)
+      s == 400 and "نوع التذكرة لازم يكون واحدًا من الأنواع المعروفة" in str(_tk2.get("message", "")), _tk2)
 s, _tk3 = call("POST", "/tickets", _r6tk_tok, {"type": "other", "subject": "تذكرة برقم حجز وهمي", "description": "x", "bookingId": "BK-XXXX"})
 check("I4 BK- code as bookingId is a clear 404 (not a 500)",
       s == 404 and "BK-XXXX" in str(_tk3.get("message", "")), _tk3)
@@ -4655,7 +4690,7 @@ check("B6 ticket notification carries sender name + subject",
 # B6-2 approval persistence + vendor-not-found (notes 39, 40)
 _b6_bad_uuid = "00000000-0000-0000-0000-000000000000"
 s, _b6ap = call("POST", f"/vendors/{_b6_bad_uuid}/approve", admin, {})
-check("B6 approving a non-existent vendor is 404 (not a bare error)", s == 404 and "not found" in str(_b6ap.get("message", "")).lower(), _b6ap)
+check("B6 approving a non-existent vendor is 404 Arabic (R4-D502)", s == 404 and "غير موجود" in str(_b6ap.get("message", "")), _b6ap)
 s, _b6jv = call("POST", "/vendors", _b6_tok, {"nameAr": "نشاط اختبار B6", "categoryId": cats[1]["id"], "city": "ديرب نجم", "area": "وسط البلد", "lat": 30.751545, "lng": 31.457491})
 check("B6 join-request vendor created", s in (200, 201) and _b6jv.get("id"), _b6jv)
 _b6_vid = _b6jv.get("id")
@@ -7498,7 +7533,7 @@ s, _r17m_o = call("POST", "/orders", customer, {"vendorId": _r17m_vid, "items": 
 check("R17 live order from another customer created", s in (200, 201) and _r17m_o.get("id"), _r17m_o)
 _r17m_oid = _r17m_o["id"]
 s, _b = call("DELETE", f"/admin/users/{_r17m_uid}", admin)
-check("R17 merchant with a live order from another customer is 409", s == 409 and "live order" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
+check("R17 merchant with a live order from another customer is 409", s == 409 and "طلب نشط من عملاء تانيين" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
 s, _b = call("GET", f"/vendors/{_r17m_vid}")
 check("R17 refused delete leaves the business untouched", s == 200 and _b.get("id") == _r17m_vid, f"got {s}")
 s, _b = call("POST", f"/orders/{_r17m_oid}/cancel", customer, {"reason": "اختبار R17 — إلغاء الطلب الحي"})
@@ -7538,7 +7573,7 @@ check("R17 refund-test paid order cancelled", s in (200, 201) and _r17r_cx.get("
 _r17r_refid = (_r17r_cx.get("refund") or {}).get("refundRequestId")
 check("R17 cancelled paid order left a pending refund", _r17r_refid is not None, _r17r_cx.get("refund"))
 s, _b = call("DELETE", f"/admin/users/{_r17r_uid}", admin)
-check("R17 merchant with an unsettled refund is 409", s == 409 and "refund" in str(_b.get("message", "")).lower(), f"got {s}: {str(_b)[:160]}")
+check("R17 merchant with an unsettled refund is 409", s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
 s, _b = call("POST", f"/refunds/{_r17r_refid}/reject", admin, {"reason": "اختبار R17 — رفض لتمكين الحذف"})
 check("R17 pending refund rejected", s in (200, 201), _b)
 s, _b = call("DELETE", f"/admin/users/{_r17r_uid}", admin)
@@ -7587,7 +7622,7 @@ check("R17 commission 10% stored on the booking-only vendor", s == 200 and float
 s, _r17_vsub = call("GET", f"/subscriptions/vendor/{_r17v_vid}", admin)
 check("R17 subscription is bound to the scratch plan", s == 200 and _r17_vsub.get("planId") == _r17p2_id, _r17_vsub)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
-check("R17 plan with a subscriber is 409", s == 409 and "subscription" in str(_b.get("message", "")).lower(), f"got {s}: {str(_b)[:160]}")
+check("R17 plan with a subscriber is 409", s == 409 and "اشتراك — انقل الاشتراكات دي أو شيلها الأول" in str(_b.get("message", "")), f"got {s}: {str(_b)[:160]}")
 s, _b = call("DELETE", f"/vendors/{_r17v_vid}", admin)
 check("R17 plan-test vendor deleted (subscription goes with it)", s == 200 and _b.get("deleted") is True, _b)
 s, _b = call("DELETE", f"/subscriptions/plans/{_r17p2_id}", admin)
@@ -7766,14 +7801,14 @@ _r18s_pid = _r18s_p["id"]
 s, _r18s_susp = call("PATCH", f"/vendors/{_r18s_v['id']}/status", admin, {"status": "suspended"})
 check("R18 B-05 setup: vendor suspended", s == 200 and _r18s_susp.get("status") == "suspended", _r18s_susp)
 s, _r18s_c = call("POST", f"/vendors/{_r18s_v['id']}/products", _r18s_tok, {"description": "وصف منتج اختبار", "nameAr": "منتج B05 جديد", "categoryId": _REST_CAT["id"], "price": 11, "stock": 5})
-check("R18 B-05 create product on suspended vendor -> 400 Vendor is suspended",
-      s == 400 and "Vendor is suspended" in str(_r18s_c.get("message", "")), _r18s_c)
+check("R18 B-05 create product on suspended vendor -> 400 Arabic suspended (R4-D502)",
+      s == 400 and "النشاط موقوف مؤقتًا" in str(_r18s_c.get("message", "")), _r18s_c)
 s, _r18s_u = call("PATCH", f"/products/{_r18s_pid}", _r18s_tok, {"price": 12})
-check("R18 B-05 update product on suspended vendor -> 400 Vendor is suspended",
-      s == 400 and "Vendor is suspended" in str(_r18s_u.get("message", "")), _r18s_u)
+check("R18 B-05 update product on suspended vendor -> 400 Arabic suspended (R4-D502)",
+      s == 400 and "النشاط موقوف مؤقتًا" in str(_r18s_u.get("message", "")), _r18s_u)
 s, _r18s_o2 = call("POST", "/orders", customer, {"vendorId": _r18s_v["id"], "items": [{"productId": _r18s_pid, "quantity": 1}], "deliveryType": "pickup", "paymentMethod": "vodafone_cash", "place": "ديرب نجم", "useWalletCredit": False})
 check("R18 B-05 regression: order from suspended vendor still 400",
-      s == 400 and "Vendor is suspended" in str(_r18s_o2.get("message", "")), _r18s_o2)
+      s == 400 and "النشاط موقوف مؤقتًا" in str(_r18s_o2.get("message", "")), _r18s_o2)
 s, _r18s_d = call("DELETE", f"/products/{_r18s_pid}", _r18s_tok)
 check("R18 B-05 delete on suspended vendor stays allowed", s == 200 and _r18s_d.get("deleted") is True, _r18s_d)
 s, _r18s_g = call("GET", f"/products/{_r18s_pid}")
@@ -7997,7 +8032,7 @@ _r19b_o = _r19_paid_order(_r19b_vid, _r19b_prod, _r19b_cust, _r19b_tok)
 _r19b_req = _r19_cancel_refund(_r19b_o["id"], _r19b_cust)
 s, _r19b_del = call("DELETE", f"/admin/users/{_r19b_uid}", admin)
 check("R19 B-02 merchant with a PENDING refund still -> 409 with the existing message",
-      s == 409 and "unsettled refund request(s)" in str(_r19b_del.get("message", "")), _r19b_del)
+      s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in str(_r19b_del.get("message", "")), _r19b_del)
 
 _r19c_tok, _r19c_uid, _r19c_vid, _r19c_prod = _r19_mk_merchant("c")
 _r19c_cust, _r19c_cuid, _ = _mk_email_user("r19custC", "عميل R19 ج")
@@ -8010,7 +8045,7 @@ check("R19 B-02 setup: cash proof -> cash_pending_admin",
       s in (200, 201) and _r19c_cp.get("status") == "cash_pending_admin", _r19c_cp)
 s, _r19c_del = call("DELETE", f"/admin/users/{_r19c_uid}", admin)
 check("R19 B-02 merchant with a cash_pending_admin refund still -> 409",
-      s == 409 and "unsettled refund request(s)" in str(_r19c_del.get("message", "")), _r19c_del)
+      s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in str(_r19c_del.get("message", "")), _r19c_del)
 
 _r19d_tok, _r19d_uid, _r19d_vid, _r19d_prod = _r19_mk_merchant("d")
 _r19d_cust, _r19d_cuid, _ = _mk_email_user("r19custD", "عميل R19 د")
@@ -8018,7 +8053,7 @@ s, _r19d_o = call("POST", "/orders", _r19d_cust, {"vendorId": _r19d_vid, "items"
 assert s in (200, 201), f"r19d live order -> {s} {_r19d_o}"
 s, _r19d_del = call("DELETE", f"/admin/users/{_r19d_uid}", admin)
 check("R19 B-02 regression: merchant with a LIVE order still -> 409 (live-order guard untouched)",
-      s == 409 and "live order(s)" in str(_r19d_del.get("message", "")), _r19d_del)
+      s == 409 and "طلب نشط من عملاء تانيين" in str(_r19d_del.get("message", "")), _r19d_del)
 
 _r19e_tok, _r19e_uid, _r19e_vid, _r19e_prod = _r19_mk_merchant("e")
 _r19e_cust, _r19e_cuid, _ = _mk_email_user("r19custE", "عميل R19 هـ")
@@ -8089,7 +8124,7 @@ _r20a2_cust, _r20a2_cuid, _ = _mk_email_user("r20custA2", "عميل R20 أ2")
 _r20a2_o = _r20_cod_order(_r20a2_vid, _r20a2_prod, _r20a2_cust)
 s, _r20a2_del1 = call("DELETE", f"/admin/users/{_r20a2_uid}", admin)
 check("R20 Y1 merchant with a LIVE COD order still -> 409 (live-order guard)",
-      s == 409 and "live order(s)" in str(_r20a2_del1.get("message", "")), _r20a2_del1)
+      s == 409 and "طلب نشط من عملاء تانيين" in str(_r20a2_del1.get("message", "")), _r20a2_del1)
 s, _r20a2_cx = call("POST", f"/orders/{_r20a2_o['id']}/cancel", _r20a2_cust, {"reason": "غيرت رأيي"})
 assert s in (200, 201) and _r20a2_cx.get("status") == "cancelled", f"r20a2 COD cancel -> {s} {_r20a2_cx}"
 s, _r20a2_del2 = call("DELETE", f"/admin/users/{_r20a2_uid}", admin)
@@ -8828,7 +8863,7 @@ _w3a_mtok, _w3a_muid, _w3a_vid, _w3a_pid, _w3a_name = _r26_merchant("w3a")
 _w3a_o = _r26_unpaid_order(_w3a_vid, _w3a_pid)
 s, _w3a_del = call("DELETE", f"/vendors/{_w3a_vid}", admin)
 check("R26 W3 business delete with a live order from another customer is 409",
-      s == 409 and "live order" in json.dumps(_w3a_del), (_w3a_del, s))
+      s == 409 and "طلب نشط من عملاء تانيين" in json.dumps(_w3a_del, ensure_ascii=False), (_w3a_del, s))
 s, _w3a_vget = call("GET", f"/vendors/{_w3a_vid}", admin)
 check("R26 W3 business is intact after the refused delete",
       s == 200 and _w3a_vget.get("id") == _w3a_vid, (_w3a_vget, s))
@@ -8860,7 +8895,7 @@ check("R26 W3-B fixture: paid cancel created a pending refund request",
       s in (200, 201) and _w3b_req, (_w3b_cx, s))
 s, _w3b_del = call("DELETE", f"/vendors/{_w3b_vid}", admin)
 check("R26 W3 business delete with an unsettled refund from another customer is 409",
-      s == 409 and "unsettled refund" in json.dumps(_w3b_del), (_w3b_del, s))
+      s == 409 and "طلب استرداد لم يُحسم من عملاء تانيين" in json.dumps(_w3b_del, ensure_ascii=False), (_w3b_del, s))
 s, _w3b_vget = call("GET", f"/vendors/{_w3b_vid}", admin)
 check("R26 W3-B business is intact after the refused delete",
       s == 200 and _w3b_vget.get("id") == _w3b_vid, (_w3b_vget, s))

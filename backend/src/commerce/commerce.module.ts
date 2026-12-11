@@ -20,6 +20,7 @@ import {
   ConflictException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize } from 'class-validator';
@@ -434,17 +435,17 @@ export function presentResource(r: BookableResource): PresentedResource {
 function coerceFollowUpCount(v: unknown): number | null {
   if (v === null) return null;
   if (typeof v === 'number') {
-    if (!Number.isInteger(v)) throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+    if (!Number.isInteger(v)) throw new BadRequestException('عدد المتابعات لازم يكون عددًا صحيحًا من 0 لـ10');
     return v;
   }
   if (typeof v === 'string') {
     const t = v.trim();
-    if (t === '') throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+    if (t === '') throw new BadRequestException('عدد المتابعات لازم يكون عددًا صحيحًا من 0 لـ10');
     const n = Number(t);
-    if (!Number.isInteger(n)) throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+    if (!Number.isInteger(n)) throw new BadRequestException('عدد المتابعات لازم يكون عددًا صحيحًا من 0 لـ10');
     return n;
   }
-  throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+  throw new BadRequestException('عدد المتابعات لازم يكون عددًا صحيحًا من 0 لـ10');
 }
 /** Fix round 15 (R-07) — coerce follow-up prices from either casing.
  *  Accepts an array of numbers / numeric strings, a single number, or
@@ -462,11 +463,11 @@ function coerceFollowUpPrices(v: unknown): number[] | null {
   } else if (Array.isArray(v)) {
     raw = v;
   } else {
-    throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+    throw new BadRequestException('أسعار المتابعات لازم تكون بالجنيه، وكل سعر صفر أو أكتر (صفر يعني متابعة مجانية)');
   }
   const nums = raw.map((p) => (typeof p === 'number' ? p : typeof p === 'string' && p.trim() !== '' ? Number(p.trim()) : NaN));
   if (nums.some((p) => typeof p !== 'number' || !Number.isFinite(p))) {
-    throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+    throw new BadRequestException('أسعار المتابعات لازم تكون بالجنيه، وكل سعر صفر أو أكتر (صفر يعني متابعة مجانية)');
   }
   return nums;
 }
@@ -521,7 +522,7 @@ function validateDoctorSettings(
   const nested = raw.doctorSettings;
   if (nested !== undefined) {
     if (nested === null || typeof nested !== 'object' || Array.isArray(nested)) {
-      throw new BadRequestException('doctorSettings must be an object');
+      throw new BadRequestException('إعدادات الطبيب غير صحيحة');
     }
     const nestedRec = nested as Record<string, unknown>;
     for (const k of ['workingDays', 'daysOff', 'followUpCount', 'followupCount', 'followUpPrices', 'followupPrices', 'disabledSlots', 'workingHours'] as const) {
@@ -550,13 +551,13 @@ function validateDoctorSettings(
     // miss the isDoctor-gated check above).
     || raw.doctorSettings !== undefined;
   if (!isDoctor && hasAny) {
-    throw new BadRequestException('Doctor settings (workingDays, daysOff, followUpCount, followUpPrices, disabledSlots) apply only to doctor resources');
+    throw new BadRequestException('إعدادات الطبيب (أيام العمل والإجازات والمتابعات) لموارد الأطباء بس');
   }
   const out: Partial<DoctorSettings> = {};
   if (merged.workingDays !== undefined) {
     if (merged.workingDays !== null) {
       if (!Array.isArray(merged.workingDays) || merged.workingDays.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
-        throw new BadRequestException('workingDays must be weekday numbers 0 (Sunday) to 6 (Saturday)');
+        throw new BadRequestException('أيام العمل لازم تكون أرقام أيام الأسبوع من 0 (الأحد) لـ6 (السبت)');
       }
       out.workingDays = [...new Set(merged.workingDays)];
     } else out.workingDays = null;
@@ -564,7 +565,7 @@ function validateDoctorSettings(
   if (merged.daysOff !== undefined) {
     if (merged.daysOff !== null) {
       if (!Array.isArray(merged.daysOff) || merged.daysOff.some((d) => typeof d !== 'string' || !DATE_RE.test(d) || Number.isNaN(Date.parse(d)))) {
-        throw new BadRequestException('daysOff must be dates as YYYY-MM-DD');
+        throw new BadRequestException('أيام الإجازة لازم تكون تواريخ بصيغة YYYY-MM-DD');
       }
       out.daysOff = [...new Set(merged.daysOff)].sort();
     } else out.daysOff = null;
@@ -578,13 +579,13 @@ function validateDoctorSettings(
     const whRaw = (merged as Record<string, unknown>).workingHours;
     const wh = whRaw !== undefined ? whRaw : currentWorkingHours;
     if (wh == null || typeof wh !== 'object') {
-      throw new BadRequestException('workingHours are required for doctor resources (from/to as HH:MM)');
+      throw new BadRequestException('مواعيد عمل الطبيب إجبارية (من/إلى بصيغة HH:MM)');
     }
     const whFrom = normalizeHHMM((wh as Record<string, unknown>).from);
     const whTo = normalizeHHMM((wh as Record<string, unknown>).to);
     const slotRaw = (wh as Record<string, unknown>).slotMinutes;
     if (!whFrom || !whTo || !(whFrom < whTo)) {
-      throw new BadRequestException('workingHours must be {from: "HH:MM", to: "HH:MM"} with from < to');
+      throw new BadRequestException('مواعيد العمل لازم تكون من/إلى بصيغة HH:MM والبداية قبل النهاية');
     }
     const slotMinutes = typeof slotRaw === 'number' && Number.isFinite(slotRaw) && slotRaw >= 5 && slotRaw <= 240
       ? Math.round(slotRaw) : 60;
@@ -597,7 +598,7 @@ function validateDoctorSettings(
   if (isDoctor && merged.disabledSlots !== undefined) {
     if (merged.disabledSlots !== null) {
       if (!Array.isArray(merged.disabledSlots) || merged.disabledSlots.some((h) => !Number.isInteger(h) || h < 0 || h > 23)) {
-        throw new BadRequestException('disabledSlots must be slot start-hours 0–23');
+        throw new BadRequestException('المواعيد المعطّلة لازم تكون ساعات بداية من 0 لـ23');
       }
       out.disabledSlots = [...new Set(merged.disabledSlots)].sort((a, b) => a - b);
     } else out.disabledSlots = null;
@@ -605,7 +606,7 @@ function validateDoctorSettings(
   if (merged.followUpCount !== undefined) {
     if (merged.followUpCount !== null) {
       if (!Number.isInteger(merged.followUpCount) || merged.followUpCount < 0 || merged.followUpCount > 10) {
-        throw new BadRequestException('followUpCount must be an integer from 0 to 10');
+        throw new BadRequestException('عدد المتابعات لازم يكون عددًا صحيحًا من 0 لـ10');
       }
       out.followUpCount = merged.followUpCount;
     } else out.followUpCount = null;
@@ -613,7 +614,7 @@ function validateDoctorSettings(
   if (merged.followUpPrices !== undefined) {
     if (merged.followUpPrices !== null) {
       if (!Array.isArray(merged.followUpPrices) || merged.followUpPrices.some((p) => typeof p !== 'number' || !Number.isFinite(p) || p < 0)) {
-        throw new BadRequestException('followUpPrices must be prices in EGP, each >= 0 (0 = free follow-up)');
+        throw new BadRequestException('أسعار المتابعات لازم تكون بالجنيه، وكل سعر صفر أو أكتر (صفر يعني متابعة مجانية)');
       }
       out.followUpPrices = [...merged.followUpPrices];
     } else out.followUpPrices = null;
@@ -629,14 +630,14 @@ function validateDoctorSettings(
     const count = out.followUpCount ?? currentCount ?? out.followUpPrices.length;
     if (typeof count === 'number') {
       if (out.followUpPrices.length < count) {
-        throw new BadRequestException(`followUpPrices must price every allowed follow-up (${count} prices for ${count} follow-ups — got ${out.followUpPrices.length})`);
+        throw new BadRequestException(`لازم تسعّر كل متابعة مسموحة (${count} سعر لـ${count} متابعة — وصل ${out.followUpPrices.length})`);
       }
       out.followUpPrices = out.followUpPrices.slice(0, count);
     }
   } else if (out.followUpCount !== undefined && out.followUpCount !== null) {
     const priced = currentPrices ?? [...DOCTOR_FOLLOW_UP_DEFAULT_PRICES];
     if (out.followUpCount > priced.length) {
-      throw new BadRequestException(`followUpCount (${out.followUpCount}) exceeds the priced follow-ups (${priced.length}) — set a price for each follow-up`);
+      throw new BadRequestException(`عدد المتابعات (${out.followUpCount}) أكبر من المتابعات المسعّرة (${priced.length}) — حط سعر لكل متابعة`);
     }
   }
   return out;
@@ -653,14 +654,14 @@ function validateOutingsSubtype(
   const raw = (input ?? {}).subtype;
   if (raw === undefined) return null;
   if (!isOutings) {
-    throw new BadRequestException('subtype is only for outings (games venue) resources');
+    throw new BadRequestException('النوع الفرعي لأماكن الخروجات والألعاب بس');
   }
   if (raw !== null && typeof raw !== 'string') {
-    throw new BadRequestException('subtype must be a string');
+    throw new BadRequestException('النوع الفرعي لازم يكون نصًا');
   }
   const norm = normalizeOutingsSubtype(raw);
   if (norm !== null && norm.length > OUTINGS_SUBTYPE_MAX_LEN) {
-    throw new BadRequestException(`subtype is at most ${OUTINGS_SUBTYPE_MAX_LEN} characters`);
+    throw new BadRequestException(`النوع الفرعي أقصاه ${OUTINGS_SUBTYPE_MAX_LEN} حرف`);
   }
   return norm;
 }
@@ -1178,7 +1179,7 @@ export class CommerceService {
    *  member — INDEPENDENT of his effective (platform) permissions, which
    *  never carried team membership: before this fix no authorization
    *  check read vendor_team_members at all, so a receptionist with
-   *  orders.view got 403 'Not your order' on his own vendor's orders
+   *  orders.view got 403 'الطلب ده مش بتاعك' on his own vendor's orders
    *  (and an empty list). The row is vendor-scoped by construction, and
    *  inactive rows grant nothing. */
   private async teamMemberHasPerm(userId: string, vendorId: string | null, perm: string): Promise<boolean> {
@@ -2138,29 +2139,29 @@ export class CommerceService {
    *    local zone maths, when it has it. */
   async quoteDeliveryFees(user: AuthedUser, dto: DeliveryFeeQuoteDto) {
     if (!dto.vendorIds?.length) {
-      throw new BadRequestException('vendorIds must list at least one vendor');
+      throw new BadRequestException('اختر نشاطًا واحدًا على الأقل');
     }
     if (dto.vendorIds.length > 20) {
-      throw new BadRequestException('At most 20 vendors per quote');
+      throw new BadRequestException('أقصى عدد أنشطة في طلب التسعير 20 نشاطًا');
     }
     // Fix round 15 (R-38): a legacy/non-UUID vendor id must 404, never
     // reach Postgres as a uuid cast and 500 (same family as the
     // /viewing-requests/vendor/b-food1 500).
     const badId = dto.vendorIds.find((id) => !UUID_RE.test(id));
-    if (badId) throw new NotFoundException(`Vendor not found: ${badId}`);
+    if (badId) throw new NotFoundException(`النشاط غير موجود`);
     const vendors = await this.vendors.find({
       where: dto.vendorIds.map((id) => ({ id })),
     });
     if (vendors.length !== new Set(dto.vendorIds).size) {
       const found = new Set(vendors.map((v) => v.id));
       const missing = dto.vendorIds.find((id) => !found.has(id));
-      throw new NotFoundException(`Vendor not found: ${missing}`);
+      throw new NotFoundException(`النشاط غير موجود`);
     }
     const byId = new Map(vendors.map((v) => [v.id, v]));
     let place = dto.place?.trim() || undefined;
     if (dto.addressId) {
       const address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
-      if (!address) throw new NotFoundException('Address not found');
+      if (!address) throw new NotFoundException('العنوان غير موجود');
       // Fix round 2 (D6): the address's STORED place wins — it is the
       // zone the customer chose in the form, not a re-derivation from
       // the district text. A client-supplied place still rides along
@@ -2632,9 +2633,9 @@ export class CommerceService {
 
   async createOrder(user: AuthedUser, dto: CreateOrderDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // R3-D201: حد الكمية الموحّد (1,000,000 = حد مخزون Excel)
     // قبل أي فحص/حركة — كمية خيالية 400 عربي لا 500 overflow.
     // الحارس هنا ثانٍ بعد DTO لمن ينادي الخدمة بلا أنبوب تحقق.
@@ -2656,10 +2657,10 @@ export class CommerceService {
         user.id, idemKey, vendor.id, idemFingerprint, legacyOrderMatch);
       if (prior) return this.getOrder(prior.id, user);
     }
-    if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     // Fix round 23 (X3): a PENDING vendor takes no orders either —
     // checkout is approved-vendors only, same as public discovery.
-    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     // تدفق التفعيل: نشاط معلّق/واقف مؤقتًا ما يستقبلش طلبات.
     try { await this.people.assertVendorActivated(vendor.id); }
     catch { throw new BadRequestException('النشاط واقف مؤقتًا ومش بيستقبل طلبات دلوقتي'); }
@@ -2744,7 +2745,7 @@ export class CommerceService {
      *  payment confirmation run on. */
     const isRx = !dto.items || dto.items.length === 0;
     if (!isRx && !dto.paymentMethod) {
-      throw new BadRequestException('paymentMethod is required for orders with items');
+      throw new BadRequestException('اختر طريقة الدفع للطلب');
     }
     if (dto.paymentMethod) assertSupportedMethod(dto.paymentMethod);
     // Fix round 2 (D7) — server-side coupon: only the CODE comes from
@@ -2767,13 +2768,13 @@ export class CommerceService {
     if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
       const cat = vendor.categoryId ? await this.categories.findOne({ where: { id: vendor.categoryId } }) : null;
       if (cat?.slug === 'pharmacies') {
-        throw new BadRequestException('Pharmacy orders are prepaid only — cash on delivery is not accepted for pharmacies');
+        throw new BadRequestException('طلبات الصيدليات دفع مقدّم بس — الدفع عند الاستلام مش متاح للصيدليات');
       }
     }
     const isDirect = !!dto.paymentMethod && DIRECT_PAYMENT_METHODS.includes(dto.paymentMethod);
     const detail = isDirect ? paymentDetailForMethod(dto.paymentMethod!, vendor.paymentDetails, vendor.enabledPaymentMethods) : null;
     if (isDirect && !detail) {
-      throw new BadRequestException('Vendor does not offer this payment method');
+      throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
     // R63 — cash is toggleable per vendor: an explicit enabled list
     // that omits cash takes COD off the menu (a disabled method 400s
@@ -2782,7 +2783,7 @@ export class CommerceService {
     // never in an explicit list, so it 400s there too (D12).
     if ((dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site')
       && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes(dto.paymentMethod)) {
-      throw new BadRequestException('Vendor does not offer this payment method');
+      throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
     // R35 (D-13) — the prescription photo itself (resized data URL from
     // the client, max 880px JPEG): stored in the order's rxImageDataUrl
@@ -2791,21 +2792,21 @@ export class CommerceService {
     // multi-MB photo is a 400, not a silent truncation.
     let rxImageDataUrl: string | null = null;
     if (dto.rxImageDataUrl !== undefined && dto.rxImageDataUrl !== null && dto.rxImageDataUrl !== '') {
-      if (!isRx) throw new BadRequestException('rxImageDataUrl applies only to prescription (Rx) orders');
+      if (!isRx) throw new BadRequestException('صورة الروشتة لطلبات الروشتة بس');
       if (typeof dto.rxImageDataUrl !== 'string' || !dto.rxImageDataUrl.startsWith('data:image/')) {
-        throw new BadRequestException('rxImageDataUrl must be an image data URL (data:image/…)');
+        throw new BadRequestException('صورة الروشتة لازم تكون صورة صحيحة');
       }
       if (dto.rxImageDataUrl.length > 1000000) {
-        throw new BadRequestException('Prescription image is too large (max 1 MB after resizing)');
+        throw new BadRequestException('صورة الروشتة كبيرة أوي — أقصاها 1 ميجا بعد التصغير');
       }
       rxImageDataUrl = dto.rxImageDataUrl;
     }
     let address: Address | null = null;
     if (dto.addressId) {
       // R55: a non-UUID addressId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.addressId)) throw new NotFoundException('Address not found');
+      if (!UUID_RE.test(dto.addressId)) throw new NotFoundException('العنوان غير موجود');
       address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
-      if (!address) throw new NotFoundException('Address not found');
+      if (!address) throw new NotFoundException('العنوان غير موجود');
     }
     // R35 (D-56/D1): a delivery order with NO address at all used to be
     // created (and even spawned a delivery job with an undefined
@@ -2814,7 +2815,7 @@ export class CommerceService {
     // unsupported-method order still fails as UNSUPPORTED_PAYMENT_METHOD.
     const isDelivery = dto.deliveryType !== 'pickup';
     if (isDelivery && !address && !(dto.place?.trim())) {
-      throw new BadRequestException('A delivery address is required — choose an address from your address book');
+      throw new BadRequestException('عنوان التوصيل إجباري — اختر عنوانًا من دفتر عناوينك');
     }
     // Fix round 2 (D6): the fee follows the address's STORED place —
     // the zone the customer chose in the form — never the free-text
@@ -2831,7 +2832,7 @@ export class CommerceService {
       const zAddr = areaZoneId(addrPlace);
       const zPlace = areaZoneId(dto.place);
       if (zAddr && zPlace && zAddr !== zPlace) {
-        throw new BadRequestException('The delivery place does not match the chosen address');
+        throw new BadRequestException('مكان التوصيل مش مطابق للعنوان المختار');
       }
       effectivePlace = addrPlace;
     }
@@ -2921,7 +2922,7 @@ export class CommerceService {
       const items: OrderItem[] = [];
       for (const it of dto.items) {
         // R55: a non-UUID productId must 404 (same message as an unknown product UUID), never reach Postgres as a uuid cast and 500.
-        if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        if (!UUID_RE.test(it.productId)) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         // قفل صف المنتج داخل المعاملة: طلبان متزامنان على آخر قطعة
         // يتسلسلان هنا — الثاني يقرأ المخزون بعد خصم الأول فيُرفض،
         // بدل ما الاتنين يعدّوا فحص stock>=quantity على نفس القيمة.
@@ -2929,18 +2930,18 @@ export class CommerceService {
           where: { id: it.productId, vendorId: vendor.id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         if (!p.isAvailable) throw new BadRequestException(`«${p.nameAr}» غير متوفر حاليًا`);
         // R35 fix (S1-D3) — a supplied size must exist on the product.
         const itemSize = typeof it.size === 'string' ? it.size.trim() : '';
         if (itemSize && Array.isArray((p as Product & { sizes?: string[] }).sizes)
           && (p as Product & { sizes?: string[] }).sizes!.length
           && !(p as Product & { sizes?: string[] }).sizes!.includes(itemSize)) {
-          throw new BadRequestException(`Size ${itemSize} is not available for ${p.nameAr}`);
+          throw new BadRequestException(`المقاس ${itemSize} غير متوفر في «${p.nameAr}»`);
         }
         // كمية محدودة: حجز عند إنشاء الطلب ويقف عند الصفر. مفتوحة:
         // لا فحص ولا خصم — stock يفضل كما هو مهما اتطلب.
-        if (!canFulfillQuantity(p, it.quantity)) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
+        if (!canFulfillQuantity(p, it.quantity)) throw new BadRequestException(`المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`);
         p.stock = applyStockDelta(p, it.quantity) as number;
         // F32 DISCOVERY — a sell-out by purchase arms the stockout
         // event (lastStockoutAt) so the next restock notifies the
@@ -3141,26 +3142,26 @@ export class CommerceService {
       ? dto.deliveryPhone.trim()
       : undefined;
     if (deliveryPhone && !isEgyptianMobile(deliveryPhone)) {
-      throw new BadRequestException('deliveryPhone must be a valid Egyptian mobile');
+      throw new BadRequestException('رقم موبايل التوصيل لازم يكون مصري صحيح');
     }
     let address: Address | null = null;
     if (dto.addressId) {
-      if (!UUID_RE.test(dto.addressId)) throw new NotFoundException('Address not found');
+      if (!UUID_RE.test(dto.addressId)) throw new NotFoundException('العنوان غير موجود');
       address = await this.addresses.findOne({ where: { id: dto.addressId, userId: user.id } });
-      if (!address) throw new NotFoundException('Address not found');
+      if (!address) throw new NotFoundException('العنوان غير موجود');
     }
     // التوصيل محتاج عنوان: عنوان محفوظ أو place مكتوب — بلا عنوان
     // المندوب ميعرفش يوصّل فين (نفس قاعدة createOrder).
     const addrPlace = address?.placeName?.trim() || address?.area || undefined;
     const effectivePlace = dto.place?.trim() || addrPlace;
     if (!address && !effectivePlace) {
-      throw new BadRequestException('A delivery address is required — choose an address from your address book');
+      throw new BadRequestException('عنوان التوصيل إجباري — اختر عنوانًا من دفتر عناوينك');
     }
     if (addrPlace && dto.place?.trim()) {
       const zAddr = areaZoneId(addrPlace);
       const zPlace = areaZoneId(dto.place);
       if (zAddr && zPlace && zAddr !== zPlace) {
-        throw new BadRequestException('The delivery place does not match the chosen address');
+        throw new BadRequestException('مكان التوصيل مش مطابق للعنوان المختار');
       }
     }
     // الأجرة الثابتة حسب المنطقة — نفس مصدر رسوم التوصيل لكل الطلبات.
@@ -3250,22 +3251,22 @@ export class CommerceService {
    *  إعادة التسجيل قبل الطلوع مسموحة (تصحيح مبلغ اتكتب غلط) — آخر
    *  قيمة هي المعتمدة. */
   async recordPurchase(deliveryId: string, user: AuthedUser, dto: RecordPurchaseDto) {
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const amount = typeof dto?.amount === 'number' ? dto.amount : Number(dto?.amount);
     if (!isValidPurchaseAmount(amount)) {
-      throw new BadRequestException('amount must be a number greater than 0 and at most 1000000');
+      throw new BadRequestException('المبلغ لازم يكون رقم أكبر من صفر وأقصاه 1000000');
     }
     const receiptPhotoUrl = typeof dto?.receiptPhotoUrl === 'string' && dto.receiptPhotoUrl.trim()
       ? dto.receiptPhotoUrl.trim().slice(0, 200000)
       : null;
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    if (!c || d.courierId !== c.id) throw new ForbiddenException('Not your delivery');
+    if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    if (!c || d.courierId !== c.id) throw new ForbiddenException('مهمة التوصيل دي مش بتاعتك');
     const o = await this.orders.findOne({ where: { id: d.orderId } });
-    if (!o || !o.isOpenRequest) throw new BadRequestException('Only an open «اطلب أي حاجة» request records a purchase amount');
+    if (!o || !o.isOpenRequest) throw new BadRequestException('تسجيل مبلغ الشراء لطلبات «اطلب أي حاجة» المفتوحة بس');
     if (!canRecordPurchase(d.status, o.status)) {
-      throw new BadRequestException(`Cannot record a purchase while the delivery is ${d.status} / the order is ${o.status}`);
+      throw new BadRequestException(`ماينفعش تسجّل شراء والتوصيل حالته «${d.status}» والطلب حالته «${o.status}»`);
     }
     const wasRecorded = o.purchaseAmount != null;
     o.purchaseAmount = amount;
@@ -3356,9 +3357,9 @@ export class CommerceService {
     // uuid cast and explode into a 500 — GET /orders/mine was swallowed
     // by the :id route below and 500'd for every customer. Unknown ids
     // are a 404, never a 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id }, relations: { items: true, history: true } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     // R35 — the blanket employee bypass is gone: `user.employeeId` in
     // the JWT used to open ANY order platform-wide. An employee reads
     // an order only when his effective permissions include orders.view
@@ -3373,7 +3374,7 @@ export class CommerceService {
     if (await this.employeeMayReadVendor(user, o.vendorId, 'orders.view')) {
       return this.presentOrderLoaded(o);
     }
-    throw new ForbiddenException('Not your order');
+    throw new ForbiddenException('الطلب ده مش بتاعك');
   }
 
   /** Finish-32 edge-cases (huge lists): the admin «الطلبات والحجوزات»
@@ -3454,26 +3455,26 @@ export class CommerceService {
    *  order proceeds like any paid order. */
   async priceOrder(orderId: string, user: AuthedUser, body: { price?: unknown; itemsText?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the vendor can price this order');
+      throw new ForbiddenException('تسعير الطلب ده لصاحب النشاط بس');
     }
     const price = typeof body?.price === 'number' ? body.price : Number(body?.price);
     if (!Number.isFinite(price) || price <= 0) {
-      throw new BadRequestException('price must be a number greater than 0');
+      throw new BadRequestException('السعر لازم يكون رقم أكبر من صفر');
     }
     if (price > 1000000) {
-      throw new BadRequestException('price is unreasonably large');
+      throw new BadRequestException('السعر كبير أوي بشكل غير معقول — راجع الرقم');
     }
     const items = await this.orderItems.find({ where: { orderId: o.id } });
     if (items.length) {
-      throw new BadRequestException('Only prescription (Rx) orders with no items can be priced this way');
+      throw new BadRequestException('التسعير بالطريقة دي لطلبات الروشتة من غير أصناف بس');
     }
     if (o.status !== 'awaiting_payment_confirmation' || o.paymentStatus !== 'awaiting_payment_confirmation') {
-      throw new BadRequestException(`Order is ${o.status} / ${o.paymentStatus} — only an unpriced Rx order awaiting payment can be priced`);
+      throw new BadRequestException(`الطلب حالته «${o.status}» والدفع «${o.paymentStatus}» — التسعير لطلب روشتة لسه ما اتسعّرش ومستني الدفع بس`);
     }
     // R35 (item 1) — re-pricing is allowed while the order still awaits
     // payment (the pharmacist correcting a price before the customer
@@ -3508,34 +3509,34 @@ export class CommerceService {
    *  snapshotted, so the pay screen can show exactly where to transfer. */
   async setOrderPaymentMethod(orderId: string, user: AuthedUser, paymentMethod: unknown) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     if (o.userId !== user.id && user.role !== 'admin') {
-      throw new ForbiddenException('Only the customer who placed the order can choose its payment method');
+      throw new ForbiddenException('اختيار طريقة الدفع للعميل صاحب الطلب بس');
     }
     if (o.paymentMethod) {
-      throw new BadRequestException('Payment method is already set for this order');
+      throw new BadRequestException('طريقة دفع الطلب ده اتحددت أصلًا');
     }
     if (o.status !== 'awaiting_payment_confirmation' || o.paymentStatus !== 'awaiting_payment_confirmation') {
-      throw new BadRequestException(`Order is ${o.status} / ${o.paymentStatus} — the payment method can only be chosen while it awaits payment`);
+      throw new BadRequestException(`الطلب حالته «${o.status}» والدفع «${o.paymentStatus}» — طريقة الدفع تتختار وهو مستني الدفع بس`);
     }
     const items = await this.orderItems.find({ where: { orderId: o.id } });
     if (items.length) {
-      throw new BadRequestException('Only prescription (Rx) orders with no items take a payment method this way');
+      throw new BadRequestException('طريقة الدفع بالشكل ده لطلبات الروشتة من غير أصناف بس');
     }
     if (typeof paymentMethod !== 'string' || !paymentMethod) {
-      throw new BadRequestException('paymentMethod is required');
+      throw new BadRequestException('اختر طريقة الدفع');
     }
     assertSupportedMethod(paymentMethod as PaymentMethod);
     if (!DIRECT_PAYMENT_METHODS.includes(paymentMethod as PaymentMethod)) {
-      throw new BadRequestException('Prescription orders are prepaid only — choose a direct payment method');
+      throw new BadRequestException('طلبات الروشتة دفع مقدّم بس — اختر طريقة دفع مباشرة');
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const detail = paymentDetailForMethod(paymentMethod as PaymentMethod, v.paymentDetails, v.enabledPaymentMethods);
     if (!detail) {
-      throw new BadRequestException('Vendor does not offer this payment method');
+      throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
     o.paymentMethod = paymentMethod as PaymentMethod;
     o.vendorPaymentDetail = detail;
@@ -3558,9 +3559,9 @@ export class CommerceService {
       }
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
@@ -3643,23 +3644,23 @@ export class CommerceService {
   }
   private async setOrderStatusLocked(contended: boolean, orderId: string, user: AuthedUser, status: string, opts: { force?: boolean; prepMinutes?: unknown; reason?: string } = {}) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     // فكرة 1: موظف بصلاحية orders.update_status يحدّث حالة طلبات
     // نشاطه؛ الإلغاء عبر PATCH (بيحرّك استرداد) يحتاج orders.cancel
     // كمان — الصلاحية الصريحة لكل فعل.
     const statusActorKind = await this.receiptActorKind(v, user, 'orders.update_status');
     if (!v || !statusActorKind) {
-      throw new ForbiddenException('Only the vendor can update this order');
+      throw new ForbiddenException('تعديل الطلب ده لصاحب النشاط بس');
     }
     if (statusActorKind === 'team' && status === 'cancelled'
       && !(await this.teamMemberHasPerm(user.id, v.id, 'orders.cancel'))) {
-      throw new ForbiddenException('Only the vendor can update this order');
+      throw new ForbiddenException('تعديل الطلب ده لصاحب النشاط بس');
     }
     if (!status || typeof status !== 'string') {
-      throw new BadRequestException('status is required');
+      throw new BadRequestException('الحالة إجبارية');
     }
     // R35 fix (S9-D3, P0) — the R15 PATCH bypass fix was incomplete:
     // it gated ONLY 'confirmed', so a vendor could PATCH 'delivered'
@@ -3680,14 +3681,14 @@ export class CommerceService {
     // panel; a vendor's force flag is ignored (the DB role is
     // checked, not the JWT claim).
     if (!(ORDER_STATUSES as readonly string[]).includes(status)) {
-      throw new BadRequestException(`Unknown order status: ${status}`);
+      throw new BadRequestException(`حالة طلب غير معروفة: ${status}`);
     }
     if (['confirmed', 'preparing', 'with_courier', 'on_way', 'delivered'].includes(status)
       && ['awaiting_payment_confirmation', 'receipt_submitted'].includes(o.paymentStatus)) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
       if (!opts.force || !dbUser || dbUser.role !== 'admin') {
         throw new BadRequestException(
-          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا (an unpaid order cannot move forward without a confirmed payment receipt)',
+          'لا يمكن تأكيد الطلب قبل تأكيد استلام الدفع — أرسل الإيصال أولًا',
         );
       }
       await this.audit.save(this.audit.create({
@@ -3851,7 +3852,7 @@ export class CommerceService {
     // وقت الجاهزية الذي قبله المندوب على أساسه. قيمة غير صالحة = 400.
     if ((status === 'confirmed' || status === 'preparing') && opts.prepMinutes !== undefined && opts.prepMinutes !== null) {
       const pm = clampPrepMinutes(opts.prepMinutes);
-      if (pm == null) throw new BadRequestException('prepMinutes must be an integer between 0 and 480');
+      if (pm == null) throw new BadRequestException('وقت التحضير لازم يكون عددًا صحيحًا بين 0 و480 دقيقة');
       const dj = await this.findDeliveryForOrder(o);
       if (dj && dj.status === 'pending') {
         dj.prepMinutes = pm;
@@ -3915,31 +3916,31 @@ export class CommerceService {
    *  right size. */
   async exchangeOrderItem(orderId: string, user: AuthedUser, dto: ExchangeOrderItemDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const allowed = user.role === 'admin' || user.id === o.userId || (v && v.ownerId === user.id);
-    if (!allowed) throw new ForbiddenException('Cannot exchange items on this order');
+    if (!allowed) throw new ForbiddenException('ماينفعش تبدّل أصناف في الطلب ده');
     if (['on_way', 'with_courier', 'delivered', 'cancelled'].includes(o.status)) {
-      throw new BadRequestException(`Cannot exchange sizes on an order that is ${o.status}`);
+      throw new BadRequestException(`ماينفعش تبدّل مقاسات وطلبك حالته «${o.status}»`);
     }
     // R55: a non-UUID itemId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.itemId)) throw new NotFoundException('Order item not found');
+    if (!UUID_RE.test(dto.itemId)) throw new NotFoundException('صنف الطلب غير موجود');
     const item = await this.orderItems.findOne({ where: { id: dto.itemId, orderId: o.id } });
-    if (!item) throw new NotFoundException('Order item not found');
+    if (!item) throw new NotFoundException('صنف الطلب غير موجود');
     const p = await this.products.findOne({ where: { id: item.productId } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
     const newSize = (dto.size ?? '').trim();
     if (!Array.isArray(sizes) || !sizes.length) {
-      throw new BadRequestException('This product has no sizes to exchange');
+      throw new BadRequestException('المنتج ده مفيهوش مقاسات تتبدّل');
     }
     if (!newSize || !sizes.includes(newSize)) {
-      throw new BadRequestException(`Size ${newSize || '(empty)'} is not available for ${p.nameAr}`);
+      throw new BadRequestException(`المقاس ${newSize || '(فاضي)'} غير متوفر في «${p.nameAr}»`);
     }
     if ((item.size ?? null) === newSize) {
-      throw new BadRequestException('The item is already this size');
+      throw new BadRequestException('الصنف بالمقاس ده أصلًا');
     }
     const oldSize = item.size ?? null;
     item.size = newSize;
@@ -4004,12 +4005,12 @@ export class CommerceService {
       }
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     // التعديل لعميل الطلب نفسه بس — أي عميل تاني (أو التاجر أو المالك) 403.
     if (o.userId !== user.id) {
-      throw new ForbiddenException('Only the customer who placed the order can edit it');
+      throw new ForbiddenException('تعديل الطلب للعميل صاحبه بس');
     }
     const oldItems = await this.orderItems.find({ where: { orderId: o.id } });
     if (!oldItems.length) {
@@ -4022,17 +4023,17 @@ export class CommerceService {
     });
     if (block) throw new ConflictException(block.message);
     if (!dto.items?.length) {
-      throw new BadRequestException('items must list at least one product — to remove everything, cancel the order instead');
+      throw new BadRequestException('الطلب لازم يكون فيه منتج واحد على الأقل — لو عاوز تشيل الكل، ألغِ الطلب');
     }
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // مفتاح البند = المنتج + المقاس: نفس المنتج بمقاسين مختلفين بندان
     // مختلفان (المخزون لكل منتج، والمقاس صفة على البند).
     const keyOf = (productId: string, size?: string | null) => `${productId}|${(size ?? '').trim()}`;
     const seen = new Set<string>();
     for (const it of dto.items) {
       const k = keyOf(it.productId, it.size);
-      if (seen.has(k)) throw new BadRequestException(`Product ${it.productId} is listed twice — combine it into one line`);
+      if (seen.has(k)) throw new BadRequestException(`المنتج مكرر في الطلب — اجمعه في سطر واحد`);
       seen.add(k);
     }
     const oldSubtotal = Number(o.subtotal);
@@ -4059,7 +4060,7 @@ export class CommerceService {
       });
       if (freshBlock) throw new ConflictException(freshBlock.message);
       if (orderInTx.userId !== user.id) {
-        throw new ForbiddenException('Only the customer who placed the order can edit it');
+        throw new ForbiddenException('تعديل الطلب للعميل صاحبه بس');
       }
       const lockedOldTotal = Number(orderInTx.total);
       const oldInTx = await tx.find(OrderItem, { where: { orderId: o.id } });
@@ -4073,16 +4074,16 @@ export class CommerceService {
       const lines: { p: Product; quantity: number; size: string; delta: number }[] = [];
       for (const it of dto.items) {
         // R55: a non-UUID productId must 404, never reach Postgres as a uuid cast and 500.
-        if (!UUID_RE.test(it.productId)) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        if (!UUID_RE.test(it.productId)) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         const p = await tx.findOne(Product, {
           where: { id: it.productId, vendorId: v.id },
           lock: { mode: 'pessimistic_write' },
         });
-        if (!p) throw new NotFoundException(`Product ${it.productId} not found for this vendor`);
+        if (!p) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         const size = (it.size ?? '').trim();
         const sizes = (p as Product & { sizes?: string[] }).sizes ?? [];
         if (size && Array.isArray(sizes) && sizes.length && !sizes.includes(size)) {
-          throw new BadRequestException(`Size ${size} is not available for ${p.nameAr}`);
+          throw new BadRequestException(`المقاس ${size} غير متوفر في «${p.nameAr}»`);
         }
         // الزيادة تُخصم من المخزون الحالي (المتاح بعد حجز الكمية
         // الأصلية) — النقصان يرجّع الفرق.
@@ -4094,7 +4095,7 @@ export class CommerceService {
         const release = oldLine && oldLine.quantityType !== 'open' ? oldQty : 0;
         const reserve = isOpenQuantity(p) ? 0 : it.quantity;
         const delta = reserve - release;
-        if (delta > 0 && p.stock < delta) throw new BadRequestException(`Not enough stock for ${p.nameAr}`);
+        if (delta > 0 && p.stock < delta) throw new BadRequestException(`المخزون مش كافي من «${p.nameAr}» — قلّل الكمية أو اختر منتج تاني`);
         subtotal = round2(subtotal + Number(p.price) * it.quantity);
         if (!orderTotalWithinLimit(round2(Number(p.price) * it.quantity)) || !orderTotalWithinLimit(subtotal)) {
           throw new BadRequestException('إجمالي الطلب كبير أوي — قلّل الكمية أو قسّم الطلب على طلبين.');
@@ -4178,15 +4179,15 @@ export class CommerceService {
   }
   private async cancelOrderLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const isVendor = !!(v && v.ownerId === user.id);
     // Refund loop — موظف مخوّل (صلاحية orders.cancel + النطاق) يلغي.
     const isEmployee = await this.employeeMayActOnVendor(user, o.vendorId, 'orders.cancel');
     const allowed = user.role === 'admin' || user.id === o.userId || isVendor || isEmployee;
-    if (!allowed) throw new ForbiddenException('Cannot cancel this order');
+    if (!allowed) throw new ForbiddenException('ماينفعش تلغي الطلب ده');
     // Refund loop §1 — إلغاء التاجر/المالك/الموظف لطلب مدفوع لازم
     // سبب (إجباري)؛ إلغاء العميل يبقى السبب اختياريًا كما كان.
     const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
@@ -4207,12 +4208,12 @@ export class CommerceService {
   }
   private async rejectOrderLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the business can refuse its order');
+      throw new ForbiddenException('رفض الطلب لصاحب النشاط بس');
     }
     return this.doCancelOrder(o, user, reason ?? 'رفض صاحب النشاط للطلب', { vendorRefused: true, autoApprove: true, contended });
   }
@@ -4258,7 +4259,7 @@ export class CommerceService {
       if (opts.contended && o.status === 'cancelled') {
         throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyCancelled);
       }
-      throw new BadRequestException(`Order already ${o.status}`);
+      throw new BadRequestException(`الطلب حالته «${o.status}» أصلًا`);
     }
     // «اطلب أي حاجة»: الإلغاء قبل الشراء بس — بعد ما المندوب يدفع
     // من جيبه (purchaseAmount متسجل) الإلغاء ممنوع، وإلا العميل
@@ -4417,11 +4418,11 @@ export class CommerceService {
    *  the historical inbox is untouched. */
   async deleteOrder(orderId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
 
     await this.assertOwner(user, 'orders.delete');
     const o = await this.orders.findOne({ where: { id: orderId }, relations: { items: true } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const orderNumber = o.orderNumber;
     const vendorId = o.vendorId;
     let courierId: string | null = null;
@@ -4534,7 +4535,7 @@ export class CommerceService {
       }
     }
     // R55: a non-UUID orderId must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
     let o!: Order;
     let refundAmount = 0;
@@ -4547,7 +4548,7 @@ export class CommerceService {
         const locked = await em.findOne(Order, {
           where: { id: orderId }, lock: { mode: 'pessimistic_write' },
         });
-        if (!locked) throw new NotFoundException('Order not found');
+        if (!locked) throw new NotFoundException('الطلب غير موجود');
         o = locked;
         // R3-D203: COD المسلَّم محصَّل نقدًا عند الاستلام رغم بقاء
         // paymentStatus='pending_cod' بالتصميم والعمولة مستحقة —
@@ -5065,12 +5066,12 @@ export class CommerceService {
   }
   private async submitOrderReceiptLocked(contended: boolean, orderId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
 
     const input = this.validateReceiptInput(b);
     assertSupportedMethod(input.method);
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     if (o.userId !== user.id) throw new ForbiddenException('صاحب الطلب بس هو اللي يقدر يبعت إيصال دفعه.');
     if (o.status === 'cancelled') throw new BadRequestException('الطلب ده ملغي — مفيش إيصال يتبعت له.');
     if (o.paymentStatus === 'paid') throw new BadRequestException('الطلب ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
@@ -5378,11 +5379,11 @@ export class CommerceService {
   }
   private async submitBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const input = this.validateReceiptInput(b);
     assertSupportedMethod(input.method);
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!bk) throw new NotFoundException('Booking not found');
+    if (!bk) throw new NotFoundException('الحجز غير موجود');
     if (bk.userId !== user.id) throw new ForbiddenException('صاحب الحجز بس هو اللي يقدر يبعت إيصال دفعه.');
     if (bk.status === 'cancelled') throw new BadRequestException('الحجز ده ملغي — مفيش إيصال يتبعت له.');
     if (bk.paymentStatus === 'paid') throw new BadRequestException('الحجز ده مدفوع بالفعل — مفيش إيصال تاني يتبعت.');
@@ -5536,9 +5537,9 @@ export class CommerceService {
   }
   private async confirmOrderReceiptLocked(contended: boolean, orderId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
@@ -5621,9 +5622,9 @@ export class CommerceService {
   }
   private async rejectOrderReceiptLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId ?? IsNull() } });
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
@@ -5760,9 +5761,9 @@ export class CommerceService {
   }
   private async confirmBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
@@ -5855,9 +5856,9 @@ export class CommerceService {
   }
   private async rejectBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser, reason?: string, reasonCode?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
@@ -6060,7 +6061,7 @@ export class CommerceService {
     // stays unaffected.
     if (user) {
       const caller = await this.users.findOne({ where: { id: user.id } });
-      if (!caller || caller.role !== 'admin') throw new ForbiddenException('Only the owner can run the escalation sweep');
+      if (!caller || caller.role !== 'admin') throw new ForbiddenException('تشغيل تصعيد العمولات المتأخرة لمالك المنصة بس');
     }
     const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
     const stale = await this.receipts.find({ where: { status: 'pending' } });
@@ -6158,7 +6159,8 @@ export class CommerceService {
         }));
         out.reminded++;
       } catch (e: unknown) {
-        out.errors.push(`order ${o.id}: ${e instanceof Error ? e.message : String(e)}`);
+        console.error(`[stale-order-sweep] order ${o.id} failed:`, e instanceof Error ? e.message : String(e));
+        out.errors.push(arabicDiagnosticError(`طلب ${o.id}`));
       }
     }
     return out;
@@ -6188,7 +6190,7 @@ export class CommerceService {
       const unscoped = await this.unscopedStaffMayReadAll(user, 'stale_orders.cancel');
       if (!unscoped) {
         vendorIds = await this.readableVendorIds(user, 'stale_orders.cancel');
-        if (!vendorIds.length) throw new ForbiddenException('Only the owner, the vendor, or an employee with the stale-orders permission can list stale orders');
+        if (!vendorIds.length) throw new ForbiddenException('عرض الطلبات القديمة المعلّقة للمالك أو صاحب النشاط أو موظف عنده صلاحيتها بس');
       }
     }
     const qb = this.orders.createQueryBuilder('o')
@@ -6224,12 +6226,12 @@ export class CommerceService {
       (contended) => this.cancelStaleOrderLocked(contended, orderId, user, reason));
   }
   private async cancelStaleOrderLocked(contended: boolean, orderId: string, user: AuthedUser, reason?: string) {
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const isEmployee = await this.employeeMayActOnVendor(user, o.vendorId, 'stale_orders.cancel');
     if (user.role !== 'admin' && !isEmployee) {
-      throw new ForbiddenException('Only the owner or an employee with the stale-orders cancel permission can cancel a stale order');
+      throw new ForbiddenException('إلغاء طلب قديم معلّق للمالك أو موظف عنده صلاحية الإلغاء بس');
     }
     if (!isStaleOrderRow(o)) {
       throw new BadRequestException('هذا الطلب ليس طلبًا متأخرًا بدون دفع — لا يمكن إلغاؤه من هنا');
@@ -6271,19 +6273,19 @@ export class CommerceService {
    *  the dispute is closed and the receipt stands as the vendor
    *  left it). The dispute never changes the receipt by itself. */
   async openReceiptDispute(kind: 'order' | 'booking', recordId: string, user: AuthedUser, reason?: string) {
-    if (!UUID_RE.test(recordId)) throw new NotFoundException(kind === 'order' ? 'Order not found' : 'Booking not found');
+    if (!UUID_RE.test(recordId)) throw new NotFoundException(kind === 'order' ? 'الطلب غير موجود' : 'الحجز غير موجود');
     const receipt = await this.receipts.findOne({
       where: kind === 'order' ? { kind, orderId: recordId } : { kind, bookingId: recordId },
       order: { createdAt: 'DESC' },
     });
-    if (!receipt) throw new NotFoundException('No payment confirmation for this record yet');
-    if (receipt.userId !== user.id) throw new ForbiddenException('Only the customer who paid can open a dispute');
+    if (!receipt) throw new NotFoundException('لسه مفيش تأكيد دفع للسجل ده');
+    if (receipt.userId !== user.id) throw new ForbiddenException('فتح النزاع للعميل اللي دفع بس');
     const existing = await this.tickets.findOne({
       where: kind === 'order'
         ? { type: 'payment', orderId: recordId, status: 'new' }
         : { type: 'payment', bookingId: recordId, status: 'new' },
     });
-    if (existing) throw new ConflictException('A dispute is already open for this payment confirmation');
+    if (existing) throw new ConflictException('في نزاع مفتوح أصلًا على تأكيد الدفع ده');
     const num = `TKT-${Date.now().toString(36).toUpperCase()}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
     const vendor = await this.vendors.findOne({ where: { id: receipt.vendorId } });
     // G6 (fix-s4-n1) — the ticket text names the customer (name +
@@ -6330,7 +6332,7 @@ export class CommerceService {
     const caller = await this.users.findOne({ where: { id: user.id } });
     if (!caller || caller.role !== 'admin') throw new ForbiddenException('مالك المنصة بس هو اللي يقدر يحسم اعتراض الدفع.');
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
-    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (!ticket) throw new NotFoundException('تذكرة الدعم غير موجودة');
     if (ticket.type !== 'payment') throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
     if (ticket.status !== 'new' && ticket.status !== 'under_review' && ticket.status !== 'in_progress' && ticket.status !== 'waiting_customer') {
       throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
@@ -7175,9 +7177,9 @@ export class CommerceService {
   }
 
   async getRefund(id: string, user: AuthedUser) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (user.role === 'admin' || r.userId === user.id) return this.presentRefund(r);
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     if (mine.some((v) => v.id === r.vendorId)) return this.presentRefund(r);
@@ -7207,9 +7209,9 @@ export class CommerceService {
     }
     if (dto.orderId) {
       // R55: a non-UUID orderId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.orderId)) throw new NotFoundException('Order not found');
+      if (!UUID_RE.test(dto.orderId)) throw new NotFoundException('الطلب غير موجود');
       const o = await this.orders.findOne({ where: { id: dto.orderId } });
-      if (!o) throw new NotFoundException('Order not found');
+      if (!o) throw new NotFoundException('الطلب غير موجود');
       // «اطلب أي حاجة»: الطلب المفتوح كاش بس — مفيش مبلغ أونلاين
       // اتدفع أصلًا فمفيش حاجة تتسترد (ولا تاجر يُنسب إليه الطلب).
       if (o.isOpenRequest) {
@@ -7280,9 +7282,9 @@ export class CommerceService {
     }
     // R55: a non-UUID bookingId must 404, never reach Postgres as a uuid cast and 500.
     // (bookingId is defined here — the orderId branch above returns first.)
-    if (!UUID_RE.test(dto.bookingId!)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(dto.bookingId!)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: dto.bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     if (user.role !== 'admin' && b.userId !== user.id) {
       throw new ForbiddenException('الحجز ده مش حجزك — الاسترداد لصاحب الحجز بس.');
     }
@@ -7343,7 +7345,7 @@ export class CommerceService {
    *  once — the old sequential save() pair could double-credit. */
   async approveRefund(id: string, admin: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -7359,7 +7361,7 @@ export class CommerceService {
       if ((claimed.affected ?? 0) === 0) {
         const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
         await qr.rollbackTransaction();
-        if (!cur) throw new NotFoundException('Refund request not found');
+        if (!cur) throw new NotFoundException('طلب الاسترداد غير موجود');
         if (['approved', 'settled_cash', 'settled_wallet'].includes(cur.status)) {
           return this.presentRefund(cur);
         }
@@ -7434,9 +7436,9 @@ export class CommerceService {
    *  customer sees). */
   async rejectRefund(id: string, admin: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (r.status !== 'pending') {
       throw new BadRequestException('طلب الاسترداد ده مش معلّق دلوقتي — اتحسم قبل كده.');
     }
@@ -7469,9 +7471,9 @@ export class CommerceService {
    *  endpoint) does the wallet balance return to zero. */
   async submitCashProof(id: string, user: AuthedUser, dto: CashProofDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يرفع إثبات الدفع النقدي للاسترداد.');
     if (r.status !== 'approved') {
       throw new BadRequestException('إثبات الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
@@ -7517,9 +7519,9 @@ export class CommerceService {
    *  is released). */
   async holdRefundForCash(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يحجز الاسترداد للدفع النقدي.');
     if (r.status !== 'approved') {
       throw new BadRequestException('حجز الاسترداد للدفع النقدي لطلب معتمد بس — الطلب ده لسه مش معتمد.');
@@ -7545,9 +7547,9 @@ export class CommerceService {
    *  point where a hold matters. */
   async releaseRefundCashHold(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يفك حجز الدفع النقدي.');
     if (r.status !== 'approved') {
       throw new BadRequestException('فك حجز الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
@@ -7580,7 +7582,7 @@ export class CommerceService {
    *  60–200 KB base64 URL and Postgres rejected it). */
   async approveCashPayout(id: string, admin: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -7595,7 +7597,7 @@ export class CommerceService {
       if ((claimed.affected ?? 0) === 0) {
         const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
         await qr.rollbackTransaction();
-        if (!cur) throw new NotFoundException('Refund request not found');
+        if (!cur) throw new NotFoundException('طلب الاسترداد غير موجود');
         if (cur.status === 'settled_cash') return this.presentRefund(cur);
         throw new BadRequestException('مفيش إثبات دفع نقدي معلّق على طلب الاسترداد ده.');
       }
@@ -7660,9 +7662,9 @@ export class CommerceService {
    *  الحالة تبقى approved (المال لسه في المحفظة حتى تأكيد العميل). */
   async submitPayoutProof(id: string, user: AuthedUser, dto: PayoutProofDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     const v = await this.assertRefundSettlementActor(r, user, 'صاحب النشاط بس هو اللي يقدر يرفع إثبات دفع الاسترداد.');
     if (r.status !== 'approved') {
       throw new BadRequestException('إثبات دفع الاسترداد لطلب معتمد بس — الطلب ده لسه مش معتمد.');
@@ -7752,7 +7754,7 @@ export class CommerceService {
    *  متزامنان لا يخصمان مرتين. */
   async confirmRefundReceived(id: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -7767,7 +7769,7 @@ export class CommerceService {
       if ((claimed.affected ?? 0) === 0) {
         const cur = await qr.manager.findOne(RefundRequest, { where: { id } });
         await qr.rollbackTransaction();
-        if (!cur) throw new NotFoundException('Refund request not found');
+        if (!cur) throw new NotFoundException('طلب الاسترداد غير موجود');
         if (cur.userId !== user.id) throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
         if (cur.status === 'settled_customer') return this.presentRefund(cur);
         if (cur.status !== 'approved') {
@@ -7822,9 +7824,9 @@ export class CommerceService {
    *  والمرجع والإثبات. */
   async disputeRefundNotReceived(id: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (r.userId !== user.id) throw new ForbiddenException('طلب الاسترداد ده مش طلبك.');
     if (r.status !== 'approved') {
       throw new BadRequestException('الاعتراض على طلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
@@ -7887,7 +7889,7 @@ export class CommerceService {
     const caller = await this.users.findOne({ where: { id: user.id } });
     if (!caller || caller.role !== 'admin') throw new ForbiddenException('مالك المنصة بس هو اللي يقدر يحسم اعتراض الاسترداد.');
     const ticket = await this.tickets.findOne({ where: { id: ticketId } });
-    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (!ticket) throw new NotFoundException('تذكرة الدعم غير موجودة');
     if (ticket.type !== 'payment') throw new BadRequestException('التذكرة دي مش اعتراض دفع.');
     if (!['new', 'under_review', 'in_progress', 'waiting_customer'].includes(ticket.status)) {
       throw new BadRequestException('الاعتراض ده اتقفل قبل كده.');
@@ -7979,12 +7981,12 @@ export class CommerceService {
    *  المتوفر والمبلغ المقترح — مينفعش يجهز من غير ما يبلّغ. */
   async proposePartialOffer(orderId: string, user: AuthedUser, dto: PartialOfferDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the business can propose a partial offer');
+      throw new ForbiddenException('اقتراح عرض جزئي لصاحب النشاط بس');
     }
     if (!['new', 'confirmed'].includes(o.status)) {
       throw new BadRequestException('العرض الجزئي قبل التجهيز بس — الطلب اتجهز فعلًا أو انتهى');
@@ -8042,15 +8044,15 @@ export class CommerceService {
    *  من التاجر). رفض → يتلغي الطلب كله بدورة الاسترداد الكاملة. */
   async respondPartialOffer(offerId: string, user: AuthedUser, accept: boolean) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(offerId)) throw new NotFoundException('Partial offer not found');
+    if (!UUID_RE.test(offerId)) throw new NotFoundException('العرض الجزئي غير موجود');
     const offer = await this.partialOffers.findOne({ where: { id: offerId } });
-    if (!offer) throw new NotFoundException('Partial offer not found');
-    if (offer.userId !== user.id) throw new ForbiddenException('Only the customer can answer this offer');
+    if (!offer) throw new NotFoundException('العرض الجزئي غير موجود');
+    if (offer.userId !== user.id) throw new ForbiddenException('الرد على العرض ده للعميل بس');
     if (offer.status !== 'pending') {
-      throw new BadRequestException(`This offer is ${offer.status} — already decided`);
+      throw new BadRequestException(`العرض ده حالته «${offer.status}» — اتحسم أصلًا`);
     }
     const o = await this.orders.findOne({ where: { id: offer.orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     if (!['new', 'confirmed'].includes(o.status)) {
       throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
     }
@@ -8065,10 +8067,10 @@ export class CommerceService {
       const accepted = await this.ds.transaction(async (tx) => {
         const offerTx = await tx.findOne(PartialOffer, { where: { id: offer.id }, lock: { mode: 'pessimistic_write' } });
         if (!offerTx || offerTx.status !== 'pending') {
-          throw new ConflictException('This offer was already decided');
+          throw new ConflictException('العرض ده اتحسم أصلًا');
         }
         const oTx = await tx.findOne(Order, { where: { id: o.id }, lock: { mode: 'pessimistic_write' } });
-        if (!oTx) throw new NotFoundException('Order not found');
+        if (!oTx) throw new NotFoundException('الطلب غير موجود');
         if (!['new', 'confirmed'].includes(oTx.status)) {
           throw new BadRequestException('الطلب اتجهز فعلًا — العرض انتهى');
         }
@@ -8169,14 +8171,14 @@ export class CommerceService {
    *  والمالك وموظف بصلاحية قراءة الطلبات. */
   async getPartialOfferForOrder(orderId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const o = await this.orders.findOne({ where: { id: orderId } });
-    if (!o) throw new NotFoundException('Order not found');
+    if (!o) throw new NotFoundException('الطلب غير موجود');
     const v = await this.vendors.findOne({ where: { id: o.vendorId! } });
     const isVendor = !!(v && v.ownerId === user.id);
     const isEmployee = await this.employeeMayReadVendor(user, o.vendorId, 'orders.view');
     if (user.role !== 'admin' && user.id !== o.userId && !isVendor && !isEmployee) {
-      throw new ForbiddenException('Not your order');
+      throw new ForbiddenException('الطلب ده مش بتاعك');
     }
     const offer = await this.partialOffers.findOne({ where: { orderId: o.id }, order: { createdAt: 'DESC' } });
     if (!offer) return { offer: null };
@@ -8206,12 +8208,12 @@ export class CommerceService {
    *  is never reduced by customer refunds. */
   async vendorRefundSettlement(vendorId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id
       && !(await this.employeeMayReadVendor(user, vendorId, 'refunds.view'))) {
-      throw new ForbiddenException('Not your business');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const requests = await this.refunds.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const entries = await this.ledger.find({ where: { vendorId } });
@@ -8264,10 +8266,10 @@ export class CommerceService {
   // ---------------- RESOURCES & BOOKINGS ----------------
   async createResource(vendorId: string, user: AuthedUser, dto: CreateResourceDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
-    if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('Not your vendor');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    if (v.ownerId !== user.id && user.role !== 'admin') throw new ForbiddenException('النشاط ده مش بتاعك');
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر
     // الجديد لا ينشئ موردًا قابلًا للحجز قبل تأكيد دفع أول اشتراك —
     // المالك مستثنى.
@@ -8329,21 +8331,21 @@ export class CommerceService {
    *  booking charge. */
   async updateResource(id: string, user: AuthedUser, dto: Partial<CreateResourceDto> & { isActive?: boolean; nightPricePerUnit?: number | null; nightFromHour?: number | null; dayPricePerUnit?: number | null }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
     const r = await this.resources.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Resource not found');
+    if (!r) throw new NotFoundException('المورد غير موجود');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('Not your resource');
+    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) throw new ForbiddenException('المورد ده مش بتاعك');
     // أحمد 2026-12-09 (قسم واحد لكل تاجر): نقل مورد لقسم تاني مرفوض.
     if (dto.categoryId !== undefined && dto.categoryId !== v.categoryId) {
       throw new BadRequestException('المورد لازم يفضل في قسم نشاطك — التاجر قسم واحد بس');
     }
-    if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('Price must be >= 0');
+    if (dto.pricePerUnit !== undefined && dto.pricePerUnit < 0) throw new BadRequestException('السعر لازم يكون صفر أو أكتر');
     if (dto.dayPricePerUnit !== undefined && dto.dayPricePerUnit !== null && dto.dayPricePerUnit < 0) {
-      throw new BadRequestException('Day price must be >= 0');
+      throw new BadRequestException('سعر النهاري لازم يكون صفر أو أكتر');
     }
     if (dto.nightPricePerUnit !== undefined && dto.nightPricePerUnit !== null && dto.nightPricePerUnit < 0) {
-      throw new BadRequestException('Night price must be >= 0');
+      throw new BadRequestException('سعر الليلي لازم يكون صفر أو أكتر');
     }
     // F1 root cause (live, 2026-11-28): the price-edit UI sends
     // `dayPricePerUnit` (the name the availability endpoint returns), but
@@ -8366,7 +8368,7 @@ export class CommerceService {
     const nestedPrice = _nestedSettings?.consultationPrice;
     if (nestedPrice !== undefined) {
       if (typeof nestedPrice !== 'number' || !Number.isFinite(nestedPrice) || nestedPrice < 0) {
-        throw new BadRequestException('doctorSettings.consultationPrice must be a price >= 0');
+        throw new BadRequestException('سعر الكشف لازم يكون صفر أو أكتر');
       }
       if (dto.pricePerUnit === undefined && dayPricePerUnit === undefined) {
         (rest as Partial<CreateResourceDto>).pricePerUnit = nestedPrice;
@@ -8381,14 +8383,14 @@ export class CommerceService {
     // every doctor slot toggle.
     if (r.type !== 'doctor' && (rest as Partial<CreateResourceDto>).disabledSlots !== undefined) {
       const raw = (rest as Partial<CreateResourceDto>).disabledSlots;
-      if (!Array.isArray(raw)) throw new BadRequestException('disabledSlots must be an array of HH:MM strings');
+      if (!Array.isArray(raw)) throw new BadRequestException('المواعيد المعطّلة لازم تكون قائمة أوقات بصيغة HH:MM');
       const norm: string[] = [];
       for (const x of raw) {
         const n = normalizeHHMM(x);
-        if (!n) throw new BadRequestException(`disabledSlots entry ${JSON.stringify(x)} is not a valid HH:MM time`);
+        if (!n) throw new BadRequestException(`الموعد المعطّل ${JSON.stringify(x)} مش وقت صحيح بصيغة HH:MM`);
         if (!norm.includes(n)) norm.push(n);
       }
-      if (norm.length > 24) throw new BadRequestException('disabledSlots holds at most 24 hours');
+      if (norm.length > 24) throw new BadRequestException('المواعيد المعطّلة أقصاها 24 ساعة');
       (rest as Partial<CreateResourceDto>).disabledSlots = norm;
     }
     // Fix round 14 — doctor profile fields on the doctor's own resource
@@ -8435,9 +8437,9 @@ export class CommerceService {
   }
   async getResource(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
     const r = await this.resources.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Resource not found');
+    if (!r) throw new NotFoundException('المورد غير موجود');
     // Fix round 15 (R-07) — presented (both follow-up casings).
     return presentResource(r);
   }
@@ -8454,11 +8456,11 @@ export class CommerceService {
    *  Non-doctor resources are a 400. */
   async getDoctorFollowUps(resourceId: string, patientNameRaw?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(resourceId)) throw new NotFoundException('Resource not found');
+    if (!UUID_RE.test(resourceId)) throw new NotFoundException('المورد غير موجود');
     const row = await this.resources.findOne({ where: { id: resourceId } });
-    if (!row) throw new NotFoundException('Resource not found');
+    if (!row) throw new NotFoundException('المورد غير موجود');
     if (row.type !== 'doctor') {
-      throw new BadRequestException('Follow-ups apply to doctor resources only');
+      throw new BadRequestException('المتابعات لموارد الأطباء بس');
     }
     const settings = doctorSettingsOf(row);
     const patientName = patientNameRaw ? normalizePatientName(patientNameRaw) : '';
@@ -8514,7 +8516,7 @@ export class CommerceService {
     // covered ALL dates) instead of failing. The widget always sends a
     // date; a bad one is a 400 with a clear message, never a wrong list.
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new BadRequestException('date query is required as YYYY-MM-DD');
+      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
     }
     const r = await this.getResource(resourceId);
     const booked = await this.bookings.find({
@@ -8658,10 +8660,10 @@ export class CommerceService {
    *  rule does not extend to overwriting a vendor's own prices. The
    *  resource must be a hall. */
   private async assertHallOwner(user: AuthedUser, r: BookableResource) {
-    if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
+    if (r.type !== 'hall') throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || v.ownerId !== user.id) {
-      throw new ForbiddenException('Only the hall owner sets his prices');
+      throw new ForbiddenException('تحديد أسعار القاعة لصاحبها بس');
     }
   }
   /** The activity OWNER sets his viewing hours / viewing requests
@@ -8670,7 +8672,7 @@ export class CommerceService {
     if (user.role === 'admin') return;
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v || v.ownerId !== user.id) {
-      throw new ForbiddenException('Only the activity owner can do this');
+      throw new ForbiddenException('الإجراء ده لصاحب النشاط بس');
     }
   }
   private validateHallPricingDto(dto: HallPricingDto) {
@@ -8681,22 +8683,22 @@ export class CommerceService {
     ];
     for (const n of nums) {
       if (n != null && (!Number.isFinite(n) || n < 0)) {
-        throw new BadRequestException('Hall prices must be numbers >= 0');
+        throw new BadRequestException('أسعار القاعة لازم تكون أرقام صفر أو أكتر');
       }
     }
     if (dto.dayPrice == null || dto.nightPrice == null) {
-      throw new BadRequestException('dayPrice and nightPrice are required');
+      throw new BadRequestException('سعر النهاري وسعر الليلي إجباريين');
     }
     // Thursday costs MORE than any other day, every week — the premium
     // must stay positive; the default (20%) applies when unset.
     if (dto.thursdayPremiumPercent != null &&
       (!Number.isFinite(dto.thursdayPremiumPercent) || dto.thursdayPremiumPercent <= 0 || dto.thursdayPremiumPercent > 200)) {
-      throw new BadRequestException('thursdayPremiumPercent must be > 0 and <= 200 (Thursday costs more than any other day)');
+      throw new BadRequestException('نسبة زيادة الخميس لازم تكون أكبر من صفر وأقصاها 200٪');
     }
   }
   async getHallPricing(resourceId: string) {
     const r = await this.getResource(resourceId);
-    if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
+    if (r.type !== 'hall') throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
     const p = await this.hallPricing.findOne({ where: { resourceId } });
     return presentHallPricing(r, p);
   }
@@ -8732,14 +8734,14 @@ export class CommerceService {
    *  premium. */
   async hallPrice(resourceId: string, date: string, timeOfDay?: string, startTime?: string) {
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new BadRequestException('date query is required as YYYY-MM-DD');
+      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
     }
     const r = await this.getResource(resourceId);
-    if (r.type !== 'hall') throw new BadRequestException('Hall pricing applies to hall resources only');
+    if (r.type !== 'hall') throw new BadRequestException('تسعير القاعات لموارد القاعات بس');
     let tod: 'day' | 'night';
     if (timeOfDay === 'day' || timeOfDay === 'night') tod = timeOfDay;
     else if (startTime && /^([01]\d|2[0-3]):[0-5]\d$/.test(startTime)) tod = timeOfDayFor(startTime, r.nightFromHour);
-    else throw new BadRequestException('timeOfDay (day|night) or startTime (HH:MM) is required');
+    else throw new BadRequestException('حدّد الفترة (نهاري/ليلي) أو وقت البدء بصيغة HH:MM');
     const p = await this.hallPricing.findOne({ where: { resourceId } });
     const season = seasonForDate(date);
     const thursday = isThursday(date);
@@ -8771,29 +8773,29 @@ export class CommerceService {
   // ---------------- VIEWING HOURS (fix round 14, B4 — note 23) ----------------
   async getViewingHours(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const h = await this.viewingHours.findOne({ where: { vendorId } });
     return h ?? { vendorId, vendorName: v.nameAr, fromTime: null, toTime: null, slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6], notes: null, set: false };
   }
   async setViewingHours(user: AuthedUser, vendorId: string, dto: ViewingHoursDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     await this.assertVendorOwner(user, vendorId);
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.fromTime) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.toTime)) {
-      throw new BadRequestException('fromTime and toTime are required as HH:MM');
+      throw new BadRequestException('وقت البدء ووقت النهاية إجباريين بصيغة HH:MM');
     }
-    if (dto.fromTime >= dto.toTime) throw new BadRequestException('fromTime must be before toTime');
+    if (dto.fromTime >= dto.toTime) throw new BadRequestException('وقت البدء لازم يكون قبل وقت النهاية');
     const slot = dto.slotMinutes ?? 60;
     if (!Number.isInteger(slot) || slot < 15 || slot > 240) {
-      throw new BadRequestException('slotMinutes must be an integer between 15 and 240');
+      throw new BadRequestException('مدة الموعد لازم تكون عددًا صحيحًا بين 15 و240 دقيقة');
     }
     const days = dto.days ?? [0, 1, 2, 3, 4, 5, 6];
     if (!Array.isArray(days) || !days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) {
-      throw new BadRequestException('days must be weekday numbers 0 (Sunday) to 6 (Saturday)');
+      throw new BadRequestException('الأيام لازم تكون أرقام أيام الأسبوع من 0 (الأحد) لـ6 (السبت)');
     }
     const existing = await this.viewingHours.findOne({ where: { vendorId } });
     const row = existing ?? this.viewingHours.create({ vendorId });
@@ -8814,9 +8816,9 @@ export class CommerceService {
    *  a no-op success (idempotent). */
   async clearViewingHours(user: AuthedUser, vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     await this.assertVendorOwner(user, vendorId);
     await this.viewingHours.delete({ vendorId });
     return { vendorId, vendorName: v.nameAr, fromTime: null, toTime: null, slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6], notes: null, set: false };
@@ -8832,11 +8834,11 @@ export class CommerceService {
    *  or a non-UUID id such as a legacy `b-…` key — is a 404, never
    *  a 500 (same family as the R-38 viewing 500). */
   async getViewingBooked(vendorId: string, date?: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
     }
     const rows = await this.viewingRequests.find({
       where: [
@@ -8892,28 +8894,28 @@ export class CommerceService {
    *  pending/confirmed rows stays the backstop (23505 -> 409). */
   async createViewingRequest(user: AuthedUser, dto: CreateViewingRequestDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // R35-HALLS (D-11): same vendor-status gate as createBooking —
     // a suspended or not-yet-approved vendor takes no viewing
     // requests (and no meeting appointments) either.
-    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    if (v.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (v.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     let resource: BookableResource | null = null;
     if (dto.resourceId) {
       // R55: a non-UUID resourceId must 400 like an unknown resource UUID here, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.resourceId)) throw new BadRequestException('Resource not found for this vendor');
+      if (!UUID_RE.test(dto.resourceId)) throw new BadRequestException('المورد غير موجود عند النشاط ده');
       resource = await this.resources.findOne({ where: { id: dto.resourceId } });
       if (!resource || resource.vendorId !== v.id) {
-        throw new BadRequestException('Resource not found for this vendor');
+        throw new BadRequestException('المورد غير موجود عند النشاط ده');
       }
     }
     if (!isRealDateStr(dto.date)) {
       throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
     }
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
-      throw new BadRequestException('startTime is required as HH:MM');
+      throw new BadRequestException('وقت البدء إجباري بصيغة HH:MM');
     }
     // R3-D401: المعاينة/المقابلة مسار حجز — الماضي مرفوض عربيًا.
     const vwPastErr = bookingPastError(dto.date, dto.startTime, cairoTodayStr(), cairoNowMinutes());
@@ -8937,19 +8939,19 @@ export class CommerceService {
       // frontend already shows "no hours = no slots"; the backend
       // used to accept any slot in that case.
       if (!hours) {
-        throw new BadRequestException('Viewing hours are not set for this activity — no viewing slots are available');
+        throw new BadRequestException('مواعيد المعاينة مش متحددة للنشاط ده — مفيش مواعيد معاينة متاحة');
       }
       if (!hours.days.includes(weekdayOf(dto.date))) {
-        throw new BadRequestException(`No viewing on ${WEEKDAY_AR[weekdayOf(dto.date)]} — viewing days are ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
+        throw new BadRequestException(`مفيش معاينة يوم ${WEEKDAY_AR[weekdayOf(dto.date)]} — أيام المعاينة: ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
       }
       if (startMin < toMinutes(hours.fromTime) || endMin > toMinutes(hours.toTime)) {
-        throw new BadRequestException(`Viewing hours are ${hours.fromTime}–${hours.toTime}`);
+        throw new BadRequestException(`مواعيد المعاينة من ${hours.fromTime} لـ${hours.toTime}`);
       }
       // R35-HALLS (D-06): grid alignment — a viewing starts on the
       // vendor's slot grid (fromTime + k x slotMinutes), so two
       // requests can never half-overlap by construction.
       if ((startMin - toMinutes(hours.fromTime)) % slotMinutes !== 0) {
-        throw new BadRequestException(`Viewing slots start every ${slotMinutes} minutes from ${hours.fromTime}`);
+        throw new BadRequestException(`مواعيد المعاينة بتبدأ كل ${slotMinutes} دقيقة من ${hours.fromTime}`);
       }
     }
     try {
@@ -8970,7 +8972,7 @@ export class CommerceService {
           let rowLen = (toMinutes(row.endTime) - rowStart + 1440) % 1440;
           if (rowLen === 0) rowLen = slotMinutes;
           if (intervalsOverlap(startMin, endMin, rowStart, rowStart + rowLen)) {
-            throw new ConflictException('This viewing slot is already booked');
+            throw new ConflictException('موعد المعاينة ده محجوز أصلًا — اختر موعد تاني');
           }
         }
         const vr = tx.create(ViewingRequest, {
@@ -8999,7 +9001,7 @@ export class CommerceService {
       return this.presentViewingRequest(created, v.nameAr, resource?.nameAr ?? null);
     } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-        throw new ConflictException('This viewing slot is already booked (DB constraint)');
+        throw new ConflictException('موعد المعاينة ده محجوز أصلًا — اختر موعد تاني');
       }
       throw e;
     }
@@ -9012,9 +9014,9 @@ export class CommerceService {
     // Fix round 15 (R-38): a legacy/non-UUID vendor id (the export
     // still calls /viewing-requests/vendor/b-food1 on every signed-in
     // session) must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     await this.assertVendorOwner(user, vendorId);
     const list = await this.viewingRequests.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const users = list.length
@@ -9025,12 +9027,12 @@ export class CommerceService {
     return enriched.map((vr) => ({ ...vr, customerName: uById.get(vr.userId) ?? null }));
   }
   async getViewingRequest(user: AuthedUser, id: string) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
-    if (!vr) throw new NotFoundException('Viewing request not found');
+    if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     const isOwner = vr.userId === user.id;
     const isVendor = user.role === 'admin' || await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
-    if (!isOwner && !isVendor) throw new ForbiddenException('Not your viewing request');
+    if (!isOwner && !isVendor) throw new ForbiddenException('طلب المعاينة ده مش بتاعك');
     const [enriched] = await this.enrichViewingRequests([vr]);
     return enriched;
   }
@@ -9040,9 +9042,9 @@ export class CommerceService {
    *  Cancelled/rejected rows free the slot (the unique index only
    *  covers pending/confirmed). */
   async setViewingRequestStatus(user: AuthedUser, id: string, status: ViewingStatus) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
-    if (!vr) throw new NotFoundException('Viewing request not found');
+    if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     const isVendor = user.role === 'admin' ||
       await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
     if (isVendor) {
@@ -9052,12 +9054,12 @@ export class CommerceService {
         cancelled: [], rejected: [],
       };
       if (!ok[vr.status].includes(status)) {
-        throw new BadRequestException(`Cannot move a ${vr.status} viewing request to ${status}`);
+        throw new BadRequestException(`ماينفعش تنقل طلب معاينة حالته «${vr.status}» لحالة «${status}»`);
       }
     } else if (vr.userId === user.id && status === 'cancelled' && (vr.status === 'pending' || vr.status === 'confirmed')) {
       // customer cancelling his own request — allowed
     } else {
-      throw new ForbiddenException('Only the activity owner changes a viewing request status (customers may cancel their own)');
+      throw new ForbiddenException('تغيير حالة طلب المعاينة لصاحب النشاط بس (والعميل يقدر يلغي طلبه)');
     }
     vr.status = status;
     const saved = await this.viewingRequests.save(vr);
@@ -9086,17 +9088,17 @@ export class CommerceService {
    *  recomputed from the vendor's slot length. The requester and the
    *  activity owner are both notified of the new slot. */
   async rescheduleViewingRequest(user: AuthedUser, id: string, dto: RescheduleViewingRequestDto) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
-    if (!vr) throw new NotFoundException('Viewing request not found');
+    if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     const isVendor = user.role === 'admin' ||
       await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
-    if (!isVendor) throw new ForbiddenException('Only the platform owner or the activity owner reschedules a viewing request');
+    if (!isVendor) throw new ForbiddenException('إعادة جدولة طلب المعاينة لمالك المنصة أو صاحب النشاط بس');
     if (vr.status !== 'pending' && vr.status !== 'confirmed') {
-      throw new BadRequestException(`Cannot reschedule a ${vr.status} viewing request`);
+      throw new BadRequestException(`ماينفعش تعيد جدولة طلب معاينة حالته «${vr.status}»`);
     }
     if (dto.date === undefined && dto.startTime === undefined && dto.notes === undefined) {
-      throw new BadRequestException('Nothing to change — send a new date, start time, or notes');
+      throw new BadRequestException('مفيش حاجة تتغيّر — ابعت تاريخ أو وقت بدء أو ملاحظات جديدة');
     }
     const newDate = dto.date ?? vr.date;
     const newStart = dto.startTime ?? vr.startTime;
@@ -9109,14 +9111,14 @@ export class CommerceService {
       if (vrPastErr) throw new BadRequestException(vrPastErr);
     }
     if (dto.startTime !== undefined && !/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.startTime)) {
-      throw new BadRequestException('startTime is required as HH:MM');
+      throw new BadRequestException('وقت البدء إجباري بصيغة HH:MM');
     }
     const dateChanged = newDate !== vr.date;
     const timeChanged = newStart !== vr.startTime;
     let newEnd = vr.endTime;
     if (dateChanged || timeChanged) {
       const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
-      if (!v) throw new NotFoundException('Vendor not found');
+      if (!v) throw new NotFoundException('النشاط غير موجود');
       const hours = await this.viewingHours.findOne({ where: { vendorId: v.id } });
       const slotMinutes = hours?.slotMinutes ?? 60;
       newEnd = addMinutes(newStart, slotMinutes);
@@ -9124,16 +9126,16 @@ export class CommerceService {
       const endMin = startMin + slotMinutes;
       if (vr.purpose !== 'meeting') {
         if (!hours) {
-          throw new BadRequestException('Viewing hours are not set for this activity — no viewing slots are available');
+          throw new BadRequestException('مواعيد المعاينة مش متحددة للنشاط ده — مفيش مواعيد معاينة متاحة');
         }
         if (!hours.days.includes(weekdayOf(newDate))) {
-          throw new BadRequestException(`No viewing on ${WEEKDAY_AR[weekdayOf(newDate)]} — viewing days are ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
+          throw new BadRequestException(`مفيش معاينة يوم ${WEEKDAY_AR[weekdayOf(newDate)]} — أيام المعاينة: ${hours.days.map((d) => WEEKDAY_AR[d]).join('، ')}`);
         }
         if (startMin < toMinutes(hours.fromTime) || endMin > toMinutes(hours.toTime)) {
-          throw new BadRequestException(`Viewing hours are ${hours.fromTime}–${hours.toTime}`);
+          throw new BadRequestException(`مواعيد المعاينة من ${hours.fromTime} لـ${hours.toTime}`);
         }
         if ((startMin - toMinutes(hours.fromTime)) % slotMinutes !== 0) {
-          throw new BadRequestException(`Viewing slots start every ${slotMinutes} minutes from ${hours.fromTime}`);
+          throw new BadRequestException(`مواعيد المعاينة بتبدأ كل ${slotMinutes} دقيقة من ${hours.fromTime}`);
         }
       }
       // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
@@ -9154,13 +9156,13 @@ export class CommerceService {
             let rowLen = (toMinutes(row.endTime) - rowStart + 1440) % 1440;
             if (rowLen === 0) rowLen = slotMinutes;
             if (intervalsOverlap(startMin, endMin, rowStart, rowStart + rowLen)) {
-              throw new ConflictException('This viewing slot is already booked');
+              throw new ConflictException('موعد المعاينة ده محجوز أصلًا — اختر موعد تاني');
             }
           }
         });
       } catch (e) {
         if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-          throw new ConflictException('This viewing slot is already booked (DB constraint)');
+          throw new ConflictException('موعد المعاينة ده محجوز أصلًا — اختر موعد تاني');
         }
         throw e;
       }
@@ -9190,7 +9192,7 @@ export class CommerceService {
   async listAllViewingRequests(user: AuthedUser) {
     if (user.role !== 'admin') {
       const me = await this.users.findOne({ where: { id: user.id } });
-      if (!me || me.role !== 'admin') throw new ForbiddenException('Only the platform owner lists all viewing requests');
+      if (!me || me.role !== 'admin') throw new ForbiddenException('عرض كل طلبات المعاينة لمالك المنصة بس');
     }
     const list = await this.viewingRequests.find({ order: { createdAt: 'DESC' } });
     const users = list.length
@@ -9207,9 +9209,9 @@ export class CommerceService {
    *  pending/confirmed rows only); the requester is notified. */
   async deleteViewingRequest(user: AuthedUser, id: string) {
     await this.assertOwner(user, 'viewing.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('Viewing request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب المعاينة غير موجود');
     const vr = await this.viewingRequests.findOne({ where: { id } });
-    if (!vr) throw new NotFoundException('Viewing request not found');
+    if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     await this.viewingRequests.remove(vr);
     await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
       `حذف مالك المنصة طلب معاينتك بتاريخ ${vr.date} الساعة ${vr.startTime}.`,
@@ -9230,19 +9232,19 @@ export class CommerceService {
    *  — cancel the bookings first, never orphan them. */
   async deleteResource(user: AuthedUser, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Resource not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المورد غير موجود');
     const r = await this.resources.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Resource not found');
+    if (!r) throw new NotFoundException('المورد غير موجود');
     const v = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (!v || (v.ownerId !== user.id && user.role !== 'admin'))
-      throw new ForbiddenException('Not your resource');
+      throw new ForbiddenException('المورد ده مش بتاعك');
     const liveNonCancelled = await this.bookings
       .createQueryBuilder('b')
       .where('b.resourceId = :id', { id })
       .andWhere("b.status <> 'cancelled'")
       .getCount();
     if (liveNonCancelled > 0)
-      throw new ConflictException('This resource still has live bookings — cancel them first');
+      throw new ConflictException('المورد ده لسه عنده حجوزات نشطة — ألغِها الأول');
     await this.resources.remove(r);
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     const actor = await this.users.findOne({ where: { id: user.id } });
@@ -9473,7 +9475,7 @@ export class CommerceService {
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
     const r = await this.getResource(dto.resourceId);
-    if (!r.isActive) throw new BadRequestException('Resource is not active');
+    if (!r.isActive) throw new BadRequestException('المورد ده مش نشط دلوقتي');
     // R35 fix (Fields D5, Doctors D10/D11) — server-side date/time
     // validation for EVERY booking type (it used to exist only for
     // doctors, and only partially): date must be YYYY-MM-DD, never in
@@ -9487,12 +9489,12 @@ export class CommerceService {
     // used to defeat the lexicographic working-hours comparison, and
     // an invalid time reached the clash check / stored row.
     const startTime = normalizeHHMM(dto.startTime);
-    if (!startTime) throw new BadRequestException('startTime must be HH:MM (00:00–23:59)');
+    if (!startTime) throw new BadRequestException('وقت البدء لازم يكون بصيغة HH:MM (من 00:00 لـ23:59)');
     dto.startTime = startTime;
     const pastErr = bookingPastError(dto.date, startTime, cairoTodayStr(), cairoNowMinutes());
     if (pastErr) throw new BadRequestException(pastErr);    assertSupportedMethod(dto.paymentMethod);
     const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29): التاجر هو
     // اللي يحدد — كله أونلاين (الافتراضي) يرفض الكاش؛ كله كاش يرفض
     // الأونلاين؛ التقسيم عربونه أونلاين دائمًا فالكاش مرفوض عند الإنشاء.
@@ -9502,13 +9504,13 @@ export class CommerceService {
         throw new BadRequestException('التاجر ده بيقبل الكاش بس — الدفع كاش عند الحضور');
       }
     } else if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
-      throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
+      throw new BadRequestException('الحجوزات دفع مقدّم بس — اختر طريقة دفع مباشرة');
     }
     // Fix round 23 (X3): createBooking checked NO vendor status at
     // all — a pending (or suspended) vendor's resource could be
     // booked. Checkout is approved-vendors only.
-    if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
-    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
+    if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     // S4b — online-pay lock (3 fake-receipt strikes): a locked customer
     // cannot pay ONLINE, so he cannot book a vendor whose policy needs
     // online payment (online_full / split_*). A vendor whose policy is
@@ -9538,9 +9540,9 @@ export class CommerceService {
     // يُفحص تفعيله في القائمة (نمط createOrder نفسه).
     const isCashBooking = dto.paymentMethod === 'cash_on_delivery';
     const detail = zeroTotalFollowup || isCashBooking ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    if (!zeroTotalFollowup && !isCashBooking && !detail) throw new BadRequestException('Vendor does not offer this payment method');
+    if (!zeroTotalFollowup && !isCashBooking && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     if (!zeroTotalFollowup && isCashBooking && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes('cash_on_delivery')) {
-      throw new BadRequestException('Vendor does not offer this payment method');
+      throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
 
     // Fix round 8 — optional productId: the product must belong to the
@@ -9552,10 +9554,10 @@ export class CommerceService {
     if (dto.productId) {
       // R55: a non-UUID productId must 400 like an unknown product UUID
       // here, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Product not found for this vendor');
+      if (!UUID_RE.test(dto.productId)) throw new BadRequestException('المنتج غير موجود عند النشاط ده');
       product = await this.products.findOne({ where: { id: dto.productId } });
       if (!product || product.vendorId !== r.vendorId) {
-        throw new BadRequestException('Product not found for this vendor');
+        throw new BadRequestException('المنتج غير موجود عند النشاط ده');
       }
     }
 
@@ -9572,18 +9574,18 @@ export class CommerceService {
         throw new BadRequestException('مورد التأجير ده لتاجر تأجير سيارات بس — نوع نشاط التاجر اتغيّر');
       }
       if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-        throw new BadRequestException('date is required as YYYY-MM-DD');
+        throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
       }
     }
     const hours = r.type === 'hall' || r.type === 'rental' ? 1 : (dto.hoursCount ?? 1);
     // R35 fix (Fields D5) — hoursCount has a ceiling: the field UI
     // offers 1–3 hours, and an unbounded count could book a whole day.
-    if (hours < 1) throw new BadRequestException('hoursCount must be at least 1');
+    if (hours < 1) throw new BadRequestException('عدد الساعات لازم يكون ساعة واحدة على الأقل');
     if ((r.type === 'field' || r.type === 'outings') && hours > 3) {
       throw new BadRequestException(
         r.type === 'outings'
-          ? 'Outings venue bookings are at most 3 hours'
-          : 'Field bookings are at most 3 hours',
+          ? 'حجوزات أماكن الخروجات أقصاها 3 ساعات'
+          : 'حجوزات الملاعب أقصاها 3 ساعات',
       );
     }
     const wh = workingHoursWindow(r);
@@ -9604,10 +9606,10 @@ export class CommerceService {
     // let a wrapped "00:30" endTime pass a "22:00" close.
     if (r.type === 'doctor') {
       if (!wh) {
-        throw new BadRequestException('Doctor working hours are not set — the doctor must set his working hours before bookings can be accepted');
+        throw new BadRequestException('مواعيد عمل الطبيب مش متحددة — لازم الطبيب يحدد مواعيده قبل ما يقبل حجوزات');
       }
       if (toMinutes(startTime) < toMinutes(wh.from) || toMinutes(startTime) + durationMins > toMinutes(wh.to)) {
-        throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+        throw new BadRequestException(`خارج مواعيد العمل (${wh.from}–${wh.to})`);
       }
       const _startHour = hourNum(startTime);
       if (_startHour !== null && doctorSettingsOf(r).disabledSlots.includes(_startHour)) {
@@ -9618,7 +9620,7 @@ export class CommerceService {
       }
     } else if (wh) {
       if (toMinutes(startTime) < toMinutes(wh.from) || toMinutes(startTime) + durationMins > toMinutes(wh.to)) {
-        throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+        throw new BadRequestException(`خارج مواعيد العمل (${wh.from}–${wh.to})`);
       }
     }
     // R35 fix (Fields D4) — hours the owner closed (disabledSlots on
@@ -9628,7 +9630,7 @@ export class CommerceService {
       const nHours = r.type === 'doctor' ? 1 : hours;
       for (let k = 0; k < nHours; k++) {
         if (r.disabledSlots.includes(addMinutes(dto.startTime, k * 60))) {
-          throw new BadRequestException('This time slot is closed by the business — choose another time');
+          throw new BadRequestException('الموعد ده مقفول من النشاط — اختر وقت تاني');
         }
       }
     }
@@ -9645,7 +9647,7 @@ export class CommerceService {
     let doctorSettings: DoctorSettingsResolved | null = null;
     if (r.type === 'doctor') {
       if (!DATE_RE.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-        throw new BadRequestException('date is required as YYYY-MM-DD');
+        throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
       }
       doctorSettings = doctorSettingsOf(r);
       if (doctorSettings.daysOff.includes(dto.date)) {
@@ -9702,7 +9704,7 @@ export class CommerceService {
       let perHourSum = 0;
       for (let k = 0; k < hours; k++) perHourSum += this.unitPriceFor(r, addMinutes(dto.startTime, k * 60));
       if (round2(Number(product.price) * hours) !== round2(perHourSum)) {
-        throw new BadRequestException('The field hour product does not match the day/night rate for the requested hours');
+        throw new BadRequestException('سعر ساعة الملعب مش مطابق لتعريفة النهاري/الليلي للساعات المطلوبة');
       }    }
     let totalPrice: number;
     if (r.type === 'table') {
@@ -9758,7 +9760,7 @@ export class CommerceService {
             ],
           });
           if (sameDay.some((b) => timeOfDayFor(b.startTime, r.nightFromHour) === period)) {
-            throw new ConflictException('This hall period is already booked for this date');
+            throw new ConflictException('فترة القاعة دي محجوزة أصلًا في التاريخ ده');
           }
         }
         // R35 fix (S1-D2 / S9-D1, P0) — INTERVAL overlap, not
@@ -9801,7 +9803,7 @@ export class CommerceService {
             let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
             if (exEnd <= exStart) exEnd += 1440;
             if (startMin < exEnd && exStart < endMin) {
-              throw new ConflictException('This time slot is already booked');
+              throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
             }
           }
         } else {
@@ -9930,7 +9932,7 @@ export class CommerceService {
       await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, { bookingId: presented.id, merchantName: vendor.nameAr, vendorId: vendor.id });
       return { ...this.presentBooking(presented, r, product), unitPrice };    } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-        throw new ConflictException('This time slot is already booked (DB constraint)');
+        throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
       }
       throw e;
     }
@@ -9963,13 +9965,13 @@ export class CommerceService {
 
   async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
-    if (vendor.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    if (vendor.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     // Fix round 23 (X3): a PENDING vendor takes no service bookings
     // either — checkout is approved-vendors only.
-    if (vendor.status !== 'approved') throw new BadRequestException('Vendor is not approved yet');
+    if (vendor.status !== 'approved') throw new BadRequestException('النشاط لسه مش معتمد');
     // أحمد 2026-12-09 (3 تعديلات + تعديل الصيانة — أقسام بلا دفع):
     // حجز خدمة لتاجر في قسم بلا دفع مرفوض (عقارات/وظائف/حكومية/
     // مبوبة/أخبار/سيارات بيعًا وصيانةً — «حتى الصيانة زيها برده»).
@@ -9985,12 +9987,12 @@ export class CommerceService {
     if (svcAccount?.onlinePayLocked && vendorPaymentMode(vendor) !== 'cash_full') {
       throw new ForbiddenException('الدفع أونلاين مقفول مؤقتًا على حسابك — الحجوزات دفع مسبق أونلاين بس، فمش هتقدر تحجز لحد ما الإدارة تراجع حسابك');
     }
-    if (!dto.productId) throw new BadRequestException('productId is required for a service booking');
+    if (!dto.productId) throw new BadRequestException('اختر الخدمة اللي عاوز تحجزها');
     // R55: a non-UUID productId must 400 like an unknown product UUID here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Product not found for this vendor');
+    if (!UUID_RE.test(dto.productId)) throw new BadRequestException('المنتج غير موجود عند النشاط ده');
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.vendorId !== vendor.id) {
-      throw new BadRequestException('Product not found for this vendor');
+      throw new BadRequestException('المنتج غير موجود عند النشاط ده');
     }
     // R35 (D-46): choosing a vendor quote — validate the quote and
     // price the booking at the QUOTED price, not the catalog price.
@@ -10000,20 +10002,20 @@ export class CommerceService {
     let quotedPrice: number | null = null;
     if (dto.quoteId) {
       // R55: a non-UUID quoteId must 404, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.quoteId)) throw new NotFoundException('Quote not found');
+      if (!UUID_RE.test(dto.quoteId)) throw new NotFoundException('عرض السعر غير موجود');
       quote = await this.svcQuotes.findOne({ where: { id: dto.quoteId } });
-      if (!quote) throw new NotFoundException('Quote not found');
+      if (!quote) throw new NotFoundException('عرض السعر غير موجود');
       if (quote.vendorId !== vendor.id || quote.productId !== product.id) {
-        throw new BadRequestException('Quote does not match this vendor and product');
+        throw new BadRequestException('عرض السعر مش مطابق للنشاط والمنتج دول');
       }
-      if (quote.status !== 'open') throw new BadRequestException('Quote is no longer open');
+      if (quote.status !== 'open') throw new BadRequestException('عرض السعر ده لم يعد مفتوحًا');
       quoteRequest = await this.svcRequests.findOne({ where: { id: quote.requestId } });
-      if (!quoteRequest) throw new NotFoundException('Service request not found');
+      if (!quoteRequest) throw new NotFoundException('طلب الخدمة غير موجود');
       if (quoteRequest.userId !== user.id) {
-        throw new ForbiddenException('Only the request owner can choose a quote');
+        throw new ForbiddenException('اختيار عرض السعر لصاحب الطلب بس');
       }
       if (!['open', 'accepted', 'assigned'].includes(quoteRequest.status)) {
-        throw new BadRequestException(`Cannot choose a quote on a ${quoteRequest.status} request`);
+        throw new BadRequestException(`ماينفعش تختار عرض سعر وطلبك حالته «${quoteRequest.status}»`);
       }
       quotedPrice = Number(quote.price);
     }
@@ -10026,7 +10028,7 @@ export class CommerceService {
         throw new BadRequestException('التاجر ده بيقبل الكاش بس — الدفع كاش عند الحضور');
       }
     } else if (dto.paymentMethod === 'cash_on_delivery' || dto.paymentMethod === 'cash_on_site') {
-      throw new BadRequestException('Bookings are prepaid only — choose a direct payment method');
+      throw new BadRequestException('الحجوزات دفع مقدّم بس — اختر طريقة دفع مباشرة');
     }
     if (!isRealDateStr(dto.date)) {
       throw new BadRequestException('تاريخ الحجز لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
@@ -10034,7 +10036,7 @@ export class CommerceService {
     const startTime = SERVICE_TIME_SLOTS[dto.timeSlot]
       ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(dto.timeSlot) ? dto.timeSlot : null);
     if (!startTime) {
-      throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
+      throw new BadRequestException('الفترة لازم تكون صباحي أو بعد الظهر أو مسائي أو وقت بصيغة HH:MM');
     }
     // R3-D401: حجز الخدمة في الماضي كان يقبل 201 — نفس حارس
     // حجز المورد بتوقيت القاهرة (أمس وحتى 2020 يرفضان عربيًا).
@@ -10046,9 +10048,9 @@ export class CommerceService {
     const zeroTotalService = Number(product.price) === 0;
     const isCashService = dto.paymentMethod === 'cash_on_delivery';
     const detail = zeroTotalService || isCashService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
-    if (!zeroTotalService && !isCashService && !detail) throw new BadRequestException('Vendor does not offer this payment method');
+    if (!zeroTotalService && !isCashService && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     if (!zeroTotalService && isCashService && !availablePaymentMethods(vendor.paymentDetails, vendor.enabledPaymentMethods).includes('cash_on_delivery')) {
-      throw new BadRequestException('Vendor does not offer this payment method');
+      throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
     const endTime = addMinutes(startTime, 60);
     // إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
@@ -10067,7 +10069,7 @@ export class CommerceService {
       const lessonRes = await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } });
       if (lessonRes?.workingHours) {
         if (startTime < lessonRes.workingHours.from || endTime > lessonRes.workingHours.to) {
-          throw new BadRequestException(`Outside lesson hours ${lessonRes.workingHours.from}–${lessonRes.workingHours.to}`);
+          throw new BadRequestException(`خارج مواعيد الدرس (${lessonRes.workingHours.from}–${lessonRes.workingHours.to})`);
         }
       }
     }
@@ -10129,7 +10131,7 @@ export class CommerceService {
           if (!capacityAllows(live, sMin, eMin, lessonCap.half, lessonCap.hour)) {
             throw new ConflictException(
               lessonCap.half === 1 && lessonCap.hour === 1
-                ? 'This lesson time is already booked for this teacher'
+                ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
                 : {
                     statusCode: 409,
                     message: 'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
@@ -10248,17 +10250,17 @@ export class CommerceService {
    *  (a caller who owns no vendor at all is 403 too). The owner reads
    *  any vendor. A vendor with no paid rows gets [] (not 404). */
   async listVendorPayments(user: AuthedUser, vendorId?: string) {
-    if (!vendorId || !vendorId.trim()) throw new BadRequestException('vendorId is required');
+    if (!vendorId || !vendorId.trim()) throw new BadRequestException('حدّد النشاط الأول');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin') {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       // فكرة 1: موظف بصلاحية payments.view الصريحة عند النشاط ده.
       if (!mine.some((x) => x.id === vendorId)
         && !(await this.teamMemberHasPerm(user.id, vendorId, 'payments.view'))) {
-        throw new ForbiddenException('Not your vendor');
+        throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
     // Resource bookings carry vendorId NULL — their vendor is the
@@ -10379,9 +10381,9 @@ export class CommerceService {
     // Fix round 10 (W20-B2): same UUID guard as getOrder — GET
     // /bookings/mine was swallowed by the :id route and 500'd on the
     // uuid cast for every customer.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     if (user.role === 'admin') return this.presentBookingLoaded(b);
     // Fix round 10 — roles are NOT exclusive: the booking's owner may
     // read his own booking whatever his current role is (a customer
@@ -10396,7 +10398,7 @@ export class CommerceService {
         return this.presentBookingLoaded(b);
       }
     }
-    throw new ForbiddenException('Not your booking');
+    throw new ForbiddenException('الحجز ده مش بتاعك');
   }
 
   /** Fix round 8 (service bookings) — the booked vendor of ANY booking:
@@ -10426,13 +10428,13 @@ export class CommerceService {
    *  هو بس؛ الموظف حسب صلاحية 'bookings.reschedule' الممنوحة من
    *  المالك (القايمة نفسها بصلاحية القراءة 'bookings.view'). */
   private async assertRescheduleScope(user: AuthedUser, vendorId: string): Promise<void> {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role === 'admin') return;
     if (v.ownerId === user.id) return;
     if (await this.employeeMayActOnVendor(user, vendorId, 'bookings.reschedule')) return;
-    throw new ForbiddenException('Only the activity owner (or an authorized employee) reschedules its appointments');
+    throw new ForbiddenException('إعادة جدولة المواعيد لصاحب النشاط أو موظف مخوّل بس');
   }
 
   /** قايمة المواعيد المتأثرة بإغلاق طارئ في [from, to] (شامل
@@ -10443,14 +10445,14 @@ export class CommerceService {
    *  — عشان التاجر يختار الموعد الجديد لكل واحد. */
   async listAffectedAppointments(user: AuthedUser, vendorId: string, from: string, to: string) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || from > to) {
-      throw new BadRequestException('from and to are required as YYYY-MM-DD, from <= to');
+      throw new BadRequestException('تاريخ البدء والنهاية إجباريين بصيغة YYYY-MM-DD والبدء قبل النهاية أو يساويها');
     }
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const allowed = user.role === 'admin' || v.ownerId === user.id
       || (await this.employeeMayReadVendor(user, vendorId, 'bookings.view'));
-    if (!allowed) throw new ForbiddenException('Only the activity owner (or an authorized employee) lists its affected appointments');
+    if (!allowed) throw new ForbiddenException('عرض المواعيد المتأثرة لصاحب النشاط أو موظف مخوّل بس');
     const liveStatuses = ['confirmed', 'awaiting_payment_confirmation'] as const;
     const live = await this.bookings.find({
       where: { vendorId, date: Between(from, to), status: In([...liveStatuses]) },
@@ -10533,14 +10535,14 @@ export class CommerceService {
    *  لباقي الأنواع — لما تتوفر). بعد الحفظ: تدقيق + إشعار للعميل
    *  (قديم ← جديد) وللتاجر لو الناقل مش هو. */
   async rescheduleBooking(id: string, user: AuthedUser, body: { date?: string; startTime?: string; timeSlot?: string }) {
-    if (!UUID_RE.test(id)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
-    if (!vendorId) throw new BadRequestException('This booking has no activity to reschedule');
+    if (!vendorId) throw new BadRequestException('الحجز ده ملوش نشاط يعيد جدولته');
     await this.assertRescheduleScope(user, vendorId);
     if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
-      throw new BadRequestException('Only a live booking (confirmed or awaiting payment) can be rescheduled');
+      throw new BadRequestException('إعادة الجدولة لحجز نشط بس (مؤكد أو مستني الدفع)');
     }
     const newDate = body.date ?? b.date;
     const newStart = body.startTime
@@ -10548,7 +10550,7 @@ export class CommerceService {
         ? (SERVICE_TIME_SLOTS[body.timeSlot] ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(body.timeSlot) ? body.timeSlot : null))
         : null)
       ?? b.startTime;
-    if (!newStart) throw new BadRequestException('timeSlot must be morning, afternoon, evening or HH:MM');
+    if (!newStart) throw new BadRequestException('الفترة لازم تكون صباحي أو بعد الظهر أو مسائي أو وقت بصيغة HH:MM');
     const prepared = await this.prepareReschedule(b, vendorId, newDate, newStart);
     const updated = await this.ds.transaction(async (tx) =>
       this.applyRescheduleInTx(tx, prepared.b, prepared.vendor, prepared.r, prepared.lessonRes, prepared.newDate, prepared.newStart, prepared.newEnd, prepared.durationMins));
@@ -10566,24 +10568,24 @@ export class CommerceService {
    *  ومفيش حاجة بتتحفظ. */
   async rescheduleBatch(user: AuthedUser, body: { vendorId?: string; moves?: Array<{ bookingId: string; date?: string; startTime?: string; timeSlot?: string }> }) {
     const vendorId = body.vendorId;
-    if (!vendorId || !UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!vendorId || !UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const moves = body.moves ?? [];
-    if (!Array.isArray(moves) || !moves.length) throw new BadRequestException('moves is required — at least one booking to reschedule');
-    if (moves.length > 50) throw new BadRequestException('At most 50 bookings per batch');
+    if (!Array.isArray(moves) || !moves.length) throw new BadRequestException('حدّد حجزًا واحدًا على الأقل لإعادة جدولته');
+    if (moves.length > 50) throw new BadRequestException('أقصى عدد حجوزات في الدفعة الواحدة 50 حجزًا');
     await this.assertRescheduleScope(user, vendorId);
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // تحقق مسبق لكل نقلة (برّه المعاملة) عشان الرسالة تبقى واضحة
     // باسم رقم الحجز، وبعدين معاملة واحدة بتنفذ الكل.
     const prepared: Awaited<ReturnType<CommerceService['prepareReschedule']>>[] = [];
     for (const m of moves) {
-      if (!m.bookingId || !UUID_RE.test(m.bookingId)) throw new BadRequestException('Each move needs a bookingId');
+      if (!m.bookingId || !UUID_RE.test(m.bookingId)) throw new BadRequestException('كل إعادة جدولة محتاجة معرّف الحجز');
       const b = await this.bookings.findOne({ where: { id: m.bookingId } });
-      if (!b) throw new NotFoundException(`Booking not found: ${m.bookingId}`);
+      if (!b) throw new NotFoundException(`الحجز غير موجود`);
       const bVendorId = await this.vendorIdForBooking(b);
-      if (bVendorId !== vendorId) throw new BadRequestException(`Booking ${b.bookingNumber} does not belong to this activity`);
+      if (bVendorId !== vendorId) throw new BadRequestException(`الحجز ${b.bookingNumber} مش تابع للنشاط ده`);
       if (!['confirmed', 'awaiting_payment_confirmation'].includes(b.status)) {
-        throw new BadRequestException(`Booking ${b.bookingNumber} is not live — only confirmed or awaiting-payment bookings can be rescheduled`);
+        throw new BadRequestException(`الحجز ${b.bookingNumber} مش نشط — إعادة الجدولة للحجوزات المؤكدة أو المستنية الدفع بس`);
       }
       const newDate = m.date ?? b.date;
       const newStart = m.startTime
@@ -10591,7 +10593,7 @@ export class CommerceService {
           ? (SERVICE_TIME_SLOTS[m.timeSlot] ?? (/^([01]\d|2[0-3]):[0-5]\d$/.test(m.timeSlot) ? m.timeSlot : null))
           : null)
         ?? b.startTime;
-      if (!newStart) throw new BadRequestException(`Booking ${b.bookingNumber}: timeSlot must be morning, afternoon, evening or HH:MM`);
+      if (!newStart) throw new BadRequestException(`الحجز ${b.bookingNumber}: الفترة لازم تكون صباحي أو بعد الظهر أو مسائي أو وقت بصيغة HH:MM`);
       prepared.push(await this.prepareReschedule(b, vendorId, newDate, newStart, vendor));
     }
     // معاملة واحدة: النقلات مرتبة حسب (المورد + التاريخ) عشان
@@ -10623,17 +10625,17 @@ export class CommerceService {
       throw new BadRequestException(`حجز ${b.bookingNumber}: التاريخ لازم يكون تاريخًا حقيقيًا بصيغة YYYY-MM-DD`);
     }
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(newStart)) {
-      throw new BadRequestException(`Booking ${b.bookingNumber}: startTime is required as HH:MM`);
+      throw new BadRequestException(`الحجز ${b.bookingNumber}: وقت البدء إجباري بصيغة HH:MM`);
     }
     if (newDate === b.date && newStart === b.startTime) {
-      throw new BadRequestException(`Booking ${b.bookingNumber}: nothing to change — send a new date or start time`);
+      throw new BadRequestException(`الحجز ${b.bookingNumber}: مفيش حاجة تتغيّر — ابعت تاريخ أو وقت بدء جديد`);
     }
     const reschedPastErr = bookingPastError(newDate, newStart, cairoTodayStr(), cairoNowMinutes());
     if (reschedPastErr) {
       throw new BadRequestException(`حجز ${b.bookingNumber}: ${reschedPastErr}`);
     }
     const vendor = vendorPre ?? await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     // مدة الحجز زي ما هي (ساعات الحجز × 60 للموارد، slotMinutes
     // للطبيب، 60 دقيقة للخدمة).
@@ -10642,7 +10644,7 @@ export class CommerceService {
       : 60;
     const newEnd = addMinutes(newStart, durationMins);
     const slotOk = vendorSlotAvailable(vendor, newDate, newStart, newEnd);
-    if (!slotOk.ok) throw new BadRequestException(`Booking ${b.bookingNumber}: ${slotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل'}`);
+    if (!slotOk.ok) throw new BadRequestException(`الحجز ${b.bookingNumber}: ${slotOk.reasonAr ?? 'الموعد خارج مواعيد عمل المحل'}`);
     const lessonRes = !r && (await this.isLessonBooking(vendor))
       ? await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } })
       : null;
@@ -10658,9 +10660,9 @@ export class CommerceService {
     if (r) {
       if (r.type === 'doctor') {
         const wh = workingHoursWindow(r);
-        if (!wh) throw new BadRequestException('Doctor working hours are not set — the doctor must set his working hours before bookings can be accepted');
+        if (!wh) throw new BadRequestException('مواعيد عمل الطبيب مش متحددة — لازم الطبيب يحدد مواعيده قبل ما يقبل حجوزات');
         if (toMinutes(newStart) < toMinutes(wh.from) || toMinutes(newStart) + durationMins > toMinutes(wh.to)) {
-          throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+          throw new BadRequestException(`خارج مواعيد العمل (${wh.from}–${wh.to})`);
         }
         const _sh = hourNum(newStart);
         if (_sh !== null && doctorSettingsOf(r).disabledSlots.includes(_sh)) {
@@ -10670,17 +10672,17 @@ export class CommerceService {
           });
         }
         const ds = doctorSettingsOf(r);
-        if (ds.daysOff.includes(newDate)) throw new BadRequestException('The doctor is off on this date');
+        if (ds.daysOff.includes(newDate)) throw new BadRequestException('الطبيب إجازة في التاريخ ده');
         if (ds.workingDays !== null && !ds.workingDays.includes(weekdayOf(newDate))) {
-          throw new BadRequestException(`The doctor does not work on ${WEEKDAY_AR[weekdayOf(newDate)]}`);
+          throw new BadRequestException(`الطبيب مش بيشتغل يوم ${WEEKDAY_AR[weekdayOf(newDate)]}`);
         }
       } else {
         const wh = workingHoursWindow(r);
         if (wh && (toMinutes(newStart) < toMinutes(wh.from) || toMinutes(newStart) + durationMins > toMinutes(wh.to))) {
-          throw new BadRequestException(`Outside working hours ${wh.from}–${wh.to}`);
+          throw new BadRequestException(`خارج مواعيد العمل (${wh.from}–${wh.to})`);
         }
         const _ds = (r.disabledSlots ?? []).map((x) => (typeof x === 'number' ? `${String(x).padStart(2, '0')}:00` : String(x)));
-        if (_ds.includes(newStart)) throw new BadRequestException('This time slot is disabled for this activity');
+        if (_ds.includes(newStart)) throw new BadRequestException('الموعد ده معطّل للنشاط ده');
       }
       // القاعة: فترة واحدة في اليوم (نفس قاعدة الإنشاء).
       if (r.type === 'hall') {
@@ -10692,7 +10694,7 @@ export class CommerceService {
           ],
         });
         if (sameDay.some((x) => x.id !== b.id && timeOfDayFor(x.startTime, r.nightFromHour) === period)) {
-          throw new ConflictException('This hall period is already booked for this date');
+          throw new ConflictException('فترة القاعة دي محجوزة أصلًا في التاريخ ده');
         }
       }
       // منع الحجز المزدوج: تداخل الفترات (نفس فحص الإنشاء).
@@ -10710,14 +10712,14 @@ export class CommerceService {
         let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
         if (exEnd <= exStart) exEnd += 1440;
         if (startMin < exEnd && exStart < endMin) {
-          throw new ConflictException('This time slot is already booked');
+          throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
         }
       }
     } else if (lessonRes) {
       // حجز خدمة تعليمي (درس): فحص ساعات الدرس + تعارض الساعة.
       if (lessonRes.workingHours) {
         if (newStart < lessonRes.workingHours.from || newEnd > lessonRes.workingHours.to) {
-          throw new BadRequestException(`Outside lesson hours ${lessonRes.workingHours.from}–${lessonRes.workingHours.to}`);
+          throw new BadRequestException(`خارج مواعيد الدرس (${lessonRes.workingHours.from}–${lessonRes.workingHours.to})`);
         }
       }
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${newDate}`]);
@@ -10732,7 +10734,7 @@ export class CommerceService {
         const exStart = minutesOf(ex.startTime);
         const exEnd = exStart + 60;
         if (startMin < exEnd && exStart < endMin) {
-          throw new ConflictException('This time slot is already booked');
+          throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
         }
       }
     }
@@ -10796,9 +10798,9 @@ export class CommerceService {
   }
   private async markBookingPaidLocked(contended: boolean, bookingId: string, user: AuthedUser, b?: { receiptNumber?: unknown; amount?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!bk) throw new NotFoundException('Booking not found');
+    if (!bk) throw new NotFoundException('الحجز غير موجود');
     if (bk.userId !== user.id && user.role !== 'admin') {
       throw new ForbiddenException('صاحب الحجز بس هو اللي يقدر يعلّم حجزه مدفوعًا ويرفع إيصاله.');
     }
@@ -10907,9 +10909,9 @@ export class CommerceService {
   }
   private async confirmBookingPaymentLocked(contended: boolean, bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
@@ -10988,9 +10990,9 @@ export class CommerceService {
   }
   private async confirmCashBookingLocked(contended: boolean, bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
@@ -11048,19 +11050,19 @@ export class CommerceService {
   }
   private async cancelBookingLocked(contended: boolean, bookingId: string, user: AuthedUser, reason?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     const isVendor = !!(v && v.ownerId === user.id);
     // Refund loop — موظف مخوّل (صلاحية bookings.cancel + النطاق) يلغي.
     const isEmployee = await this.employeeMayActOnVendor(user, vendorId, 'bookings.cancel');
     const allowed = user.role === 'admin' || user.id === b.userId || isVendor || isEmployee;
-    if (!allowed) throw new ForbiddenException('Cannot cancel this booking');
+    if (!allowed) throw new ForbiddenException('ماينفعش تلغي الحجز ده');
     if (b.status === 'cancelled') {
       if (contended) throw new ConflictException('الحجز ده ملغي خلاص — الإلغاء بيحصل مرة واحدة بس');
-      throw new BadRequestException('Booking already cancelled');
+      throw new BadRequestException('الحجز ملغي أصلًا');
     }
     // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
     // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.
@@ -11165,17 +11167,17 @@ export class CommerceService {
    *  completion just closes its lifecycle. */
   async completeBooking(bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
     if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('Only the vendor can mark a booking completed');
+      throw new ForbiddenException('تعليم الحجز كمكتمل لصاحب النشاط بس');
     }
     if (b.status === 'completed') return this.presentBookingLoaded(b);
     if (b.status !== 'confirmed') {
-      throw new BadRequestException(`Only a confirmed booking can be marked completed (booking is ${b.status})`);
+      throw new BadRequestException(`التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${b.status}»)`);
     }
     b.status = 'completed';
     await this.bookings.save(b);
@@ -11302,7 +11304,7 @@ export class CommerceService {
       }
     }
     // R55: a non-UUID bookingId must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     const APPROVED = ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'];
     let b!: Booking;
     let refundAmount = 0;
@@ -11316,7 +11318,7 @@ export class CommerceService {
         const locked = await em.findOne(Booking, {
           where: { id: bookingId }, lock: { mode: 'pessimistic_write' },
         });
-        if (!locked) throw new NotFoundException('Booking not found');
+        if (!locked) throw new NotFoundException('الحجز غير موجود');
         b = locked;
         if (b.paymentStatus !== 'paid') {
           throw new BadRequestException('الحجز ده مفيهوش مبلغ محصّل يتسترد — الاسترداد بعد تحصيل الدفع بس.');
@@ -11419,10 +11421,10 @@ export class CommerceService {
    *  entries are kept. */
   async deleteBooking(bookingId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(bookingId)) throw new NotFoundException('Booking not found');
+    if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
     await this.assertOwner(user, 'bookings.delete');
     const b = await this.bookings.findOne({ where: { id: bookingId } });
-    if (!b) throw new NotFoundException('Booking not found');
+    if (!b) throw new NotFoundException('الحجز غير موجود');
     await this.bookings.remove(b);
     // Fix round 14 — the booking's receipt rows go with it (same rule
     // as deleteOrder: receipt rows are the booking's, not history).
@@ -11450,15 +11452,15 @@ export class CommerceService {
   async deleteDelivery(id: string, user: AuthedUser) {
     await this.assertOwner(user, 'deliveries.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d = await this.deliveries.findOne({ where: { id } });
-    if (!d) throw new NotFoundException('Delivery not found');
+    if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
     if (['accepted', 'picked_up', 'on_way'].includes(d.status)) {
-      throw new ConflictException('Cannot delete this delivery: a courier is carrying it — wait until it is delivered or cancelled');
+      throw new ConflictException('ماينفعش تمسح مهمة التوصيل دي: مندوب شايلها دلوقتي — استنى لما تتسلّم أو تتلغي');
     }
     const members = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
     if (members.length > 1) {
-      throw new ConflictException('Cannot delete this delivery: it carries multiple orders — delete the orders first');
+      throw new ConflictException('ماينفعش تمسح مهمة التوصيل دي: شايلة طلبات متعددة — امسح الطلبات الأول');
     }
     await this.deliveries.remove(d);
     const actor = await this.users.findOne({ where: { id: user.id } });
@@ -11478,9 +11480,9 @@ export class CommerceService {
   async deleteRefund(id: string, user: AuthedUser) {
     await this.assertOwner(user, 'refunds.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Refund request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Refund request not found');
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (['pending', 'cash_pending_admin', 'disputed'].includes(r.status)) {
       throw new ConflictException('مينفعش حذف طلب الاسترداد ده وهو لسه ما اتسوّاش — اعتمده أو ارفضه أو سوّيه الأول.');
     }
@@ -11506,9 +11508,9 @@ export class CommerceService {
   async deleteReceipt(id: string, user: AuthedUser) {
     await this.assertOwner(user, 'receipts.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Payment receipt not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الدفع غير موجود');
     const r = await this.receipts.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Payment receipt not found');
+    if (!r) throw new NotFoundException('إيصال الدفع غير موجود');
     if (r.status !== 'rejected') {
       if (r.orderId) {
         const o = await this.orders.findOne({ where: { id: r.orderId } });
@@ -11518,26 +11520,26 @@ export class CommerceService {
         // تمنع الحذف إلى الأبد (وجدها اختبار R64).
         const orderLive = o && !['cancelled', 'delivered'].includes(o.status);
         if (orderLive) {
-          throw new ConflictException('Cannot delete this receipt: its order is still live — cancel or complete the order first');
+          throw new ConflictException('ماينفعش تمسح الإيصال ده: طلبه لسه نشط — ألغِ الطلب أو كمّله الأول');
         }
         if (orderLive && o.paymentStatus === 'receipt_submitted') {
-          throw new ConflictException('Cannot delete this receipt: it is the live evidence of a payment awaiting confirmation');
+          throw new ConflictException('ماينفعش تمسح الإيصال ده: هو دليل دفع مستني التأكيد');
         }
       }
       if (r.bookingId) {
         const b = await this.bookings.findOne({ where: { id: r.bookingId } });
         const bookingLive = b && ['confirmed', 'awaiting_payment_confirmation'].includes(b.status);
         if (bookingLive) {
-          throw new ConflictException('Cannot delete this receipt: its booking is still live — cancel or complete the booking first');
+          throw new ConflictException('ماينفعش تمسح الإيصال ده: حجزه لسه نشط — ألغِ الحجز أو كمّله الأول');
         }
         if (bookingLive && b.paymentStatus === 'receipt_submitted') {
-          throw new ConflictException('Cannot delete this receipt: it is the live evidence of a payment awaiting confirmation');
+          throw new ConflictException('ماينفعش تمسح الإيصال ده: هو دليل دفع مستني التأكيد');
         }
       }
       if (r.adId) {
         const a = await this.ds.getRepository(AdCampaign).findOne({ where: { id: r.adId } });
         if (a && !['rejected', 'stopped', 'banned'].includes(a.status)) {
-          throw new ConflictException('Cannot delete this receipt: its ad is still live');
+          throw new ConflictException('ماينفعش تمسح الإيصال ده: إعلانه لسه نشط');
         }
       }
     }
@@ -11578,7 +11580,7 @@ export class CommerceService {
       return all.filter((d) => !d.isPickup);
     }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
-    if (!c || c.status !== 'approved') throw new ForbiddenException('Courier not approved');
+    if (!c || c.status !== 'approved') throw new ForbiddenException('المندوب لسه مش معتمد');
     // Finish-line onboarding: an approved courier with no delivery
     // profile yet (no vehicle / no coverage areas) sees no pool —
     // the join page promises tasks appear only after he completes
@@ -11612,7 +11614,7 @@ export class CommerceService {
     // guard requires `deliveries.assign` (not `.view`), so the scoping
     // check uses the same perm the guard already enforced.
     const ids = await this.readableVendorIds(user, 'deliveries.assign');
-    if (!ids.length) throw new ForbiddenException('Not a vendor');
+    if (!ids.length) throw new ForbiddenException('حسابك مش حساب تاجر');
     const orders = await this.orders.find({ where: ids.map((id) => ({ vendorId: id })) });
     const orderIds = orders.map((o) => o.id);
     if (!orderIds.length) return [];
@@ -11638,7 +11640,7 @@ export class CommerceService {
    *  frontend reads it (P18-19), not W4.ops. */
   async ownerDeliveries(user: AuthedUser, q: { status?: string; vendorId?: string; courierId?: string } = {}) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('Only the owner can list all deliveries');
+    if (!dbUser) throw new ForbiddenException('عرض كل مهام التوصيل لمالك المنصة بس');
     // R35 (D-57): staff employees (customRoleId) holding
     // `deliveries.view` get the same server-backed delivery list as
     // the owner — the controller guard already enforces that
@@ -11655,9 +11657,9 @@ export class CommerceService {
     let scopeVendorId: string | null = null;
     if (dbUser.role !== 'admin') {
       const eff = await effectivePermissions(this.ds, user);
-      if (!eff.customRoleId) throw new ForbiddenException('Only the owner can list all deliveries');
+      if (!eff.customRoleId) throw new ForbiddenException('عرض كل مهام التوصيل لمالك المنصة بس');
       if (!eff.permissions.includes('*') && !eff.permissions.includes('deliveries.view')) {
-        throw new ForbiddenException('Only the owner can list all deliveries');
+        throw new ForbiddenException('عرض كل مهام التوصيل لمالك المنصة بس');
       }
       scopeVendorId = eff.scopeVendorId;
     }
@@ -11695,7 +11697,7 @@ export class CommerceService {
     // The route guard requires `deliveries.assign`, so the scoping
     // check uses the same perm the guard already enforced.
     const ids = await this.readableVendorIds(user, 'deliveries.assign');
-    if (!ids.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
+    if (!ids.length && user.role !== 'admin') throw new ForbiddenException('حسابك مش حساب تاجر');
     // F17 — ordering prefers FRESH locations: a courier whose position
     // was reported in the last 10 minutes sorts first, then couriers
     // with any (stale) location, then couriers with no location at all.
@@ -11709,7 +11711,7 @@ export class CommerceService {
     const mine = ids.length
       ? await this.vendors.find({ where: ids.map((id) => ({ id })) })
       : [];
-    if (!mine.length && user.role !== 'admin') throw new ForbiddenException('Not a vendor');
+    if (!mine.length && user.role !== 'admin') throw new ForbiddenException('حسابك مش حساب تاجر');
     let vendor: { lat?: number | null; lng?: number | null } | null = null;
     if (q.vendorId) {
       vendor = mine.find((v) => v.id === q.vendorId) ?? null;
@@ -11720,7 +11722,7 @@ export class CommerceService {
       if (!vendor && user.role === 'admin' && UUID_RE.test(q.vendorId)) {
         vendor = await this.vendors.findOne({ where: { id: q.vendorId } });
       }
-      if (!vendor) throw new ForbiddenException('Not your vendor');
+      if (!vendor) throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     // R35 (D2): when the vendor is staffing ONE delivery, couriers
     // who refused that job are not offered again for it.
@@ -11757,7 +11759,7 @@ export class CommerceService {
         else if (user.role === 'admin') {
           vendor = await this.vendors.findOne({ where: { id: anchor.vendorId ?? IsNull() } });
         } else {
-          throw new ForbiddenException('Not your vendor');
+          throw new ForbiddenException('النشاط ده مش بتاعك');
         }
       }
     }    const all = await this.couriers.find({ where: { status: 'approved' } });
@@ -11816,14 +11818,14 @@ export class CommerceService {
     // courierId must 400, never reach TypeORM as a where-condition
     // value and 500 ("Null value encountered in property
     // 'Courier.id'"). A well-formed but unknown UUID still takes the
-    // existing 'Courier not available' 400 below.
+    // existing 'المندوب غير متاح دلوقتي' 400 below.
     if (typeof courierId !== 'string' || !UUID_RE.test(courierId)) {
-      throw new BadRequestException('courierId must be a courier id (UUID)');
+      throw new BadRequestException('معرّف المندوب غير صحيح');
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d0) throw new NotFoundException('Delivery not found');
+    if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const o = await this.orders.findOne({ where: { id: d0.orderId } });
     // Fix round 14: a group job belongs to every merchant in it — any
     // of them (or the owner) may offer it to a courier.
@@ -11836,7 +11838,7 @@ export class CommerceService {
       : [];
     const v = o ? groupVendors.find((x) => x.id === o.vendorId) ?? null : null;
     if (!groupVendors.some((x) => x.ownerId === user.id) && user.role !== 'admin') {
-      throw new ForbiddenException('Only the vendor can assign a courier');
+      throw new ForbiddenException('إسناد المندوب لصاحب النشاط بس');
     }
     const d = await this.ds.transaction(async (tx) => {
       // Courier row locked FIRST: concurrent assigns of the same
@@ -11846,12 +11848,12 @@ export class CommerceService {
         where: { id: courierId, status: 'approved' },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!c) throw new BadRequestException('Courier not available');
+      if (!c) throw new BadRequestException('المندوب غير متاح دلوقتي');
       // Finish-line onboarding: never offer a job to a courier whose
       // delivery profile is still empty — he cannot take it yet.
       if (courierProfileIncomplete(c)) throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
-      if (!row) throw new NotFoundException('Delivery not found');
+      if (!row) throw new NotFoundException('مهمة التوصيل غير موجودة');
       // R3-D113: أول إسناد يكسب — أي إسناد قائم (حتى لنفس المندوب)
       // يجعل أي assign آخر 409 عربيًا واضحًا، تحت قفل صف المهمة
       // فالسباق يتسلسل ولا إسناد صامت فوق إسناد ولا إشعار مكرر.
@@ -11866,8 +11868,8 @@ export class CommerceService {
       }
       // مهمة مقبولة/قيد التنفيذ: قفل القبول كما هو (400) — تغييرها
       // للإدارة فقط عبر reassign الصريح، لا عبر assign.
-      if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
-      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
+      if (row.status !== 'pending') throw new BadRequestException(`مهمة التوصيل حالتها «${row.status}»`);
+      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('المندوب رفض مهمة التوصيل دي');
       // Effective availability, in-transaction (same rule as
       // PeopleService.effectiveAvailability): an active delivery
       // means busy; a stale delivery-driven 'busy' with no active
@@ -11879,12 +11881,12 @@ export class CommerceService {
           { courierId: c.id, status: 'on_way' },
         ],
       });
-      if (active) throw new BadRequestException('Courier not available');
+      if (active) throw new BadRequestException('المندوب غير متاح دلوقتي');
       if (c.availability === 'busy' && c.availabilitySource !== 'manual') {
         c.availability = 'available';
         await tx.save(c);
       } else if (c.availability !== 'available') {
-        throw new BadRequestException('Courier not available');
+        throw new BadRequestException('المندوب غير متاح دلوقتي');
       }
       // No double-offer: he already holds a pending offer elsewhere.
       const offered = await tx.findOne(Delivery, { where: [{ courierId: c.id, status: 'pending' }] });
@@ -11983,11 +11985,11 @@ export class CommerceService {
 
   async accept(deliveryId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
 
     const accepted = await this.ds.transaction(async (tx) => {
       const c = await tx.findOne(Courier, { where: { userId: user.id, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
-      if (!c) throw new ForbiddenException('Courier not approved');
+      if (!c) throw new ForbiddenException('المندوب لسه مش معتمد');
       // Finish-line onboarding: no accepting a job before the delivery
       // profile (vehicle + coverage areas) is complete.
       if (courierProfileIncomplete(c)) throw new ForbiddenException(COURIER_PROFILE_INCOMPLETE_MSG);
@@ -12002,23 +12004,23 @@ export class CommerceService {
           { courierId: c.id, status: 'on_way' },
         ],
       });
-      if (active0) throw new ConflictException('Courier already has an active delivery');
+      if (active0) throw new ConflictException('المندوب عنده مهمة توصيل نشطة أصلًا');
       if (c.availability === 'busy' && c.availabilitySource !== 'manual') {
         c.availability = 'available'; // healed below by the accept save
       } else if (c.availability !== 'available') {
-        throw new ConflictException('Courier is busy');
+        throw new ConflictException('المندوب مشغول دلوقتي');
       }      const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
-      if (!d) throw new NotFoundException('Delivery not found');
-      if (d.status !== 'pending') throw new ConflictException(`Delivery already ${d.status}`);
-      if (d.courierId && d.courierId !== c.id) throw new ConflictException('Delivery offered to another courier');
-      if ((d.declinedCourierIds ?? []).includes(c.id)) throw new ConflictException('You declined this delivery');      const active = await tx.findOne(Delivery, {
+      if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+      if (d.status !== 'pending') throw new ConflictException(`مهمة التوصيل حالتها «${d.status}» أصلًا`);
+      if (d.courierId && d.courierId !== c.id) throw new ConflictException('مهمة التوصيل دي معروضة على مندوب تاني');
+      if ((d.declinedCourierIds ?? []).includes(c.id)) throw new ConflictException('إنت رفضت مهمة التوصيل دي قبل كده');      const active = await tx.findOne(Delivery, {
         where: [
           { courierId: c.id, status: 'accepted' },
           { courierId: c.id, status: 'picked_up' },
           { courierId: c.id, status: 'on_way' },
         ],
       });
-      if (active) throw new ConflictException('Courier already has an active delivery');
+      if (active) throw new ConflictException('المندوب عنده مهمة توصيل نشطة أصلًا');
       // R35 (D3): effective availability is enforced in the accept head
       // above (stale delivery-driven 'busy' healed, manual off-duty
       // still 409s) — by here c.availability is 'available'. (The
@@ -12102,15 +12104,15 @@ export class CommerceService {
 
   async reject(deliveryId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
 
     const c = await this.couriers.findOne({ where: { userId: user.id } });
-    if (!c) throw new ForbiddenException('Courier not found');
+    if (!c) throw new ForbiddenException('المندوب غير موجود');
     const d = await this.ds.transaction(async (tx) => {
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
-      if (!row) throw new NotFoundException('Delivery not found');
-      if (row.courierId !== c.id) throw new ForbiddenException('Not offered to you');
-      if (row.status !== 'pending') throw new BadRequestException(`Delivery is ${row.status}`);
+      if (!row) throw new NotFoundException('مهمة التوصيل غير موجودة');
+      if (row.courierId !== c.id) throw new ForbiddenException('مهمة التوصيل دي مش معروضة عليك');
+      if (row.status !== 'pending') throw new BadRequestException(`مهمة التوصيل حالتها «${row.status}»`);
       // R35 courier fix (S10-D2): record the refusal — the refuser
       // is excluded from this job's pool view and from re-assignment
       // (the legacy local flow had this; the server migration lost it).
@@ -12142,13 +12144,13 @@ export class CommerceService {
    *  إعادة العرض؛ المعتذر بعد القبول قد يقبل المهمة نفسها مجددًا.
    *  يُشعر التاجر والمالك والعميل (verb 'apologized') + تدقيق. */
   async apologize(deliveryId: string, user: AuthedUser, reason?: string) {
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const c = await this.couriers.findOne({ where: { userId: user.id } });
-    if (!c) throw new ForbiddenException('Courier not found');
+    if (!c) throw new ForbiddenException('المندوب غير موجود');
     const d = await this.ds.transaction(async (tx) => {
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
-      if (!row) throw new NotFoundException('Delivery not found');
-      if (row.courierId !== c.id) throw new ForbiddenException('Not your delivery');
+      if (!row) throw new NotFoundException('مهمة التوصيل غير موجودة');
+      if (row.courierId !== c.id) throw new ForbiddenException('مهمة التوصيل دي مش بتاعتك');
       if (row.status !== 'accepted') {
         throw new BadRequestException(row.status === 'pending'
           ? 'المهمة لم تُقبل بعد — استخدم «رفض» من المجمّع'
@@ -12180,12 +12182,12 @@ export class CommerceService {
    *  (pending — يقبل أونلاين كما في assign)، والقديم يُفرَّغ ويُشعَر،
    *  والتاجر يُشعَر بالتبديل، وكل شيء يُسجل في التدقيق. */
   async reassign(deliveryId: string, user: AuthedUser, courierId: string, reason?: string) {
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     if (typeof courierId !== 'string' || !UUID_RE.test(courierId)) {
-      throw new BadRequestException('courierId must be a courier id (UUID)');
+      throw new BadRequestException('معرّف المندوب غير صحيح');
     }
     const dbUser = await this.users.findOne({ where: { id: user.id } });
-    if (!dbUser) throw new ForbiddenException('Only the owner can reassign a delivery');
+    if (!dbUser) throw new ForbiddenException('إعادة إسناد التوصيل لمالك المنصة بس');
     // المالك أو موظف مخوّل — التاجر (role 'vendor') مرفوض حتى لو
     // يحمل 'deliveries.assign' (به يسنِد مهامه غير المقبولة فقط).
     let allowed = dbUser.role === 'admin';
@@ -12195,9 +12197,9 @@ export class CommerceService {
       allowed = !!eff.customRoleId
         && (eff.permissions.includes('*') || eff.permissions.includes('deliveries.assign'));
     }
-    if (!allowed) throw new ForbiddenException('Only the owner or an authorized employee can reassign a delivery');
+    if (!allowed) throw new ForbiddenException('إعادة إسناد التوصيل للمالك أو موظف مخوّل بس');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d0) throw new NotFoundException('Delivery not found');
+    if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
     if (d0.status !== 'accepted') {
       // R3-D113: pending هنا تعارض حالة (409) لا طلب مشوّه — وهي
       // أيضًا حالة خاسر سباق إعادة إسناد متزامنة (الفائز أعادها
@@ -12214,10 +12216,10 @@ export class CommerceService {
       // ترتيب القفل مندوب -> مهمة (كما في assign) حتى لا يتعارض
       // مع قبول/إسناد متزامن على نفس المندوب.
       const nc = await tx.findOne(Courier, { where: { id: courierId, status: 'approved' }, lock: { mode: 'pessimistic_write' } });
-      if (!nc) throw new BadRequestException('Courier not available');
+      if (!nc) throw new BadRequestException('المندوب غير متاح دلوقتي');
       if (courierProfileIncomplete(nc)) throw new BadRequestException(COURIER_PROFILE_INCOMPLETE_MSG);
       const row = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
-      if (!row) throw new NotFoundException('Delivery not found');
+      if (!row) throw new NotFoundException('مهمة التوصيل غير موجودة');
       // R3-D113: إعادة فحص تحت القفل — إعادة إسناد متزامنة سبقتنا
       // غيّرت الحالة/المندوب بعد فحص d0 خارج المعاملة؛ الخاسر 409
       // عربي واضح، لا كتابة صامتة فوق قرار الإدارة الأول.
@@ -12227,7 +12229,7 @@ export class CommerceService {
       if (row.courierId === courierId) {
         throw new ConflictException('المهمة مسندة بالفعل إلى هذا المندوب');
       }
-      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('Courier declined this delivery');
+      if ((row.declinedCourierIds ?? []).includes(courierId)) throw new BadRequestException('المندوب رفض مهمة التوصيل دي');
       const active = await tx.findOne(Delivery, {
         where: [
           { courierId: nc.id, status: 'accepted' },
@@ -12235,12 +12237,12 @@ export class CommerceService {
           { courierId: nc.id, status: 'on_way' },
         ],
       });
-      if (active) throw new BadRequestException('Courier not available');
+      if (active) throw new BadRequestException('المندوب غير متاح دلوقتي');
       if (nc.availability === 'busy' && nc.availabilitySource !== 'manual') {
         nc.availability = 'available';
         await tx.save(nc);
       } else if (nc.availability !== 'available') {
-        throw new BadRequestException('Courier not available');
+        throw new BadRequestException('المندوب غير متاح دلوقتي');
       }
       const offered = await tx.findOne(Delivery, { where: [{ courierId: nc.id, status: 'pending' }] });
       if (offered) throw new ConflictException('هذا المندوب معروضة عليه مهمة توصيل أخرى بالفعل');
@@ -12319,16 +12321,16 @@ export class CommerceService {
    *    «يتقفل ويتصعّد للإدارة»، لا إعادة إصدار صامتة).
    *  - كود صح: يُستهلك (مرة واحدة) ويُتم التسليم. */
   async confirmDeliveryCode(deliveryId: string, user: AuthedUser, code: unknown) {
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d0) throw new NotFoundException('Delivery not found');
-    if (d0.status === 'delivered') throw new BadRequestException('Delivery already confirmed');
+    if (!d0) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    if (d0.status === 'delivered') throw new BadRequestException('التوصيل مؤكد أصلًا');
     if (d0.status !== 'on_way' || !d0.handoverRequestedAt) {
       throw new BadRequestException('المندوب لم يطلب تأكيد التسليم بعد — انتظر وصوله وضغطته «تم التسليم»');
     }
     const { groupOrders } = await this.deliveryVendors(d0);
     const ownerIds = new Set(groupOrders.map((g) => g.userId));
-    if (!ownerIds.has(user.id)) throw new ForbiddenException('Not your order');
+    if (!ownerIds.has(user.id)) throw new ForbiddenException('الطلب ده مش بتاعك');
     if (d0.deliveryCodeLockedAt) {
       throw new ForbiddenException('كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة');
     }
@@ -12374,17 +12376,17 @@ export class CommerceService {
   /** فك قفل كود التسليم — المالك فقط (أو موظف مخوّل بصلاحية
    *  deliveries.delete). يصفّر العدّاد ويرسل كودًا جديدًا للعميل. */
   async unlockDeliveryCode(deliveryId: string, user: AuthedUser) {
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
     const eff = dbUser && dbUser.role !== 'admin'
       ? await effectivePermissions(this.ds, user) : null;
     if (!dbUser || (dbUser.role !== 'admin' && !eff?.customRoleId)) {
-      throw new ForbiddenException('Only the owner can unlock a delivery code');
+      throw new ForbiddenException('فك قفل كود التوصيل لمالك المنصة بس');
     }
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    if (!d.deliveryCodeLockedAt) throw new BadRequestException('Delivery code is not locked');
+    if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    if (!d.deliveryCodeLockedAt) throw new BadRequestException('كود التوصيل مش مقفول أصلًا');
     d.deliveryCodeLockedAt = null;
     d.deliveryCodeAttempts = 0;
     await this.deliveries.save(d);
@@ -12399,14 +12401,14 @@ export class CommerceService {
 
   async setDeliveryStatus(deliveryId: string, user: AuthedUser, status: string, proofImageUrl?: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('Delivery not found');
+    if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
 
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
-    if (!d) throw new NotFoundException('Delivery not found');
-    if (!c || d.courierId !== c.id) throw new ForbiddenException('Not your delivery');
+    if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+    if (!c || d.courierId !== c.id) throw new ForbiddenException('مهمة التوصيل دي مش بتاعتك');
     if (!['picked_up', 'on_way', 'delivered'].includes(status)) {
-      throw new BadRequestException('Invalid delivery status');
+      throw new BadRequestException('حالة توصيل غير صحيحة');
     }
     // بطاقة مهمة المندوب (أحمد 2026-12-08 §5): مراحل المشوار بالترتيب
     // ولا تخطي — accepted -> picked_up -> on_way -> delivered.
@@ -12551,9 +12553,9 @@ export class CommerceService {
   /** تحقق الطلب + سكوب الطرفين؛ 404 لمعرّف غير UUID أو طلب غائب،
    *  و403 لأي طرف خارج المحادثة. */
   private async resolveOrderChat(orderId: string, user: AuthedUser) {
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const order = await this.orders.findOne({ where: { id: orderId } });
-    if (!order) throw new NotFoundException('Order not found');
+    if (!order) throw new NotFoundException('الطلب غير موجود');
     const courierUserId = await this.assignedCourierUserIdFor(orderId);
     const access = resolveChatAccess({
       orderUserId: order.userId, assignedCourierUserId: courierUserId,

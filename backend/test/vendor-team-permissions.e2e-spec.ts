@@ -212,7 +212,7 @@ describe('vendor team permissions — B-1 (round-2 audit fix)', () => {
     expect((inv.body as any).status).toBe('pending');
     const blocked = await req('GET', `/orders/${orderA.id}`, tempToken);
     expect(blocked.status).toBe(403);
-    expect(JSON.stringify(blocked.body)).toContain('Password change required');
+    expect(JSON.stringify(blocked.body)).toContain('لازم تغيّر كلمة المرور المؤقتة');
     const ch = await req('POST', '/auth/change-password', tempToken, {
       currentPassword: temp, newPassword: 'ChangedPass2026!',
     });

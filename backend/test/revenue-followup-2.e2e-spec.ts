@@ -334,7 +334,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
     expect(await commissionOwed(v.id)).toBeCloseTo(6, 2);
     const refused = await req('POST', `/subscriptions/receipts/${receiptId}/confirm`, admin, {});
     expect(refused.status).toBe(409);
-    expect(String(refused.body.message ?? '')).toMatch(/exceeds the commission owed/);
+    expect(String(refused.body.message ?? '')).toMatch(/أكبر من العمولة المستحقة/);
     expect(await queueRowFor(receiptId)).toBeTruthy();
     // Owner records the remaining 6 — now the receipt is fully covered.
     const paid6 = await req('POST', `/subscriptions/vendor/${v.id}/commission-cash-paid`, admin, {
@@ -368,7 +368,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
       amount: 1, method: 'cash',
     });
     expect(manual.status).toBe(400);
-    expect(String(manual.body.message ?? '')).toMatch(/exceeds the commission owed \(0\)/);
+    expect(String(manual.body.message ?? '')).toMatch(/أكبر من العمولة المستحقة \(0\)/);
     expect(await ledgerRowsFor(v.id)).toHaveLength(1);
   });
 
@@ -438,7 +438,7 @@ describe('Revenue-followup-2 W1 — stuck receipt: manual settle + pending recei
       periods: [curMonth()], method: 'cash',
     });
     expect(marked.status).toBe(409);
-    expect(String(marked.body.message ?? '')).toMatch(/already paid/);
+    expect(String(marked.body.message ?? '')).toMatch(/مدفوع.*أصلًا/);
     expect(await ledgerRowsFor(v.id)).toHaveLength(1);
   });
 });

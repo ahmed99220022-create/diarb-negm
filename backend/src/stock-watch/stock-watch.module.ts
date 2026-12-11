@@ -56,10 +56,10 @@ export class StockWatchService {
    *  stay hidden from other customers). */
   private async visibleProduct(productId: string, caller: AuthedUser): Promise<Product> {
     const p = await this.products.findOne({ where: { id: productId } });
-    if (!p) throw new NotFoundException('Product not found');
+    if (!p) throw new NotFoundException('المنتج غير موجود');
     const v = await this.vendors.findOne({ where: { id: p.vendorId } });
     const privileged = !!v && (v.ownerId === caller.id || caller.role === 'admin');
-    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('Product not found');
+    if (v && v.status !== 'approved' && !privileged) throw new NotFoundException('المنتج غير موجود');
     return p;
   }
 
@@ -69,7 +69,7 @@ export class StockWatchService {
    *  restock comparison always has an event to compare against. */
   async watch(userId: string, productId: string, caller: AuthedUser) {
     const p = await this.visibleProduct(productId, caller);
-    if (!isOutOfStock(p)) throw new BadRequestException('Product is in stock');
+    if (!isOutOfStock(p)) throw new BadRequestException('المنتج متوفر أصلًا — التنبيه لما يخلص بس');
     if (!p.lastStockoutAt) {
       p.lastStockoutAt = new Date();
       await this.products.save(p);

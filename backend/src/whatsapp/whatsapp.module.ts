@@ -183,7 +183,7 @@ export class WhatsappService {
     await this.assertOwner(user, 'admin.config');
     const clean = String(number || '').replace(/[^0-9+]/g, '');
     if (!/^01[0-9]{9}$/.test(clean)) {
-      throw new BadRequestException('senderNumber must be an 11-digit Egyptian mobile (01XXXXXXXXX)');
+      throw new BadRequestException('رقم المُرسل لازم يكون موبايل مصري 11 رقم يبدأ بـ01');
     }
     const s = await this.ensureVerifyToken(await this.readSettings());
     const prev = s.senderNumber;

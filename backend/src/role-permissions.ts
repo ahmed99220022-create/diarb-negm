@@ -112,7 +112,7 @@ export function isGrantablePermission(code: string): boolean {
 export function assertGrantablePermissions(codes: string[]): void {
   for (const c of codes) {
     if (!isGrantablePermission(c)) {
-      throw new Error(`permission is not grantable to a custom role: ${c}`);
+      throw new Error(`الصلاحية دي ماينفعش تتاخد لدور مخصص: ${c}`);
     }
   }
 }
@@ -121,7 +121,7 @@ export function rolePermissionsFromMap(map: unknown): string[] {
   if (map == null) return [];
   if (Array.isArray(map)) return normalizeRolePermissions(map);
   if (typeof map !== 'object') {
-    throw new Error('permissions must be an array of codes or a {domain: {r,w,a,d,m}} map');
+    throw new Error('الصلاحيات لازم تكون قائمة أكواد أو خريطة صلاحيات صحيحة');
   }
   const out = new Set<string>();
   for (const [domain, ticks] of Object.entries(map as Record<string, unknown>)) {
@@ -172,7 +172,7 @@ export function normalizeRolePermissions(input: unknown): string[] {
   if (Array.isArray(input)) {
     for (const c of input) {
       if (typeof c !== 'string' || !c.trim()) {
-        throw new Error('permissions must be non-empty permission codes');
+        throw new Error('الصلاحيات لازم تكون أكواد صلاحيات غير فاضية');
       }
     }
     const codes = [...new Set((input as string[]).map((c) => c.trim()))].sort();
@@ -180,7 +180,7 @@ export function normalizeRolePermissions(input: unknown): string[] {
     return codes;
   }
   if (typeof input === 'object') return rolePermissionsFromMap(input);
-  throw new Error('permissions must be an array of codes or a {domain: {r,w,a,d,m}} map');
+  throw new Error('الصلاحيات لازم تكون قائمة أكواد أو خريطة صلاحيات صحيحة');
 }
 
 // ---------------------------------------------------------------------------

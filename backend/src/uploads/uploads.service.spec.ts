@@ -182,7 +182,7 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
       }
       expect(thrown).toMatchObject({ status: 502 });
       const apiBody = JSON.stringify(thrown.getResponse());
-      expect(apiBody).toContain('Photo storage check failed (HTTP 400)');
+      expect(apiBody).toContain('فحص تخزين الصور فشل (HTTP 400)');
       // The Supabase diagnostic ("Invalid JWT") must NOT reach the client…
       expect(apiBody).not.toContain('Invalid JWT');
       // …but MUST be in the server-side log so Railway logs identify it.
@@ -436,7 +436,34 @@ describe('UploadsService — R64 Path A storage delete', () => {
     expect(res.deleted).toBe(1);
     expect(res.failed).toHaveLength(1);
     expect(res.failed[0].path).toBe('receipt/u1/bad.jpg');
+    // R4-D502: reason is the Arabic diagnostic, never raw text.
+    expect(res.failed[0].reason).toBe(
+      'حذف ملف من التخزين — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم',
+    );
     expect(calls).toHaveLength(2); // de-duplicated
+  });
+
+  it('removeObjects() network failure: failed[].reason is Arabic, raw «fetch failed» only in the server log (R4-D502 delta blocker)', async () => {
+    // The reset 200 body carries storage.failed[].reason to the
+    // owner; a thrown network error's English message must not.
+    const fetchFn = jest.fn(async () => { throw new TypeError('fetch failed'); });
+    const svc = new UploadsService(fetchFn as any);
+    const logSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    let res: Awaited<ReturnType<UploadsService['removeObjects']>>;
+    try {
+      res = await svc.removeObjects(['receipt/u1/x.jpg']);
+    } finally {
+      expect(logSpy.mock.calls.flat().join(' ')).toContain('fetch failed');
+      logSpy.mockRestore();
+    }
+    expect(res.deleted).toBe(0);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0].path).toBe('receipt/u1/x.jpg');
+    expect(res.failed[0].reason).toBe(
+      'حذف ملف من التخزين — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم',
+    );
+    expect(res.failed[0].reason).not.toContain('fetch failed');
+    expect(res.failed[0].reason).toMatch(/[؀-ۿ]/);
   });
 
   it('listObjects() walks kind/ and kind/userId/ folders and returns full paths', async () => {

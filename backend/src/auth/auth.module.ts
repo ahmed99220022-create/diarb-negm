@@ -445,7 +445,7 @@ export class AuthService {
    *  كلمة المرور نفسها لا تُسجَّل ولا تُعاد في أي رسالة خطأ. */
   async verifyPasswordForReset(adminId: string, password: string): Promise<User> {
     const u = await this.users.findOne({ where: { id: adminId } });
-    if (!u || u.role !== 'admin') throw new ForbiddenException('Only the owner can do this');
+    if (!u || u.role !== 'admin') throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
     this.reserveLoginAttempt(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
@@ -836,14 +836,14 @@ export class AuthService {
    *  owner's token. Owner-only (DB role check, not the JWT claim). */
   async impersonateEmployee(adminId: string, employeeId: string) {
     const admin = await this.users.findOne({ where: { id: adminId } });
-    if (!admin || admin.role !== 'admin') throw new ForbiddenException('Only the owner can impersonate');
+    if (!admin || admin.role !== 'admin') throw new ForbiddenException('الدخول كموظف لمالك المنصة بس');
     // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(employeeId)) throw new NotFoundException('Employee not found');
+    if (!UUID_RE.test(employeeId)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id: employeeId } });
-    if (!e) throw new NotFoundException('Employee not found');
+    if (!e) throw new NotFoundException('الموظف غير موجود');
     if (e.accountStatus !== 'active') throw new BadRequestException('حالة حساب الموظف: ' + e.accountStatus);
     const u = await this.users.findOne({ where: { id: e.userId } });
-    if (!u) throw new NotFoundException('Employee user not found');
+    if (!u) throw new NotFoundException('حساب الموظف غير موجود');
     // R37 (EmpRow) — the platform owner can never be impersonated as an
     // employee: sessionBinding (R36 decision 10) deliberately returns
     // employee:null for role 'admin', so impersonating an owner-linked
@@ -853,7 +853,7 @@ export class AuthService {
     // deleted — a row that can never be terminated or deleted either
     // (B6 pin). Refuse here, with the same 403 shape as the
     // terminate/delete guards.
-    if (u.role === 'admin') throw new ForbiddenException('The platform owner cannot be impersonated as an employee');
+    if (u.role === 'admin') throw new ForbiddenException('ماينفعش الدخول كمالك المنصة بصفة موظف');
     if (u.status !== 'active') throw new BadRequestException('حالة الحساب: ' + u.status);
     const payload = await this.authPayload(u, 'impersonate', {
       impersonatedBy: admin.id, impersonatedByName: admin.fullName,
@@ -921,7 +921,7 @@ export class AuthService {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     const u = await this.users.findOne({ where: { phone } });
-    if (!u) throw new BadRequestException('Phone not registered');
+    if (!u) throw new BadRequestException('رقم الموبايل ده مش مسجّل');
     u.phoneVerified = true;
     // Role-audit fix round (F27): the code flow is what activated this
     // account — first activation wins, never overwrite a method already
@@ -937,8 +937,8 @@ export class AuthService {
    *  phone). Mirrors resendEmailCode. */
   async resendPhoneCode(phone: string) {
     const u = await this.users.findOne({ where: { phone } });
-    if (!u) throw new BadRequestException('Phone not registered');
-    if (u.phoneVerified || u.emailVerified) throw new BadRequestException('Account already verified');
+    if (!u) throw new BadRequestException('رقم الموبايل ده مش مسجّل');
+    if (u.phoneVerified || u.emailVerified) throw new BadRequestException('الحساب موثّق أصلًا');
     await this.assertResendCooldown({ phone });
     return this.issuePhoneCode(phone, 'activation');
   }
@@ -948,17 +948,17 @@ export class AuthService {
       where: { phone, purpose }, order: { createdAt: 'DESC' },
     });
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
-      throw new BadRequestException('OTP invalid or expired');
+      throw new BadRequestException('كود التحقق غير صحيح أو انتهت صلاحيته — اطلب كود جديد');
     }
     this.assertOtpAttempts(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       otp.attempts += 1; await this.otps.save(otp);
-      throw new BadRequestException('Wrong OTP code');
+      throw new BadRequestException('كود التحقق غير صحيح — راجع الكود وحاول مرة أخرى');
     }
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
     const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
     if ((claimed.affected ?? 0) !== 1) {
-      throw new BadRequestException('OTP invalid or expired');
+      throw new BadRequestException('كود التحقق غير صحيح أو انتهت صلاحيته — اطلب كود جديد');
     }
     return { phone, verified: true };
   }
@@ -986,10 +986,10 @@ export class AuthController {
   @Get('_test/last-code')
   testLastCode(@Query('email') email: string) {
     if (process.env.NODE_ENV === 'production') throw new NotFoundException();
-    if (!email) throw new BadRequestException('email is required');
+    if (!email) throw new BadRequestException('البريد الإلكتروني إجباري');
     const em = email.trim().toLowerCase();
     const code = this.mailer.lastFileCode(em);
-    if (!code) throw new NotFoundException('No activation email recorded for this address (file outbox only)');
+    if (!code) throw new NotFoundException('لا يوجد بريد تفعيل مسجّل لهذا العنوان');
     return { email: em, code };
   }
 
@@ -1030,7 +1030,7 @@ export class AuthController {
 
   @Post('otp/request')
   requestOtp(@Body('phone') phone: string) {
-    if (!phone) throw new BadRequestException('phone is required');
+    if (!phone) throw new BadRequestException('رقم الموبايل إجباري');
     return this.svc.requestOtp(phone);
   }
 
@@ -1049,7 +1049,7 @@ export class AuthController {
 
   @Post('resend-phone-code')
   resendPhoneCode(@Body('phone') phone: string) {
-    if (!phone) throw new BadRequestException('phone is required');
+    if (!phone) throw new BadRequestException('رقم الموبايل إجباري');
     return this.svc.resendPhoneCode(phone);
   }
 

@@ -631,12 +631,12 @@ describe('Vendor activation flow — approval, terms, trial, fee change, delegat
     const blocked = await tryProduct(ownerTok, pending.id, restCat.id);
     // R3-D133: the daily job at day >= 8 also suspends this vendor
     // (current-month subscription unpaid), and a suspended vendor's
-    // product create is the standing 400 'Vendor is suspended'
-    // contract — powers are off either way (powersOn=false above).
+    // product create is the standing suspended-vendor 400
+    // contract (R4-D502: Arabic message) — powers off either way.
     // A paused-but-not-suspended vendor keeps the Arabic 403 (A3/A5).
     if (a.vendorStatus === 'suspended') {
       expect(blocked.status).toBe(400);
-      expect(String(blocked.body?.message ?? '')).toContain('suspended');
+      expect(String(blocked.body?.message ?? '')).toContain('النشاط موقوف مؤقتًا');
     } else {
       expect(blocked.status).toBe(403);
     }

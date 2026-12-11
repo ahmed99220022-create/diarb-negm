@@ -1,14 +1,83 @@
-// Global exception filter (fix round 8, D5): the round-7 live re-check saw
-// a red «تعذّر الاتصال بالخادم» banner once with no deploy running, and the
-// server had NO record of what failed — Nest's default handler logs 500s
-// only through its own logger, with no request path/method attached, and
-// nothing at all is logged for unhandled rejections. This filter logs
-// every 5xx with method + URL + stack (so the next intermittent 500 can
-// be traced in the Railway logs), and passes the response through
-// unchanged (HttpException bodies keep their exact shape).
+// Global exception filter (fix round 8, D5): logs every 5xx with
+// method + URL + stack so intermittent 500s can be traced in the
+// Railway logs.
+//
+// R4-D502 (full-table arabisation): rejection messages are Arabic
+// at the source across backend/src. This filter is the central
+// safety net for anything that still reaches it in English —
+// framework defaults (unknown route «Cannot GET /…», empty
+// NotFoundException «Not Found», body-parser errors) and any
+// future English throw — so a <500 response ALWAYS reaches the
+// user in Arabic, and a 5xx never leaks env-var names or internal
+// detail. Status codes and code fields are passed through
+// unchanged. R4-D502 (review note): a 5xx body's free-text `error`
+// (reset's raw DB reason) and any exception body's `errors[]`
+// strings are arabised too — code-like `error` values
+// (DUPLICATE_RECEIPT_NUMBER, standard 'Bad Request') stay exact,
+// and <500 `error` is untouched. Diagnostic reports returned with
+// 200 (daily-job/stale/recurring/push/reset seed) arabise their
+// errors[]/error at the source via arabicDiagnosticError; the raw
+// detail stays in the server log/audit only.
 import {
   ExceptionFilter, Catch, ArgumentsHost, HttpException,
 } from '@nestjs/common';
+
+const ARABIC = /[؀-ۿ]/;
+const LATIN = /[A-Za-z]/;
+
+const FRAMEWORK_MESSAGES: Record<string, string> = {
+  'Not Found': 'المطلوب غير موجود',
+  'Unauthorized': 'لازم تسجّل دخولك الأول',
+  'Forbidden': 'ماعندكش صلاحية تنفيذ هذا الإجراء',
+  'Bad Request': 'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى',
+  'Conflict': 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى',
+  'Too Many Requests': 'طلبات كثيرة جدًا — انتظر وحاول مرة أخرى',
+  'Payload Too Large': 'الملف أو البيانات كبيرة أوي',
+  'Unsupported Media Type': 'نوع الملف غير مدعوم',
+  'Unprocessable Entity': 'البيانات غير قابلة للمعالجة — راجعها وحاول مرة أخرى',
+  'Internal server error': 'حدث خطأ داخلي في الخادم — حاول مرة أخرى',
+  'Service Unavailable': 'الخدمة غير متاحة دلوقتي — حاول مرة أخرى بعد لحظات',
+  'Bad Gateway': 'حدث خطأ داخلي في الخادم — حاول مرة أخرى',
+  'Gateway Timeout': 'انتهت مهلة الطلب — حاول مرة أخرى',
+  'Request Timeout': 'انتهت مهلة الطلب — حاول مرة أخرى',
+  'Method Not Allowed': 'الطريقة دي غير مسموحة هنا',
+  'Gone': 'المطلوب لم يعد متاحًا',
+};
+
+function genericArabic(status: number): string {
+  if (status === 400) return 'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى';
+  if (status === 401) return 'لازم تسجّل دخولك الأول';
+  if (status === 403) return 'ماعندكش صلاحية تنفيذ هذا الإجراء';
+  if (status === 404) return 'المطلوب غير موجود';
+  if (status === 409) return 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى';
+  if (status === 413) return 'الملف أو البيانات كبيرة أوي';
+  if (status === 429) return 'طلبات كثيرة جدًا — انتظر وحاول مرة أخرى';
+  if (status >= 500) return 'حدث خطأ داخلي في الخادم — حاول مرة أخرى';
+  return 'حدث خطأ — حاول مرة أخرى';
+}
+
+/** Arabic user message for any error body leaving the server.
+ *  Already-Arabic messages pass through untouched (source
+ *  arabisation is the contract; this only catches English). */
+export function arabicUserMessage(status: number, message: unknown): unknown {
+  if (Array.isArray(message)) {
+    return message.map((m) => arabicUserMessage(status, m));
+  }
+  if (typeof message !== 'string' || !message) return message;
+  if (ARABIC.test(message) || !LATIN.test(message)) return message;
+  if (/^Cannot (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /.test(message)) {
+    return 'المسار المطلوب غير موجود';
+  }
+  return FRAMEWORK_MESSAGES[message] ?? genericArabic(status);
+}
+
+/** R4-D502 — Arabic diagnostic line for owner-facing 200 reports
+ *  (errors[]/error/seedError): names what failed, never the raw
+ *  English/internal exception text. Callers log the raw error
+ *  server-side before using this. */
+export function arabicDiagnosticError(contextAr: string): string {
+  return `${contextAr} — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم`;
+}
 
 @Catch()
 export class LoggingExceptionFilter implements ExceptionFilter {
@@ -26,11 +95,26 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     }
     const body = exception instanceof HttpException
       ? exception.getResponse()
-      : { statusCode: 500, message: 'Internal server error' };
-    res.status(status).json(
-      typeof body === 'object' && body !== null
-        ? body
-        : { statusCode: status, message: body },
-    );
+      : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
+    if (typeof body === 'object' && body !== null) {
+      const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+      if ('message' in out) out.message = arabicUserMessage(status, out.message);
+      // R4-D502: 5xx free-text `error` (e.g. reset's raw reason)
+      // must not leak English/internal detail; code-like values
+      // and <500 bodies keep their exact contract.
+      if (status >= 500 && typeof out.error === 'string'
+        && !/^[A-Z][A-Z0-9_]*$/.test(out.error)) {
+        out.error = arabicUserMessage(status, out.error);
+      }
+      if (Array.isArray(out.errors)) {
+        out.errors = out.errors.map((e) => (typeof e === 'string'
+          ? arabicUserMessage(status, e) : e));
+      }
+      res.status(status).json(out);
+    } else {
+      res.status(status).json({
+        statusCode: status, message: arabicUserMessage(status, body),
+      });
+    }
   }
 }

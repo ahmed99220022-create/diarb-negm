@@ -152,19 +152,87 @@ export function termsDetailsAr(t: { amountMonthly: number; commissionPercent: nu
  *  المكوّن غير المستحق فيه (اشتراك فقط = عمولة 0 والعكس) كما قبل.
  *  القيم المرسلة الفاسدة (NaN/نص) تمر كما هي للتحقق عند المستدعي
  *  فترفض عربيًا ولا تتحول صامتًا لصفر. */
+/** R4-D501 — تغيير رسوم بلا تغيير فعلي مرفوض عربيًا بلا أي أثر:
+ *  لا مكوّن مرسل (الحقلان فاضيين في الواجهة فيُرسل التاريخ فقط)،
+ *  أو القيم بعد الدمج مطابقة للأساس (الشروط المعلّقة القائمة إن
+ *  وجدت وإلا الفعالة) ونموذج الإيراد كما هو. قبل كده كان الخادم
+ *  يخلق pendingTerms بنفس القيم وينبّه التاجر بالموافقة/الدفع
+ *  وإلا الوقف عند التاريخ رغم إن المالك ما غيّرش حاجة، وكان
+ *  يعيد تصفير agreedAt لشروط معلقة وافق عليها التاجر خلاص.
+ *  تغيير النموذج وحده تغيير حقيقي لو غيّر القيم المستحقة فعلًا
+ *  (تصفير غير المستحق)؛ لو القيم صفر/صفر في النموذجين فهو
+ *  لا-تغيير برضه. الأساس يُطبَّع بنموذجه الحالي قبل المقارنة
+ *  (ملخص الاشتراك قد يحمل مبلغ باقة لنموذج عمولة-فقط لا يستحق).
+ *  null = تغيير حقيقي يمر كما كان (مكوّن واحد، 0 صريح يصفّر
+ *  مكوّنًا غير صفري، تاريخ سريان). */
+export function feeChangeNoopError(input: {
+  base: { amountMonthly: number; commissionPercent: number };
+  baseSubscriptionAccrues: boolean;
+  baseCommissionAccrues: boolean;
+  merged: { amountMonthly: number; commissionPercent: number };
+  // R4-D501 (ملاحظة مراجعة): ما أرسله المالك صراحةً. معلّقة قائمة
+  // بنموذج مختلف عن الفعّال + تاريخ فقط (بلا revenueModel) كان
+  // المدمج يُحسب بنموذج الفعّال فيختلف عن المعلّقة فيمر ويستبدلها
+  // ويصفّر agreedAt ويُشعر التاجر رغم إن المالك ما كتبش أي قيمة —
+  // نفس عيب D501. بلا مكوّن صريح وبلا نموذج صريح = لا تغيير مهما
+  // اختلف المدمج؛ وقيم صريحة مطابقة للمعلّقة نفسها لا تغيير برضه.
+  // مكوّن مختلف فعلًا أو نموذج صريح يمر كما كان.
+  explicit?: {
+    amountMonthly?: unknown;
+    commissionPercent?: unknown;
+    revenueModelSent?: boolean;
+  };
+}): string | null {
+  const baseAmount = input.baseSubscriptionAccrues
+    ? Number(input.base.amountMonthly ?? 0) : 0;
+  const baseCommission = input.baseCommissionAccrues
+    ? Number(input.base.commissionPercent ?? 0) : 0;
+  const same = (a: number, b: number) => Math.abs(a - b) <= 1e-9;
+  const sameValues = same(Number(input.merged.amountMonthly), baseAmount)
+    && same(Number(input.merged.commissionPercent), baseCommission);
+  // القيم المستحقة هي هي — سواء النموذج كما هو أو مختلفًا بقيم
+  // صفر/صفر: لا شروط جديدة ولا إشعار ولا وقف على لا شيء. تغيير
+  // النموذج وحده له مساره المنفصل؛ هنا لازم قيمة تتغير فعلًا.
+  const noopMsg = 'مفيش تغيير في الرسوم — اكتب قيمة جديدة واحدة على الأقل (اشتراك أو عمولة) مختلفة عن الحالية، أو سيب الرسوم كما هي';
+  if (sameValues) return noopMsg;
+  if (input.explicit && !input.explicit.revenueModelSent) {
+    const sent = (raw: unknown): number | null => {
+      if (raw === undefined || raw === null) return null;
+      if (typeof raw === 'string' && raw.trim() === '') return null;
+      if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
+      return Number(raw);
+    };
+    const sentAmount = sent(input.explicit.amountMonthly);
+    const sentCommission = sent(input.explicit.commissionPercent);
+    if (sentAmount === null && sentCommission === null) return noopMsg;
+    const amountSame = sentAmount === null
+      || (Number.isFinite(sentAmount) && same(sentAmount, baseAmount));
+    const commissionSame = sentCommission === null
+      || (Number.isFinite(sentCommission) && same(sentCommission, baseCommission));
+    if (amountSame && commissionSame) return noopMsg;
+  }
+  return null;
+}
+
 export function mergeFeeChangeTerms(input: {
   base: { amountMonthly: number; commissionPercent: number };
-  dto: { amountMonthly?: number | null; commissionPercent?: number | null };
+  dto: { amountMonthly?: number | string | null; commissionPercent?: number | string | null };
   subscriptionAccrues: boolean;
   commissionAccrues: boolean;
 }): { amountMonthly: number; commissionPercent: number } {
+  // R4-D501 (تأكيد فريق المال): "" كالغياب تمامًا — Number('')
+  // صفر، فكان الحقلان "" يصفّران الرسوم صامتًا في pendingTerms
+  // 0/0. الأنواع الفاسدة (boolean/array/object) تمر NaN فيرفضها
+  // المستدعي عربيًا ولا تتحول أرقامًا صامتة (Number(true)=1).
+  const component = (raw: unknown, baseValue: number): number => {
+    if (raw === undefined || raw === null) return Number(baseValue ?? 0);
+    if (typeof raw === 'string' && raw.trim() === '') return Number(baseValue ?? 0);
+    if (typeof raw !== 'number' && typeof raw !== 'string') return NaN;
+    return Number(raw);
+  };
   const amountMonthly = !input.subscriptionAccrues ? 0
-    : input.dto.amountMonthly === undefined || input.dto.amountMonthly === null
-      ? Number(input.base.amountMonthly ?? 0)
-      : Number(input.dto.amountMonthly);
+    : component(input.dto.amountMonthly, input.base.amountMonthly);
   const commissionPercent = !input.commissionAccrues ? 0
-    : input.dto.commissionPercent === undefined || input.dto.commissionPercent === null
-      ? Number(input.base.commissionPercent ?? 0)
-      : Number(input.dto.commissionPercent);
+    : component(input.dto.commissionPercent, input.base.commissionPercent);
   return { amountMonthly, commissionPercent };
 }

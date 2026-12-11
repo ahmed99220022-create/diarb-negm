@@ -92,12 +92,12 @@ describe('RecurringService — الإنشاء', () => {
     const { svc, vendors, products, addresses } = makeService();
     (addresses.findOne as jest.Mock).mockResolvedValue({ id: ADDRESS_ID, userId: 'cust-1' });
     (vendors.findOne as jest.Mock).mockResolvedValue({ ...approvedVendor(), status: 'suspended' });
-    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('Vendor is suspended');
+    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('النشاط موقوف مؤقتًا');
     (vendors.findOne as jest.Mock).mockResolvedValue({ ...approvedVendor(), status: 'pending' });
-    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('Vendor is not approved yet');
+    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('النشاط لسه مش معتمد');
     (vendors.findOne as jest.Mock).mockResolvedValue(approvedVendor());
     (products.findOne as jest.Mock).mockResolvedValue(null);
-    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('not found for this vendor');
+    await expect(svc.create(CUSTOMER, validDto())).rejects.toThrow('المنتج غير موجود عند النشاط ده');
     await expect(svc.create(CUSTOMER, { ...validDto(), dayOfWeek: 7 })).rejects.toThrow();
   });
 });
@@ -191,7 +191,7 @@ describe('RecurringService — التوليد (sweep): مسودة + إشعار �
   });
   it('زر المالك اليدوي: غير المالك 403', async () => {
     const { svc } = makeService();
-    await expect(svc.runSweep(CUSTOMER)).rejects.toThrow('Only the owner');
+    await expect(svc.runSweep(CUSTOMER)).rejects.toThrow('لمالك المنصة بس');
     const report = await svc.runSweep(ADMIN);
     expect(report.generated).toEqual([]);
   });
@@ -267,7 +267,7 @@ describe('RecurringService — التأكيد والإلغاء', () => {
     const ctx = makeService();
     (ctx.drafts.findOne as jest.Mock).mockResolvedValue({ ...pendingDraft(), userId: 'cust-2' });
     await expect(ctx.svc.confirmDraft(CUSTOMER, DRAFT_ID, { paymentMethod: 'cash_on_delivery' }))
-      .rejects.toThrow('Not your draft');
+      .rejects.toThrow('المسودة دي مش بتاعتك');
     expect(ctx.commerce.createOrder).not.toHaveBeenCalled();
   });
   it('الإلغاء يلغي الاشتراك والمسودات المعلقة معًا', async () => {

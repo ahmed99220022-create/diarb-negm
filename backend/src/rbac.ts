@@ -241,7 +241,7 @@ export async function effectivePermissions(
   // still names that role — the two pinned behaviours differ exactly
   // there: R18 B-05 suspends via PATCH /vendors/:id/status, which leaves
   // role='vendor', so the owner keeps the base and the SERVICE rejects
-  // his create/update with 400 «Vendor is suspended»; F15 B15-2 revoke
+  // his create/update with the Arabic suspended-vendor 400 (R4-D502); F15 B15-2 revoke
   // suspends AND demotes the role column to 'customer'
   // (demoteIfNothingApproved), so the revoked user loses the base
   // entirely. 'pending' / 'rejected' records never held the capacity
@@ -354,7 +354,7 @@ export async function assertOwnerOrGranted(
     const { permissions } = await effectivePermissions(ds, user);
     if (permissions.includes('*') || grantedPermissions.some((p) => permissions.includes(p))) return;
   }
-  throw new ForbiddenException('Only the owner can do this');
+  throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
 }
 
 /** حماية التسلسل (أحمد 2026-12-10): هل الهدف مدير للفاعل؟
@@ -393,7 +393,7 @@ export async function isManagerOf(ds: DataSource, actorId: string, targetUserId:
 
 export function validateTeamPermissions(permissions: unknown): string[] {
   if (permissions === undefined || permissions === null) return [];
-  if (!Array.isArray(permissions)) throw new Error('permissions must be an array');
+  if (!Array.isArray(permissions)) throw new Error('الصلاحيات لازم تكون قائمة');
   const out: string[] = [];
   for (const p of permissions) {
     const code = String(p);
@@ -416,7 +416,7 @@ export class PermissionsGuard implements CanActivate {
     if (!required?.length) return true; // no permission metadata -> auth only
     const req = ctx.switchToHttp().getRequest();
     const user = req.user as AuthedUser;
-    if (!user) throw new ForbiddenException('Not authenticated');
+    if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
     const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
     req.effectivePermissions = permissions;
     req.scopeVendorId = scopeVendorId;
@@ -431,7 +431,7 @@ export class PermissionsGuard implements CanActivate {
       // so this only opens a gate the service already guards.
       if (await this.teamGrantsAll(req, user.id, required)) return true;
       throw new ForbiddenException(
-        `Missing permission(s): ${required.join(', ')} (role: ${user.role})`,
+        `ماعندكش صلاحية تنفيذ هذا الإجراء (الصلاحية المطلوبة: ${required.join(', ')})`,
       );
     }
     return true;

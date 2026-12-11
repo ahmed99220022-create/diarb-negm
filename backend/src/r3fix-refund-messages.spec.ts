@@ -5,8 +5,8 @@
 // English strings out and the Arabic cap messages (naming the
 // remaining refundable amount) in. Behaviour over HTTP is covered
 // by test/r3fix-ui-product.e2e-spec.ts (D305 case).
-// Generic NotFound strings («Order not found» …) are an app-wide
-// convention outside this money-rejection sweep and stay untouched.
+// Generic NotFound strings were outside this money sweep; they
+// were arabised later by R4-D502 (see r4fix-arabic-rejections.spec.ts).
 import { readFileSync } from 'fs';
 import { join } from 'path';
 

@@ -282,12 +282,12 @@ export class ServiceRequestsService {
   }
 
   async create(user: AuthedUser, dto: CreateServiceRequestDto) {
-    if (!dto.area?.trim()) throw new BadRequestException('area is required');
+    if (!dto.area?.trim()) throw new BadRequestException('المنطقة إجبارية');
     if (!dto.date || !/^\d{4}-\d{2}-\d{2}$/.test(dto.date) || Number.isNaN(Date.parse(dto.date))) {
-      throw new BadRequestException('date is required as YYYY-MM-DD');
+      throw new BadRequestException('التاريخ إجباري بصيغة YYYY-MM-DD');
     }
     if (!Number.isInteger(dto.timeHour) || dto.timeHour < 0 || dto.timeHour > 23) {
-      throw new BadRequestException('timeHour must be an integer hour 0–23');
+      throw new BadRequestException('الساعة لازم تكون عددًا صحيحًا من 0 لـ23');
     }
     // Targeted request (R35 D-22): the vendor must exist, be approved,
     // and belong to a service-request category (home-services or
@@ -297,16 +297,16 @@ export class ServiceRequestsService {
     if (dto.vendorId) {
       // R55: a non-UUID vendorId must 400 like an unknown vendor UUID
       // here, never reach Postgres as a uuid cast and 500.
-      if (!UUID_RE.test(dto.vendorId)) throw new BadRequestException('vendorId must be an approved vendor');
+      if (!UUID_RE.test(dto.vendorId)) throw new BadRequestException('النشاط لازم يكون معتمدًا');
       target = await this.vendors.findOne({ where: { id: dto.vendorId } });
       if (!target || target.status !== 'approved') {
-        throw new BadRequestException('vendorId must be an approved vendor');
+        throw new BadRequestException('النشاط لازم يكون معتمدًا');
       }
       const cats = await this.categories.find({
         where: [{ slug: 'home-services' }, { slug: 'transport' }],
       });
       if (!cats.some((c) => c.id === target!.categoryId)) {
-        throw new BadRequestException('vendorId must be a home-services or transport vendor');
+        throw new BadRequestException('النشاط لازم يكون خدمات منزلية أو نقل');
       }
     }
     // The request number is random (collision-safe via the unique
@@ -328,7 +328,7 @@ export class ServiceRequestsService {
         throw e;
       }
     }
-    if (!saved) throw new BadRequestException('Could not create the service request — please retry');
+    if (!saved) throw new BadRequestException('ماقدرناش ننشئ طلب الخدمة — حاول مرة أخرى');
     const customer = await this.users.findOne({ where: { id: user.id } });
     const reqData = {
       serviceRequestId: saved.id, requestNumber: saved.requestNumber,
@@ -379,7 +379,7 @@ export class ServiceRequestsService {
    *  to exactly that status. */
   async listAll(user: AuthedUser, status?: string) {
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db || db.role !== 'admin') throw new ForbiddenException('Only the owner can list all service requests');
+    if (!db || db.role !== 'admin') throw new ForbiddenException('عرض كل طلبات الخدمة لمالك المنصة بس');
     const wanted = status ?? 'open';
     const rows = await this.requests.find({
       where: wanted === 'all' ? {} : { status: wanted as ServiceRequestStatus },
@@ -396,7 +396,7 @@ export class ServiceRequestsService {
    *  owner sees everything here too (he owns the queue). */
   async listVendor(user: AuthedUser) {
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db) throw new NotFoundException('User not found');
+    if (!db) throw new NotFoundException('المستخدم غير موجود');
     if (db.role === 'admin') return this.listAll(user, 'all');
     const mine = await this.myServiceVendors(user.id);
     if (!mine.length) return [];
@@ -423,14 +423,14 @@ export class ServiceRequestsService {
    *  a confirmed/done/cancelled request takes no quotes. */
   async submitQuote(user: AuthedUser, requestId: string, dto: CreateQuoteDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(requestId)) throw new NotFoundException('Service request not found');
+    if (!UUID_RE.test(requestId)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id: requestId } });
-    if (!r) throw new NotFoundException('Service request not found');
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
     if (!['open', 'accepted', 'assigned'].includes(r.status)) {
-      throw new BadRequestException(`Cannot quote on a ${r.status} request`);
+      throw new BadRequestException(`ماينفعش تقدّم عرض سعر وطلبك حالته «${r.status}»`);
     }
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db) throw new NotFoundException('User not found');
+    if (!db) throw new NotFoundException('المستخدم غير موجود');
     if (db.role !== 'admin') {
       // R35 merge: category-aware matching (F-Transport) — NOT
       // matchingTypesFor (home-services only): a transport / mobile /
@@ -442,26 +442,26 @@ export class ServiceRequestsService {
         for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
       }
       if (!types.has(r.type)) {
-        throw new ForbiddenException('This request is not for one of your service types');
+        throw new ForbiddenException('الطلب ده مش لنوع خدمة من خدماتك');
       }
     }
     // R55: a non-UUID productId must 400 like an unknown product UUID here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.productId)) throw new BadRequestException('Quote product must be one of your service products');
+    if (!UUID_RE.test(dto.productId)) throw new BadRequestException('منتج عرض السعر لازم يكون من منتجات خدماتك');
     const product = await this.products.findOne({ where: { id: dto.productId } });
     if (!product || product.kind !== 'service') {
-      throw new BadRequestException('Quote product must be one of your service products');
+      throw new BadRequestException('منتج عرض السعر لازم يكون من منتجات خدماتك');
     }
     if (db.role !== 'admin') {
       const mine = await this.vendors.find({ where: { ownerId: user.id, status: 'approved' } });
       if (!mine.some((v) => v.id === product.vendorId)) {
-        throw new ForbiddenException('Quote product must belong to one of your businesses');
+        throw new ForbiddenException('منتج عرض السعر لازم يكون تابع لنشاط من أنشطتك');
       }
     }
-    if (!(dto.price > 0)) throw new BadRequestException('Quote price must be greater than 0');
+    if (!(dto.price > 0)) throw new BadRequestException('سعر العرض لازم يكون أكبر من صفر');
     const existing = await this.quotes.findOne({
       where: { requestId, vendorId: product.vendorId, status: 'open' },
     });
-    if (existing) throw new ConflictException('You already have an open quote on this request');
+    if (existing) throw new ConflictException('عندك عرض سعر مفتوح على الطلب ده أصلًا');
     const saved = await this.quotes.save(this.quotes.create({
       requestId, vendorId: product.vendorId, productId: product.id,
       price: dto.price, note: dto.note?.trim() || undefined, status: 'open',
@@ -474,16 +474,16 @@ export class ServiceRequestsService {
 
   async update(user: AuthedUser, id: string, dto: UpdateServiceRequestDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Service request not found');
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
     const db = await this.users.findOne({ where: { id: user.id } });
-    if (!db) throw new NotFoundException('User not found');
+    if (!db) throw new NotFoundException('المستخدم غير موجود');
     const isOwner = db.role === 'admin';
     const isMine = r.userId === user.id;
     const allowed = SERVICE_REQUEST_TRANSITIONS[r.status] ?? [];
     if (!allowed.includes(dto.status)) {
-      throw new BadRequestException(`Cannot move a ${r.status} request to ${dto.status}`);
+      throw new BadRequestException(`ماينفعش تنقل طلب حالته «${r.status}» لحالة «${dto.status}»`);
     }
     // Who may move it where: the owner anywhere legal; the customer
     // cancels his own or confirms it (offer chosen, bookingId
@@ -504,7 +504,7 @@ export class ServiceRequestsService {
     if (!isOwner) {
       if (isMine) {
         if (!['cancelled', 'confirmed'].includes(dto.status)) {
-          throw new ForbiddenException('The customer may only cancel or confirm his own request');
+          throw new ForbiddenException('العميل يقدر يلغي أو يؤكد طلبه هو بس');
         }
       } else {
         const mine = await this.myServiceVendors(user.id);
@@ -514,14 +514,14 @@ export class ServiceRequestsService {
           // vendor who merely matches the type text may not accept
           // a job addressed to someone else.
           if (!myIds.has(r.vendorId)) {
-            throw new ForbiddenException('This request is addressed to another vendor');
+            throw new ForbiddenException('الطلب ده موجّه لنشاط تاني');
           }
           if (!['accepted', 'assigned', 'done', 'cancelled'].includes(dto.status)) {
-            throw new ForbiddenException('The targeted vendor may only accept, assign, mark done or decline the request');
+            throw new ForbiddenException('النشاط المستهدف يقدر يقبل الطلب أو يسنده أو يعلّمه منجز أو يرفضه بس');
           }
         } else {
           if (!['accepted', 'assigned', 'done'].includes(dto.status)) {
-            throw new ForbiddenException('Only a matching vendor accepts a service request');
+            throw new ForbiddenException('قبول طلب الخدمة لنشاط مطابق لنوع الخدمة بس');
           }
           const serviceProducts = await this.products.find({ where: { kind: 'service' } });
           const types = new Set<string>();
@@ -529,7 +529,7 @@ export class ServiceRequestsService {
             for (const t of this.vendorServiceTypes(v, serviceProducts)) types.add(t);
           }
           if (!types.has(r.type)) {
-            throw new ForbiddenException('This request is not for one of your service types');
+            throw new ForbiddenException('الطلب ده مش لنوع خدمة من خدماتك');
           }        }
       }
     }
@@ -606,9 +606,9 @@ export class ServiceRequestsService {
   async deleteServiceRequest(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'service_requests.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Service request not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الخدمة غير موجود');
     const r = await this.requests.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Service request not found');
+    if (!r) throw new NotFoundException('طلب الخدمة غير موجود');
     const { requestNumber, type, status } = r;
     await this.ds.transaction(async (tx) => {
       await tx.getRepository(ServiceRequestQuote).delete({ requestId: id });

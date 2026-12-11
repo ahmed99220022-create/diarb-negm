@@ -112,9 +112,9 @@ export class ReviewsService {
   async deleteReview(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'reviews.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Review not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('التقييم غير موجود');
     const r = await this.reviews.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Review not found');
+    if (!r) throw new NotFoundException('التقييم غير موجود');
     const { vendorId, userId, stars } = r;
     await this.reviews.remove(r);
     // «اطلب أي حاجة»: تقييم مندوب بلا تاجر — مفيش متوسط تاجر يُعاد حسابه.
@@ -178,9 +178,9 @@ export class ReviewsService {
   async recomputeVendorRatingForOwner(admin: AuthedUser, vendorId: string) {
     await this.assertOwner(admin, 'reviews.delete', 'admin.reports');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const before = { ratingAvg: Number(vendor.ratingAvg) || 0, ratingCount: vendor.ratingCount || 0 };
     const rating = await this.recomputeVendorRating(vendorId);
     const actor = await this.users.findOne({ where: { id: admin.id } });
@@ -199,19 +199,19 @@ export class ReviewsService {
    *  (زي تقييم التاجر — تحديث مش تكرار). بلا إعادة حساب متوسط تاجر
    *  (مفيش تاجر هنا أصلًا). */
   private async submitCourierReview(user: User, orderId: string, stars: number, comment?: string) {
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const order = await this.orders.findOne({ where: { id: orderId } });
     if (!order || !order.isOpenRequest || order.userId !== user.id || order.status !== 'delivered') {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
-        message: 'Review requires a delivered open request of yours',
+        message: 'التقييم محتاج طلب مفتوح بتاعك اتسلّم أصلًا',
       });
     }
     const delivery = await this.deliveries.findOne({ where: { orderId: order.id } });
     if (!delivery?.courierId) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
-        message: 'Review requires a delivered open request of yours',
+        message: 'التقييم محتاج طلب مفتوح بتاعك اتسلّم أصلًا',
       });
     }
     const text = (comment ?? '').trim() || undefined;
@@ -245,10 +245,10 @@ export class ReviewsService {
    *  open request, which rates the courier instead) is never
    *  eligible and leaks nothing beyond that. */
   async reviewPromptForOrder(userId: string, orderId: string) {
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const order = await this.orders.findOne({ where: { id: orderId } });
     if (!order || order.userId !== userId || order.isOpenRequest || !order.vendorId) {
-      throw new NotFoundException('Order not found');
+      throw new NotFoundException('الطلب غير موجود');
     }
     const user = await this.users.findOne({ where: { id: userId } });
     const vendor = await this.vendors.findOne({ where: { id: order.vendorId } });
@@ -266,9 +266,9 @@ export class ReviewsService {
 
   async listReviews(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const rows = await this.reviews.find({
       where: { vendorId }, order: { createdAt: 'DESC' },
     });
@@ -288,9 +288,9 @@ export class ReviewsService {
   /** «اطلب أي حاجة» — قراءة تقييمات طلب مفتوح واحد (عامة، بلا
    *  توكن — زي قائمة تقييمات التاجر): تقييم المندوب بعد التسليم. */
   async listOrderReviews(orderId: string) {
-    if (!UUID_RE.test(orderId)) throw new NotFoundException('Order not found');
+    if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
     const order = await this.orders.findOne({ where: { id: orderId } });
-    if (!order || !order.isOpenRequest) throw new NotFoundException('Order not found');
+    if (!order || !order.isOpenRequest) throw new NotFoundException('الطلب غير موجود');
     const rows = await this.reviews.find({
       where: { orderId }, order: { createdAt: 'DESC' },
     });
@@ -307,11 +307,11 @@ export class ReviewsService {
 
   async submitReview(userId: string, dto: CreateReviewDto) {
     const user = await this.users.findOne({ where: { id: userId } });
-    if (!user) throw new ForbiddenException('User not found');
+    if (!user) throw new ForbiddenException('المستخدم غير موجود');
     if (user.canReview === false) {
       throw new ForbiddenException({
         code: 'REVIEWS_DISABLED',
-        message: 'Reviews are disabled for your account by the platform owner',
+        message: 'التقييمات موقوفة لحسابك من مالك المنصة',
       });
     }
     // «اطلب أي حاجة» — تقييم المندوب عن طلب مفتوح مسلَّم: vendorId
@@ -319,39 +319,39 @@ export class ReviewsService {
     // المفتوح نفسه (مسلَّم + ملك العميل) — بلا تاجر أصلًا.
     if (dto.orderId) {
       if (dto.vendorId) {
-        throw new BadRequestException('Send either vendorId or orderId, not both');
+        throw new BadRequestException('ابعت معرّف النشاط أو معرّف الطلب، مش الاتنين');
       }
       return this.submitCourierReview(user, dto.orderId, dto.stars, dto.comment);
     }
     if (!dto.vendorId) {
-      throw new BadRequestException('vendorId or orderId is required');
+      throw new BadRequestException('معرّف النشاط أو معرّف الطلب إجباري');
     }
     // R55: a non-UUID vendorId must 404, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     // F32 delivery (restored) — prompt submit: the order must be the
     // caller's, for THIS vendor, delivered, and not already reviewed
     // from its prompt (one prompt per order; a later order prompts
     // again and updates the same Review row below).
     let promptOrder: Order | null = null;
     if (dto.promptOrderId) {
-      if (!UUID_RE.test(dto.promptOrderId)) throw new NotFoundException('Order not found');
+      if (!UUID_RE.test(dto.promptOrderId)) throw new NotFoundException('الطلب غير موجود');
       promptOrder = await this.orders.findOne({ where: { id: dto.promptOrderId } });
       if (!promptOrder || promptOrder.userId !== userId || promptOrder.vendorId !== dto.vendorId) {
-        throw new NotFoundException('Order not found');
+        throw new NotFoundException('الطلب غير موجود');
       }
       if (!isOrderReviewComplete(promptOrder)) {
-        throw new BadRequestException({ code: 'ORDER_NOT_DELIVERED', message: 'Review prompt requires a delivered order' });
+        throw new BadRequestException({ code: 'ORDER_NOT_DELIVERED', message: 'التقييم محتاج طلب اتسلّم أصلًا' });
       }
       if (promptOrder.reviewSubmittedAt) {
-        throw new BadRequestException({ code: 'ALREADY_REVIEWED_FOR_ORDER', message: 'This order was already reviewed from its prompt' });
+        throw new BadRequestException({ code: 'ALREADY_REVIEWED_FOR_ORDER', message: 'الطلب ده اتقيّم أصلًا' });
       }
     }
     if (!(await this.hasCompletedTransaction(userId, dto.vendorId))) {
       throw new ForbiddenException({
         code: 'NO_COMPLETED_TRANSACTION',
-        message: 'Review requires a completed transaction with this business',
+        message: 'التقييم محتاج معاملة مكتملة مع النشاط ده',
       });
     }
     const comment = (dto.comment ?? '').trim() || undefined;
@@ -400,7 +400,7 @@ export class ReviewsController {
   list(@Query('vendorId') vendorId?: string, @Query('orderId') orderId?: string) {
     if (orderId && typeof orderId === 'string') return this.svc.listOrderReviews(orderId);
     if (!vendorId || typeof vendorId !== 'string')
-      throw new BadRequestException('vendorId query parameter is required');
+      throw new BadRequestException('حدّد النشاط في الطلب الأول');
     return this.svc.listReviews(vendorId);
   }
 
@@ -410,7 +410,7 @@ export class ReviewsController {
   @Get('prompt')
   prompt(@Query('orderId') orderId: string, @CurrentUser() u: AuthedUser) {
     if (!orderId || typeof orderId !== 'string')
-      throw new BadRequestException('orderId query parameter is required');
+      throw new BadRequestException('حدّد الطلب في الطلب الأول');
     return this.svc.reviewPromptForOrder(u.id, orderId);
   }
 

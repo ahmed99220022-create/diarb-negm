@@ -203,9 +203,9 @@ export class TryAlsoService {
   ): Promise<TryAlsoResponse> {
     const empty: TryAlsoResponse = { vendorId, previouslyOrdered: [], boughtTogether: [] };
     // R55: id مش uuid ياخد 404، مش 500 من Postgres.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const cart = new Set((cartProductIds ?? []).filter(Boolean));
 
     // كل طلبات التاجر غير الملغاة (الملغاة لم تتم — لا تُحسب).
@@ -272,7 +272,7 @@ export class TryAlsoController {
     @Query('vendorId') vendorId?: string,
     @Query('cart') cart?: string,
   ): Promise<TryAlsoResponse> {
-    if (!vendorId) throw new BadRequestException('vendorId is required');
+    if (!vendorId) throw new BadRequestException('حدّد النشاط الأول');
     const cartIds = (cart ?? '').split(',').map((s) => s.trim()).filter(Boolean).slice(0, 50);
     return this.svc.getSuggestions(u.id, vendorId, cartIds);
   }

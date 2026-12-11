@@ -92,7 +92,7 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /** الفترة الافتراضية لقائمة الدخل: الشهر الحالي (من أول الشهر إلى
  *  اليوم) بتوقيت القاهرة — التاريخ يُمرَّر YYYY-MM-DD (cairoToday). */
 export function currentMonthRange(today: string): { from: string; to: string } {
-  if (!DATE_RE.test(today)) throw new Error('today must be YYYY-MM-DD');
+  if (!DATE_RE.test(today)) throw new Error('تاريخ النهاردة لازم يكون بصيغة YYYY-MM-DD');
   return { from: `${today.slice(0, 8)}01`, to: today };
 }
 

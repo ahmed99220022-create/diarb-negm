@@ -155,7 +155,7 @@ describe('Fix round 2 — D4 support-ticket order/booking refs', () => {
       priority: 'medium',
     });
     expect(status).toBe(404);
-    expect(JSON.stringify(body)).toMatch(/not found/i);
+    expect(JSON.stringify(body)).toMatch(/غير موجود/); // R4-D502: Arabic NotFound contract
   }, 30000);
 
   it('D4(d): a nonexistent DN- number is a clear 404', async () => {
@@ -238,7 +238,7 @@ describe('Fix round 2 — D3 courier vehicle/coverage save round-trip', () => {
       vehicleType: 'spaceship',
     });
     expect(status).toBe(400);
-    expect(JSON.stringify(body)).toMatch(/vehicleType/i);
+    expect(JSON.stringify(body)).toMatch(/نوع المركبة غير مدعوم — اختر واحدًا من:/);
   }, 30000);
 });
 

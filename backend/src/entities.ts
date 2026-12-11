@@ -381,7 +381,7 @@ export function validateVendorPaymentPolicy(
 ): void {
   if (mode === undefined || mode === null) return;
   if (typeof mode !== 'string' || !VENDOR_PAYMENT_MODES.includes(mode as VendorPaymentMode)) {
-    throw new Error(`Unknown payment mode: ${String(mode)}`);
+    throw new Error(`طريقة دفع غير معروفة: ${String(mode)}`);
   }
   const m = mode as VendorPaymentMode;
   const offered = availablePaymentMethods(details ?? {}, enabled ?? null);

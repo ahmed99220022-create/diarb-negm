@@ -10,6 +10,7 @@ import {
   BadRequestException, ConflictException, Logger,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { DataSource, In } from 'typeorm';
 import type { ObjectLiteral } from 'typeorm';
 import * as bcrypt from 'bcrypt';
@@ -319,7 +320,7 @@ export class ResetService {
     }
     const candidateIds = new Set(spareCandidates.map((c) => c.id));
     for (const k of keepIds) {
-      if (!candidateIds.has(k)) throw new BadRequestException(`keepId is not a spare candidate: ${k}`);
+      if (!candidateIds.has(k)) throw new BadRequestException(`المعرّف ده مش مرشح احتياطي: ${k}`);
     }
 
     // مجموعات keepIds المحلَّلة مرة واحدة (للوضعين): في factory
@@ -719,7 +720,7 @@ export class ResetService {
    *  سطر واحد. بلا كلمة مرور (قراءة فقط). */
   async preview(admin: AuthedUser, mode: ResetMode = 'demo') {
     await this.assertOwner(admin, 'admin.reset');
-    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
+    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const plan = await this.computeResetPlan({ mode });
     return {
       mode,
@@ -760,10 +761,10 @@ export class ResetService {
   async reset(admin: AuthedUser, dto: { mode: ResetMode; password: string; keepIds?: string[]; requestId: string }) {
     await this.assertOwner(admin, 'admin.reset');
     const mode = dto.mode;
-    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('mode must be demo or factory');
+    if (mode !== 'demo' && mode !== 'factory') throw new BadRequestException('الوضع لازم يكون تجريبي أو مصنع');
     const requestId = String(dto.requestId ?? '').trim();
-    if (!requestId) throw new BadRequestException('requestId is required');
-    if (!dto.password) throw new BadRequestException('password is required');
+    if (!requestId) throw new BadRequestException('معرّف الطلب إجباري');
+    if (!dto.password) throw new BadRequestException('كلمة المرور إجبارية');
     pruneResetResults();
     // D29 — مفتاح مكرر: النتيجة المخزنة نفسها، بلا إعادة تنفيذ.
     const replay = resetResults.get(requestId);
@@ -775,14 +776,14 @@ export class ResetService {
     if (resetFlight.running) {
       throw new ConflictException({
         code: 'RESET_IN_PROGRESS',
-        message: 'A platform reset is already in progress — wait for it to finish',
+        message: 'في إعادة ضبط للمنصة شغالة دلوقتي — استنى لما تخلص',
       });
     }
     if (inflightUserDeletes.size > 0) {
       const [inFlightUserId, inflight] = [...inflightUserDeletes.entries()][0];
       throw new ConflictException({
         code: 'DELETE_IN_PROGRESS',
-        message: `A user delete («${inflight.fullName}») is already in progress — wait for it to finish before resetting`,
+        message: `في مسح مستخدم شغال دلوقتي («${inflight.fullName}») — استنى لما يخلص قبل إعادة الضبط`,
         inFlightUserId,
         inFlightName: inflight.fullName,
       });
@@ -847,9 +848,14 @@ export class ResetService {
       try {
         storageReport = await this.uploads.removeObjects(storagePaths);
       } catch (e) {
+        // R4-D502: raw cause to the server log only; the body
+        // carries the Arabic diagnostic below.
+        this.logger.error(
+          `Storage delete after reset threw: ${e instanceof Error ? e.message : String(e)}`,
+        );
         storageReport = {
           deleted: 0,
-          failed: storagePaths.map((p) => ({ path: p, reason: e instanceof Error ? e.message : 'storage error' })),
+          failed: storagePaths.map((p) => ({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') })),
         };
       }
       if (storageReport.failed.length > 0) {
@@ -866,8 +872,9 @@ export class ResetService {
         try {
           seeded = await this.demoSeed(admin);
         } catch (e) {
-          seedError = e instanceof Error ? e.message : 'demo seed failed';
-          this.logger.error(`Demo seed after reset failed: ${seedError}`);
+          const seedErrorRaw = e instanceof Error ? e.message : 'demo seed failed';
+          this.logger.error(`Demo seed after reset failed: ${seedErrorRaw}`);
+          seedError = arabicDiagnosticError('بذر البيانات التجريبية بعد إعادة التعيين');
         }
       }
       await testPause('BEFORE_AUDIT');
@@ -900,7 +907,7 @@ export class ResetService {
         storage: storageReport,
         seeded,
         seedError,
-        seedFallback: mode === 'demo' ? 'wipe-then-seed (two-phase: delete commits first, then an idempotent per-section re-seed; a kill mid-seed leaves a recorded incomplete state — recover with POST /admin/seed-demo)' : null,
+        seedFallback: mode === 'demo' ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية' : null,
       };
       storeResetResult(requestId, HttpStatus.OK, body);
       return body;
@@ -1054,7 +1061,7 @@ export class ResetService {
     await this.assertOwner(admin, 'admin.storage');
     const clean = (path ?? '').trim().replace(/^\/+/, '');
     if (!clean || clean.includes('..')) {
-      throw new BadRequestException('Invalid storage path.');
+      throw new BadRequestException('مسار التخزين غير صحيح');
     }
     await this.uploads.removeObject(clean);
     await this.audit(admin, 'admin.storage_deleted', 'storage_object', null, clean, { path: clean });
@@ -1064,9 +1071,9 @@ export class ResetService {
   // ---------- حذف مهمة شركة (D21-B7، D1 #9) ----------
   async deleteCompanyTask(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'company_tasks.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('Company task not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('مهمة الشركة غير موجودة');
     const t = await this.ds.getRepository(CompanyTask).findOne({ where: { id } });
-    if (!t) throw new NotFoundException('Company task not found');
+    if (!t) throw new NotFoundException('مهمة الشركة غير موجودة');
     await this.ds.getRepository(CompanyTask).remove(t);
     await this.audit(admin, 'company_task.deleted', 'company_task', id, t.titleAr, { titleAr: t.titleAr });
     return { deleted: true, taskId: id };
@@ -1075,9 +1082,9 @@ export class ResetService {
   // ---------- حذف بلاغ مستخدم (D21-B7، D1 #10) ----------
   async deleteUserReport(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'user_reports.delete');
-    if (!UUID_RE.test(id)) throw new NotFoundException('User report not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('بلاغ المستخدم غير موجود');
     const r = await this.ds.getRepository(Report).findOne({ where: { id } });
-    if (!r) throw new NotFoundException('User report not found');
+    if (!r) throw new NotFoundException('بلاغ المستخدم غير موجود');
     await this.ds.getRepository(Report).remove(r);
     await this.audit(admin, 'user_report.deleted', 'user_report', id, r.no, { no: r.no, kind: r.kind });
     return { deleted: true, reportId: id };
@@ -1304,7 +1311,7 @@ export class ResetService {
   async demoSeed(admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.seed_demo');
     if (demoSeedRunning) {
-      throw new ConflictException('A demo seed is already in progress — wait for it to finish');
+      throw new ConflictException('في بذر تجريبي شغال دلوقتي — استنى لما يخلص');
     }
     demoSeedRunning = true;
     try {
@@ -1504,12 +1511,13 @@ export class ResetService {
           entry.news = titles;
         } else if (section.kind === 'vendor') {
           // دليل حكومي: النشاط نفسه هو السجل التمثيلي — لا معاملة له.
-          entry.note = 'directory entry only — no order/booking path for this section';
+          entry.note = 'قسم دليل فقط — لا مسار طلبات أو حجوزات لهذا القسم';
         }
       } catch (e) {
         const message = e instanceof Error ? e.message : 'unknown error';
-        errors.push({ slug: section.slug, error: message });
-        entry.error = message;
+        const messageAr = arabicDiagnosticError(`بذر قسم ${section.slug}`);
+        errors.push({ slug: section.slug, error: messageAr });
+        entry.error = messageAr;
         this.logger.error(`Demo seed failed for section ${section.slug}: ${message}`);
       }
       bySection[section.slug] = entry;

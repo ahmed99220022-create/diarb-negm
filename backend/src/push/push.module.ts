@@ -28,9 +28,10 @@
 import {
   Module, Injectable, Controller, Get, Post, Delete, Body,
   UseGuards, BadRequestException, ServiceUnavailableException,
-  Inject, Optional,
+  Inject, Optional, Logger,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { IsString, IsOptional, IsUrl, IsObject, ValidateNested, MinLength, MaxLength } from 'class-validator';
@@ -120,6 +121,8 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
 
 @Injectable()
 export class PushService {
+  private readonly logger = new Logger(PushService.name);
+
   constructor(
     @InjectRepository(PushSubscription) private subs: Repository<PushSubscription>,
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
@@ -141,7 +144,7 @@ export class PushService {
       throw new ServiceUnavailableException({
         statusCode: 503,
         code: 'push-not-configured',
-        message: 'Push notifications are not configured yet — set VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT.',
+        message: 'الإشعارات الفورية مش مهيأة على الخادم لسه — كلّم إدارة المنصة',
       });
     }
     return cfg;
@@ -168,7 +171,7 @@ export class PushService {
     const p256dh = dto.keys.p256dh.trim();
     const auth = dto.keys.auth.trim();
     if (!/^https?:\/\//.test(endpoint) || endpoint.length > 2000) {
-      throw new BadRequestException('Invalid push endpoint');
+      throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
     }
     const existing = await this.subs.findOne({ where: { endpoint } });
     if (existing) {
@@ -242,9 +245,14 @@ export class PushService {
           await this.subs.delete({ id: row.id });
           results.push({ endpoint: row.endpoint, ok: false, statusCode: status, pruned: true });
         } else {
+          // R4-D502: raw cause to the server log only; the report
+          // body carries the Arabic diagnostic.
+          this.logger.error(
+            `Push send failed (status ${status ?? 'n/a'}): ${e instanceof Error ? e.message : String(e)}`,
+          );
           results.push({
             endpoint: row.endpoint, ok: false, statusCode: status,
-            error: (e as Error)?.message ?? 'send failed',
+            error: arabicDiagnosticError('إرسال الإشعار'),
           });
         }
       }

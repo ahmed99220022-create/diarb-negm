@@ -89,7 +89,7 @@ export function coerceBookingCapacity(v: unknown, fieldName: string): number | n
   if (v === null || v === undefined) return null;
   const n = typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v.trim()) : NaN);
   if (!Number.isInteger(n) || n < 1 || n > 50) {
-    throw new BadRequestException(`${fieldName} must be an integer from 1 to 50`);
+    throw new BadRequestException(`قيمة «${fieldName}» لازم تكون عددًا صحيحًا من 1 لـ50`);
   }
   return n;
 }

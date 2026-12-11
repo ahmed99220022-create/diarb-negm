@@ -28,7 +28,7 @@ import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOw
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
-  feeEffectiveDateError, mergeFeeChangeTerms,
+  feeEffectiveDateError, mergeFeeChangeTerms, feeChangeNoopError,
 } from '../vendor-activation';
 import { mirrorOwnersForWorkNotification, mirrorEventKey } from '../company-notify';
 import { teamNameMatches } from '../team-candidate-match';
@@ -113,7 +113,7 @@ export function normalizeVehicleType(v?: string | null): string | undefined {
   if (t === 'توكتوك' || t === 'tuk-tuk' || t === 'tuktuk') return 'tuk_tuk';
   if ((COURIER_VEHICLE_TYPES as readonly string[]).includes(t)) return t;
   throw new BadRequestException(
-    `Unsupported vehicleType — allowed: ${COURIER_VEHICLE_TYPES.join(', ')} (توكتوك = tuk_tuk)`,
+    `نوع المركبة غير مدعوم — اختر واحدًا من: ${COURIER_VEHICLE_TYPES.join('، ')} (توكتوك = tuk_tuk)`,
   );
 }
 /** Fix round 14 (note 10) — coverage areas are a free list of place names
@@ -122,13 +122,13 @@ export function normalizeVehicleType(v?: string | null): string | undefined {
  *  removed, at most 50 names. */
 export function cleanCoverageAreas(a?: string[] | null): string[] | undefined {
   if (a === undefined || a === null) return undefined;
-  if (!Array.isArray(a)) throw new BadRequestException('coverageAreas must be an array of place names');
+  if (!Array.isArray(a)) throw new BadRequestException('مناطق التغطية لازم تكون قائمة أسماء أماكن');
   const out: string[] = [];
   for (const x of a) {
     const t = String(x ?? '').trim();
     if (t && !out.includes(t)) out.push(t);
   }
-  if (out.length > 50) throw new BadRequestException('At most 50 coverage areas');
+  if (out.length > 50) throw new BadRequestException('أقصى عدد مناطق تغطية 50 منطقة');
   return out;
 }
 /** Finish-line onboarding — a courier's delivery profile is COMPLETE
@@ -526,9 +526,9 @@ export class PeopleService {
    *  default is refused — set another address default first. */
   async updateAddress(userId: string, id: string, dto: UpdateAddressDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Address not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('العنوان غير موجود');
     const a = await this.addresses.findOne({ where: { id, userId } });
-    if (!a) throw new NotFoundException('Address not found');
+    if (!a) throw new NotFoundException('العنوان غير موجود');
     const patch: UpdateAddressDto = {};
     (['label', 'governorate', 'city', 'area', 'street', 'building', 'floor', 'apartment', 'phone', 'isDefault', 'zoneId', 'placeName'] as const)
       .forEach((k) => { if ((dto as Record<string, unknown>)[k] !== undefined) (patch as Record<string, unknown>)[k] = (dto as Record<string, unknown>)[k]; });
@@ -550,7 +550,7 @@ export class PeopleService {
     }
     if (patch.isDefault === false && a.isDefault) {
       const defaults = await this.addresses.count({ where: { userId, isDefault: true } });
-      if (defaults <= 1) throw new BadRequestException('Cannot unset the only default address — set another address as default first');
+      if (defaults <= 1) throw new BadRequestException('ماينفعش تلغي العنوان الافتراضي الوحيد — حدّد عنوان تاني افتراضي الأول');
     }
     if (patch.isDefault) {
       await this.addresses.update({ userId, isDefault: true }, { isDefault: false });
@@ -564,12 +564,12 @@ export class PeopleService {
     // 404 deleting a customer's address and the shops address-delete
     // button was dead for him. Strangers still get a 404 (no leak).
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Address not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('العنوان غير موجود');
     const a = await this.addresses.findOne({ where: { id } });
-    if (!a) throw new NotFoundException('Address not found');
+    if (!a) throw new NotFoundException('العنوان غير موجود');
     if (a.userId !== user.id) {
       const dbUser = await this.users.findOne({ where: { id: user.id } });
-      if (!dbUser || dbUser.role !== 'admin') throw new NotFoundException('Address not found');
+      if (!dbUser || dbUser.role !== 'admin') throw new NotFoundException('العنوان غير موجود');
     }
     await this.addresses.remove(a);
     // R35 (D-56/D10): deleting the default promotes the OLDEST
@@ -643,10 +643,10 @@ export class PeopleService {
   }): Promise<{ companyId: string | null; company: string | null }> {
     const id = typeof input.companyId === 'string' ? input.companyId.trim() : null;
     if (id) {
-      if (!UUID_RE.test(id)) throw new BadRequestException('Unknown delivery company');
+      if (!UUID_RE.test(id)) throw new BadRequestException('شركة التوصيل غير معروفة');
       const row = await this.companies.findOne({ where: { id } });
-      if (!row) throw new BadRequestException('Unknown delivery company');
-      if (!row.isActive) throw new BadRequestException('Delivery company is inactive');
+      if (!row) throw new BadRequestException('شركة التوصيل غير معروفة');
+      if (!row.isActive) throw new BadRequestException('شركة التوصيل دي غير نشطة دلوقتي');
       return { companyId: row.id, company: row.name };
     }
     const name = typeof input.company === 'string' ? input.company.trim() : null;
@@ -667,7 +667,7 @@ export class PeopleService {
   }) {
     const existing = await this.couriers.findOne({ where: { userId } });
     if (existing && existing.status !== 'rejected') {
-      throw new BadRequestException('Courier profile already exists');
+      throw new BadRequestException('ملف المندوب موجود أصلًا');
     }
     // Fix round 14: tuk-tuk is a vehicle now (and 'توكتوك' is its alias);
     // an unknown vehicle is a 400, never stored silently.
@@ -727,7 +727,7 @@ export class PeopleService {
   }
   async registerCourier(userId: string, dto: CourierRegisterDto) {
     if (!dto.gpsAcknowledged) {
-      throw new BadRequestException('GPS acknowledgement is required — the courier must keep location ON at all times');
+      throw new BadRequestException('إقرار الموقع إجباري — المندوب لازم يخلّي الموقع شغال طول الوقت');
     }
     return this.upsertCourierRequest(userId, dto);
   }
@@ -740,7 +740,7 @@ export class PeopleService {
    *  and the owner approves it with PATCH /couriers/:id/approve. */
   async joinRequestCourier(userId: string, dto: CourierJoinRequestDto) {
     if (!dto.gpsAcknowledged) {
-      throw new BadRequestException('GPS acknowledgement is required — the courier must keep location ON at all times');
+      throw new BadRequestException('إقرار الموقع إجباري — المندوب لازم يخلّي الموقع شغال طول الوقت');
     }
     return this.upsertCourierRequest(userId, {
       vehicleType: dto.vehicleType, licenseNo: dto.licenseNo,
@@ -755,9 +755,9 @@ export class PeopleService {
   async updateCourier(id: string, admin: AuthedUser, dto: CourierUpdateDto) {
     await this.assertOwner(admin, 'couriers.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Courier not found');
+    if (!c) throw new NotFoundException('المندوب غير موجود');
     // Affiliation (courier-deep + affiliation billing): only touched
     // when the caller sends companyId/company — a PATCH without them
     // leaves the affiliation alone (a vehicle/coverage-only correction
@@ -786,7 +786,7 @@ export class PeopleService {
    *  never touched (userId comes from the JWT, not the body). */
   async updateMyCourier(userId: string, dto: CourierSelfUpdateDto) {
     const c = await this.couriers.findOne({ where: { userId } });
-    if (!c) throw new NotFoundException('Courier profile not found');
+    if (!c) throw new NotFoundException('ملف المندوب غير موجود');
     if (dto.gpsAcknowledged === true && !c.gpsAcknowledged) {
       c.gpsAcknowledged = true;
       c.gpsAckAt = new Date();
@@ -861,15 +861,15 @@ export class PeopleService {
   async createDeliveryCompany(admin: AuthedUser, dto: DeliveryCompanyCreateDto) {
     await this.assertOwner(admin, 'couriers.manage');
     const name = (dto.name ?? '').trim();
-    if (!name) throw new BadRequestException('Company name is required');
-    if (!isRevenueModel(dto.revenueModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
+    if (!name) throw new BadRequestException('اسم الشركة إجباري');
+    if (!isRevenueModel(dto.revenueModel)) throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
     const amount = Number(dto.subscriptionAmountMonthly ?? 0);
     const rate = Number(dto.commissionPercent ?? 0);
-    if (!Number.isFinite(amount) || amount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
-    if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new BadRequestException('commissionPercent must be 0-100');
+    if (!Number.isFinite(amount) || amount < 0) throw new BadRequestException('مبلغ الاشتراك الشهري لازم يكون صفر أو أكتر');
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     const all = await this.companies.find();
     if (all.some((c) => c.name.trim().toLowerCase() === name.toLowerCase())) {
-      throw new ConflictException('A delivery company with this name already exists');
+      throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
     }
     const saved = await this.companies.save(this.companies.create({
       name, phone: dto.phone?.trim() || null, email: dto.email?.trim() || null,
@@ -903,15 +903,15 @@ export class PeopleService {
    *  يزامن نص الانتماء عند مناديب الشركة. */
   async updateDeliveryCompany(id: string, admin: AuthedUser, dto: DeliveryCompanyUpdateDto) {
     await this.assertOwner(admin, 'couriers.manage');
-    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery company not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Delivery company not found');
+    if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
-      if (!name) throw new BadRequestException('Company name is required');
+      if (!name) throw new BadRequestException('اسم الشركة إجباري');
       const all = await this.companies.find();
       if (all.some((x) => x.id !== id && x.name.trim().toLowerCase() === name.toLowerCase())) {
-        throw new ConflictException('A delivery company with this name already exists');
+        throw new ConflictException('في شركة توصيل بالاسم ده أصلًا');
       }
       if (name !== c.name) {
         const mine = await this.couriers.find({ where: { companyId: id } });
@@ -926,9 +926,9 @@ export class PeopleService {
     const newModel = dto.revenueModel ?? c.revenueModel;
     const newAmount = dto.subscriptionAmountMonthly !== undefined ? Number(dto.subscriptionAmountMonthly) : Number(c.subscriptionAmountMonthly);
     const newRate = dto.commissionPercent !== undefined ? Number(dto.commissionPercent) : Number(c.commissionPercent);
-    if (!isRevenueModel(newModel)) throw new BadRequestException('revenueModel must be subscription, commission or both');
-    if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('subscriptionAmountMonthly must be >= 0');
-    if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('commissionPercent must be 0-100');
+    if (!isRevenueModel(newModel)) throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
+    if (!Number.isFinite(newAmount) || newAmount < 0) throw new BadRequestException('مبلغ الاشتراك الشهري لازم يكون صفر أو أكتر');
+    if (!Number.isFinite(newRate) || newRate < 0 || newRate > 100) throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     // R1-D302 — عقد فوترة الشركة المرتبطة بنشاط نقل معتمد: مساران
     // منفصلان بلا ازدواج. (1) شروط النشاط كما اتفق عند الاعتماد:
     // اشتراك النشاط (وعمولته إن وجدت تستحق على معاملات مستحقة
@@ -970,9 +970,9 @@ export class PeopleService {
    *  وتُحذف شروطها ودفعاتها معها. حسابات المناديب نفسها لا تُحذف. */
   async deleteDeliveryCompany(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'couriers.manage');
-    if (!UUID_RE.test(id)) throw new NotFoundException('Delivery company not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Delivery company not found');
+    if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
     const mine = await this.couriers.find({ where: { companyId: id } });
     for (const cur of mine) {
       cur.companyId = null; cur.company = null; cur.affiliationSource = null;
@@ -997,18 +997,18 @@ export class PeopleService {
   /** كشف حساب شركة: اشتراكات الشهور + عمولة الطلبات المنفذة −
    *  الدفعات. `from`/`to` بصيغة YYYY-MM-DD تضيّق النطاق. المالك فقط. */
   async getDeliveryCompanyBilling(companyId: string, admin: AuthedUser, from: string | null, to: string | null) {
-    if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
+    if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
-    if (!c) throw new NotFoundException('Delivery company not found');
+    if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
     // R1-D302: كشف الشركة لمالك المنصة ولصاحب الشركة المرتبطة
     // نفسه (قراءة بس — ضبط الشروط وتسجيل الدفعات للمالك وحده).
     if (c.ownerUserId !== admin.id) {
       await this.assertOwner(admin, 'subscriptions.manage');
     }
     if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
-      throw new BadRequestException('from/to must be YYYY-MM-DD');
+      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
     }
-    if (from && to && from > to) throw new BadRequestException('from must be <= to');
+    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     const history = await this.companyRateHistory.find({ where: { companyId }, order: { validFrom: 'ASC' } });
     const couriers = await this.couriers.find({ where: { companyId } });
     const courierIds = couriers.map((x) => x.id);
@@ -1057,15 +1057,15 @@ export class PeopleService {
    *  دفع اشتراك يسمّي شهره (periodStart)؛ دفع شهر مدفوع مسبقًا 409. */
   async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
     await this.assertOwner(admin, 'subscriptions.manage');
-    if (!UUID_RE.test(companyId)) throw new NotFoundException('Delivery company not found');
+    if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
-    if (!c) throw new NotFoundException('Delivery company not found');
+    if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
     const billing = await this.getDeliveryCompanyBilling(companyId, admin, null, null);
     if (!billing.billable) {
-      throw new BadRequestException('Company has no billing model — set subscription/commission terms first');
+      throw new BadRequestException('الشركة ملهاش نموذج فوترة — حدّد شروط الاشتراك/العمولة الأول');
     }
     if (dto.kind !== 'subscription' && dto.kind !== 'commission') {
-      throw new BadRequestException('kind must be subscription or commission');
+      throw new BadRequestException('النوع لازم يكون اشتراك أو عمولة');
     }
     // R1-D302: شركة مرتبطة اشتراكها من اشتراك النشاط — دفعة اشتراك
     // شركة مرفوضة ما لم يوجد مستحق اشتراك تاريخي (شركة مستقلة
@@ -1074,24 +1074,24 @@ export class PeopleService {
       throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس');
     }
     const amount = Number(dto.amount);
-    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('amount must be > 0');
+    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(dto.method)) {
-      throw new BadRequestException('method must be cash, wallet, instapay or bank_transfer');
+      throw new BadRequestException('طريقة الدفع لازم تكون كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     let period: { first: string; last: string } | null = null;
     if (dto.kind === 'subscription') {
       if (!dto.periodStart || !/^\d{4}-\d{2}-\d{2}$/.test(dto.periodStart)) {
-        throw new BadRequestException('periodStart (YYYY-MM-DD) is required for a subscription payment');
+        throw new BadRequestException('تاريخ بدء الفترة إجباري لدفع الاشتراك بصيغة YYYY-MM-DD');
       }
       const d = new Date(dto.periodStart + 'T00:00:00');
-      if (isNaN(d.getTime())) throw new BadRequestException('periodStart must be a valid date');
+      if (isNaN(d.getTime())) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
       const b = this.monthBounds(d);
-      if (!b.first || !b.last) throw new BadRequestException('periodStart must be a valid date');
+      if (!b.first || !b.last) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
       period = { first: b.first, last: b.last };
       const dup = await this.companyPayments.findOne({
         where: { companyId, kind: 'subscription', periodStart: period.first },
       });
-      if (dup) throw new ConflictException('This month is already paid for this company');
+      if (dup) throw new ConflictException('الشهر ده مدفوع للشركة دي أصلًا');
     }
     const saved = await this.companyPayments.save(this.companyPayments.create({
       companyId, kind: dto.kind, amount, method: dto.method,
@@ -1199,9 +1199,9 @@ export class PeopleService {
    *  معتمَد، والطالب صاحبه أو مالك المنصة. غير كده 403/404/400
    *  صريحة — الشركة ما تديرش مناديب نشاط غيرها أبدًا. */
   private async vendorCompanyOrThrow(vendorId: string, user: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const me = await this.users.findOne({ where: { id: user.id } });
     if (!me || (me.role !== 'admin' && vendor.ownerId !== user.id)) {
       throw new ForbiddenException('صاحب نشاط الشركة بس هو اللي يدير مناديبها');
@@ -1295,9 +1295,9 @@ export class PeopleService {
    *  يمسح حساب مديره (deleteUser) ولا يشيل صاحب النشاط من فريقه
    *  (صاحب النشاط مش صف فريق أصلًا). */
   private async vendorOwnerOrAdmin(vendorId: string, user: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     if (vendor.ownerId === user.id) return vendor;
     const me = await this.users.findOne({ where: { id: user.id } });
     if (me?.role === 'admin') return vendor;
@@ -1335,7 +1335,7 @@ export class PeopleService {
   }) {
     const role = dto.role?.trim() || 'staff';
     if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(role)) {
-      throw new BadRequestException('role must be manager, cashier, receptionist, staff or courier');
+      throw new BadRequestException('الدور لازم يكون مدير أو كاشير أو موظف استقبال أو موظف أو مندوب');
     }
     // دور المندوب لشركة توصيل معتمَدة بس (بوابة القسم والاعتماد).
     const vendor = role === 'courier'
@@ -1419,13 +1419,13 @@ export class PeopleService {
    *  عربي واضح، وإشعار الإلغاء يطلع مرة واحدة من الفائز بعد الالتزام. */
   async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
     const vendor = await this.vendorOwnerOrAdmin(vendorId, user);
-    if (!UUID_RE.test(invitationId)) throw new NotFoundException('Invitation not found');
+    if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
     const inv = await this.ds.transaction(async (tx) => {
       const row = await tx.findOne(VendorTeamInvitation, {
         where: { id: invitationId, vendorId: vendor.id },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!row) throw new NotFoundException('Invitation not found');
+      if (!row) throw new NotFoundException('الدعوة غير موجودة');
       if (row.status !== 'pending') throw this.invitationConflict(row);
       row.status = 'cancelled';
       row.respondedAt = new Date();
@@ -1464,15 +1464,15 @@ export class PeopleService {
    *  المندوب بشركة تانية يفضل 409 والدعوة معلّقة (المعاملة
    *  تتراجع كلها). */
   async respondInvitation(invitationId: string, user: AuthedUser, accept: boolean) {
-    if (!UUID_RE.test(invitationId)) throw new NotFoundException('Invitation not found');
+    if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
     // قراءة تمهيدية بلا قفل: لمعرفة النشاط والدور وتجهيز سجل
     // الشركة (للمندوب) قبل المعاملة — الحكم النهائي على الحالة
     // والملكية داخل المعاملة على الصف المقفول.
     const pre = await this.invitations.findOne({ where: { id: invitationId } });
-    if (!pre) throw new NotFoundException('Invitation not found');
+    if (!pre) throw new NotFoundException('الدعوة غير موجودة');
     if (pre.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
     const vendor = await this.vendors.findOne({ where: { id: pre.vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const company = accept && pre.role === 'courier'
       ? await this.ensureDeliveryCompanyForVendor(vendor)
       : null;
@@ -1484,7 +1484,7 @@ export class PeopleService {
         where: { id: invitationId },
         lock: { mode: 'pessimistic_write' },
       });
-      if (!inv) throw new NotFoundException('Invitation not found');
+      if (!inv) throw new NotFoundException('الدعوة غير موجودة');
       if (inv.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
       if (inv.status !== 'pending') throw this.invitationConflict(inv);
       const me = await tx.findOne(User, { where: { id: user.id } });
@@ -1603,7 +1603,7 @@ export class PeopleService {
    *  يوصل الموظف، ونسخته للشركة ما تتكررش لصاحبها الفاعل. */
   async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
-    if (!UUID_RE.test(courierId)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
     const clean = this.cleanTeamPermissions(permissions);
@@ -1635,7 +1635,7 @@ export class PeopleService {
    *  وتوصيلاته اللي فاتت تفضل في سجله وكشفه هو. */
   async removeCompanyCourier(vendorId: string, user: AuthedUser, courierId: string) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
-    if (!UUID_RE.test(courierId)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) {
       throw new NotFoundException('المندوب ده مش تابع لشركتك');
@@ -1663,9 +1663,9 @@ export class PeopleService {
    *  ومندوب الشركة كشفه الشخصي نفس الشكل بانتمائه ظاهر. القراءة:
    *  المندوب نفسه، أو مالك المنصة، أو صاحب شركته. */
   async courierStatement(courierId: string, user: AuthedUser, from: string | null, to: string | null) {
-    if (!UUID_RE.test(courierId)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
-    if (!courier) throw new NotFoundException('Courier not found');
+    if (!courier) throw new NotFoundException('المندوب غير موجود');
     const me = await this.users.findOne({ where: { id: user.id } });
     let allowed = courier.userId === user.id || me?.role === 'admin';
     if (!allowed && courier.companyId) {
@@ -1674,9 +1674,9 @@ export class PeopleService {
     }
     if (!allowed) throw new ForbiddenException('كشف المندوب له ولمالك المنصة وصاحب شركته بس');
     if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
-      throw new BadRequestException('from/to must be YYYY-MM-DD');
+      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
     }
-    if (from && to && from > to) throw new BadRequestException('from must be <= to');
+    if (from && to && from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
     const deliveries = (await this.deliveries.find({
       where: { courierId: courier.id, status: 'delivered' },
     })).filter((d) => !!d.deliveredAt);
@@ -1726,7 +1726,7 @@ export class PeopleService {
   /** كشف المندوب لنفسه (GET /couriers/me/statement). */
   async myCourierStatement(userId: string, from: string | null, to: string | null) {
     const courier = await this.couriers.findOne({ where: { userId } });
-    if (!courier) throw new NotFoundException('Courier profile not found');
+    if (!courier) throw new NotFoundException('ملف المندوب غير موجود');
     return this.courierStatement(courier.id, { id: userId } as AuthedUser, from, to);
   }
   listCouriers(status?: string) {
@@ -1756,9 +1756,9 @@ export class PeopleService {
   }
   async setCourierStatus(id: string, status: Courier['status'], adminId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Courier not found');
+    if (!c) throw new NotFoundException('المندوب غير موجود');
     // Fix round 18 (B-03): the transition matters, not just the target.
     // An unsuspend (suspended -> approved) is a RESUMPTION, not a new
     // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
@@ -1813,11 +1813,11 @@ export class PeopleService {
    *  calling setCourierStatus directly (no 409 there). */
   async suspendCourier(id: string, adminId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Courier not found');
-    if (c.status === 'suspended') throw new ConflictException('Courier already suspended');
-    if (c.status === 'pending_approval' || c.status === 'rejected') throw new ConflictException('Courier was never approved');
+    if (!c) throw new NotFoundException('المندوب غير موجود');
+    if (c.status === 'suspended') throw new ConflictException('المندوب موقوف أصلًا');
+    if (c.status === 'pending_approval' || c.status === 'rejected') throw new ConflictException('المندوب ده عمره ما اتعتمد');
     return this.setCourierStatus(id, 'suspended', adminId);
   }
   /** Fix round 18 (B-03, D-ROL-8) — resume a suspended courier. 409
@@ -1825,10 +1825,10 @@ export class PeopleService {
    *  re-sent (see setCourierStatus: suspended -> approved skips it). */
   async unsuspendCourier(id: string, adminId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Courier not found');
-    if (c.status !== 'suspended') throw new ConflictException('Courier is not suspended');
+    if (!c) throw new NotFoundException('المندوب غير موجود');
+    if (c.status !== 'suspended') throw new ConflictException('المندوب مش موقوف أصلًا');
     return this.setCourierStatus(id, 'approved', adminId);
   }
   /** Owner hard-delete of a courier (Ahmed 2026-11-28: the owner can
@@ -1843,9 +1843,9 @@ export class PeopleService {
     // كان يعتمد على إذن المسار فقط).
     await this.assertOwner(admin, 'couriers.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Courier not found');
+    if (!c) throw new NotFoundException('المندوب غير موجود');
     // R64 (D0) — الحساب المرتبط محمي؟ (حساب أحمد 01000000004
     // مسؤول توصيل — لا يُحذف سجله أبدًا).
     const linkedUser = await this.users.findOne({ where: { id: c.userId } });
@@ -1873,7 +1873,7 @@ export class PeopleService {
   }
   async setAvailability(userId: string, availability: 'available' | 'busy') {
     const c = await this.couriers.findOne({ where: { userId } });
-    if (!c) throw new NotFoundException('Courier profile not found');
+    if (!c) throw new NotFoundException('ملف المندوب غير موجود');
     // Manual toggle (courier going off duty) — never auto-healed by the
     // effective-availability read (see effectiveAvailability).
     c.availability = availability; c.availabilitySource = 'manual';
@@ -1885,9 +1885,9 @@ export class PeopleService {
    *  setAvailability (never auto-healed), audited with the admin id. */
   async setAvailabilityByCourierId(id: string, availability: 'available' | 'busy', adminId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Courier not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
-    if (!c) throw new NotFoundException('Courier not found');
+    if (!c) throw new NotFoundException('المندوب غير موجود');
     c.availability = availability; c.availabilitySource = 'manual';
     const saved = await this.couriers.save(c);
     await this.audit.save(this.audit.create({
@@ -1902,8 +1902,8 @@ export class PeopleService {
    *  and team lists so the vendor sees the nearest courier. */
   async updateLocation(userId: string, lat: number, lng: number) {
     const c = await this.couriers.findOne({ where: { userId } });
-    if (!c) throw new NotFoundException('Courier profile not found');
-    if (c.status !== 'approved') throw new ForbiddenException('Courier not approved');
+    if (!c) throw new NotFoundException('ملف المندوب غير موجود');
+    if (c.status !== 'approved') throw new ForbiddenException('المندوب لسه مش معتمد');
     c.lat = lat; c.lng = lng; c.lastLocationAt = new Date();
     const saved = await this.couriers.save(c);
     // تنبيه «المندوب قرب منك» (فكرة 8) — بعد حفظ الموقع الحي مباشرة.
@@ -2097,10 +2097,10 @@ export class PeopleService {
       const size = String((t as any)?.size ?? PeopleService.DEFAULT_TIER_SIZE).trim().slice(0, 40) || PeopleService.DEFAULT_TIER_SIZE;
       const amount = Number((t as any)?.amount);
       if (!category || !Number.isFinite(amount) || amount < 0) {
-        throw new BadRequestException('Each tier needs a category slug and a non-negative amount');
+        throw new BadRequestException('كل شريحة محتاجة قسم ومبلغ صفر أو أكتر');
       }
       if (knownSlugs.size && !knownSlugs.has(category)) {
-        throw new BadRequestException(`Unknown category slug: ${category}`);
+        throw new BadRequestException(`قسم غير معروف: ${category}`);
       }
       const key = category + '|' + size;
       if (seen.has(key)) continue;
@@ -2573,12 +2573,12 @@ export class PeopleService {
    *  rows and do not block the name. */
   private async assertPlanNameFree(nameAr: string, excludeId?: string): Promise<void> {
     const norm = (nameAr ?? '').trim().toLowerCase();
-    if (!norm) throw new BadRequestException('Plan name is required');
+    if (!norm) throw new BadRequestException('اسم الباقة إجباري');
     const plans = await this.plans.find({ where: { isActive: true } });
     const clash = plans.find((p) => p.id !== excludeId && (p.nameAr ?? '').trim().toLowerCase() === norm);
     if (clash) {
       throw new ConflictException(
-        `A subscription package named «${clash.nameAr}» already exists at ${Number(clash.priceMonthly)} EGP — use a different name, or edit that package's price instead of creating a duplicate`,
+        `في باقة اشتراك اسمها «${clash.nameAr}» بسعر ${Number(clash.priceMonthly)} جنيه أصلًا — اختر اسم تاني أو عدّل سعر الباقة الموجودة بدل ما تعمل نسخة مكررة`,
       );
     }
   }
@@ -2634,11 +2634,11 @@ export class PeopleService {
     // subscription on it, so the edit is Ahmed-alone.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Plan not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الباقة غير موجودة');
     const plan = await this.plans.findOne({ where: { id } });
-    if (!plan) throw new NotFoundException('Plan not found');
+    if (!plan) throw new NotFoundException('الباقة غير موجودة');
     if (dto.priceMonthly !== undefined && (typeof dto.priceMonthly !== 'number' || !Number.isFinite(dto.priceMonthly) || dto.priceMonthly < 0)) {
-      throw new BadRequestException('priceMonthly must be a non-negative number');
+      throw new BadRequestException('السعر الشهري لازم يكون رقمًا صفر أو أكتر');
     }
     // Finish-line DATA — renaming a package onto a live name is the
     // same duplicate the createPlan guard blocks (see
@@ -2695,14 +2695,14 @@ export class PeopleService {
   async deletePlan(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Plan not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الباقة غير موجودة');
 
     const plan = await this.plans.findOne({ where: { id } });
-    if (!plan) throw new NotFoundException('Plan not found');
+    if (!plan) throw new NotFoundException('الباقة غير موجودة');
     const refs = await this.subs.count({ where: { planId: id } });
     if (refs > 0) {
       throw new ConflictException(
-        `Plan «${plan.nameAr}» is used by ${refs} subscription(s) — move or remove those subscriptions first`,
+        `الباقة «${plan.nameAr}» مستخدمة في ${refs} اشتراك — انقل الاشتراكات دي أو شيلها الأول`,
       );
     }
     await this.plans.remove(plan);
@@ -2724,9 +2724,9 @@ export class PeopleService {
   async deleteSubscription(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.delete');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Subscription not found');
+    if (!s) throw new NotFoundException('الاشتراك غير موجود');
     const { vendorId, planId, status } = s;
     await this.ds.transaction(async (tx) => {
       await tx.getRepository(SubscriptionPayment).delete({ subscriptionId: id });
@@ -2763,10 +2763,10 @@ export class PeopleService {
   private async assertSubscriptionReader(vendorId: string, caller?: AuthedUser) {
     if (!caller) return;
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId === caller.id) return;
     const me = await this.users.findOne({ where: { id: caller.id } });
-    if (!me) throw new ForbiddenException('Not your subscription');
+    if (!me) throw new ForbiddenException('الاشتراك ده مش بتاعك');
     if (me.role === 'admin') return;
     if (me.scopeVendorId && me.scopeVendorId === vendorId) return;
     // فكرة 1 (تحقق مالي 2026-12-10): موظف النشاط صاحب payments.view
@@ -2775,7 +2775,7 @@ export class PeopleService {
     const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
     const perms = Array.isArray(teamRow?.permissions) ? teamRow.permissions : [];
     if (perms.includes('payments.view') || perms.includes('subscriptions.view')) return;
-    throw new ForbiddenException('Not your subscription');
+    throw new ForbiddenException('الاشتراك ده مش بتاعك');
   }
 
   /** Single-vendor subscription view (fix round 4, G1): the raw
@@ -2788,10 +2788,10 @@ export class PeopleService {
     // R55: guard BEFORE assertSubscriptionReader — it does a vendors
     // lookup on vendorId itself.
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // F32-VENDOR — the vendor's own subscription view is where his
     // panel reads the grace: the owner-set base grace window
     // (subscription_grace_days, default 7) was never exposed to him,
@@ -3947,9 +3947,9 @@ export class PeopleService {
    *  disagree. */
   async commissionOwedFor(vendorId: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const ctx = await this.loadSubscriptionContext([v]);
     const row = this.buildSubscriptionSummary(v, ctx, null, null);
     return {
@@ -3986,10 +3986,10 @@ export class PeopleService {
    *    subscription-only vendor, the stored % otherwise. */
   async commissionDetailFor(vendorId: string, caller?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     await this.assertSubscriptionReader(vendorId, caller);
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const model = (v as Vendor).revenueModel ?? 'subscription';
     const pct = commissionAccrues(model) ? Number(v.commissionPercent ?? 0) : 0;
     const ctx = await this.loadSubscriptionContext([v]);
@@ -4206,18 +4206,18 @@ export class PeopleService {
     // R55: vendorId is varchar on the subscription row (an unknown UUID
     // still creates the row, 201) — only the plan lookup below and the
     // v0 lookup on the new-row path cast to uuid; both are guarded.
-    if (!UUID_RE.test(planId)) throw new NotFoundException('Plan not found');
+    if (!UUID_RE.test(planId)) throw new NotFoundException('الباقة غير موجودة');
     const plan = await this.plans.findOne({ where: { id: planId } });
-    if (!plan) throw new NotFoundException('Plan not found');
+    if (!plan) throw new NotFoundException('الباقة غير موجودة');
     // Finish-line DATA (orphan subscriptions) — the vendor must exist
     // BEFORE any row is created or revived: the old code created the
     // row for ANY uuid (see the R55 comment above), and a subscription
     // whose vendorId points at no vendor survived every wipe (the
     // wipe deletes subscriptions of vendors it deletes — an already
     // orphaned row matches no vendor). 404 here, never a 201.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!vendor) throw new NotFoundException('Vendor not found');
+    if (!vendor) throw new NotFoundException('النشاط غير موجود');
     const existing = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const now = new Date();
     // R35 (D-06/D-16): endsAt is the last day of the CURRENT calendar
@@ -4270,9 +4270,9 @@ export class PeopleService {
    *  بتظهر بس بعد ضغطة «موافق» (pending_payment / وقف وافق ولسه
    *  مدفعش) — قبلها التفاصيل بس. */
   async vendorActivationView(vendorId: string, caller?: AuthedUser) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (caller) {
       const me = await this.users.findOne({ where: { id: caller.id } });
       const teamRow = await this.team.findOne({ where: { vendorId, userId: caller.id, status: 'active' } });
@@ -4395,7 +4395,7 @@ export class PeopleService {
     amountMonthly: number; commissionPercent: number; revenueModel: string;
   }, opts: { mode?: string; trialDays?: number; actorId?: string } = {}) {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const today = dayStr(new Date())!;
     const mode = opts.mode === 'trial' ? 'trial' : 'terms';
     if (mode === 'trial') {
@@ -4474,9 +4474,9 @@ export class PeopleService {
    *  الدفع + «تم الاستلام». أثناء التجربة الموافقة بتتسجل
    *  والتجربة تكمل لنهايتها. */
   async agreeVendorTerms(user: AuthedUser, vendorId: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (v.ownerId !== user.id) throw new ForbiddenException('صاحب النشاط بس هو اللي يوافق على شروطه');
     v = await this.applyDueActivationTransition(v);
     const p = normalizePendingTerms(v.pendingTerms);
@@ -4548,9 +4548,9 @@ export class PeopleService {
    *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
   async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
     await this.assertOwner(admin, 'subscriptions.manage');
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const days = Number(dto?.days);
     if (!Number.isInteger(days) || days < 1 || days > 365) {
       throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
@@ -4596,9 +4596,9 @@ export class PeopleService {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
   }) {
     await this.assertOwner(admin, 'subscriptions.manage', 'vendors.manage');
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // R1-D304: التاريخ يتحقق قبل أي انتقال/تغيير — الماضي مرفوض
     // عربيًا ولا يوقف النشاط ولا يستبدل شروطًا معلقة قائمة.
     const effectiveDate = String(dto?.effectiveDate ?? '').slice(0, 10);
@@ -4607,7 +4607,7 @@ export class PeopleService {
     v = await this.applyDueActivationTransition(v);
     const revenueModel = dto.revenueModel ?? v.revenueModel ?? 'subscription';
     if (!isRevenueModel(revenueModel)) {
-      throw new BadRequestException('revenueModel must be one of: subscription, commission, both');
+      throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
     }
     // R3-D202: مكوّن غير مرسل يفضل كما هو — الأساس الشروط
     // المعلّقة القائمة إن وجدت (آخر قصد للمالك) وإلا الحالية
@@ -4615,13 +4615,14 @@ export class PeopleService {
     // شاملة الافتراضي العام). التصفير بإرسال 0 صراحة بس.
     const pendingBase = normalizePendingTerms(v.pendingTerms);
     const summaryBase: any = pendingBase ? null : await this.subscriptionSummary(v, null, null);
+    const baseTerms = pendingBase
+      ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
+      : {
+        amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
+        commissionPercent: Number(summaryBase?.commissionPercent ?? v.commissionPercent ?? 0),
+      };
     const { amountMonthly, commissionPercent } = mergeFeeChangeTerms({
-      base: pendingBase
-        ? { amountMonthly: pendingBase.amountMonthly, commissionPercent: pendingBase.commissionPercent }
-        : {
-          amountMonthly: Number(summaryBase?.amountMonthly ?? 0),
-          commissionPercent: Number(summaryBase?.commissionPercent ?? v.commissionPercent ?? 0),
-        },
+      base: baseTerms,
       dto,
       subscriptionAccrues: subscriptionAccrues(revenueModel),
       commissionAccrues: commissionAccrues(revenueModel),
@@ -4630,6 +4631,23 @@ export class PeopleService {
     if (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
       throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
     }
+    // R4-D501: لا مكوّن مرسل أو القيم مطابقة للمعلقة/الفعالة =
+    // رفض عربي بلا أي أثر — لا pendingTerms جديدة (ولا تصفير
+    // agreedAt لمعلقة قائمة) ولا إشعار ولا وقف عند التاريخ.
+    const baseRevenueModel = pendingBase?.revenueModel ?? v.revenueModel ?? 'subscription';
+    const noopError = feeChangeNoopError({
+      base: baseTerms,
+      baseSubscriptionAccrues: subscriptionAccrues(baseRevenueModel),
+      baseCommissionAccrues: commissionAccrues(baseRevenueModel),
+      merged: { amountMonthly, commissionPercent },
+      explicit: {
+        amountMonthly: dto.amountMonthly,
+        commissionPercent: dto.commissionPercent,
+        revenueModelSent: dto.revenueModel !== undefined
+          && dto.revenueModel !== null && String(dto.revenueModel).trim() !== '',
+      },
+    });
+    if (noopError) throw new BadRequestException(noopError);
     const p: PendingTerms = {
       kind: 'fee_change', amountMonthly, commissionPercent, revenueModel,
       effectiveDate, agreedAt: null, paidConfirmedAt: null,
@@ -4723,15 +4741,15 @@ export class PeopleService {
    *  تُستدعى من إنشاء منتج/إعلان/مورد وطلبات العملاء وتأكيد
    *  الدفع. المالك مستثنى عند المستدعي. */
   async assertVendorActivated(vendorId: string): Promise<void> {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     let v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     v = await this.applyDueActivationTransition(v);
     const today = dayStr(new Date())!;
     if (activationPowersOn(v.activationState, v.trialEndsAt, today, v.status)) return;
     // R3-D133: الموقوف صلاحياته مقفولة فعلًا — بنفس عقد 400
-    // القائم «Vendor is suspended» في مسارات الطلب/المنتج.
-    if (v.status === 'suspended') throw new BadRequestException('Vendor is suspended');
+    // القائم في مسارات الطلب/المنتج (R4-D502: الرسالة عربية).
+    if (v.status === 'suspended') throw new BadRequestException('النشاط موقوف مؤقتًا — صلاحيات التاجر واقفة دلوقتي');
     if (v.status === 'rejected') {
       throw new ForbiddenException(`نشاط «${v.nameAr}» مرفوض — مفيش صلاحيات تاجر لنشاط مرفوض.`);
     }
@@ -4804,19 +4822,19 @@ export class PeopleService {
     // the check).
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Subscription not found');
+    if (!s) throw new NotFoundException('الاشتراك غير موجود');
     // R45 (owner-options G3-1): a cancelled (terminated) subscription
     // takes no more payments — the owner creates a NEW subscription
     // instead of reviving a terminated one.
-    if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
+    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
     const method = opts.method ?? 'cash';
     if (!['cash', 'wallet', 'instapay', 'bank_transfer'].includes(method)) {
-      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     const planPrice = Number(plan?.priceMonthly ?? 0);
     const now = new Date();
@@ -4848,13 +4866,13 @@ export class PeopleService {
       explicit = true;
       const months = [...new Set(opts.periods.map((p) => String(p).trim()))];
       for (const mm of months) {
-        if (!/^\d{4}-\d{2}$/.test(mm)) throw new BadRequestException(`Bad period: ${mm} (expected YYYY-MM)`);
-        if (firstMonth && mm < firstMonth) throw new BadRequestException(`Period ${mm} predates the subscription (starts ${firstMonth})`);
-        if (mm > shiftMonthKey(curMonth, 11)) throw new BadRequestException(`Period ${mm} is too far in the future`);
+        if (!/^\d{4}-\d{2}$/.test(mm)) throw new BadRequestException(`فترة غير صحيحة: ${mm} (المطلوب بصيغة YYYY-MM)`);
+        if (firstMonth && mm < firstMonth) throw new BadRequestException(`الفترة ${mm} قبل بداية الاشتراك (بيبدأ ${firstMonth})`);
+        if (mm > shiftMonthKey(curMonth, 11)) throw new BadRequestException(`الفترة ${mm} بعيدة أوي في المستقبل`);
       }
       const alreadyPaid = months.filter((mm) => paidSet.has(mm));
       if (alreadyPaid.length) {
-        throw new ConflictException(`Month(s) already paid: ${alreadyPaid.join(', ')} — nothing was recorded`);
+        throw new ConflictException(`الشهور دي مدفوعة أصلًا: ${alreadyPaid.join('، ')} — ما اتسجلش حاجة`);
       }
       months.sort();
       settled = months.map((mm) => {
@@ -4864,7 +4882,7 @@ export class PeopleService {
     } else {
       const count = opts.months ?? 1;
       if (!Number.isInteger(count) || count < 1 || count > 24) {
-        throw new BadRequestException('months must be an integer between 1 and 24');
+        throw new BadRequestException('عدد الشهور لازم يكون عددًا صحيحًا بين 1 و24');
       }
       const existingEnd = await this.currentPaidUntil(s.vendorId, s);
       const base = rollingWindowStart(existingEnd, now);
@@ -4878,8 +4896,8 @@ export class PeopleService {
     const totalAmount = settled.reduce((a, r) => a + r.amount, 0);
     if (opts.amount !== undefined && Math.abs(Number(opts.amount) - totalAmount) > 0.009) {
       throw new BadRequestException(
-        `amount ${opts.amount} does not match the settled months' total ${totalAmount} ` +
-        `(${settled.map((r) => `${r.month}: ${r.amount}`).join(', ')}). Pass months instead of a custom amount, or the exact total.`,
+        `المبلغ ${opts.amount} مش مطابق لمجموع الشهور المسددة ${totalAmount} ` +
+        `(${settled.map((r) => `${r.month}: ${r.amount}`).join('، ')}). ابعت الشهور بدل مبلغ مخصص، أو ابعت المجموع بالضبط.`,
       );
     }
     // Race guard: a ledger row for the same window may have landed
@@ -5051,16 +5069,16 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     const method = dto?.method ?? 'cash';
     if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
-      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Subscription not found');
+    if (!s) throw new NotFoundException('الاشتراك غير موجود');
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     const amountMonthly = Number(plan?.priceMonthly ?? 0);
     if (!amountMonthly || amountMonthly <= 0) {
-      throw new BadRequestException('This subscription has no monthly amount to record a payment for');
+      throw new BadRequestException('الاشتراك ده ملوش مبلغ شهري يتسجل له دفع');
     }
     // A month already paid in the ledger cannot be paid twice — the
     // confirm path checks the same condition (see below).
@@ -5068,7 +5086,7 @@ export class PeopleService {
       where: { vendorId: s.vendorId },
     })).filter((p) => p.kind === 'subscription').map((p) => this.monthOf(new Date(p.paidAt))));
     if (paidMonths.has(this.monthOf(new Date()))) {
-      throw new ConflictException('This month is already paid for this vendor');
+      throw new ConflictException('الشهر ده مدفوع للنشاط ده أصلًا');
     }
     return this.finalizeSubscriptionPayment(s, {
       method, admin, auditAction: 'subscription.paid',
@@ -5091,12 +5109,12 @@ export class PeopleService {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
-    if (!amount || amount <= 0) throw new BadRequestException('Amount must be > 0');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
+    if (!amount || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
-    if (!allowed.includes(method)) throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+    if (!allowed.includes(method)) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     // R65 — cap the recorded payment at what the vendor actually
     // owes: recording more than the accrued commission would invent
     // a negative debt (the summary floors owed at 0, so the surplus
@@ -5106,7 +5124,7 @@ export class PeopleService {
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = Number((summary as any).commissionOwed ?? 0);
     if (amount > owed + 0.009) {
-      throw new BadRequestException(`Amount ${amount} exceeds the commission owed (${owed})`);
+      throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
     const paidAt = new Date();
     // R18: the commission payment ALSO goes to the ledger (it used to
@@ -5283,16 +5301,16 @@ export class PeopleService {
 
   /** قائمة كشوف عمولة تاجر (الأحدث أولًا) — المالك أو صاحب النشاط. */
   async listCommissionStatements(user: AuthedUser, vendorId: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
       // فكرة 1: موظف payments.view يقرأ كشوف عمولة نشاطه (إشعاراتها
       // بتوصله أصلًا) — نفس قاعدة دفتر الاشتراك.
       const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } });
       const perms = Array.isArray(teamRow?.permissions) ? teamRow.permissions : [];
       if (!perms.includes('payments.view') && !perms.includes('subscriptions.view')) {
-        throw new ForbiddenException('Not your vendor');
+        throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
     return this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
@@ -5313,9 +5331,9 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     const userId = typeof dto?.userId === 'string' ? dto.userId.trim() : '';
     if (userId) {
-      if (!UUID_RE.test(userId)) throw new BadRequestException('userId must be a user id');
+      if (!UUID_RE.test(userId)) throw new BadRequestException('معرّف المستخدم غير صحيح');
       const u = await this.users.findOne({ where: { id: userId } });
-      if (!u) throw new BadRequestException('User not found');
+      if (!u) throw new BadRequestException('المستخدم غير موجود');
     }
     const row = await this.config.findOne({ where: { key: PeopleService.COMMISSION_DELEGATE_KEY } });
     const value = userId ? { userId } : {};
@@ -5655,15 +5673,15 @@ export class PeopleService {
   }
   private async submitSubscriptionReceiptLocked(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
     if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
-      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     const s = await this.vendorSubscription(vendorId);
     // تدفق التفعيل/الرسوم: المبلغ المطلوب هو مبلغ الشروط المعلّقة
@@ -5673,21 +5691,21 @@ export class PeopleService {
     const amountMonthly = pendingTerms && pendingTerms.amountMonthly > 0
       ? pendingTerms.amountMonthly : planAmount;
     if (!s && !(pendingTerms && pendingTerms.amountMonthly > 0)) {
-      throw new BadRequestException('This vendor has no subscription to pay for');
+      throw new BadRequestException('النشاط ده ملوش اشتراك يتدفع');
     }
     if (!amountMonthly || amountMonthly <= 0) {
-      throw new BadRequestException('This subscription has no monthly amount to pay');
+      throw new BadRequestException('الاشتراك ده ملوش مبلغ شهري يتدفع');
     }
     const amount = Number(dto?.amount);
     if (!Number.isFinite(amount) || Math.abs(amount - amountMonthly) > 0.005) {
-      throw new BadRequestException(`Amount must equal the monthly subscription (${amountMonthly})`);
+      throw new BadRequestException(`المبلغ لازم يساوي الاشتراك الشهري (${amountMonthly} جنيه)`);
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
     // من الاتنين يكفي لغير الكاش.
     const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
-      throw new BadRequestException('A receipt number or a receipt photo is required for wallet / InstaPay / bank transfer');
+      throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
     if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptPending);
@@ -5737,35 +5755,35 @@ export class PeopleService {
   }
   private async submitCommissionReceiptLocked(user: AuthedUser, vendorId: string, dto: SubmitSubscriptionReceiptDto) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const method = String(dto?.method ?? '');
     if (!SUBSCRIPTION_PAYMENT_METHODS.includes(method as any)) {
-      throw new BadRequestException('Method must be one of: cash, wallet, instapay, bank_transfer');
+      throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     // R65 — only a vendor whose model accrues commission can owe any.
     if (!commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) {
-      throw new BadRequestException('This vendor is subscription-only — no commission accrues to pay');
+      throw new BadRequestException('النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع');
     }
     const amount = Number(dto?.amount);
     if (!Number.isFinite(amount) || amount <= 0) {
-      throw new BadRequestException('Amount must be > 0');
+      throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     }
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = Number((summary as any).commissionOwed ?? 0);
     if (amount > owed + 0.009) {
-      throw new BadRequestException(`Amount ${amount} exceeds the commission owed (${owed})`);
+      throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
     // من الاتنين يكفي لغير الكاش.
     const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
-      throw new BadRequestException('A receipt number or a receipt photo is required for wallet / InstaPay / bank transfer');
+      throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
     if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.commissionReceiptPending);
@@ -5842,11 +5860,11 @@ export class PeopleService {
   /** دفع المستحقات: إيصالات تاجر واحد (معلّق/مؤكد/مرفوض) — يراها
    *  التاجر نفسه أو المالك؛ تاجر آخر 403. */
   async vendorReceipts(user: AuthedUser, vendorId: string) {
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     if (user.role !== 'admin' && v.ownerId !== user.id) {
-      throw new ForbiddenException('Not your vendor');
+      throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     const rows = await this.subReceipts.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
     return rows.map((r) => ({ ...r, vendorName: v.nameAr }));
@@ -5898,16 +5916,16 @@ export class PeopleService {
     // The route guard (`subscriptions.manage`) is grantable to staff.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Subscription receipt not found');
+    if (!r) throw new NotFoundException('إيصال الاشتراك غير موجود');
     if (r.status !== 'pending') {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
     }
     if ((r as SubscriptionPaymentReceipt).kind === 'commission') {
       const v = await this.vendors.findOne({ where: { id: r.vendorId } });
-      if (!v) throw new NotFoundException('Vendor not found');
+      if (!v) throw new NotFoundException('النشاط غير موجود');
       const summary = await this.subscriptionSummary(v, null, null);
       const owed = Number((summary as any).commissionOwed ?? 0);
       if (Number(r.amount) > owed + 0.009) {
@@ -5934,7 +5952,7 @@ export class PeopleService {
           .filter((p) => p.kind === 'commission' && new Date(p.paidAt) >= new Date(r.createdAt))
           .reduce((a, p) => a + Number(p.amount), 0);
         if (Number(r.amount) > paidSinceSubmit + 0.009) {
-          throw new ConflictException(`Receipt amount ${Number(r.amount)} exceeds the commission owed (${owed}) — part of it may have been paid already`);
+          throw new ConflictException(`مبلغ الإيصال ${Number(r.amount)} أكبر من العمولة المستحقة (${owed}) — يمكن جزء منها اتدفع أصلًا`);
         }
         await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
         // Revenue-followup-2 W2 (audit guidance) — this confirm moves
@@ -6022,7 +6040,7 @@ export class PeopleService {
     const s = r.subscriptionId
       ? await this.subs.findOne({ where: { id: r.subscriptionId } })
       : await this.vendorSubscription(r.vendorId).then((x: any) => (x ? this.subs.findOne({ where: { id: x.id } }) : null));
-    if (!s) throw new NotFoundException('Subscription not found');
+    if (!s) throw new NotFoundException('الاشتراك غير موجود');
     // تدفق التفعيل/الرسوم: إيصال بمبلغ الشروط المعلّقة يطبّقها قبل
     // كتابة الدفتر عشان المبلغ المسجل يكون الجديد؛ ورسوم مستقبلية
     // مدفوعة بدري شهرها يبتدي من تاريخ التنفيذ، والقديم شغال لحدّه.
@@ -6070,9 +6088,9 @@ export class PeopleService {
     // `subscriptions.manage` is grantable to staff).
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription receipt not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('إيصال الاشتراك غير موجود');
     const r = await this.subReceipts.findOne({ where: { id } });
-    if (!r) throw new NotFoundException('Subscription receipt not found');
+    if (!r) throw new NotFoundException('إيصال الاشتراك غير موجود');
     if (r.status !== 'pending') {
       throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptDecided(
         r.status === 'confirmed' ? 'مؤكد' : 'مرفوض'));
@@ -6106,9 +6124,9 @@ export class PeopleService {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     // Fix round 6, I2 — a business the owner switched OFF with the
     // activation toggle stays off: reactivation clears the payment
     // blocks, but only the toggle (or an approval) turns it back on.
@@ -6184,12 +6202,12 @@ export class PeopleService {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Subscription not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
-    if (!s) throw new NotFoundException('Subscription not found');
-    if (s.status === 'cancelled') throw new ConflictException('This subscription was cancelled — create a new subscription instead');
+    if (!s) throw new NotFoundException('الاشتراك غير موجود');
+    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
     if (!Number.isInteger(days) || days < 1 || days > 60) {
-      throw new BadRequestException('days must be an integer between 1 and 60');
+      throw new BadRequestException('عدد الأيام لازم يكون عددًا صحيحًا بين 1 و60');
     }
     const base = s.graceUntil ? new Date(s.graceUntil) : new Date(s.endsAt);
     base.setDate(base.getDate() + days);
@@ -6227,7 +6245,7 @@ export class PeopleService {
     // directly with actorId null and bypasses this check.)
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
   }
   /** R45 (owner-options G3-1) — CANCEL / TERMINATE a subscription.
@@ -6242,15 +6260,15 @@ export class PeopleService {
   async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const s = await this.vendorSubscription(vendorId);
-    if (!s) throw new NotFoundException('Subscription not found');
-    if (s.status === 'cancelled') throw new ConflictException('Subscription already cancelled');
+    if (!s) throw new NotFoundException('الاشتراك غير موجود');
+    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ملغي أصلًا');
     const today = dayStr(new Date())!;
     const row = await this.subs.findOne({ where: { id: s.id } });
-    if (!row) throw new NotFoundException('Subscription not found');
+    if (!row) throw new NotFoundException('الاشتراك غير موجود');
     row.status = 'cancelled'; row.endsAt = today; row.graceUntil = null;
     await this.subs.save(row);
     await this.audit.save(this.audit.create({
@@ -6268,7 +6286,7 @@ export class PeopleService {
    *  so they can never diverge. `actorId` is null for the system job.
    *  The vendor AND every active admin are notified. */
   async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {    const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);
     if (s) { s.status = 'suspended'; await this.subs.save(s); }
@@ -6296,9 +6314,9 @@ export class PeopleService {
    *  bumped a local counter and never reached the vendor. */
   async sendDueReminder(vendorId: string, opts: { force?: boolean; actorId?: string | null } = {}) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(vendorId)) throw new NotFoundException('Vendor not found');
+    if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
-    if (!v) throw new NotFoundException('Vendor not found');
+    if (!v) throw new NotFoundException('النشاط غير موجود');
     const sub = await this.subs.findOne({ where: { vendorId }, order: { createdAt: 'DESC' } });
     if (!sub) return { sent: false, reason: 'no_subscription', vendorId };
     // R65 — a commission-only vendor gets no subscription reminders
@@ -6751,7 +6769,7 @@ export class PeopleService {
     let before: Date | null = null;
     if (q.before !== undefined && q.before !== '') {
       const d = new Date(q.before);
-      if (Number.isNaN(d.getTime())) throw new BadRequestException('before must be an ISO-8601 timestamp');
+      if (Number.isNaN(d.getTime())) throw new BadRequestException('وقت «قبل» لازم يكون بصيغة ISO-8601');
       before = d;
     }
     const term = (q.qtext ?? '').trim();
@@ -6801,9 +6819,9 @@ export class PeopleService {
   }
   async markRead(userId: string, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Notification not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الإشعار غير موجود');
     const n = await this.notifications.findOne({ where: { id, userId } });
-    if (!n) throw new NotFoundException('Notification not found');
+    if (!n) throw new NotFoundException('الإشعار غير موجود');
     n.isRead = true; return this.notifications.save(n);
   }
   /** R35 (S11-D-09) — the bell's "mark all as read" button called POST
@@ -6817,9 +6835,9 @@ export class PeopleService {
    *  a 404, never a delete). */
   async deleteNotification(userId: string, id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
-    if (!UUID_RE.test(id)) throw new NotFoundException('Notification not found');
+    if (!UUID_RE.test(id)) throw new NotFoundException('الإشعار غير موجود');
     const n = await this.notifications.findOne({ where: { id, userId } });
-    if (!n) throw new NotFoundException('Notification not found');
+    if (!n) throw new NotFoundException('الإشعار غير موجود');
     await this.notifications.remove(n);
     return { deleted: true };
   }
@@ -6924,7 +6942,7 @@ export class CouriersController {
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.manage')
   @Patch(':id/availability') setAvailabilityById(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body('availability') a: 'available' | 'busy') {
-    if (a !== 'available' && a !== 'busy') throw new BadRequestException('availability must be available or busy');
+    if (a !== 'available' && a !== 'busy') throw new BadRequestException('حالة التوفر لازم تكون متاح أو مشغول');
     return this.svc.setAvailabilityByCourierId(id, a, u.id);
   }
   /** F16 — owner sets/changes the courier's company (affiliation).

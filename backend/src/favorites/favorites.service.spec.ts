@@ -78,19 +78,19 @@ describe('FavoritesService (F32 discovery)', () => {
 
   it('pin an unknown vendor/product 404s; bad targetType 400s', async () => {
     await expect(svc.pin('cust-1', { targetType: 'vendor', targetId: 'nope' }, CALLER))
-      .rejects.toThrow('Vendor not found');
+      .rejects.toThrow('النشاط غير موجود');
     await expect(svc.pin('cust-1', { targetType: 'product', targetId: 'nope' }, CALLER))
-      .rejects.toThrow('Product not found');
+      .rejects.toThrow('المنتج غير موجود');
     await expect(svc.pin('cust-1', { targetType: 'order' as any, targetId: 'x' }, CALLER))
-      .rejects.toThrow('targetType must be vendor or product');
-    await expect(svc.unpin('cust-1', 'order', 'x')).rejects.toThrow('targetType must be vendor or product');
+      .rejects.toThrow('نوع الهدف لازم يكون نشاط أو منتج');
+    await expect(svc.unpin('cust-1', 'order', 'x')).rejects.toThrow('نوع الهدف لازم يكون نشاط أو منتج');
   });
 
   it('a pending vendor CAN be pinned (surfaces once approved); its product cannot (404, same as getProduct)', async () => {
     const r = await svc.pin('cust-1', { targetType: 'vendor', targetId: 'v-pending' }, CALLER);
     expect(r.pinned).toBe(true);
     await expect(svc.pin('cust-1', { targetType: 'product', targetId: 'p-pending' }, CALLER))
-      .rejects.toThrow('Product not found');
+      .rejects.toThrow('المنتج غير موجود');
     // ...unless the caller is the platform owner.
     const ok = await svc.pin('admin-1', { targetType: 'product', targetId: 'p-pending' }, ADMIN);
     expect(ok.pinned).toBe(true);

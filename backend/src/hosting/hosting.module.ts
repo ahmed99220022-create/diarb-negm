@@ -104,12 +104,12 @@ export class HostingService {
   }
   private async assertCanView(user: AuthedUser): Promise<void> {
     if (!(await this.canView(user))) {
-      throw new ForbiddenException('Missing permission(s): hosting.view (role: ' + user.role + ')');
+      throw new ForbiddenException('ماعندكش صلاحية عرض الاستضافة (الصلاحية المطلوبة: hosting.view) — دورك: ' + user.role + ')');
     }
   }
   private async assertCanPay(user: AuthedUser): Promise<void> {
     if (!(await this.canPay(user))) {
-      throw new ForbiddenException('Missing permission(s): hosting.pay (role: ' + user.role + ')');
+      throw new ForbiddenException('ماعندكش صلاحية دفع الاستضافة (الصلاحية المطلوبة: hosting.pay) — دورك: ' + user.role + ')');
     }
   }
   private async log(actorId: string, action: string, resourceId: string, details: Record<string, unknown> = {}) {
@@ -267,18 +267,18 @@ export class HostingService {
   async requestSwitch(user: AuthedUser, dto: SwitchRequestDto) {
     await this.assertCanPay(user);
     if (!isKnownHostingProvider(dto.provider)) {
-      throw new BadRequestException('provider must be one of: railway, render, zeabur');
+      throw new BadRequestException('مزوّد الاستضافة لازم يكون واحدًا من المزوّدين المعروفين');
     }
     const baseUrl = normalizeBackendBaseUrl(dto.newBaseUrl);
     if (!baseUrl) {
-      throw new BadRequestException('newBaseUrl must be a public http(s) URL with no path, query or credentials');
+      throw new BadRequestException('رابط الخادم الجديد لازم يكون رابطًا عامًا من غير مسار أو بيانات دخول');
     }
     // فحص الصحة قبل أي تسجيل: الرابط الجديد لازم يرد /health سليمًا.
     const health = await this.checkHealth(baseUrl);
     if (!health.ok) {
       throw new BadRequestException({
         error: 'NEW_BACKEND_HEALTH_CHECK_FAILED',
-        message: `New backend did not answer /health: ${health.reason}`,
+        message: `الخادم الجديد ما ردّش على فحص الصحة: ${health.reason}`,
       });
     }
     const requestedAt = new Date().toISOString();

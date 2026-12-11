@@ -432,7 +432,7 @@ export class MailerService {
 
     if (process.env.NODE_ENV === 'production') {
       throw new ServiceUnavailableException(
-        'Email service is not configured (GMAIL_REFRESH_TOKEN or MAIL_HOST) — cannot send activation email',
+        'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
       );
     }
 

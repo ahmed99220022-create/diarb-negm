@@ -391,7 +391,7 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
     expect(del.status).toBe(200);
     const cancel = await req('POST', `/orders/${order.id}/cancel`, c.token, { reason: 'too late' });
     expect(cancel.status).toBe(400);
-    expect(JSON.stringify(cancel.body)).toMatch(/delivered/);
+    expect(JSON.stringify(cancel.body)).toMatch(/الطلب حالته «delivered» أصلًا/);
     // defective product -> exchange path exists on a delivered order
     const items = await get(`/orders/${order.id}`, c.token);
     const itemId = (items.body.items as any[])[0].id as string;
