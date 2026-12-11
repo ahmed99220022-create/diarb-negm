@@ -317,6 +317,22 @@ export class AdminService {
    *  unique index (500). Now: owner-only (DB role), duplicate name
    *  is a clean 409, the permissions map form is accepted, and the
    *  creation is audit-logged. */
+  /** منح/سحب صلاحية النسخ الاحتياطي (admin.backup) عبر دور — حدث
+   *  تدقيق باسمه فوق حدث الدور العام، بلا أي بيانات مستخدمين. */
+  private async auditBackupPermissionChange(
+    admin: AuthedUser, before: string[], after: string[],
+    roleId: string, userId: string | null,
+  ): Promise<void> {
+    const had = before.includes('admin.backup');
+    const has = after.includes('admin.backup');
+    if (had === has) return;
+    await this.audit.save(this.audit.create({
+      actorId: admin.id,
+      action: has ? 'backup.permission_granted' : 'backup.permission_revoked',
+      resourceType: 'platform_backup', resourceId: undefined,
+      details: { roleId, userId },
+    }));
+  }
   async createRole(dto: RoleDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.roles');
     const name = (dto.name ?? '').trim();
@@ -331,6 +347,7 @@ export class AdminService {
       actorId: admin.id, action: 'role.created', resourceType: 'role',
       resourceId: saved.id, resourceName: name, details: { permissions },
     }));
+    await this.auditBackupPermissionChange(admin, [], permissions, saved.id, null);
     return this.presentRole(saved);
   }
   async updateRole(id: string, dto: Partial<RoleDto>, admin: AuthedUser) {
@@ -339,6 +356,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('Role not found');
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('Role not found');
+    const permsBefore = [...(r.permissions ?? [])];
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
       if (!name) throw new BadRequestException('Role name is required');
@@ -365,6 +383,7 @@ export class AdminService {
       actorId: admin.id, action: 'role.updated', resourceType: 'role',
       resourceId: id, resourceName: saved.name, details: { permissions: saved.permissions },
     }));
+    await this.auditBackupPermissionChange(admin, permsBefore, saved.permissions ?? [], id, null);
     return this.presentRole(saved);
   }
   /** Fix round 15 follow-up (B15-6) — delete was owner-only in the
@@ -435,6 +454,7 @@ export class AdminService {
       const scope = await this.ds.getRepository(Vendor).findOne({ where: { id: dto.scopeVendorId } });
       if (!scope) throw new NotFoundException('Scope vendor not found');
     }
+    const prevRole = u.customRoleId ? await this.resolveRole(u.customRoleId) : null;
     // Explicit null (not undefined): revoking must CLEAR the column.
     // `?? undefined` used to leave the old role in place on revoke.
     u.customRoleId = role ? role.id : null;
@@ -446,6 +466,21 @@ export class AdminService {
       resourceType: 'user',
       resourceId: userId, details: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: dto.scopeVendorId },
     }));
+    // النسخ الاحتياطي: إسناد/سحب دور يحمل admin.backup حدث منح/سحب
+    // للصلاحية نفسها يُدقَّق باسمه (backup.permission_granted/_revoked).
+    if (role && (role.permissions ?? []).includes('admin.backup')) {
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'backup.permission_granted',
+        resourceType: 'platform_backup', resourceId: undefined,
+        details: { roleId: role.id, userId },
+      }));
+    } else if (prevRole && (prevRole.permissions ?? []).includes('admin.backup')) {
+      await this.audit.save(this.audit.create({
+        actorId: admin.id, action: 'backup.permission_revoked',
+        resourceType: 'platform_backup', resourceId: undefined,
+        details: { roleId: prevRole.id, userId, via: 'role-unassigned' },
+      }));
+    }
     // FINISH-LINE (notifications-audit): granting/revoking a staff
     // role was audit-log-only — the employee never learned his powers
     // changed (or were taken away).

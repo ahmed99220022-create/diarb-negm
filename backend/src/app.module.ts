@@ -26,6 +26,7 @@ import { UploadsModule } from './uploads/uploads.module';
 import { FinanceModule } from './finance/finance.module';
 import { HostingModule } from './hosting/hosting.module';
 import { RecurringModule } from './recurring/recurring.module';
+import { BackupModule } from './backup/backup.module';
 /** R56-F2b: identify the running build in /health. Railway injects
  *  RAILWAY_GIT_COMMIT_SHA on GitHub-triggered deploys and always
  *  RAILWAY_DEPLOYMENT_ID (docs.railway.com/variables/reference);
@@ -145,6 +146,7 @@ export class HealthController {
     FinanceModule,
     HostingModule,
     RecurringModule,
+    BackupModule,
   ],
   controllers: [HealthController],
 })

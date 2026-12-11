@@ -165,6 +165,11 @@ export const ADMIN_PERMISSIONS = [
   // deletes (company tasks, user reports). Same owner-only rule as
   // the F6 family: the service re-checks the DB role (assertOwner).
   'admin.reset', 'admin.seed_demo', 'admin.storage',
+  // النسخة الاحتياطية الكاملة (أحمد 2026-12-11): صلاحية واحدة ممنوحة
+  // صراحةً تشمل الإنشاء/القائمة/التنزيل/الحذف — الممنوح ينزّل قاعدة
+  // كاملة ويحذف نسخ المالك (الافتراضي الموثق حتى يقرر أحمد فصل الحذف
+  // أو منع المنح). admin.* فلا تصلها فرق التجار أبدًا.
+  'admin.backup',
   'company_tasks.delete', 'user_reports.delete',
 ];
 

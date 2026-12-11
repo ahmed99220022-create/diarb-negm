@@ -18,6 +18,7 @@ import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
+import { BackupService } from './backup/backup.service';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -619,6 +620,12 @@ async function bootstrap() {
     // العميل الصريح في كل مرة).
     const recurring = app.get(RecurringService);
     sched.registerIntervalTask('generate-recurring-drafts', () => recurring.sweep(), 15 * 60 * 1000);
+    // النسخة الاحتياطية الليلية (أحمد 2026-12-11): فحص كل دقيقة
+    // بتوقيت القاهرة على المؤقّت نفسه — ذاتي التعويض، ومغلق تمامًا
+    // حتى PLATFORM_BACKUP_ENABLED=true بعد بوابات RLS. أول تشغيل
+    // عند الإقلاع يحصد أي صف running عالق من انهيار سابق.
+    const backupSvc = app.get(BackupService);
+    sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000);
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + 24h interval)');
   } catch (e) {
