@@ -1,0 +1,282 @@
+name: CI heavy suites
+
+# Heavy test suites on GitHub-hosted runners (free for this public repo)
+# so local machines are not the bottleneck. Triggers are deliberately
+# narrow: manual dispatch, plus pushes to ci-github-actions (the
+# full-gate branch) and to explicit verification branches ci-verify-*
+# only — never main or fix branches automatically. Widening to main
+# pushes is a later coordinator decision.
+# NOTE: GitHub only registers workflow_dispatch from the default branch,
+# so until this file lands on main the working triggers are pushes:
+# full gate = push ci-github-actions carrying the commit under test;
+# partial gate = push a ci-verify-* branch carrying the commit under
+# test + these CI files + .github/ci/only-e2e-suites.txt (see
+# resolve-only-suites.sh; that file is never merged). After this file
+# lands on main, dispatch can target any ref with only_e2e_suite.
+on:
+  workflow_dispatch:
+    inputs:
+      run_python_full:
+        description: "Also run Python FULL (backend/test-e2e.py). NOTE: on Cairo day >= 8 it is expected to fail at R14 (seeded vendors suspended by the daily job rule) — known pre-existing behavior, not a CI defect."
+        type: boolean
+        default: false
+      only_e2e_suite:
+        description: "PARTIAL gate: run only these Jest e2e suites, comma-separated (e.g. receipt-antifraud,vendor-activation). security-finish forced last. Empty = all discovered suites, sharded (full gate). A partial run is never a full gate."
+        type: string
+        default: ""
+  push:
+    branches: [ci-github-actions, "ci-verify-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Fake CI-only values. Never put real credentials here.
+  # NOTE: DATABASE_URL/E2E_DB_URL are deliberately NOT set here or at
+  # job/step level. run-e2e.sh derives them from DB_HOST/DB_PORT/
+  # DB_USER + the fake password below and passes them only to the jest
+  # e2e process (cross-process cases skip without them); the backend
+  # must never see DATABASE_URL (it would switch to hosted-Postgres
+  # SSL mode against the job's plain local Postgres service).
+  OWNER_PASSWORD: ci-fake-owner-password
+  SEED_DEFAULT_PASSWORD: ci-fake-seed-password
+  JWT_SECRET: ci-fake-jwt-secret-not-real
+  DB_PASSWORD: ci-fake-pg-password
+  PGPASSWORD: ci-fake-pg-password
+  LEGACY_EMAIL: legacy-ci@example.com
+  LEGACY_PASSWORD: ci-fake-legacy-password
+  SUPABASE_SERVICE_ROLE_KEY: aaa.bbb.ccc
+  VAPID_SUBJECT: mailto:ci@example.com
+  API_PORT: "3000"
+  FAKE_STORAGE_PORT: "3865"
+  DB_HOST: 127.0.0.1
+  DB_PORT: "5432"
+  DB_USER: diarbnegm
+  CI_LOG_DIR: /tmp/dn-ci-logs
+
+jobs:
+  unit:
+    name: Unit (jest, backend/src)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Typecheck + build
+        run: npm run build
+      - name: Unit tests
+        run: >-
+          NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=4096'
+          npx jest --maxWorkers=2 2>&1 | tee /tmp/unit.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Unit"
+            echo '```'
+            grep -E '^(Test Suites|Tests):' /tmp/unit.log || echo "no jest summary found"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  frontend:
+    name: Frontend script blocks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Inline script blocks syntax (frontend/index.html)
+        run: python3 .github/ci/check-frontend-blocks.py frontend/index.html
+      - name: Service worker syntax
+        run: node --check frontend/sw.js
+
+  e2e:
+    name: Jest e2e shard ${{ matrix.shard }}/16
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+      - name: Install + build backend
+        working-directory: backend
+        run: |
+          npm ci
+          npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          node -e "const k=require('web-push').generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey);console.log('VAPID_PRIVATE_KEY='+k.privateKey)" >> "$GITHUB_ENV"
+      - name: Resolve partial suite list (empty = full gate)
+        env:
+          ONLY_SUITE_INPUT: ${{ inputs.only_e2e_suite }}
+        run: |
+          resolved="$(bash .github/ci/resolve-only-suites.sh "${{ github.ref_name }}" "${{ github.event_name }}")"
+          echo "ONLY_SUITE=$resolved" >> "$GITHUB_ENV"
+          if [ -n "$resolved" ]; then
+            echo "PARTIAL RUN (only_e2e_suite=$resolved) — تشغيل جزئي، ليس بوابة كاملة"
+          else
+            echo "FULL RUN: all discovered e2e suites, sharded"
+          fi
+      - name: Run e2e shard (fresh DB per suite, security-finish last)
+        run: |
+          # Partial mode: only shard 0 runs the requested suites; the
+          # other shards skip explicitly and the summary labels the
+          # whole run PARTIAL (never a full gate).
+          if [ -n "${ONLY_SUITE:-}" ] && [ "${{ matrix.shard }}" != "0" ]; then
+            echo "PARTIAL: skipping shard ${{ matrix.shard }} (partial mode, shard 0 only)"
+            exit 0
+          fi
+          bash .github/ci/run-e2e.sh ${{ matrix.shard }} 16
+      - name: Upload e2e logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs-shard${{ matrix.shard }}
+          path: /tmp/dn-ci-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Sequential aggregator (not a test job): verifies the 16 shards together
+  # covered every discovered suite exactly once in assigned and in
+  # results, in its own shard and run order (security-finish once/last
+  # incl. last result row; expected count derived from discovery at
+  # this SHA, never hard-coded) and sums the per-suite TSV rows.
+  # 18 jobs run in parallel on push (unit + frontend + 16 e2e), 19 with
+  # Python FULL; with this summary the workflow total is 20 jobs max.
+  # 16 shards = max useful parallelism
+  # measured on run 48644989120 (per-shard setup 32-48s; slowest suite
+  # recurring-orders 156.6s floors any shard containing it).
+  summary:
+    name: E2e summary (coverage + totals)
+    needs: [e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download e2e shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-logs-shard*
+          path: summary-input
+          merge-multiple: true
+      - name: Resolve partial suite list (empty = full gate)
+        env:
+          ONLY_SUITE_INPUT: ${{ inputs.only_e2e_suite }}
+        run: |
+          resolved="$(bash .github/ci/resolve-only-suites.sh "${{ github.ref_name }}" "${{ github.event_name }}")"
+          echo "ONLY_SUITE=$resolved" >> "$GITHUB_ENV"
+          if [ -n "$resolved" ]; then
+            echo "PARTIAL RUN (only_e2e_suite=$resolved) — تشغيل جزئي، ليس بوابة كاملة"
+          else
+            echo "FULL RUN: verifying complete discovered-suite coverage"
+          fi
+      - name: Verify coverage and aggregate results
+        env:
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: bash .github/ci/run-summary.sh summary-input 16
+
+  python-full:
+    name: Python FULL (test-e2e.py)
+    if: github.event_name == 'workflow_dispatch' && inputs.run_python_full
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: diarbnegm
+          POSTGRES_PASSWORD: ci-fake-pg-password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U diarbnegm"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - name: Ensure psql client
+        run: command -v psql || (sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client)
+      - name: Install + build backend
+        working-directory: backend
+        run: |
+          npm ci
+          npm run build
+      - name: Generate throwaway VAPID keys
+        working-directory: backend
+        run: |
+          node -e "const k=require('web-push').generateVAPIDKeys();console.log('VAPID_PUBLIC_KEY='+k.publicKey);console.log('VAPID_PRIVATE_KEY='+k.privateKey)" >> "$GITHUB_ENV"
+      - name: Boot fresh seeded backend and run Python FULL
+        env:
+          DB_NAME: diarbnegm_ci_python
+          E2E_BASE: http://127.0.0.1:3000
+          PGPORT: "5432"
+        run: |
+          bash .github/ci/stack.sh start-storage
+          bash .github/ci/stack.sh fresh diarbnegm_ci_python
+          cd backend
+          python3 test-e2e.py 2>&1 | tee /tmp/python-full.log; test ${PIPESTATUS[0]} -eq 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Python FULL"
+            echo '```'
+            grep -c '^PASS ' /tmp/python-full.log | sed 's/^/PASS lines: /' || true
+            grep -c '^FAIL ' /tmp/python-full.log | sed 's/^/FAIL lines: /' || true
+            tail -n 5 /tmp/python-full.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Python FULL log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-full-log
+          path: /tmp/python-full.log
+          retention-days: 7
+          if-no-files-found: ignore
