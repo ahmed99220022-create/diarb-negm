@@ -173,7 +173,6 @@ export class ResetDto {
 export class AdminService {
   constructor(
     private push: PushService,
-    private realtime: RealtimeService,
     @InjectRepository(RoleEntity) private roles: Repository<RoleEntity>,
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(DeliveryFee) private fees: Repository<DeliveryFee>,
@@ -194,6 +193,7 @@ export class AdminService {
     // approve/suspend paths (setVendorStatus / createVendorByOwner) so a
     // grant is exactly an approval, never a parallel re-implementation.
     private catalog: CatalogService,
+    private realtime?: RealtimeService,
   ) {}
 
   /** Fix round 15 follow-up (B15-2/B15-6) — these powers are the
@@ -568,7 +568,7 @@ export class AdminService {
         : 'سحب مالك المنصة دورك الوظيفي — عادت صلاحياتك إلى حساب عميل عادي',
       data: { customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, senderName: 'مالك المنصة' },
     }));
-    try { this.realtime.emit(userId, { kind: 'notification', tag: 'role', at: Date.now() }); } catch { /* */ }
+    try { this.realtime?.emit(userId, { kind: 'notification', tag: 'role', at: Date.now() }); } catch { /* */ }
     return { id: saved.id, phone: saved.phone, role: saved.role, customRoleId: saved.customRoleId, customRoleName: role?.name ?? null, scopeVendorId: saved.scopeVendorId };
   }
 

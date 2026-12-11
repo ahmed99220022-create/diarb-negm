@@ -46812,13 +46812,8 @@ function dnRtConnect(){
 }
 try{
   /* فحص محلي رخيص كل 5 ثوانٍ لبدء/وقف القناة مع الدخول والخروج */
-  setInterval(function(){ try{ dnRtConnect(); }catch(e){} }, 5000);
+  setInterval(function(){ try{ dnRtConnect(); if(__dnRt.dirty && !document.hidden) dnRtRefresh(); }catch(e){} }, 5000);
   setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, 2500);
-  if(typeof document !== 'undefined' && document.addEventListener){
-    document.addEventListener('visibilitychange', function(){
-      try{ if(!document.hidden && __dnRt.dirty) dnRtRefresh(); }catch(e){}
-    });
-  }
 }catch(e){}
 try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(e){}
 

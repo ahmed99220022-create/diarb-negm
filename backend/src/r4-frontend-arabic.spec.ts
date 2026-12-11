@@ -189,7 +189,7 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       expect(html).toContain(site);
     }
   });
-  it('بنية HTML: كتل سكربت 40/40 وإغلاق واحد', () => {
+  it('بنية HTML: كتل سكربت 41/41 وإغلاق واحد', () => {
     expect(html.split('</body>').length - 1).toBe(1);
     expect(html.split('</html>').length - 1).toBe(1);
     const lines = html.split('\n').map((l) => l.trim());
@@ -197,8 +197,8 @@ describe('R4 frontend-arabic — دوال التسمية لا ترجع الكو�
       + (html.includes('<script>try{var _t') ? 1 : 0);
     const closes = lines.filter((l) => l === '</script>').length
       + (html.includes('</script>') && html.includes('<script>try{var _t') ? 1 : 0);
-    expect(opens).toBe(40);
-    expect(closes).toBe(40);
+    expect(opens).toBe(41);
+    expect(closes).toBe(41);
   });
 });
 
