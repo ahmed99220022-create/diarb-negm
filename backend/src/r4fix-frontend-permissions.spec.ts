@@ -243,7 +243,7 @@ function makePendingReceipts(codes: string[], pending: any, subReceipts: any) {
     'w4PendingSubReceiptsHTML', 'W4_PENDING_SUB_RECEIPTS', 'esc',
     'payStatusPill', 'w3ReceiptRowBadges', 'w4TitledCustomerName', 'egp',
     'methodLabel', 'w3FmtCairo', 'w3ReceiptPhotoThumb', 'S', 'actingAs',
-    'w6AskDeleteReceipt',
+    'w6AskDeleteReceipt', 'safeUrl', 'safeHref',
     `${fnBody('adminPendingReceipts')}; return adminPendingReceipts;`)(
     { pendingReceipts: pending }, () => Promise.resolve(), 'pendreceipts',
     () => undefined, (c: string) => codes.indexOf(c) > -1,
@@ -255,7 +255,10 @@ function makePendingReceipts(codes: string[], pending: any, subReceipts: any) {
     },
     subReceipts, (x: any) => String(x ?? ''), () => '',
     () => '', () => 'عميل', (x: any) => String(x), () => 'تحويل',
-    () => '', () => '', { isOwner: false }, 'e1', () => undefined);
+    () => '', () => '', { isOwner: false }, 'e1', () => undefined,
+    // R4-D428: adminPendingReceipts now gates the receipt-photo link
+    // through safeUrl/safeHref (assets step 10) — harness defines them.
+    (u: any) => (u ? String(u) : ''), (u: any) => (u ? String(u) : ''));
   return { fn, calls };
 }
 const receiptRows = [

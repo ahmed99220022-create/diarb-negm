@@ -42,7 +42,7 @@ describe('R4 frontend-arabic — جدول أ: لا إنجليزية بين قو�
     expect(html).toContain('خط الطول');
     expect(html).toContain('(أو قبول الدفع عند الاستلام)');
     expect(html).toContain(
-      'title="صلاحية الكوبونات هي «إدارة» بس — باقي الخانات لا تمنح شيئًا"');
+      'title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"');
   });
   it('أسماء طرق الدفع عربية بصياغة W3_METHOD_AR في كل الأسطح', () => {
     for (const gone of ['Vodafone Cash', 'Etisalat Cash',

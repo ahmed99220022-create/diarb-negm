@@ -10627,7 +10627,7 @@ function vendorPaymentsTab(b){
     var label = (r.kind==='order' ? 'طلب ' : 'حجز ') + (r.orderNumber||r.bookingNumber||'');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
       + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(r.receiptPhotoUrl ? ' — <a href="'+esc(r.receiptPhotoUrl)+'" target="_blank" rel="noopener">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
       + ((mir && teamCan(r.kind==='order' ? 'confirmOrderReceipts' : 'confirmBookingReceipts')) ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">لم يصلني الدفع</button></div>'
              : (mir ? '' : '<div class="row-actions"><span class="small muted">جاري تحميل بيانات الطلب/الحجز…</span></div>'))
       + '</div>';
@@ -11431,7 +11431,7 @@ function adminRoles(){
             var on = r.perms[d[0]] && r.perms[d[0]][k[0]];
             var inert = permCellInert(d[0], k[0]);
             var cpOff = inert && !on;
-            return '<td style="padding:10px"><input type="checkbox" '+(on?'checked':'')+(cpOff?' disabled title="خانة بلا مقابل في الـAPI — لا تمنح شيئًا"':(inert?' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"':''))+' onchange="setPerm(\''+r.id+'\',\''+d[0]+'\',\''+k[0]+'\',this.checked)" style="width:19px;height:19px;accent-color:var(--green-700);min-height:0" aria-label="'+d[1]+' — '+k[1]+'" /></td>';
+            return '<td style="padding:10px"><input type="checkbox" '+(on?'checked':'')+(cpOff?' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"':(inert?' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"':''))+' onchange="setPerm(\''+r.id+'\',\''+d[0]+'\',\''+k[0]+'\',this.checked)" style="width:22px;height:22px;accent-color:var(--green-700);min-height:0;cursor:pointer" aria-label="'+d[1]+' — '+k[1]+'" /></td>';
           }).join('')+'</tr>';
         }).join('')
       + '</tbody></table></div></section>';
@@ -33447,7 +33447,7 @@ adminRoles = function(){
             var on = rp[d[0]] && rp[d[0]][k[0]];
             var inert = permCellInert(d[0], k[0]);
             var cpOff = inert && !on;
-            return '<td style="padding:10px"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="خانة بلا مقابل في الـAPI — لا تمنح شيئًا"' : (inert ? ' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"' : '')) + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:19px;height:19px;accent-color:var(--green-700);min-height:0" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
+            return '<td style="padding:10px"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"' : (inert ? ' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"' : '')) + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:22px;height:22px;accent-color:var(--green-700);min-height:0;cursor:pointer" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
           }).join('') + '</tr>';
         }).join('')
       + '</tbody></table></div></section>';
