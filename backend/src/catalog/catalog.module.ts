@@ -1862,7 +1862,7 @@ export class CatalogService {
     // about to set explicit terms, which create the subscription row
     // directly. Standalone callers (status toggle, reactivate, bulk
     // approve) pass neither, so their behaviour is unchanged.
-    opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean }) {
+    opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean; suppressApprovalNotification?: boolean }) {
     // R35 (S7-D4) — approving/suspending a vendor is Ahmed-alone: the
     // DB role must be admin (route guard alone is not the check). Every
     // caller passes the owner's id (controller, approveVendorJoin,
@@ -1980,7 +1980,17 @@ export class CatalogService {
       actorId: adminId ?? undefined, action: `vendor.${status}`, resourceType: 'vendor',
       resourceId: id, details: { nameAr: v.nameAr },
     }));
-    await this.notify(v.ownerId, 'vendor',
+    // R4-D408 — اعتماد 0/0 إشعار واحد بس («تم الموافقة على كونك
+    // تاجر» من beginVendorActivation): نسخة قبول الانضمام هنا
+    // ونسخة الشروط في setVendorTerms متداخلتان معه فتُكتم في
+    // مسار الاعتماد صفر/صفر، وصفر رسوم = صفر إشعار دفع أصلًا.
+    let suppressApprovalNotification = !!opts?.suppressApprovalNotification;
+    if (!suppressApprovalNotification && prevStatus === 'pending' && status === 'approved' && !opts?.skipEnrich) {
+      const sum0: any = await this.summaryFor(id);
+      suppressApprovalNotification = Number(sum0?.amountMonthly ?? 0) === 0
+        && Number(sum0?.commissionPercent ?? 0) === 0;
+    }
+    if (!suppressApprovalNotification) await this.notify(v.ownerId, 'vendor',
       status === 'approved' ? 'تم قبول طلب انضمام نشاطك' : 'تحديث على طلب انضمام نشاطك',
       status === 'approved'
         ? `تمت الموافقة على نشاط «${v.nameAr}» — حدّد المالك شروط الاشتراك والعمولة`
@@ -2137,8 +2147,11 @@ export class CatalogService {
     // BEFORE setVendorTerms writes the model onto the row, so the
     // G1 heal cannot see 'commission' yet and would materialise a
     // subscription row for a vendor that must never have one.
+    const zeroZeroTerms = Number(dto.commissionPercent ?? NaN) === 0
+      && (Number(dto.amountMonthly ?? NaN) === 0 || dto.revenueModel === 'commission');
     const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId, undefined,
-      { skipEnrich: true, skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission' });
+      { skipEnrich: true, skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission',
+        suppressApprovalNotification: zeroZeroTerms });
     let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
     if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId || dto.revenueModel !== undefined) {
       // Fix round 34 (R34) — G1 only materialises a row for a tier>0
@@ -2158,7 +2171,8 @@ export class CatalogService {
         amountMonthly: dto.amountMonthly,
         planId: dto.planId,
         revenueModel: dto.revenueModel,
-      }, admin, { skipEnrich: true, useVendorCreatedAtForNewSub: g1WouldCreate });
+      }, admin, { skipEnrich: true, useVendorCreatedAtForNewSub: g1WouldCreate,
+        suppressTermsNotification: zeroZeroTerms });
       terms = { subscription: t.subscription, plan: t.plan };
     } else {
       await this.people.ensureTermsForVendor(id);
@@ -2310,7 +2324,7 @@ export class CatalogService {
     // would move firstMonth from the creation month to the approval
     // month and silently shrink the owed-months/dues count.
     // Standalone calls keep today's dates (unchanged).
-    opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean }) {
+    opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean; suppressTermsNotification?: boolean }) {
     // R35 (S7-D4) — setting subscription/commission terms is
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin, 'vendors.manage', 'subscriptions.manage');
@@ -2525,7 +2539,7 @@ export class CatalogService {
         categoryId: v.categoryId, categoryChanged,
       },
     }));
-    await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
+    if (!opts?.suppressTermsNotification) await this.notify(v.ownerId, 'vendor', 'تم تحديد شروط نشاطك',
       `حدّد المالك شروط نشاط «${v.nameAr}»: عمولة ${Number(v.commissionPercent)}%${plan ? ` + اشتراك شهري ${Number(plan.priceMonthly)} جنيه` : ''}`,
       // F3 — the vendor's own notification carries NO action metadata.
       { vendorId: id, senderName: 'مالك المنصة' });

@@ -454,9 +454,11 @@ describe('F32 — notifications matrix', () => {
     const team = await req('GET', `/vendors/${vendor.id}/team`, vTok);
     const row = (team.body as any[]).find((m: any) => m.userId === fresh.id);
     expect(row).toBeTruthy();
+    // R4-D407: لا نسخة مرآة للمدعو الفاعل عند قبول دعوته؛
+    // صاحب النشاط هو من يأخذ إشعار القبول.
     const aNote = findNote(await bell(fresh.token), 'teamMemberId', row.id, 'أُضفت إلى فريق نشاط');
-    expect(aNote).toBeTruthy();
-    expect(aNote.data.senderName).toBe(vendor.nameAr);
+    expect(aNote).toBeFalsy();
+    expect(findNote(await bell(vTok), 'invitationId', add.body.id, 'قُبلت دعوة انضمام')).toBeTruthy();
     const del = await req('DELETE', `/vendors/${vendor.id}/team/${row.id}`, vTok);
     expect([200, 201]).toContain(del.status);
     const dNote = findNote(await bell(fresh.token), 'teamMemberId', row.id, 'تمت إزالتك من فريق نشاط');

@@ -206,9 +206,9 @@ describe('بطاقة مهمة المندوب + قفل القبول (أحمد 202
     const acc = await req('POST', `/deliveries/${delivery.id}/accept`, courier.token);
     expect([200, 201]).toContain(acc.status);
     expect(acc.body.status).toBe('accepted');
-    // المندوب نفسه يُشعَر «تم قبول الطلب».
+    // R4-D404: لا نسخة مرآة للمندوب الفاعل عن قبوله هو.
     const cNotifs = await notificationsOf(courier.token);
-    expect(cNotifs.some((n) => notifText(n).includes('تم قبول الطلب'))).toBe(true);
+    expect(cNotifs.some((n) => notifText(n).includes('تم قبول الطلب'))).toBe(false);
     // العميل يعرف اسم المندوب ورقمه («هيروح يجيب الطلب»).
     const custNotifs = await notificationsOf(customer.token);
     const custAcc = custNotifs.find((n) => notifText(n).includes('قَبِل مسؤول التوصيل'));
