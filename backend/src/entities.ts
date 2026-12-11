@@ -1296,9 +1296,10 @@ export class Booking {
    *  null = قبل الميزة أو بلا عمولة مستحقة. */
   @Column({ type: 'decimal', precision: 5, scale: 2, nullable: true }) commissionRateSnapshot?: number | null;
   @Column({ type: 'boolean', nullable: true }) commissionAccruesSnapshot?: boolean | null;
-  /** مبلغ العربون اللي اتحجز بيه (لقطة من التاجر وقت الإنشاء —
-   *  للقاعة بييجي من المورد مش من هنا). NULL للكامل وللقاعة
-   *  والطاولة وللحجوزات القديمة. */
+  /** مبلغ العربون اللي اتحجز بيه (لقطة وقت الإنشاء: من التاجر
+   *  للتقسيم، ومن المورد للقاعة/الطاولة — مجمدة، تعديل التاجر/
+   *  المورد بعدها لا يغيّر حجزًا قائمًا). NULL للكامل بلا عربون
+   *  وللحجوزات القديمة (ترجع للقيم الحية). */
   @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true }) vendorDepositAmount?: number | null;
   /** طريقة تحصيل الباقي فعلًا (لما يتحصّل): 'cash_on_delivery' أو
    *  'online'. NULL لحد ما الباقي يتحصّل. التقارير بتقسم المدفوع

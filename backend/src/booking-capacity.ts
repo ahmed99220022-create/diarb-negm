@@ -58,18 +58,38 @@ export function resourceCapacity(r: BookableResource): { half: number; hour: num
  *  (isStaleAwaitingBooking) مبتتحسبش. النوافذ محاذاة للساعة
  *  (نص الساعة :00/:30، والساعة :00) فالسعة محسوبة على الساعة
  *  مش على بداية الحجز. */
+/** فترة حجز بالدقائق من منتصف ليل تاريخه، مع إزاحة يوم
+ *  (dayOffset -1/0/+1) عشان حجز عابر منتصف الليل (23:00 ساعتين)
+ *  يتشاف في اليوم اللي بعده والعكس. نهاية <= بداية = اليوم التالي. */
+export function bookingInterval(
+  b: { startTime: string; endTime?: string | null; hoursCount?: number | null },
+  dayOffset = 0,
+): { startMin: number; endMin: number } {
+  const s = minutesOf(b.startTime);
+  let e = b.endTime ? minutesOf(b.endTime) : s + (b.hoursCount || 1) * 60;
+  if (e <= s) e += 1440;
+  return { startMin: s + dayOffset * 1440, endMin: e + dayOffset * 1440 };
+}
+
+/** تاريخ YYYY-MM-DD مزاحًا أيامًا (UTC — بلا انزلاق منطقة زمنية). */
+export function shiftDateStr(date: string, days: number): string {
+  const [y, m, d] = String(date).split('-').map(Number);
+  const t = new Date(Date.UTC(y, (m || 1) - 1, d || 1) + days * 86400000);
+  return t.toISOString().slice(0, 10);
+}
+
 export function capacityAllows(
-  live: Array<{ startTime: string; endTime?: string | null; hoursCount?: number | null; createdAt?: Date | string | null; status: string }>,
+  live: Array<{ startTime: string; endTime?: string | null; hoursCount?: number | null; createdAt?: Date | string | null; status: string; startMin?: number; endMin?: number }>,
   startMin: number, endMin: number, capHalf: number, capHour: number,
 ): boolean {
   const countIn = (wStart: number, wEnd: number): number => {
     let n = 0;
     for (const ex of live) {
       if (isStaleAwaitingBooking(ex)) continue;
-      const exS = minutesOf(ex.startTime);
-      let exE = ex.endTime ? minutesOf(ex.endTime) : exS + (ex.hoursCount || 1) * 60;
-      if (exE <= exS) exE += 1440;
-      if (exS < wEnd && wStart < exE) n++;
+      const iv = ex.startMin != null && ex.endMin != null
+        ? { startMin: ex.startMin, endMin: ex.endMin }
+        : bookingInterval(ex);
+      if (iv.startMin < wEnd && wStart < iv.endMin) n++;
     }
     return n;
   };
@@ -80,6 +100,26 @@ export function capacityAllows(
     if (countIn(w, w + 60) >= capHour) return false;
   }
   return true;
+}
+
+/** فترة القاعة (نهاري/ليلي من nightFromHour): حجز حي واحد بس في
+ *  الفترة في اليوم. الحجز البايت (>24h بلا دفع) لا يحجز الفترة —
+ *  نفس قاعدة isStaleAwaitingBooking في فحص الملعب والسعة (كان فحص
+ *  القاعة وحده يعدّ البايت فيقفل الفترة لحد ما المجدول يلغيه).
+ *  يُستدعى تحت القفل الاستشاري (booking:<resource>:<date>) في
+ *  الإنشاء وإعادة الجدولة، وإلا حجزين متزامنين في نفس الفترة
+ *  بأوقات مختلفة يعدّوا مع بعض (فحص السعة بالساعة لا يراهما). */
+export function hallPeriodClash(
+  live: Array<{ id?: string; startTime: string; status: string; createdAt?: Date | string | null }>,
+  startTime: string,
+  nightFromHour?: number | null,
+  excludeId?: string,
+): boolean {
+  const periodOf = (t: string) =>
+    Number(String(t).split(':')[0]) >= (nightFromHour ?? 18) ? 'night' : 'day';
+  const period = periodOf(startTime);
+  return live.some((b) =>
+    b.id !== excludeId && !isStaleAwaitingBooking(b) && periodOf(b.startTime) === period);
 }
 
 /** تحقق سعة مورد (أحمد 2026-12-09): عدد صحيح 1–50؛ null يمسح

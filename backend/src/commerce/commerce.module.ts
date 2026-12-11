@@ -99,7 +99,8 @@ import {
 // دوال سعة الحجوزات النقية (ملف منفصل — شوف booking-capacity.ts).
 import {
   minutesOf, BOOKING_HOLD_MS, isStaleAwaitingBooking,
-  resourceCapacity, capacityAllows, coerceBookingCapacity,
+  resourceCapacity, capacityAllows, coerceBookingCapacity, hallPeriodClash,
+  bookingInterval, shiftDateStr,
 } from '../booking-capacity';
 // «اطلب أي حاجة» — المنطق النقي (كاش عند التسليم، إلغاء قبل الشراء
 // بس، تسجيل مبلغ الشراء) — بلا استيرادات ثقيلة (زي delivery-math).
@@ -5536,6 +5537,13 @@ export class CommerceService {
     return cappedDepositAmount(bk.vendorDepositAmount ?? vendor?.depositAmount ?? 0, bk.totalPrice);
   }
 
+  /** عربون القاعة الفعلي لحجز: لقطة الإنشاء (vendorDepositAmount)
+   *  أولًا — تعديل عربون المورد بعد الحجز لا يغيّر مستحق حجز قائم.
+   *  حجز قديم بلا لقطة يرجع لعربون المورد الحي كما كان. */
+  private hallDepositFor(bk: Booking, r: BookableResource | null): number {
+    return cappedDepositAmount(bk.vendorDepositAmount ?? r?.depositAmount ?? 0, bk.totalPrice);
+  }
+
   /** R35-HALLS (D-02 staged deposit): the amount a hall booking
    *  currently accepts as a receipt. Stage 1 = the deposit
    *  (depositAmount, while depositPaid < depositAmount); stage 2 =
@@ -5581,7 +5589,7 @@ export class CommerceService {
       // القاعة: التاجر الكامل-بس بياخد الإجمالي كاملًا (العربون
       // متجاوز)؛ التاجر المقسّط بياخد عربون المورد ثم الباقي.
       if (mode === 'online_full') return { expected: total, stage: 'full' };
-      const deposit = cappedDepositAmount(r.depositAmount ?? 0, total);
+      const deposit = this.hallDepositFor(bk, r);
       const depositPaid = Number(bk.depositPaid ?? 0);
       if (deposit > 0 && deposit < total - 0.005 && depositPaid < deposit - 0.005) {
         return { expected: deposit, stage: 'deposit', alsoAccepts: total };
@@ -5646,7 +5654,7 @@ export class CommerceService {
     b.paidOnlineAmount = round2(Number(b.paidOnlineAmount ?? 0) + receipt);
     // تتبع العربون: قاعة (منطق موجود) أو عربون التاجر.
     const dep = r?.type === 'hall'
-      ? cappedDepositAmount(r.depositAmount ?? 0, b.totalPrice)
+      ? this.hallDepositFor(b, r)
       : this.vendorDepositFor(b, r, vendor);
     if (dep > 0 && Number(b.depositPaid ?? 0) < dep) {
       b.depositPaid = Math.min(dep, round2(Number(b.depositPaid ?? 0) + receipt));
@@ -8985,11 +8993,14 @@ export class CommerceService {
     // سعة الحجوزات (أحمد 2026-12-09): 1–50؛ null تمسح للافتراضي
     // (1). الملاعب دايمًا null (= 1 عبر resourceCapacity) مهما اتبعت؛
     // التأجير زيها (عربية واحدة في اليوم).
-    if ((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour !== undefined
-      || (rest as Partial<CreateResourceDto>).maxBookingsPerHour !== undefined) {
+    // كل حقل لوحده: PATCH بحقل واحد لا يمسح التاني (كان إرسال
+    // maxBookingsPerHalfHour بس يصفّر maxBookingsPerHour لـnull=1).
+    if ((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour !== undefined) {
       (rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour = r.type === 'field' || r.type === 'rental'
         ? null
         : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHalfHour, 'maxBookingsPerHalfHour');
+    }
+    if ((rest as Partial<CreateResourceDto>).maxBookingsPerHour !== undefined) {
       (rest as Partial<CreateResourceDto>).maxBookingsPerHour = r.type === 'field' || r.type === 'rental'
         ? null
         : coerceBookingCapacity((rest as Partial<CreateResourceDto>).maxBookingsPerHour, 'maxBookingsPerHour');
@@ -9097,6 +9108,11 @@ export class CommerceService {
     const booked = await this.bookings.find({
       where: { resourceId, date, status: In(['confirmed', 'awaiting_payment_confirmation']) },
     });
+    // امتداد عابر منتصف الليل من اليوم السابق (23:00 ساعتين
+    // يقفل 00:00–01:00 هنا) — بنفس إزاحة فحص الإنشاء.
+    const bookedPrev = await this.bookings.find({
+      where: { resourceId, date: shiftDateStr(date, -1), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+    });
     // F1 — ONE price source: every price below comes from the resource's
     // pricePerUnit (day) / nightPricePerUnit (night) / nightFromHour, the
     // same values createBooking() charges from. priceByHour spells the
@@ -9134,15 +9150,17 @@ export class CommerceService {
     // لما حجز ساعة يبدأ فيها يخالف السعة (مش لما يكون فيها أي حجز
     // — ده كان المنع القديم للكل، وبقى للملاعب بس بسعة 1).
     const cap = resourceCapacity(r);
-    const liveBooked = booked.filter((b) => !isStaleAwaitingBooking(b));
+    const liveToday = booked.filter((b) => !isStaleAwaitingBooking(b));
+    const liveBooked = [
+      ...liveToday.map((b) => ({ ...b, ...bookingInterval(b, 0) })),
+      ...bookedPrev.filter((b) => !isStaleAwaitingBooking(b))
+        .map((b) => ({ ...b, ...bookingInterval(b, -1) })),
+    ];
     const bookedCountsByHour: Record<string, number> = {};
     for (let h = 0; h < 24; h++) {
       let n = 0;
       for (const b of liveBooked) {
-        const sMin = minutesOf(b.startTime);
-        let eMin = b.endTime ? minutesOf(b.endTime) : sMin + (b.hoursCount || 1) * 60;
-        if (eMin <= sMin) eMin += 1440;
-        if (sMin < (h + 1) * 60 && h * 60 < eMin) n++;
+        if (b.startMin < (h + 1) * 60 && h * 60 < b.endMin) n++;
       }
       bookedCountsByHour[String(h).padStart(2, '0')] = n;
     }
@@ -9176,7 +9194,7 @@ export class CommerceService {
         // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
         // كامل — أي حجز حي في اليوم ده بيقفل اليوم كله (كل الساعات
         // الـ 24) في الواجهة، مش ساعة الاستلام بس.
-        if (r.type === 'rental' && liveBooked.length > 0) {
+        if (r.type === 'rental' && liveToday.length > 0) {
           return Array.from({ length: 24 }, (_, h) => hhmmOf(h * 60));
         }
         const out: string[] = [];
@@ -9939,9 +9957,12 @@ export class CommerceService {
       // R3-D206: العربون المعروض والمستحق أونلاين مسقوفان
       // بالإجمالي — لا سطح يطلب من العميل فوق إجمالي حجزه.
       depositAmount: (() => {
-        const raw = r?.type === 'hall'
-          ? Number(r.depositAmount ?? 0)
-          : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : (r ? Number(r.depositAmount ?? 0) : null));
+        // اللقطة أولًا (قاعة/طاولة/تقسيم) — تعديل المورد بعد
+        // الحجز لا يغيّر المعروض على حجز قائم؛ القديم بلا لقطة
+        // يرجع للحي.
+        const raw = b.vendorDepositAmount != null
+          ? Number(b.vendorDepositAmount)
+          : (r ? Number(r.depositAmount ?? 0) : null);
         return raw == null ? null : cappedDepositAmount(raw, b.totalPrice);
       })(),
       vendorDepositAmount: b.vendorDepositAmount != null
@@ -9952,10 +9973,16 @@ export class CommerceService {
         if (!(total > 0) || paid >= total - 0.005) return 0;
         const mode = this.bookingPaymentMode(b, vendor);
         if (mode === 'cash_full') return 0;
-        if (b.balanceMethod === 'cash_on_delivery' && b.paymentStatus === 'partially_paid') return 0;
-        const depRaw = r?.type === 'hall' ? Number(r.depositAmount ?? 0)
-          : (b.vendorDepositAmount != null ? Number(b.vendorDepositAmount) : 0);
+        const depRaw = b.vendorDepositAmount != null ? Number(b.vendorDepositAmount)
+          : (r?.type === 'hall' ? Number(r.depositAmount ?? 0) : 0);
         const dep = cappedDepositAmount(depRaw, total);
+        // الباقي كاش: بعد تحصيل العربون مفيش مستحق أونلاين —
+        // حتى لو إيصال لاحق اترفض فرجعت paymentStatus لـ
+        // awaiting (الشرط القديم partially_paid بس كان يعرض
+        // الباقي الكاش كمستحق أونلاين).
+        if (b.balanceMethod === 'cash_on_delivery'
+          && (b.paymentStatus === 'partially_paid'
+            || (dep > 0 && Number(b.depositPaid ?? 0) >= dep - 0.005))) return 0;
         if (mode !== 'online_full' && dep > 0 && dep < total - 0.005
           && Number(b.depositPaid ?? 0) < dep - 0.005) return round2(dep);
         return Math.max(0, round2(total - paid));
@@ -10348,26 +10375,11 @@ export class CommerceService {
 
     try {
       const created = await this.ds.transaction(async (tx) => {
-        // R35-HALLS (D-03): a hall is sold per day/night period. Two
-        // bookings on the same date in the SAME period (day or night,
-        // split at the resource's nightFromHour) conflict even at
-        // different startTimes — the exact-startTime check below and
-        // the DB partial unique index cannot see that. Hall-only and
-        // deliberately separate from the core clash check below
-        // (F-Booking owns that core); this block only adds the hall
-        // period rule, in the same transaction.
-        if (r.type === 'hall') {
-          const period = timeOfDayFor(dto.startTime, r.nightFromHour);
-          const sameDay = await tx.find(Booking, {
-            where: [
-              { resourceId: r.id, date: dto.date, status: 'confirmed' },
-              { resourceId: r.id, date: dto.date, status: 'awaiting_payment_confirmation' },
-            ],
-          });
-          if (sameDay.some((b) => timeOfDayFor(b.startTime, r.nightFromHour) === period)) {
-            throw new ConflictException('فترة القاعة دي محجوزة أصلًا في التاريخ ده');
-          }
-        }
+        // R35-HALLS (D-03) + تدقيق الحجوزات الأخير: قاعدة فترة
+        // القاعة تُفحص تحت القفل الاستشاري مع باقي الفحوصات تحت
+        // (hallPeriodClash على live) — كانت قبل القفل فحجزين
+        // متزامنين في نفس الفترة بأوقات مختلفة يعدّوا مع بعض،
+        // وكانت تعدّ الحجز البايت (>24h بلا دفع) فتقفل الفترة.
         // R35 fix (S1-D2 / S9-D1, P0) — INTERVAL overlap, not
         // exact-startTime: a 20:00 2h booking blocks 21:00 too. The
         // advisory lock serialises concurrent creates for the same
@@ -10383,12 +10395,29 @@ export class CommerceService {
         // عدد الحجوزات لكل نص ساعة ولكل ساعة. قاعدة فترة القاعة
         // (hall period) فوق فضلت زي ما هي — هي بتمنع حجزين في نفس
         // الفترة حتى لو في أوقات مختلفة، مش حجز مزدوج لنفس الوقت.
-        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${dto.date}`]);
+        // عابر منتصف الليل (تدقيق الحجوزات الأخير): حجز 23:00
+        // ساعتين يقفل 00:30 اليوم التالي والعكس — الأقفال
+        // والقراءة على اليوم السابق والحالي والتالي (مرتبة
+        // لمنع الجمود)، والفترات مزاحة بالدقائق. القاعة/التأجير
+        // قاعدتهما يومية فتظل على حجوزات اليوم الحالي بس.
+        for (const d of [shiftDateStr(dto.date, -1), dto.date, shiftDateStr(dto.date, 1)]) {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${d}`]);
+        }
         const live = await tx.find(Booking, {
           where: { resourceId: r.id, date: dto.date, status: In(['confirmed', 'awaiting_payment_confirmation']) },        });
+        const liveShifted = [...live.map((b) => ({ ...b, ...bookingInterval(b, 0) }))];
+        for (const off of [-1, 1]) {
+          const rows = await tx.find(Booking, {
+            where: { resourceId: r.id, date: shiftDateStr(dto.date, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+          });
+          liveShifted.push(...rows.map((b) => ({ ...b, ...bookingInterval(b, off) })));
+        }
         const startMin = minutesOf(dto.startTime);
         const endMinRaw = startMin + durationMins;
         const endMin = endMinRaw <= startMin ? endMinRaw + 1440 : endMinRaw;
+        if (r.type === 'hall' && hallPeriodClash(live, dto.startTime, r.nightFromHour)) {
+          throw new ConflictException('فترة القاعة دي محجوزة أصلًا في التاريخ ده');
+        }
         if (r.type === 'rental') {
           // تأجير السيارات (أحمد 2026-12-09): العربية بتتأجر يوم
           // كامل — أي حجز حي (مؤكد أو في انتظار تأكيد الدفع، غير
@@ -10400,20 +10429,17 @@ export class CommerceService {
             throw new ConflictException('هذه السيارة محجوزة بالفعل في هذا اليوم — اختر يومًا آخر');
           }
         } else if (r.type === 'field') {
-          for (const ex of live) {
+          for (const ex of liveShifted) {
             // R35 fix (Fields D6 / D-19) — a stale (>24h) unpaid hold
             // does not block the slot.
             if (isStaleAwaitingBooking(ex)) continue;
-            const exStart = minutesOf(ex.startTime);
-            let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
-            if (exEnd <= exStart) exEnd += 1440;
-            if (startMin < exEnd && exStart < endMin) {
+            if (startMin < ex.endMin && ex.startMin < endMin) {
               throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
             }
           }
         } else {
           const cap = resourceCapacity(r);
-          if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
+          if (!capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour)) {
             throw new ConflictException({
               statusCode: 409,
               message: 'هذه الفترة مكتملة — وصلت للعدد المسموح من الحجوزات، اختر وقتًا آخر',
@@ -10493,9 +10519,16 @@ export class CommerceService {
           commissionAccruesSnapshot: bkSnapAccrues,
           paymentMode: bkMode,
           balanceMethod: balanceMethodForMode(bkMode),
-          vendorDepositAmount: isSplitPaymentMode(bkMode) && r.type !== 'hall' && r.type !== 'table'
-            ? cappedDepositAmount(vendor.depositAmount ?? 0, totalPrice) || null
-            : null,
+          // تدقيق الحجوزات الأخير — اللقطة مجمدة: عربون القاعة/
+          // الطاولة من المورد وقت الإنشاء يتجمّد في نفس العمود،
+          // وإلا تعديل التاجر لعربون المورد بعد الحجز يغيّر
+          // المستحق على حجز قائم (staged/presenter/finance كانوا
+          // يقرؤوا r.depositAmount الحي). قديم بلا لقطة يرجع للحي.
+          vendorDepositAmount: r.type === 'hall' || r.type === 'table'
+            ? cappedDepositAmount(r.depositAmount ?? 0, totalPrice)
+            : isSplitPaymentMode(bkMode)
+              ? cappedDepositAmount(vendor.depositAmount ?? 0, totalPrice) || null
+              : null,
           status: bkMode === 'cash_full' ? 'confirmed' : 'awaiting_payment_confirmation',
           paymentMethod: dto.paymentMethod,
           paymentStatus: bkMode === 'cash_full' ? 'pending_cod' : 'awaiting_payment_confirmation',
@@ -11292,35 +11325,53 @@ export class CommerceService {
         const _ds = (r.disabledSlots ?? []).map((x) => (typeof x === 'number' ? `${String(x).padStart(2, '0')}:00` : String(x)));
         if (_ds.includes(newStart)) throw new BadRequestException('الموعد ده معطّل للنشاط ده');
       }
-      // القاعة: فترة واحدة في اليوم (نفس قاعدة الإنشاء).
-      if (r.type === 'hall') {
-        const period = timeOfDayFor(newStart, r.nightFromHour);
-        const sameDay = await tx.find(Booking, {
-          where: [
-            { resourceId: r.id, date: newDate, status: 'confirmed' },
-            { resourceId: r.id, date: newDate, status: 'awaiting_payment_confirmation' },
-          ],
-        });
-        if (sameDay.some((x) => x.id !== b.id && timeOfDayFor(x.startTime, r.nightFromHour) === period)) {
-          throw new ConflictException('فترة القاعة دي محجوزة أصلًا في التاريخ ده');
-        }
+      // نفس قواعد الإنشاء بالظبط تحت القفل (تدقيق الحجوزات
+      // الأخير): القاعة فترة واحدة (بلا عدّ البايت)، التأجير
+      // يوم كامل، الملعب منع مزدوج، وغيرها سعة التاجر — كان
+      // الفحص هنا تداخلًا صلبًا للكل: يرفض نقلًا داخل سعة
+      // مسموحة (>1)، ويعدّي نقل تأجير ليوم محجوز بوقت مختلف.
+      for (const d of [shiftDateStr(newDate, -1), newDate, shiftDateStr(newDate, 1)]) {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${d}`]);
       }
-      // منع الحجز المزدوج: تداخل الفترات (نفس فحص الإنشاء).
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${r.id}:${newDate}`]);
-      const live = await tx.find(Booking, {
+      const liveAll = await tx.find(Booking, {
         where: { resourceId: r.id, date: newDate, status: In(['confirmed', 'awaiting_payment_confirmation']) },
       });
+      const live = liveAll.filter((x) => x.id !== b.id);
+      const liveShifted = live.map((x) => ({ ...x, ...bookingInterval(x, 0) }));
+      for (const off of [-1, 1]) {
+        const rows = await tx.find(Booking, {
+          where: { resourceId: r.id, date: shiftDateStr(newDate, off), status: In(['confirmed', 'awaiting_payment_confirmation']) },
+        });
+        liveShifted.push(...rows.filter((x) => x.id !== b.id).map((x) => ({ ...x, ...bookingInterval(x, off) })));
+      }
       const startMin = minutesOf(newStart);
       let endMin = startMin + durationMins;
       if (endMin <= startMin) endMin += 1440;
-      for (const ex of live) {
-        if (ex.id === b.id) continue;
-        if (isStaleAwaitingBooking(ex)) continue;
-        const exStart = minutesOf(ex.startTime);
-        let exEnd = ex.endTime ? minutesOf(ex.endTime) : exStart + (ex.hoursCount || 1) * 60;
-        if (exEnd <= exStart) exEnd += 1440;
-        if (startMin < exEnd && exStart < endMin) {
-          throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
+      if (r.type === 'hall' && hallPeriodClash(live, newStart, r.nightFromHour)) {
+        throw new ConflictException('فترة القاعة دي محجوزة أصلًا في التاريخ ده');
+      }
+      if (r.type === 'rental') {
+        if (live.some((x) => !isStaleAwaitingBooking(x))) {
+          throw new ConflictException('هذه السيارة محجوزة بالفعل في هذا اليوم — اختر يومًا آخر');
+        }
+      } else if (r.type === 'field') {
+        for (const ex of liveShifted) {
+          if (isStaleAwaitingBooking(ex)) continue;
+          if (startMin < ex.endMin && ex.startMin < endMin) {
+            throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
+          }
+        }
+      } else {
+        const cap = resourceCapacity(r);
+        if (!capacityAllows(liveShifted, startMin, endMin, cap.half, cap.hour)) {
+          throw new ConflictException({
+            statusCode: 409,
+            message: 'هذه الفترة مكتملة — وصلت للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+            error: 'Conflict',
+            reason: 'resource_capacity_reached',
+            maxBookingsPerHalfHour: cap.half,
+            maxBookingsPerHour: cap.hour,
+          });
         }
       }
     } else if (lessonRes) {
@@ -11331,19 +11382,28 @@ export class CommerceService {
         }
       }
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${newDate}`]);
-      const live = await tx.find(Booking, {
+      const liveAll = await tx.find(Booking, {
         where: { vendorId: vendor.id, resourceId: IsNull(), date: newDate, status: In(['confirmed', 'awaiting_payment_confirmation']) },
       });
+      const live = liveAll.filter((x) => x.id !== b.id);
       const startMin = minutesOf(newStart);
       const endMin = startMin + 60;
-      for (const ex of live) {
-        if (ex.id === b.id) continue;
-        if (isStaleAwaitingBooking(ex)) continue;
-        const exStart = minutesOf(ex.startTime);
-        const exEnd = exStart + 60;
-        if (startMin < exEnd && exStart < endMin) {
-          throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
-        }
+      // سعة الدرس من إعداد المعلم (نفس createServiceBooking) —
+      // كان النقل بمنع صلب 1 حتى لو السعة أكبر.
+      const cap = resourceCapacity(lessonRes);
+      if (!capacityAllows(live, startMin, endMin, cap.half, cap.hour)) {
+        throw new ConflictException(
+          cap.half === 1 && cap.hour === 1
+            ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
+            : {
+                statusCode: 409,
+                message: 'وقت الدرس ده مكتمل — وصل للعدد المسموح من الحجوزات، اختر وقتًا آخر',
+                error: 'Conflict',
+                reason: 'lesson_capacity_reached',
+                maxBookingsPerHalfHour: cap.half,
+                maxBookingsPerHour: cap.hour,
+              },
+        );
       }
     }
     b.date = newDate;

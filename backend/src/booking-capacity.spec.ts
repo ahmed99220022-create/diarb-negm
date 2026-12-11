@@ -5,6 +5,9 @@ import {
   resourceCapacity,
   capacityAllows,
   coerceBookingCapacity,
+  hallPeriodClash,
+  bookingInterval,
+  shiftDateStr,
 } from './booking-capacity';
 import {
   isNoPaymentCategorySlug,
@@ -65,6 +68,31 @@ describe('capacityAllows (أحمد 2026-12-09 — فحص السعة)', () => {
   });
   it('windows are clock-aligned (a 17:30 booking shares the 17:00 hour)', () => {
     expect(capacityAllows(live(1, '17:00'), 17 * 60 + 30, 18 * 60, 1, 1)).toBe(false);
+  });
+});
+
+describe('hallPeriodClash + midnight spill (تدقيق الحجوزات الأخير)', () => {
+  it('same hall period at a different time clashes; other period does not', () => {
+    const live = [{ id: 'a', startTime: '10:00', status: 'confirmed' }];
+    expect(hallPeriodClash(live, '12:00', 18)).toBe(true);
+    expect(hallPeriodClash(live, '19:00', 18)).toBe(false);
+    expect(hallPeriodClash(live, '12:00', 18, 'a')).toBe(false);
+  });
+  it('a stale awaiting hall booking does not hold the period', () => {
+    const stale = [{
+      id: 'a', startTime: '10:00', status: 'awaiting_payment_confirmation',
+      createdAt: new Date(Date.now() - 25 * 3600 * 1000).toISOString(),
+    }];
+    expect(hallPeriodClash(stale, '12:00', 18)).toBe(false);
+  });
+  it('a 23:00 2h booking shifted from yesterday blocks 00:30 today', () => {
+    const prev = { startTime: '23:00', endTime: '01:00', hoursCount: 2, status: 'confirmed' };
+    expect(bookingInterval(prev, -1)).toEqual({ startMin: -60, endMin: 60 });
+    const live = [{ ...prev, ...bookingInterval(prev, -1) }];
+    expect(capacityAllows(live, 30, 90, 1, 1)).toBe(false);
+    expect(capacityAllows(live, 60, 120, 1, 1)).toBe(true);
+    expect(shiftDateStr('2026-12-31', 1)).toBe('2027-01-01');
+    expect(shiftDateStr('2027-01-01', -1)).toBe('2026-12-31');
   });
 });
 
