@@ -4,7 +4,7 @@
 // (test-only, never committed, never reused) — they prove the
 // service accepts a well-formed config and refuses a missing one.
 import * as webpush from 'web-push';
-import { PushService } from './push.module';
+import { PushService, maskPhonesForPush } from './push.module';
 
 function fakeRepo() {
   return {
@@ -150,6 +150,21 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(opts.topic).toBe('order-123');
   });
 
+  it('sendToUser() masks customer phones in the lock-screen payload only', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const sender = jest.fn(async () => ({ statusCode: 201 }));
+    const { svc } = service(sender);
+    await svc.sendToUser('u1', {
+      title: 'إيصال دفع جديد لطلب',
+      body: 'إيصال من أحمد (01012345678) بقيمة 250 جنيه — راجع الإيصال',
+    });
+    const [, payload] = sender.mock.calls[0] as unknown as [any, any, any];
+    const parsed = JSON.parse(payload as string);
+    expect(parsed.body).not.toContain('01012345678');
+    expect(parsed.body).toContain('رقم مخفي');
+    expect(parsed.body).toContain('250 جنيه');
+  });
+
   it('sendToUser() gives each untagged send its own tag so distinct pushes stack', async () => {
     fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
     const sender = jest.fn(async () => ({ statusCode: 201 }));
@@ -233,5 +248,21 @@ describe('PushService (R55 VAPID web push)', () => {
     const res = await svc.sendTest('u1');
     expect(res).toEqual({ subscriptions: 0, sent: 0, failed: 0, results: [] });
     expect(sender).not.toHaveBeenCalled();
+  });
+});
+
+describe('maskPhonesForPush — خصوصية هاتف العميل على شاشة القفل', () => {
+  it('masks Egyptian mobiles in local, +20, 0020 and spaced forms', () => {
+    expect(maskPhonesForPush('إيصال من أحمد (01012345678) بقيمة 250 جنيه'))
+      .toBe('إيصال من أحمد (رقم مخفي) بقيمة 250 جنيه');
+    expect(maskPhonesForPush('اتصل على +201112345678 دلوقتي'))
+      .toBe('اتصل على رقم مخفي دلوقتي');
+    expect(maskPhonesForPush('00201512345678')).toBe('رقم مخفي');
+    expect(maskPhonesForPush('0101 234 5678')).toBe('رقم مخفي');
+  });
+  it('leaves order numbers, amounts and short codes untouched', () => {
+    expect(maskPhonesForPush('الطلب DN-12345 بقيمة 250.5 جنيه وكود 4821'))
+      .toBe('الطلب DN-12345 بقيمة 250.5 جنيه وكود 4821');
+    expect(maskPhonesForPush('مبلغ 1012345678 جنيه')).toBe('مبلغ 1012345678 جنيه');
   });
 });

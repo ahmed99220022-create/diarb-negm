@@ -67,6 +67,21 @@ export class UnsubscribeDto {
   @IsString() @IsUrl({ require_protocol: true, protocols: ['https', 'http'] }) endpoint!: string;
 }
 
+/** خصوصية هاتف العميل في الـpush (قرار افتراضي فريق D، 2026-12-11):
+ *  نص الـpush بيظهر على شاشة القفل لأي حد ماسك الموبايل، فأرقام
+ *  الموبايل المصرية بتتحجب منه هنا عند نقطة الإرسال الوحيدة.
+ *  إشعار الجرس داخل التطبيق ما بيتلمسش — صاحب النشاط وموظف تأكيد
+ *  الدفع الممنوح بيشوفوا الرقم جوه التطبيق زي ما هو (بيانات العميل
+ *  بالقدر اللازم لتنفيذ الطلب). أرقام الطلب/الإيصال والمبالغ ما
+ *  بتتمسش: النمط موبايل مصري بس (01[0125] + 8 أرقام، ببادئة
+ *  +20/0020 أو فواصل اختيارية)، ومحاط بغير رقم من الناحيتين. */
+export function maskPhonesForPush(text: string): string {
+  return String(text ?? '').replace(
+    /(?<![0-9+])(?:(?:\+20|0020)[\s-]?1[0125]|01[0125])(?:[\s-]?\d){8}(?![0-9])/g,
+    'رقم مخفي',
+  );
+}
+
 export interface PushPayload {
   title: string;
   body: string;
@@ -222,8 +237,8 @@ export class PushService {
     // explicit tag each send gets a fresh unique one.
     const tag = payload.tag?.trim() ? payload.tag.trim().slice(0, 100) : uniqueTag();
     const body = JSON.stringify({
-      title: payload.title.slice(0, 100),
-      body: payload.body.slice(0, 200),
+      title: maskPhonesForPush(payload.title).slice(0, 100),
+      body: maskPhonesForPush(payload.body).slice(0, 200),
       url: payload.url ?? '/',
       tag,
     });
