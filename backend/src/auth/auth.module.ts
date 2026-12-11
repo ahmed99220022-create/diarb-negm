@@ -15,6 +15,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn } from 'class-validator';
 import { isValidGender, normalizeGender } from '../vendor-titles';
+import { accountStatusLoginMessageAr } from '../account-suspension';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -431,7 +432,7 @@ export class AuthService {
       this.releaseLoginAttempt(key);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
     }
-    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException('حالة الحساب: ' + u.status); }
+    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
     this.clearLoginFailures(key);
     return this.authPayload(u, 'phone');
   }
@@ -700,7 +701,7 @@ export class AuthService {
       this.releaseLoginAttempt(key);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
     }
-    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException('حالة الحساب: ' + u.status); }
+    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
     this.clearLoginFailures(key);
     return this.authPayload(u, 'email');
   }
@@ -854,7 +855,7 @@ export class AuthService {
     // (B6 pin). Refuse here, with the same 403 shape as the
     // terminate/delete guards.
     if (u.role === 'admin') throw new ForbiddenException('ماينفعش الدخول كمالك المنصة بصفة موظف');
-    if (u.status !== 'active') throw new BadRequestException('حالة الحساب: ' + u.status);
+    if (u.status !== 'active') throw new BadRequestException(accountStatusLoginMessageAr(u.status));
     const payload = await this.authPayload(u, 'impersonate', {
       impersonatedBy: admin.id, impersonatedByName: admin.fullName,
     });

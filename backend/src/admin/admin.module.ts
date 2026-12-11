@@ -14,6 +14,7 @@ import { Repository, DataSource, In, Not, QueryFailedError, Brackets } from 'typ
 import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min } from 'class-validator';
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
+import { suspensionNoticeFor } from '../account-suspension';
 import {
   RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
   BookableResource, Category, Order, Employee, Vendor, Subscription,
@@ -923,8 +924,10 @@ export class AdminService {
    *  owner account itself or the signed-in account (mirrors
    *  deleteUser), audit-logged (`user.suspended` / `user.active`,
    *  with from/to + the user's name). A suspended user's login is
-   *  already rejected by auth (`Account is suspended`); re-activating
-   *  restores it. */
+   *  rejected by auth with a generic Arabic message; re-activating
+   *  restores it. R4-D421: a real transition into suspended/banned
+   *  also writes one generic Arabic bell record for the user
+   *  (no reason/duration/appeal — Ahmed's policy decision). */
   async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
     if (status !== 'active' && status !== 'suspended' && status !== 'banned')
@@ -941,6 +944,17 @@ export class AdminService {
       actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
       resourceName: u.fullName, details: { from, to: status },
     }));
+    // R4-D421: التعليق/الحظر ما يبقاش صامت — إشعار عربي عام
+    // واحد في سجل/جرس صاحب الحساب نفسه عند الانتقال الفعلي
+    // بس (المكرر بلا تغيير صفر، وفك التعليق لا يولّد نسخة
+    // تعليق). الصف يفضل ظاهرًا عند عودة الحساب؛ لا سبب/مدة/
+    // طريق اعتراض (قرار أحمد) ولا نسخة لغير صاحبه (صف مباشر
+    // بلا مرآة شغل — نوع account خارج أنواع المرآة أصلًا).
+    const notice = suspensionNoticeFor(from, status);
+    if (notice) {
+      await this.notifyUser(id, 'account', notice.titleAr, notice.bodyAr,
+        { actionKind: notice.actionKind, senderName: 'مالك المنصة' });
+    }
     return { id: u.id, fullName: u.fullName, phone: u.phone, status: u.status, previousStatus: from };
   }
   /** R45 (owner-options G2-1/G9-1) — PATCH /admin/users/:id
