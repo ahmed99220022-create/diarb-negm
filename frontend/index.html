@@ -1907,6 +1907,12 @@ function bootFromApi(){
     try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: w3FmtCairoDate(n.createdAt)}; }); }catch(e){}
     try{ applyPublicSettings(res[6]); }catch(e){}
     window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){      applyMe(me);
+      /* قاعدة الريفريش (أحمد 2026-12-11): جلسة موظف المنصة الداخل
+         بنفسه تُستعاد من التوكن المحفوظ زي الدخول الموحّد بالظبط —
+         قبل كده EMP_SESSION/actingAs كانا في الذاكرة بس، فالريفريش
+         يطرد الموظف من لوحته ولا يقدر يفتحها تاني إلا بتسجيل دخول
+         جديد. نفس شرط submitLogin حرفيًا: سجل موظف نشط وغير مالك. */
+      try{ if(me && me.employee && me.employee.accountStatus === 'active' && me.role !== 'admin' && typeof setupEmployeeSession === 'function') setupEmployeeSession(me); }catch(e){}
       return fetchServerPerms();
     }).catch(function(err){
       /* R62 (D3) — only a real auth rejection (401/403) discards the
@@ -1934,6 +1940,12 @@ function bootFromApi(){
     try{ renderRoleBar(); }catch(e){}
     try{ renderWhenReady(); }catch(e){}
     try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+    /* قاعدة الريفريش (أحمد 2026-12-11): من دخل التطبيق في هذا
+       التبويب قبل كده (dnEntered_v1) لا تقابله شاشة البداية «ابدأ»
+       بعد الريفريش — يدخل على طول وتُستعاد شاشته نفسها بالجلسة
+       المستعادة. أول فتح في تبويب جديد يبقى بشاشة البداية كالمعتاد،
+       وفشل الإقلاع يبقى على شاشة الخطأ بزر إعادة المحاولة. */
+    try{ if(sessionStorage.getItem('dnEntered_v1') === '1' && typeof enterApp === 'function') enterApp(); }catch(e){}
   }).catch(function(err){
     /* R8/D5: ثلاث محاولات تلقائية بفاصل متزايد قبل إظهار شاشة الخطأ —
        الفشل العابر (إعادة تشغيل الخادم) لا يجب أن يوقف الإقلاع */
@@ -3074,7 +3086,24 @@ var searchOpenNowOnly = false;
 var vendorTab = 'products';
 var adminTab = 'dash';
 var editingProd = null;
-function enterApp(){ document.getElementById('splash').classList.add('hide'); window.scrollTo(0,0); /* رابط عميق متشارك (#cat/cars): بعد شاشة البداية وجّه للهاش المطلوب بدل الرئيسية */ try{ if(typeof applyNavHash==='function') applyNavHash(true); }catch(e){} }
+function enterApp(){
+  /* قاعدة أحمد (2026-12-11): الريفريش يفضل في نفس الشاشة — علّم أن
+     المستخدم دخل التطبيق في هذا التبويب (sessionStorage تنجو من
+     الريفريش وتموت مع إغلاق التبويب)، فالإقلاع التالي يتخطى شاشة
+     البداية «ابدأ» ويستعيد الشاشة نفسها بدل إخراجه منها. */
+  try{ window.__dnEntered = true; sessionStorage.setItem('dnEntered_v1', '1'); }catch(e){ try{ window.__dnEntered = true; }catch(e2){} }
+  document.getElementById('splash').classList.add('hide');
+  /* فك inert عن الخلفية: الدخول التلقائي بعد الريفريش لا يمر بنقرة
+     «ابدأ» التي كانت تفكه، وبدون الفك تبقى الصفحة كلها غير قابلة
+     للنقر رغم اختفاء شاشة البداية. */
+  try{ var __bg = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab'); for(var __bi = 0; __bi < __bg.length; __bi++) __bg[__bi].removeAttribute('inert'); }catch(e){}
+  window.scrollTo(0,0);
+  /* استعادة الشاشة: رابط عميق متشارك (#cat/cars) أو شاشة الريفريش
+     (#vendor/orders/…، #admin/finance، #courier، #mine/wallet) —
+     dnRestoreScreen يطبّق الهاش، وإن غاب يطبّق الشاشة المحفوظة
+     لنفس الحساب. الاحتياطي applyNavHash(true) لو غابت الدالة. */
+  try{ if(typeof dnRestoreScreen === 'function') dnRestoreScreen(); else if(typeof applyNavHash === 'function') applyNavHash(true); }catch(e){}
+}
 function setRole(r){
   try{ closeModal(); }catch(e){}
   if(r === 'vendor') VENDOR_AS_CUSTOMER = false;
@@ -3274,28 +3303,68 @@ function doSearch(){
   var anchor = document.getElementById('resultsAnchor'); if(anchor) anchor.scrollIntoView({behavior:'smooth'});
 }
 function quickSearch(q){ saveRecentSearch(q); view = {page:'search', q:q, cat:null, biz:null}; render(); pushNavState(); window.scrollTo(0,0); }
-/* D6: history integration — كل تنقّل يدفع حالة للمتصفح، فيرجع زر «رجوع»
-   بين صفحات التطبيق بدل الخروج منه. التبويبات وتبديلات الأدوار/اللوحات
-   ليست تنقّلًا فلا تدفع حالة. عند الفتح على رابط عميق متشارك
-   (#cat/cars مثلًا) يُوجَّه للهاش المطلوب بعد شاشة البداية
-   (applyNavHash من enterApp) — قبل كده كان الهاش يُتجاهل فتظهر
-   الرئيسية والـ URL لسه #cat/cars (فحص حي 2026-12-10 على 0fc6475). */
+/* D6 + قاعدة الريفريش (أحمد 2026-12-11): الهاش يمثل الشاشة الحالية
+   كلها، لا صفحات العميل بس — كل تنقّل يدفع حالة للمتصفح فيرجع زر
+   «رجوع» بين شاشات التطبيق بدل الخروج منه، وكل رسم يزامن الهاش
+   (dnSyncScreenHash من غلاف render آخر الملف) فتبديل تبويب داخل
+   لوحة التاجر/المالك/الموظف أو «حسابي» ينعكس في الرابط على طول.
+   عند الريفريش أو فتح رابط عميق يُستعاد نفس المكان بعد استعادة
+   الجلسة من الخادم (dnRestoreScreen من enterApp): عميل في قسم أو
+   تبويب «حسابي»، تاجر/موظف تاجر في لوحته وتبويبه ونشاطه، مالك/موظف
+   منصة في تبويب إدارته، مندوب في مهام التوصيل. نسخة من الشاشة
+   تُحفظ أيضًا في sessionStorage مربوطة بمعرّف الحساب (dnScreen_v1)
+   لو غاب الهاش من الرابط، ولا تُستعاد لحساب آخر على نفس الجهاز.
+   شاشة غير مصرح بها لهذا الحساب (رابط #admin/finance لعميل مثلًا)
+   ترجع للرئيسية بأمان — حارس w15OpenPanel نفسه هو الحكم، لا الهاش. */
 function navHash(){
   try{
+    var r = (typeof role !== 'undefined') ? role : 'customer';
+    var pg = view ? view.page : 'home';
+    /* لوحة مفتوحة: الدور لوحة والصفحة ليست صفحة عميل (w15OpenPanel
+       يصفّر view.page؛ والمعاينة/حسابي/الإعداد صفحات عميل بهاشها). */
+    if((r === 'vendor' || r === 'admin' || r === 'courier') && (!pg || pg === 'home')){
+      if(r === 'vendor'){
+        var vt = dnTabOr('vendor', (typeof vendorTab !== 'undefined') ? vendorTab : 'products', 'products');
+        var vb = '';
+        try{
+          vb = window.__w15VendorBiz || '';
+          /* النشاط المعروض فعلًا يدخل الهاش بس لو هو نشاط هذا الحساب
+             (ملكية/قائمة الجلسة/عضوية فريق) — لا المعرّف الافتراضي
+             البذري VENDOR_BIZ حين لا نشاط للحساب أصلًا. */
+          if(!vb && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof bizOf === 'function'){
+            var _bb = bizOf(VENDOR_BIZ);
+            if(_bb && ((S && _bb.ownerId === S.currentCustomerId) || (S && S.meVendorId === _bb.id) || (S && (S.meVendorIds || []).indexOf(_bb.id) > -1) || (S && (S.meTeamMemberships || []).some(function(mm){ return mm.vendorId === _bb.id; })))) vb = _bb.id;
+          }
+        }catch(e){ vb = ''; }
+        return '#vendor/' + vt + (vb ? '/' + encodeURIComponent(vb) : '');
+      }
+      if(r === 'admin') return '#admin/' + dnTabOr('admin', (typeof adminTab !== 'undefined') ? adminTab : 'dash', 'dash');
+      return '#courier';
+    }
     if(!view) return '#home';
     if(view.page==='cat' && view.cat) return '#cat/' + encodeURIComponent(view.cat);
     if(view.page==='biz' && view.biz) return '#biz/' + encodeURIComponent(view.biz);
     if(view.page==='search') return '#search?q=' + encodeURIComponent(view.q || '');
     if(view.page==='map') return '#map';
-    if(view.page==='mine') return '#mine';
+    if(view.page==='mine') return '#mine/' + dnTabOr('mine', (typeof mineTab !== 'undefined') ? mineTab : 'orders', 'orders');
+    if(view.page==='onboarding') return '#onboarding';
+    if(view.page==='courier-setup') return '#courier-setup';
     return '#home';
   }catch(e){ return '#home'; }
 }
-function pushNavState(){
-  try{ history.pushState({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+function dnScreenTabs(kind){
+  if(kind === 'vendor') return ['products','orders','bookings','payments','field','hall','doctor','rx','jobs','svc','svcreq','sub','reports','hours','paydetails','ads','team'];
+  if(kind === 'admin') return ['dash','ops','stats','cats','merchants','trust','subs','finance','budget','cashflow','receivables','budget-planning','budget-compare','recurring','budget-alerts','refunds','receipt-review','pendreceipts','delivery','offers','banners','roles','joinreq','grants','adsreview','adscamp','reports','newsadmin','complaints','tasks','ordersbookings','support','prodreview','resprices','subscribers','ownerops','empcomm','expenses','settings','backup','hosting','comm','log','loyalty'];
+  if(kind === 'mine') return ['orders','favorites','reports','payments','tracking','wallet','loyalty','addresses','baskets','apps','help','join'];
+  return [];
 }
-/* عكس navHash: هاش الرابط المتشارك -> view. هاش فاضي/غير معروف = null
-   (لا توجيه، سلوك الفتح العادي). */
+function dnTabOr(kind, tab, dflt){ return dnScreenTabs(kind).indexOf(tab) > -1 ? tab : dflt; }
+function pushNavState(){
+  try{ history.pushState({dnScreen:navHash(), view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+  try{ dnSaveScreen(); }catch(e){}
+}
+/* عكس navHash: هاش الرابط -> وصف الشاشة. هاش فاضي/غير معروف/تبويب
+   غير موجود = null (لا توجيه، سلوك الفتح العادي أو الرجوع بأمان). */
 function parseNavHash(h){
   try{
     h = String(h || '');
@@ -3309,30 +3378,157 @@ function parseNavHash(h){
     m = h.match(/^search\?q=(.*)$/);
     if(m) return {page:'search', cat:null, biz:null, q:decodeURIComponent(m[1])};
     if(h === 'map') return {page:'map', cat:null, biz:null, q:''};
-    if(h === 'mine') return {page:'mine', cat:null, biz:null, q:''};
+    if(h === 'onboarding') return {page:'onboarding', cat:null, biz:null, q:''};
+    if(h === 'courier-setup') return {page:'courier-setup', cat:null, biz:null, q:''};
+    m = h.match(/^mine(?:\/([a-z]+))?$/);
+    if(m){
+      if(m[1] && dnScreenTabs('mine').indexOf(m[1]) < 0) return null;
+      return {page:'mine', cat:null, biz:null, q:'', tab:(m[1] || 'orders')};
+    }
+    m = h.match(/^vendor(?:\/([a-z]+)(?:\/(.+))?)?$/);
+    if(m){
+      if(m[1] && dnScreenTabs('vendor').indexOf(m[1]) < 0) return null;
+      return {page:'panel', panel:'vendor', tab:(m[1] || 'products'), biz:(m[2] ? decodeURIComponent(m[2]) : '')};
+    }
+    m = h.match(/^admin(?:\/([a-z][a-z0-9-]*))?$/);
+    if(m){
+      if(m[1] && dnScreenTabs('admin').indexOf(m[1]) < 0) return null;
+      return {page:'panel', panel:'admin', tab:(m[1] || 'dash')};
+    }
+    if(h === 'courier') return {page:'panel', panel:'courier', tab:''};
     /* R4-D446: وجهة إشعار push (#notif/<kind>/<id>) — تُفتح على
        الطلب/الحجز/التبويب المعني بحسب دور المستلم، لا الجذر. */
     var nm = h.match(/^notif\/(order|booking|delivery|ticket|viewing|refund|service_request|job|ad|report|product|vendor|finance|admin)\/([A-Za-z0-9][A-Za-z0-9-]{0,63})$/);
-    if(nm) return {page:'mine', cat:null, biz:null, q:'', notifKind:nm[1], notifId:nm[2]};
+    if(nm) return {page:'mine', cat:null, biz:null, q:'', tab:'orders', notifKind:nm[1], notifId:nm[2]};
     return null;
   }catch(e){ return null; }
 }
-/* تطبيق هاش الرابط الحالي على الـ view (فتح مباشر/إعادة تحميل/لصق
-   رابط أثناء التشغيل). replace=true يربط الحالة بالدخول الحالي في
-   التاريخ بدل دفع دخول جديد، فزر «رجوع» يفضل سليم. */
-function applyNavHash(replace){
+/* حفظ الشاشة الحالية في sessionStorage مربوطة بالحساب الحالي —
+   احتياطي لو غاب الهاش، وذاكرة لوضع التصفح كعميل و«تصرّف كموظف»
+   اللذين لا يحملهما الرابط المتشارك. لا بيانات تطبيق هنا: وصف
+   شاشة بس (هاش + أعلام وضع)، والجلسة نفسها من التوكن والخادم. */
+function dnScreenCid(){
+  try{ return (S && ((S.account && S.account.customerId) || S.currentCustomerId)) || ''; }catch(e){ return ''; }
+}
+function dnSaveScreen(){
   try{
-    var v = parseNavHash(location.hash);
+    if(typeof sessionStorage === 'undefined') return;
+    var act = '';
+    try{
+      if(S && S.isOwner && typeof actingAs !== 'undefined' && actingAs && !(typeof EMP_SESSION !== 'undefined' && EMP_SESSION)) act = actingAs;
+    }catch(e){}
+    sessionStorage.setItem('dnScreen_v1', JSON.stringify({
+      cid: dnScreenCid(),
+      hash: navHash(),
+      vac: (typeof VENDOR_AS_CUSTOMER !== 'undefined' && !!VENDOR_AS_CUSTOMER),
+      cac: (typeof COURIER_AS_CUSTOMER !== 'undefined' && !!COURIER_AS_CUSTOMER),
+      act: act
+    }));
+  }catch(e){}
+}
+function dnReadSavedScreen(){
+  try{
+    if(typeof sessionStorage === 'undefined') return null;
+    var raw = sessionStorage.getItem('dnScreen_v1');
+    if(!raw) return null;
+    var d = JSON.parse(raw);
+    if(!d || typeof d.hash !== 'string') return null;
+    /* شاشة حساب آخر على نفس الجهاز لا تُستعاد أبدًا */
+    if((d.cid || '') !== dnScreenCid()) return null;
+    return d;
+  }catch(e){ return null; }
+}
+function dnClearSavedScreen(){
+  try{ if(typeof sessionStorage !== 'undefined') sessionStorage.removeItem('dnScreen_v1'); }catch(e){}
+}
+/* مزامنة الرابط مع الشاشة بعد كل رسم (replaceState: تبديل تبويب
+   ليس دخولًا جديدًا في التاريخ). قبل دخول التطبيق (شاشة البداية)
+   لا مزامنة أبدًا حتى لا يُمسح هاش الرابط العميق قبل استعادته. */
+function dnSyncScreenHash(){
+  try{
+    if(typeof window !== 'undefined' && !window.__dnEntered) return;
+    var h = navHash();
+    if(location.hash !== h) history.replaceState({dnScreen:h}, '', h);
+    dnSaveScreen();
+  }catch(e){}
+}
+/* تطبيق هاش على الشاشة (فتح مباشر/ريفريش/لصق رابط أثناء التشغيل).
+   replace=true يربط الحالة بالدخول الحالي في التاريخ بدل دفع دخول
+   جديد، فزر «رجوع» يفضل سليم. hashOverride لاستعادة الشاشة
+   المحفوظة عند غياب الهاش من الرابط. */
+function applyNavHash(replace, hashOverride){
+  try{
+    var v = parseNavHash(hashOverride || location.hash);
     if(!v) return false;
+    if(v.page === 'panel'){
+      /* استعادة الجلسة لسه شغالة: لا تحكم بعدم التصريح بدري ولا
+         تمسح الهاش — enterApp بعد الإقلاع هيطبّقه بالجلسة كاملة. */
+      if(typeof window !== 'undefined' && window.__sessionRestoreDone === false) return false;
+      if(typeof w15OpenPanel !== 'function') return false;
+      if(v.panel === 'vendor' && v.biz){ try{ window.__w15VendorBiz = v.biz; }catch(e){} }
+      w15OpenPanel(v.panel, (v.panel === 'admin') ? v.tab : undefined);
+      var nowRole = (typeof role !== 'undefined') ? role : 'customer';
+      if(nowRole !== v.panel){
+        /* غير مصرح لهذا الحساب: رجوع آمن للرئيسية، والهاش يتصحح
+           فلا يعيد الريفريش التالي المحاولة نفسها. */
+        try{ window.__w15VendorBiz = ''; }catch(e){}
+        role = 'customer';
+        view = {page:'home', cat:null, biz:null, q:''};
+        render();
+        try{ history.replaceState({dnScreen:'#home'}, '', '#home'); }catch(e){}
+        dnSaveScreen();
+        window.scrollTo(0,0);
+        return true;
+      }
+      /* w15OpenPanel يبدأ لوحة التاجر على «المنتجات» دائمًا —
+         تبويب الريفريش يُفرض بعده ويُعاد الرسم عليه. */
+      if(v.panel === 'vendor' && typeof vendorTab !== 'undefined' && vendorTab !== v.tab){ vendorTab = v.tab; render(); }
+      try{ history[replace ? 'replaceState' : 'pushState']({dnScreen:navHash()}, '', navHash()); }catch(e){}
+      dnSaveScreen();
+      window.scrollTo(0,0);
+      return true;
+    }
     if(v.page === 'cat'){ try{ if(typeof S !== 'undefined' && S && S.isOwner && !actingAs) window.__w46CatPreview = true; }catch(e){} }
-    view = v;
+    /* صفحة عميل: الدور عميل (التصفح من حساب تاجر/مندوب يعيده
+       dnRestoreScreen من الشاشة المحفوظة إن كان هو الوضع قبل الريفريش) */
+    try{ role = 'customer'; }catch(e){}
+    view = {page:v.page, cat:(v.cat || null), biz:(v.biz || null), q:(v.q || '')};
+    if(v.page === 'mine' && v.tab){ try{ mineTab = v.tab; }catch(e){} }
     render();
     if(v.notifKind && typeof openNotifDestination === 'function'){
       try{ openNotifDestination(v.notifKind, v.notifId, null); }catch(e){}
     }
-    try{ history[replace ? 'replaceState' : 'pushState']({view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+    try{ history[replace ? 'replaceState' : 'pushState']({dnScreen:navHash(), view:{page:view.page, cat:view.cat, biz:view.biz, q:view.q}}, '', navHash()); }catch(e){}
+    dnSaveScreen();
     window.scrollTo(0,0);
     return true;
+  }catch(e){ return false; }
+}
+/* استعادة الشاشة عند الدخول (ريفريش/رابط عميق): الهاش أولًا، فإن
+   غاب أو لم يُعرف فالشاشة المحفوظة لنفس الحساب، وبعدين أعلام
+   الوضع (تصفح التاجر/المندوب كعميل، و«تصرّف كموظف» للمالك بس). */
+function dnRestoreScreen(){
+  try{
+    var saved = dnReadSavedScreen();
+    if(saved && saved.act){
+      try{
+        if(S && S.isOwner && typeof actingAs !== 'undefined' && !actingAs){
+          actingAs = saved.act;
+          window.__actingAsSanctioned = saved.act;
+        }
+      }catch(e){}
+    }
+    var ok = applyNavHash(true);
+    if(!ok && saved && saved.hash) ok = applyNavHash(true, saved.hash);
+    if(saved && (saved.vac || saved.cac)){
+      var changed = false;
+      try{
+        if(saved.vac && typeof sessionOwnsVendor === 'function' && sessionOwnsVendor() && typeof VENDOR_AS_CUSTOMER !== 'undefined' && !VENDOR_AS_CUSTOMER){ VENDOR_AS_CUSTOMER = true; changed = true; }
+        if(saved.cac && typeof sessionIsCourier === 'function' && sessionIsCourier() && typeof COURIER_AS_CUSTOMER !== 'undefined' && !COURIER_AS_CUSTOMER){ COURIER_AS_CUSTOMER = true; changed = true; }
+      }catch(e){}
+      if(changed){ try{ render(); }catch(e){} }
+    }
+    return ok;
   }catch(e){ return false; }
 }
 window.addEventListener('hashchange', function(){
@@ -3341,8 +3537,17 @@ window.addEventListener('hashchange', function(){
 window.addEventListener('popstate', function(ev){
   try{
     var st = ev.state;
-    if(st && st.view && st.view.page){ view = {page:st.view.page, cat:(st.view.cat || null), biz:(st.view.biz || null), q:(st.view.q || '')}; }
-    else { view = {page:'home', cat:null, biz:null, q:''}; }
+    if(st && st.dnScreen){ if(applyNavHash(true, st.dnScreen)) return; }
+    if(st && st.view && st.view.page){
+      try{ role = 'customer'; }catch(e){}
+      view = {page:st.view.page, cat:(st.view.cat || null), biz:(st.view.biz || null), q:(st.view.q || '')};
+      render();
+      return;
+    }
+    /* دخول أول بلا حالة محفوظة: الهاش الحالي هو الشاشة، وغيابه الرئيسية */
+    if(applyNavHash(true)) return;
+    try{ role = 'customer'; }catch(e){}
+    view = {page:'home', cat:null, biz:null, q:''};
     render();
   }catch(e){}
 });
@@ -21956,6 +22161,7 @@ function empLogout(){
      الموظف يستخدم نفس التوكن، فلو بقي صالحًا على الخادم لظل يعمل بعد الخروج. */
   try{ revokeServerSession(); }catch(e){}
   clearToken();
+  try{ if(typeof dnClearSavedScreen === 'function') dnClearSavedScreen(); }catch(e){}
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
   setRole('customer');
   toast('تم تسجيل خروج الموظف — أنت الآن تتصفح كزائر، وتقدر تدخل بحسابك العادي أو كموظف من «تسجيل الدخول».');
@@ -22044,6 +22250,9 @@ function doLogout(){
   /* R45: تصفير عدّاد انتظار بوابة الاختيار مع تبديل الجلسة */
   try{ window.__w45VendorWaitSince = 0; }catch(e){}
   clearToken();
+  /* قاعدة الريفريش: الخروج يمسح الشاشة المحفوظة — لا تُستعاد شاشة
+     الحساب الخارج لضيف أو لحساب آخر على نفس الجهاز */
+  try{ if(typeof dnClearSavedScreen === 'function') dnClearSavedScreen(); }catch(e){}
   S.serverPerms = null; S.meRole = null; S.isOwner = false;
   try{ VENDOR_AS_CUSTOMER = false; }catch(e){}
   try{ COURIER_AS_CUSTOMER = false; }catch(e){}
@@ -46187,6 +46396,35 @@ function adminBackup(){
   h += '</section>';
   return h;
 }
+
+/* قاعدة الريفريش (أحمد 2026-12-11) — مزامنة الشاشة الحالية في
+   الرابط بعد كل رسم: تبديلات التبويبات داخل اللوحات و«حسابي» تتم
+   بتعيين مباشر + render() في مئات المواضع بلا تنقّل صريح، فهذا
+   الغلاف الواحد (نفس نمط أغلفة render القائمة) يجدول
+   dnSyncScreenHash بعد الرسم. الجدولة بـ microtask مقصودة:
+   دوال التنقّل (goCat/goMine/…) ترسم ثم تدفع حالة التاريخ
+   (pushNavState) في نفس اللحظة، فتجد المزامنة الهاش مضبوطًا
+   أصلًا ولا تستبدل دخول الصفحة السابقة في التاريخ. قبل دخول
+   التطبيق لا مزامنة (dnSyncScreenHash نفسه يحرس بـ __dnEntered). */
+(function(){
+  try{
+    if(window.__dnScreenSyncWrapped || typeof render !== 'function') return;
+    window.__dnScreenSyncWrapped = true;
+    var __dnOrigRender = render;
+    var __dnSyncScheduled = false;
+    render = function(){
+      var r = __dnOrigRender.apply(this, arguments);
+      try{
+        if(window.__dnEntered && !__dnSyncScheduled){
+          __dnSyncScheduled = true;
+          var run = function(){ __dnSyncScheduled = false; try{ dnSyncScreenHash(); }catch(e){} };
+          if(window.queueMicrotask) window.queueMicrotask(run); else setTimeout(run, 0);
+        }
+      }catch(e){}
+      return r;
+    };
+  }catch(e){}
+})();
 </script>
 
 </body>
