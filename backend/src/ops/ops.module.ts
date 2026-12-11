@@ -43,6 +43,11 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 import { assertMoneyCap, assertNumericCap, assertPasswordByteCap } from '../input-limits';
+import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
+import {
+  FREE_LISTINGS_LIMIT, FREE_LISTINGS_LIMIT_MESSAGE_AR, FREE_LISTINGS_LIMIT_STEPS_AR,
+  isFreeTwoScope, countFreeListingsUsed,
+} from '../free-listings';
 /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
  *  الحساب النقي (دوال بلا قاعدة بيانات) من employee-commission. */
 import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../employee-commission';
@@ -1156,6 +1161,77 @@ export class OpsService {
     if (dto.targetSectionId && carsCat && dto.targetSectionId === carsCat.id) return true;
     return false;
   }
+  /** قاعدة أحمد 2026-12-11 — هل صلاحيات التاجر مفعّلة للمعلن؟
+   *  نشاط معتمَد يملكه (أو النشاط المستهدف نفسه لو هو صاحبه/من فريقه)
+   *  وصلاحياته شغالة دلوقتي (activationPowersOn). التاجر المفعّل
+   *  خارج حد المرتين تمامًا. */
+  private async hasActivatedVendorPowers(user: AuthedUser, targetVendorId?: string | null): Promise<boolean> {
+    const today = dayStr(new Date())!;
+    const powers = (v: Vendor) => v.status === 'approved'
+      && activationPowersOn(v.activationState, v.trialEndsAt, today, v.status, normalizePendingTerms(v.pendingTerms));
+    const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    if (mine.some(powers)) return true;
+    if (targetVendorId && UUID_RE.test(targetVendorId)) {
+      const v = await this.vendors.findOne({ where: { id: targetVendorId } });
+      if (v && v.nameAr !== 'الإعلانات المبوبة' && powers(v)) {
+        if (v.ownerId === user.id) return true;
+        const team = await this.ds.getRepository(VendorTeamMember).findOne({
+          where: { vendorId: v.id, userId: user.id, status: 'active' },
+        });
+        if (team) return true;
+      }
+    }
+    return false;
+  }
+  /** عدّاد المرتين: يرمي 403 عربي بالشرح خطوة خطوة لو العميل غير
+   *  التاجر استهلك مرتيه في نطاق العقارات/السيارات المستعملة. */
+  private async assertFreeListingsLimit(user: AuthedUser, mgr?: EntityManager): Promise<number> {
+    const estateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+    const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+    const repo = mgr ? mgr.getRepository(AdCampaign) : this.ads;
+    const mine = await repo.find({ where: { createdById: user.id, kind: 'listing' } });
+    const used = countFreeListingsUsed(mine, estateCat?.id, carsCat?.id);
+    if (used >= FREE_LISTINGS_LIMIT) {
+      throw new ForbiddenException({
+        error: 'FREE_LISTINGS_LIMIT',
+        message: FREE_LISTINGS_LIMIT_MESSAGE_AR,
+        steps: FREE_LISTINGS_LIMIT_STEPS_AR,
+        used, limit: FREE_LISTINGS_LIMIT,
+      });
+    }
+    return used;
+  }
+  /** رد عميل على إعلان منشور (أحمد 2026-12-11: «يعلن بس ويجيله
+   *  إشعارات لو حد رد عليه») — الإشعار يوصل للمعلن نفسه
+   *  (createdById) مش لصاحب النشاط المدمج، ولو الإعلان بتاجر
+   *  يوصل لصاحب النشاط كمان لو مختلف. */
+  async replyAd(id: string, user: AuthedUser, message?: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('الإعلان غير موجود');
+    if (a.status !== 'approved') {
+      throw new BadRequestException('الإعلان ده مش منشور دلوقتي — الرد بيكون على الإعلانات المنشورة بس');
+    }
+    const text = (message ?? '').trim();
+    if (!text) throw new BadRequestException('اكتب ردك الأول');
+    if (text.length > 1000) throw new BadRequestException('الرد طويل أوي — الحد الأقصى 1000 حرف');
+    const advertiserId = a.createdById ?? null;
+    const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    const vendorOwnerId = v && v.nameAr !== 'الإعلانات المبوبة' ? v.ownerId : null;
+    if (user.id === advertiserId || user.id === vendorOwnerId) {
+      throw new BadRequestException('ده إعلانك أنت — الردود بتجيلك من العملاء المهتمين');
+    }
+    const sender = await this.users.findOne({ where: { id: user.id } });
+    const senderName = sender?.fullName ?? 'عميل';
+    const targets = [...new Set([advertiserId, vendorOwnerId].filter((x): x is string => !!x))];
+    if (!targets.length) throw new BadRequestException('ماقدرناش نوصل لصاحب الإعلان — جرّب رقم التواصل في الإعلان');
+    for (const targetId of targets) {
+      await this.notify(targetId, 'ad', 'رد جديد على إعلانك',
+        `ردّ «${senderName}» على إعلانك «${a.titleAr}»: ${text}`,
+        { adId: a.id, customerId: user.id, customerName: senderName, vendorId: a.vendorId });
+    }
+    return { ok: true, adId: a.id };
+  }
   /** S4 — per-method NORMALISED receipt-number uniqueness (replaces
    *  the R35 global check), same rule as
    *  CommerceService.assertReceiptNumberFree: the key is (method,
@@ -1410,6 +1486,20 @@ export class OpsService {
         throw new BadRequestException('الحملة الممولة تظهر في قسم نشاطك بس — التاجر قسم واحد');
       }
     }
+    // قاعدة أحمد 2026-12-11 (المرتين): إعلان عقار/سيارة مستعملة من
+    // عميل صلاحيات التاجر مش مفعّلة عنده يستهلك من عدّاد مرتين
+    // مشترك؛ التالتة تتمنع خادميًا بشرح خطوات طلب التاجر. التاجر
+    // المفعّل والمالك خارج الحد، وفئات خارج النطاق لا تتأثر.
+    let freeTwoGuard = false;
+    if (kind === 'listing' && user.role !== 'admin') {
+      const estateCat = await this.categories.findOne({ where: { slug: 'real-estate' } });
+      const carsCat = await this.categories.findOne({ where: { slug: 'cars' } });
+      if (isFreeTwoScope({ ...dto, kind }, estateCat?.id, carsCat?.id)
+        && !(await this.hasActivatedVendorPowers(user, dto.vendorId))) {
+        freeTwoGuard = true;
+        await this.assertFreeListingsLimit(user);
+      }
+    }
     // D-05, enforced for BOTH kinds — EXCEPT estate listings (D-80):
     // the ad price IS the package price (no free ads), the customer
     // pays it while creating, and the payment is receipt-backed — a
@@ -1533,12 +1623,29 @@ export class OpsService {
       return { ad, isNew };
     };
     let created: { ad: AdCampaign; isNew: boolean };
-    if (!paidReceipt) {
+    if (!paidReceipt && freeTwoGuard) {
+      // عدّاد المرتين check-then-act: قفل لكل عميل + إعادة العدّ جوه
+      // المعاملة، عشان إعلانين متزامنين ما يعدّوش الحد معًا.
+      created = await runReceiptSerialized([`free-listings:${user.id}`], async () => {
+        if (dto.idempotencyKey) {
+          const prior = await this.ads.findOne({ where: { idempotencyKey: dto.idempotencyKey } });
+          if (prior) {
+            if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة');
+            return { ad: prior, isNew: false };
+          }
+        }
+        return this.ds.transaction(async (mgr) => {
+          await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`free-listings:${user.id}`]);
+          await this.assertFreeListingsLimit(user, mgr);
+          return createLocked(mgr);
+        });
+      });
+    } else if (!paidReceipt) {
       created = await createLocked();
     } else {
       const method = dto.paymentMethod!.trim();
       const norm = normalizeReceiptRef(dto.receiptNumber!.trim());
-      created = await runReceiptSerialized([receiptRefLockKey(norm!)], async () => {
+      created = await runReceiptSerialized(freeTwoGuard ? [`free-listings:${user.id}`, receiptRefLockKey(norm!)] : [receiptRefLockKey(norm!)], async () => {
         // Idempotent replay re-check INSIDE the lock (R3-D130): a
         // concurrent retry with the same key returns the original
         // campaign — it must not fall into the duplicate-reference
@@ -1553,6 +1660,10 @@ export class OpsService {
         return this.ds.transaction(async (mgr) => {
           await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))',
             [receiptRefLockKey(norm!)]);
+          if (freeTwoGuard) {
+            await mgr.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`free-listings:${user.id}`]);
+            await this.assertFreeListingsLimit(user, mgr);
+          }
           return createLocked(mgr);
         });
       });
@@ -1818,6 +1929,16 @@ export class OpsService {
     }
     await this.log(user.id, `ad.${status}`, 'ad_campaign', id, { vendorId: a.vendorId, price: Number(a.price) });
     const v = await this.vendors.findOne({ where: { id: a.vendorId } });
+    // أحمد 2026-12-11: المعلن العميل (تحت النشاط المدمج) لازم يوصله
+    // إشعار نتيجة المراجعة هو نفسه، مش صاحب النشاط المدمج بس.
+    if (a.createdById && (!v || a.createdById !== v.ownerId)) {
+      await this.notify(a.createdById, 'ad',
+        status === 'approved' ? 'تمت الموافقة على إعلانك' : status === 'rejected' ? 'تم رفض إعلانك' : 'تم إيقاف إعلانك',
+        status === 'approved'
+          ? `إعلانك «${a.titleAr}» أصبح ظاهرًا الآن — الردود هتوصلك إشعارات هنا`
+          : `إعلانك «${a.titleAr}» — ${note ?? 'راجعه المالك'}`,
+        { adId: id, vendorId: a.vendorId });
+    }
     if (v) {
       await this.notify(v.ownerId, 'ad',
         status === 'approved' ? 'تمت الموافقة على إعلانك' : status === 'rejected' ? 'تم رفض إعلانك' : 'تم إيقاف إعلانك',
@@ -3233,6 +3354,10 @@ export class AdsController {
     return this.svc.saveAdPackages(dto.packages);
   }  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u: AuthedUser) { return this.svc.getAd(id, u); }
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/reply') reply(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { message?: string }) {
+    return this.svc.replyAd(id, u, b?.message);
+  }
   @Post(':id/impression') impression(@Param('id') id: string) { return this.svc.bumpAd(id, 'impressions'); }
   @Post(':id/click') click(@Param('id') id: string) { return this.svc.bumpAd(id, 'clicks'); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
