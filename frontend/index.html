@@ -1217,8 +1217,8 @@ window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
-function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} }
-function clearToken(){ try{ localStorage.removeItem(TOKEN_KEY); }catch(e){} }
+function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
+function clearToken(){ try{ localStorage.removeItem(TOKEN_KEY); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
    الشبكة (err.isNetwork) أو خطأً برسالة الخادم عند رد غير ناجح (err.status). */
 function apiAttempt(path, method, body, attempt, opts){
@@ -1301,16 +1301,57 @@ function apiAttempt(path, method, body, attempt, opts){
 }
 function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }
 function apiGet(path, opts){ return api(path, 'GET', undefined, opts); }
-function apiPost(path, body, opts){ return api(path, 'POST', body || {}, opts); }
-function apiPatch(path, body, opts){ return api(path, 'PATCH', body || {}, opts); }
-function apiPut(path, body, opts){ return api(path, 'PUT', body || {}, opts); }
+function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }
+function apiPatch(path, body, opts){ return dnBumpGetGen(api(path, 'PATCH', body || {}, opts)); }
+function apiPut(path, body, opts){ return dnBumpGetGen(api(path, 'PUT', body || {}, opts)); }
 /* R22 (W2): a DELETE is never retried blindly and gets 120 s — long
    enough for the slowest legitimate cascade (measured 25 s pre-fix,
    well under 1 s post-fix) with headroom. The server-side registry
    returns 409 DELETE_IN_PROGRESS for any concurrent attempt instead
    of running a duplicate cascade. Callers may still pass an explicit
    opts object to override the default. */
-function apiDelete(path, opts){ return api(path, 'DELETE', undefined, opts || { timeoutMs: 120000, retries: 0 }); }
+function apiDelete(path, opts){ return dnBumpGetGen(api(path, 'DELETE', undefined, opts || { timeoutMs: 120000, retries: 0 })); }
+/* R4-D443: dedupe in-flight لطلبات GET المكررة صراحة عند الإقلاع فقط
+   (/delivery-fees و/resources و/news وطلبات الانضمام) — المفتاح هو
+   الرابط الكامل، فلا تندمج أشكال مختلفة أبدًا (/vendors مقابل
+   /vendors?withSubs=1 مقابل /vendors?ownerId=…، و/news مقابل
+   /news/admin). المتزامنون يتشاركون وعدًا واحدًا، ونتيجة ناجحة تُعاد
+   استخدامها 3 ثوانٍ فقط من اكتمالها (نافذة إقلاع، لا كاش طويل).
+   force (بعد طفرة/عند طلب بيانات أحدث) لا يأخذ الجاري ولا الطازج:
+   يُسلسَل بعد الجاري ثم يجلب من جديد حتى لا يصل رد ما قبل الطفرة
+   بعد رد ما بعدها فيكتب فوقه. أي طفرة ناجحة عبر apiPost/apiPatch/
+   apiPut/apiDelete ترفع الجيل فلا يُعاد استخدام ما قبلها ولو بلا
+   force، وتبديل الجلسة (setToken/clearToken) يفرّغ الخريطة. الفشل
+   لا يُحفَظ أبدًا. معالجة كل مستدعٍ لبياناته تبقى كما هي تمامًا. */
+var __dnGetCache = {};
+var __dnGetGen = 0;
+var DN_GET_FRESH_MS = 3000;
+function dnGetDeduped(path, force){
+  var e = __dnGetCache[path];
+  var staleGen = !!(e && e.gen !== __dnGetGen);
+  if(e && !force && !staleGen){
+    if(e.pending) return e.promise;
+    if(Date.now() - e.at < DN_GET_FRESH_MS) return Promise.resolve(e.value);
+  }
+  if(e && e.pending && (force || staleGen)){
+    if(e.forceQueued) return e.forceQueued;
+    e.forceQueued = e.promise.then(function(){ return dnGetDeduped(path, true); }, function(){ return dnGetDeduped(path, true); });
+    return e.forceQueued;
+  }
+  var entry = {pending: true, at: 0, value: undefined, gen: __dnGetGen, forceQueued: null, promise: null};
+  entry.promise = apiGet(path).then(function(v){
+    entry.pending = false; entry.at = Date.now(); entry.value = v;
+    return v;
+  }, function(err){
+    entry.pending = false;
+    if(__dnGetCache[path] === entry) delete __dnGetCache[path];
+    throw err;
+  });
+  __dnGetCache[path] = entry;
+  return entry.promise;
+}
+function dnBumpGetGen(p){ return p.then(function(v){ __dnGetGen++; return v; }); }
+/* R4-D443-END */
 /* R35 (create-path hardening): every record-creating POST goes through
    dnCreatePost — the R34 approve treatment ({timeoutMs: 60000, retries: 0})
    plus a mutation flag that pauses the background refresh bursts while the
@@ -1848,7 +1889,7 @@ function bootFromApi(){
   window.__sessionRestoreDone = false;
   splashBootUI('loading');
   __bootAttempts++;
-  return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), apiGet('/resources'), apiGet('/ads/active'), apiGet('/news').catch(function(){ return null; }), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
+  return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), dnGetDeduped('/resources'), apiGet('/ads/active'), dnGetDeduped('/news').catch(function(){ return null; }), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
   }).then(function(res){
     buildServerState(res[0], res[1], res[2], res[3], res[4], res[7]);
     try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: w3FmtCairoDate(n.createdAt)}; }); }catch(e){}
@@ -9960,7 +10001,7 @@ function saveZoneFee(zoneId){
   if(!row){ toast('ماقدرناش نلاقي رسوم «'+nm+'» على المنصة — حدّث الصفحة وحاول تاني.', true); return; }
   apiPatch('/admin/delivery-fees/'+row.id, {fee:fee}).then(function(){
     addLog('حدّث المالك رسوم توصيل منطقة «'+nm+'» إلى '+egp(fee)+' — تسري على طول على الطلبات الجديدة.');
-    w3LoadFees().then(function(){ render(); });
+    w3LoadFees(true).then(function(){ render(); });
     toast('تم حفظ رسوم «'+nm+'» — تسري على طول على الطلبات الجديدة.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ الرسوم.', true); });
 }
@@ -9975,7 +10016,7 @@ function addZone(){
   if(!isNaN(eta) && eta>0) body.etaMin = eta;
   dnCreatePost('/admin/delivery-fees', body).then(function(){
     addLog('أضاف المالك منطقة تغطية جديدة: «'+name+'» برسوم '+egp(fee)+'.');
-    try{ if(typeof w3ReloadFeeLists === 'function') w3ReloadFeeLists(); else w3LoadFees().then(function(){ render(); }); }catch(e){}
+    try{ if(typeof w3ReloadFeeLists === 'function') w3ReloadFeeLists(); else w3LoadFees(true).then(function(){ render(); }); }catch(e){}
     toast('اتضافت منطقة «'+name+'» — متاحة الآن في سلة المستخدم.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نإضافة المنطقة.', true); });
 }
@@ -9986,7 +10027,7 @@ function deleteZone(zoneId){
   if(!row){ toast('ماقدرناش نلاقي رسوم هذه المنطقة على المنصة — حدّث الصفحة وحاول تاني.', true); return; }
   apiDelete('/admin/delivery-fees/' + row.id).then(function(){
     addLog('مسح المالك منطقة التغطية «'+nm+'».');
-    w3LoadFees().then(function(){ render(); });
+    w3LoadFees(true).then(function(){ render(); });
     toast('حُذفت منطقة «'+nm+'» من مناطق التغطية.');
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نمسح المنطقة.', true); });
 }
@@ -14960,14 +15001,14 @@ var editingNews = null;
    item never left the owner's device. The server list is the truth;
    on failure the local list stays as the fallback. */
 var W4_NEWS_SYNCED = false;
-function w4SyncNews(){
+function w4SyncNews(force){
   if(!window.__API_BOOT) return Promise.resolve();
   /* GAP-1 (audit-exec): the public list is gated server-side on
      news_visible — a manager syncs the admin read instead, so the
      owner can manage news while the section is hidden. */
   var _adminNews = false;
   try{ _adminNews = (typeof w4IsOwner === 'function' && w4IsOwner()) || (typeof canNow === 'function' && canNow('cats','w')); }catch(e){}
-  return apiGet(_adminNews ? '/news/admin' : '/news').then(function(list){
+  return dnGetDeduped(_adminNews ? '/news/admin' : '/news', !!force).then(function(list){
     var arr = Array.isArray(list) ? list : [];
     /* R35 merge: ONE news sync — F-Jobs' serverId (the edit/delete
        paths PATCH/DELETE by serverId) + F-Ads' date derived from
@@ -15027,7 +15068,7 @@ function saveNews(){
       var wasEdit = !!editingNews;
       addLog((wasEdit ? 'عدّل المالك الخبر «' : 'نشر المالك خبرًا جديد: «')+title+'» — المصدر: '+source+'.');
       editingNews = null;
-      w4SyncNews().then(function(){ try{ render(); }catch(e){} });
+      w4SyncNews(true).then(function(){ try{ render(); }catch(e){} });
       toast(wasEdit ? 'تم حفظ تعديل الخبر.' : 'نُشر الخبر «'+title+'» — يظهر الآن في قسم الأخبار والفعاليات مع مصدره.');
     };
     if(editingNews){
@@ -24655,16 +24696,16 @@ function mergeServerJoinRequests(list){
   var local = joinStore().filter(function(r){ return !r.serverVendor; });
   S.joinRequests = (list || []).map(srvVendorToJoinReq).concat(local);
 }
-function refreshServerJoinRequests(rerender){
+function refreshServerJoinRequests(rerender, force){
   if(!(S.account && S.account.customerId)) return Promise.resolve();
-  var reqs = [apiGet('/vendors?ownerId=' + encodeURIComponent(S.account.customerId))];
+  var reqs = [dnGetDeduped('/vendors?ownerId=' + encodeURIComponent(S.account.customerId), !!force)];
   /* W20-M1: استعلامات حالة الأنشطة (pending/approved/rejected) للمالك بس —
      بنفس شرط بوابة غلاف W11 حول GET /join-requests. الجلب بـ ownerId أعلاه
      خاص بالمستخدم نفسه (طلباته ونشاطه) فيبقى لكل جلسة مسجّلة. */
   if(w4IsOwner() && S.account && S.account.customerId){
-    reqs.push(apiGet('/vendors?status=pending'));
-    reqs.push(apiGet('/vendors?status=approved'));
-    reqs.push(apiGet('/vendors?status=rejected'));
+    reqs.push(dnGetDeduped('/vendors?status=pending', !!force));
+    reqs.push(dnGetDeduped('/vendors?status=approved', !!force));
+    reqs.push(dnGetDeduped('/vendors?status=rejected', !!force));
   }
   return Promise.all(reqs).then(function(res){
     var byId = {};
@@ -24797,7 +24838,7 @@ submitJoinRequest = function(type){
     var ownedNoteJrs = skippedOwnedJrs.length ? ' (لم يُرسَل طلب لأقسام تملك فيها نشاطًا معتمدًا بالفعل: ' + skippedOwnedJrs.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + ')' : '';
     addLog('أرسل «' + cu.name + '» طلب انضمام (بيع على المنصة) — النشاط: «' + bizName + '» — الأقسام: «' + catNames + '» — الموبايل: ' + phone + ' — بانتظار قرار مالك المنصة اليدوي.');
     ownerInbox('«' + cu.name + '» بعت لك طلب إعلان وبيع على المنصة — النشاط: «' + bizName + '» — الأقسام: ' + catNames + ' — موبايل: ' + phone + ' — محتاج قرارك: الاعتماد وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
-    refreshServerJoinRequests(false).then(function(){ render(); });
+    refreshServerJoinRequests(false, true).then(function(){ render(); });
     if(failedCats.length){
       toast('تم إرسال طلبك لأقسام: ' + catNames + ' — وماقدرناش نبعت أقسام: ' + failedCats.map(function(c){ return catOf(c) ? catOf(c).name : c; }).join('، ') + ' (الطلبات التي اتعملت ستبقى كما هي — راجع مالك المنصة إن أردت التراجع عنها).' + blockedNote + ownedNoteJrs, true);
     } else {
@@ -24842,7 +24883,7 @@ submitAdvertise = function(){
     cu.phone = phone;
     addLog('أرسل «' + cu.name + '» رسالة لمالك المنصة: صاحب نشاط «' + bizName + '» — قسم «' + catName + '» — يريد الإعلان ونشر منتجاته في قسمه، بانتظار التعاقد وقرار المالك.');
     ownerInbox('«' + cu.name + '» بعت لك رسالة: صاحب نشاط «' + bizName + '» عاوز يعلن وينشر منتجاته في قسم «' + catName + '» — موبايل: ' + phone + ' — محتاج قرارك: الاعتماد وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الرسالة واعتماد الاشتراك والعمولة');
-    refreshServerJoinRequests(false);
+    refreshServerJoinRequests(false, true);
     closeModal();
     toast('وصلت رسالتك إلى مالك المنصة — بعد التعاقد معك سيفتح لك صلاحية النشر على قسمك.');
     render();
@@ -25032,7 +25073,7 @@ approveJoinRequest = function(id){
     }).catch(function(){});
   }).then(function(){
     /* لا رسم قبل اكتمال تحديث القائمتين من الخادم — الانتظار وبعدين الرسم */
-    return refreshServerJoinRequests(true);
+    return refreshServerJoinRequests(true, true);
   }).then(function(){
     /* R8/D1: مسار الاعتماد يُبطل «المشتركين» والاشتراكات أيضًا — لا رسم
        حتى تكتمل إعادة جلب المجموعتين من الخادم */
@@ -25072,7 +25113,7 @@ approveJoinRequest = function(id){
   }).catch(function(err){ toastSticky(srvErrMsg(err, 'ماقدرناش نعتمد الطلب — حاول مرة أخرى.')); });
   };
   apiGet('/vendors/' + vendorId).then(function(){ w14DoApprove(); }).catch(function(gerr){
-    if(gerr && gerr.status === 404){ toast('هذا الطلب غير موجود على المنصة — حُدّثت القائمة', true); refreshServerJoinRequests(true); return; }
+    if(gerr && gerr.status === 404){ toast('هذا الطلب غير موجود على المنصة — حُدّثت القائمة', true); refreshServerJoinRequests(true, true); return; }
     w14DoApprove();
   });
 };
@@ -25086,7 +25127,7 @@ rejectJoinRequest = function(id){
     r.status = 'rejected';
     var b = bizOf(id); if(b){ b.status = 'rejected'; b.active = false; }
     addLog('رفض المالك طلب انضمام «' + r.bizName + '» (بيع على المنصة).');
-    refreshServerJoinRequests(true).then(function(){ return w8Invalidate('subs'); }).then(function(){ render(); });
+    refreshServerJoinRequests(true, true).then(function(){ return w8Invalidate('subs'); }).then(function(){ render(); });
     toast('تم رفض الطلب واتسجّل القرار.');
   }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نرفض الطلب — حاول مرة أخرى.'), true); });
 };
@@ -25422,7 +25463,7 @@ finishOnboarding = function(){
   var __vendorImgErr = null;
   resolvePhotoValue(OB.d.img || '', 'vendor').then(function(u){ vendorImgUrl = u || ''; }).catch(function(err){ __vendorImgErr = err; }).then(function(){
     if(__vendorImgErr) throw __vendorImgErr;
-    return refreshServerJoinRequests(false).catch(function(){});
+    return refreshServerJoinRequests(false, true).catch(function(){});
   }).then(function(){
     /* R22 (W1/F1): reuse the merchant's EXISTING vendor for the
        sheet's CHOSEN category (any status) instead of POSTing a
@@ -25556,7 +25597,7 @@ finishOnboarding = function(){
         ownerInbox('«' + cu.name + '» أكمل إعداد نشاطه «' + bizName + '» — الطلب بانتظار اعتمادك وتحديد الاشتراك والعمولة.', 'joinreq', 'مراجعة الطلب واعتماد الاشتراك والعمولة');
         try{ if(typeof W6_DRAFTS !== 'undefined' && W6_DRAFTS){ Object.keys(W6_DRAFTS).forEach(function(id){ if(id.indexOf('ob-') === 0 || id.indexOf('obp-') === 0) delete W6_DRAFTS[id]; }); } }catch(e){}
         obClearDraft(); OB = null;
-        refreshServerJoinRequests(false);
+        refreshServerJoinRequests(false, true);
         if(prodErr){ toast(srvErrMsg(prodErr, 'ماقدرناش نضيف منتجات نشاطك — تقدر تضيفها بعدين من «إدارة نشاطي» بعد الاعتماد.'), true); }
         toast('تم إرسال نشاطك «' + bizName + '» — حالته الآن «قيد الانتظار» حتى يعتمده مالك المنصة، وهيظهر في «طلباتي» بحالته.');
         mineTab = 'join'; goMine();
@@ -25962,8 +26003,8 @@ function w3ZoneIdForPlace(place){
   for(var i=0;i<zs.length;i++) if(zs[i].name===place) return zs[i].id;
   return '';
 }
-function w3LoadFees(){
-  return apiGet('/delivery-fees').then(function(list){
+function w3LoadFees(force){
+  return dnGetDeduped('/delivery-fees', !!force).then(function(list){
     W3.fees = Array.isArray(list) ? list : [];
     W3.feesLoaded = true;
     /* S3: كل جلب لجدول الرسوم يزامن S.zones على طول — فتعديل المالك
@@ -26477,7 +26518,7 @@ function w3RefreshAll(){
      تمثيل الحجوزات المجلوبة فور وصول الفهرس (w3MirrorBooking متماثل:
      يحدّث الموجود ولا يكرّر)، فيبقى الجلبان متوازيين بلا إبطاء،
      وتكون الحالة النهائية بعد كل تحديث صحيحة أيًّا كان ترتيب الوصول. */
-  jobs.push(apiGet('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); try{ w3SyncBookings(W3.srvBookings || []); }catch(e){} }).catch(function(){}));
+  jobs.push(dnGetDeduped('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); try{ w3SyncBookings(W3.srvBookings || []); }catch(e){} }).catch(function(){}));
   jobs.push(apiGet('/viewing-requests/mine').then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v); }catch(e){} }); }).catch(function(){}));
   if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) jobs.push(apiGet('/viewing-requests/vendor/' + encodeURIComponent(VENDOR_BIZ)).then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v, null, true); }catch(e){} }); }).catch(function(){}));
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُمسح — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
@@ -29630,7 +29671,7 @@ function w3OwnerFeeRows(){
 /* S3: إعادة جلب قائمتي الرسوم معًا (العامة + قائمة المالك) بعد أي
    تعديل — فلا يبقى أي تبويب يعرض قيمة قديمة. */
 function w3ReloadFeeLists(){
-  var jobs = [w3LoadFees()];
+  var jobs = [w3LoadFees(true)]; /* R4-D443: إعادة جلب بعد تعديل رسم — force دائمًا */
   try{ if(typeof w4IsOwner === 'function' && w4IsOwner() && typeof w4SyncDeliveryFees === 'function') jobs.push(w4SyncDeliveryFees()); }catch(e){}
   return Promise.all(jobs).then(function(){ try{ render(); }catch(e){} });
 }
@@ -29765,7 +29806,7 @@ function w3SaveMatrixAll(){
   if(!jobs.length){ toast('لا تغييرات في المصفوفة — كل الخلايا كما هي.'); return; }
   Promise.all(jobs).then(function(){
     addLog('حدّث المالك مصفوفة رسوم التوصيل من منطقة لمنطقة ('+jobs.length+' خلية).');
-    return w3LoadFeeMatrix().then(function(){ return w3LoadFees(); });
+    return w3LoadFeeMatrix().then(function(){ return w3LoadFees(true); });
   }).then(function(){ try{ render(); }catch(e){} toast('تم حفظ المصفوفة — بتسري على طول على الطلبات الجديدة.'); })
   .catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ المصفوفة.', true); });
 }
@@ -29774,7 +29815,7 @@ function w3DeleteMatrixCell(cellId){
   if(!cellId) return;
   apiDelete('/admin/delivery-fee-matrix/'+encodeURIComponent(cellId)).then(function(){
     addLog('مسح المالك خلية من مصفوفة رسوم التوصيل — عاد الزوج للقاعدة الاحتياطية.');
-    return w3LoadFeeMatrix().then(function(){ return w3LoadFees(); });
+    return w3LoadFeeMatrix().then(function(){ return w3LoadFees(true); });
   }).then(function(){ try{ render(); }catch(e){} toast('اتلغت الخلية — الزوج هيتسعّر دلوقتي من القاعدة الاحتياطية.'); })
   .catch(function(e){ toast((e&&e.message)||'ماقدرناش نلغي الخلية.', true); });
 }
@@ -29785,7 +29826,7 @@ function w3SaveSameZoneFee(){
   if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا (صفر أو أكثر).', true); return; }
   apiPost('/admin/config', {key:'same_zone_delivery_fee', value:{fee:fee}}).then(function(){
     addLog('حدّث المالك رسم التوصيل داخل المنطقة نفسها إلى '+egp(fee)+'.');
-    return w3LoadFeeMatrix().then(function(){ return w3LoadFees(); });
+    return w3LoadFeeMatrix().then(function(){ return w3LoadFees(true); });
   }).then(function(){ try{ render(); }catch(e){} toast('تم حفظ رسم المنطقة نفسها — بيسري على طول على الطلبات الجديدة.'); })
   .catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ رسم المنطقة نفسها.', true); });
 }
@@ -29801,7 +29842,7 @@ saveZoneFee = function(zoneId){
   if(isNaN(fee) || fee<0){ toast('أدخل رسمًا صحيحًا.', true); return; }
   apiPatch('/admin/delivery-fees/'+row.id, {fee:fee}).then(function(){
     toast('تم حفظ رسوم التوصيل — تسري على طول على الطلبات الجديدة.');
-    w3LoadFees().then(function(){ render(); });
+    w3LoadFees(true).then(function(){ render(); });
   }).catch(function(e){ toast((e&&e.message)||'ماقدرناش نحفظ الرسوم.', true); });
 };
 /* ---- إقلاع الطبقة: بعد bootFromApi وبعد كل دخول ---- */
@@ -31165,8 +31206,35 @@ function w8RefreshAndRender(kind){
   }
   return attempt();
 }
+/* R4-D444: polling W4 (مؤقّت 30ث + مع كل render، بخنق 20ث) يقف أثناء
+   إخفاء التبويب: المؤقّت نفسه يُلغى، وأي نداء render/تفريغ معلّق أثناء
+   الإخفاء يُؤجَّل بلا أي طلب. عند العودة للظهور يُعاد المؤقّت الواحد
+   ويُستدعى w4MaybeRefresh فورًا — فينطلق التحديث على طول إن كان
+   مستحقًا (آخر مزامنة أقدم من خنق 20ث، وهو حال أي إخفاء طويل)، ولا
+   دفعة زائدة إن كان الإخفاء لحظيًا والمزامنة طازجة. الإيقاع أثناء
+   المشاهدة كما هو حرفيًا، وPush/service worker خارج هذا المسار
+   تمامًا فلا يتأثران. البدء/الإيقاف idempotent فلا مؤقتات مكررة
+   مهما تكرر الإخفاء/الإظهار أو الخروج/الدخول، وبعد الخروج حارس
+   w4IsAuthed يمنع أي polling عند العودة للظهور. */
+var __w4PollTimer = null;
+var __w4VisBound = false;
+function w4PollStart(){
+  if(__w4PollTimer !== null) return;
+  __w4PollTimer = setInterval(function(){ try{ w4MaybeRefresh(); }catch(e){} }, 30000);
+}
+function w4PollStop(){
+  if(__w4PollTimer !== null){ clearInterval(__w4PollTimer); __w4PollTimer = null; }
+}
+function w4OnVisibilityChange(){
+  try{
+    if(typeof document !== 'undefined' && document.hidden){ w4PollStop(); return; }
+    w4PollStart();
+    w4MaybeRefresh();
+  }catch(e){}
+}
 function w4MaybeRefresh(){
   try{
+    if(typeof document !== 'undefined' && document.hidden) return; /* R4-D444: لا polling والتبويب مخفي */
     if(!w4IsAuthed() || W4._refreshing || (window.__dnMutCount || 0) > 0) return; /* R35: no new burst during a create */
     if(Date.now() - (W4.lastSync || 0) < 20000) return;
     /* R35 (S12/D-51): gate INSIDE the original too — the W6 wrapper
@@ -31210,8 +31278,16 @@ function w4Init(){
     }
   }catch(e){}
   setTimeout(function(){ w4RefreshAll().then(function(){ try{ render(); }catch(e){} }); }, 1200);
-  setInterval(function(){ try{ w4MaybeRefresh(); }catch(e){} }, 30000);
+  /* R4-D444: مستمع رؤية واحد ومؤقّت polling واحد — يبدأ ظاهرًا فقط */
+  try{
+    if(typeof document !== 'undefined' && document.addEventListener && !__w4VisBound){
+      __w4VisBound = true;
+      document.addEventListener('visibilitychange', w4OnVisibilityChange);
+    }
+    if(!(typeof document !== 'undefined' && document.hidden)) w4PollStart();
+  }catch(e){}
 }
+/* R4-D444-END */
 try{ w4Init(); }catch(e){ w4LogErr('init', e); }
 </script>
 <script>
@@ -41600,14 +41676,14 @@ if(__w11orig_adminDash){
 /* ---------- G7: قائمة الانضمام الموحّدة من GET /join-requests ---------- */
 var __w11orig_refreshJR = (typeof refreshServerJoinRequests === 'function') ? refreshServerJoinRequests : null;
 if(__w11orig_refreshJR){
-  refreshServerJoinRequests = function(rerender){
-    var base = __w11orig_refreshJR(false);
+  refreshServerJoinRequests = function(rerender, force){
+    var base = __w11orig_refreshJR(false, !!force);
     return Promise.resolve(base).then(function(){
       if(!((typeof w4IsOwner === 'function' && w4IsOwner()) && S.account && S.account.customerId)){
         if(rerender) render();
         return;
       }
-      return apiGet('/join-requests').then(function(res){
+      return dnGetDeduped('/join-requests', !!force).then(function(res){
         try{
           if(res){
             if(res.pendingVendorCount != null || res.pendingCourierCount != null){
@@ -41724,7 +41800,7 @@ if(__w11orig_approveJoin){
       if(target && typeof w3ApproveCourier === 'function'){
         r.status = 'approved';
         w3ApproveCourier(target);
-        setTimeout(function(){ try{ refreshServerJoinRequests(true); }catch(e){} }, 900);
+        setTimeout(function(){ try{ refreshServerJoinRequests(true, true); }catch(e){} }, 900);
         return;
       }
       toast('طلب التوصيل هذا يُعتمد من قسم «التوصيل» بعد اكتمال تسجيله.', true);
@@ -41744,7 +41820,7 @@ if(__w11orig_rejectJoin){
       if(target && typeof w3RejectCourier === 'function'){
         r.status = 'rejected';
         w3RejectCourier(target);
-        setTimeout(function(){ try{ refreshServerJoinRequests(true); }catch(e){} }, 900);
+        setTimeout(function(){ try{ refreshServerJoinRequests(true, true); }catch(e){} }, 900);
         return;
       }
       toast('طلب التوصيل هذا يُرفض من قسم «التوصيل».', true);
