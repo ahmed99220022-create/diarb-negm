@@ -4,7 +4,7 @@
 // توصل، وباقي إشعارات النشاط تتكتم عن التاجر وفريقه).
 import {
   addDaysToDayStr, commissionStatementDueOn, isCommissionStatementLate,
-  extendedDueOn, isActivityNotificationForFreeze, isActivityFrozen,
+  extendedDueOn, isActivityNotificationForFreeze, isActivityFrozen, assertActivityNotFrozen,
   shouldSuppressFrozenNotification,
   COMMISSION_REMINDER_DAYS,
 } from './commission-freeze';
@@ -103,5 +103,12 @@ describe('كتم إشعارات النشاط وقت التجميد', () => {
     expect(isActivityFrozen({ activityFrozen: false })).toBe(false);
     expect(isActivityFrozen(null)).toBe(false);
     expect(isActivityFrozen(undefined)).toBe(false);
+  });
+  it('assertActivityNotFrozen: المجمّد يترفض عربيًا، والمستثنى وغير المجمّد يعدّوا', () => {
+    expect(() => assertActivityNotFrozen({ activityFrozen: true })).toThrow(/مجمّد/);
+    expect(() => assertActivityNotFrozen({ activityFrozen: true }, true)).not.toThrow();
+    expect(() => assertActivityNotFrozen({ activityFrozen: false })).not.toThrow();
+    expect(() => assertActivityNotFrozen(null)).not.toThrow();
+    expect(() => assertActivityNotFrozen(undefined)).not.toThrow();
   });
 });

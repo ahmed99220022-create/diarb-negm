@@ -23,6 +23,7 @@ import {
   RoleEntity, Employee,
 } from '../entities';
 import {
+  ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen,
   COMMISSION_CONTACT_PERMISSION, commissionStatementDueOn,
   isCommissionStatementLate, extendedDueOn, shouldSuppressFrozenNotification,
 } from '../commission-freeze';
@@ -711,6 +712,15 @@ export class PeopleService {
     if (hit) return { companyId: hit.id, company: hit.name };
     return { companyId: null, company: name };
   }
+  /** تجميد النشاط: شركة توصيل مجمّدة ما تستقبلش مناديب جدد
+   *  بانتماء ذاتي (تسجيل/تعديل ملف) — زي ما ما بتستقبلش طلبات. */
+  private async assertCompanyNotFrozen(companyId: string | null | undefined) {
+    if (!companyId) return;
+    const company = await this.companies.findOne({ where: { id: companyId } });
+    if (!company?.vendorId) return;
+    const vendor = await this.vendors.findOne({ where: { id: company.vendorId } });
+    if (vendor?.activityFrozen) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
+  }
   /** Shared create/re-open for a courier join request (fix round 4, G7).
    *  A REJECTED courier may register again — the old row is re-opened as
    *  `pending_approval` with the new details instead of a 400 (the old
@@ -729,6 +739,7 @@ export class PeopleService {
     const vehicleType = normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
     const aff = await this.resolveCompanyAffiliation(dto);
+    await this.assertCompanyNotFrozen(aff.companyId);
     let saved: Courier;
     if (existing) {
       existing.vehicleType = vehicleType ?? existing.vehicleType;
@@ -852,6 +863,9 @@ export class PeopleService {
     if (coverageAreas !== undefined) c.coverageAreas = coverageAreas;
     if (dto.companyId !== undefined || dto.company !== undefined) {
       const aff = await this.resolveCompanyAffiliation(dto);
+      // الانضمام الذاتي لشركة مجمّدة ممنوع؛ إعادة إرسال نفس الشركة
+      // الحالية بلا تغيير انتماء تفضل شغالة.
+      if (aff.companyId !== c.companyId) await this.assertCompanyNotFrozen(aff.companyId);
       // فكرة 2: مندوب ضافته الشركة كموظف تابع لها ما يغيّرش انتماءه
       // بنفسه (لا يفكّه ولا ينقل لشركة تانية) — الشركة تضيف وتشيل.
       // إعادة إرسال نفس الشركة كما هي مسموحة (حفظ ملف بلا تغيير).
@@ -1434,6 +1448,9 @@ export class PeopleService {
       : await this.vendorGrantOwnerOnly(vendorId, user);
     // الشركة بس لموظفيها/مناديبها: صاحب نشاط الشركة نفسه، لا موظفها ولا مالك المنصة.
     if (role === 'courier') assertActivityOwnerOnly(vendor, user);
+    // تجميد النشاط: دعوة موظف/مندوب ومنح صلاحيات كتابة نشاط —
+    // قراءة فقط وقت التجميد لحد سداد المستحقات.
+    assertActivityNotFrozen(vendor);
     const permissions = this.cleanTeamPermissions(dto.permissions);
     // فكرة 1 (تحقق مالي 2026-12-10): عقد البحث هو الطريق الوحيد —
     // موبايل مطابق 100٪ + اسم بتشابه ≥70٪. مسار userId القديم اتقفل:
@@ -1512,6 +1529,8 @@ export class PeopleService {
    *  عربي واضح، وإشعار الإلغاء يطلع مرة واحدة من الفائز بعد الالتزام. */
   async cancelInvitation(vendorId: string, user: AuthedUser, invitationId: string) {
     const vendor = await this.vendorGrantOwnerOnly(vendorId, user);
+    // تجميد النشاط: إدارة دعوات الفريق كتابة نشاط وقت التجميد.
+    assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(invitationId)) throw new NotFoundException('الدعوة غير موجودة');
     const inv = await this.ds.transaction(async (tx) => {
       const row = await tx.findOne(VendorTeamInvitation, {
@@ -1566,6 +1585,9 @@ export class PeopleService {
     if (pre.inviteeUserId !== user.id) throw new ForbiddenException('الدعوة دي مش ليك — المدعو بس هو اللي يرد عليها');
     const vendor = await this.vendors.findOne({ where: { id: pre.vendorId } });
     if (!vendor) throw new NotFoundException('النشاط غير موجود');
+    // تجميد النشاط: قبول الدعوة يفعّل عضوية وصلاحيات في نشاط
+    // مجمّد — ممنوع لحد الفك؛ الرفض حق المدعو ويفضل شغال.
+    if (accept) assertActivityNotFrozen(vendor);
     const company = accept && pre.role === 'courier'
       ? await this.ensureDeliveryCompanyForVendor(vendor)
       : null;
@@ -1691,6 +1713,8 @@ export class PeopleService {
   async setCompanyCourierPermissions(vendorId: string, user: AuthedUser, courierId: string, permissions: unknown) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
+    // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
+    assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) throw new NotFoundException('المندوب ده مش تابع لشركتك');
@@ -1724,6 +1748,8 @@ export class PeopleService {
   async removeCompanyCourier(vendorId: string, user: AuthedUser, courierId: string) {
     const { vendor, company } = await this.vendorCompanyOrThrow(vendorId, user);
     assertActivityOwnerOnly(vendor, user);
+    // تجميد النشاط: صلاحيات/إزالة مندوبي الشركة كتابة نشاط وقت التجميد.
+    assertActivityNotFrozen(vendor);
     if (!UUID_RE.test(courierId)) throw new NotFoundException('المندوب غير موجود');
     const courier = await this.couriers.findOne({ where: { id: courierId } });
     if (!courier || courier.companyId !== company.id) {

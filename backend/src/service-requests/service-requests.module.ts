@@ -44,7 +44,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
-import { shouldSuppressFrozenNotification } from '../commission-freeze';
+import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -325,6 +325,8 @@ export class ServiceRequestsService {
       if (!cats.some((c) => c.id === target!.categoryId)) {
         throw new BadRequestException('النشاط لازم يكون خدمات منزلية أو نقل');
       }
+      // تجميد النشاط: طلب خدمة موجّه لنشاط مجمّد = استقبال طلب جديد.
+      if (isActivityFrozen(target)) throw new BadRequestException(ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR);
     }
     // The request number is random (collision-safe via the unique
     // index + one retry); the frontend keys its local mirror on `no`.
@@ -479,6 +481,11 @@ export class ServiceRequestsService {
         throw new ForbiddenException('منتج عرض السعر لازم يكون تابع لنشاط من أنشطتك');
       }
     }
+    // تجميد النشاط: عرض سعر كتابة جانب تاجر — قراءة فقط وقت التجميد.
+    if (db.role !== 'admin') {
+      const quoteVendor = await this.vendors.findOne({ where: { id: product.vendorId } });
+      assertActivityNotFrozen(quoteVendor);
+    }
     if (!(dto.price > 0)) throw new BadRequestException('سعر العرض لازم يكون أكبر من صفر');
     assertMoneyCap(dto.price, 'سعر العرض'); // R4-D462 decimal(10,2) ceiling
     const existing = await this.quotes.findOne({
@@ -525,6 +532,18 @@ export class ServiceRequestsService {
     // matching vendor, so a vendor who will not take a broadcast job
     // simply does not accept it.
     if (!isOwner) {
+      if (!isMine) {
+        // تجميد النشاط: تحريك التاجر لطلب خدمة كتابة نشاط؛ العميل
+        // يلغي/يؤكد طلبه والمالك يحرّك عادي. الموجّه: نشاطه؛
+        // المذاع: لو كل أنشطة خدماته مجمّدة ما يقبلش شغل جديد.
+        const mineFrozen = await this.myServiceVendors(user.id);
+        if (r.vendorId) {
+          const targetVendor = mineFrozen.find((v) => v.id === r.vendorId);
+          if (targetVendor) assertActivityNotFrozen(targetVendor);
+        } else if (mineFrozen.length && mineFrozen.every((v) => isActivityFrozen(v))) {
+          assertActivityNotFrozen(mineFrozen[0]);
+        }
+      }
       if (isMine) {
         if (!['cancelled', 'confirmed'].includes(dto.status)) {
           throw new ForbiddenException('العميل يقدر يلغي أو يؤكد طلبه هو بس');

@@ -62,7 +62,7 @@ import { pickAllowed } from '../update-whitelist';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
 import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/uploads.module';
 import { ORDER_CATEGORY_SLUGS, isOrderCategorySlug, isNoPaymentCategorySlug, isNoProductPublishCategorySlug, isRevenueModel, REVENUE_MODELS, isCarsKind, isRentalCarsKind, commissionCanAccrueForSection } from '../commission';
-import { ACTIVITY_FROZEN_MESSAGE_AR, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 import { ALL_R8_PRODUCTS } from '../round8-seed-data';
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from '../seed';
 import { sortVendorsNearest } from '../delivery-math';
@@ -1492,6 +1492,9 @@ export class CatalogService {
     const me = await this.users.findOne({ where: { id: u.id } });
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('النشاط ده مش بتاعك');
+    // تجميد النشاط: بيانات/سياسة دفع النشاط كتابة جانب تاجر — قراءة
+    // فقط وقت التجميد؛ المالك مستثنى (ودفع المستحقات نفسه شغال).
+    assertActivityNotFrozen(v, isAdmin);
     // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع + تقسيم
     // السيارات): تاجر في قسم بلا دفع مبيسجّلش بيانات دفع ولا سياسة
     // دفع أصلًا — مفيش سياسة دفع لقسم بلا دفع (عقارات/وظائف/
@@ -1606,6 +1609,12 @@ export class CatalogService {
         && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
+    }
+    // تجميد النشاط: كتابة جانب تاجر (ملف/إغلاق/تجهيز) — قراءة فقط
+    // للتاجر وفريقه وقت التجميد؛ مالك المنصة مستثنى.
+    if (isActivityFrozen(v)) {
+      const actor = await this.users.findOne({ where: { id: u.id } });
+      assertActivityNotFrozen(v, actor?.role === 'admin');
     }
     const asText = (key: string, val: unknown): string | null => {
       if (val === null) return null;
@@ -1775,6 +1784,12 @@ export class CatalogService {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
+    // تجميد النشاط: كتابة جانب تاجر (ملف/إغلاق/تجهيز) — قراءة فقط
+    // للتاجر وفريقه وقت التجميد؛ مالك المنصة مستثنى.
+    if (isActivityFrozen(v)) {
+      const actor = await this.users.findOne({ where: { id: u.id } });
+      assertActivityNotFrozen(v, actor?.role === 'admin');
+    }
     let clean;
     try {
       clean = validateVendorClosedInput({
@@ -1821,6 +1836,12 @@ export class CatalogService {
         && !(await this.teamHasProductPerm(u.id, v.id, 'vendors.update_own'))) {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
+    }
+    // تجميد النشاط: كتابة جانب تاجر (ملف/إغلاق/تجهيز) — قراءة فقط
+    // للتاجر وفريقه وقت التجميد؛ مالك المنصة مستثنى.
+    if (isActivityFrozen(v)) {
+      const actor = await this.users.findOne({ where: { id: u.id } });
+      assertActivityNotFrozen(v, actor?.role === 'admin');
     }
     const asInt = (key: string, val: unknown, min: number, max: number): number | null => {
       if (val === undefined) return null;

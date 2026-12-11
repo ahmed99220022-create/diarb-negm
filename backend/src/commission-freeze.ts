@@ -18,6 +18,7 @@
 //
 // الوحدة دي هي المصدر الواحد لحساب المهلة ولقرار كتم إشعار النشاط
 // وقت التجميد، عشان كل الوحدات (people/catalog/commerce/...) تتفق.
+import { BadRequestException } from '@nestjs/common';
 import type { DataSource, EntityManager } from 'typeorm';
 import { Vendor, VendorTeamMember } from './entities';
 
@@ -159,4 +160,20 @@ export function isActivityFrozen(
   vendor: { activityFrozen?: boolean | null } | null | undefined,
 ): boolean {
   return !!vendor?.activityFrozen;
+}
+
+/** بوابة التجميد الموحّدة لكل كتابات النشاط (إصلاح 2026-12-11):
+ *  التاجر وفريقه قراءة فقط وقت التجميد — تقارير ومنتجات ودفع
+ *  مستحقات وصلاحيات عميل عادي بس. كل مسار كتابة جانب-تاجر
+ *  (طلب/حجز/سعر/بيانات دفع/فريق/وظيفة/توصيل...) يمر من هنا بعد
+ *  إثبات أن الفاعل صاحب النشاط أو فريقه؛ `exempt` لمالك المنصة
+ *  وموظف المنصة المخوّل والعميل في حقه — دول مش «التاجر وفريقه».
+ *  الرفض 400 بنفس الرسالة العربية في كل المسارات. */
+export function assertActivityNotFrozen(
+  vendor: { activityFrozen?: boolean | null } | null | undefined,
+  exempt = false,
+): void {
+  if (!exempt && isActivityFrozen(vendor)) {
+    throw new BadRequestException(ACTIVITY_FROZEN_MESSAGE_AR);
+  }
 }
