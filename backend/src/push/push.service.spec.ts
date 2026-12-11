@@ -290,4 +290,28 @@ describe('maskPhonesForPush — خصوصية هاتف العميل على شاش
       .toBe('مستخدم جديد سجّل: «أحمد» (رقم مخفي)');
     expect(maskPhonesForPush('تجربتك شغالة لحد 2026-12-31')).toBe('تجربتك شغالة لحد 2026-12-31');
   });
+  // فريق 13 جولة 1 (2026-12-12): صيغ كانت تتسرب لشاشة القفل.
+  it('masks parenthesised and slash-separated mobiles, and landlines', () => {
+    expect(maskPhonesForPush('موبايل العميل (0101) 234 5678'))
+      .toBe('موبايل العميل رقم مخفي');
+    expect(maskPhonesForPush('موبايل 0101/234/5678')).toBe('موبايل رقم مخفي');
+    expect(maskPhonesForPush('هاتف 0223456789')).toBe('هاتف رقم مخفي');
+  });
+  it('masks short/slash bank accounts and bare InstaPay handles in owner payment text', () => {
+    const body = 'ادفع 300 جنيه على: حساب بنكي البنك الأهلي 12345678901، '
+      + 'إنستاباي ahmed.nagah، فودافون كاش 01001234567، وأرسل الإيصال';
+    const masked = maskPhonesForPush(body);
+    expect(masked).not.toContain('12345678901');
+    expect(masked).not.toContain('ahmed.nagah');
+    expect(masked).not.toContain('01001234567');
+    expect(masked).toContain('300 جنيه');
+    expect(maskPhonesForPush('حساب بنكي بنك مصر 1234/5678/9012'))
+      .toBe('حساب بنكي بنك مصر رقم مخفي');
+    expect(maskPhonesForPush('حساب 1234/5678/9012/3456')).toBe('حساب رقم مخفي');
+  });
+  it('keeps order numbers and slash dates intact', () => {
+    expect(maskPhonesForPush('طلب DN-20261212-1234 بقيمة 1500 جنيه'))
+      .toBe('طلب DN-20261212-1234 بقيمة 1500 جنيه');
+    expect(maskPhonesForPush('موعدك 31/12/2026 الساعة 10')).toBe('موعدك 31/12/2026 الساعة 10');
+  });
 });
