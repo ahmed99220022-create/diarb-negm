@@ -12177,7 +12177,9 @@ export class CommerceService {
         `اتعرضت مهمة توصيل الطلب ${o?.orderNumber ?? ''} على مندوب — بانتظار قبوله`,
         { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, actionKind: 'delivery_review' }, user.id);
     }
-    return d;  }
+    // S1: لا صف خام أبدًا — enrich يخفي قيمة كود التسليم عن غير العميل.
+    return this.enrichDelivery(d);
+  }
 
   /** R35 (D-58): the vendors of a delivery job — anchor order's vendor
    *  plus every group member's vendor. Shared by accept()/reject()
@@ -12354,7 +12356,9 @@ export class CommerceService {
         note: 'المندوب قبل الطلب المفتوح — هيشتري من المحل ويوصّل',
       });
     }
-    return accepted.d;
+    // S1: الكود وُلد على هذا الكائن للتو — الرد للمندوب عبر enrich
+    // (deliveryCodeSet فقط، القيمة للعميل وحده في my-orders).
+    return this.enrichDelivery(accepted.d);
   }
 
   /** كود تأكيد التسليم (منقول من F32-delivery — انظر delivery-code.ts):
@@ -12431,7 +12435,8 @@ export class CommerceService {
     // behind. The courier id is passed explicitly — the row above
     // already nulled it.
     await this.notifyDeliveryAcceptReject({ ...d, courierId: c.id }, 'rejected');
-    return d;
+    // S1: enrich — الكود قد يكون مولّدًا من دورة قبول سابقة.
+    return this.enrichDelivery(d);
   }
 
   /** بطاقة مهمة المندوب (أحمد 2026-12-08 §4أ): اعتذار المندوب عن
@@ -12467,7 +12472,8 @@ export class CommerceService {
       details: { orderId: d.orderId, courierId: c.id, reason: reason ?? null },
     }));
     await this.notifyDeliveryAcceptReject({ ...d, courierId: c.id }, 'apologized');
-    return d;
+    // S1: enrich — المعتذر لا يرى قيمة كود العميل.
+    return this.enrichDelivery(d);
   }
 
   /** بطاقة مهمة المندوب (أحمد 2026-12-08 §4ب): إعادة إسناد مهمة
@@ -12588,37 +12594,6 @@ export class CommerceService {
     return this.enrichDelivery(result);
   }
 
-  /** إتمام التسليم المشترك — يُستدعى فقط بعد تأكيد كود العميل
-   *  (confirmDeliveryCode). يقلب المهمة وكل طلبات المجموعة إلى
-   *  delivered، ويفرّغ المندوب، ويُشعر العميل والتاجر والمالك. */
-  private async completeDelivery(d: Delivery, actor: AuthedUser): Promise<Delivery> {
-    d.status = 'delivered';
-    d.deliveredAt = new Date();
-    d.handoverRequestedAt = null;
-    await this.deliveries.save(d);
-    if (d.courierId) await this.freeCourierIfIdle(d.courierId);
-    const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
-    const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
-    const justDelivered: Order[] = [];
-    for (const o of groupOrders) {
-      if (o.status !== 'delivered') {
-        o.status = 'delivered';
-        await this.orders.save(o);
-        justDelivered.push(o);
-      }
-    }
-    for (const o of justDelivered) await this.notifyOrderDelivered(o, actor);
-    // R4-D413: شركة المندوب تعرف اكتمال التسليم مرة للمهمة.
-    if (d.courierId && justDelivered.length) {
-      const { groupVendors } = await this.deliveryVendors(d);
-      await this.notifyCourierCompany(d.courierId, 'اكتمل تسليم طلب',
-        `اكتمل تسليم الطلب ${justDelivered[0].orderNumber} من «${groupVendors[0]?.nameAr ?? 'النشاط'}»`,
-        { deliveryId: d.id, orderId: d.orderId, vendorId: groupVendors[0]?.id ?? null, merchantName: groupVendors[0]?.nameAr ?? null },
-        [...groupVendors.map((x) => x.ownerId), ...justDelivered.map((x) => x.userId), actor.id]);
-    }
-    return d;
-  }
-
   /** بطاقة مهمة المندوب (أحمد 2026-12-08 §5): العميل يدخل كود
    *  التسليم في تطبيقه بعد ضغطة المندوب «تم التسليم» — الكود الصح
    *  يؤكد التسليم والمندوب يراه قدامه على السيستم. الفارق عن تصميم
@@ -12642,59 +12617,122 @@ export class CommerceService {
     const { groupOrders } = await this.deliveryVendors(d0);
     const ownerIds = new Set(groupOrders.map((g) => g.userId));
     if (!ownerIds.has(user.id)) throw new ForbiddenException('الطلب ده مش بتاعك');
-    if (d0.deliveryCodeLockedAt) {
-      throw new ForbiddenException('كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة');
-    }
-    if (!deliveryCodeActive(d0)) {
-      await this.issueDeliveryCode(d0);
+    // S3 (DEL-05/06): كل قرارات الكود تحت قفل كتابة على صف المهمة —
+    // محاولات غلط متزامنة كانت تضيع زيادات العدّاد فلا يقفل الكود،
+    // وتأكيدات صحيحة متزامنة كانت تُتم التسليم مرات. المعاملة تحسم
+    // الحالة والعدّاد وقلب الطلبات فقط؛ الإشعارات والتدقيق وإصدار
+    // كود جديد بعد التثبيت (لا أجراس على rollback، ولا حفظ عبر
+    // اتصال ثانٍ والصف مقفل).
+    type Outcome =
+      | { kind: 'wrong'; attempts: number }
+      | { kind: 'locked'; d: Delivery; attempts: number }
+      | { kind: 'issue' }
+      | { kind: 'correct'; d: Delivery; justDelivered: Order[] };
+    const outcome: Outcome = await this.ds.transaction(async (tx): Promise<Outcome> => {
+      // ترتيب قفل ثابت: طلبات المجموعة (مرتبة) ثم المهمة — نفس اتجاه
+      // مسارات الطلب التي تلمس المهمة بعدها، فلا deadlock مع إلغاء متزامن.
+      const groupIds = [...(d0.groupOrderIds?.length ? d0.groupOrderIds : [d0.orderId])].sort();
+      const lockedOrders: Order[] = [];
+      for (const oid of groupIds) {
+        const o = await tx.findOne(Order, { where: { id: oid }, lock: { mode: 'pessimistic_write' } });
+        if (o) lockedOrders.push(o);
+      }
+      const d = await tx.findOne(Delivery, { where: { id: deliveryId }, lock: { mode: 'pessimistic_write' } });
+      if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
+      // الخاسر في سباق تأكيد صحيح يرى الحالة النهائية هنا.
+      if (d.status === 'delivered') throw new BadRequestException('التوصيل مؤكد أصلًا');
+      if (d.status !== 'on_way' || !d.handoverRequestedAt) {
+        throw new BadRequestException('المندوب لم يطلب تأكيد التسليم بعد — انتظر وصوله وضغطته «تم التسليم»');
+      }
+      if (d.deliveryCodeLockedAt) {
+        throw new ForbiddenException('كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة');
+      }
+      if (!deliveryCodeActive(d)) return { kind: 'issue' };
+      if (!isDeliveryCodeFormat(code)) {
+        throw new BadRequestException('كود التسليم مكوّن من 6 أرقام — أدخل الكود كما وصلك');
+      }
+      if (code !== d.deliveryCode) {
+        const attempts = (d.deliveryCodeAttempts ?? 0) + 1;
+        d.deliveryCodeAttempts = attempts;
+        if (attempts >= DELIVERY_CODE_MAX_ATTEMPTS) {
+          // القفل: الكود يُمسح قيمته ويبقى العدّاد دليلًا؛ لا كود
+          // جديد تلقائيًا — المالك يفك القفل ويرسل كودًا جديدًا.
+          d.deliveryCode = null;
+          d.deliveryCodeLockedAt = new Date();
+          await tx.save(d);
+          return { kind: 'locked', d, attempts };
+        }
+        await tx.save(d);
+        return { kind: 'wrong', attempts };
+      }
+      // كود صح — يُستهلك مرة واحدة ويُتم التسليم في نفس المعاملة.
+      d.deliveryCodeUsedAt = new Date();
+      d.deliveryCode = null;
+      d.deliveryCodeLockedAt = null;
+      d.status = 'delivered';
+      d.deliveredAt = new Date();
+      d.handoverRequestedAt = null;
+      await tx.save(d);
+      const justDelivered: Order[] = [];
+      for (const o of lockedOrders) {
+        if (o.status !== 'delivered') {
+          o.status = 'delivered';
+          await tx.save(o);
+          justDelivered.push(o);
+        }
+      }
+      return { kind: 'correct', d, justDelivered };
+    });
+    if (outcome.kind === 'issue') {
+      // إعادة قراءة طازجة: متزامن آخر قد يكون أصدر كودًا للتو —
+      // issueDeliveryCode idempotent على الكود الفعّال.
+      const fresh = await this.deliveries.findOne({ where: { id: deliveryId } });
+      if (fresh) await this.issueDeliveryCode(fresh);
       throw new BadRequestException('لا يوجد كود تسليم فعّال — أُرسل كود جديد إليك، أدخله');
     }
-    if (!isDeliveryCodeFormat(code)) {
-      throw new BadRequestException('كود التسليم مكوّن من 6 أرقام — أدخل الكود كما وصلك');
+    if (outcome.kind === 'wrong') {
+      const left = DELIVERY_CODE_MAX_ATTEMPTS - outcome.attempts;
+      throw new BadRequestException(`كود التسليم غير صحيح — تبقى ${left} ${left === 1 ? 'محاولة' : 'محاولات'}`);
     }
-    if (code !== d0.deliveryCode) {
-      const attempts = (d0.deliveryCodeAttempts ?? 0) + 1;
-      d0.deliveryCodeAttempts = attempts;
-      if (attempts >= DELIVERY_CODE_MAX_ATTEMPTS) {
-        // القفل + التصعيد: الكود يُمسح قيمته ويبقى العدّاد دليلًا؛
-        // لا كود جديد تلقائيًا — المالك يفك القفل ويرسل كودًا جديدًا.
-        d0.deliveryCode = null;
-        d0.deliveryCodeLockedAt = new Date();
-        await this.deliveries.save(d0);
-        const { order: o, groupVendors } = await this.deliveryVendors(d0);
-        await this.audit.save(this.audit.create({
-          actorId: user.id, actorName: await this.auditActorName(user.id),
-          action: 'delivery.code_locked', resourceType: 'delivery', resourceId: d0.id,
-          details: { orderId: d0.orderId, attempts, orderNumber: o?.orderNumber ?? null },
-        }));
-        await this.notifyAdmins('delivery', 'كود تسليم اتقفل بعد محاولات خاطئة',
-          `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} (5 محاولات خاطئة) — الكود مقفل ويحتاج تدخل الإدارة — النشاط: «${groupVendors[0]?.nameAr ?? ''}»`,
-          { deliveryId: d0.id, orderId: d0.orderId, actionKind: 'delivery_review' });
-        // R4-D412/D413: تاجر الطلب وفريقه وشركة المندوب يعرفون القفل.
-        for (const gv of groupVendors) {
-          await this.notifyOwnerAndTeam(gv, 'deliveries.view', 'delivery',
-            'كود تسليم اتقفل بعد محاولات خاطئة',
-            `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} في نشاط «${gv.nameAr}» — الكود مقفل ويحتاج تدخل الإدارة`,
-            { deliveryId: d0.id, orderId: d0.orderId, customerId: o?.userId ?? null, actionKind: 'delivery_review' }, user.id);
-        }
-        if (d0.courierId) {
-          await this.notifyCourierCompany(d0.courierId, 'كود تسليم اتقفل بعد محاولات خاطئة',
-            `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} — الكود مقفل ويحتاج تدخل الإدارة`,
-            { deliveryId: d0.id, orderId: d0.orderId, vendorId: groupVendors[0]?.id ?? null },
-            [...groupVendors.map((x) => x.ownerId), user.id]);
-        }
-        throw new ForbiddenException('كود التسليم غير صحيح — استُنفدت المحاولات واتقفل الكود، تواصل مع إدارة المنصة');
+    if (outcome.kind === 'locked') {
+      const d = outcome.d;
+      const { order: o, groupVendors } = await this.deliveryVendors(d);
+      await this.audit.save(this.audit.create({
+        actorId: user.id, actorName: await this.auditActorName(user.id),
+        action: 'delivery.code_locked', resourceType: 'delivery', resourceId: d.id,
+        details: { orderId: d.orderId, attempts: outcome.attempts, orderNumber: o?.orderNumber ?? null },
+      }));
+      await this.notifyAdmins('delivery', 'كود تسليم اتقفل بعد محاولات خاطئة',
+        `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} (5 محاولات خاطئة) — الكود مقفل ويحتاج تدخل الإدارة — النشاط: «${groupVendors[0]?.nameAr ?? ''}»`,
+        { deliveryId: d.id, orderId: d.orderId, actionKind: 'delivery_review' });
+      // R4-D412/D413: تاجر الطلب وفريقه وشركة المندوب يعرفون القفل.
+      for (const gv of groupVendors) {
+        await this.notifyOwnerAndTeam(gv, 'deliveries.view', 'delivery',
+          'كود تسليم اتقفل بعد محاولات خاطئة',
+          `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} في نشاط «${gv.nameAr}» — الكود مقفل ويحتاج تدخل الإدارة`,
+          { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, actionKind: 'delivery_review' }, user.id);
       }
-      await this.deliveries.save(d0);
-      throw new BadRequestException(`كود التسليم غير صحيح — تبقى ${DELIVERY_CODE_MAX_ATTEMPTS - attempts} ${DELIVERY_CODE_MAX_ATTEMPTS - attempts === 1 ? 'محاولة' : 'محاولات'}`);
+      if (d.courierId) {
+        await this.notifyCourierCompany(d.courierId, 'كود تسليم اتقفل بعد محاولات خاطئة',
+          `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} — الكود مقفل ويحتاج تدخل الإدارة`,
+          { deliveryId: d.id, orderId: d.orderId, vendorId: groupVendors[0]?.id ?? null },
+          [...groupVendors.map((x) => x.ownerId), user.id]);
+      }
+      throw new ForbiddenException('كود التسليم غير صحيح — استُنفدت المحاولات واتقفل الكود، تواصل مع إدارة المنصة');
     }
-    // كود صح — يُستهلك مرة واحدة ويُتم التسليم.
-    d0.deliveryCodeUsedAt = new Date();
-    d0.deliveryCode = null;
-    d0.deliveryCodeLockedAt = null;
-    await this.deliveries.save(d0);
-    const done = await this.completeDelivery(d0, user);
-    return this.enrichDelivery(done, true);
+    // correct: التسليم ثبت في المعاملة — الإشعارات وتفريغ المندوب الآن.
+    const { d, justDelivered } = outcome;
+    if (d.courierId) await this.freeCourierIfIdle(d.courierId);
+    for (const o of justDelivered) await this.notifyOrderDelivered(o, user);
+    // R4-D413: شركة المندوب تعرف اكتمال التسليم مرة للمهمة.
+    if (d.courierId && justDelivered.length) {
+      const { groupVendors } = await this.deliveryVendors(d);
+      await this.notifyCourierCompany(d.courierId, 'اكتمل تسليم طلب',
+        `اكتمل تسليم الطلب ${justDelivered[0].orderNumber} من «${groupVendors[0]?.nameAr ?? 'النشاط'}»`,
+        { deliveryId: d.id, orderId: d.orderId, vendorId: groupVendors[0]?.id ?? null, merchantName: groupVendors[0]?.nameAr ?? null },
+        [...groupVendors.map((x) => x.ownerId), ...justDelivered.map((x) => x.userId), user.id]);
+    }
+    return this.enrichDelivery(d, true);
   }
 
   /** فك قفل كود التسليم — المالك فقط (أو موظف مخوّل بصلاحية
@@ -12854,7 +12892,8 @@ export class CommerceService {
       await this.notifyCourierCompany(c.id, _stepTitle, _stepBody, _f32data,
         [..._f32dv.groupVendors.map((x) => x.ownerId), ...(_f32o ? [_f32o.userId] : [])]);
     }
-    return d;
+    // S1: enrich مثل مرحلة طلب التسليم — لا قيمة كود للمندوب.
+    return this.enrichDelivery(d);
   }
 
   async myDeliveries(user: AuthedUser) {
