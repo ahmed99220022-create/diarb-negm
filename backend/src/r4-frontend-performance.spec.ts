@@ -139,8 +139,12 @@ describe('R4-D443 — dedupe طلبات الإقلاع المكررة', () => {
   });
 
   it('مواضع الاستدعاء مربوطة وforce بعد الطفرات، وأشكال /vendors الأخرى كما هي', () => {
-    expect(HTML).toContain("dnGetDeduped('/resources'), apiGet('/ads/active'), dnGetDeduped('/news')");
-    expect(HTML).toContain("apiGet('/categories'), apiGet('/vendors'), apiGet('/products')");
+    // PERF-LAZY (2026-12-12): الإقلاع بلا كتالوج — لا /vendors ولا
+    // /products ولا /news في المرحلة الأولى؛ تُجلب عند دخول شاشة
+    // تحتاجها (dnLoadCatalog).
+    expect(HTML).toContain("apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active')");
+    expect(HTML).not.toContain("apiGet('/categories'), apiGet('/vendors'), apiGet('/products')");
+    expect(HTML).toContain('function dnLoadCatalog()');
     expect(HTML).toContain("dnGetDeduped('/delivery-fees', !!force)");
     expect(HTML).toContain("jobs.push(dnGetDeduped('/resources')");
     expect(HTML).toContain("dnGetDeduped(_adminNews ? '/news/admin' : '/news', !!force)");
@@ -195,12 +199,12 @@ function runPolling() {
 }
 
 describe('R4-D444 — إيقاف polling W4 عند إخفاء التبويب', () => {
-  it('مؤقّت واحد 30ث ظاهرًا، يختفي مخفيًا، واستئناف فوري عند العودة إن كان مستحقًا', () => {
+  it('مؤقّت واحد دقيقتين ظاهرًا، يختفي مخفيًا، واستئناف فوري عند العودة إن كان مستحقًا', () => {
     const { sandbox, timers, listeners, state, fireVisibility } = runPolling();
     sandbox.w4Init();
     expect(listeners['visibilitychange'].length).toBe(1);
     expect(timers.size).toBe(1);
-    expect([...timers.values()][0].ms).toBe(30000);
+    expect([...timers.values()][0].ms).toBe(120000); // PERF-POLL: دقيقتان بدل 30 ثانية
     // المؤقّت ينفّذ polling مستحقًا
     [...timers.values()][0].cb();
     expect(state.refreshes).toBe(1);

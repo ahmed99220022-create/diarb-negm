@@ -64,7 +64,16 @@ self.addEventListener('push', function (event) {
     renotify: true,
     data: { url: data.url },
   };
-  event.waitUntil(self.registration.showNotification(data.title, options));
+  /* PERF-PUSH (2026-12-12): بلّغ التبويبات المفتوحة عشان تحدّث
+     إشعاراتها وطلباتها على طول، بدل استطلاع دوري سريع. */
+  event.waitUntil(Promise.all([
+    self.registration.showNotification(data.title, options),
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
+      list.forEach(function (client) {
+        try { client.postMessage({ type: 'dn-push', tag: options.tag }); } catch (e) { /* tab gone */ }
+      });
+    }).catch(function () { /* no clients */ }),
+  ]));
 });
 
 self.addEventListener('notificationclick', function (event) {
