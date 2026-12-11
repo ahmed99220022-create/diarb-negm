@@ -9777,14 +9777,13 @@ function createSettlement(){
   var dupS = null; S.settlements.forEach(function(x){ if(x.biz===bizId && x.period===period && (x.status==='review' || x.status==='paid')) dupS=x; });
   if(dupS){ toast('توجد تسوية '+(dupS.status==='paid'?'مدفوعة':'قيد المراجعة')+' بالفعل لهذا صاحب النشاط عن فترة «'+period+'» ('+dupS.no+') — ماينفعش إنشاء تسوية مكررة.', true); return; }
   if(typeof getToken === 'function' && getToken()){
-    apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
+    return apiPost('/settlements', {vendorId: bizId, period: period, sales: payGrossBiz(bizId), refundsAmt: refundsBiz(bizId), net: net}).then(function(s){
       return w35RefreshSettlements().then(function(){ return s; });
     }).then(function(s){
       var disp = s ? w35SettlementFromServer(s) : null;
       addLog('أنشأ المالك تسوية '+(disp?disp.no:'')+' لـ«'+bizOf(bizId).name+'» بصافي '+egp(net)+' — الحالة: قيد المراجعة.');
       toast('اتعملت التسوية '+(disp?disp.no:'')+' بصافي '+egp(net)+' — سجّلها «مدفوعة» من القائمة بعد صرفها.');
     }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نإنشاء التسوية — حاول مرة أخرى.'), true); });
-    return;
   }
   S.seq.stl++;
   var s = {id:'stl'+Date.now(), no:'STL-'+S.seq.stl, biz:bizId, period:period, sales:payGrossBiz(bizId), refundsAmt:refundsBiz(bizId), net:net, status:'review', by:'أحمد — المالك', created: nowStr(), paidDate:'', paidBy:''};
@@ -9800,14 +9799,13 @@ function markSettlementPaid(id){
   if(s.status==='paid'){ toast('التسوية '+s.no+' مسجَّلة كمدفوعة بالفعل بتاريخ '+s.paidDate+' — ماينفعش تسجيلها تاني.', true); return; }
   if(s.status!=='review'){ toast('ماينفعش تسجيل هذه التسوية كمدفوعة من حالتها الحالية.', true); return; }
   if(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) && typeof getToken === 'function' && getToken()){
-    apiPost('/settlements/' + id + '/mark-paid', {}).then(function(){
+    return apiPost('/settlements/' + id + '/mark-paid', {}).then(function(){
       return w35RefreshSettlements();
     }).then(function(){
       notify('vendor', 'اتسجّلت التسوية '+s.no+' بمبلغ '+egp(s.net)+' عن فترة «'+s.period+'» كمدفوعة.', s.biz);
       addLog('سجّل المالك التسوية '+s.no+' لـ«'+bizOf(s.biz).name+'» كمدفوعة — '+egp(s.net)+'.');
       toast('اتسجّلت التسوية '+s.no+' كمدفوعة — خُصمت من مستحقات صاحب النشاط وأُشعر بها.');
     }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نتسجيل التسوية كمدفوعة — حاول مرة أخرى.'), true); });
-    return;
   }
   s.status = 'paid'; s.paidDate = nowStr(); s.paidBy = 'أحمد — المالك';
   notify('vendor', 'اتسجّلت التسوية '+s.no+' بمبلغ '+egp(s.net)+' عن فترة «'+s.period+'» كمدفوعة بتاريخ '+s.paidDate+'.', s.biz);
@@ -14897,10 +14895,27 @@ function saveAdPackages(){
   addLog('حدّث مالك المنصة باقات الإعلانات المدفوعة: '+next.map(function(p){ return p.name+' '+p.days+' أيام — '+egp(p.price); }).join('؛ ')+'. (يسري على الطلبات الجديدة بس).');
   saveState(); render();
   toast('تم حفظ باقات الإعلانات — تسري على الطلبات الجديدة.');}
-/* R35 F-Ads (R35-SCOPE): one idempotency key per ad submission —
-   a retry/double-click re-sends the same key and the server returns
-   the original campaign instead of a duplicate. */
-function newAdIdemKey(){ return 'adk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8); }
+/* R35 F-Ads (R35-SCOPE) + R4-D458: one idempotency key per ad INTENT
+   (scope + content fingerprint), stable across retries — including a
+   manual retry after an ambiguous failure (request landed, response
+   lost) — so the server returns the original campaign instead of a
+   duplicate paid ad. The key is regenerated ONLY when the content
+   fingerprint changes (a genuinely different ad) or after confirmed
+   success (adIdemClear), so a later legitimate identical ad is new.
+   Volatile fields (startsAt/endsAt dates minted at submit time) are
+   deliberately NOT in the fingerprint. */
+function adImgFp(key){
+  try{
+    var v = (typeof imgVal === 'function') ? String(imgVal(key, '') || '') : '';
+    return v ? (v.length + ':' + v.slice(0, 64) + ':' + v.slice(-64)) : '';
+  }catch(e){ return ''; }
+}
+function adIdemKey(scope, parts){
+  var fp = (parts || []).map(function(x){ return (x === null || x === undefined) ? '' : String(x); }).join('|');
+  if(typeof dnIdemKey === 'function') return dnIdemKey('ad:' + scope, fp);
+  return 'adk-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+function adIdemClear(scope){ try{ if(typeof dnIdemClear === 'function') dnIdemClear('ad:' + scope); }catch(e){} }
 function adSubmitLock(){ if(window.__adSubmitting) return true; window.__adSubmitting = true; return false; }
 function adSubmitUnlock(){ window.__adSubmitting = false; }
 /* R35 F-Ads (D-05, BINDING): every ad is PAID while creating — no free
@@ -22544,6 +22559,10 @@ function expSave(){
   if(guardPerm('expenses', 'm', 'إضافة مصروف')) return;
   var v = expFormValues();
   if(!v.date || !v.label || !(v.amount > 0)){ toast('أدخل التاريخ والبيان ومبلغًا صحيحًا.', true); return; }
+  /* R4-D457: قفل إرسال واحد يمتد عبر رفع صورة الإيصال ثم الحفظ نفسه —
+     نقرة مزدوجة أثناء الرفع كانت تُنشئ مصروفين. يُفك عند كل استقرار. */
+  if(typeof dnSubmitLock === 'function' && dnSubmitLock('exp-save')){ toast('جاري حفظ المصروف — انتظر لحظة.', true); return; }
+  var expUnlock = function(){ if(typeof dnSubmitUnlock === 'function') dnSubmitUnlock('exp-save'); };
   var done = function(receiptUrl){
     var body = {date: v.date, label: v.label, amount: v.amount};
     if(v.categoryId) body.categoryId = v.categoryId;
@@ -22551,16 +22570,18 @@ function expSave(){
     var p = EXPENSES.editingId
       ? apiPatch('/finance/expenses/' + EXPENSES.editingId, body)
       : apiPost('/finance/expenses', body);
-    p.then(function(){
+    return p.then(function(){
+      expUnlock();
       toast(EXPENSES.editingId ? 'تم حفظ التعديل.' : 'تم تسجيل المصروف.');
       EXPENSES.editingId = null; EXPENSES.data = null;
       expLoad();
-    }).catch(function(e){ toast(srvErrMsg(e, 'ماقدرناش نحفظ المصروف.'), true); });
+    }).catch(function(e){ expUnlock(); toast(srvErrMsg(e, 'ماقدرناش نحفظ المصروف.'), true); });
   };
   if(v.file){
-    if(typeof uploadPhotoFile !== 'function'){ toast('رفع الصور غير متاح دلوقتي — سجّل المصروف بلا إيصال.', true); return; }
-    uploadPhotoFile(v.file, 'receipt').then(function(url){ done(url); }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نرفع صورة الإيصال.', true); });
-  } else done(null);
+    if(typeof uploadPhotoFile !== 'function'){ expUnlock(); toast('رفع الصور غير متاح دلوقتي — سجّل المصروف بلا إيصال.', true); return; }
+    return uploadPhotoFile(v.file, 'receipt').then(function(url){ return done(url); }).catch(function(e){ expUnlock(); toast((e && e.message) || 'ماقدرناش نرفع صورة الإيصال.', true); });
+  }
+  return done(null);
 }
 function expEdit(id){
   if(guardPerm('expenses', 'm', 'تعديل مصروف')) return;
@@ -24366,9 +24387,11 @@ function submitListing(kind){
     if(!myBiz && S.meVendorId) myBiz = bizOf(S.meVendorId);
     if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
     var secUuid = (S.catUuid && S.catUuid[kind]) || '';
+    var adIdemScope = 'listing:' + kind;
+    var adIdemFp = [kind, type, title, price, size, area, contact, desc, features, secUuid, (myBiz ? myBiz.id : ''), isEstAd ? 'estate-free' : (pay.pkg.id + '|' + pay.pkg.price + '|' + pay.method + '|' + pay.receipt), adImgFp('lst-' + kind)];
     var adBody = isEstAd
-      ? {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)}
-      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+      ? {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)}
+      : {package: adPkgServerId(pay.pkg.id), titleAr: title, price: pay.pkg.price, paidAmount: pay.pkg.price, receiptNumber: pay.receipt, paymentMethod: pay.method, startsAt: pay.startsAt, endsAt: pay.endsAt, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: type, description: (desc || ''), contactPhone: contact, features: features, idempotencyKey: adIdemKey(adIdemScope, adIdemFp)};
     if(myBiz) adBody.vendorId = myBiz.id;
     if(size && size > 0) adBody.sizeSqm = size;
     if(area && area !== 'الكل'){ adBody.area = area; adBody.targetZone = area; }    /* R56 (Defect 1): صورة الإعلان data: URL كانت تُرسَل كما هي إلى الخادم
@@ -24382,6 +24405,7 @@ function submitListing(kind){
     resolvePhotoValue((typeof imgVal === 'function') ? imgVal('lst-'+kind, '') : '', 'ad').then(function(upUrl){
     if(upUrl) adBody.imageUrl = upUrl;
     dnCreatePost('/ads', adBody).then(function(ad){
+      adIdemClear(adIdemScope);
       if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
       W8_LISTING_GATE = '';
       var l = {id:'lst'+Date.now(), kind:kind, type:type, title:title, price:price, size:(size&&size>0)?size:null, areaName:area, desc:desc||'—', features:features, contact:contact, img: (adBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', paymentStatus: (ad && ad.paymentStatus) || 'unpaid', receiptNumber: '', color: kind==='estate' ? '#5d6d1e' : '#8a3c20', rejectReason:'', time: nowStr()};      S.listings.unshift(l);
@@ -24576,7 +24600,9 @@ function submitCarListing(){
   if(typeof w15OwnBizForCat === 'function') myBiz = w15OwnBizForCat('cars');
   if(!myBiz && S.meVendorId) myBiz = bizOf(S.meVendorId);
   if(!myBiz) myBiz = S.businesses.filter(function(b){ return b.ownerId === S.currentCustomerId && (b.status === 'approved' || b.active); })[0] || null;
-  var secUuid = (S.catUuid && S.catUuid['cars']) || '';  var carBody = {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)};
+  var secUuid = (S.catUuid && S.catUuid['cars']) || '';
+  var carIdemFp = [carType, carCond, title, price, carArea, contact, desc, feat, secUuid, (myBiz ? myBiz.id : ''), adImgFp('car')];
+  var carBody = {package: 'weekly', titleAr: title, price: 0, kind: 'listing', itemPrice: price, targetSectionId: secUuid || undefined, adType: carType, area: (carArea && carArea !== 'الكل') ? carArea : undefined, description: (desc || ''), contactPhone: contact, features: feat, idempotencyKey: adIdemKey('car', carIdemFp)};
   if(myBiz) carBody.vendorId = myBiz.id;
   /* «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): إعلان
      سيارة التاجر الجديد لا يُرسَل قبل تأكيد دفع أول اشتراك — نوقف
@@ -24588,6 +24614,7 @@ function submitCarListing(){
   resolvePhotoValue((typeof imgVal === 'function') ? imgVal('car', '') : '', 'ad').then(function(upUrl){
   if(upUrl) carBody.imageUrl = upUrl;
   dnCreatePost('/ads', carBody).then(function(ad){
+    adIdemClear('car');
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    W8_LISTING_GATE = '';
     var l = {id:'lst'+Date.now(), kind:'cars', type:carType, title:title, price:price, size:null, areaName:(carArea||'الكل'), desc:desc||'—', features:feat, contact:contact, img: (carBody.imageUrl||''), status:'pending', owner:(S.account && S.account.name ? S.account.name : 'مستخدم'), mine:true, userId: S.currentCustomerId || '', serverAdId: (ad && ad.id) || '', color:'#4a5a6a', rejectReason:'', time: nowStr()};
     S.listings.unshift(l);
@@ -28620,7 +28647,7 @@ function w3SyncFieldPrices(bizId, date){
     if(!res) return;
     return apiGet('/resources/'+res.id+'/availability?date='+encodeURIComponent(date||new Date().toISOString().slice(0,10))).then(function(av){
       /* الأسعار المجلوبة هنا تُحفظ أيضًا في مخزن الأسعار الدائم */
-      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; }catch(e){} }
+      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; if(typeof w6PruneAvailCaches === 'function') w6PruneAvailCaches(); }catch(e){} }
       if(w3ApplyFieldPrices(bizId, av)){
         /* Audit-followup-3 (W2): وصول أسعار الملعب كان يعيد بناء منطقة
            الحجز على طول بلا قيد — فإن صادف وصول الرد أثناء كتابة التاريخ
@@ -28680,7 +28707,7 @@ function w3SyncOutingsPrices(bizId, date){
     if(!res) return;
     if(res.subtype && S.outings && S.outings[bizId]) S.outings[bizId].subtype = res.subtype;
     return apiGet('/resources/'+res.id+'/availability?date='+encodeURIComponent(date||new Date().toISOString().slice(0,10))).then(function(av){
-      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; }catch(e){} }
+      if(av){ try{ if(!W3.priceCache) W3.priceCache = {}; W3.priceCache[res.id] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()}; if(typeof w6PruneAvailCaches === 'function') w6PruneAvailCaches(); }catch(e){} }
       if(w3ApplyOutingsPrices(bizId, av)){
         try{ if(typeof BK!=='undefined' && BK.biz===bizId && typeof refreshBkZone==='function'){
           if((typeof userIsInteracting==='function' && userIsInteracting()) && typeof w1DeferWhileFocused==='function') w1DeferWhileFocused(['bk-date'], refreshBkZone);
@@ -33315,11 +33342,11 @@ adminRoles = function(){
       + '<button class="btn btn-green btn-sm" onclick="saveCustomerPerms(\'' + cu.id + '\')">حفظ</button>'
       + '</div></div>';
   });
-  /* دليل المالك — كل الأعضاء والتجار والموظفين + بحث بالاسم/الإيميل/الهاتف
+  /* دليل المالك — كل الأعضاء وأصحاب الأنشطة والموظفين + بحث بالاسم/الإيميل/الهاتف
      (أحمد 2026-11-27): القائمة الكاملة من الخادم، والبحث يعرض الملف الكامل
      للشخص: بياناته + دوره وصلاحياته + سجل الموظف + أنشطته التجارية (الاشتراك
      والعمولة) + نشاطه (طلبات/حجوزات/تذاكر/إعلانات). */
-  h += '<div class="sec-head"><h2>دليل الأعضاء والتجار والموظفين — بحث وملف كامل</h2><span class="demo-badge">مالك المنصة بس</span><span class="line"></span></div>'
+  h += '<div class="sec-head"><h2>دليل الأعضاء وأصحاب الأنشطة والموظفين — بحث وملف كامل</h2><span class="demo-badge">مالك المنصة بس</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">كل حسابات المنصة في مكان واحد. ابحث بالاسم أو الإيميل أو رقم الموبايل، وقيّد بنطاق تاريخ التسجيل (من/إلى) إن أردت، وبعدين اضغط «عرض الملف الكامل» لترى بيانات الشخص وصلاحياته وأنشطته واشتراكه وعمولته (لأصحاب الأنشطة).</p>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="w4-dir-q" aria-label="بحث في دليل الأعضاء بالاسم أو الإيميل أو رقم الموبايل" placeholder="ابحث بالاسم أو الإيميل أو رقم الموبايل… (حرفان على الأقل)" style="flex:1;min-width:220px;border:1.5px solid var(--line);border-radius:11px;padding:8px 11px;background:var(--surface)" onkeydown="if(event.key===\'Enter\'){w4DirSearch();}" /><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">من <input id="w4-dir-from" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><label class="small muted" style="display:inline-flex;gap:6px;align-items:center">إلى <input id="w4-dir-to" type="date" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface)" /></label><button class="btn btn-green" data-enter-action onclick="w4DirSearch()">بحث</button><button class="btn btn-ghost" onclick="w4DirSearch(true)">عرض الكل</button></div>'
     + '<div id="w4-dir-results" style="margin-top:12px">' + w4DirListHTML() + '</div></section>';
@@ -34173,19 +34200,20 @@ submitAdRequest = function(){
     startsAt: w4Today(),
     endsAt: w4AddDays(w4Today(), pkg.days),
     /* Phase-A UX: نص الإعلان كان بيُكتب في النموذج ولا يُرسل أبدًا. */
-    description: textEl ? textEl.value.trim() : '',
-    idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
+    description: textEl ? textEl.value.trim() : ''
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   if(zoneEl && zoneEl.value) body.targetZone = zoneEl.value;
   if(typeEl && typeEl.value) body.adType = typeEl.value;
   if(areaEl && areaEl.value && areaEl.value !== 'الكل') body.area = areaEl.value;
+  body.idempotencyKey = adIdemKey('vendor-ad', [b.id, catLocal, body.targetSectionId || '', body.targetZone || '', body.area || '', body.adType || '', title, pkg.id, pkg.price, method, receipt, body.description, adImgFp('ar-ad')]);
   /* Phase-A UX: صورة حقيقية مرفوعة من الجهاز (نفس آلية صور المنتجات)
      بدل اسم ملف نصي كان بيُرسل كرابط صورة مكسور. */
   resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ar-ad', '') : '', 'ad').then(function(upUrl){
   if(upUrl) body.imageUrl = upUrl;
   dnCreatePost('/ads', body).then(function(){
+    adIdemClear('vendor-ad');
     if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['ar-ad'];
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();
     /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج الإعلان وإلا أعاد أول
@@ -34269,16 +34297,17 @@ submitCustomerAd = function(){
     startsAt: w4Today(),
     endsAt: w4AddDays(w4Today(), pkg.days),
     /* Phase-A UX: نص الإعلان كان بيُكتب ولا يُرسل. */
-    description: ((document.getElementById('ca-text') || {}).value || '').trim(),
-    idempotencyKey: (typeof newAdIdemKey === 'function' ? newAdIdemKey() : undefined)
+    description: ((document.getElementById('ca-text') || {}).value || '').trim()
   };
   var catUuid = w4LocalToUuid(catLocal);
   if(catUuid) body.targetSectionId = catUuid;
   var zoneEl = document.getElementById('ca-zone');
   if(zoneEl && zoneEl.value && zoneEl.value !== 'الكل'){ body.targetZone = zoneEl.value; body.area = zoneEl.value; }  if(typeVal) body.adType = typeVal;
+  body.idempotencyKey = adIdemKey('customer-ad', [bizId, catLocal, body.targetSectionId || '', body.targetZone || '', body.area || '', typeVal, title, pkg.id, pkg.price, method, receipt, body.description, adImgFp('ca-ad')]);
   resolvePhotoValue((typeof imgVal === 'function') ? imgVal('ca-ad', '') : '', 'ad').then(function(upUrl){
   if(upUrl) body.imageUrl = upUrl;
   dnCreatePost('/ads', body).then(function(){
+    adIdemClear('customer-ad');
     if(typeof IMG_TMP !== 'undefined') delete IMG_TMP['ca-ad'];
     if(typeof adSubmitUnlock === 'function') adSubmitUnlock();    closeModal();
     /* R38: نفس فئة N1 — احذف مسودات R15 لنموذج إعلان العميل وإلا أعاد
@@ -35781,13 +35810,13 @@ function mineUnifiedHTML(){
       البداية كانا يقولان إن البيانات المعروضة وهمية — وهذا صار
       كاذبًا بعد الربط بالخادم. تُستبدل بأقل تغيير صادق (البيانات
       محفوظة على الخادم)، مع شارات «بيانات تجريبية» في التذييل
-      ولوحة المالك وقائمة «طلباتي وحجوزاتي»، عبر مسح دوري
-      (MutationObserver + غلاف render) يلتقط أيضًا أي إعادة رسم.
+      ولوحة المالك وقائمة «طلباتي وحجوزاتي»، عبر تصحيح موجّه
+      لعناصر بعينها بعد كل render (R4-D465: أُلغي المراقب الدائم على
+      الجسم كله ومسح نص الصفحة كاملًا — القوالب نفسها تنتج النصوص
+      الصحيحة الآن، ومنها عنوان دليل الأعضاء «دليل الأعضاء وأصحاب
+      الأنشطة والموظفين» في مصدره).
       لوحة استرداد حارس الإقلاع (boot-guard) — إن ظهرت يومًا —
       تُعاد صياغة نصها دون ادّعاء بيانات تجريبية (دون مسّ زرّها).
-      عنوان دليل الأعضاء في لوحة المالك (طبقة W4) «دليل الأعضاء
-      والتجار والموظفين» يحوي صيغة جمع لكلمة الدور المحظورة،
-      فيُستبدل بـ «دليل الأعضاء وأصحاب الأنشطة والموظفين».
    4) حارس انقطاع الخادم أثناء الجلسة: غلاف api() — عند فشل
       شبكة بعد نجاح اتصال سابق، يظهر شريط ثابت أعلى الصفحة
       «ماقدرناش نتصل بالخادم» مع زر «إعادة المحاولة» (يفحص
@@ -35937,6 +35966,13 @@ function mineUnifiedHTML(){
       }catch(e){}
       window.__w5ZonesFromServer = true;
       window.__w5ZonesApplied = applied;
+      /* R4-D465: وصول قائمة الرسوم نفسها مرارًا عند الإقلاع (حتى 6
+         مرات) كان يرسم الصفحة كاملة كل مرة ولو لم تتغير قيمة واحدة.
+         الرسم الآن عند تغيّر الرسوم/الوقت المتوقع فعلًا بس. */
+      var feeSig = '';
+      try{ feeSig = JSON.stringify(S.zones.map(function(z){ return [z.id, z.fee, (z.etaMin == null ? null : z.etaMin)]; })); }catch(e){}
+      if(feeSig && feeSig === window.__w5FeeSig) return true;
+      window.__w5FeeSig = feeSig;
       try{ render(); }catch(e){}
       return true;
     }catch(e){ return false; }
@@ -35987,6 +36023,10 @@ function mineUnifiedHTML(){
       });
     }catch(e){}
   }
+  /* R4-D465: تصحيح موجّه لعناصر بعينها بس — لا مراقب دائم على
+     document.body ولا قراءة لنص الصفحة كاملًا بعد كل تغيير DOM.
+     القوالب تنتج النصوص الصحيحة في مصدرها؛ يبقى هذا شبكة أمان
+     رخيصة لأي نص قديم يصل من بيانات/مرايا، ويعمل مرة بعد كل render. */
   function w5PatchCopy(){
     try{
       var b = document.querySelector('.demo-ribbon');
@@ -35995,7 +36035,8 @@ function mineUnifiedHTML(){
       for(var i = 0; i < notes.length; i++){
         if(notes[i].textContent.indexOf('وجميع البيانات فيها تجريبية') > -1) notes[i].textContent = W5_SPLASH_NEW;
       }
-      var badges = document.querySelectorAll('.demo-badge');
+      var appRoot = document.getElementById('app');
+      var badges = appRoot ? appRoot.querySelectorAll('.demo-badge') : document.querySelectorAll('.demo-badge');
       for(var j = 0; j < badges.length; j++){
         var t = badges[j].textContent;
         if(t === 'بيانات تجريبية') badges[j].textContent = 'بيانات محفوظة على المنصة';
@@ -36014,32 +36055,15 @@ function mineUnifiedHTML(){
         w5ReplaceInTextNodes(mz, 'مساعد تجريبي يبحث في بيانات التطبيق التجريبية بس ولا يختلق أي بيانات.', 'مساعد يبحث في بيانات التطبيق بس ولا يختلق أي بيانات.');
         w5ReplaceInTextNodes(mz, 'أهلًا! أنا مساعد ديرب نجم التجريبي.', 'أهلًا! أنا مساعد ديرب نجم.');
       }
-      /* عنوان دليل الأعضاء في لوحة المالك (طبقة W4) يحوي كلمة «التجار»
-         — وهي صيغة جمع لكلمة الدور المحظورة — فتُستبدل بصياغة محايدة
-         («أصحاب الأنشطة») في كل موضع تظهر فيه. */
-      if(document.body && document.body.textContent.indexOf('الأعضاء والتجار والموظفين') > -1){
-        w5ReplaceInTextNodes(document.body, 'الأعضاء والتجار والموظفين', 'الأعضاء وأصحاب الأنشطة والموظفين');
-      }
     }catch(e){}
   }
   window.__w5PatchCopy = w5PatchCopy;
   try{ w5PatchCopy(); }catch(e){}
-  var __w5sweepTimer = null;
-  function w5ScheduleSweep(){
-    if(__w5sweepTimer) return;
-    __w5sweepTimer = setTimeout(function(){ __w5sweepTimer = null; w5PatchCopy(); }, 60);
-  }
-  try{
-    if(typeof MutationObserver === 'function' && document.body){
-      var __w5obs = new MutationObserver(function(){ w5ScheduleSweep(); });
-      __w5obs.observe(document.body, {childList: true, subtree: true, characterData: true});
-    }
-  }catch(e){}
   try{
     if(typeof render === 'function' && !window.__w5renderWrapped){
       window.__w5renderWrapped = true;
       var __w5orig_render = render;
-      render = function(){ var r = __w5orig_render.apply(this, arguments); try{ w5PatchCopy(); }catch(e){} try{ w5ScheduleSweep(); }catch(e){} return r; };
+      render = function(){ var r = __w5orig_render.apply(this, arguments); try{ w5PatchCopy(); }catch(e){} return r; };
     }
   }catch(e){}
 
@@ -36398,6 +36422,10 @@ function mineUnifiedHTML(){
     }catch(e){}
   }
   try{ window.w6LoadingSync = w6LoadingSync; }catch(e){}
+  /* R4-D457: أثناء استدعاء معالج مالي مقفول، تُجمَع وعود api() التي
+     يطلقها متزامنًا حتى يُفك القفل عند استقرارها فعلًا (المعالجات لا
+     تُرجع وعدها). خارج أي قفل تبقى null فلا كلفة ولا أثر. */
+  var __w6apiCapture = null;
   try{
     if(typeof api === 'function' && !window.__w6apiWrapped){
       window.__w6apiWrapped = true;
@@ -36408,6 +36436,7 @@ function mineUnifiedHTML(){
         try{ p = __w6origApi.apply(this, arguments); }
         catch(err){ __w6pending--; w6LoadingSync(); throw err; }
         if(p && typeof p.then === 'function'){
+          if(__w6apiCapture) __w6apiCapture.push(p);
           var done = function(){ __w6pending--; if(__w6pending < 0) __w6pending = 0; w6LoadingSync(); };
           p.then(done, done);
         } else { __w6pending--; w6LoadingSync(); }
@@ -36450,30 +36479,82 @@ function mineUnifiedHTML(){
   }catch(e){}
 
   var __w6busyDepth = 0;
-  function w6BusyWrap(name){
+  /* R4-D457: أقفال المعالجات المالية قيد الطيران، بمفتاح (المعالج +
+     وسائطه) — تعطيل الزر المضغوط وحده لا يكفي: نفس العملية قد تظهر
+     بزرّين (قائمة + جرس) أو تُستدعى من حوار، فالنقرة الثانية على أيٍّ
+     منهما أثناء الطيران كانت تُرسل POST ثانيًا. القفل يُفك عند استقرار
+     وعود api() التي أطلقها المعالج (أو وعده المُرجَع)، فإعادة المحاولة
+     بعد فشل فورية، وزر الحوار يعود لطبيعته بدل البقاء معطّلًا 12 ثانية. */
+  var __w6finLocks = {};
+  function w6BusyWrap(name, lockMode){
     try{
       var orig = window[name];
       if(typeof orig !== 'function' || orig.__w6busy) return;
       var wrapped = function(){
-        if(__w6busyDepth > 0) return orig.apply(this, arguments); /* استدعاء داخلي متداخل — بلا تغليف */
+        if(__w6busyDepth > 0 && !lockMode) return orig.apply(this, arguments); /* استدعاء داخلي متداخل — بلا تغليف */
+        var lockKey = null;
+        if(lockMode){
+          try{ lockKey = name + '|' + JSON.stringify([].slice.call(arguments)); }
+          catch(e){ lockKey = name + '|' + [].slice.call(arguments).join('|'); }
+          if(__w6finLocks[lockKey]){
+            try{ if(typeof toast === 'function') toast('جاري تنفيذ العملية — انتظر لحظة.', true); }catch(e){}
+            return;
+          }
+          __w6finLocks[lockKey] = true;
+        }
         var btn = __w6clickBtn;
-        if(btn && btn.disabled) return; /* نقرة مزدوجة أثناء الطلب — تُهمَل */
+        if(btn && btn.disabled && !lockMode) return; /* نقرة مزدوجة أثناء الطلب — تُهمَل */
         __w6busyDepth++;
-        var finish = function(){ __w6busyDepth--; };
-        if(btn){
+        var released = false;
+        var restoreBtn = null;
+        var finish = function(){
+          if(released) return; released = true;
+          __w6busyDepth--;
+          if(lockKey) delete __w6finLocks[lockKey];
+          if(restoreBtn) restoreBtn();
+        };
+        if(btn && !btn.disabled){
           var old = btn.innerHTML;
           btn.disabled = true;
           btn.classList.add('btn-busy');
           btn.innerHTML = '<span class="w6-spin"></span>جاري…';
-          setTimeout(function(){
+          restoreBtn = function(){
             try{ if(document.contains(btn) && btn.disabled){ btn.disabled = false; btn.classList.remove('btn-busy'); btn.innerHTML = old; } }catch(e){}
-          }, 12000);
+          };
+          if(lockMode){
+            /* شبكة أمان أطول من مهلة أبطأ طلب (dnCreatePost ‏60 ثانية):
+               لا يبقى قفل/زر معلّقًا للأبد لو لم يستقر أي وعد. */
+            setTimeout(finish, 65000);
+          } else {
+            restoreBtn = null; /* السلوك القديم: الاستعادة بمؤقّت 12 ثانية بس */
+            setTimeout(function(){
+              try{ if(document.contains(btn) && btn.disabled){ btn.disabled = false; btn.classList.remove('btn-busy'); btn.innerHTML = old; } }catch(e){}
+            }, 12000);
+          }
+        } else if(lockMode){
+          setTimeout(finish, 65000);
         }
+        var prevCapture = __w6apiCapture;
+        var captured = lockMode ? [] : null;
+        if(lockMode) __w6apiCapture = captured;
         try{
           var r = orig.apply(this, arguments);
-          if(r && typeof r.then === 'function') r.then(finish, finish); else finish();
+          if(lockMode) __w6apiCapture = prevCapture;
+          if(r && typeof r.then === 'function' && captured && captured.indexOf(r) === -1) captured.push(r);
+          if(captured && captured.length){
+            var left = captured.length;
+            var oneDone = function(){ left--; if(left <= 0) finish(); };
+            captured.forEach(function(pr){ pr.then(oneDone, oneDone); });
+          } else if(!lockMode && r && typeof r.then === 'function'){
+            r.then(finish, finish);
+          } else {
+            finish(); /* تحقق محلي/مسار محلي بلا طلب — فك فوري وإعادة الزر */
+          }
           return r;
-        }catch(err){ finish(); throw err; }
+        }catch(err){
+          if(lockMode) __w6apiCapture = prevCapture;
+          finish(); throw err;
+        }
       };
       wrapped.__w6busy = true;
       window[name] = wrapped;
@@ -36485,7 +36566,16 @@ function mineUnifiedHTML(){
    'w4SubCashPaid','w4SubCommissionCash','w4SubSuspend','w4SubReactivate','w4SubCreate','w4SubSaveComm','w4SubExtendGrace','w4CreatePlan',
    'approveAd','confirmRejectAd','stopAd','resumeAd','saveProduct','submitJoinRequest','submitAdvertise',
    'confirmBooking','confirmTableBooking','confirmMedAppt','saveFieldSettings'
-  ].forEach(w6BusyWrap);
+  ].forEach(function(n){ w6BusyWrap(n); });
+  /* R4-D457: المعالجات المالية — اعتماد/كاش/رفض استرداد، إنشاء/تعليم
+     تسوية، عمولة موظف، تأكيد/رفض استلام دفع (صاحب نشاط ومالك)، مبلغ
+     شراء مندوب، حجز خدمة مدفوع، حفظ مصروف. */
+  ['approveRefund','approveCashRefund','confirmRejectRefund',
+   'createSettlement','markSettlementPaid','empCommMarkPaid',
+   'confirmPaymentReceived','markPaymentNotReceived',
+   'w8OwnerConfirmReceipt','w8OwnerRejectReceipt',
+   'submitRecordPurchase','w8ConfirmServiceBooking','expSave'
+  ].forEach(function(n){ w6BusyWrap(n, true); });
 
   /* ---------- إعادة تعيين كلمة مرور مستخدم (مالك المنصة بس) ---------- */
   window.w4ResetUserPassword = function(userId){
@@ -36682,6 +36772,17 @@ setInterval(function(){
 
 /* ---------- R15: حفظ قيم النماذج قيد التعبئة واستعادتها بعد أي رسم ---------- */
 var W6_DRAFTS = {};
+/* R4-D466: سقف لمسودات النماذج — كانت قيمة كل حقل كتب فيه المستخدم
+   تبقى طوال الجلسة بلا حد، وw6AfterRender يمرّ عليها كلها بعد كل
+   رسم. السقف 200 مفتاح (أكثر من أي نموذج حقيقي) مع إخلاء الأقدم
+   استخدامًا؛ الكتابة في حقل تجدّد موضعه فلا يُخلى النموذج الجاري. */
+var W6_DRAFTS_MAX = 200;
+function w6PruneDrafts(){
+  try{
+    var keys = Object.keys(W6_DRAFTS);
+    while(keys.length > W6_DRAFTS_MAX){ delete W6_DRAFTS[keys.shift()]; }
+  }catch(e){}
+}
 /* قائمتا فلتر «طلباتي وحجوزاتي» ليستا نموذج تعبئة: قيمتهما تعيش في
    mineFilterType/mineFilterStatus، وحفظهما كمسودة يفرض قيمة DOM قديمة
    بعد كل رسم دون تحديث المتغيرين — فيعرض الفلتر «المواعيد الطبية/نشطة»
@@ -36693,7 +36794,9 @@ function w6DraftSave(ev){
   if(W6_DRAFT_EXCLUDE[el.id]) return;
   var t = (el.type || '').toLowerCase();
   if(t === 'password' || t === 'file' || t === 'checkbox' || t === 'radio' || t === 'hidden') return;
+  if(el.id in W6_DRAFTS) delete W6_DRAFTS[el.id]; /* تجديد ترتيب الأقدمية */
   W6_DRAFTS[el.id] = el.value;
+  w6PruneDrafts();
 }
 document.addEventListener('input', w6DraftSave, true);
 document.addEventListener('change', w6DraftSave, true);
@@ -36701,6 +36804,7 @@ document.addEventListener('pointerdown', function(){ W6.lastInteract = Date.now(
 document.addEventListener('keydown', function(){ W6.lastInteract = Date.now(); }, true);
 
 function w6AfterRender(background){
+  w6PruneDrafts(); /* R4-D466: مسودات أُدخلت مباشرة خارج w6DraftSave أيضًا */
   /* R21-Z1: restore unconditionally. The old gate (background || focused)
      could never be true for a freshly rebuilt element during active use —
      focus is restored AFTER this runs, and any keystroke refreshes
@@ -36778,6 +36882,26 @@ function w6ClearDrafts(ids){
 }
 
 /* ---------- R3: كاش توافر الموارد — الخانات المحجوزة من الخادم ---------- */
+/* R4-D466: سقف عام لأي كاش بمفتاح/قيمة تحمل at — إخلاء الأقدم حتى
+   السقف. تصفّح تواريخ/موارد كثيرة في جلسة طويلة كان ينمّي
+   availCache/priceCache بلا حد. */
+var W6_CACHE_MAX = 160;
+function w6CacheCap(cache, max){
+  try{
+    if(!cache) return;
+    var keys = Object.keys(cache);
+    if(keys.length <= max) return;
+    keys.sort(function(a, b){ return ((cache[a] && cache[a].at) || 0) - ((cache[b] && cache[b].at) || 0); });
+    while(keys.length > max){ delete cache[keys.shift()]; }
+  }catch(e){}
+}
+function w6PruneAvailCaches(){
+  try{
+    if(typeof W3 === 'undefined' || !W3) return;
+    w6CacheCap(W3.availCache, W6_CACHE_MAX);
+    w6CacheCap(W3.priceCache, W6_CACHE_MAX);
+  }catch(e){}
+}
 function w6AvailKey(resId, date){ return String(resId) + '|' + String(date); }
 function w6FetchAvail(resId, date, cb){
   if(!resId || !date){ if(cb) cb(null, false); return; }
@@ -36811,6 +36935,7 @@ function w6FetchAvail(resId, date, cb){
        بانتهاء إدخال الخانات قصير العمر، والخانات تبقى لكل مورد|تاريخ */
     W3.priceCache[resId] = {dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, at: Date.now()};
     W3.availCache[key] = {booked: booked, dayPricePerUnit: av.dayPricePerUnit, nightPricePerUnit: av.nightPricePerUnit, nightFromHour: av.nightFromHour, hasNightRate: !!av.hasNightRate, vendorClosed: _vc, vendorClosedMessageAr: av.vendorClosedMessageAr || '', vendorWorkingHours: _vwh, at: Date.now()};
+    w6PruneAvailCaches();
     w6Settle(W3.availCache[key], changed);
   }).catch(function(){ w6AvailFailed(key, null); w6Settle(W3.availCache[key], false); });
 }
@@ -36818,7 +36943,7 @@ function w6FetchAvail(resId, date, cb){
    الأسعار المحلية مع زر إعادة المحاولة بدل بقاء «جاري تحميل السعر…» للأبد */
 function w6AvailFailed(key, cb){
   var neg = {failed: true, booked: [], at: Date.now()};
-  try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.availCache) W3.availCache = {}; W3.availCache[key] = neg; } }catch(e){}
+  try{ if(typeof W3 !== 'undefined' && W3){ if(!W3.availCache) W3.availCache = {}; W3.availCache[key] = neg; w6PruneAvailCaches(); } }catch(e){}
   if(cb) cb(neg, false);
 }
 function w6SrvBooked(resId, date, startTimeStr){
