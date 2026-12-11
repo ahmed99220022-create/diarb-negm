@@ -18,11 +18,12 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, DataSource } from 'typeorm';
 import { IsString, IsIn, IsOptional, IsBoolean } from 'class-validator';
 import { Report, AdCampaign, Vendor, User, Notification, AuditLog, Subscription } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -68,6 +69,7 @@ export class ReportsService {
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectDataSource() private ds: DataSource,
     @InjectRepository(Subscription) private subs: Repository<Subscription>,
   ) {}
 
@@ -102,6 +104,11 @@ export class ReportsService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // R4-D417: مرآة الشغل — الوحدة كانت بلا مرآة فإشعارات الموظف/
+    // المندوب لا تصل تاجره/شركته.
+    await dispatchWorkMirror(this.ds, this.notifications,
+      (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+      userId, type, titleAr, bodyAr, d);
   }
 
   async createReport(user: AuthedUser, dto: CreateReportDto) {
@@ -179,7 +186,12 @@ export class ReportsService {
         // F32: via notify() — adds sender + best-effort push.
         await this.notify(v.ownerId, 'ad', 'تم حظر إعلانك',
           `إعلان «${ad.titleAr}» حُظر بعد مراجعة بلاغ — ${note ?? 'راجعه المالك'}`,
-          { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId, senderName: 'مالك المنصة' });
+          { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId, senderName: 'مالك المنصة', actorId: user.id });
+        await notifyVendorTeamWithPermShared(this.ds,
+          (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+          v, ['ads.view'], 'ad', 'اتحظر إعلان لنشاطكم',
+          `إعلان «${ad.titleAr}» حُظر بعد مراجعة بلاغ`,
+          { adId: ad.id, merchantName: v.nameAr, vendorId: ad.vendorId, senderName: 'مالك المنصة' }, user.id);
       }
     } else {
       // 'disable'

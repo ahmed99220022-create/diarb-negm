@@ -9,11 +9,12 @@ import {
   BadRequestException, ValidationPipe,
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, QueryFailedError, ILike } from 'typeorm';
+import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
+import { Repository, QueryFailedError, ILike, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator';
 import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
@@ -121,6 +122,7 @@ export class JobsService {
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(Notification) private notifications: Repository<Notification>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
+    @InjectDataSource() private ds: DataSource,
   ) {}
 
   /** R64 (D5) — صف تدقيق واحد لكل حذف (الأسماء فقط، لا قيم)؛ اسم
@@ -164,6 +166,11 @@ export class JobsService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // R4-D417: مرآة الشغل — الوحدة كانت بلا مرآة فإشعارات الموظف/
+    // المندوب لا تصل تاجره/شركته.
+    await dispatchWorkMirror(this.ds, this.notifications,
+      (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+      userId, type, titleAr, bodyAr, d);
   }
   private async notifyAdmins(type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}, skip: string[] = []) {
     const admins = await this.users.find({ where: { role: 'admin', status: 'active' } });
@@ -340,7 +347,11 @@ export class JobsService {
       };
       if (v) {
         await this.notify(v.ownerId, 'job', 'تقديم جديد على وظيفة',
-          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, appData);
+          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, { ...appData, actorId: user.id });
+        await notifyVendorTeamWithPermShared(this.ds,
+          (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+          v, ['jobs.create'], 'job', 'تقديم جديد على وظيفة',
+          `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — «${v.nameAr}»`, appData, user.id);
       }
       await this.notifyAdmins('job', 'تقديم جديد على وظيفة',
         `تقديم جديد من «${dto.name}» على وظيفة «${j.title}» — النشاط: «${v?.nameAr ?? j.companyName ?? ''}»`,
@@ -489,7 +500,20 @@ export class JobsService {
         : dto.status === 'rejected'
           ? `رفض «${_f32employer ?? 'صاحب العمل'}» طلب توظيفك لوظيفة «${j.title}»`
           : `طلب توظيفك لوظيفة «${j.title}» قيد المراجعة لدى «${_f32employer ?? 'صاحب العمل'}»`,
-      { applicationId: saved.id, jobId: j.id, jobTitle: j.title, customerId: a.userId, customerName: a.name, merchantName: _f32employer, vendorId: j.vendorId, senderName: _f32from });
+      { applicationId: saved.id, jobId: j.id, jobTitle: j.title, customerId: a.userId, customerName: a.name, merchantName: _f32employer, vendorId: j.vendorId, senderName: _f32from, actorId: user.id });
+    // R4-D417: صاحب النشاط (لو القرار أدمن) وفريق jobs.create.
+    if (v && v.ownerId !== user.id) {
+      await this.notify(v.ownerId, 'job', 'اتحدّثت حالة طلب توظيف',
+        `اتحدّثت حالة طلب «${a.name}» لوظيفة «${j.title}» إلى: ${dto.status}`,
+        { applicationId: saved.id, jobId: j.id, vendorId: j.vendorId, actorId: user.id });
+    }
+    if (v) {
+      await notifyVendorTeamWithPermShared(this.ds,
+        (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+        v, ['jobs.create'], 'job', 'اتحدّثت حالة طلب توظيف',
+        `اتحدّثت حالة طلب «${a.name}» لوظيفة «${j.title}» إلى: ${dto.status}`,
+        { applicationId: saved.id, jobId: j.id, vendorId: j.vendorId }, user.id);
+    }
     return (await this.presentApplications([saved]))[0];
   }
 

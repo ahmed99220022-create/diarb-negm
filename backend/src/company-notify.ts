@@ -16,6 +16,11 @@ import { Courier, DeliveryCompany, Vendor, VendorTeamMember } from './entities';
 export const WORK_NOTIFICATION_TYPES = new Set([
   'delivery', 'courier', 'courier_company', 'team', 'order', 'booking',
   'order_chat', 'service_request', 'task',
+  // R4-D417: وحدات كانت بلا مرآة (jobs/reviews/reports) — أنواع شغلها
+  // تتمسّخ لصاحب النشاط زي باقي الوحدات. payment/refund/viewing
+  // تفضل برّه عمدًا: نسخ موظفيها صريحة بصلاحية في commerce، ومسخها
+  // كان هيكرر نسخة الصاحب الصريحة أو يسرّب إشعار عميل لصاحب شغله.
+  'job', 'review', 'ad',
 ]);
 
 export async function mirrorOwnersForWorkNotification(
@@ -60,6 +65,65 @@ export async function mirrorOwnersForWorkNotification(
 /** مفتاح حدث الشغل لمنع تكرار النسخة عند الشركة: نفس المهمة/الطلب
  *  اللي وصل كذا مندوب عند نفس الشركة يوصلها مرة واحدة. */
 export function mirrorEventKey(type: string, titleAr: string, data: Record<string, unknown>): string | null {
-  const id = data.deliveryId ?? data.orderId ?? data.bookingId ?? data.invitationId ?? null;
+  const id = data.deliveryId ?? data.orderId ?? data.bookingId ?? data.invitationId
+    ?? data.serviceRequestId ?? data.requestId ?? data.jobId ?? data.applicationId
+    ?? data.reviewId ?? data.adId ?? data.viewingRequestId ?? data.refundRequestId ?? null;
   return id ? `${type}:${String(id)}:${titleAr}` : null;
+}
+
+/** R4-D417 — إرسال نسخة المرآة المشترك لكل الوحدات: نفس منطق
+ *  commerce/people/ops (مفتاح حدث يمنع تكرار نفس الحدث عند نفس
+ *  الصاحب، والنسخة نفسها لا تتمسّخ). الوحدات اللي كانت بلا مرآة
+ *  (service-requests/catalog/jobs/reports/reviews) تستدعيه من
+ *  notify() بتاعتها بعد الإشعار الأصلي. أي فشل يُبتلع عند المستدعي. */
+export type NotifyFn = (
+  userId: string, type: string, titleAr: string, bodyAr: string,
+  data: Record<string, unknown>,
+) => Promise<void>;
+
+export async function dispatchWorkMirror(
+  ds: DataSource,
+  notifications: { find: (opts: unknown) => Promise<Array<{ data: unknown }>> },
+  notify: NotifyFn,
+  userId: string, type: string, titleAr: string, bodyAr: string,
+  data: Record<string, unknown>,
+): Promise<void> {
+  const owners = await mirrorOwnersForWorkNotification(ds, userId, type, data);
+  const key = mirrorEventKey(type, titleAr, data);
+  for (const ownerId of owners) {
+    if (key) {
+      const seen = await notifications.find({ where: { userId: ownerId, type } });
+      if (seen.some((n) => (n.data as any)?.mirrorEventKey === key)) continue;
+    }
+    await notify(ownerId, type, titleAr,
+      `${bodyAr} (نسخة لصاحب النشاط — إشعار شغل موظف/مندوب تابع لك)`,
+      { ...data, mirroredForUserId: userId, mirrorEventKey: key });
+  }
+}
+
+/** R4-D412/D417 — نسخة حدث شغل لموظفي النشاط أصحاب الصلاحية،
+ *  باستبعاد صاحب النشاط والفاعل، وبلا مرآة راجعة للصاحب
+ *  (actorId=الصاحب يمنع المسخ؛ الفاعل الحقيقي في realActorId).
+ *  نفس عقد notifyVendorTeamWithPerm في commerce، مشترك للوحدات
+ *  اللي ما عندهاش نسختها. */
+export async function notifyVendorTeamWithPermShared(
+  ds: DataSource,
+  notify: NotifyFn,
+  vendor: { id: string; ownerId: string; nameAr: string },
+  perm: string | string[], type: string, titleAr: string, bodyAr: string,
+  data: Record<string, unknown>, excludeUserId?: string,
+): Promise<void> {
+  try {
+    const perms = Array.isArray(perm) ? perm : [perm];
+    const rows = await ds.getRepository(VendorTeamMember).find({
+      where: { vendorId: vendor.id, status: 'active' },
+    });
+    for (const row of rows) {
+      if (row.userId === vendor.ownerId) continue;
+      if (excludeUserId && row.userId === excludeUserId) continue;
+      if (!Array.isArray(row.permissions) || !perms.some((x) => row.permissions.includes(x))) continue;
+      await notify(row.userId, type, titleAr, bodyAr,
+        { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: vendor.ownerId, realActorId: excludeUserId ?? null });
+    }
+  } catch { /* إشعار الموظف جهد إضافي — فشله ما يكسرش الحدث */ }
 }

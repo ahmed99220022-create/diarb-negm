@@ -1254,6 +1254,44 @@ export class CommerceService {
       }
     } catch { /* إشعار الموظف جهد إضافي — فشله ما يكسرش الحدث */ }
   }
+  /** R4-D412 — حدث شغل عند نشاط: صاحب النشاط (لو مش هو الفاعل ولسه
+   *  ما أخدش نسخته الصريحة) + موظفوه أصحاب صلاحية الحدث باستبعاد
+   *  الفاعل. لا مرآة فاعل ولا ازدواج: نسخة الفريق actorId=الصاحب
+   *  فلا تتمسّخ له فوق نسخته، والفاعل نفسه مستبعد من الفريق. */
+  private async notifyOwnerAndTeam(
+    vendor: Vendor, perm: string | string[], type: string, titleAr: string,
+    bodyAr: string, data: Record<string, unknown>, actorId?: string,
+    ownerAlreadyNotified = false,
+  ): Promise<void> {
+    if (!ownerAlreadyNotified && actorId !== vendor.ownerId) {
+      await this.notify(vendor.ownerId, type, titleAr, bodyAr,
+        { ...data, vendorId: vendor.id, merchantName: vendor.nameAr, actorId: actorId ?? null });
+    }
+    await this.notifyVendorTeamWithPerm(vendor, perm, type, titleAr, bodyAr,
+      { ...data, realActorId: actorId ?? null }, actorId);
+  }
+  /** R4-D413 — نسخة شركة المندوب عن خطوة مندوبها: صريحة من
+   *  companyId (لا مرآة من نسخة الفاعل). تُتخطى لو صاحب الشركة هو
+   *  المندوب نفسه أو أخد نسخته بصفة تانية (تاجر الطلب/عميله —
+   *  excludeUserIds). الحر بلا شركة = بلا نسخة. فشلها معزول. */
+  private async notifyCourierCompany(
+    courierId: string | null | undefined, titleAr: string, bodyAr: string,
+    data: Record<string, unknown>, excludeUserIds: string[] = [],
+  ): Promise<void> {
+    try {
+      if (!courierId) return;
+      const courier = await this.couriers.findOne({ where: { id: courierId } });
+      if (!courier?.companyId) return;
+      const company = await this.ds.getRepository(DeliveryCompany)
+        .findOne({ where: { id: courier.companyId } });
+      const ownerId = company?.ownerUserId ?? null;
+      if (!ownerId || ownerId === courier.userId || excludeUserIds.includes(ownerId)) return;
+      const courierName = await this.customerNameOf(courier.userId);
+      await this.notify(ownerId, 'delivery', titleAr,
+        `مندوبك «${courierName ?? 'مسؤول التوصيل'}»: ${bodyAr}`,
+        { ...data, courierId: courier.id, courierName, actorId: courier.userId });
+    } catch { /* نسخة الشركة جهد إضافي — فشلها ما يكسرش الخطوة */ }
+  }
   private async employeeMayReadVendor(user: AuthedUser, vendorId: string | null, viewPerm: string): Promise<boolean> {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
@@ -1297,12 +1335,29 @@ export class CommerceService {
     if (await this.employeeMayActOnVendor(user, r.vendorId, 'refunds.cash_proof')) return v;
     throw new ForbiddenException(what);
   }
-  /** إشعار مزدوج: صاحب النشاط يعرف إن موظفه سوّى استردادًا. */
-  private async notifyVendorOwnerOfSettlement(v: { id: string; ownerId: string; nameAr: string },
+  /** إشعار مزدوج: صاحب النشاط يعرف إن موظفه سوّى استردادًا،
+   *  وباقي موظفي refunds.view يعرفون الخطوة (R4-D412 — كل
+   *  الاسترداد كان صفرًا لهم). الفاعل بلا نسخة. */
+  private async notifyVendorOwnerOfSettlement(v: Vendor,
     user: AuthedUser, titleAr: string, bodyAr: string, data: Record<string, unknown>) {
-    if (user.id === v.ownerId) return;
-    await this.notify(v.ownerId, 'refund', titleAr, bodyAr,
-      { ...data, vendorId: v.id, merchantName: v.nameAr, actorId: user.id });
+    if (user.id !== v.ownerId) {
+      await this.notify(v.ownerId, 'refund', titleAr, bodyAr,
+        { ...data, vendorId: v.id, merchantName: v.nameAr, actorId: user.id });
+    }
+    await this.notifyVendorTeamWithPerm(v, 'refunds.view', 'refund', titleAr,
+      `${titleAr} في نشاط «${v.nameAr}»`, { ...data, realActorId: user.id }, user.id);
+  }
+  /** R4-D412 — نسخة خطوة استرداد لموظفي refunds.view (الصاحب
+   *  أخد نسخته الصريحة في موضعها؛ الفاعل مستبعد). */
+  private async notifyRefundTeam(
+    vendorId: string | null | undefined, titleAr: string, bodyAr: string,
+    data: Record<string, unknown>, actorId?: string,
+  ): Promise<void> {
+    if (!vendorId) return;
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v) return;
+    await this.notifyVendorTeamWithPerm(v, 'refunds.view', 'refund', titleAr, bodyAr,
+      { ...data, realActorId: actorId ?? null }, actorId);
   }
   /** F16 — قراءة المنصة الكاملة لموظف بلا نطاق: حامل دور موظفين مخصّص
    *  (customRoleId) بلا scopeVendorId، وصلاحياته الفعلية تشمل صلاحية
@@ -1648,6 +1703,12 @@ export class CommerceService {
       ...(v ? [v.ownerId] : []),
       ...(actor?.role === 'admin' ? [actor.id] : []),
     ]);
+    // R4-D412: موظف الطلبات/التوصيل يعرف اكتمال توصيل نشاطه.
+    if (v) {
+      await this.notifyVendorTeamWithPerm(v, ['orders.view', 'deliveries.view'], 'order',
+        'تم توصيل الطلب', `تم توصيل الطلب ${o.orderNumber} للعميل — اكتمل التوصيل في نشاط «${v.nameAr}»`,
+        { ...data, realActorId: actor?.id ?? null }, actor?.id);
+    }
   }
 
   /** Fix round 15 (B-03 — same pattern as the round-14 B6 ticket fix):
@@ -1877,6 +1938,9 @@ export class CommerceService {
     await this.notifyAdmins('delivery', 'مهمة توصيل جديدة',
       `مهمة توصيل جديدة للطلب ${o.orderNumber} — العميل «${_r16dcn ?? 'عميل'}» من «${vendor.nameAr}»`,
       { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, customerName: _r16dcn, merchantName: vendor.nameAr, vendorId: vendor.id, actionKind: 'delivery_review' });
+    await this.notifyVendorTeamWithPerm(vendor, 'deliveries.view', 'delivery', 'مهمة توصيل جديدة',
+      `مهمة توصيل جديدة للطلب ${o.orderNumber} من «${vendor.nameAr}»`,
+      { deliveryId: _r16delivery.id, orderId: o.id, customerId: o.userId, actionKind: 'delivery_review' });
     // F32 (notifs-matrix): a new task in the pool notified only the
     // owner — the available couriers it is FOR never heard about it
     // (they had to poll the pool). Fan out to every approved +
@@ -3303,6 +3367,9 @@ export class CommerceService {
     await this.notify(o.userId, 'order', 'المندوب اشترى طلبك',
       `المندوب «${courierName ?? 'مسؤول التوصيل'}» اشترى طلبك المفتوح ${o.orderNumber} بـ ${amount} جنيه من «${o.shopName ?? ''}» — الكاش المستحق عند التسليم ${cashTotalDue(amount, Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0))} جنيه (ثمن الحاجة + أجرة التوصيل)`,
       { orderId: o.id, deliveryId: d.id, merchantName: o.shopName ?? null, vendorId: null });
+    await this.notifyCourierCompany(c.id, 'المندوب اشترى طلبًا مفتوحًا',
+      `اشترى الطلب المفتوح ${o.orderNumber} بـ ${amount} جنيه من «${o.shopName ?? ''}»`,
+      { orderId: o.id, deliveryId: d.id }, [o.userId]);
     // العرض بلا حارس ملكية (presentOrderLoaded): المندوب المسند إليه
     // مش صاحب الطلب — getOrder(user) كان يرفضه 403 «Not your order»
     // بعد ما سجّل الشراء بنجاح.
@@ -3509,6 +3576,10 @@ export class CommerceService {
       note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
     });
     await this.notify(o.userId, 'payment', 'تم تحديد سعر الروشتة', `حدّدت «${v.nameAr}» سعر روشتتك ${o.orderNumber} — ${price} جنيه — ادفع مقدّم عشان التوصيل يتم`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+    // R4-D412: صاحب النشاط لو موظفه سعّر، وموظف orders.view.
+    await this.notifyOwnerAndTeam(v, 'orders.view', 'payment', 'تم تحديد سعر روشتة',
+      `اتحدّد سعر الروشتة ${o.orderNumber} في نشاط «${v.nameAr}» — ${price} جنيه`,
+      { orderId: o.id, customerId: o.userId }, user.id);
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrder(fresh ?? o);
   }
@@ -3853,6 +3924,13 @@ export class CommerceService {
         ? await this.orders.find({ where: deliveredIds.map((id) => ({ id })) })
         : [o];
       for (const dOrder of deliveredOrders) await this.notifyOrderDelivered(dOrder, user);
+      // R4-D413: شركة المندوب تعرف اكتمال التسليم (مرة للمهمة).
+      if (d?.courierId) {
+        await this.notifyCourierCompany(d.courierId, 'اكتمل تسليم طلب',
+          `اكتمل تسليم الطلب ${o.orderNumber} من «${v.nameAr}»`,
+          { deliveryId: d.id, orderId: o.id, vendorId: v.id, merchantName: v.nameAr },
+          [v.ownerId, o.userId, user.id]);
+      }
     }
     // COD orders have no payment-confirmation step, so no delivery exists
     // yet: the vendor accepting the order (confirmed/preparing) is what
@@ -3882,6 +3960,10 @@ export class CommerceService {
     // لا يمر بهما فلا ازدواج. والإلغاء عبر PATCH كذلك يُشعِر العميل.
     if (status === 'confirmed' && statusBefore !== 'confirmed') {
       await this.notify(o.userId, 'order', 'تم تأكيد طلبك', `${(await this.vendorTitleOf(v)) ?? 'صاحب النشاط'} «${v.nameAr}» أكّد طلبك ${o.orderNumber} — جارٍ تجهيزه`, { orderId: o.id, merchantName: v.nameAr, merchantTitle: await this.vendorTitleOf(v), vendorId: v.id });
+      // R4-D412: تأكيد بغير إيصال — الصاحب لو موظفه أكّد، وموظف orders.view.
+      await this.notifyOwnerAndTeam(v, 'orders.view', 'order', 'تم تأكيد طلب',
+        `تم تأكيد الطلب ${o.orderNumber} في نشاط «${v.nameAr}»`,
+        { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId) }, user.id);
     }
     // R4-D403 — بدء التجهيز كان صامتًا تمامًا: العميل يعرف إن طلبه
     // دخل التجهيز، وصاحب النشاط يعرف لو موظفه هو اللي حرّك الحالة
@@ -3891,6 +3973,27 @@ export class CommerceService {
       if (v.ownerId !== user.id) {
         await this.notify(v.ownerId, 'order', 'بدأ تجهيز طلب', `بدأ تجهيز الطلب ${o.orderNumber} في نشاط «${v.nameAr}»`, { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId), merchantName: v.nameAr, vendorId: v.id, actorId: user.id });
       }
+      // R4-D412: موظف orders.view (الشامل ضمنهم) يعرف بدء التجهيز.
+      await this.notifyVendorTeamWithPerm(v, 'orders.view', 'order', 'بدأ تجهيز طلب',
+        `بدأ تجهيز الطلب ${o.orderNumber} في نشاط «${v.nameAr}»`,
+        { orderId: o.id, customerId: o.userId, realActorId: user.id }, user.id);
+    }
+    // R4-D411: with_courier/on_way/new عبر PATCH كانت صامتة تمامًا
+    // (نفس نمط D403) — العميل والصاحب (لو مش الفاعل) وموظف orders.view.
+    if (['with_courier', 'on_way', 'new'].includes(status) && statusBefore !== status) {
+      const _stCust = status === 'with_courier' ? 'طلبك مع مسؤول التوصيل'
+        : status === 'on_way' ? 'طلبك في الطريق إليك' : 'رجع طلبك لقائمة الانتظار';
+      const _stOwn = status === 'with_courier' ? 'الطلب مع مسؤول التوصيل'
+        : status === 'on_way' ? 'الطلب في الطريق إلى العميل' : 'رجع طلب لقائمة الانتظار';
+      const _stBody = status === 'with_courier'
+        ? `الطلب ${o.orderNumber} من «${v.nameAr}» بقى مع مسؤول التوصيل`
+        : status === 'on_way'
+        ? `الطلب ${o.orderNumber} من «${v.nameAr}» في الطريق إلى العميل`
+        : `الطلب ${o.orderNumber} في «${v.nameAr}» رجع لحالة الانتظار (جديد)`;
+      await this.notify(o.userId, 'order', _stCust, _stBody,
+        { orderId: o.id, merchantName: v.nameAr, vendorId: v.id, actorId: user.id });
+      await this.notifyOwnerAndTeam(v, 'orders.view', 'order', _stOwn, _stBody,
+        { orderId: o.id, customerId: o.userId, customerName: await this.customerNameOf(o.userId) }, user.id);
     }
     if (status === 'cancelled' && statusBefore !== 'cancelled') {
       await this.notify(o.userId, 'order', 'تم إلغاء الطلب', `أُلغي طلبك ${o.orderNumber}${patchCancelRefund ? ` — طلب الاسترداد ${patchCancelRefund.requestNumber} بقيمة ${Number(patchCancelRefund.amount)} جنيه` : ''}`, { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
@@ -3904,6 +4007,10 @@ export class CommerceService {
         v.ownerId,
         ...(user.role === 'admin' ? [user.id] : []),
       ]);
+      // R4-D412: موظف orders.view يعرف إلغاء طلب نشاطه (الصاحب أخد نسخته فوق).
+      await this.notifyVendorTeamWithPerm(v, 'orders.view', 'order', 'تم إلغاء طلب',
+        `أُلغي الطلب ${o.orderNumber} في نشاط «${v.nameAr}»`,
+        { ..._pcData, realActorId: user.id }, user.id);
     }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     const presented = await this.presentOrderLoaded(fresh ?? o);
@@ -3982,6 +4089,9 @@ export class CommerceService {
       await this.notify(v.ownerId, 'order', 'طلب استبدال مقاس',
         `العميل طلب استبدال مقاس «${item.nameSnapshot}» في الطلب ${o.orderNumber} من ${oldSize ?? '—'} إلى ${newSize}`,
         { orderId: o.id, merchantName: v.nameAr, vendorId: v.id });
+      await this.notifyVendorTeamWithPerm(v, 'orders.view', 'order', 'طلب استبدال مقاس',
+        `العميل طلب استبدال مقاس «${item.nameSnapshot}» في الطلب ${o.orderNumber} من ${oldSize ?? '—'} إلى ${newSize} في نشاط «${v.nameAr}»`,
+        { orderId: o.id, customerId: o.userId, realActorId: user.id }, user.id);
     }
     return this.getOrder(o.id, user);
   }
@@ -4194,6 +4304,9 @@ export class CommerceService {
     await this.notifyAdmins('order', 'تم تعديل طلب',
       `عدّل العميل «${customerName ?? ''}» الطلب ${o.orderNumber} — الإجمالي الجديد ${Number(updated.order.total)} جنيه — النشاط: «${v.nameAr}»`,
       { orderId: o.id, customerId: o.userId, customerName, merchantName: v.nameAr, vendorId: v.id, actionKind: 'order_edited' }, [v.ownerId]);
+    await this.notifyVendorTeamWithPerm(v, 'orders.view', 'order', 'تم تعديل الطلب',
+      `عدّل العميل «${customerName ?? 'صاحب الطلب'}» الطلب ${o.orderNumber} في نشاط «${v.nameAr}» — الإجمالي الجديد ${Number(updated.order.total)} جنيه`,
+      { orderId: o.id, customerId: o.userId, actionKind: 'order_edited', realActorId: user.id }, user.id);
     return this.getOrder(o.id, user);
   }
 
@@ -4417,6 +4530,12 @@ export class CommerceService {
       ...(_cxVendor ? [_cxVendor.ownerId] : []),
       ...(user.role === 'admin' ? [user.id] : []),
     ]);
+    // R4-D412: موظف orders.view يعرف إلغاء طلب نشاطه أيًّا كان المُلغي.
+    if (_cxVendor) {
+      await this.notifyVendorTeamWithPerm(_cxVendor, 'orders.view', 'order', 'تم إلغاء طلب',
+        `أُلغي الطلب ${o.orderNumber} في نشاط «${_cxVendor.nameAr}»`,
+        { ..._cxData, realActorId: user.id }, user.id);
+    }
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return {
       ...(await this.presentOrderLoaded(fresh ?? o)),
@@ -4695,6 +4814,9 @@ export class CommerceService {
     if (_drV) {
       const _drCn = await this.customerNameOf(o.userId);
       await this.notify(_drV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد ${partial ? 'جزئي ' : ''}مباشر ${refundAmount} جنيه للطلب ${o.orderNumber} لـ«${_drCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة${partial ? ' والطلب باقٍ كما هو' : ''}`, { orderId: o.id, customerId: o.userId, customerName: _drCn, merchantName: _r15mn, vendorId: o.vendorId });
+      await this.notifyRefundTeam(_drV.id, 'استرداد مباشر من نشاطك',
+        `اعتُمد استرداد مباشر ${refundAmount} جنيه للطلب ${o.orderNumber} في نشاط «${_drV.nameAr}»`,
+        { orderId: o.id, customerId: o.userId }, user.id);
     }
     return this.presentOrderLoaded(o);
   }
@@ -6766,6 +6888,7 @@ export class CommerceService {
    *  push + صف جرس في نفس الاستدعاء (انظر notify). */
   private async notifyRefundCreated(request: RefundRequest, input: {
     userId: string; vendorId: string; comp: RefundComputation; forceStatus?: 'approved';
+    actorId?: string;
   }): Promise<void> {
     const v = await this.vendors.findOne({ where: { id: input.vendorId } });
     if (v) {
@@ -6775,6 +6898,9 @@ export class CommerceService {
         // Refund loop — الاسترداد المعتمد فورًا (إلغاء تاجر/مالك/موظف)
         // إشعاره يقول إنه نزل المحفظة، لا «بانتظار مراجعة الإدارة».
         `طلب استرداد من «${titledCustomerNameStandalone(_r15cnP.gender, _r15cn)}» ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه${input.forceStatus ? ' — اعتُمد فورًا ونزل في محفظة العميل (إلغاء من التاجر/الإدارة)' : ' — بانتظار مراجعة الإدارة'}`, { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId, customerName: _r15cn, customerTitle: titledCustomerName(_r15cnP.gender, _r15cn) || null, merchantName: v.nameAr, vendorId: v.id });
+      await this.notifyRefundTeam(v.id, 'طلب استرداد جديد',
+        `طلب استرداد ${request.requestNumber} بقيمة ${Number(request.amount)} جنيه في نشاط «${v.nameAr}»`,
+        { refundRequestId: request.id, actionKind: 'refund_review', customerId: input.userId }, input.actorId);
     }
     // R35 (S11-D-07) — the old code notified only the FIRST admin row
     // (findOne) and carried no actionKind, so the bell showed no
@@ -7453,6 +7579,9 @@ export class CommerceService {
       const _r15cn3 = _r15cn3P.name;
       await this.notify(v.ownerId, 'refund', 'اعتُمد استرداد من نشاطك',
         `اعتُمد الاسترداد ${r.requestNumber} لـ«${titledCustomerNameStandalone(_r15cn3P.gender, _r15cn3)}» بقيمة ${Number(r.amount)} جنيه — سيُخصم من تسويتك القادمة`, { refundRequestId: r.id, customerId: r.userId, customerName: _r15cn3, customerTitle: titledCustomerName(_r15cn3P.gender, _r15cn3) || null, merchantName: v.nameAr, vendorId: v.id });
+      await this.notifyRefundTeam(v.id, 'اعتُمد استرداد من نشاطك',
+        `اعتُمد الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه في نشاط «${v.nameAr}»`,
+        { refundRequestId: r.id, customerId: r.userId }, admin.id);
     }
     return this.presentRefund(r);
   }
@@ -7486,6 +7615,9 @@ export class CommerceService {
     if (_rjV) {
       const _rjCnP = await this.customerPersonOf(r.userId);
       await this.notify(_rjV.ownerId, 'refund', 'رُفض طلب استرداد من نشاطك', `رُفض طلب الاسترداد ${r.requestNumber} لـ«${titledCustomerNameStandalone(_rjCnP.gender, _rjCnP.name)}» — ${r.rejectReason}`, { refundRequestId: r.id, customerId: r.userId, customerName: _rjCnP.name, customerTitle: titledCustomerName(_rjCnP.gender, _rjCnP.name) || null, merchantName: _r15mn3, vendorId: r.vendorId });
+      await this.notifyRefundTeam(_rjV.id, 'رُفض طلب استرداد من نشاطك',
+        `رُفض طلب الاسترداد ${r.requestNumber} في نشاط «${_rjV.nameAr}» — ${r.rejectReason}`,
+        { refundRequestId: r.id, customerId: r.userId }, admin.id);
     }
     return this.presentRefund(r);
   }
@@ -7672,6 +7804,9 @@ export class CommerceService {
     if (_cpV) {
       const _cpCn = await this.customerNameOf(r.userId);
       await this.notify(_cpV.ownerId, 'refund', 'تم الاسترداد النقدي', `تم تأكيد استلام العميل ${remaining} جنيه نقدًا للاسترداد ${r.requestNumber} — رصيد العميل من نشاطك عاد إلى صفر`, { refundRequestId: r.id, customerId: r.userId, customerName: _cpCn, merchantName: _r15mn5, vendorId: r.vendorId });
+      await this.notifyRefundTeam(_cpV.id, 'تم الاسترداد النقدي',
+        `تم الاسترداد النقدي ${remaining} جنيه للاسترداد ${r.requestNumber} في نشاط «${_cpV.nameAr}»`,
+        { refundRequestId: r.id, customerId: r.userId }, admin.id);
     }
     return this.presentRefund(r);
   }
@@ -7837,6 +7972,9 @@ export class CommerceService {
     const _cfV = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (_cfV) {
       const _cfCn = await this.customerNameOf(r.userId);
+      await this.notifyRefundTeam(_cfV.id, 'العميل أكّد استلام الاسترداد',
+        `أكّد العميل استلام ${remaining} جنيه للاسترداد ${r.requestNumber} في نشاط «${_cfV.nameAr}»`,
+        { refundRequestId: r.id, customerId: r.userId }, user.id);
       await this.notify(_cfV.ownerId, 'refund', 'العميل أكّد استلام الاسترداد',
         `أكّد العميل استلام ${remaining} جنيه للاسترداد ${r.requestNumber} — رصيد العميل من نشاطك عاد إلى صفر`, { refundRequestId: r.id, customerId: r.userId, customerName: _cfCn, merchantName: _cfMn, vendorId: r.vendorId });
     }
@@ -7893,7 +8031,10 @@ export class CommerceService {
       `عميل قال إنه مستلمش استرداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه من النشاط «${vendor?.nameAr ?? ''}» — راجع التذكرة ${num}`,
       { ticketId: ticket.id, ticketNumber: num, refundRequestId: r.id, actionKind: 'refund_dispute' });
     if (vendor) {
-      await this.notify(vendor.ownerId, 'refund', 'نزاع على استرداد من نشاطك',
+      await this.notifyRefundTeam(vendor.id, 'نزاع على استرداد من نشاطك',
+          `العميل قال إنه مستلمش الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه في نشاط «${vendor.nameAr}»`,
+          { refundRequestId: r.id, ticketId: ticket.id }, user.id);
+        await this.notify(vendor.ownerId, 'refund', 'نزاع على استرداد من نشاطك',
         `العميل قال إنه مستلمش الاسترداد ${r.requestNumber} بقيمة ${Number(r.amount)} جنيه — راجع التذكرة ${num} ورد على المالك`, { refundRequestId: r.id, ticketId: ticket.id, ticketNumber: num, merchantName: vendor.nameAr, vendorId: vendor.id });
     }
     // قاعدة الإشعارات (2026-12-08): النزاع يُنبّه المالك والطرفين —
@@ -7944,6 +8085,9 @@ export class CommerceService {
         `المالك راجع نزاعك على الاسترداد ${r.requestNumber} وقرر إنك مستلمتش — على النشاط «${_rdMn ?? ''}» يدفع ${Number(r.amount)} جنيه تاني بنفس الوسيلة الأصلية، أو تقدر تصرف الرصيد من فاتورتك التالية`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
       const _ruV = await this.vendors.findOne({ where: { id: r.vendorId } });
       if (_ruV) {
+        await this.notifyRefundTeam(_ruV.id, 'نزاع الاسترداد اتحسم لصالح العميل',
+          `نزاع الاسترداد ${r.requestNumber} اتحسم لصالح العميل في نشاط «${_ruV.nameAr}»`,
+          { refundRequestId: r.id, ticketId: ticket.id }, user.id);
         await this.notify(_ruV.ownerId, 'refund', 'نزاع الاسترداد اتحسم لصالح العميل',
           `المالك قرر إن العميل مستلمش الاسترداد ${r.requestNumber} — ادفع ${Number(r.amount)} جنيه تاني بنفس الوسيلة الأصلية وأرفق إثبات جديد`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
       }
@@ -7993,6 +8137,9 @@ export class CommerceService {
       `المالك راجع نزاعك على الاسترداد ${r.requestNumber} وقرر إن التاجر دفع — اتسوّى الاسترداد ورصيدك من هذا النشاط عاد إلى صفر${note ? ` — ${note}` : ''}`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
     const _rrV = await this.vendors.findOne({ where: { id: r.vendorId } });
     if (_rrV) {
+      await this.notifyRefundTeam(_rrV.id, 'نزاع الاسترداد اتحسم لصالح النشاط',
+        `نزاع الاسترداد ${r.requestNumber} اتحسم لصالح نشاط «${_rrV.nameAr}» — اتسوّى الاسترداد`,
+        { refundRequestId: r.id, ticketId: ticket.id }, user.id);
       await this.notify(_rrV.ownerId, 'refund', 'نزاع الاسترداد اتحسم لصالحك',
         `المالك حسم نزاع الاسترداد ${r.requestNumber} لصالحك — اتسوّى الاسترداد`, { refundRequestId: r.id, ticketId: ticket.id, merchantName: _rdMn, vendorId: r.vendorId });
     }
@@ -8048,6 +8195,12 @@ export class CommerceService {
     const available = orderItems.filter((x) => !unavailable.some((u) => u.productId === x.productId))
       .map((x) => `«${x.nameSnapshot}» × ${x.quantity}`).join('، ');
     const _poMn = await this.merchantNameOf(o.vendorId);
+    {
+      const _poV = o.vendorId ? await this.vendors.findOne({ where: { id: o.vendorId } }) : null;
+      if (_poV) await this.notifyOwnerAndTeam(_poV, 'orders.view', 'order', 'اتعرض عرض جزئي على العميل',
+        `اتعرض عرض جزئي على عميل الطلب ${o.orderNumber} — بانتظار قراره`,
+        { orderId: o.id, partialOfferId: offer.id, customerId: o.userId }, user.id);
+    }
     await this.notify(o.userId, 'order', 'أصناف غير متوفرة في طلبك',
       `النشاط «${_poMn ?? ''}» بلّغك إن في أصناف مش متوفرة في طلبك ${o.orderNumber}: ${unavailable.map((x) => `«${x.name}» × ${x.quantity}`).join('، ')} — والمبلغ المسترد المقترح ${proposedRefund} جنيه${available ? ` — والمتوفر: ${available}` : ''} — اقبل الجزئي أو ارفض والطلب كله يتلغي`, { orderId: o.id, partialOfferId: offer.id, merchantName: _poMn, vendorId: o.vendorId });
     return this.presentPartialOffer(offer, o);
@@ -8163,10 +8316,13 @@ export class CommerceService {
         await this.notifyRefundCreated(refundRequest, {
           userId: o.userId, vendorId: o.vendorId!,
           comp: { amount: Number(refundRequest.amount), rule: 'partial_items_unavailable', ruleLabelAr: REFUND_RULE_LABELS.partial_items_unavailable, deliveryFeeIncluded: false, hoursUntilAppointment: null },
-          forceStatus: 'approved',
+          forceStatus: 'approved', actorId: user.id,
         });
       }
       if (v) {
+        await this.notifyVendorTeamWithPerm(v, 'orders.view', 'order', 'العميل قبل العرض الجزئي',
+          `العميل قبل العرض الجزئي للطلب ${o.orderNumber} في نشاط «${v.nameAr}»`,
+          { orderId: o.id, customerId: o.userId, realActorId: user.id }, user.id);
         await this.notify(v.ownerId, 'order', 'العميل قبل العرض الجزئي',
           `العميل قبل العرض الجزئي على الطلب ${o.orderNumber} — الأصناف غير المتوفرة اتشالت${refundRequest ? ` والاسترداد ${refundRequest.requestNumber} بقيمة ${Number(refundRequest.amount)} جنيه نزل محفظته` : ''} — جهّز باقي الطلب`, { orderId: o.id, partialOfferId: offer.id, merchantName: v.nameAr, vendorId: v.id });
       }
@@ -9018,6 +9174,9 @@ export class CommerceService {
       const _r35vTitle = purpose === 'meeting' ? 'طلب موعد مقابلة جديد' : 'طلب معاينة جديد';
       await this.notify(v.ownerId, 'viewing', _r35vTitle, _r35vBody,
         { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, customerName: _r15vcn, customerTitle: titledCustomerName(_r15vcnP.gender, _r15vcn) || null, merchantName: v.nameAr, vendorId: v.id });
+      // R4-D412: موظف viewing.view يعرف طلب معاينة نشاطه.
+      await this.notifyVendorTeamWithPerm(v, 'viewing.view', 'viewing', _r35vTitle, _r35vBody,
+        { viewingRequestId: created.id, actionKind: 'viewing_review', customerId: user.id, realActorId: user.id }, user.id);
       // R35 (S11-D-08) — the owner heard nothing: only the vendor owner
       // was notified. The platform owner is notified too (same action).
       await this.notifyAdmins('viewing', 'طلب معاينة جديد',
@@ -9090,10 +9249,17 @@ export class CommerceService {
     const saved = await this.viewingRequests.save(vr);
     if (status === 'confirmed' || status === 'rejected' || status === 'cancelled') {
       const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
-      await this.notify(vr.userId, 'viewing',
-        status === 'confirmed' ? 'تم تأكيد طلب المعاينة' : status === 'rejected' ? 'تم الاعتذار عن طلب المعاينة' : 'تم إلغاء طلب المعاينة',
-        `طلب المعاينة لـ«${v?.nameAr ?? ''}» — ${vr.date} الساعة ${vr.startTime} — أصبح: ${status === 'confirmed' ? 'مؤكد' : status === 'rejected' ? 'مرفوض' : 'ملغى'}`,
-        { viewingRequestId: vr.id, merchantName: v?.nameAr ?? null, vendorId: vr.vendorId });
+      const _vwTitle = status === 'confirmed' ? 'تم تأكيد طلب المعاينة' : status === 'rejected' ? 'تم الاعتذار عن طلب المعاينة' : 'تم إلغاء طلب المعاينة';
+      const _vwBody = `طلب المعاينة لـ«${v?.nameAr ?? ''}» — ${vr.date} الساعة ${vr.startTime} — أصبح: ${status === 'confirmed' ? 'مؤكد' : status === 'rejected' ? 'مرفوض' : 'ملغى'}`;
+      if (vr.userId !== user.id) {
+        await this.notify(vr.userId, 'viewing', _vwTitle, _vwBody,
+          { viewingRequestId: vr.id, merchantName: v?.nameAr ?? null, vendorId: vr.vendorId });
+      }
+      // R4-D412: الصاحب لو الفاعل عميل/أدمن، وموظف viewing.view دايمًا (بلا الفاعل).
+      if (v) {
+        await this.notifyOwnerAndTeam(v, 'viewing.view', 'viewing', _vwTitle, _vwBody,
+          { viewingRequestId: vr.id, customerId: vr.userId }, user.id);
+      }
     }
     const [enriched] = await this.enrichViewingRequests([saved]);
     return enriched;
@@ -9206,6 +9372,11 @@ export class CommerceService {
         `تغيّر موعد معاينة لـ«${v.nameAr}» إلى ${newDate} الساعة ${newStart}.`,
         { viewingRequestId: vr.id, merchantName: v.nameAr, vendorId: vr.vendorId });
     }
+    if (v) {
+      await this.notifyVendorTeamWithPerm(v, 'viewing.view', 'viewing', 'تم تغيير موعد معاينة',
+        `تغيّر موعد معاينة لـ«${v.nameAr}» إلى ${newDate} الساعة ${newStart}.`,
+        { viewingRequestId: vr.id, customerId: vr.userId, realActorId: user.id }, user.id);
+    }
     const [enriched] = await this.enrichViewingRequests([saved]);
     return enriched;
   }
@@ -9241,6 +9412,14 @@ export class CommerceService {
     await this.notify(vr.userId, 'viewing', 'تم حذف طلب المعاينة',
       `حذف مالك المنصة طلب معاينتك بتاريخ ${vr.date} الساعة ${vr.startTime}.`,
       { viewingRequestId: vr.id, vendorId: vr.vendorId });
+    {
+      const _dv = await this.vendors.findOne({ where: { id: vr.vendorId } });
+      if (_dv) {
+        await this.notifyOwnerAndTeam(_dv, 'viewing.view', 'viewing', 'تم حذف طلب معاينة',
+          `اتحذف طلب معاينة بتاريخ ${vr.date} الساعة ${vr.startTime} في نشاط «${_dv.nameAr}»`,
+          { viewingRequestId: vr.id, customerId: vr.userId }, user.id);
+      }
+    }
     // R64 (D5) — صف تدقيق بعد الحذف (الأسماء فقط).
     const actor = await this.users.findOne({ where: { id: user.id } });
     await this.audit.save(this.audit.create({
@@ -10782,6 +10961,10 @@ export class CommerceService {
         `تم نقل الحجز ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart}${user.role === 'admin' ? ' بواسطة المالك' : ' بواسطة موظف'}`,
         { bookingId: p.b.id, merchantName: p.vendor.nameAr, vendorId, actionKind: 'booking_rescheduled' });
     }
+    // R4-D412: موظف bookings.view يعرف إعادة جدولة حجز نشاطه.
+    await this.notifyVendorTeamWithPerm(p.vendor, 'bookings.view', 'booking', 'تمت إعادة جدولة حجز',
+      `تم نقل الحجز ${p.b.bookingNumber} — «${label}» من ${p.oldDate} الساعة ${p.oldStart} إلى ${p.newDate} الساعة ${p.newStart} في نشاط «${p.vendor.nameAr}»`,
+      { bookingId: p.b.id, customerId: p.b.userId, actionKind: 'booking_rescheduled', realActorId: user.id }, user.id);
   }
 
   /** Fix round 7, N8 — the CUSTOMER declares the direct transfer is
@@ -10915,7 +11098,13 @@ export class CommerceService {
       // the owner never saw it. Same named notification to the admins.
       await this.notifyAdmins('payment', 'إيصال دفع جديد',
         `«${titledCustomerNameStandalone(_r15bcnP.gender, _r15bcn)}» أكّد تحويل مبلغ الحجز ${bk.bookingNumber} بقيمة ${declaredAmount} جنيه (إيصال رقم ${bk.receiptNumber ?? receiptNumber}) — النشاط: «${v.nameAr}»`,
-        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, customerTitle: titledCustomerName(_r15bcnP.gender, _r15bcn) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: declaredAmount, actionKind: 'receipt_review' }, [v.ownerId]);    }
+        { bookingId: bk.id, customerId: bk.userId, customerName: _r15bcn, customerTitle: titledCustomerName(_r15bcnP.gender, _r15bcn) || null, merchantName: v.nameAr, vendorId: v.id, receiptNumber: bk.receiptNumber ?? receiptNumber, amount: declaredAmount, actionKind: 'receipt_review' }, [v.ownerId]);
+      // R4-D417: المسار القديم كان بلا موظف bookings.confirm_payment
+      // خلاف submitBookingReceipt — نفس نسخته هنا.
+      await this.notifyVendorTeamWithPerm(v, 'bookings.confirm_payment', 'payment', 'إيصال دفع جديد',
+        `إيصال دفع جديد للحجز ${bk.bookingNumber} بقيمة ${declaredAmount} جنيه في نشاط «${v.nameAr}» — راجع الإيصال وأكّد الاستلام`,
+        { bookingId: bk.id, amount: declaredAmount, actionKind: 'receipt_review', realActorId: user.id }, user.id);
+    }
     return this.presentBookingLoaded(bk);
   }
 
@@ -11233,6 +11422,10 @@ export class CommerceService {
         `أكّد ${_cmpltTitle} اكتمال حجزك ${b.bookingNumber}.`,
         { bookingId: b.id, vendorId, merchantName: v.nameAr, merchantTitle: _cmpltTitle });
     }
+    // R4-D412: الصاحب لو الأدمن أكمل، وموظف bookings.view دايمًا.
+    await this.notifyOwnerAndTeam(v, 'bookings.view', 'booking', 'اكتمل حجز',
+      `اكتمل الحجز ${b.bookingNumber} في نشاط «${v.nameAr}»`,
+      { bookingId: b.id, customerId: b.userId }, user.id);
     return this.presentBookingLoaded(b);
   }
 
@@ -11307,6 +11500,11 @@ export class CommerceService {
         await this.notify(_exV.ownerId, 'booking', 'أُلغي حجز منتهي المهلة', `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي الحجز وتحرّرت فترته`, _exData);
       }
       await this.notifyAdmins('booking', 'أُلغي حجز منتهي المهلة', `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي وتحرّرت فترته — النشاط: «${_exV?.nameAr ?? ''}»`, _exData, _exV ? [_exV.ownerId] : []);
+      if (_exV) {
+        await this.notifyVendorTeamWithPerm(_exV, 'bookings.view', 'booking', 'أُلغي حجز منتهي المهلة',
+          `انتهت مهلة الدفع للحجز ${row.bookingNumber} دون تأكيد، فأُلغي الحجز وتحرّرت فترته في نشاط «${_exV.nameAr}»`,
+          { ..._exData, customerId: row.userId });
+      }
     }
     return { expired: claimed.length, bookingIds: claimed.map((r) => r.id), expiredAt: new Date().toISOString() };
   }
@@ -11441,6 +11639,9 @@ export class CommerceService {
       if (_rbV) {
         const _rbCn = await this.customerNameOf(b.userId);
         await this.notify(_rbV.ownerId, 'refund', 'استرداد مباشر من نشاطك', `اعتُمد استرداد ${partial ? 'جزئي ' : ''}مباشر ${refundAmount} جنيه للحجز ${b.bookingNumber} لـ«${_rbCn ?? 'عميل'}» — سيُخصم من تسويتك القادمة${partial ? ' والحجز باقٍ كما هو' : ''}`, { bookingId: b.id, customerId: b.userId, customerName: _rbCn, merchantName: _r15bmn, vendorId });
+        await this.notifyRefundTeam(_rbV.id, 'استرداد مباشر من نشاطك',
+          `اعتُمد استرداد مباشر ${refundAmount} جنيه للحجز ${b.bookingNumber} في نشاط «${_rbV.nameAr}»`,
+          { bookingId: b.id, customerId: b.userId }, user.id);
       }
     }
     const presented = await this.presentBookingLoaded(b);
@@ -11934,7 +12135,12 @@ export class CommerceService {
     const _r15dcn = _r15dcnP.name;
     const cu = await this.couriers.findOne({ where: { id: courierId } });
     if (cu) {
-      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — «${titledCustomerNameStandalone(_r15dcnP.gender, _r15dcn)}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, customerTitle: titledCustomerName(_r15dcnP.gender, _r15dcn) || null, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null, senderName: v?.nameAr ?? null });
+      await this.notify(cu.userId, 'delivery', 'مهمة توصيل جديدة', `مهمة توصيل معروضة عليك للطلب ${o?.orderNumber} — «${titledCustomerNameStandalone(_r15dcnP.gender, _r15dcn)}» من «${v?.nameAr ?? 'نشاط'}»`, { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, customerName: _r15dcn, customerTitle: titledCustomerName(_r15dcnP.gender, _r15dcn) || null, merchantName: v?.nameAr ?? null, vendorId: v?.id ?? null, senderName: v?.nameAr ?? null, actorId: user.id });
+    }
+    if (v) {
+      await this.notifyOwnerAndTeam(v, 'deliveries.view', 'delivery', 'اتعرضت مهمة توصيل على مندوب',
+        `اتعرضت مهمة توصيل الطلب ${o?.orderNumber ?? ''} على مندوب — بانتظار قبوله`,
+        { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, actionKind: 'delivery_review' }, user.id);
     }
     return d;  }
 
@@ -11999,6 +12205,18 @@ export class CommerceService {
     const ownerIds = [...new Set(groupVendors.map((x) => x.ownerId))];
     for (const ownerId of ownerIds) {
       await this.notify(ownerId, 'delivery', title, body, data);
+    }
+    // R4-D412: موظف deliveries.view عند كل تاجر في المهمة.
+    for (const gv of groupVendors) {
+      await this.notifyVendorTeamWithPerm(gv, 'deliveries.view', 'delivery', title, body,
+        { ...data, realActorId: courier?.userId ?? null }, courier?.userId);
+    }
+    // R4-D413: شركة المندوب عند الرفض/الاعتذار (القبول نسخته
+    // الصريحة في accept() بعنوان «تم قبول الطلب»).
+    if (verb !== 'accepted' && d.courierId) {
+      await this.notifyCourierCompany(d.courierId,
+        verb === 'apologized' ? 'اعتذر مندوبك عن مهمة قبلها' : 'رفض مندوبك مهمة توصيل',
+        body, data, [...ownerIds, ...(o ? [o.userId] : [])]);
     }
     await this.notifyAdmins('delivery', title, `${body} — النشاط: «${merchantName ?? ''}»`, data, ownerIds);
     // FINISH-LINE (notifications-audit): the customer never learned
@@ -12322,6 +12540,11 @@ export class CommerceService {
         { deliveryId: result.id, orderId: result.orderId, customerId: o?.userId ?? null, merchantName: groupVendors[0]?.nameAr ?? null, vendorId: groupVendors[0]?.id ?? null, senderName: groupVendors[0]?.nameAr ?? null });
     }
     const merchantName = groupVendors[0]?.nameAr ?? null;
+    for (const gv of groupVendors) {
+      await this.notifyVendorTeamWithPerm(gv, 'deliveries.view', 'delivery', 'تم تغيير مسؤول التوصيل',
+        `غيّرت الإدارة مسؤول توصيل الطلب ${o?.orderNumber ?? ''} في نشاط «${gv.nameAr}» — بانتظار قبوله`,
+        { deliveryId: result.id, orderId: result.orderId, customerId: o?.userId ?? null, realActorId: user.id }, user.id);
+    }
     for (const ownerId of [...new Set(groupVendors.map((x) => x.ownerId))]) {
       await this.notify(ownerId, 'delivery', 'تم تغيير مسؤول التوصيل',
         `غيّرت الإدارة مسؤول توصيل الطلب ${o?.orderNumber ?? ''} من «${oldName ?? 'مسؤول التوصيل'}» إلى ${newPhone ? `«${newName ?? 'مسؤول التوصيل'}» (هاتف: ${newPhone})` : `«${newName ?? 'مسؤول التوصيل'}»`} — بانتظار قبوله`,
@@ -12350,6 +12573,14 @@ export class CommerceService {
       }
     }
     for (const o of justDelivered) await this.notifyOrderDelivered(o, actor);
+    // R4-D413: شركة المندوب تعرف اكتمال التسليم مرة للمهمة.
+    if (d.courierId && justDelivered.length) {
+      const { groupVendors } = await this.deliveryVendors(d);
+      await this.notifyCourierCompany(d.courierId, 'اكتمل تسليم طلب',
+        `اكتمل تسليم الطلب ${justDelivered[0].orderNumber} من «${groupVendors[0]?.nameAr ?? 'النشاط'}»`,
+        { deliveryId: d.id, orderId: d.orderId, vendorId: groupVendors[0]?.id ?? null, merchantName: groupVendors[0]?.nameAr ?? null },
+        [...groupVendors.map((x) => x.ownerId), ...justDelivered.map((x) => x.userId), actor.id]);
+    }
     return d;
   }
 
@@ -12404,6 +12635,19 @@ export class CommerceService {
         await this.notifyAdmins('delivery', 'كود تسليم اتقفل بعد محاولات خاطئة',
           `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} (5 محاولات خاطئة) — الكود مقفل ويحتاج تدخل الإدارة — النشاط: «${groupVendors[0]?.nameAr ?? ''}»`,
           { deliveryId: d0.id, orderId: d0.orderId, actionKind: 'delivery_review' });
+        // R4-D412/D413: تاجر الطلب وفريقه وشركة المندوب يعرفون القفل.
+        for (const gv of groupVendors) {
+          await this.notifyOwnerAndTeam(gv, 'deliveries.view', 'delivery',
+            'كود تسليم اتقفل بعد محاولات خاطئة',
+            `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} في نشاط «${gv.nameAr}» — الكود مقفل ويحتاج تدخل الإدارة`,
+            { deliveryId: d0.id, orderId: d0.orderId, customerId: o?.userId ?? null, actionKind: 'delivery_review' }, user.id);
+        }
+        if (d0.courierId) {
+          await this.notifyCourierCompany(d0.courierId, 'كود تسليم اتقفل بعد محاولات خاطئة',
+            `استُنفدت محاولات كود تسليم الطلب ${o?.orderNumber ?? ''} — الكود مقفل ويحتاج تدخل الإدارة`,
+            { deliveryId: d0.id, orderId: d0.orderId, vendorId: groupVendors[0]?.id ?? null },
+            [...groupVendors.map((x) => x.ownerId), user.id]);
+        }
         throw new ForbiddenException('كود التسليم غير صحيح — استُنفدت المحاولات واتقفل الكود، تواصل مع إدارة المنصة');
       }
       await this.deliveries.save(d0);
@@ -12441,6 +12685,20 @@ export class CommerceService {
       details: { orderId: d.orderId },
     }));
     await this.issueDeliveryCode(d);
+    {
+      const { order: _ulO, groupVendors: _ulV } = await this.deliveryVendors(d);
+      for (const gv of _ulV) {
+        await this.notifyOwnerAndTeam(gv, 'deliveries.view', 'delivery', 'اتفتح قفل كود التسليم',
+          `فكّت الإدارة قفل كود تسليم الطلب ${_ulO?.orderNumber ?? ''} في نشاط «${gv.nameAr}» وأُرسل كود جديد للعميل`,
+          { deliveryId: d.id, orderId: d.orderId, customerId: _ulO?.userId ?? null }, user.id);
+      }
+      if (d.courierId) {
+        await this.notifyCourierCompany(d.courierId, 'اتفتح قفل كود التسليم',
+          `فكّت الإدارة قفل كود تسليم الطلب ${_ulO?.orderNumber ?? ''} وأُرسل كود جديد للعميل`,
+          { deliveryId: d.id, orderId: d.orderId, vendorId: _ulV[0]?.id ?? null },
+          [..._ulV.map((x) => x.ownerId), user.id]);
+      }
+    }
     return this.enrichDelivery(d);
   }
 
@@ -12494,6 +12752,15 @@ export class CommerceService {
           `وصل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» لتسليم طلبك ${o.orderNumber} — أدخل كود التسليم في تطبيقك لتأكيد الاستلام`,
           { deliveryId: d.id, orderId: d.orderId, courierId: c.id, courierName, merchantName: groupVendors[0]?.nameAr ?? null, vendorId: groupVendors[0]?.id ?? null, actionKind: 'delivery_review' });
       }
+      for (const gv of groupVendors) {
+        await this.notifyOwnerAndTeam(gv, 'deliveries.view', 'delivery', 'المندوب وصل للعميل',
+          `وصل مسؤول التوصيل «${courierName ?? 'مسؤول التوصيل'}» لتسليم الطلب ${o?.orderNumber ?? ''} — بانتظار كود العميل`,
+          { deliveryId: d.id, orderId: d.orderId, customerId: o?.userId ?? null, actionKind: 'delivery_review' }, user.id);
+      }
+      await this.notifyCourierCompany(c.id, 'المندوب وصل للعميل',
+        `وصل لتسليم الطلب ${o?.orderNumber ?? ''} — بانتظار كود العميل`,
+        { deliveryId: d.id, orderId: d.orderId, vendorId: groupVendors[0]?.id ?? null },
+        [...groupVendors.map((x) => x.ownerId), ...(o ? [o.userId] : [])]);
       return this.enrichDelivery(d);
     }
     d.status = status as Delivery['status'];
@@ -12538,6 +12805,19 @@ export class CommerceService {
         await this.notify(_f32v.ownerId, 'delivery', 'الطلب في الطريق إلى العميل',
           `الطلب ${_f32o?.orderNumber ?? ''} في الطريق إلى العميل مع مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}»`, _f32data);
       }
+    }
+    // R4-D412/D413: فريق deliveries.view وشركة المندوب في كل خطوة.
+    {
+      const _stepTitle = status === 'picked_up' ? 'استلم مسؤول التوصيل الطلب' : 'الطلب في الطريق إلى العميل';
+      const _stepBody = status === 'picked_up'
+        ? `استلم مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}» الطلب ${_f32o?.orderNumber ?? ''} — في الطريق إلى العميل`
+        : `الطلب ${_f32o?.orderNumber ?? ''} في الطريق إلى العميل مع مسؤول التوصيل «${_f32cn ?? 'مسؤول التوصيل'}»`;
+      for (const _f32v of _f32dv.groupVendors) {
+        await this.notifyVendorTeamWithPerm(_f32v, 'deliveries.view', 'delivery', _stepTitle, _stepBody,
+          { ..._f32data, realActorId: user.id }, user.id);
+      }
+      await this.notifyCourierCompany(c.id, _stepTitle, _stepBody, _f32data,
+        [..._f32dv.groupVendors.map((x) => x.ownerId), ...(_f32o ? [_f32o.userId] : [])]);
     }
     return d;
   }

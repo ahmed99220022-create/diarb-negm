@@ -26,6 +26,7 @@ import { Repository, In, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsInt, Min, Max, MaxLength } from 'class-validator';
 import { Review, User, Vendor, Order, Booking, BookableResource, AuditLog, Notification, Delivery } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
+import { dispatchWorkMirror, notifyVendorTeamWithPermShared } from '../company-notify';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
@@ -98,6 +99,11 @@ export class ReviewsService {
     } catch {
       // Best-effort only: the bell row above is the durable record.
     }
+    // R4-D417: مرآة الشغل — الوحدة كانت بلا مرآة فإشعارات الموظف/
+    // المندوب لا تصل تاجره/شركته.
+    await dispatchWorkMirror(this.ds, this.notifications,
+      (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+      userId, type, titleAr, bodyAr, d);
   }
 
   private async assertOwner(user: AuthedUser, ...granted: string[]) {
@@ -378,7 +384,12 @@ export class ReviewsService {
     if (created) {
       await this.notify(vendor.ownerId, 'review', 'تقييم جديد لنشاطك',
         `قيّم «${user.fullName}» نشاط «${vendor.nameAr}» بـ ${dto.stars} من 5 نجوم${comment ? ` — «${comment}»` : ''}`,
-        { vendorId: dto.vendorId, merchantName: vendor.nameAr, customerId: userId, customerName: user.fullName, stars: dto.stars, reviewId: review.id });
+        { vendorId: dto.vendorId, merchantName: vendor.nameAr, customerId: userId, customerName: user.fullName, stars: dto.stars, reviewId: review.id, actorId: userId });
+      await notifyVendorTeamWithPermShared(this.ds,
+        (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+        vendor, ['vendors.view'], 'review', 'تقييم جديد لنشاطكم',
+        `قيّم «${user.fullName}» نشاط «${vendor.nameAr}» بـ ${dto.stars} من 5 نجوم`,
+        { vendorId: dto.vendorId, merchantName: vendor.nameAr, customerId: userId, stars: dto.stars, reviewId: review.id }, userId);
     }
     return {
       created,
