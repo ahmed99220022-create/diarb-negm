@@ -403,7 +403,9 @@ describe('R4-D451 — بقايا تعريب: دور/مكان/قسم/خرائط �
     // + 3 أكواد تأخر العمولة/تجميد النشاط (أحمد 2026-12-11:
     // commission.deadline_extended + vendor.activity_frozen/
     // activity_unfrozen) = 234.
-    expect(codes.size).toBe(234);
+    // + 1 كود تسوية كشف العمولة بعد استرداد (إصلاح فلوس
+    // 2026-12-11: commission.statement_reconciled) = 235.
+    expect(codes.size).toBe(235);
     const generic = [...codes].filter(
       (c) => fns.actionLabelAr(c) === 'إجراء مسجل');
     expect(generic).toEqual([]);

@@ -92,7 +92,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // finishedAt/heartbeatAt — النسخة الاحتياطية، 2026-12-11) = 189.
     // + 1 for commission-late-freeze (مهلة العمولة الممدودة،
     // 2026-12-11) = 190.
-    expect(timestamptz).toBe(190);
+    // + 3 for VendorTermsHistory.validFrom/validTo/createdAt
+    // (سجل شروط التاجر التاريخي، إصلاح فلوس 2026-12-11) = 193.
+    expect(timestamptz).toBe(193);
     await ds.destroy().catch(() => undefined);
   });
 });

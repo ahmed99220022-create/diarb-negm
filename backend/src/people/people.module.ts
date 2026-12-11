@@ -16,7 +16,7 @@ import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import {
   Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
-  SubscriptionPaymentReceipt, AppConfig,
+  SubscriptionPaymentReceipt, VendorTermsHistory, AppConfig,
   Notification, Vendor, Category, Order, Booking, AuditLog, User, Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
   DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
   CommissionStatement, VendorTeamMember, VendorTeamInvitation, BookableResource,
@@ -44,6 +44,11 @@ import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
+import {
+  vendorSubscriptionDueForMonth, vendorCommissionTermsAt, vendorInTrialAt,
+  owedSubscriptionMonths, commissionStatementAmountForPeriod, reconcileOpenStatements,
+  type VendorTermsRow,
+} from './vendor-terms-math';
 import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
@@ -379,6 +384,13 @@ export type SubscriptionContext = {
    *  is already in paymentsByVendor (ledger kind='commission');
    *  owed = accrued − paid, computed in buildSubscriptionSummary. */
   commissionAccruedByVendor: Map<string, number>;
+  /** عمولة متراكمة لكل تاجر مقسومة بشهر الطلب/الحجز — كشف فترة
+   *  بعينها بيتحسب من المتراكم حتى نهاية فترته بس، لا من كسب
+   *  الشهر الحالي (إصلاح فلوس 2026-12-11). */
+  commissionAccruedByVendorMonth: Map<string, Map<string, number>>;
+  /** سجل شروط كل تاجر التاريخي (تجربة/تغيير رسوم/تبديل نموذج) —
+   *  تسعير الشهور والعمولة بلا لقطة من الصف الساري وقتها. */
+  termsHistoryByVendor: Map<string, VendorTermsRow[]>;
   /** النسبة العامة للعمولة — للنسبة الفعالة المعروضة (تاجر بلا نسبة صريحة). */
   globalCommissionPercent: number;};
 
@@ -409,6 +421,7 @@ export class PeopleService {
     @InjectRepository(SupportTicket) private tickets: Repository<SupportTicket>,
     @InjectRepository(AppConfig) private config: Repository<AppConfig>,
     @InjectRepository(PlanPriceHistory) private priceHistory: Repository<PlanPriceHistory>,
+    @InjectRepository(VendorTermsHistory) private vendorTermsHistory: Repository<VendorTermsHistory>,
     // Delivery-company billing (2026-12-08): registered companies,
     // their forward-only terms history, and their payment ledger.
     @InjectRepository(DeliveryCompany) private companies: Repository<DeliveryCompany>,
@@ -1098,7 +1111,11 @@ export class PeopleService {
   }
   /** المالك يسجّل دفعة استلمها من شركة (نفس طرق الدفع الأربع).
    *  شركة بلا نموذج محاسبة (أو بمبالغ صفر) لا تُحاسَب — 400.
-   *  دفع اشتراك يسمّي شهره (periodStart)؛ دفع شهر مدفوع مسبقًا 409. */
+   *  دفع اشتراك يسمّي شهره (periodStart)؛ الشهر المسدد بالكامل
+   *  409، والدفعة الجزئية مسموحة وتقبل التكملة لحد مستحق
+   *  الشهر بس — وأي دفعة (اشتراك/عمولة) أكبر من المستحق
+   *  مرفوضة (إصلاح فلوس 2026-12-11: الجزئي كان بيصفّر الشهر
+   *  ومفيش سقف فالزيادة كانت بتختفي من كل الكشوف). */
   async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
     await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
@@ -1132,10 +1149,27 @@ export class PeopleService {
       const b = this.monthBounds(d);
       if (!b.first || !b.last) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
       period = { first: b.first, last: b.last };
-      const dup = await this.companyPayments.findOne({
-        where: { companyId, kind: 'subscription', periodStart: period.first },
-      });
-      if (dup) throw new ConflictException('الشهر ده مدفوع للشركة دي أصلًا');
+      const monthRow = billing.subscription.months.find((m) => m.month === period!.first.slice(0, 7));
+      if (monthRow) {
+        if (monthRow.due <= 0.009) {
+          throw new ConflictException('الشهر ده مدفوع للشركة دي أصلًا');
+        }
+        if (amount > monthRow.due + 0.009) {
+          throw new BadRequestException(`المبلغ ${amount} أكبر من مستحق اشتراك شهر ${monthRow.month} (${monthRow.due})`);
+        }
+      } else {
+        // شهر برّه نطاق الكشف (قبل إنشاء الشركة أو مستقبلي):
+        // سقفه مبلغ الاشتراك الشهري الحالي — لا دفعة بلا سقف.
+        const cap = Number(c.subscriptionAmountMonthly) || 0;
+        if (cap <= 0 || amount > cap + 0.009) {
+          throw new BadRequestException(`المبلغ ${amount} أكبر من اشتراك الشركة الشهري (${cap})`);
+        }
+      }
+    } else {
+      const due = Math.max(0, round2(billing.commission.balance));
+      if (amount > due + 0.009) {
+        throw new BadRequestException(`المبلغ ${amount} أكبر من عمولة الشركة المستحقة (${due})`);
+      }
     }
     const saved = await this.companyPayments.save(this.companyPayments.create({
       companyId, kind: dto.kind, amount, method: dto.method,
@@ -3248,7 +3282,9 @@ export class PeopleService {
     const pendingRefundsByVendor = new Map<string, { count: number; total: number }>();
     const priceHistoryByPlan = new Map<string, PlanPriceHistory[]>();
     const commissionAccruedByVendor = new Map<string, number>();
-    if (!vendors.length) return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, globalCommissionPercent: 10 };
+    const commissionAccruedByVendorMonth = new Map<string, Map<string, number>>();
+    const termsHistoryByVendor = new Map<string, VendorTermsRow[]>();
+    if (!vendors.length) return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, commissionAccruedByVendorMonth, termsHistoryByVendor, globalCommissionPercent: 10 };
     const vendorIds = [...new Set(vendors.map((v) => v.id))];
     const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
     const catIds = [...new Set(vendors.map((v) => v.categoryId).filter(Boolean))];
@@ -3285,11 +3321,21 @@ export class PeopleService {
       () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
       () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
         .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
+      // سجل شروط التجار (تجربة/رسوم/نموذج) — غيابه (جدول لسه
+      // ما اتنشأش في بيئة اختبار بمستودعات وهمية) = سلوك قديم
+      // بالشروط الحالية، لا انهيار قراءة المستحقات كلها.
+      async () => {
+        try {
+          const r = repo(VendorTermsHistory, () => this.vendorTermsHistory);
+          if (!r) return [] as VendorTermsHistory[];
+          return await r.find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { validFrom: 'ASC' } });
+        } catch { return [] as VendorTermsHistory[]; }
+      },
     ];
     const loaded: any[] = [];
     if (tx) { for (const load of loads) loaded.push(await load()); }
     else loaded.push(...await Promise.all(loads.map((load) => load())));
-    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, orderRows, bookingRows, globalCfg] = loaded;
+    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, orderRows, bookingRows, globalCfg, termsHist] = loaded;
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
     (cats as any[]).forEach((c: any) => catSlugs.set(c.id, c?.slug ?? null));
@@ -3305,6 +3351,17 @@ export class PeopleService {
     for (const p of payments) {
       const arr = paymentsByVendor.get(p.vendorId) ?? [];
       arr.push(p); paymentsByVendor.set(p.vendorId, arr);
+    }
+    for (const h of (termsHist ?? []) as VendorTermsHistory[]) {
+      const arr = termsHistoryByVendor.get(h.vendorId) ?? [];
+      arr.push({
+        revenueModel: h.revenueModel ?? null,
+        amountMonthly: Number(h.amountMonthly),
+        commissionPercent: Number(h.commissionPercent),
+        kind: h.kind ?? 'terms',
+        validFrom: h.validFrom, validTo: h.validTo ?? null,
+      });
+      termsHistoryByVendor.set(h.vendorId, arr);
     }
     for (const r of refundReqs) {
       // Refund loop — النزاع مال معلّق لسه مدين به التاجر، فيُحسب
@@ -3359,14 +3416,63 @@ export class PeopleService {
           .find({ where: bookingResIds.map((id) => ({ id })) }).catch(() => [] as BookableResource[]);
       for (const r of resRows as BookableResource[]) bookingResTypeById.set(r.id, r.type);
     }
-    const addAccrued = (vid: string | null | undefined, amount: number) => {
+    const addAccrued = (vid: string | null | undefined, amount: number, at?: Date | string | null) => {
       if (!vid || !amount) return;
       commissionAccruedByVendor.set(vid, round2((commissionAccruedByVendor.get(vid) ?? 0) + amount));
+      // نفس المبلغ في دلو شهر المعاملة — كشف فترة بعينها لا
+      // يشمل كسب شهور بعدها (إصلاح فلوس 2026-12-11).
+      const mk = at ? dayStr(at as Date)?.slice(0, 7) : null;
+      if (mk) {
+        const byMonth = commissionAccruedByVendorMonth.get(vid) ?? new Map<string, number>();
+        byMonth.set(mk, round2((byMonth.get(mk) ?? 0) + amount));
+        commissionAccruedByVendorMonth.set(vid, byMonth);
+      }
+    };
+    // شروط عمولة معاملة واحدة (إصلاح فلوس 2026-12-11): اللقطة
+    // تغلب دائمًا (تبديل النموذج/النسبة بعدها لا يرجع عليها)؛
+    // بلا لقطة تُقرأ شروط سجل التاجر السارية وقت المعاملة لا
+    // الحالية؛ ومعاملة داخل فترة تجربة مسجلة عمولتها صفر حتى
+    // لو لقطتها القديمة قالت تستحق («من غير رسوم على أيام
+    // التجربة» — واللقطات الجديدة بتتصفّر في المنشأ أصلًا).
+    const commissionTermsFor = (
+      vid: string, eligible: boolean,
+      snapRate: number | null | undefined, snapAccrues: boolean | null | undefined,
+      at: Date | string | null | undefined,
+    ): { rate: number; accrues: boolean } => {
+      if (!eligible) return { rate: 0, accrues: false };
+      const hist = termsHistoryByVendor.get(vid) ?? [];
+      if (at && vendorInTrialAt(hist, at)) return { rate: 0, accrues: false };
+      if (snapAccrues != null) {
+        return { rate: Number(snapRate ?? 0), accrues: !!snapAccrues };
+      }
+      if (snapRate != null) {
+        // لقطة جزئية قديمة (نسبة بلا علم استحقاق): النسبة من
+        // اللقطة، والاستحقاق من شروط وقت المعاملة.
+        const t0 = termsOf(vid);
+        const v0 = vendorById.get(vid);
+        const accrues = at
+          ? vendorCommissionTermsAt(hist, {
+            revenueModel: v0?.revenueModel ?? 'subscription', effectivePercent: t0.rate,
+          }, at).accrues
+          : t0.accrues;
+        return { rate: Number(snapRate), accrues };
+      }
+      const t = termsOf(vid);
+      const vRow = vendorById.get(vid);
+      const atTerms = at
+        ? vendorCommissionTermsAt(hist, {
+          revenueModel: vRow?.revenueModel ?? 'subscription',
+          effectivePercent: t.rate,
+        }, at)
+        : { accrues: t.accrues, percent: t.rate };
+      return { rate: atTerms.percent, accrues: atTerms.accrues };
     };
     for (const o of orderRows as Order[]) {
       if (!o.vendorId) continue;
       const t = termsOf(o.vendorId);
       const refundEntry = refundByKey.get(`o:${o.id}`);
+      const ct = commissionTermsFor(o.vendorId, t.orderEligible,
+        o.commissionRateSnapshot, o.commissionAccruesSnapshot, o.createdAt);
       const m = orderMoney({
         status: o.status, paymentMethod: o.paymentMethod ?? null,
         paymentStatus: o.paymentStatus, total: Number(o.total),
@@ -3374,12 +3480,10 @@ export class PeopleService {
         cashOnDeliveryFee: Number(o.cashOnDeliveryFee ?? o.deliveryFee ?? 0),
         approvedRefundAmount: refundEntry?.amount ?? 0,
         paidTotal: refundEntry?.originalTotal ?? undefined,
-        commissionRate: t.orderEligible
-          ? (o.commissionRateSnapshot != null ? Number(o.commissionRateSnapshot) : t.rate) : 0,
-        commissionAccrues: t.orderEligible
-          && (o.commissionAccruesSnapshot != null ? !!o.commissionAccruesSnapshot : t.accrues),
+        commissionRate: ct.rate,
+        commissionAccrues: ct.accrues,
       });
-      addAccrued(o.vendorId, m.commission);
+      addAccrued(o.vendorId, m.commission, o.createdAt);
     }
     for (const b of bookingRows as Booking[]) {
       if (!b.vendorId) continue;
@@ -3389,6 +3493,8 @@ export class PeopleService {
       const bEligible = bookingCommissionEligible(
         b.resourceType ?? (b.resourceId ? bookingResTypeById.get(b.resourceId) : null),
       );
+      const ct = commissionTermsFor(b.vendorId, bEligible,
+        b.commissionRateSnapshot, b.commissionAccruesSnapshot, b.createdAt);
       const m = bookingMoney({
         status: b.status, paymentStatus: b.paymentStatus,
         totalPrice: Number(b.totalPrice), paidAmount: Number(b.paidAmount ?? 0),
@@ -3397,14 +3503,12 @@ export class PeopleService {
         balanceMethod: b.balanceMethod ?? null,
         paidOnlineAmount: Number(b.paidOnlineAmount ?? 0),
         paidCashAmount: Number(b.paidCashAmount ?? 0),
-        commissionRate: bEligible
-          ? (b.commissionRateSnapshot != null ? Number(b.commissionRateSnapshot) : t.rate) : 0,
-        commissionAccrues: bEligible
-          && (b.commissionAccruesSnapshot != null ? !!b.commissionAccruesSnapshot : t.accrues),
+        commissionRate: ct.rate,
+        commissionAccrues: ct.accrues,
       });
-      addAccrued(b.vendorId, m.commission);
+      addAccrued(b.vendorId, m.commission, b.createdAt);
     }
-    return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, globalCommissionPercent };  }
+    return { owners, catNames, catSlugs, subsByVendor, plansById, paymentsByVendor, pendingRefundsByVendor, priceHistoryByPlan, commissionAccruedByVendor, commissionAccruedByVendorMonth, termsHistoryByVendor, globalCommissionPercent };  }
   /** Pure per-vendor computation — the SAME math every surface reads
    *  (subscribers list, dues alert, single-vendor view, join requests,
    *  vendor objects). Inputs come from loadSubscriptionContext; this
@@ -3445,11 +3549,29 @@ export class PeopleService {
     // subscription payment, each priced from the plan price in effect
     // DURING that month — a later plan-price edit can never reprice
     // an already-accrued unpaid month.
+    // إصلاح فلوس 2026-12-11: التسعير من سجل شروط التاجر أولًا —
+    // تغيير الرسوم (تبديل الخطة في applyPendingTerms) كان بيعيد
+    // تسعير كل المتأخرات بالسعر الجديد، وشهر التجربة/العمولة-فقط
+    // كان بيتحسب اشتراكًا مستحقًا. دلوقتي كل شهر بمبلغ الصف
+    // الساري فيه (تجربة/عمولة-فقط = صفر وبرّه المتأخرات)، وبلا
+    // صف يغطيه يرجع لسعر الخطة التاريخي كما كان.
+    const termsHist = ctx.termsHistoryByVendor?.get(v.id) ?? [];
+    const dueForMonth = (mm: string): number => {
+      if (!sub) return 0;
+      const planPriceAt = latestPlan
+        ? this.priceAtMonthFor(latestPlan.id, mm, Number(latestPlan.priceMonthly), ctx.priceHistoryByPlan)
+        : 0;
+      return vendorSubscriptionDueForMonth(termsHist, {
+        revenueModel: (v as Vendor).revenueModel ?? 'subscription',
+        amountMonthly: planPriceAt,
+        commissionPercent: Number(v.commissionPercent ?? 0),
+      }, mm);
+    };
     const unpaid = unpaidMonths(firstMonth, paidMonths, curMonth);
-    const owedMonths = unpaid.length;
-    const owedAmount = sub && latestPlan
-      ? unpaid.reduce((sum, mm) => sum + this.priceAtMonthFor(latestPlan.id, mm, Number(latestPlan.priceMonthly), ctx.priceHistoryByPlan), 0)
-      : 0;
+    const owedByMonth = owedSubscriptionMonths(unpaid, dueForMonth);
+    const owedMonths = owedByMonth.length;
+    const owedAmount = round2(owedByMonth.reduce((sum, r) => sum + r.amount, 0));
+    const oldestOwedMonth = owedByMonth.length ? owedByMonth[0].month : null;
     let pattern: 'continuous' | 'stopped' | 'intermittent' | 'none';
     let patternLabel: string;
     if (!paidMonths.length) { pattern = 'none'; patternLabel = 'لم يدفع أي اشتراك بعد'; }
@@ -3527,26 +3649,22 @@ export class PeopleService {
     // القاعدة التقويمية كما كانت.
     else if (paidUntil && paidMonths.length > 0 && dayStr(now)! < paidUntil) status = 'paid';
     else if (owedMonths > 0) status = 'owed';
-    else if (amountMonthly != null && !paidMonths.includes(curMonth)) status = 'owed';
+    // الشهر الحالي غير المدفوع «مستحق» بس لو استحقاقه فعلًا > 0 —
+    // شهر تجربة/عمولة-فقط/صفر مش دين (كان بيوسم التاجر مدينًا
+    // أثناء تجربته ويوقّفه المجدول).
+    else if (amountMonthly != null && !paidMonths.includes(curMonth) && dueForMonth(curMonth) > 0) status = 'owed';
     else status = 'paid';
-    // R65 — the revenue-model gate (ONE place — every surface reads
-    // this row, so subscribers, dues, the single-vendor view, the
-    // join requests and the vendor objects can never disagree):
-    // a subscription-only vendor never accrues commission (effective
-    // % 0 — applied to commissionPercent / accrued / owed below);
-    // a commission-only vendor never accrues subscription dues (no
-    // owed months/amount, standing 'none', no monthly amount). The
-    // stored % and a subscription row that predates a model switch
-    // stay as history — the gate, not a delete, zeroes the accrual,
-    // so switching the model back restores the owner's last terms.
-    // KNOWN LIMIT: months that pass while a vendor is commission-only
-    // are not excluded from the unpaid-months window if he later
-    // switches back to 'subscription'/'both' — the owner cancels the
-    // old subscription explicitly when he wants a clean break.
+    // R65 + إصلاح فلوس 2026-12-11 — بوابة النموذج بتسري لقدام
+    // بس، مش بأثر رجعي: النموذج الحالي بيحدد الشروط المعروضة
+    // (المبلغ الشهري/النسبة الفعالة) واستحقاق الشهور/المعاملات
+    // الجديدة (عبر سجل الشروط ولقطات الطلبات)، لكنه ما يصفّرش
+    // مستحقات الماضي — تاجر بدّل لاشتراك-فقط يفضل مدينًا
+    // بعمولة كسبها قبل التبديل، وبدّل لعمولة-فقط تفضل متأخرات
+    // اشتراكه قبل التبديل قائمة، وشهور العمولة-فقط نفسها
+    // استحقاقها صفر من سجل الشروط فما ترجعش دينًا لو بدّل تاني.
     const revenueModel = (v as Vendor).revenueModel ?? 'subscription';
     const subAccrues = subscriptionAccrues(revenueModel);
-    const commAccrues = commissionAccrues(revenueModel);
-    if (!subAccrues) status = 'none';
+    if (!subAccrues && owedMonths === 0) status = 'none';
     const row = {
       vendorId: v.id, businessName: v.nameAr, categoryId: v.categoryId, categoryName: catName,
       // Contract aliases: `category` (= category name) and `amount`
@@ -3600,23 +3718,26 @@ export class PeopleService {
       // Floored at 0 — an overpaid vendor owes nothing; the surplus
       // is not a credit. The stored % itself rides along so the views
       // never fall back to a hardcoded 10%.
-      // R65 — the model gate: a subscription-only vendor accrues no
-      // commission at all (percent / accrued / owed all 0).
+      // النسبة المعروضة هي فعالة النموذج الحالي؛ المتراكم/
+      // المستحق تاريخيان ولا يتصفّران بتبديل النموذج (فوق).
       commissionPercent: effectiveCommissionPercentForModel(revenueModel, Number(v.commissionPercent ?? 0), v.commissionExplicit, ctx.globalCommissionPercent),
-      commissionAccrued: commAccrues ? (ctx.commissionAccruedByVendor.get(v.id) ?? 0) : 0,
+      commissionAccrued: ctx.commissionAccruedByVendor.get(v.id) ?? 0,
       commissionPaid: totalCommissionLifetime,
-      commissionOwed: commAccrues
-        ? Math.max(0, round2((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime))
-        : 0,
+      commissionOwed: Math.max(0, round2((ctx.commissionAccruedByVendor.get(v.id) ?? 0) - totalCommissionLifetime)),
+      // عمولة متراكمة بشهر المعاملة — كشف فترة بعينها بيتحسب
+      // منها حتى نهاية فترته بس.
+      commissionAccruedByMonth: Object.fromEntries(ctx.commissionAccruedByVendorMonth?.get(v.id) ?? []),
       paidThisMonth: subPayments
         .filter((p) => this.monthOf(new Date(p.paidAt)) === curMonth)
         .reduce((a, p) => a + Number(p.amount), 0),
       totalPaidInRange: rangeSub.reduce((a, p) => a + Number(p.amount), 0),
       totalCommissionInRange: rangeComm.reduce((a, p) => a + Number(p.amount), 0),
-      // R65 — the model gate: a commission-only vendor owes no
-      // subscription months/amount (see the status gate above).
-      owedMonths: subAccrues ? owedMonths : 0,
-      owedAmount: subAccrues ? owedAmount : 0,
+      // متأخرات تاريخية مجمّدة الأسعار (شهور التجربة/العمولة-فقط
+      // برّه أصلًا) — لا تتصفّر بتبديل النموذج الحالي.
+      owedMonths,
+      owedAmount,
+      owedByMonth,
+      oldestOwedMonth,
       // تدفق التفعيل (أحمد 2026-12-10) حل محل بوابة الدفع الأول:
       // الصلاحيات مقفولة ما دام التاجر معلّق موافقة/دفع أو واقف
       // مؤقتًا؛ التجربة والنشط شغالين. firstListingBlocked اسم
@@ -4354,13 +4475,31 @@ export class PeopleService {
     // month — never an anniversary date.
     const endsAt = endOfCalendarMonth(now);
     if (existing) {
+      // إعادة توجيه لخطة بسعر مختلف = تغيير رسوم: السعر القديم
+      // يتجمّد على الشهور اللي فاتت في سجل الشروط، والجديد
+      // يسري من دلوقتي بس (إصلاح فلوس 2026-12-11).
+      const oldPlan = await this.plans.findOne({ where: { id: existing.planId } }).catch(() => null);
       existing.planId = planId;
       existing.status = 'active';
       existing.graceUntil = null;
       if (existing.endsAt < dayStr(now)!) {
         existing.endsAt = endsAt;
       }
-      return this.subs.save(existing);
+      const savedExisting = await this.subs.save(existing);
+      await this.recordVendorTermsChange(vendorId, {
+        before: {
+          revenueModel: vendor.revenueModel ?? 'subscription',
+          amountMonthly: oldPlan ? Number(oldPlan.priceMonthly) : Number(plan.priceMonthly),
+          commissionPercent: Number(vendor.commissionPercent ?? 0),
+        },
+        after: {
+          revenueModel: vendor.revenueModel ?? 'subscription',
+          amountMonthly: Number(plan.priceMonthly),
+          commissionPercent: Number(vendor.commissionPercent ?? 0),
+        },
+        baselineFrom: existing.startsAt,
+      });
+      return savedExisting;
     }
     const saved = await this.subs.save(this.subs.create({
       vendorId, planId,
@@ -4521,12 +4660,95 @@ export class PeopleService {
     return v;
   }
 
+  /** تسجيل تغيير شروط في سجل التاجر التاريخي (إصلاح فلوس
+   *  2026-12-11): بيقفل الصف المفتوح عند لحظة السريان ويفتح
+   *  صف الشروط الجديدة — فالشهور/المعاملات قبلها تفضل مجمّدة
+   *  بسعرها ونموذجها. أول تغيير على تاجر بلا سجل بيزرع صف
+   *  الشروط القديمة (before) من بداية اشتراكه/إنشائه حتى
+   *  متأخراته ما تتسعّرش بالجديد؛ وفجوة بعد صف منتهٍ (تجربة
+   *  خلصت) بتتسد بصف الشروط اللي كانت سارية فيها (before)
+   *  حتى شهور الفجوة ما تتلبسش سعر التغيير اللاحق. تجربة:
+   *  kind='trial' بصفر وvalidTo اليوم بعد نهايتها. */
+  async recordVendorTermsChange(vendorId: string, change: {
+    before: { revenueModel: string | null; amountMonthly: number; commissionPercent: number } | null;
+    after: { revenueModel: string | null; amountMonthly: number; commissionPercent: number };
+    kind?: 'terms' | 'trial';
+    validFrom?: Date;
+    validTo?: Date | null;
+    baselineFrom?: Date | string | null;
+  }, tx?: TermsTx): Promise<void> {
+    const repo = tx ? tx.mgr.getRepository(VendorTermsHistory) : this.vendorTermsHistory;
+    if (!repo) return; // بيئة اختبار بمستودعات وهمية — لا سجل
+    const validFrom = change.validFrom ?? new Date();
+    const history = await repo.find({ where: { vendorId }, order: { validFrom: 'ASC' } });
+    const sameTerms = (r: VendorTermsHistory, t: { revenueModel: string | null; amountMonthly: number; commissionPercent: number }) =>
+      (r.revenueModel ?? null) === (t.revenueModel ?? null)
+      && Number(r.amountMonthly) === Number(t.amountMonthly)
+      && Number(r.commissionPercent) === Number(t.commissionPercent)
+      && (r.kind ?? 'terms') === (change.kind ?? 'terms');
+    const open = [...history].reverse().find((r) => !r.validTo);
+    if (open && sameTerms(open, change.after) && !change.validTo) return;
+    // مفيش ماضي يتجمّد (أول شروط) أو مفيش تغيير فعلي: لا صف —
+    // سعر الخطة التاريخي يفضل هو الحاكم لحد أول تغيير حقيقي،
+    // وساعتها الأساس بيتزرع بالشروط اللي قبل التغيير.
+    if (!history.length && !change.before) return;
+    if (change.before && (change.kind ?? 'terms') === 'terms'
+      && (change.before.revenueModel ?? null) === (change.after.revenueModel ?? null)
+      && Number(change.before.amountMonthly) === Number(change.after.amountMonthly)
+      && Number(change.before.commissionPercent) === Number(change.after.commissionPercent)) return;
+    if (!history.length && change.before) {
+      const base = change.baselineFrom ? new Date(change.baselineFrom) : null;
+      const baselineFrom = base && !isNaN(base.getTime()) && base < validFrom ? base : validFrom;
+      await repo.save(repo.create({
+        vendorId, kind: 'terms',
+        revenueModel: (change.before.revenueModel ?? null) as VendorTermsHistory['revenueModel'],
+        amountMonthly: Number(change.before.amountMonthly) || 0,
+        commissionPercent: Number(change.before.commissionPercent) || 0,
+        validFrom: baselineFrom, validTo: validFrom,
+      }));
+    } else if (!open && history.length && change.before) {
+      const last = history[history.length - 1];
+      if (last.validTo && new Date(last.validTo) < validFrom) {
+        await repo.save(repo.create({
+          vendorId, kind: 'terms',
+          revenueModel: (change.before.revenueModel ?? null) as VendorTermsHistory['revenueModel'],
+          amountMonthly: Number(change.before.amountMonthly) || 0,
+          commissionPercent: Number(change.before.commissionPercent) || 0,
+          validFrom: new Date(last.validTo), validTo: validFrom,
+        }));
+      }
+    }
+    if (open) {
+      open.validTo = validFrom;
+      await repo.save(open);
+    }
+    await repo.save(repo.create({
+      vendorId, kind: change.kind ?? 'terms',
+      revenueModel: (change.after.revenueModel ?? null) as VendorTermsHistory['revenueModel'],
+      amountMonthly: change.kind === 'trial' ? 0 : (Number(change.after.amountMonthly) || 0),
+      commissionPercent: change.kind === 'trial' ? 0 : (Number(change.after.commissionPercent) || 0),
+      validFrom, validTo: change.validTo ?? null,
+    }));
+  }
+
   /** تطبيق الشروط المعلّقة فعليًا: ربط خطة الاشتراك بالمبلغ
    *  الجديد + نسبة العمولة + النموذج. (الرسوم القديمة تفضل شغالة
    *  لحد لحظة التطبيق دي — تاريخ التنفيذ أو إكمال التدفق بعده.) */
   private async applyPendingTerms(v: Vendor, p: PendingTerms, tx?: TermsTx): Promise<void> {
     const vendors = tx ? tx.mgr.getRepository(Vendor) : this.vendors;
     const subs = tx ? tx.mgr.getRepository(Subscription) : this.subs;
+    // الشروط قبل التطبيق — تتجمّد في السجل حتى متأخرات الماضي
+    // ما تتسعّرش بالجديد عند تبديل الخطة تحت (إصلاح فلوس).
+    const prevSub = await subs.findOne({ where: { vendorId: v.id }, order: { createdAt: 'ASC' } });
+    const prevPlan = prevSub
+      ? await (tx ? tx.mgr.getRepository(SubscriptionPlan) : this.plans)
+        .findOne({ where: { id: prevSub.planId } }).catch(() => null)
+      : null;
+    const beforeTerms = {
+      revenueModel: v.revenueModel ?? 'subscription',
+      amountMonthly: prevPlan ? Number(prevPlan.priceMonthly) : 0,
+      commissionPercent: Number(v.commissionPercent ?? 0),
+    };
     v.revenueModel = (isRevenueModel(p.revenueModel) ? p.revenueModel : v.revenueModel) as Vendor['revenueModel'];
     v.commissionPercent = p.commissionPercent;
     v.commissionExplicit = true;
@@ -4547,6 +4769,18 @@ export class PeopleService {
         }));
       }
     }
+    // سجل الشروط: الجديد يسري من لحظة التطبيق بس. بلا اشتراك
+    // سابق ولا سجل (تفعيل أول) مفيش ماضي يتجمّد — أول تغيير
+    // لاحق بيزرع الأساس وقتها.
+    await this.recordVendorTermsChange(v.id, {
+      before: prevSub ? beforeTerms : null,
+      after: {
+        revenueModel: v.revenueModel,
+        amountMonthly: p.amountMonthly,
+        commissionPercent: p.commissionPercent,
+      },
+      baselineFrom: prevSub?.startsAt ?? v.createdAt,
+    }, tx);
   }
 
   /** بداية التدفق عند اعتماد التاجر (من catalog.approveVendorJoin
@@ -4583,6 +4817,16 @@ export class PeopleService {
       v.pendingTerms = p as unknown as Record<string, unknown>;
       v.termsAgreedAt = null;
       await this.vendors.save(v);
+      // صف تجربة في سجل الشروط: شهورها لا تستحق اشتراكًا ولا
+      // عمولة ولا توقّف النشاط (إصلاح فلوس 2026-12-11) — قبل
+      // كده صف الاشتراك من يوم الاعتماد كان بيحسبها دينًا.
+      await this.recordVendorTermsChange(v.id, {
+        before: { revenueModel: terms.revenueModel, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent },
+        after: { revenueModel: terms.revenueModel, amountMonthly: 0, commissionPercent: 0 },
+        kind: 'trial',
+        validTo: new Date(addCalendarDays(trialEndsAt, 1) + 'T00:00:00'),
+        baselineFrom: v.createdAt,
+      });
       await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
         `وافق المالك على كونك تاجر وادّاك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(terms)} — هنبعتلك التفاصيل وقتها وتضغط «موافق»${terms.amountMonthly > 0 ? ' وتدفع الاشتراك' : ''} عشان تكمل.`,
         { vendorId: v.id, trialDays: days, trialEndsAt, amountMonthly: terms.amountMonthly, commissionPercent: terms.commissionPercent, senderName: 'مالك المنصة' });
@@ -4831,6 +5075,15 @@ export class PeopleService {
     v.trialEndsAt = trialEndsAt;
     v.pendingTerms = p as unknown as Record<string, unknown>;
     await vendors.save(v);
+    // صف تجربة في سجل الشروط (نفس beginVendorActivation):
+    // أيام التجربة بلا رسوم، ومتأخرات ما قبلها مجمّدة بسعرها.
+    await this.recordVendorTermsChange(v.id, {
+      before: { revenueModel: p.revenueModel, amountMonthly: p.amountMonthly, commissionPercent: p.commissionPercent },
+      after: { revenueModel: p.revenueModel, amountMonthly: 0, commissionPercent: 0 },
+      kind: 'trial',
+      validTo: new Date(addCalendarDays(trialEndsAt, 1) + 'T00:00:00'),
+      baselineFrom: v.createdAt,
+    }, tx);
     await this.notify(v.ownerId, 'vendor_trial_started', 'بدأت فترة تجربتك كتاجر',
       `ادّاك المالك فترة تجربة ${days} يوم لنشاط «${v.nameAr}» (لحد ${trialEndsAt}) بصلاحيات كاملة ومن غير رسوم على أيام التجربة. بعدها الشروط: ${termsDetailsAr(p)}.`,
       { vendorId: v.id, trialDays: days, trialEndsAt, senderName: 'مالك المنصة' }, tx);
@@ -5150,9 +5403,15 @@ export class PeopleService {
     const firstMonth: string | null = summary.startsAt ? String(summary.startsAt).slice(0, 7) : (paidMonths[0] ?? null);
     const history = plan ? await this.priceHistory.find({ where: { planId: plan.id } }) : [];
     const historyByPlan = new Map<string, PlanPriceHistory[]>(plan ? [[plan.id, history]] : []);
-    const priceFor = (mm: string) => plan
-      ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan)
-      : 0;
+    // سعر الشهر الصريح من متأخرات الملخص المجمّدة أولًا (سجل
+    // الشروط: تغيير رسوم لا يعيد تسعير شهر قديم، وشهر تجربة/
+    // عمولة-فقط صفر) — وسعر الخطة التاريخي للشهور المستقبلية
+    // المدفوعة مقدمًا بس.
+    const owedByMonthMap = new Map<string, number>(
+      ((summary as any).owedByMonth ?? []).map((r: any) => [r.month, Number(r.amount)]));
+    const priceFor = (mm: string) => owedByMonthMap.has(mm)
+      ? owedByMonthMap.get(mm)!
+      : (plan ? this.priceAtMonthFor(plan.id, mm, planPrice, historyByPlan) : 0);
     // النموذج المتدحرج (أحمد 2026-12-09): المسار الافتراضي (months=N
     // بلا periods صريحة) يشتري N نوافذ متدحرجة متتالية من الآن (أو من
     // نهاية التغطية الحالية إن كانت أبعد — الدفع المبكر يمدّد) — كل
@@ -5175,6 +5434,12 @@ export class PeopleService {
       const alreadyPaid = months.filter((mm) => paidSet.has(mm));
       if (alreadyPaid.length) {
         throw new ConflictException(`الشهور دي مدفوعة أصلًا: ${alreadyPaid.join('، ')} — ما اتسجلش حاجة`);
+      }
+      // شهر ماضٍ/حالي استحقاقه صفر (تجربة/عمولة-فقط/رسوم صفر)
+      // مش دين يتسدد — تسجيل دفعة له بيخترع مالًا.
+      const zeroDue = months.filter((mm) => mm <= curMonth && !owedByMonthMap.has(mm));
+      if (zeroDue.length) {
+        throw new BadRequestException(`الشهور دي مفيش عليها اشتراك مستحق (تجربة أو رسوم صفر): ${zeroDue.join('، ')} — ما اتسجلش حاجة`);
       }
       months.sort();
       settled = months.map((mm) => {
@@ -5567,6 +5832,62 @@ export class PeopleService {
     }
   }
 
+  /** تسوية الكشوف المفتوحة على المستحق الحقيقي (إصلاح فلوس
+   *  2026-12-11): استرداد معتمد بعد إنشاء الكشف بيقلّل العمولة
+   *  المتراكمة، فمتبقي الكشف كان يفضل رصيدًا وهميًا أكبر من
+   *  المستحق — ما يقدرش التاجر يسدده (سقف الدفع عند المستحق)
+   *  ويفضل مطاردًا بالتذكير/التصعيد/التجميد. هنا متبقي الكشوف
+   *  المفتوحة يُخفَّض لحد المستحق الحالي (من أحدث كشف أولًا —
+   *  reconcileOpenStatements). تُستدعى: أول كل تسوية شهرية
+   *  (حتى لو الفترة مسوّاة)، وعند اعتماد استرداد، وعند قراءة
+   *  كشوف تاجر. بلا vendorId = كل تاجر له كشف مفتوح. */
+  async reconcileCommissionStatements(vendorId?: string): Promise<{ vendors: number; adjusted: number }> {
+    const open = await this.commissionStatements.find({
+      where: vendorId
+        ? { vendorId, status: In(['pending', 'partial']) }
+        : { status: In(['pending', 'partial']) },
+    });
+    if (!open.length) return { vendors: 0, adjusted: 0 };
+    const vendorIds = [...new Set(open.map((st) => st.vendorId))];
+    const vendors = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const rows = await this.subscriptionSummariesBatch(vendors, null, null);
+    const owedByVendor = new Map(rows.map((r: any) => [r.vendorId, round2(Number(r.commissionOwed ?? 0))]));
+    let adjusted = 0;
+    for (const vid of vendorIds) {
+      if (!owedByVendor.has(vid)) continue; // نشاط محذوف — كشفه يتيم لا يُلمس
+      const mine = open.filter((st) => st.vendorId === vid);
+      const changes = reconcileOpenStatements(mine.map((st) => ({
+        id: st.id, period: st.period, amount: Number(st.amount),
+        paidAmount: Number(st.paidAmount), status: st.status,
+      })), owedByVendor.get(vid)!);
+      for (const ch of changes) {
+        // مطالبة مشروطة بالمبلغ المقروء — دفعة متزامنة غيّرت
+        // الكشف تُلغي التسوية دي والتشغيل اللي بعده يعيدها.
+        const before = mine.find((st) => st.id === ch.id)!;
+        const claim = await this.commissionStatements.update(
+          { id: ch.id, amount: before.amount, paidAmount: before.paidAmount },
+          { amount: ch.amount, status: ch.status as CommissionStatement['status'] });
+        if (claim.affected) {
+          adjusted++;
+          await this.audit.save(this.audit.create({
+            action: 'commission.statement_reconciled', resourceType: 'commission_statement',
+            resourceId: ch.id,
+            details: {
+              vendorId: vid, period: before.period,
+              fromAmount: Number(before.amount), toAmount: ch.amount,
+              paidAmount: ch.paidAmount, status: ch.status,
+              reason: 'المستحق الحقيقي قلّ بعد الكشف (استرداد معتمد) — المتبقي الوهمي اتشال',
+            },
+          })).catch(() => undefined);
+        }
+      }
+      if (changes.length) {
+        try { await this.maybeUnfreezeAfterCommissionPayment(vid); } catch { /* الفك اليدوي موجود */ }
+      }
+    }
+    return { vendors: vendorIds.length, adjusted };
+  }
+
   /** تسوية عمولة شهر واحد ('YYYY-MM' — افتراضيًا الشهر المنتهي):
    *  كشف + إشعار لكل تاجر عليه عمولة مستحقة > 0. كشف موجود لنفس
    *  التاجر والشهر يُتخطى (إعادة التشغيل آمنة). عمولة 0 = سكوت
@@ -5580,6 +5901,10 @@ export class PeopleService {
     const period = explicitPeriod
       ? periodYm!
       : shiftMonthKey(monthKey(new Date()), -1);
+    // تسوية الكشوف المفتوحة أولًا دائمًا — حتى لو الفترة مسوّاة
+    // أصلًا، استرداد بعد الكشف ما يسيبش رصيدًا وهميًا لليوم اللي
+    // بعده (المهمة اليومية بتنادي التسوية كل يوم).
+    await this.reconcileCommissionStatements().catch(() => undefined);
     if (!explicitPeriod) {
       // قراءة العلامة لو فشلت ترمي (لا تتحول لـ«مفيش علامة»):
       // اعتبار فشل قراءة عابر تهيئةً كان هيعلّم الفترة مسوّاة
@@ -5623,9 +5948,20 @@ export class PeopleService {
     for (let i = 0; i < vendors.length; i++) {
       const v = vendors[i];
       const row = rows[i] as any;
-      if (!row || !commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) continue;
+      if (!row) continue;
       if (v.status === 'pending' || v.status === 'rejected') continue;
+      // لا بوابة نموذج حالي: عمولة كسبها قبل تبديله لاشتراك-فقط
+      // لسه مستحقة وتتكشف (إصلاح فلوس — التبديل للأمام بس).
       const owedTotal = round2(Number(row.commissionOwed ?? 0));
+      // المتراكم حتى نهاية فترة الكشف بس — كسب شهور بعدها
+      // (الشهر الحالي عند تعويض/تشغيل متأخر) مش من الكشف ده.
+      const byMonth: Record<string, number> = row.commissionAccruedByMonth ?? {};
+      const monthKeys = Object.keys(byMonth);
+      const accruedThroughPeriod = monthKeys.length
+        ? round2(monthKeys.filter((mk) => mk <= period)
+          .reduce((sum, mk) => sum + Number(byMonth[mk] || 0), 0))
+        : round2(Number(row.commissionAccrued ?? (owedTotal + Number(row.commissionPaid ?? 0))));
+      const commissionPaidTotal = round2(Number(row.commissionPaid ?? 0));
       // R3-D122/D205: تشغيلان متزامنان (زر المالك + المهمة اليومية،
       // أو نقرتان) كانا يمرّان معًا من فحص «موجود؟» فيصطدم الخاسر
       // بقيد (vendorId, period) الفريد ويرجع 500 duplicate-key —
@@ -5651,9 +5987,27 @@ export class PeopleService {
           const openSt = await tx.find(CommissionStatement, {
             where: { vendorId: v.id, status: In(['pending', 'partial']) },
           });
-          const alreadyStatemented = round2(openSt.reduce(
-            (a, s2) => a + Math.max(0, Number(s2.amount) - Number(s2.paidAmount)), 0));
-          const owed = round2(owedTotal - alreadyStatemented);
+          // تسوية داخل نفس القفل: متبقي الكشوف لا يتجاوز
+          // المستحق الحقيقي (استرداد بعد كشف سابق).
+          const adjustments = reconcileOpenStatements(openSt.map((s2) => ({
+            id: s2.id, period: s2.period, amount: Number(s2.amount),
+            paidAmount: Number(s2.paidAmount), status: s2.status,
+          })), owedTotal);
+          for (const adj of adjustments) {
+            await tx.update(CommissionStatement, { id: adj.id },
+              { amount: adj.amount, status: adj.status as CommissionStatement['status'] });
+            const local = openSt.find((s2) => s2.id === adj.id);
+            if (local) { local.amount = adj.amount; local.status = adj.status as CommissionStatement['status']; }
+          }
+          const alreadyStatemented = round2(openSt
+            .filter((s2) => s2.status === 'pending' || s2.status === 'partial')
+            .reduce((a, s2) => a + Math.max(0, Number(s2.amount) - Number(s2.paidAmount)), 0));
+          // مبلغ الكشف مربوط بفترته: متراكم حتى نهايتها ناقص
+          // المدفوع ومتبقي الكشوف المفتوحة — لا كسب شهر لاحق.
+          const owed = commissionStatementAmountForPeriod({
+            accruedThroughPeriod, commissionPaidTotal,
+            openStatementRemaining: alreadyStatemented,
+          });
           // قاعدة «الصفر = سكوت»: عمولة صفر = لا كشف ولا إشعار خالص.
           if (owed <= 0) return { kind: 'zero' as const };
           const existing = await tx.findOne(CommissionStatement, { where: { vendorId: v.id, period } });
@@ -5714,6 +6068,9 @@ export class PeopleService {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
+    // تسوية قبل العرض: استرداد بعد الكشف ما يسيبش متبقيًا
+    // وهميًا قدام التاجر/المالك (إصلاح فلوس 2026-12-11).
+    await this.reconcileCommissionStatements(vendorId).catch(() => undefined);
     const rows = await this.commissionStatements.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
     // مهلة كل كشف وحالة تأخره (أحمد 2026-12-11) — الواجهة تعرض
     // «المهلة لحد كذا» وزر التمديد/التجميد على أساسها.
@@ -5820,6 +6177,9 @@ export class PeopleService {
   }
   private async runCommissionReminderSweepLocked(todayStr?: string) {
     const today = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : dayStr(new Date())!;
+    // تسوية قبل أي تذكير/تصعيد: رصيد وهمي بعد استرداد ما
+    // يطاردش التاجر (إصلاح فلوس 2026-12-11).
+    await this.reconcileCommissionStatements().catch(() => undefined);
     const open = await this.commissionStatements.find({
       where: { status: In(['pending', 'partial']) },
       order: { createdAt: 'ASC' },
@@ -7178,20 +7538,25 @@ export class PeopleService {
       // R65 — commission-only vendors are skipped ENTIRELY: no dues,
       // no reminders, no subscription suspension.
       if ((v as Vendor).revenueModel === 'commission') continue;
+      // فترة تجربة سارية: لا تذكير ولا إيقاف اشتراك أثناءها
+      // (إصلاح فلوس 2026-12-11 — نفس حارس المهمة اليومية).
+      if ((v as Vendor).activationState === 'trial'
+        && (!(v as Vendor).trialEndsAt || String((v as Vendor).trialEndsAt).slice(0, 10) >= today)) continue;
       if (!s || !sub) continue;
       // R45 (owner-options G3-1): a cancelled subscription is terminal
       // — the sweep never reminds or re-suspends it.
       if (sub.status === 'cancelled') continue;
       const owedAmount = Number(s.owedAmount ?? 0);
       if (owedAmount <= 0) continue;
-      // Oldest unpaid month in [firstMonth .. current month].
+      // أقدم شهر مستحق فعلًا من الملخص (شهور التجربة/العمولة-فقط
+      // صفرية برّه)؛ الحساب القديم احتياطي لملخص بلا الحقل.
       const paid = new Set<string>((s.paidMonths ?? []) as string[]);
       const firstMonth = (s.startsAt ?? '').slice(0, 7) || null;
-      let oldestUnpaid: string | null = null;
+      let oldestUnpaid: string | null = (s as any).oldestOwedMonth ?? null;
       if (firstMonth) {
         let [y, m] = firstMonth.split('-').map(Number);
         const [cy, cm] = today.slice(0, 7).split('-').map(Number);
-        while (y < cy || (y === cy && m <= cm)) {
+        while (!oldestUnpaid && (y < cy || (y === cy && m <= cm))) {
           const mm = y + '-' + String(m).padStart(2, '0');
           if (!paid.has(mm)) { oldestUnpaid = mm; break; }
           m++; if (m > 12) { m = 1; y++; }
@@ -8129,7 +8494,7 @@ export class NotificationsController {
 
 @Module({
   imports: [PushModule, TypeOrmModule.forFeature([
-    Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory,
+    Address, Courier, Subscription, SubscriptionPlan, SubscriptionPayment, PlanPriceHistory, VendorTermsHistory,
     SubscriptionPaymentReceipt, AppConfig,
     Notification, Vendor, AuditLog, User, Category,    Delivery, RefundRequest, WalletLedgerEntry, SupportTicket, PaymentReceipt,
     DeliveryFee, DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment, CommissionStatement, VendorTeamMember, VendorTeamInvitation,

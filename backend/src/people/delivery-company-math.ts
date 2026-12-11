@@ -10,8 +10,10 @@
 // - العمولة: نسبة % من أجرة التوصيل (Delivery.fee) لكل طلب نفذه
 //   مناديب الشركة فعلًا (status delivered)، بالنسبة السارية وقت
 //   التسليم — لا عمولة على طلب ملغى أو لم يكتمل.
-// - الدفعات المسجلة تُخصم من المستحق؛ شهر الاشتراك يُعتبر مسددًا
-//   بوجود دفعة تغطيه (periodStart في ذلك الشهر).
+// - الدفعات المسجلة تُخصم من المستحق؛ مستحق شهر الاشتراك هو
+//   مبلغه ناقص ما دُفع له فعلًا (periodStart في ذلك الشهر) —
+//   دفعة جزئية لا تصفّر الشهر، والباقي يفضل مستحقًا ويقبل
+//   التكملة (إصلاح فلوس 2026-12-11).
 import { monthKey, monthBoundsOf, shiftMonthKey } from '../calendar';
 import { subscriptionAccrues, commissionAccrues } from '../commission';
 import { round2, commissionOf } from '../money';
@@ -243,7 +245,9 @@ export function computeCompanyBilling(args: {
       args.history, args.revenueModel, args.subscriptionAmountMonthly, cur,
     );
     const paid = paidMonthKeys.has(cur) ? (paidMonthAmount.get(cur) ?? 0) : 0;
-    const due = paidMonthKeys.has(cur) ? 0 : round2(amount);
+    // دفعة جزئية لا تصفّر الشهر: المستحق = المبلغ − المدفوع له
+    // (أرضية صفر — زيادة مدفوعة قديمة لا تصنع رصيدًا سالبًا).
+    const due = Math.max(0, round2(amount - paid));
     months.push({ month: cur, amount: round2(amount), paid: round2(paid), due, paidAt: paidMonthAt.get(cur) ?? null });
     subDue = round2(subDue + due);
     subPaid = round2(subPaid + paid);

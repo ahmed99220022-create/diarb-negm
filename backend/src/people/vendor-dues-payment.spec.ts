@@ -25,6 +25,9 @@ function buildService(push: any, admins: any[] = []) {
     mkRepo(),
     mkRepo(), mkRepo(), notifications, mkRepo(), mkRepo(), users,
     mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(), mkRepo(),
+    // سجل شروط التاجر التاريخي (إصلاح فلوس 2026-12-11) بعد
+    // priceHistory — بدونه يقع الـ push في غير موضعه ويصمت.
+    mkRepo(),
     // 3 مستودعات شركات التوصيل (courier-affiliation, Round 3) قبل
     // الـ DataSource — وإلا يقع الـ push في غير موضعه ويصمت.
     mkRepo(), mkRepo(), mkRepo(),

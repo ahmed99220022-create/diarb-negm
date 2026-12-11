@@ -200,8 +200,11 @@ export function commissionSnapshotFor(args: {
   storedPercent: number | null | undefined;
   commissionExplicit: boolean | null | undefined;
   globalPct: number;
+  /** فترة تجربة سارية وقت المعاملة: «من غير رسوم على أيام
+   *  التجربة» — اللقطة صفر حتى لو النموذج فيه عمولة. */
+  trialActive?: boolean;
 }): { rate: number; accrues: boolean } {
-  if (!args.eligible || !commissionAccrues(args.model)) return { rate: 0, accrues: false };
+  if (!args.eligible || args.trialActive || !commissionAccrues(args.model)) return { rate: 0, accrues: false };
   return {
     rate: effectiveCommissionPercentForModel(
       args.model, args.storedPercent, args.commissionExplicit, args.globalPct,

@@ -39,6 +39,12 @@ describe('commissionSnapshotFor — بوابة الاستحقاق (R1-D301)', ()
     expect(commissionSnapshotFor({ eligible: true, ...base, model: 'subscription' }))
       .toEqual({ rate: 0, accrues: false });
   });
+  it('فترة تجربة سارية: اللقطة صفر حتى في قسم مستحق وبنموذج عمولة', () => {
+    expect(commissionSnapshotFor({ eligible: true, ...base, trialActive: true }))
+      .toEqual({ rate: 0, accrues: false });
+    expect(commissionSnapshotFor({ eligible: true, ...base, trialActive: false }))
+      .toEqual({ rate: 20, accrues: true });
+  });
 });
 
 describe('المستحقات — حجوزات غير مستحقة بلقطة قديمة خاطئة = 0 (R1-D203/D301)', () => {
