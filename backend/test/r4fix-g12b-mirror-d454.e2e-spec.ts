@@ -70,11 +70,16 @@ describe('R4-D454 G12b mirror duplication (role combination)', () => {
   let accounts: Record<string, string> = {};
 
   async function placeOrder(token: string) {
+    // النشاط صيدلية، والصيدليات دفع مسبق فقط: الكاش عند الاستلام
+    // مرفوض 400 على الخادم (R35 S9-D2) — فالدفع هنا إنستاباي
+    // المسجل في بيانات دفع النشاط، زي سويت idea1.
     const o = await req('POST', '/orders', token, {
       vendorId: vendor.id, items: [{ productId: product.id, quantity: 1 }],
-      deliveryType: 'delivery', paymentMethod: 'cash_on_delivery', place: 'ديرب نجم',
+      deliveryType: 'delivery', paymentMethod: 'instapay', place: 'ديرب نجم',
     });
-    expect([200, 201]).toContain(o.status);
+    if (![200, 201].includes(o.status)) {
+      throw new Error(`placeOrder failed: ${o.status} ${JSON.stringify(o.body)}`);
+    }
     return o.body;
   }
 
