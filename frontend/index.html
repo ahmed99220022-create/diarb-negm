@@ -46398,16 +46398,34 @@ function wBackupDownload(id, fileName){
     toast((e && e.message) || 'فشل التنزيل', true);
   });
 }
+/* عيب حي 2026-12-11: تأكيد المتصفح confirm() ممكن يتلغي بصمت
+   (متصفح سحابي/ويب فيو) فيبان الزر ميت — التأكيد بقى داخل
+   التطبيق: ضغطة أولى تفتح التحذير وزر تأكيد صريح، وكل خطوة
+   ليها رسالة ظاهرة، والقائمة تتحدث أثناء الإنشاء فتظهر النسخة
+   الشغالة حتى لو الطلب طول. */
+function wBackupCreateAsk(){
+  var B = wBackupState(); if(!B || B.busy) return;
+  B.confirming = true; render();
+}
+function wBackupCreateCancel(){
+  var B = wBackupState(); if(!B) return;
+  B.confirming = false; render();
+  toast('اتلغى إنشاء النسخة.');
+}
 function wBackupCreate(){
   var B = wBackupState(); if(!B || B.busy) return;
-  if(!confirm('النسخة الاحتياطية الكاملة فيها كل بيانات التطبيق والمستخدمين، وهتتنزّل على جهازك. احفظها في مكان آمن وما ترفعهاش لأي مكان عام. نكمل؟')) return;
+  B.confirming = false;
   B.busy = true; render();
+  toast('جاري إنشاء النسخة الاحتياطية الكاملة…');
+  var poll = setInterval(function(){ if(B.busy) wBackupLoad(); }, 5000);
   apiPost('/admin/backups', {}, {timeoutMs: 1860000, retries: 0}) /* 31د > مهلة الخادم 30د — قاعدة كبيرة لا تطلع «فشل» والنسخة تكمل */.then(function(res){
+    clearInterval(poll);
     B.busy = false;
     toast('اتعملت النسخة (' + wBackupFmtSize(res.sizeBytes) + ') — جاري التنزيل…');
     wBackupLoad();
     wBackupDownload(res.id, res.fileName);
   }).catch(function(e){
+    clearInterval(poll);
     B.busy = false; render();
     toast((e && e.message) || 'فشل إنشاء النسخة', true);
     wBackupLoad();
@@ -46446,8 +46464,13 @@ function adminBackup(){
     + '<span>إجمالي حجم النسخ: <b>' + wBackupFmtSize(t.backupsBytes) + '</b></span>'
     + '<span>حجم قاعدة البيانات: <b>' + wBackupFmtSize(t.dbBytes) + '</b> (' + Number(t.dbPercent || 0) + '% من الحصة)</span></div>'
     + '<p class="small muted" style="margin:8px 0 0">' + esc(d.coverageNote || '') + '</p>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="wBackupCreate()" ' + (B.busy ? 'disabled' : '') + '>'
-    + (B.busy ? 'جاري إنشاء النسخة…' : 'نسخة احتياطية كاملة') + '</button></div></section>';
+    + (B.confirming
+      ? '<div class="notice notice-gold" style="margin-top:12px"><span>النسخة الاحتياطية الكاملة فيها كل بيانات التطبيق والمستخدمين، وهتتنزّل على جهازك. احفظها في مكان آمن وما ترفعهاش لأي مكان عام. نكمل؟</span></div>'
+        + '<div class="form-actions"><button class="btn btn-green" onclick="wBackupCreate()">أيوه، اعمل النسخة</button>'
+        + ' <button class="btn btn-ghost" onclick="wBackupCreateCancel()">إلغاء</button></div>'
+      : '<div class="form-actions"><button class="btn btn-green" onclick="wBackupCreateAsk()" ' + (B.busy ? 'disabled' : '') + '>'
+        + (B.busy ? 'جاري إنشاء النسخة…' : 'نسخة احتياطية كاملة') + '</button></div>')
+    + '</section>';
   var rows = d.backups || [];
   if(!rows.length){
     h += '<div class="empty">لسه مفيش نسخ — اعمل أول نسخة بالزر اللي فوق، والليلية هتتعمل لوحدها 3 الفجر.</div>';
