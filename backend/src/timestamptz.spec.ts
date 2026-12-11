@@ -90,7 +90,9 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // at b6c3294 surfaced as Expected 185 / Received 186) = 186.
     // + 3 for the platform backup (PlatformBackup.createdAt/
     // finishedAt/heartbeatAt — النسخة الاحتياطية، 2026-12-11) = 189.
-    expect(timestamptz).toBe(189);
+    // + 1 for commission-late-freeze (مهلة العمولة الممدودة،
+    // 2026-12-11) = 190.
+    expect(timestamptz).toBe(190);
     await ds.destroy().catch(() => undefined);
   });
 });
