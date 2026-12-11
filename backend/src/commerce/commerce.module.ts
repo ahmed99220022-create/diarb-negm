@@ -12759,16 +12759,44 @@ export class CommerceService {
   private async issueDeliveryCode(d: Delivery): Promise<{ code: string; fresh: boolean } | null> {
     const anchor = await this.orders.findOne({ where: { id: d.orderId } });
     if (anchor?.deliveryType === 'pickup') return null;
+    // تدقيق أخير (المندوب): كود مقفل إداريًا لا يُعاد إصداره من أي
+    // مسار جانبي — ضغطة المندوب «تم التسليم» مرة تانية بعد القفل
+    // كانت تصدر كودًا جديدًا وتمسح القفل والعدّاد، فيضيع تصعيد
+    // الإدارة كله. فك القفل وحده (unlockDeliveryCode) يصفّر
+    // deliveryCodeLockedAt أولًا ثم يستدعي الإصدار هنا.
+    if (d.deliveryCodeLockedAt) return null;
     if (deliveryCodeActive(d)) return { code: d.deliveryCode as string, fresh: false };
     const now = new Date();
     const code = makeDeliveryCode();
+    // مطالبة ذرية على قيمة الكود السابقة + غياب القفل: إصداران
+    // متزامنان (ضغطة مندوب + تأكيد عميل بلا كود فعّال) لا يصدران
+    // كودين يبطل الثاني أولهما بعد وصوله للعميل، وقفلٌ يقع بين
+    // القراءة والكتابة لا يُمسح. الخاسر يعيد قراءة الكود الفعّال.
+    const prevCode = d.deliveryCode ?? null;
+    const claim = await this.deliveries.update(
+      { id: d.id, deliveryCode: prevCode ?? IsNull(), deliveryCodeLockedAt: IsNull() },
+      {
+        deliveryCode: code,
+        deliveryCodeIssuedAt: now,
+        deliveryCodeExpiresAt: deliveryCodeExpiryFrom(now),
+        deliveryCodeAttempts: 0,
+        deliveryCodeUsedAt: null,
+        deliveryCodeLockedAt: null,
+      },
+    );
+    if (!claim.affected) {
+      const fresh = await this.deliveries.findOne({ where: { id: d.id } });
+      if (fresh && deliveryCodeActive(fresh)) {
+        return { code: fresh.deliveryCode as string, fresh: false };
+      }
+      return null;
+    }
     d.deliveryCode = code;
     d.deliveryCodeIssuedAt = now;
     d.deliveryCodeExpiresAt = deliveryCodeExpiryFrom(now);
     d.deliveryCodeAttempts = 0;
     d.deliveryCodeUsedAt = null;
     d.deliveryCodeLockedAt = null;
-    await this.deliveries.save(d);
     const { groupOrders } = await this.deliveryVendors(d);
     const customerIds = [...new Set(groupOrders.map((g) => g.userId))];
     for (const userId of customerIds) {
@@ -13201,11 +13229,33 @@ export class CommerceService {
       throw new BadRequestException('سجّل مبلغ الشراء أولًا — الاستلام يعني إنك اشتريت بالفعل');
     }
     if (status === 'delivered') {
+      // تدقيق أخير (المندوب): كود مقفل = لا طلب تسليم جديد ولا كود
+      // جديد من ضغطة المندوب — الفك للإدارة وحدها (انظر
+      // issueDeliveryCode). وضغطة مكررة بعد طلب تسليم قائم
+      // idempotent: لا إشعارات مكررة للعميل/التاجر/الشركة.
+      if (d.deliveryCodeLockedAt) {
+        throw new ForbiddenException('كود التسليم مقفل بعد محاولات خاطئة — تواصل مع إدارة المنصة');
+      }
+      if (d.handoverRequestedAt) return this.enrichDelivery(d);
       // طلب تسليم: يطلب من العميل إدخال كود التسليم في تطبيقه.
       // لا يُتم التسليم هنا — ولا يُفرَّغ المندوب ولا تُقلب الطلبات.
-      d.handoverRequestedAt = new Date();
+      // مطالبة ذرية (on_way + لا طلب قائم): ضغطتان متزامنتان أو
+      // ضغطة تتسابق مع تأكيد العميل لا تُحيي مهمة مُسلَّمة ولا
+      // تكرر الإشعارات — الخاسر يرى الحالة النهائية.
+      const handoverAt = new Date();
+      const claim = await this.deliveries.update(
+        { id: d.id, status: 'on_way', handoverRequestedAt: IsNull() },
+        { handoverRequestedAt: handoverAt, ...(proofImageUrl ? { proofImageUrl } : {}) },
+      );
+      if (!claim.affected) {
+        const fresh = await this.deliveries.findOne({ where: { id: d.id } });
+        if (fresh && fresh.courierId === c.id && fresh.status === 'on_way' && fresh.handoverRequestedAt) {
+          return this.enrichDelivery(fresh);
+        }
+        throw new BadRequestException(`لا يمكن نقل المهمة إلى «delivered» من حالتها الحالية «${fresh?.status ?? d.status}» — المراحل بالترتيب: قبول ثم استلام ثم على الطريق ثم تسليم`);
+      }
+      d.handoverRequestedAt = handoverAt;
       if (proofImageUrl) d.proofImageUrl = proofImageUrl;
-      await this.deliveries.save(d);
       await this.issueDeliveryCode(d); // كود فعّال موجود يُعاد كما هو
       const { order: o, groupVendors } = await this.deliveryVendors(d);
       const courierName = await this.customerNameOf(c.userId);
@@ -13225,6 +13275,18 @@ export class CommerceService {
         [...groupVendors.map((x) => x.ownerId), ...(o ? [o.userId] : [])]);
       return this.enrichDelivery(d);
     }
+    // تدقيق أخير (المندوب): مطالبة ذرية على الحالة السابقة بدل
+    // حفظ الكيان كاملًا من قراءة قديمة — ضغطة مكررة/متزامنة أو
+    // سباق مع اعتذار/إلغاء كان آخر كاتب يكسب ويُحيي حالة ملغاة
+    // (ويكتب فوق حقول الكود القديمة). الخاسر 400 واضح بلا إشعارات.
+    const stageClaim = await this.deliveries.update(
+      { id: d.id, status: stageFrom[status] as Delivery['status'] },
+      { status: status as Delivery['status'], ...(proofImageUrl ? { proofImageUrl } : {}) },
+    );
+    if (!stageClaim.affected) {
+      const fresh = await this.deliveries.findOne({ where: { id: d.id } });
+      throw new BadRequestException(`لا يمكن نقل المهمة إلى «${status}» من حالتها الحالية «${fresh?.status ?? d.status}» — المراحل بالترتيب: قبول ثم استلام ثم على الطريق ثم تسليم`);
+    }
     d.status = status as Delivery['status'];
     if (proofImageUrl) d.proofImageUrl = proofImageUrl;
     // «اطلب أي حاجة»: بلا تاجر يقلب حالة الطلب — «في الطريق» على
@@ -13235,8 +13297,6 @@ export class CommerceService {
       _oaOrder.status = 'on_way';
       await this.orders.save(_oaOrder);
     }
-
-    await this.deliveries.save(d);
     // F32 (notifs-matrix): picked_up / on_way used to flip the status
     // silently — the customer tracking his order learned nothing until
     // delivery, and the vendor learned nothing either. Tell the
