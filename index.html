@@ -1212,7 +1212,7 @@ var API_BASE = 'https://diarb-negm-production.up.railway.app';
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '03a8caa';
+var DN_BUILD = 'fd9d329';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -1903,11 +1903,16 @@ function bootFromApi(){
   window.__sessionRestoreDone = false;
   splashBootUI('loading');
   __bootAttempts++;
-  return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), apiGet('/vendors'), apiGet('/products'), dnGetDeduped('/resources'), apiGet('/ads/active'), dnGetDeduped('/news').catch(function(){ return null; }), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
+  /* PERF-LAZY (2026-12-12): إقلاع كسول — لا كتالوج كامل عند الفتح.
+     المرحلة الأولى تجلب هيكل الشاشة بس (أقسام/إعلانات/بانرات/إعدادات
+     عامة/موارد حجز صغيرة)؛ الأنشطة والمنتجات والأخبار تُجلب مرة واحدة
+     عند دخول شاشة تحتاجها فعلًا (dnLoadCatalog في آخر الملف: رئيسية/
+     قسم/نشاط/بحث/خريطة/مفضلة/مراجعة منتجات) — فمن يقف على شاشة
+     البداية أو يرجع بالريفريش للوحته/حسابه لا يدفع ثمن الكتالوج. */
+  return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
   }).then(function(res){
-    buildServerState(res[0], res[1], res[2], res[3], res[4], res[7]);
-    try{ if(Array.isArray(res[5])) S.newsItems = res[5].map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: w3FmtCairoDate(n.createdAt)}; }); }catch(e){}
-    try{ applyPublicSettings(res[6]); }catch(e){}
+    buildServerState(res[0], [], [], res[1], res[2], res[4]);
+    try{ applyPublicSettings(res[3]); }catch(e){}
     window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){      applyMe(me);
       /* قاعدة الريفريش (أحمد 2026-12-11): جلسة موظف المنصة الداخل
          بنفسه تُستعاد من التوكن المحفوظ زي الدخول الموحّد بالظبط —
@@ -27271,7 +27276,10 @@ function w3RefreshAll(){
   }).catch(function(){ W3._refreshing=false; });
 }
 function w3RefreshSoon(){
-  if(Date.now()-W3.lastSync < 8000 || W3._refreshing || (window.__dnMutCount || 0) > 0) return; /* R35: no new burst during a create */
+  /* PERF-POLL: كانت 8 ثوانٍ — أي رسم لشبكة حجوزات/مواعيد يعيد جلب
+     ~15 قائمة. دقيقة تكفي لعرض الخانات (والتوافر نفسه له نقطه،
+     والخادم هو الحسم عند التأكيد). */
+  if(Date.now()-W3.lastSync < 60000 || W3._refreshing || (window.__dnMutCount || 0) > 0) return; /* R35: no new burst during a create */
   w3RefreshAll().then(function(){ try{ render(); }catch(e){} });
 }
 /* بعد اعتماد مالك المنصة لمسؤول التوصيل يظهر له زر «مهام التوصيل» في الرئيسية
@@ -31384,15 +31392,22 @@ function srvAdToPublic(a){
     rejectReason: '', lastImpAt: '', paidAmount: a.paidAmount == null ? null : Number(a.paidAmount)
   };
 }
-function w4SyncAds(){
-  /* R14: قوائم الأنواع والمناطق الحيّة من الخادم (نقطتا /ads/types و/ads/areas عامتان) —
-     تُحفظ في S.adTypes / S.adAreas، وعند أي فشل تبقى الثوابت المحلية هي الاحتياطي. */
-  try{
-    apiGet('/ads/types').then(function(r){ var arr = Array.isArray(r) ? r : ((r && (r.types || r.data)) || []); if(arr && arr.length) S.adTypes = arr; }).catch(function(){});
-    apiGet('/ads/areas').then(function(r){ var arr2 = Array.isArray(r) ? r : ((r && r.areas) || []); if(arr2 && arr2.length) S.adAreas = arr2; }).catch(function(){});
-  }catch(e){}
-  /* R35 F-Ads (D9): package prices from the server store. */
-  try{ apiGet('/ads/packages').then(function(r){ if(r && r.packages && r.packages.length){ S.serverAdPackages = r.packages; if(S.settings) S.settings.adPackages = r.packages; } }).catch(function(){}); }catch(e){}
+function w4SyncAds(forceStatic){
+  /* PERF-POLL: الأنواع/المناطق/الباقات بيانات ثابتة — تُجلب مرة واحدة
+     في الجلسة، ولا تُعاد إلا بإبطال صريح بعد طفرة إعلانات
+     (w8Invalidate('ads') يمرّر forceStatic). قبل كده كانت 3 طلبات
+     في كل دورة استطلاع. */
+  if(forceStatic || !W4._adsStaticLoaded){
+    W4._adsStaticLoaded = true;
+    /* R14: قوائم الأنواع والمناطق الحيّة من الخادم (نقطتا /ads/types و/ads/areas عامتان) —
+       تُحفظ في S.adTypes / S.adAreas، وعند أي فشل تبقى الثوابت المحلية هي الاحتياطي. */
+    try{
+      apiGet('/ads/types').then(function(r){ var arr = Array.isArray(r) ? r : ((r && (r.types || r.data)) || []); if(arr && arr.length) S.adTypes = arr; }).catch(function(){});
+      apiGet('/ads/areas').then(function(r){ var arr2 = Array.isArray(r) ? r : ((r && r.areas) || []); if(arr2 && arr2.length) S.adAreas = arr2; }).catch(function(){});
+    }catch(e){}
+    /* R35 F-Ads (D9): package prices from the server store. */
+    try{ apiGet('/ads/packages').then(function(r){ if(r && r.packages && r.packages.length){ S.serverAdPackages = r.packages; if(S.settings) S.settings.adPackages = r.packages; } }).catch(function(){}); }catch(e){}
+  }
   if(!w4IsAuthed()) return Promise.resolve();
   return apiGet('/ads').then(function(list){
     /* رد غير مصفوفة = مزامنة فاشلة، لا قائمة فارغة: لا نُصفّر القائمة
@@ -31426,6 +31441,16 @@ function w4SyncAds(){
     if(!w4IsOwner()) return null;
     return apiGet('/ads/report').then(function(r){ W4.adReport = r || null; return r; }).catch(function(){ return null; });
   });
+}
+
+/* PERF-POLL: الإعلانات العامة بس (طلب واحد) للدورة البطيئة — بلا
+   قائمة الإدارة ولا التقرير ولا الثوابت. نفس مصدر w4SyncAds العام. */
+function w4SyncAdsPublic(){
+  return apiGet('/ads/unified').then(function(r){
+    var list = (r && Array.isArray(r.ads)) ? r.ads : (Array.isArray(r) ? r : []);
+    try{ S.adCampaigns = list.map(function(a){ return srvAdToPublic(a); }).filter(Boolean); }catch(e){}
+    return list;
+  }).catch(function(){ return null; });
 }
 
 /* ---------- مزامنة التذاكر ---------- */
@@ -31823,41 +31848,114 @@ function w4SyncTeam(bizId){
 }
 
 /* ---------- التحديث العام ---------- */
-function w4RefreshAll(){
+/* PERF-POLL (2026-12-12): كبح الاستطلاع — قبل كده كل 30 ثانية كانت
+   الدورة تجلب ~19 مهمة (ثوابت + قوائم كاملة + تقارير + تدقيق) مهما
+   كانت الشاشة. دلوقتي ثلاث طبقات:
+   - 'full': الإقلاع/الدخول/الإبطال الصريح بعد طفرة — كل شيء كما كان.
+   - 'poll': الدورة الخفيفة (دقيقتان في اللوحات و«حسابي»، 4 دقائق في
+     التصفح) — الإشعارات دائمًا + ما تحتاجه الشاشة الحالية بس.
+   - 'slow': كل 4 دقائق — القوائم الثقيلة (أنشطة/طلبات انضمام/تذاكر/
+     تقارير/مستحقات/موظفون/إعلانات عامة) بلا ثوابت وبلا سجل تدقيق.
+   الثوابت (إعدادات/رسوم/خطط/شرائح/أقسام/أدوار) تُجلب في 'full' مرة
+   واحدة عند الإقلاع/الدخول، وتُعاد في 'poll' بس لو المستخدم واقف
+   على شاشتها نفسها؛ وأي حفظ صريح له مزامنته الخاصة أصلًا.
+   الجديد العاجل يصل بـ Push (postMessage من service worker) وبالتحديث
+   عند الرجوع للتبويب، لا باستطلاع كل 30 ثانية. */
+/* PERF-POLL-JOBS: */
+function dnPollScreen(){
+  var scr = {role:'customer', page:'home', adminTab:'', vendorTab:'', mineTab:'', emp:false};
+  try{ if(typeof role !== 'undefined' && role) scr.role = role; }catch(e){}
+  try{ if(typeof view !== 'undefined' && view && view.page) scr.page = view.page; }catch(e){}
+  try{ if(typeof adminTab !== 'undefined' && adminTab) scr.adminTab = adminTab; }catch(e){}
+  try{ if(typeof vendorTab !== 'undefined' && vendorTab) scr.vendorTab = vendorTab; }catch(e){}
+  try{ if(typeof mineTab !== 'undefined' && mineTab) scr.mineTab = mineTab; }catch(e){}
+  try{ scr.emp = !!((typeof actingAs !== 'undefined' && actingAs) || (typeof S !== 'undefined' && S && S.meEmployee)); }catch(e){}
+  return scr;
+}
+function dnPollIntervalMs(scr){
+  scr = scr || dnPollScreen();
+  /* لوحات وحساب: دقيقتان. تصفح عام: 4 دقائق (الإشعارات + Push تكفي). */
+  if(scr.role !== 'customer' || scr.page === 'mine') return 120000;
+  return 240000;
+}
+function dnPollJobNames(mode, scr, isOwner){
+  var ALL = ['config','deliveryFees','plans','tiers','due','employees','departments','roles','audit','reports','notifs','ads','tickets','tasks','ops','myOrders','subs','dues','vendors','joinRequests'];
+  if(mode !== 'poll' && mode !== 'slow') return ALL.slice();
+  scr = scr || dnPollScreen();
+  var jobs = ['notifs'];
+  var has = function(k){ return jobs.indexOf(k) > -1; };
+  var add = function(k){ if(!has(k)) jobs.push(k); };
+  if(mode === 'slow'){
+    ['tickets','tasks','ops','myOrders','adsPublic','vendors','joinRequests'].forEach(add);
+    if(isOwner) ['due','employees','reports','subs','dues'].forEach(add);
+    if(scr.emp) add('employees');
+    return jobs;
+  }
+  /* poll: حسب الشاشة الحالية بس */
+  if(scr.page === 'mine'){ add('myOrders'); add('tickets'); }
+  if(scr.role === 'vendor'){
+    add('myOrders'); add('joinRequests');
+    if(scr.vendorTab === 'ads') add('ads');
+    if(scr.vendorTab === 'sub') add('plans');
+  }
+  if(scr.role === 'courier'){ add('myOrders'); add('tasks'); }
+  if(scr.emp){ add('employees'); add('tasks'); add('tickets'); }
+  if(isOwner && scr.role === 'admin'){
+    var t = scr.adminTab;
+    if(t === 'dash' || t === 'ops' || t === 'ordersbookings'){ add('ops'); add('myOrders'); }
+    if(t === 'dash' || t === 'reports' || t === 'finance' || t === 'stats') add('reports');
+    if(t === 'dash' || t === 'tasks') add('tasks');
+    if(t === 'support' || t === 'complaints') add('tickets');
+    if(t === 'adsreview' || t === 'adscamp') add('ads');
+    if(t === 'joinreq'){ add('joinRequests'); add('vendors'); }
+    if(t === 'merchants' || t === 'subscribers'){ add('vendors'); add('subs'); }
+    if(t === 'subs' || t === 'finance' || t === 'comm' || t === 'receivables' || t === 'dash'){
+      add('due'); add('subs'); add('dues');
+    }
+    if(t === 'subs'){ add('plans'); add('tiers'); }
+    if(t === 'settings'){ add('config'); add('deliveryFees'); }
+    if(t === 'roles'){ add('employees'); add('departments'); add('roles'); }
+    if(t === 'ownerops') add('audit');
+    if(t === 'pendreceipts' || t === 'refunds') add('myOrders');
+  }
+  return jobs;
+}
+/* PERF-POLL-JOBS-END */
+function w4RefreshAll(mode){
   if(!w4IsAuthed()){ try{ W4.lastSync = Date.now(); }catch(e){} return Promise.resolve(); }
   if(W4._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
   W4._refreshing = true;
+  var isOwner = false;
+  try{ isOwner = !!w4IsOwner(); }catch(e){}
+  var names = dnPollJobNames(mode, dnPollScreen(), isOwner);
+  var FN = {
+    config: w4SyncConfig, deliveryFees: w4SyncDeliveryFees, plans: w4SyncPlans,
+    tiers: w4SyncTiers, due: w4SyncDue, employees: w4SyncEmployees,
+    departments: w4SyncDepartments, roles: w4SyncRoles, audit: w4SyncAudit,
+    reports: w4SyncReports, notifs: w4SyncNotifs, ads: w4SyncAds,
+    adsPublic: w4SyncAdsPublic, tickets: w4SyncTickets, tasks: w4SyncTasks,
+    ops: w4SyncOps, myOrders: w4SyncMyOrders, subs: w4SyncSubs
+  };
   var jobs = [];
-  jobs.push(w4SyncConfig());
-  jobs.push(w4SyncDeliveryFees());
-  jobs.push(w4SyncPlans());
-  jobs.push(w4SyncTiers());
-  jobs.push(w4SyncDue());
-  jobs.push(w4SyncEmployees());
-  jobs.push(w4SyncDepartments());
-  jobs.push(w4SyncRoles());
-  jobs.push(w4SyncAudit());
-  jobs.push(w4SyncReports());
-  jobs.push(w4SyncNotifs());
-  jobs.push(w4SyncAds());
-  jobs.push(w4SyncTickets());
-  jobs.push(w4SyncTasks());
-  jobs.push(w4SyncOps());
-  jobs.push(w4SyncMyOrders());
-  jobs.push(w4SyncSubs());
-  /* R33 (U1): الاستطلاع الدوري (~20-30 ث) كان لا يجلب W11.dues أبدًا —
-     فأي مسار طفرة يفوته الإبطال الصريح، أو أي تغيير من جلسة أخرى، بقيت
-     مستحقاته قديمة حتى إعادة تحميل الصفحة. جلبٌ بلا تصفير (w11LoadDues
-     لا w11RefreshDues) حتى لا يومض تنبيه «جاري التحميل» كل استطلاع؛
-     ويُتخطَّى إن كان جلب مستحقات جاريًا أصلًا — نتيجته ستصل، وطلبٌ ثانٍ
-     كان سيُحجز إعادة جلب متسلسلة بلا داعٍ عبر _duesReloadQueued (R31). */
-  try{ if(typeof w11LoadDues === 'function' && !(typeof W11 !== 'undefined' && W11 && W11.duesLoading)) jobs.push(w11LoadDues()); }catch(e){}
-  try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
-  try{ if(typeof refreshServerJoinRequests === 'function') jobs.push(refreshServerJoinRequests(false)); }catch(e){}
-  /* R18: كل مهمة تستقر وحدها — مهمة واحدة فاشلة (مثل /vendors) لا تُسقط
-     التحديث كله ولا تمنع lastSync، وإلا بقي شريط «جاري الاتصال» للأبد. */
-  return Promise.all(jobs.map(function(j){ return j.catch(function(){ return null; }); })).then(function(){
+  names.forEach(function(k){
+    try{
+      if(k === 'dues'){
+        /* R33 (U1): جلب بلا تصفير حتى لا يومض «جاري التحميل»، ويُتخطى
+           إن كان جلب مستحقات جاريًا أصلًا. */
+        if(typeof w11LoadDues === 'function' && !(typeof W11 !== 'undefined' && W11 && W11.duesLoading)) jobs.push(w11LoadDues());
+      } else if(k === 'vendors'){
+        if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors());
+      } else if(k === 'joinRequests'){
+        if(typeof refreshServerJoinRequests === 'function') jobs.push(refreshServerJoinRequests(false));
+      } else if(FN[k]){
+        jobs.push(FN[k]());
+      }
+    }catch(e){}
+  });
+  /* R18: كل مهمة تستقر وحدها — مهمة واحدة فاشلة لا تُسقط التحديث كله */
+  return Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){ return null; }); })).then(function(){
     W4.lastSync = Date.now(); W4._refreshing = false;
+    if(mode !== 'poll') W4.lastSlowSync = W4.lastSync;
     try{ var w14se = document.getElementById('w14-sync-state'); if(w14se) w14se.textContent = 'آخر تحديث: ' + w3FmtCairoTime(W4.lastSync); }catch(e){}
   }).catch(function(){ try{ W4.lastSync = Date.now(); }catch(e){} W4._refreshing = false; });
 }
@@ -31883,7 +31981,7 @@ function w8Invalidate(kind){
     }
     if(kind==='ads' || kind==='all'){
       try{ if(typeof W4!=='undefined' && W4) W4.adReport = null; }catch(e){}
-      jobs.push(typeof w4SyncAds==='function' ? w4SyncAds() : null);
+      jobs.push(typeof w4SyncAds==='function' ? w4SyncAds(true) : null);
     }
     if(kind==='tickets' || kind==='ops' || kind==='all'){
       jobs.push(typeof w4SyncTickets==='function' ? w4SyncTickets() : null);
@@ -31944,21 +32042,20 @@ function w8RefreshAndRender(kind){
   }
   return attempt();
 }
-/* R4-D444: polling W4 (مؤقّت 30ث + مع كل render، بخنق 20ث) يقف أثناء
-   إخفاء التبويب: المؤقّت نفسه يُلغى، وأي نداء render/تفريغ معلّق أثناء
-   الإخفاء يُؤجَّل بلا أي طلب. عند العودة للظهور يُعاد المؤقّت الواحد
-   ويُستدعى w4MaybeRefresh فورًا — فينطلق التحديث على طول إن كان
-   مستحقًا (آخر مزامنة أقدم من خنق 20ث، وهو حال أي إخفاء طويل)، ولا
-   دفعة زائدة إن كان الإخفاء لحظيًا والمزامنة طازجة. الإيقاع أثناء
-   المشاهدة كما هو حرفيًا، وPush/service worker خارج هذا المسار
-   تمامًا فلا يتأثران. البدء/الإيقاف idempotent فلا مؤقتات مكررة
-   مهما تكرر الإخفاء/الإظهار أو الخروج/الدخول، وبعد الخروج حارس
-   w4IsAuthed يمنع أي polling عند العودة للظهور. */
+/* R4-D444: polling W4 يقف أثناء إخفاء (PERF-POLL 2026-12-12)
+   التبويب (المؤقّت يُلغى، وأي نداء أثناء الإخفاء بلا أي طلب)،
+   ودورته أثناء المشاهدة بقت دقيقتين (لوحات/حساب) أو 4 دقائق
+   (تصفح) بدل 30 ثانية، وكل دورة خفيفة حسب الشاشة (dnPollJobNames)
+   مع دورة بطيئة كل 4 دقائق للقوائم الثقيلة. عند العودة للظهور
+   يُعاد المؤقّت الواحد ويُحدَّث فورًا إن غاب المستخدم أكثر من
+   ~55 ثانية، ولا دفعة زائدة إن كان الإخفاء لحظيًا. البدء/الإيقاف
+   idempotent فلا مؤقتات مكررة، وبعد الخروج حارس w4IsAuthed يمنع
+   أي polling عند العودة للظهور. */
 var __w4PollTimer = null;
 var __w4VisBound = false;
 function w4PollStart(){
   if(__w4PollTimer !== null) return;
-  __w4PollTimer = setInterval(function(){ try{ w4MaybeRefresh(); }catch(e){} }, 30000);
+  __w4PollTimer = setInterval(function(){ try{ w4MaybeRefresh(); }catch(e){} }, 120000);
 }
 function w4PollStop(){
   if(__w4PollTimer !== null){ clearInterval(__w4PollTimer); __w4PollTimer = null; }
@@ -31967,20 +32064,25 @@ function w4OnVisibilityChange(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ w4PollStop(); return; }
     w4PollStart();
-    w4MaybeRefresh();
+    w4MaybeRefresh('return');
   }catch(e){}
 }
-function w4MaybeRefresh(){
+function w4MaybeRefresh(reason){
   try{
     if(typeof document !== 'undefined' && document.hidden) return; /* R4-D444: لا polling والتبويب مخفي */
     if(!w4IsAuthed() || W4._refreshing || (window.__dnMutCount || 0) > 0) return; /* R35: no new burst during a create */
-    if(Date.now() - (W4.lastSync || 0) < 20000) return;
+    /* PERF-POLL: الاستحقاق حسب الشاشة (دقيقتان/4 دقائق)، والرجوع
+       للتبويب بعد غياب >~55 ثانية يحدّث على طول بلا انتظار الدورة. */
+    var __dueMs = (reason === 'return') ? 55000
+      : ((typeof dnPollIntervalMs === 'function') ? dnPollIntervalMs() : 120000);
+    if(Date.now() - (W4.lastSync || 0) < __dueMs) return;
     /* R35 (S12/D-51): gate INSIDE the original too — the W6 wrapper
        already defers while interacting, but a direct call must not
        re-render under an open dropdown either. Defer via
        W6.pendingRefresh (flushed by the 4 s interval). */
     if(typeof userIsInteracting === 'function' && userIsInteracting()){ if(typeof W6 !== 'undefined' && W6) W6.pendingRefresh = true; return; }
-    w4RefreshAll().then(function(){ try{ if(!(typeof W4!=='undefined' && W4 && W4._refreshing)) w6SafeRender(); }catch(e){} });
+    var __mode = (Date.now() - (W4.lastSlowSync || 0) >= 240000) ? 'slow' : 'poll';
+    w4RefreshAll(__mode).then(function(){ try{ if(!(typeof W4!=='undefined' && W4 && W4._refreshing)) w6SafeRender(); }catch(e){} });
   }catch(e){}
 }
 function w4Init(){
@@ -35687,7 +35789,7 @@ if(__i1orig_renderMine){
 
 /* ---- ربط مزامنة المستخدمين في التحديث العام (لأدوار الموظفين) ---- */
 var __w4orig_refreshAll = w4RefreshAll;
-w4RefreshAll = function(){
+w4RefreshAll = function(mode){
   /* إصلاح شريط «جاري الاتصال بالمنصة…» للضيف: الغلاف ده كان بيرجع
      للضيف من غير ما يمرّ على الأصل، والأصل هو اللي بيختم
      W4.lastSync للضيف (مافيش مزامنة W4 أصلًا من غير حساب) — ففضل
@@ -35700,8 +35802,10 @@ w4RefreshAll = function(){
     return Promise.resolve();
   }
   if(W4._refreshing || (window.__dnMutCount || 0) > 0) return Promise.resolve(); /* R35: no new burst during a create */
-  return __w4orig_refreshAll().then(function(){
-    if(w4IsOwner()) return w4SyncUsers().then(function(){});
+  return __w4orig_refreshAll(mode).then(function(){
+    /* PERF-POLL: قائمة كل المستخدمين ثقيلة — في الكامل/البطيئة بس،
+       لا في كل دورة خفيفة. */
+    if(mode !== 'poll' && w4IsOwner()) return w4SyncUsers().then(function(){});
     return null;
   }).then(function(){
     /* اكتمل التحديث الكامل: إعادة فحص شريط «جاري الاتصال بالخادم…» وإخفاؤه */
@@ -37319,9 +37423,9 @@ window.w6IsEmpFormDirty = w6IsEmpFormDirty;
 
 var __w6orig_w4MaybeRefresh = (typeof w4MaybeRefresh === 'function') ? w4MaybeRefresh : null;
 if(__w6orig_w4MaybeRefresh){
-  w4MaybeRefresh = function(){
+  w4MaybeRefresh = function(reason){
     if(userIsInteracting() || (typeof w6IsEmpFormDirty === 'function' && w6IsEmpFormDirty())){ W6.pendingRefresh = true; return; }
-    return __w6orig_w4MaybeRefresh();
+    return __w6orig_w4MaybeRefresh(reason);
   };
 }
 var __w6orig_w3RefreshSoon = (typeof w3RefreshSoon === 'function') ? w3RefreshSoon : null;
@@ -46526,6 +46630,193 @@ function adminBackup(){
     };
   }catch(e){}
 })();
+</script>
+
+
+<script>
+/* ================= PERF-LAZY/PUSH (2026-12-12) =================
+   إقلاع كسول: الكتالوج (أنشطة + منتجات + أخبار) لا يُجلب عند الفتح
+   ولا على شاشة البداية؛ يُجلب مرة واحدة عند أول شاشة تحتاجه فعلًا
+   (رئيسية/قسم/نشاط/بحث/خريطة/مفضلة/مراجعة منتجات المالك)، وبعدها
+   يبقى في الذاكرة وتحدّثه الدورة البطيئة. الريفريش يبقيك في نفس
+   الشاشة: من يرجع للوحته أو حسابه لا يدفع ثمن الكتالوج، ومن يرجع
+   للرئيسية يُجلب له عند الدخول ويُعاد الرسم في مكانه.
+   Push: service worker يبلّغ التبويب المفتوح (postMessage) فتُحدَّث
+   الإشعارات وطلباتي على طول بدل انتظار دورة الاستطلاع. */
+var __dnCatalogPromise = null;
+var __dnCatalogLoaded = false;
+var __dnCatalogRetryAt = 0;
+function dnCatalogNeeded(){
+  try{
+    if(typeof window === 'undefined' || !window.__dnEntered) return false;
+    var scr = (typeof dnPollScreen === 'function') ? dnPollScreen() : {role:'customer', page:'home'};
+    if(scr.role === 'customer'){
+      if(['home','cat','biz','search','map'].indexOf(scr.page) > -1) return true;
+      if(scr.page === 'mine' && (scr.mineTab === 'favorites' || scr.mineTab === 'baskets')) return true;
+      return false;
+    }
+    if(scr.role === 'admin' && scr.adminTab === 'prodreview') return true;
+    return false;
+  }catch(e){ return false; }
+}
+function dnLoadCatalog(){
+  if(__dnCatalogLoaded) return Promise.resolve(true);
+  if(__dnCatalogPromise) return __dnCatalogPromise;
+  if(Date.now() < __dnCatalogRetryAt) return Promise.resolve(false);
+  var jobs = [];
+  try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
+  try{ if(typeof refreshServerProducts === 'function') jobs.push(refreshServerProducts()); }catch(e){}
+  try{
+    if(typeof dnGetDeduped === 'function') jobs.push(dnGetDeduped('/news').then(function(list){
+      if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: (typeof w3FmtCairoDate === 'function' ? w3FmtCairoDate(n.createdAt) : '')}; });
+    }).catch(function(){ return null; }));
+  }catch(e){}
+  __dnCatalogPromise = Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){ return null; }); })).then(function(res){
+    __dnCatalogPromise = null;
+    /* نجاح جزئي (الأنشطة وصلت) يكفي لاعتباره محمّلًا؛ فشل الكل يعيد
+       المحاولة عند التنقل التالي بعد مهلة قصيرة، بلا حلقة طلبات. */
+    var ok = res.some(function(r){ return Array.isArray(r); });
+    if(ok){
+      __dnCatalogLoaded = true;
+      /* السلة المحفوظة تُستعاد بعد وصول المنتجات (applyMe حاول قبلها
+         والمنتجات لم تكن وصلت) — بس لو السلة فاضية حتى لا نمسح
+         ما أضافه المستخدم أثناء التحميل. */
+      try{
+        if(typeof S !== 'undefined' && S && !(S.cart && S.cart.length)){
+          if(typeof w9RestoreSignedCart === 'function') w9RestoreSignedCart();
+          if(typeof w9MergeGuestCart === 'function') w9MergeGuestCart();
+        }
+      }catch(e){}
+      try{ if(dnCatalogNeeded()){ if(typeof w6SafeRender === 'function') w6SafeRender(); else if(typeof render === 'function') render(); } }catch(e){}
+    } else {
+      __dnCatalogRetryAt = Date.now() + 30000;
+    }
+    return ok;
+  });
+  return __dnCatalogPromise;
+}
+function dnEnsureCatalog(){
+  try{ if(!__dnCatalogLoaded && dnCatalogNeeded()) dnLoadCatalog(); }catch(e){}
+}
+try{ window.dnLoadCatalog = dnLoadCatalog; window.dnEnsureCatalog = dnEnsureCatalog; }catch(e){}
+(function(){
+  try{
+    if(window.__dnLazyWrapped || typeof render !== 'function') return;
+    window.__dnLazyWrapped = true;
+    var __dnLazyOrigRender = render;
+    render = function(){
+      var r = __dnLazyOrigRender.apply(this, arguments);
+      try{ dnEnsureCatalog(); }catch(e){}
+      return r;
+    };
+  }catch(e){}
+})();
+/* Push يحدّث التبويب المفتوح فورًا (مخنوق 15 ثانية ضد الدفعات) */
+var __dnPushAt = 0;
+function dnOnPushMessage(ev){
+  try{
+    var d = ev && ev.data;
+    if(!d || d.type !== 'dn-push') return;
+    if(typeof document !== 'undefined' && document.hidden) return; /* الرجوع للتبويب يحدّث */
+    if(Date.now() - __dnPushAt < 15000) return;
+    __dnPushAt = Date.now();
+    if(typeof w4IsAuthed !== 'function' || !w4IsAuthed()) return;
+    var jobs = [];
+    try{ if(typeof w4SyncNotifs === 'function') jobs.push(w4SyncNotifs()); }catch(e){}
+    try{ if(typeof w4SyncMyOrders === 'function') jobs.push(w4SyncMyOrders()); }catch(e){}
+    try{
+      if(d.tag && String(d.tag).indexOf('ticket') === 0 && typeof w4SyncTickets === 'function') jobs.push(w4SyncTickets());
+    }catch(e){}
+    Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){ return null; }); })).then(function(){
+      try{ if(typeof w6SafeRender === 'function') w6SafeRender(); }catch(e){}
+      try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+    });
+  }catch(e){}
+}
+try{
+  if(typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.addEventListener){
+    navigator.serviceWorker.addEventListener('message', dnOnPushMessage);
+  }
+}catch(e){}
+try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
+/* ===== تحديث لحظي خفيف SSE (2026-12-12) =====
+   الخادم يبعت إشارة صغيرة لحظة أي إشعار/طلب جديد للمستخدم، فالشاشة
+   تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
+   بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
+   تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null };
+function dnRtRefresh(){
+  try{
+    if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
+    if(Date.now() - __dnRt.lastAt < 3000){ __dnRt.dirty = true;
+      if(!__dnRt.timer) __dnRt.timer = setTimeout(function(){ __dnRt.timer=null; if(__dnRt.dirty){ __dnRt.dirty=false; dnRtRefresh(); } }, 3100);
+      return;
+    }
+    __dnRt.lastAt = Date.now(); __dnRt.dirty = false;
+    if(typeof w4IsAuthed !== 'function' || !w4IsAuthed()) return;
+    var jobs = [];
+    try{ if(typeof w4SyncNotifs === 'function') jobs.push(w4SyncNotifs()); }catch(e){}
+    try{ if(typeof w4SyncMyOrders === 'function') jobs.push(w4SyncMyOrders()); }catch(e){}
+    try{ if(typeof w4SyncTasks === 'function') jobs.push(w4SyncTasks()); }catch(e){}
+    try{ if(typeof w4SyncTickets === 'function') jobs.push(w4SyncTickets()); }catch(e){}
+    try{ if(typeof w4IsOwner === 'function' && w4IsOwner() && typeof w4SyncOps === 'function') jobs.push(w4SyncOps()); }catch(e){}
+    Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){ return null; }); })).then(function(){
+      try{ if(typeof w6SafeRender === 'function') w6SafeRender(); }catch(e){}
+      try{ if(typeof updateBell === 'function') updateBell(); }catch(e){}
+    });
+  }catch(e){}
+}
+function dnRtStop(){
+  try{ if(__dnRt.ctrl) __dnRt.ctrl.abort(); }catch(e){}
+  __dnRt.ctrl = null; __dnRt.token = '';
+}
+function dnRtConnect(){
+  try{
+    var tok = (typeof getToken === 'function') ? getToken() : '';
+    if(!tok){ dnRtStop(); return; }
+    if(__dnRt.ctrl && __dnRt.token === tok) return;
+    dnRtStop();
+    __dnRt.token = tok;
+    var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    __dnRt.ctrl = ctrl;
+    fetch(API_BASE + '/push/events', {
+      headers: { 'Authorization': 'Bearer ' + tok, 'Accept': 'text/event-stream' },
+      signal: ctrl ? ctrl.signal : undefined
+    }).then(function(res){
+      if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
+      __dnRt.backoff = 2000;
+      var reader = res.body.getReader();
+      var dec = new TextDecoder();
+      var buf = '';
+      function pump(){
+        return reader.read().then(function(r){
+          if(r.done) throw new Error('sse closed');
+          buf += dec.decode(r.value, { stream:true });
+          var idx;
+          while((idx = buf.indexOf('\n\n')) >= 0){
+            var block = buf.slice(0, idx); buf = buf.slice(idx + 2);
+            if(block.indexOf('event: dn') >= 0 || block.indexOf('"kind":"notification"') >= 0) dnRtRefresh();
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function(){
+      if(__dnRt.ctrl === ctrl) __dnRt.ctrl = null;
+      /* إعادة اتصال بتراجع 2ث→30ث؛ polling البطيء بيغطي الفجوة */
+      var wait = __dnRt.backoff;
+      __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);
+      setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, wait);
+    });
+  }catch(e){}
+}
+try{
+  /* فحص محلي رخيص كل 5 ثوانٍ لبدء/وقف القناة مع الدخول والخروج */
+  setInterval(function(){ try{ dnRtConnect(); if(__dnRt.dirty && !document.hidden) dnRtRefresh(); }catch(e){} }, 5000);
+  setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, 2500);
+}catch(e){}
+try{ window.dnRtConnect = dnRtConnect; window.dnRtRefresh = dnRtRefresh; }catch(e){}
+
 </script>
 
 </body>
