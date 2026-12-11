@@ -6454,6 +6454,20 @@ export class CommerceService {
     for (const r of stale) {
       if (r.createdAt > cutoff) continue;
       if (r.escalationNotifiedAt) continue;
+      // R1-team15 — مطالبة ذرّية قبل أي إشعار: كان الإشعار يسبق ختم
+      // escalationNotifiedAt (تحديث غير مشروط بالمعرّف فقط)، فـ8
+      // تشغيلات متزامنة (مؤقّت 15 دقيقة + زر المالك، أو نسختان)
+      // صعّدت نفس الإيصال 8 مرات بـ8 أجراس، وإيصال تأكّد أثناء
+      // الفحص كان يُصعَّد وهو لم يعد معلّقًا. الآن UPDATE مشروط
+      // (pending + بلا ختم) يختار فائزًا واحدًا؛ الخاسر يتخطى بلا
+      // أثر. فشل الإشعار بعد المطالبة يحرّر الختم فتُعاد المحاولة
+      // في التشغيل التالي بدل ضياع التصعيد.
+      const claimAt = new Date();
+      const claim = await this.receipts.update(
+        { id: r.id, status: 'pending', escalationNotifiedAt: IsNull() },
+        { escalationNotifiedAt: claimAt });
+      if (!claim.affected) continue;
+      try {
       const vendor = await this.vendors.findOne({ where: { id: r.vendorId } });
       const customer = await this.users.findOne({ where: { id: r.userId } });
       const ref = r.orderId ?? r.bookingId ?? r.adId ?? r.id;
@@ -6465,7 +6479,6 @@ export class CommerceService {
           `إيصال الدفع بقيمة ${Number(r.amount)} جنيه للطلب/الحجز ${ref} عدى عليه ${olderThanHours} ساعة من غير رد منك واتصعّد للمالك — رد عليه بسرعة`,
           { receiptId: r.id, orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, actionKind: 'receipt_escalated' });
       }
-      await this.receipts.update({ id: r.id }, { escalationNotifiedAt: new Date() });
       // No actorId: this is a SYSTEM action (the daily sweep), not a
       // user's — AuditLog actorId is a UUID and 'system' 500'd
       // GET /admin/audit-log (listAudit looks the actor up in users).
@@ -6474,6 +6487,12 @@ export class CommerceService {
         resourceId: r.id, details: { orderId: r.orderId ?? null, bookingId: r.bookingId ?? null, vendorId: r.vendorId, customerId: r.userId, amount: Number(r.amount), olderThanHours },
       }));
       escalated++;
+      } catch (e) {
+        await this.receipts.update(
+          { id: r.id, escalationNotifiedAt: claimAt },
+          { escalationNotifiedAt: null }).catch(() => undefined);
+        throw e;
+      }
     }
     return { escalated };
   }
@@ -11378,6 +11397,15 @@ export class CommerceService {
     const sorted = [...prepared].sort((a, c) =>
       `${a.r?.id ?? 'svc'}:${a.newDate}`.localeCompare(`${c.r?.id ?? 'svc'}:${c.newDate}`));
     const updated = await this.ds.transaction(async (tx) => {
+      // R1-team15: أقفال صفوف الحجوزات أولًا بترتيب المعرّف الثابت
+      // (applyRescheduleInTx يعيد أخذها داخل نفس المعاملة)، ثم
+      // الأقفال الاستشارية بترتيب (المورد + التاريخ) — ترتيبان
+      // ثابتان فلا deadlock بين دفعتين متعاكستين.
+      for (const p of [...prepared].sort((a, c) => a.b.id.localeCompare(c.b.id))) {
+        await tx.findOne(Booking, {
+          where: { id: p.b.id }, lock: { mode: 'pessimistic_write' },
+        });
+      }
       const out: Booking[] = [];
       for (const p of sorted) {
         out.push(await this.applyRescheduleInTx(tx, p.b, p.vendor, p.r, p.lessonRes, p.newDate, p.newStart, p.newEnd, p.durationMins));
@@ -11434,6 +11462,23 @@ export class CommerceService {
    *  (المورد + التاريخ) — وفحص تعارض الدرس لحجوزات الخدمة التعليمية
    *  (نفس فحص createServiceBooking). السعر وعدد الساعات مبيتغيروش. */
   private async applyRescheduleInTx(tx: EntityManager, b: Booking, vendor: Vendor, r: BookableResource | null, lessonRes: BookableResource | null, newDate: string, newStart: string, newEnd: string, durationMins: number): Promise<Booking> {
+    // R1-team15 — قفل صف الحجز وإعادة قراءته جوه المعاملة قبل أي
+    // فحص/حفظ: `b` قُرئ برّه المعاملة، وحفظه كما هو كان يكتب فوق
+    // إلغاء/إكمال تزامن مع النقل (إثبات: إلغاء أثناء انتظار قفل
+    // المورد الاستشاري ثم تحريره أعاد الحجز الملغي حيًّا بموعد
+    // جديد). الصف الطازج تحت القفل هو ما يُفحص ويُحفظ؛ حالة لم
+    // تعد نشطة = 409 عربي، لا إحياء صامت.
+    const fresh = await tx.findOne(Booking, {
+      where: { id: b.id }, lock: { mode: 'pessimistic_write' },
+    });
+    if (!fresh) throw new NotFoundException('الحجز غير موجود');
+    if (!['confirmed', 'awaiting_payment_confirmation'].includes(fresh.status)) {
+      throw new ConflictException(
+        fresh.status === 'cancelled'
+          ? 'الحجز ده اتلغى خلاص — مفيش إعادة جدولة لحجز ملغي'
+          : `الحجز ده حالته «${fresh.status}» — إعادة الجدولة لحجز نشط بس`);
+    }
+    b = fresh;
     if (r) {
       if (r.type === 'doctor') {
         const wh = workingHoursWindow(r);
@@ -12033,8 +12078,19 @@ export class CommerceService {
     if (b.status !== 'confirmed') {
       throw new BadRequestException(`التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${b.status}»)`);
     }
+    // R1-team15 — انتقال شرطي ذرّي: الحفظ الكامل لصف قُرئ قبل
+    // إلغاء متزامن كان يكتب فوق الإلغاء (مكتمل + استرداد معًا).
+    // فائز واحد فقط يدقّق ويُشعر؛ إكمال متزامن ثانٍ يرجع كما هو
+    // (idempotent)، وإلغاء سبق = 400 بالحالة الحالية.
+    const claim = await this.bookings.update(
+      { id: b.id, status: 'confirmed' }, { status: 'completed' });
+    if (!claim.affected) {
+      const now = await this.bookings.findOne({ where: { id: b.id } });
+      if (now?.status === 'completed') return this.presentBookingLoaded(now);
+      throw new BadRequestException(
+        `التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${now?.status ?? b.status}»)`);
+    }
     b.status = 'completed';
-    await this.bookings.save(b);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.completed', resourceType: 'booking',
       resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId },
