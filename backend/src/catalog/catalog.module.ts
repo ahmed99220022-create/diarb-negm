@@ -3431,7 +3431,11 @@ export class CatalogService {
       // out of public product discovery until approved.
       .andWhere('v.status = :approved', { approved: 'approved' })
       // بوابات الأقسام: مقارنة الأسعار لا تشمل قسمًا معطّلًا.
-      .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id = v."categoryId" AND c."isActive" = true)')
+      // team09-r1 (2026-12-12): categories.id is uuid while
+      // vendors."categoryId" is varchar — the uncast comparison
+      // 500'd every compare call (uuid = character varying).
+      // Cast like admin/people do (c.id::text = v."categoryId").
+      .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" = true)')
       .orderBy('p.price', 'ASC')
       .getMany();
     return rows.map((p) => ({
