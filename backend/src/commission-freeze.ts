@@ -41,17 +41,37 @@ export const ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR =
 
 /** أنواع إشعارات تفضل توصل للتاجر وفريقه وقت التجميد: العمولة
  *  والمستحقات والتجميد/فكه والتمديد بس — دي «يدفعوا المستحقات».
- *  أي إشعار نشاط تاني (طلب/حجز/توصيل/تقييم/إعلان...) يتكتم. */
+ *  أي إشعار نشاط تاني (طلب/حجز/توصيل/تقييم/إعلان...) يتكتم.
+ *  فريق 13 جولة 1 (2026-12-12): القائمة كانت ناقصة أنواع مستحقات/
+ *  حالة حساب حقيقية فاتكتمت عن المجمّد — تغيير الرسوم
+ *  (vendor_fee_change) ووقف الشروط وموافقتها وتذكير/تعليق
+ *  الاشتراك وتصعيد تأخر العمولة والتفعيل/التجربة/إعادة التفعيل
+ *  وإشعار اعتماد/حذف النشاط (vendor) ودفع الاشتراك الأول
+ *  (subscription_first_payment_due) وانتظار الشروط
+ *  (vendor_terms_pending). كلها «يدفعوا المستحقات ويعرفوا حالة
+ *  حسابهم»، مش إشعارات نشاط تشغيلية. */
 export const FREEZE_ALLOWED_NOTIFICATION_TYPES = new Set([
   'commission',
   'commission_monthly_due',
   'commission_due_reminder',
   'commission_extension',
+  'commission_late_escalation',
   'activity_frozen',
   'activity_unfrozen',
   'subscription',
+  'subscription_due_reminder',
+  'subscription_suspended',
+  'subscription_first_payment_due',
+  'vendor',
   'vendor_terms',
   'vendor_terms_applied',
+  'vendor_terms_paused',
+  'vendor_terms_agreed',
+  'vendor_terms_pending',
+  'vendor_fee_change',
+  'vendor_activated',
+  'vendor_reactivated',
+  'vendor_trial_started',
 ]);
 
 /** إضافة أيام تقويمية ليوم YYYY-MM-DD (حساب UTC على اليوم نفسه —
