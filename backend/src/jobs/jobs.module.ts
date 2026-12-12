@@ -21,6 +21,7 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import { parsePagination } from '../pagination';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -216,7 +217,8 @@ export class JobsService {
   }
 
   // قائمة الوظائف (بفلترة التخصص والبحث) — للجميع.
-  async listJobs(specialization?: string, q?: string) {
+  async listJobs(specialization?: string, q?: string, page?: { limit?: unknown; offset?: unknown }) {
+    const pg = parsePagination(page);
     await this.healJobsSeed();
     const where: Record<string, unknown> = {};
     if (specialization) where.specialization = specialization;
@@ -234,10 +236,10 @@ export class JobsService {
           { ...where, description: ILike(like) },
           { ...where, location: ILike(like) },
         ],
-        order: { createdAt: 'DESC' },
+        order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip,
       });
     } else {
-      list = await this.jobs.find({ where, order: { createdAt: 'DESC' } });
+      list = await this.jobs.find({ where, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
     }
     return list.map(presentJob);
   }
@@ -391,8 +393,9 @@ export class JobsService {
   }
 
   // طلبات التوظيف الخاصة بالمستخدم الحالي.
-  async myApplications(user: AuthedUser) {
-    const list = await this.apps.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } });
+  async myApplications(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const pg = parsePagination(page, 200);
+    const list = await this.apps.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
     if (!list.length) return [];
     const jobs = await this.jobs.find({ where: list.map((a) => ({ id: a.jobId })) });
     const byId = new Map(jobs.map((j) => [j.id, j]));
@@ -403,7 +406,9 @@ export class JobsService {
       name: a.name, phone: a.phone, notes: a.notes ?? null,
       // R35 (S4-D02/D03): the applicant follows the vendor-set status
       // here, and sees the CV name/summary he sent.
-      status: a.status, cv: a.cvFileName ?? null, cvData: a.cvData ?? null,
+      // السيرة الذاتية base64 خارج القائمة — علم وجود بس، والملف
+      // من GET /jobs/applications/:id/cv بطلب مفرد مصادق.
+      status: a.status, cv: a.cvFileName ?? null, cvData: null, hasCvFile: !!a.cvData,
       summary: a.summary ?? null,
       createdAt: a.createdAt,
     }));
@@ -457,9 +462,10 @@ export class JobsService {
    *  only; anyone else gets 403. Rows carry job title + company so
    *  the owner can act without a second round-trip. */
   // كل طلبات التوظيف (لصاحب الوظيفة والإدارة) — ليست لكل المستخدمين.
-  async listApplications(user: AuthedUser) {
+  async listApplications(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const pg = parsePagination(page, 200);
     if (user.role === 'admin') {
-      const list = await this.apps.find({ order: { createdAt: 'DESC' } });
+      const list = await this.apps.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
       return this.presentApplications(list);
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
@@ -468,7 +474,7 @@ export class JobsService {
     const ids = jobs.map((j) => j.id);
     if (!ids.length) return [];
     return this.presentApplications(await this.apps.find({
-      where: ids.map((id) => ({ jobId: id })), order: { createdAt: 'DESC' },
+      where: ids.map((id) => ({ jobId: id })), order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip,
     }));
   }
   private async presentApplications(list: JobApplication[]) {
@@ -482,10 +488,26 @@ export class JobsService {
       name: a.name, phone: a.phone, notes: a.notes ?? null,
       // R35 (S4-D02/D03): the employer sees the review status he set
       // plus the CV file (data URL, openable) + filename + summary.
-      status: a.status, cv: a.cvFileName ?? null, cvData: a.cvData ?? null,
+      status: a.status, cv: a.cvFileName ?? null, cvData: null, hasCvFile: !!a.cvData,
       summary: a.summary ?? null,
       createdAt: a.createdAt,
     }));
+  }
+  /** ملف سيرة ذاتية مفرد: خرج من القوائم (حتى 2MB/صف) ويُجلب
+   *  وحده عند الفتح — للمتقدم نفسه أو صاحب وظيفة التقديم أو
+   *  المالك بس، بنفس نطاق قائمة التقديمات. */
+  async getApplicationCv(id: string, user: AuthedUser) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب التقديم غير موجود');
+    const a = await this.apps.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('طلب التقديم غير موجود');
+    let allowed = user.role === 'admin' || a.userId === user.id;
+    if (!allowed) {
+      const j = await this.jobs.findOne({ where: { id: a.jobId } });
+      const v = j ? await this.vendors.findOne({ where: { id: j.vendorId } }) : null;
+      allowed = !!v && v.ownerId === user.id;
+    }
+    if (!allowed) throw new ForbiddenException('السيرة الذاتية دي مش من حقك تشوفها');
+    return { applicationId: a.id, cv: a.cvFileName ?? null, cvData: a.cvData ?? null };
   }
 
   /** R35 (S4-D02): the employer of the job (or the owner) sets an
@@ -581,8 +603,8 @@ export class JobsController {
 
   /** Public job board. ?specialization= exact match, ?q= free text over
    *  title / company / description. */
-  @Get() list(@Query('specialization') specialization?: string, @Query('q') q?: string) {
-    return this.svc.listJobs(specialization, q);
+  @Get() list(@Query('specialization') specialization?: string, @Query('q') q?: string, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.svc.listJobs(specialization, q, { limit, offset });
   }
   /** Public seeker list (?specialization= filter). Registered BEFORE
    *  :id so 'seekers' is never read as a job id. أحمد 2026-12-09
@@ -594,14 +616,18 @@ export class JobsController {
   }
   /** The caller's own applications (job title + company attached). */
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('jobs.apply')
-  @Get('applications/mine') mine(@CurrentUser() u: AuthedUser) {
-    return this.svc.myApplications(u);
+  @Get('applications/mine') mine(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.svc.myApplications(u, { limit, offset });
+  }
+  @UseGuards(JwtAuthGuard)
+  @Get('applications/:id/cv') applicationCv(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.getApplicationCv(id, u);
   }
   /** Fix round 10 — owner/vendor applications list. Registered BEFORE
    *  :id so 'applications' is never read as a job id. */
   @UseGuards(JwtAuthGuard)
-  @Get('applications') allApplications(@CurrentUser() u: AuthedUser) {
-    return this.svc.listApplications(u);
+  @Get('applications') allApplications(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) {
+    return this.svc.listApplications(u, { limit, offset });
   }
   /** Fix round 10 — withdraw (applicant) / delete (owner). */
   @UseGuards(JwtAuthGuard)

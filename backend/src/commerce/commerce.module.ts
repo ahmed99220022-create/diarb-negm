@@ -63,6 +63,7 @@ import {
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
+import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
@@ -1696,7 +1697,10 @@ export class CommerceService {
     };
   }
   private async enrichDeliveries(list: Delivery[], revealDeliveryCode = false) {
-    return Promise.all(list.map((d) => this.enrichDelivery(d, revealDeliveryCode)));
+    const rows = await Promise.all(list.map((d) => this.enrichDelivery(d, revealDeliveryCode)));
+    // إثبات التسليم base64 خارج قوائم التوصيل (علم وجود بس).
+    return rows.map((r) => slimHeavyFields(r as unknown as Record<string, unknown>,
+      { proofImageUrl: 'hasProofImage' }) as typeof r & { hasProofImage: boolean });
   }
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
@@ -2763,10 +2767,15 @@ export class CommerceService {
     const cById = new Map(cancellers.map((u) => [u.id, u.role === 'admin' ? 'المالك' : (u.fullName ?? null)]));
     return list.map((o) => {
       const _cu = byId.get(o.userId) ?? null;
-      return this.presentOrder(o, _cu, o.addressId ? aById.get(o.addressId) ?? null : null, {
+      // DTO نحيف للقوائم: الروشتة/صورة الإيصال/إيصال المحل base64
+      // (110-270KB/صف) لا تسافر مع كل قائمة — علم وجود بس، والصورة
+      // نفسها من GET /orders/:id/private-image بطلب مفرد مصادق
+      // (نفس حارس قراءة الطلب). روابط https تبقى كما هي.
+      return slimHeavyFields(this.presentOrder(o, _cu, o.addressId ? aById.get(o.addressId) ?? null : null, {
         customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
         merchantTitle: _mt.get(o.vendorId ?? '') ?? null,
-      }, vById.get(o.vendorId ?? '') ?? null, o.cancelledBy ? (cById.get(o.cancelledBy) ?? null) : null);
+      }, vById.get(o.vendorId ?? '') ?? null, o.cancelledBy ? (cById.get(o.cancelledBy) ?? null) : null),
+      { rxImageDataUrl: 'hasRxImage', receiptPhotoUrl: 'hasReceiptPhoto', purchaseReceiptPhotoUrl: 'hasPurchaseReceiptPhoto' });
     });  }
   private async presentOrderLoaded(o: Order) {
     const customer = await this.users.findOne({ where: { id: o.userId } });
@@ -3634,9 +3643,34 @@ export class CommerceService {
    *  orders as a customer, for EVERY role (a vendor's business
    *  orders are not "mine" — they are his businesses'; listOrders
    *  above is the business view). */
-  async listMyOrders(user: AuthedUser) {
-    const rows = await this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' } });
+  async listMyOrders(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const { take, skip } = this.listPage(page?.limit, page?.offset);
+    const rows = await this.orders.find({ where: { userId: user.id }, relations: { items: true }, order: { createdAt: 'DESC' }, take, skip });
     return this.presentOrders(rows);
+  }
+  /** صورة خاصة مفردة (روشتة/إيصال/إيصال محل): خرجت من القوائم
+   *  (DTO نحيف) وتُجلب وحدها عند الفتح — بنفس حارس قراءة الطلب
+   *  بالحرف (العميل/صاحب النشاط/المالك/موظف orders.view بنطاقه)،
+   *  فلا تتسع الخصوصية ولا تضيق. */
+  async getOrderPrivateImage(id: string, user: AuthedUser, kind?: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('الطلب غير موجود');
+    const o = await this.orders.findOne({
+      where: { id },
+      select: { id: true, userId: true, vendorId: true, rxImageDataUrl: true, receiptPhotoUrl: true, purchaseReceiptPhotoUrl: true },
+    });
+    if (!o) throw new NotFoundException('الطلب غير موجود');
+    let allowed = user.role === 'admin' || o.userId === user.id;
+    if (!allowed && o.vendorId) {
+      const v = await this.vendors.findOne({ where: { id: o.vendorId } });
+      allowed = !!v && v.ownerId === user.id;
+    }
+    if (!allowed) allowed = await this.employeeMayReadVendor(user, o.vendorId, 'orders.view');
+    if (!allowed) throw new ForbiddenException('الطلب ده مش بتاعك');
+    const k = kind === 'receipt' || kind === 'purchase' ? kind : 'rx';
+    const image = k === 'receipt' ? (o.receiptPhotoUrl ?? null)
+      : k === 'purchase' ? (o.purchaseReceiptPhotoUrl ?? null)
+        : (o.rxImageDataUrl ?? null);
+    return { orderId: o.id, kind: k, image };
   }
 
   /** Vendor confirms he RECEIVED the customer's direct transfer.
@@ -7100,8 +7134,12 @@ export class CommerceService {
       remainingBalance: remaining,
     };
   }
-  private presentRefunds(list: RefundRequest[]) {
-    return Promise.all(list.map((r) => this.presentRefund(r)));
+  private async presentRefunds(list: RefundRequest[]) {
+    // إثبات التحويل/الكاش base64 خارج قوائم الاسترداد (علم وجود
+    // بس) — القراءة المفردة presentRefund تبقى كاملة للمخوّل.
+    const rows = await Promise.all(list.map((r) => this.presentRefund(r)));
+    return rows.map((r) => slimHeavyFields(r as unknown as Record<string, unknown>,
+      { proofImageUrl: 'hasProofImage' }) as typeof r & { hasProofImage: boolean });
   }
 
   /** Create a refund request (deduplicated: a live request for the
@@ -9060,7 +9098,7 @@ export class CommerceService {
     const cat = v.categoryId ? await this.categories.findOne({ where: { id: v.categoryId } }) : null;
     return resourcePubliclyVisible(v.status, cat);
   }
-  async listResources(vendorId?: string, type?: string, requester?: AuthedUser) {
+  async listResources(vendorId?: string, type?: string, requester?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
     // Fix round 8 — deterministic order (createdAt ASC): the E2E suite
     // takes resources[0] by type and the doctor[0] MUST be the kids
     // clinic (150 / 09:00–17:00, created first). Without an order the
@@ -9084,7 +9122,8 @@ export class CommerceService {
       if (requester && (requester.id === v.ownerId || requester.role === 'admin')) return true;
       return resourcePubliclyVisible(v.status, catById.get(v.categoryId) ?? null);
     });
-    return visible.map((r) => presentResource(r));
+    // ترقيم صفحات بعد مرشح الظهور (الافتراضي 100، سقف 500).
+    return paginateArray(visible, parsePagination(page)).map((r) => presentResource(r));
   }
   /** Ungated read for INTERNAL flows (createBooking re-checks vendor
    *  status/category itself and must keep its precise Arabic errors;
@@ -10149,10 +10188,12 @@ export class CommerceService {
     return list.map((b) => {
       const _cu = byUid.get(b.userId);
       const _vid = b.vendorId ?? byId.get(b.resourceId ?? '')?.vendorId ?? '';
-      return this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, _cu?.fullName ?? null, _cu?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null, formatAddressAr(defaultAddrByUid.get(b.userId) ?? null), {
+      // صورة إيصال الحجز base64 خارج القائمة (علم وجود بس) —
+      // تُجلب مفردة من قراءة الحجز نفسه عند الحاجة.
+      return slimHeavyFields(this.presentBooking(b, b.resourceId ? byId.get(b.resourceId) ?? null : null, b.productId ? byPid.get(b.productId) ?? null : null, _cu?.fullName ?? null, _cu?.phone ?? null, defaultAddrByUid.get(b.userId)?.phone ?? null, formatAddressAr(defaultAddrByUid.get(b.userId) ?? null), {
         customerTitle: _cu ? titledCustomerName(normalizeGender(_cu.gender), _cu.fullName) : null,
         merchantTitle: _mt.get(_vid) ?? null,
-      }, bvById.get(_vid) ?? null);
+      }, bvById.get(_vid) ?? null), { receiptPhotoUrl: 'hasReceiptPhoto' });
     });
   }
   /** Single-booking presenter (fix round 8): the list path batch-loads
@@ -10990,8 +11031,9 @@ export class CommerceService {
 
   /** Fix round 10 (W20-B2) — GET /bookings/mine: the caller's OWN
    *  bookings as a customer, for EVERY role. */
-  async listMyBookings(user: AuthedUser) {
-    return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' } }));
+  async listMyBookings(user: AuthedUser, page?: { limit?: unknown; offset?: unknown }) {
+    const { take, skip } = this.listPage(page?.limit, page?.offset);
+    return this.presentBookings(await this.bookings.find({ where: { userId: user.id }, order: { createdAt: 'DESC' }, take, skip }));
   }
 
   /** Fix round 8 (D3/N8) — the customer's «مدفوعاتي» tab reads THIS.
@@ -13756,7 +13798,9 @@ export class OrdersController {
   @RequirePermissions('admin.reports')
   @Get('receipt-reject-review') receiptRejectReview(@CurrentUser() u: AuthedUser) { return this.svc.receiptRejectReview(u); }
   @RequirePermissions('orders.view')
-  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyOrders(u); }
+  @Get('mine') mine(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) { return this.svc.listMyOrders(u, { limit, offset }); }
+  @RequirePermissions('orders.view')
+  @Get(':id/private-image') privateImage(@Param('id') id: string, @Query('kind') kind: string, @CurrentUser() u: AuthedUser) { return this.svc.getOrderPrivateImage(id, u, kind); }
   /** الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): قائمة المالك +
    *  الموظفين المخوّلين + صاحب النشاط (نشاطه بس). تُسجَّل قبل :id
    *  (نفس فخ /orders/mine — لو سقطت بعده، id='stale' يضرب الـ uuid
@@ -13903,8 +13947,8 @@ export class ResourcesController {
   // OptionalJwtGuard: الضيف يشوف موارد المعتمدين في أقسام مفعّلة
   // بس؛ صاحب النشاط/المالك يشوفوا مواردهم دايمًا.
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('vendorId') vendorId?: string, @Query('type') type?: string, @CurrentUser() u?: AuthedUser) {
-    return this.svc.listResources(vendorId, type, u);
+  @Get() list(@Query('vendorId') vendorId?: string, @Query('type') type?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.listResources(vendorId, type, u, { limit, offset, page });
   }
   @UseGuards(OptionalJwtGuard)
   @Get(':id') get(@Param('id') id: string, @CurrentUser() u?: AuthedUser) { return this.svc.getResource(id, u); }
@@ -14067,7 +14111,7 @@ export class BookingsController {
    *  by userId for EVERY role — a vendor promoted from customer
    *  still sees his own bookings here). */
   @RequirePermissions('bookings.view')
-  @Get('mine') mine(@CurrentUser() u: AuthedUser) { return this.svc.listMyBookings(u); }
+  @Get('mine') mine(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string) { return this.svc.listMyBookings(u, { limit, offset }); }
   /** إعادة جدولة مواعيد العملاء عند إجازة طارئة (Ahmed 2026-12-09) —
    *  قايمة المواعيد المتأثرة بإغلاق طارئ في فترة [from, to].
    *  Static route قبل :id (نفس قاعدة mine — W20-B2). */
