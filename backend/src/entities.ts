@@ -477,6 +477,7 @@ export function validateVendorPaymentSave(
 // BEFORE synchronize creates this index, so the deploy cannot fail
 // on a duplicate left behind by the race.
 @Index(['email'], { unique: true })
+@Index('IDX_arch2_users_custom_role', ['customRoleId'])
 export class User {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Phone is the login identity for the phone path. NULL for email-only
@@ -1244,6 +1245,8 @@ export class BookableResource {
 @Index('IDX_perf_bookings_created_at', ['createdAt'])
 @Index('IDX_perf_bookings_status', ['status'])
 @Index('IDX_perf_bookings_vendor_created', ['vendorId', 'createdAt'])
+@Index('IDX_arch2_bookings_resource', ['resourceId'])
+@Index('IDX_arch2_bookings_product', ['productId'])
 export class Booking {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() bookingNumber!: string;
@@ -1624,6 +1627,7 @@ export class SubscriptionPlan {
 @Entity('subscriptions')
 @Index(['vendorId'])
 @Index('IDX_arch_subscriptions_status_ends', ['status', 'endsAt'])
+@Index('IDX_arch2_subscriptions_plan', ['planId'])
 export class Subscription {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -1789,6 +1793,7 @@ export class SubscriptionPaymentReceipt {
 
 @Entity('delivery_fees')
 @Index(['placeName'], { unique: true })
+@Index('IDX_arch2_delivery_fees_zone', ['zoneId'])
 export class DeliveryFee {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() placeName!: string; // village / hamlet / center name
@@ -2431,6 +2436,7 @@ export class EmployeeCommissionPayment {
  *  Unique on (kind, idempotencyKey). */
 @Entity('payment_confirmations')
 @Index(['kind', 'idempotencyKey'], { unique: true })
+@Index('IDX_arch2_payment_confirmations_order', ['orderId'])
 export class PaymentConfirmation {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'varchar' }) kind!: 'payment_confirmation' | 'refund';

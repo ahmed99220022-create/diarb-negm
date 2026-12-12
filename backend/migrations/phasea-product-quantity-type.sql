@@ -15,10 +15,10 @@
 -- آمن لإعادة التشغيل (idempotent).
 -- ============================================================================
 
-ALTER TABLE products
+ALTER TABLE IF EXISTS products
   ADD COLUMN IF NOT EXISTS "quantityType" varchar NOT NULL DEFAULT 'limited';
 
-ALTER TABLE order_items
+ALTER TABLE IF EXISTS order_items
   ADD COLUMN IF NOT EXISTS "quantityType" varchar NOT NULL DEFAULT 'limited';
 
 -- وصف المنتج: العمود varchar بلا حد أصلًا، وحده التطبيقي 2000
@@ -27,14 +27,14 @@ ALTER TABLE order_items
 
 DO $$
 BEGIN
-  IF NOT EXISTS (
+  IF to_regclass('public.products') IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'products_quantity_type_check'
   ) THEN
     ALTER TABLE products
       ADD CONSTRAINT products_quantity_type_check
       CHECK ("quantityType" IN ('limited', 'open'));
   END IF;
-  IF NOT EXISTS (
+  IF to_regclass('public.order_items') IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM pg_constraint WHERE conname = 'order_items_quantity_type_check'
   ) THEN
     ALTER TABLE order_items

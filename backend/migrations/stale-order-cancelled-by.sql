@@ -6,4 +6,4 @@
 -- لغاه والسبب ايه»: مين اللي لغى الطلب (user id) — يُعرض جنب الطلب
 -- مع cancelReason. لا جدول جديد هنا — عمود على orders فقط، فلا حاجة
 -- لـ RLS.
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS "cancelledBy" uuid;
+ALTER TABLE IF EXISTS orders ADD COLUMN IF NOT EXISTS "cancelledBy" uuid;
