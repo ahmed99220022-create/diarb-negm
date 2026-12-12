@@ -26,6 +26,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
+import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -51,11 +52,18 @@ export function normalizeCouponCode(code: string): string {
 export function computeCouponDiscount(
   coupon: { type: string; value: number | string }, subtotal: number,
 ): number {
-  const st = Math.max(0, Number(subtotal) || 0);
-  const v = Number(coupon.value) || 0;
-  if (st <= 0 || v <= 0) return 0;
-  const raw = coupon.type === 'pct' ? Math.round((st * v) / 100) : Math.min(v, st);
-  return Math.max(0, Math.min(raw, st));
+  // exact بالقروش (ultimate-money): النسبة لجنيه كامل بنفس سياسة
+  // المنتج القائمة لكن بلا انزلاق float عند حد النصف
+  // (36.8 عند 93.75% = 34.5 → 35، وكان Math.round يعطي 34)،
+  // والثابت يُقرَّب لقرشه ويُحبس داخل الإجمالي بالقرش.
+  const stP = toPiasters(subtotal);
+  const vP = toPiasters(coupon.value);
+  if (stP <= 0n || vP <= 0n) return 0;
+  if (coupon.type === 'pct') {
+    const rawP = BigInt(percentOfWholeEgp(subtotal, coupon.value)) * 100n;
+    return fromPiasters(rawP < stP ? rawP : stP);
+  }
+  return fromPiasters(vP < stP ? vP : stP);
 }
 
 export class CreateCouponDto {

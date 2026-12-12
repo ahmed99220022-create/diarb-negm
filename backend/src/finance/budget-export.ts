@@ -9,7 +9,8 @@
 // دون تشغيل أي شيء — نفس نمط finance-buckets.ts.
 // الصيغة: UTF-8 BOM + CRLF + اقتباس عند الحاجة (RFC 4180) حتى
 // يفتح Excel الملف عربيًا سليمًا؛ المبالغ برقمين عشريين دائمًا.
-import { round2 } from './finance-buckets';
+import { formatMoney, round2 } from '../money';
+import type { MoneyInput } from '../money';
 
 /** الفئة الافتراضية للتكاليف: جدول PlatformCost على main بلا حقل
  *  فئة أصلًا، فكل تكلفة قديمة «غير مصنّف» — نفس لفظ مواصفة
@@ -27,8 +28,9 @@ export function csvCell(value: unknown): string {
 
 /** مبلغ جنيه برقمين عشريين دائمًا — حتى تطابق الأرقام في الملف
  *  أرقام التقرير عدديًا بلا غموض تقريب. */
-export function fmtMoney(n: number | null | undefined): string {
-  return round2(Number(n ?? 0)).toFixed(2);
+export function fmtMoney(n: MoneyInput): string {
+  // exact من القروش (ultimate-money) لا toFixed على float.
+  return formatMoney(n ?? 0);
 }
 
 /** صفوف CSV إلى نص ملف كامل: BOM + CRLF + سطر أخير فارغ. */

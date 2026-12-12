@@ -16,7 +16,7 @@
 //   التكملة (إصلاح فلوس 2026-12-11).
 import { monthKey, monthBoundsOf, shiftMonthKey } from '../calendar';
 import { subscriptionAccrues, commissionAccrues } from '../commission';
-import { round2, commissionOf } from '../money';
+import { round2, commissionOf, addMoney, subMoney, sumMoney } from '../money';
 
 export { round2 };
 
@@ -231,7 +231,7 @@ export function computeCompanyBilling(args: {
   const paidMonthAt = new Map<string, string>();
   for (const p of subPayments) {
     const key = p.periodStart ? String(p.periodStart).slice(0, 7) : monthKey(new Date(p.paidAt));
-    paidMonthAmount.set(key, round2((paidMonthAmount.get(key) ?? 0) + Number(p.amount)));
+    paidMonthAmount.set(key, addMoney(paidMonthAmount.get(key) ?? 0, p.amount));
     if (!paidMonthAt.has(key)) paidMonthAt.set(key, new Date(p.paidAt).toISOString());
   }
 
@@ -247,10 +247,10 @@ export function computeCompanyBilling(args: {
     const paid = paidMonthKeys.has(cur) ? (paidMonthAmount.get(cur) ?? 0) : 0;
     // دفعة جزئية لا تصفّر الشهر: المستحق = المبلغ − المدفوع له
     // (أرضية صفر — زيادة مدفوعة قديمة لا تصنع رصيدًا سالبًا).
-    const due = Math.max(0, round2(amount - paid));
+    const due = Math.max(0, subMoney(amount, paid));
     months.push({ month: cur, amount: round2(amount), paid: round2(paid), due, paidAt: paidMonthAt.get(cur) ?? null });
-    subDue = round2(subDue + due);
-    subPaid = round2(subPaid + paid);
+    subDue = addMoney(subDue, due);
+    subPaid = addMoney(subPaid, paid);
     cur = shiftMonthKey(cur, 1);
   }
 
@@ -268,18 +268,18 @@ export function computeCompanyBilling(args: {
       fee: round2(Number(d.fee)), rate, commission,
       deliveredAt: new Date(d.deliveredAt).toISOString(),
     });
-    commAccrued = round2(commAccrued + commission);
+    commAccrued = addMoney(commAccrued, commission);
   }
   orders.sort((a, b) => a.deliveredAt.localeCompare(b.deliveredAt));
-  const commPaid = round2(commPayments.reduce((s, p) => s + Number(p.amount), 0));
+  const commPaid = sumMoney(commPayments.map((p) => p.amount));
 
   const billable = companyBillable(
     args.revenueModel, args.subscriptionAmountMonthly, args.commissionPercent,
   );
   const totals = {
-    due: round2(subDue + (commAccrued - commPaid)),
-    paid: round2(subPaid + commPaid),
-    balance: round2(subDue + commAccrued - commPaid),
+    due: addMoney(subDue, subMoney(commAccrued, commPaid)),
+    paid: addMoney(subPaid, commPaid),
+    balance: subMoney(addMoney(subDue, commAccrued), commPaid),
   };
   return {
     companyId: args.companyId,
@@ -288,7 +288,7 @@ export function computeCompanyBilling(args: {
     subscription: { months, totalDue: subDue, totalPaid: subPaid, balance: subDue },
     commission: {
       orders, totalAccrued: commAccrued, totalPaid: commPaid,
-      balance: round2(commAccrued - commPaid),
+      balance: subMoney(commAccrued, commPaid),
     },
     totals,
   };
