@@ -52,7 +52,7 @@
       :root{
         --green-950:#07271c; --green-900:#0b3d2a; --green-800:#0e4d34; --green-700:#11603f;
         --green-600:#178050; --green-100:#e3f0e8; --green-50:#f0f6f2;
-        --gold:#c19a3f; --gold-soft:#e9d9ae; --gold-bg:#faf3df;
+        --gold:#c19a3f; --gold-soft:#e9d9ae; --gold-bg:#faf3df; --gold-text:#856010;
         --bg:#f5f7f5; --surface:#ffffff; --surface-2:#eef2ee;
         --ink:#14231b; --ink-2:#43544a; --ink-3:#5a6b5e;
         --line:#dde5dd; --danger:#b3372c; --danger-bg:#fbeae8;
@@ -68,7 +68,7 @@
           --ink:#eef4ee; --ink-2:#b9c8bc; --ink-3:#8b9c8f;
           --line:#26382d; --green-100:#1c3327; --green-50:#16281f;
           --gold-bg:#2b2413; --danger-bg:#3a1d1a; --warn-bg:#38300f; --ok-bg:#14301f; --info-bg:#16283a;
-          --danger:#f0a49c; --warn:#e8c476; --ok:#8fd3a8; --info:#9cc4e4; --link:#8fd3a8;
+          --danger:#f0a49c; --warn:#e8c476; --ok:#8fd3a8; --info:#9cc4e4; --link:#8fd3a8; --gold-text:#c19a3f;
           --shadow:0 10px 30px rgba(0,0,0,.45); --shadow-sm:0 2px 10px rgba(0,0,0,.35);
         }
       }
@@ -78,7 +78,7 @@
         --ink:#eef4ee; --ink-2:#b9c8bc; --ink-3:#8b9c8f;
         --line:#26382d; --green-100:#1c3327; --green-50:#16281f;
         --gold-bg:#2b2413; --danger-bg:#3a1d1a; --warn-bg:#38300f; --ok-bg:#14301f; --info-bg:#16283a;
-          --danger:#f0a49c; --warn:#e8c476; --ok:#8fd3a8; --info:#9cc4e4; --link:#8fd3a8;
+          --danger:#f0a49c; --warn:#e8c476; --ok:#8fd3a8; --info:#9cc4e4; --link:#8fd3a8; --gold-text:#c19a3f;
         --shadow:0 10px 30px rgba(0,0,0,.45); --shadow-sm:0 2px 10px rgba(0,0,0,.35);
       }
       html[data-theme="light"]{
@@ -86,7 +86,7 @@
         --ink:#14231b; --ink-2:#43544a; --ink-3:#5a6b5e;
         --line:#dde5dd; --green-100:#e3f0e8; --green-50:#f0f6f2;
         --gold-bg:#faf3df; --danger-bg:#fbeae8; --warn-bg:#fdf3d7; --ok-bg:#e2f2e7; --info-bg:#e5eef7;
-        --danger:#b3372c; --warn:#8a5f0e; --ok:#177245; --info:#205c8a; --link:#11603f;
+        --danger:#b3372c; --warn:#8a5f0e; --ok:#177245; --info:#205c8a; --link:#11603f; --gold-text:#856010;
         --shadow:0 10px 30px rgba(7,39,28,.10); --shadow-sm:0 2px 10px rgba(7,39,28,.08);
       }
       *{box-sizing:border-box}
@@ -126,7 +126,7 @@
       /* الترويسة الثابتة: صف واحد نحيف بس (الشعار + إجراءات سريعة) — شريط الأوضاع خارجها ويتحرك مع الصفحة */
       header.topbar{background:var(--surface);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:60;box-shadow:0 2px 10px rgba(7,39,28,.06)}
       .topbar-in{display:flex;align-items:center;gap:10px;padding-top:8px;padding-bottom:8px;flex-wrap:nowrap}
-      .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink)}
+      .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink);min-height:44px}
       .brand-mark{width:44px;height:44px;border-radius:13px;background:linear-gradient(160deg,var(--green-700),var(--green-950));display:flex;align-items:center;justify-content:center;flex:none}
       .brand-mark svg{width:26px;height:26px}
       .brand-txt b{display:block;font-size:1.22rem;font-weight:900;line-height:1.1}
@@ -165,7 +165,7 @@
       .ob-steps{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 18px}
       .ob-step{flex:1;min-width:120px;text-align:center;font-size:.86rem;font-weight:800;border-radius:10px;padding:8px 6px;background:var(--surface-2);color:var(--ink-3);border:1px solid var(--line)}
       .ob-step.on{background:var(--green-800);color:#fff;border-color:var(--green-800)}
-      .ob-step.done{background:var(--green-100);color:var(--green-800)}
+      .ob-step.done{background:var(--green-100);color:var(--link)}
       .sec-head h2{margin:0;font-size:1.35rem;font-weight:900;color:var(--green-900)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .sec-head h2{color:#cfe6d6}}
       .sec-head .line{flex:1;height:2px;background:linear-gradient(to left,var(--gold-soft),transparent);border-radius:2px;min-width:40px}
@@ -256,7 +256,7 @@
       .biz-meta{display:flex;gap:12px;flex-wrap:wrap;font-size:.86rem;color:var(--ink-2)}
       .biz-meta span{display:inline-flex;gap:5px;align-items:center}
       .biz-meta svg{width:15px;height:15px;color:var(--gold)}
-      .stars{color:var(--gold);font-weight:900}
+      .stars{color:var(--gold-text);font-weight:900}
       .biz-body p{margin:0;font-size:.9rem;color:var(--ink-2);flex:1}
       .biz-foot{display:flex;gap:8px;margin-top:6px}
       .biz-foot .btn{flex:1}
@@ -265,7 +265,7 @@
       .prod-img{height:118px;display:flex;align-items:center;justify-content:center;color:#fff;position:relative;overflow:hidden}
       .prod-img img{width:100%;height:100%;object-fit:cover}
       .prod-img svg{width:44px;height:44px;opacity:.92}
-      .prod-img .off{position:absolute;top:9px;inset-inline-start:9px;background:var(--danger);color:#fff;font-size:.75rem;font-weight:800;border-radius:8px;padding:2px 8px}
+      .prod-img .off{position:absolute;top:9px;inset-inline-start:9px;background:#b3372c;color:#fff;font-size:.75rem;font-weight:800;border-radius:8px;padding:2px 8px}
       .prod-body{padding:12px 14px 14px;display:flex;flex-direction:column;gap:5px;flex:1}
       .prod-body b{font-size:1rem;line-height:1.4}
       .prod-body p{margin:0;font-size:.85rem;color:var(--ink-2);flex:1}
@@ -288,10 +288,10 @@
       .admin-picker-box select{width:100%;appearance:none;-webkit-appearance:none;background:var(--surface);border:2px solid var(--green-800);border-radius:12px;padding:10px 16px;padding-inline-end:48px;font-weight:800;font-size:1.03rem;color:var(--green-900);cursor:pointer;box-shadow:var(--shadow-sm)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .admin-picker-box select{color:#cfe6d6}}
       .admin-picker-box select:focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
-      .admin-picker-arrow{position:absolute;inset-inline-end:15px;top:50%;transform:translateY(-50%);display:inline-flex;color:var(--green-800);pointer-events:none}
+      .admin-picker-arrow{position:absolute;inset-inline-end:15px;top:50%;transform:translateY(-50%);display:inline-flex;color:var(--link);pointer-events:none}
       .stat-grid{grid-template-columns:repeat(auto-fill,minmax(180px,1fr))}
       .stat-card{padding:16px}
-      .stat-card .ic{width:40px;height:40px;border-radius:12px;background:var(--green-50);color:var(--green-700);display:flex;align-items:center;justify-content:center;margin-bottom:8px}
+      .stat-card .ic{width:40px;height:40px;border-radius:12px;background:var(--green-50);color:var(--link);display:flex;align-items:center;justify-content:center;margin-bottom:8px}
       .stat-card .ic svg{width:22px;height:22px}
       .stat-card b{font-size:1.5rem;font-weight:900;display:block;line-height:1.2}
       .stat-card span{color:var(--ink-3);font-size:.88rem}
@@ -333,7 +333,7 @@
       .progress-steps{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
       .pstep{flex:1;min-width:86px;text-align:center;font-size:.8rem;font-weight:800;border-radius:9px;padding:6px 4px;background:var(--surface-2);color:var(--ink-3)}
       .pstep.on{background:var(--green-800);color:#fff}
-      .pstep.done{background:var(--green-100);color:var(--green-800)}
+      .pstep.done{background:var(--green-100);color:var(--link)}
 
       /* ---------- الصفحات الداخلية (بديل النوافذ الجانبية) ----------
          أي محتوى كان يُفتح كشاشة/لوحة جانبية يُفتح الآن كصفحة كاملة عادية:
@@ -359,8 +359,8 @@
       .slot:disabled{opacity:.85}
       .radio-cards{display:flex;gap:8px;flex-wrap:wrap}
       .radio-card{border:1.5px solid var(--line);border-radius:12px;padding:9px 14px;font-weight:800;cursor:pointer;display:inline-flex;gap:8px;align-items:center;background:var(--surface);font-size:.93rem}
-      .radio-card input{accent-color:var(--green-700);width:17px;height:17px;min-height:0}
-      .radio-card:has(input:checked){border-color:var(--green-700);background:var(--green-50)}
+      .radio-card input{accent-color:var(--link);width:17px;height:17px;min-height:0}
+      .radio-card:has(input:checked){border-color:var(--link);background:var(--green-50)}
       .receipt{border:2px dashed var(--gold);border-radius:16px;padding:16px 18px;background:var(--gold-bg)}
       .receipt h4{margin:0 0 8px;font-size:1.1rem;font-weight:900;color:var(--green-900)}
       @media (prefers-color-scheme: dark){html:not([data-theme="light"]) .receipt h4{color:#e9d9ae}}
@@ -371,7 +371,7 @@
       .track-steps{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
       .track-step{flex:1;min-width:92px;text-align:center;font-size:.8rem;font-weight:800;border-radius:9px;padding:7px 4px;background:var(--surface-2);color:var(--ink-3)}
       .track-step.on{background:var(--green-800);color:#fff}
-      .track-step.done{background:var(--green-100);color:var(--green-800)}
+      .track-step.done{background:var(--green-100);color:var(--link)}
       /* شات الطلب (فكرة 2 — القسم (ب)): محادثة قصيرة بين العميل والمندوب
          جوه شاشة تتبع الطلب النشط بس — لا عنصر جديد على الرئيسية.
          رسائلي على اليمين (بداية السطر RTL)، رسائل الطرف التاني على
@@ -387,14 +387,14 @@
       .chat-input{flex:1;min-width:0;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface);font:inherit;color:var(--ink)}
       .extra-row{display:flex;gap:9px;align-items:center;padding:8px 0;border-bottom:1px dashed var(--line);font-size:.95rem}
       .extra-row:last-of-type{border-bottom:0}
-      .extra-row input{width:19px;height:19px;accent-color:var(--green-700);min-height:0}
+      .extra-row input{width:19px;height:19px;accent-color:var(--link);min-height:0}
       .qty-ctl{display:inline-flex;gap:6px;align-items:center}
       /* ---------- Phase 4: payments / finance / delivery / wallet ---------- */
       .pay-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:8px;margin-top:6px}
       .pay-card{border:1.5px solid var(--line);border-radius:12px;padding:10px 12px;font-weight:800;cursor:pointer;display:flex;gap:8px;align-items:flex-start;background:var(--surface);font-size:.93rem;line-height:1.45}
-      .pay-card input{accent-color:var(--green-700);width:17px;height:17px;min-height:0;margin-top:3px;flex:none}
+      .pay-card input{accent-color:var(--link);width:17px;height:17px;min-height:0;margin-top:3px;flex:none}
       .pay-card small{display:block;font-weight:600;color:var(--ink-3);font-size:.78rem}
-      .pay-card:has(input:checked){border-color:var(--green-700);background:var(--green-50)}
+      .pay-card:has(input:checked){border-color:var(--link);background:var(--green-50)}
       .bucket-grid{grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}
       .bucket{padding:16px 18px}
       .bucket h4{margin:0 0 4px;font-size:1rem;font-weight:900;color:var(--green-900)}
@@ -419,8 +419,8 @@
       .rnode::after{content:"";position:absolute;top:11px;inset-inline-start:0;width:100%;height:3px;background:var(--line);z-index:-1}
       .rnode:first-child::after{inset-inline-start:50%;width:50%}
       .rnode:last-child::after{width:50%}
-      .rnode.done{color:var(--green-800)} .rnode.done::before{background:var(--green-700);border-color:var(--green-700)}
-      .rnode.on{color:var(--green-900)} .rnode.on::before{background:var(--gold);border-color:var(--gold);box-shadow:0 0 0 5px rgba(193,154,63,.25)}
+      .rnode.done{color:var(--link)} .rnode.done::before{background:var(--green-700);border-color:var(--green-700)}
+      .rnode.on{color:var(--ink)} .rnode.on::before{background:var(--gold);border-color:var(--gold);box-shadow:0 0 0 5px rgba(193,154,63,.25)}
       .wallet-grid{grid-template-columns:repeat(auto-fit,minmax(190px,1fr))}
       .wallet-card{padding:16px 18px;text-align:center}
       .wallet-card .amt{font-size:1.6rem;font-weight:900;display:block;line-height:1.3}
@@ -448,10 +448,10 @@
       .asst-voice-note.err{color:#b3261e;font-weight:700}
       .asst-voice-note.live{color:#b3261e;font-weight:800}
       .chip-row{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
-      .chip-row button{background:var(--green-50);border:1px solid var(--green-100);color:var(--green-800);border-radius:999px;padding:4px 12px;font-size:.83rem;font-weight:700;min-height:2.75rem}
+      .chip-row button{background:var(--green-50);border:1px solid var(--green-100);color:var(--link);border-radius:999px;padding:4px 12px;font-size:.83rem;font-weight:700;min-height:2.75rem}
       .star-pick{display:inline-flex;gap:4px;direction:ltr}
-      .star-pick button{background:none;border:0;font-size:1.5rem;line-height:1;color:var(--line);padding:2px;min-width:44px;min-height:44px}
-      .star-pick button.on{color:var(--gold)}
+      .star-pick button{background:none;border:0;font-size:1.5rem;line-height:1;color:var(--ink-3);padding:2px;min-width:44px;min-height:44px}
+      .star-pick button.on{color:var(--gold-text)}
       .asst-fab{position:fixed;bottom:18px;inset-inline-end:18px;z-index:250;background:var(--green-800);color:#fff;border:1px solid rgba(233,217,174,.5);border-radius:999px;padding:11px 16px;font-weight:800;box-shadow:var(--shadow);display:inline-flex;gap:8px;align-items:center;font-size:.95rem;max-width:calc(100vw - 36px)}
       @media (max-width:480px){ .asst-fab{bottom:84px;inset-inline-end:12px;padding:9px 11px;font-size:.85rem} .asst-fab .asst-fab-label{display:none} body{padding-bottom:76px} /* R12/F6: منطقة خالية أسفل محتوى #app (الحاوية المشتركة لكل الشاشات) بارتفاع 150px — شريط الزر العائم يمتد من 84px إلى 123px من أسفل الشاشة، فتُمرَّر آخر البلاطات/البطاقات كاملة فوقه دون تغطية */ #app{padding-bottom:150px} }
       .asst-fab svg{width:19px;height:19px;color:var(--gold-soft)}
@@ -460,6 +460,7 @@
       #splash:not(.hide) ~ .asst-fab{display:none}
       footer.site{border-top:1px solid var(--line);background:var(--surface);padding:20px 0 30px;color:var(--ink-2);font-size:.9rem}
       .foot-in{display:flex;gap:14px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+      footer.site a{display:inline-flex;align-items:center;min-height:44px;padding:6px 2px}
       .crumb{display:flex;gap:7px;align-items:center;font-size:.9rem;color:var(--ink-3);margin-bottom:12px;flex-wrap:wrap}
       .crumb button{background:none;border:0;color:var(--link);font-weight:800;padding:4px 2px;min-height:2.75rem}
       @media (max-width:560px){
@@ -507,6 +508,30 @@
       body{overflow-wrap:break-word}
       .skip-link{position:fixed;top:-60px;inset-inline-start:12px;z-index:100001;background:var(--green-800);color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:800;transition:top .15s}
       .skip-link:focus{top:calc(10px + env(safe-area-inset-top,0px))}
+      /* ULTIMATE-UI: مؤشر تركيز واضح لكل عنصر تفاعلي (لوحة مفاتيح) */
+      button:focus-visible,a:focus-visible,summary:focus-visible,[role="button"]:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--green-600);outline-offset:2px}
+      /* ULTIMATE-UI: وضع الألوان القسرية (Windows HC) — الحالة لا تعتمد على اللون وحده */
+      @media (forced-colors: active){
+        .tab-btn.active,.slot.sel,.role-btn.active,.ob-step.on,.pstep.on,.track-step.on{outline:2px solid Highlight;outline-offset:-2px}
+        .star-pick button.on{color:Highlight}
+        .btn,.card,.cat-card,.quick-tile{border:1px solid ButtonText}
+      }
+      /* ULTIMATE-UI: الشريط العلوي على الموبايل — كان يلتف 4 صفوف (222px ثابتة
+         تلتهم الشاشة أثناء التمرير). الآن صفّان مقصودان: العلامة + أيقونات
+         (إشعارات/صوت/مظهر/سلة بعدّادها) ثم زرّا الحساب بعرض كامل. النصوص
+         الكاملة تبقى في aria-label، والهوية والألوان كما هي. */
+      @media (max-width:640px){
+        .topbar-in{flex-wrap:wrap;row-gap:8px;column-gap:7px;padding-inline:12px}
+        .brand{margin-inline-end:auto;flex:none;gap:6px}
+        .brand-mark{width:34px;height:34px;border-radius:10px}
+        .brand-txt b{white-space:nowrap;font-size:.88rem}
+        #cartBtn,#bellBtn{gap:5px;padding:7px 8px}
+        .top-actions{display:contents}
+        #bellBtn,#soundBtn,#themeBtn,#cartBtn{font-size:0;min-width:44px;min-height:44px;padding:7px 10px;justify-content:center}
+        #soundBtn::before{content:"♪";font-size:1.05rem;line-height:1}
+        #themeBtn::before{content:"◐";font-size:1.05rem;line-height:1}
+        #regBtn,#loginBtn,#mineBtn,#logoutBtn{flex:1 1 40%;min-height:44px;padding-inline:8px;font-size:.92rem}
+      }
     </style>
   </head>
   <body>
@@ -6310,7 +6335,7 @@ function r63PayFieldsHTML(b, prefix){
   var enabled = r63EnabledForBiz(b);
   return R63_METHODS.map(function(m){
     var on = enabled.indexOf(m.code) > -1;
-    var cb = '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="' + prefix + '-en-' + m.code + '"' + (on ? ' checked' : '') + ' onchange="r63OnPayToggle(\'' + prefix + '\',\'' + m.code + '\',this)" style="width:17px;height:17px;accent-color:var(--green-700)" /> ' + m.label + '</label>';
+    var cb = '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="' + prefix + '-en-' + m.code + '"' + (on ? ' checked' : '') + ' onchange="r63OnPayToggle(\'' + prefix + '\',\'' + m.code + '\',this)" style="width:17px;height:17px;accent-color:var(--link)" /> ' + m.label + '</label>';
     if(!m.input) return '<div class="field">' + cb + '<span class="small muted">يُحصَّل كاش عند التسليم — بلا رقم تحويل.</span></div>';
     var val = r63StoredValue(b, m.input);
     var hintShow = (!on && val) ? '' : 'none';
@@ -6351,7 +6376,7 @@ function r63PolicyFieldsHTML(b, prefix){
   var dep = (b && b.depositAmount != null) ? Number(b.depositAmount) : '';
   var h = '<div class="field" style="grid-column:1/-1"><b>سياسة الدفع للحجوزات</b><span class="small muted"> — اختر طريقة الدفع اللي تناسبك للحجوزات (الطلبات بتتدفع كاملة — أونلاين أو كاش عند الاستلام — حسب الطرق المفعّلة فوق).</span></div>';
   R63_PAYMENT_MODES.forEach(function(m){
-    h += '<label class="pay-card" style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="'+prefix+'-paymode" value="'+m.code+'"'+(mode===m.code?' checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700);margin-top:2px" /><span>'+m.label+'<small>'+m.hint+'</small></span></label>';
+    h += '<label class="pay-card" style="display:flex;gap:8px;align-items:flex-start"><input type="radio" name="'+prefix+'-paymode" value="'+m.code+'"'+(mode===m.code?' checked':'')+' style="width:17px;height:17px;accent-color:var(--link);margin-top:2px" /><span>'+m.label+'<small>'+m.hint+'</small></span></label>';
   });
   h += '<div class="field"><label for="'+prefix+'-deposit">مبلغ العربون (جنيه) — إجباري لما تختار الدفع الجزئي</label><input id="'+prefix+'-deposit" type="number" min="10" max="100000" step="1" dir="ltr" value="'+(dep===''?'':dep)+'" placeholder="مثال: 50" />'
     + '<span class="small muted">من 10 لـ 100000 جنيه. العربون بيتدفع أونلاين دايمًا؛ والباقي حسب اختيارك فوق. (حجز القاعة بياخد عربونه من القاعة نفسها، وحجز الطاولة إجماليه هو العربون).</span></div>';
@@ -6783,7 +6808,7 @@ function vendorFieldSettings(b){
     + '<div class="field" style="margin-top:14px"><label>الفترات الزمنية (المفعّلة تظهر للمستخدم، والمعطّلة تظهر «مغلقة»)</label><div class="slot-grid">';
   for(var hr=f.openHour; hr<f.closeHour; hr++){
     var off = f.disabledSlots.indexOf(hr)>-1;
-    h += '<label class="slot '+(off?'off':'avail')+'" style="cursor:pointer"><input type="checkbox" id="fs-slot-'+hr+'" '+(off?'':'checked')+' style="width:17px;height:17px;accent-color:var(--green-700);min-height:0" /> '+fmtHour(hr)+'<small>'+(off?'معطّلة':'مفعّلة')+' — '+egp(slotPrice(f,hr))+'</small></label>';
+    h += '<label class="slot '+(off?'off':'avail')+'" style="cursor:pointer"><input type="checkbox" id="fs-slot-'+hr+'" '+(off?'':'checked')+' style="width:17px;height:17px;accent-color:var(--link);min-height:0" /> '+fmtHour(hr)+'<small>'+(off?'معطّلة':'مفعّلة')+' — '+egp(slotPrice(f,hr))+'</small></label>';
   }
   h += '</div></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveFieldSettings()">حفظ الأسعار والمواعيد</button></div></section>';
@@ -7029,7 +7054,7 @@ function vendorHallSettings(b){
   h += '<section class="card form-card" style="margin-top:14px"><h3 style="margin:0 0 4px">ساعات المعاينة — الأوقات اللي يقدر المستخدم يعاين فيها المكان قبل الحجز</h3>'
     + '<p class="small muted" style="margin:0 0 12px">اختر الأيام والساعات المتاحة للمعاينة. المستخدم سيرى بس هذه الفترات، وكل فترة يحجزها مستخدم تظهر لباقي المستخدمين بعلامة «محجوزة» وماينفعش اختيارها.</p>'
     + '<div class="form-grid">'
-    + '<div class="field"><label>أيام المعاينة</label><div class="slot-grid">' + [6,0,1,2,3,4,5].map(function(d){ var on = vhDays.indexOf(d)>-1; return '<label class="slot '+(on?'avail':'off')+'" style="cursor:pointer"><input type="checkbox" id="vh-day-'+d+'" '+(on?'checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700);min-height:0" /> '+dayNames[d]+'</label>'; }).join('') + '</div></div>'
+    + '<div class="field"><label>أيام المعاينة</label><div class="slot-grid">' + [6,0,1,2,3,4,5].map(function(d){ var on = vhDays.indexOf(d)>-1; return '<label class="slot '+(on?'avail':'off')+'" style="cursor:pointer"><input type="checkbox" id="vh-day-'+d+'" '+(on?'checked':'')+' style="width:17px;height:17px;accent-color:var(--link);min-height:0" /> '+dayNames[d]+'</label>'; }).join('') + '</div></div>'
     + '<div class="field"><label for="vh-from">المعاينة من الساعة</label><select id="vh-from">'+[8,9,10,11,12,13,14,15,16,17,18].map(function(x){ return '<option value="'+x+'"'+(vhFrom===x?' selected':'')+'>'+fmtHour(x)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="vh-to">المعاينة إلى الساعة</label><select id="vh-to">'+[12,13,14,15,16,17,18,19,20,21,22].map(function(x){ return '<option value="'+x+'"'+(vhTo===x?' selected':'')+'>'+fmtHour(x)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="vh-slot">مدة موعد المعاينة</label><select id="vh-slot"><option value="30"'+(vhSlot===30?' selected':'')+'>30 دقيقة</option><option value="60"'+(vhSlot!==30?' selected':'')+'>60 دقيقة</option></select></div>'
@@ -8227,14 +8252,14 @@ function adminMerchants(){
     + '<div class="field"><label for="mf-name">اسم النشاط *</label><input id="mf-name" required placeholder="مثال: محل الهدى للعطارة" /></div>'
     + '<div class="field"><label for="mf-owner">صاحب النشاط * (من دليل المستخدمين)</label><select id="mf-owner">' + mfOwnerOpts + '</select></div>'
     + '<div class="field"><label for="mf-cat">القسم *</label><select id="mf-cat">'+vendorCatOptions('')+'</select>'+classifiedAdHintHTML(false)+'</div>'
-    + '<div class="field"><label for="mf-phone">رقم الهاتف *</label><input id="mf-phone" required placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="mf-phone">رقم الهاتف *</label><input id="mf-phone" type="tel" inputmode="tel" dir="ltr" required placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-area">المنطقة</label><input id="mf-area" placeholder="وسط البلد" value="وسط البلد" /></div>'
     + '<div class="field"><label>موقع النشاط (GPS) *</label><div class="small muted" style="margin-bottom:6px">إحداثيات النشاط إجبارية — رسوم التوصيل تُحسب منها، والعميل يوصله رابط الاتجاهات. حدّدها من GPS أو اكتبها بإيدك من جوجل مابس.</div><div class="form-grid"><div class="field"><label for="mf-lat">خط العرض</label><input id="mf-lat" dir="ltr" inputmode="decimal" placeholder="30.751545" /></div><div class="field"><label for="mf-lng">خط الطول</label><input id="mf-lng" dir="ltr" inputmode="decimal" placeholder="31.457491" /></div></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3GeoFillInputs(\'mf-lat\',\'mf-lng\')">حدّد موقعي الحالي (GPS)</button><a class="btn btn-soft btn-sm" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">اختيار الدبوس من جوجل مابس</a></div></div>'
     + '<div class="field"><label for="mf-bank">رقم الحساب البنكي (اختياري — بيانات الدفع المباشر)</label><input id="mf-bank" dir="ltr" placeholder="رقم الحساب البنكي لصاحب النشاط" /></div>'
     + '<div class="field"><label for="mf-bankname">اسم البنك (اختياري — مع رقم الحساب البنكي)</label><input id="mf-bankname" placeholder="مثال: البنك الأهلي المصري" /></div>'
-    + '<div class="field"><label for="mf-vodafone">فودافون كاش (اختياري)</label><input id="mf-vodafone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="mf-etisalat">اتصالات كاش (اختياري)</label><input id="mf-etisalat" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="mf-orange">أورنج كاش (اختياري)</label><input id="mf-orange" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="mf-vodafone">فودافون كاش (اختياري)</label><input id="mf-vodafone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="mf-etisalat">اتصالات كاش (اختياري)</label><input id="mf-etisalat" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="mf-orange">أورنج كاش (اختياري)</label><input id="mf-orange" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="mf-instapay">إنستا باي (اختياري)</label><input id="mf-instapay" dir="ltr" placeholder="رقم إنستا باي" /></div>'
     + '<div class="field"><label for="mf-desc">وصف النشاط (اختياري)</label><input id="mf-desc" placeholder="وصف قصير يظهر للمستخدمين" /></div>'
     + '<div class="field"><label for="mf-hours">ساعات العمل (اختياري)</label><input id="mf-hours" placeholder="مثال: 9 صباحًا – 11 مساءً" /></div>'
@@ -8917,14 +8942,14 @@ function adminLoyalty(){
   var L = loyaltySettings();
   var h = '<section class="card form-card" style="max-width:760px"><h3 style="margin:0 0 4px">النقاط والمكافآت — مخفية دلوقتي <span class="pill pill-off">لا يراها أحد</span></h3>'
     + '<p class="small muted" style="margin:0 0 12px">برنامج النقاط والمكافآت مخفي تمام عن كل الأدوار (مستخدم، صاحب نشاط، موظف) ولا يظهر في أي شاشة. البيانات ومنطق النقاط ما زالا موجودين في النظام — من هنا بس (مالك المنصة) تقدر تظهره بعدين للي تختاره، وتحديد قيمة النقاط والمكافآت المتاحة وشروط الاستبدال.</p>'
-    + '<div class="field"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="loy-visible" '+(L.visible?'checked':'')+' style="width:18px;height:18px;accent-color:var(--green-700)" /> إظهار برنامج النقاط والمكافآت للمستخدمين</label></div>'
+    + '<div class="field"><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="loy-visible" '+(L.visible?'checked':'')+' style="width:18px;height:18px;accent-color:var(--link)" /> إظهار برنامج النقاط والمكافآت للمستخدمين</label></div>'
     + '<div class="field" style="margin-top:10px"><label>لمن يُظهر؟</label><div class="radio-cards">'
     + '<label class="radio-card"><input type="radio" name="loy-aud" value="all"'+(L.audience==='all'?' checked':'')+' /> كل المستخدمين</label>'
     + '<label class="radio-card"><input type="radio" name="loy-aud" value="specific"'+(L.audience==='specific'?' checked':'')+' /> مستخدمين محددون (أدناه)</label>'
     + '<label class="radio-card"><input type="radio" name="loy-aud" value="none"'+(L.audience==='none'?' checked':'')+' /> لا أحد (مخفي)</label>'
     + '</div></div>'
     + '<div class="field" style="margin-top:10px"><label>مستخدمين محددون (عند اختيار «مستخدمين محددون»)</label><div class="grid" style="gap:6px">'
-    + S.customers.map(function(cu){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="loy-cust" value="'+cu.id+'"'+((L.audienceIds||[]).indexOf(cu.id)>-1?' checked':'')+' style="width:17px;height:17px;accent-color:var(--green-700)" /> '+esc(cu.name)+' — '+ltr(cu.phone)+'</label>'; }).join('')
+    + S.customers.map(function(cu){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" class="loy-cust" value="'+cu.id+'"'+((L.audienceIds||[]).indexOf(cu.id)>-1?' checked':'')+' style="width:17px;height:17px;accent-color:var(--link)" /> '+esc(cu.name)+' — '+ltr(cu.phone)+'</label>'; }).join('')
     + '</div></div>'
     + '<div class="form-grid" style="margin-top:12px">'
     + '<div class="field"><label for="loy-earn">نقاط مكتسبة عن كل 100 ج.م مدفوعة</label><input id="loy-earn" type="number" min="0" step="1" value="'+(L.earnPer100||10)+'" /></div>'
@@ -11692,7 +11717,7 @@ function adminRoles(){
             var on = r.perms[d[0]] && r.perms[d[0]][k[0]];
             var inert = permCellInert(d[0], k[0]);
             var cpOff = inert && !on;
-            return '<td style="padding:10px"><input type="checkbox" '+(on?'checked':'')+(cpOff?' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"':(inert?' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"':''))+' onchange="setPerm(\''+r.id+'\',\''+d[0]+'\',\''+k[0]+'\',this.checked)" style="width:22px;height:22px;accent-color:var(--green-700);min-height:0;cursor:pointer" aria-label="'+d[1]+' — '+k[1]+'" /></td>';
+            return '<td style="padding:10px"><input type="checkbox" '+(on?'checked':'')+(cpOff?' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"':(inert?' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"':''))+' onchange="setPerm(\''+r.id+'\',\''+d[0]+'\',\''+k[0]+'\',this.checked)" style="width:22px;height:22px;accent-color:var(--link);min-height:0;cursor:pointer" aria-label="'+d[1]+' — '+k[1]+'" /></td>';
           }).join('')+'</tr>';
         }).join('')
       + '</tbody></table></div></section>';
@@ -11700,7 +11725,7 @@ function adminRoles(){
   h += '<div class="sec-head"><h2>ما يراه صاحب النشاط في لوحته</h2><span class="demo-badge">تحكم المالك — يُطبَّق على طول</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 12px">حدّد التبويبات التي تظهر لصاحب النشاط في لوحته — التبويب غير المفعّل <b>لا يظهر أصلًا</b> في لوحته وماينفعش الوصول إليه حتى بالتعيين المباشر. التغيير يُحفظ ويُطبَّق على طول.</p>'
     + '<div class="grid" style="gap:6px">'
-    + [['products','المنتجات'],['orders','الطلبات'],['bookings','الحجوزات (ملاعب/أماكن ألعاب/طاولات)'],['payments','مدفوعات نشاطي والتسويات'],['field','أسعار ومواعيد الملعب / مكان الألعاب'],['hall','أسعار القاعة وساعات المعاينة'],['doctor','مواعيدي وحجوزات المرضى'],['rx','طلبات الأدوية والروشتات'],['jobs','وظائفي والتقديمات'],['svc','حجوزات الخدمات الواردة'],['sub','الاشتراك الشهري'],['paydetails','بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" '+(vendorVis(v[0])?'checked':'')+' onchange="setVendorVis(\''+v[0]+'\',this.checked)" style="width:17px;height:17px;accent-color:var(--green-700)" /> '+v[1]+'</label>'; }).join('')
+    + [['products','المنتجات'],['orders','الطلبات'],['bookings','الحجوزات (ملاعب/أماكن ألعاب/طاولات)'],['payments','مدفوعات نشاطي والتسويات'],['field','أسعار ومواعيد الملعب / مكان الألعاب'],['hall','أسعار القاعة وساعات المعاينة'],['doctor','مواعيدي وحجوزات المرضى'],['rx','طلبات الأدوية والروشتات'],['jobs','وظائفي والتقديمات'],['svc','حجوزات الخدمات الواردة'],['sub','الاشتراك الشهري'],['paydetails','بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" '+(vendorVis(v[0])?'checked':'')+' onchange="setVendorVis(\''+v[0]+'\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> '+v[1]+'</label>'; }).join('')
     + '</div></section>';
   h += '<div class="sec-head"><h2>الأقسام (إدارات الشركة)</h2><span class="demo-badge">أقسام — تُدار من المالك</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 10px">أضف قسمًا أو أعد تسميته أو احذفه — ماينفعش مسح قسم ما زال موظفون منسوبين إليه. تُستخدم الأقسام في سجل كل موظف وفي تحديد مديره المباشر.</p>'
@@ -13617,7 +13642,7 @@ function openApply(jobId){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>التقديم على: '+esc(j.title)+'</h3>'
     + '<p class="muted small" style="margin-top:0">'+esc(j.employer)+' — '+esc(j.area)+' — الراتب '+esc(j.salaryText || (j.salary!=null ? egp(j.salary) : '—'))+'</p>'
     + '<div class="form-grid"><div class="field"><label for="ap-name">الاسم بالكامل *</label><input id="ap-name" placeholder="اسم المتقدم" /></div>'
-    + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="ap-phone">رقم الهاتف *</label><input id="ap-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="ap-cvfile">رفع السيرة الذاتية (ملف من جهازك — PDF أو صورة، حتى 2 م.ب.)</label><input id="ap-cvfile" type="file" accept=".pdf,.doc,.docx,image/*" onchange="w8ReadCvFile(this)" /><span id="ap-cvname-display" class="small muted"></span></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="ap-summary">أو ملخص خبراتك (بدل من الملف)</label><textarea id="ap-summary" rows="3" placeholder="اكتب ملخص خبراتك ومهاراتك…"></textarea></div>'
     + '<p class="small muted">يُرفَع ملف السيرة الذاتية نفسه إلى المنصة ويراه صاحب العمل ويفتحه — مش بنقبل اسم ملف من غير الملف نفسه.</p>'
@@ -14078,8 +14103,8 @@ function bizExtraHTML(b){
     REVSTARS = 5;
     h += '<section class="card form-card" style="margin-top:12px"><h3 style="margin:0 0 6px">قيّم تجربتك مع «'+esc(b.name)+'»</h3>'
       + '<p class="small muted" style="margin:0 0 8px">عندك عملية مكتملة مع هذا النشاط داخل التطبيق — تقييمك هيظهر هنا وسيؤثر في متوسط تقييم النشاط على طول.</p>'
-      + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rev-stars">'
-      + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=5?'on':'')+'" onclick="REVSTARS='+n+';paintRevStars()" aria-label="'+n+' نجوم">★</button>'; }).join('')
+      + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rev-stars" role="group" aria-label="تقييمك بالنجوم">'
+      + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=5?'on':'')+'" onclick="REVSTARS='+n+';paintRevStars()" aria-label="'+n+' نجوم" aria-pressed="'+(n<=5)+'">★</button>'; }).join('')
       + '</span></div>'
       + '<div class="field" style="margin-top:8px"><label for="rev-comment">تعليقك</label><textarea id="rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitReview(\''+b.id+'\')">نشر التقييم</button>'
@@ -14179,7 +14204,7 @@ function hallQuote(bizId){
 function paintRevStars(){
   var z = document.getElementById('rev-stars'); if(!z) return;
   var btns = z.querySelectorAll('button');
-  btns.forEach(function(btn, i){ btn.className = (i < REVSTARS) ? 'on' : ''; });
+  btns.forEach(function(btn, i){ btn.className = (i < REVSTARS) ? 'on' : ''; btn.setAttribute('aria-pressed', i < REVSTARS ? 'true' : 'false'); });
 }
 function submitReview(bizId){
   var b = bizOf(bizId); if(!b) return;
@@ -14305,7 +14330,7 @@ function renderLoyaltyTab(){
   var h = '<div class="notice notice-gold" style="margin-bottom:14px">'+icon('star')+'<span><b>برنامج ولاء:</b> تكسب <b>'+loyaltySettings().earnPer100+' نقاط عن كل 100 ج.م</b> تدفعها فعلًا داخل التطبيق (طلبات وحجوزات مدفوعة). المستويات: برونزي أقل من 500 نقطة — فضي من 500 — ذهبي من 1500. الاستبدال: <b>كل 100 نقطة = '+loyaltySettings().redeemRate+' ج.م</b> رصيدًا ترويجيًا في محفظتك، بحد أدنى '+loyaltySettings().redeemMin+' نقطة للاستبدال.</span></div>'
     + '<div class="grid wallet-grid">'
     + '<div class="card wallet-card"><span class="muted small">رصيد نقاطي الحالي</span><span class="amt" style="color:var(--info)">'+fmt(w.points)+' نقطة</span><span class="small muted">تُضاف لوحده عند إتمام أي دفع</span></div>'
-    + '<div class="card wallet-card"><span class="muted small">مستواي</span><span class="amt" style="color:var(--gold)">'+lvl.name+'</span><span class="small muted">'+(lvl.next ? 'باقي '+(fmt(lvl.next - w.points))+' نقطة للمستوى التالي' : 'أعلى مستوى — شكرًا لولائك')+'</span></div>'
+    + '<div class="card wallet-card"><span class="muted small">مستواي</span><span class="amt" style="color:var(--gold-text)">'+lvl.name+'</span><span class="small muted">'+(lvl.next ? 'باقي '+(fmt(lvl.next - w.points))+' نقطة للمستوى التالي' : 'أعلى مستوى — شكرًا لولائك')+'</span></div>'
     + '<div class="card wallet-card"><span class="muted small">قيمة الاستبدال الحالية</span><span class="amt price">'+egp(Math.floor(w.points/100)*loyaltySettings().redeemRate)+'</span><span class="small muted">رصيد ترويجي عند الاستبدال الآن</span></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="redeemPoints()" '+(w.points<loyaltySettings().redeemMin ? 'disabled title="الحد الأدنى للاستبدال '+loyaltySettings().redeemMin+' نقطة"' : '')+'>استبدال نقاطي بخصم (100 نقطة = '+loyaltySettings().redeemRate+' ج.م)</button></div>';
@@ -14548,7 +14573,7 @@ function vendorDoctorTab(b){
       + '<div class="slot-grid">'
       + d.slots.map(function(s, i){
           var _f = (s.from!==undefined ? s.from : s.h), _t = (s.to!==undefined ? s.to : _f+1);
-          return '<label class="slot '+(s.on?'avail':'off')+'" style="cursor:pointer"><input type="checkbox" '+(s.on?'checked':'')+' onchange="toggleDocSlot(\''+d.id+'\','+i+',this.checked)" style="width:17px;height:17px;accent-color:var(--green-700);min-height:0" /> من '+fmtHour(_f)+' إلى '+fmtHour(_t)+'<small>'+(s.on?'مفعّلة':'معطّلة')+'</small></label>';
+          return '<label class="slot '+(s.on?'avail':'off')+'" style="cursor:pointer"><input type="checkbox" '+(s.on?'checked':'')+' onchange="toggleDocSlot(\''+d.id+'\','+i+',this.checked)" style="width:17px;height:17px;accent-color:var(--link);min-height:0" /> من '+fmtHour(_f)+' إلى '+fmtHour(_t)+'<small>'+(s.on?'مفعّلة':'معطّلة')+'</small></label>';
         }).join('')
       + '</div>';
     h += '</section>';
@@ -17284,7 +17309,7 @@ function openAddressForm(editId){
     + '<div class="field"><label for="af-building">رقم العقار</label><input id="af-building" placeholder="مثال: 12" value="'+(a?esc(a.building||''):'')+'" /></div>'
     + '<div class="field"><label for="af-floor">الدور</label><input id="af-floor" placeholder="مثال: 2" value="'+(a?esc(a.floor||''):'')+'" /></div>'
     + '<div class="field"><label for="af-apt">الشقة</label><input id="af-apt" placeholder="مثال: 5" value="'+(a?esc(a.apt||''):'')+'" /></div>'
-    + '<div class="field"><label for="af-phone">هاتف التواصل *</label><input id="af-phone" placeholder="01xxxxxxxxx" value="'+(a?esc(a.phone):'')+'" /></div>'
+    + '<div class="field"><label for="af-phone">هاتف التواصل *</label><input id="af-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" value="'+(a?esc(a.phone):'')+'" /></div>'
     + '<div class="field"><label for="af-def"><input type="checkbox" id="af-def"'+((a&&a.isDefault)||(!a&&!(S.addresses||[]).length)?' checked':'')+' /> جعله العنوان الافتراضي</label></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveAddressForm(\''+(a?a.id:'')+'\')">حفظ العنوان</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
@@ -17945,13 +17970,13 @@ function emptyState(text, btnLabel, js){
 }
 function nextStepLine(kind){
   var map = {
-    booking:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ تابع حجزك من «حجوزاتي» في «حسابي»، وتقدر تلغي وفق السياسة قبل ساعتين من الموعد — وستصلك حالة الحجز فور أي تغيير.</p>',
-    table:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ احضر في موعدك وأخبر الاستقبال برقم الحجز — وتابع حالة حجزك من «حجوزاتي» في «حسابي».</p>',
-    svc:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ سيتواصل معك النشاط لتأكيد التفاصيل — وتابع حالة الحجز من «حجوزاتي» في «حسابي».</p>',
-    med:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ احضر قبل موعدك بعشر دقائق ومعك بطاقتك — وتابع موعدك من «حجوزاتي» في «حسابي».</p>',
-    rx:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ ستجهّز الصيدلية طلبك ويخرج للتوصيل فور الدفع — وتابع حالته من «طلباتي من الصيدليات» في «حسابي».</p>',
-    sub:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ اشتراكك مفعّل الآن بالكامل — تابع حالة اشتراكك وموعد الاستحقاق القادم من تبويب «الاشتراك الشهري» في لوحة نشاطك.</p>',
-    order:'<p class="small" style="margin:10px 0 0;color:var(--green-700);font-weight:700">ماذا بعد؟ تابع حالة طلبك لحظة بلحظة من «تتبع طلباتي» في «حسابي» — وسيصلك إشعار عند كل تغيير.</p>'
+    booking:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ تابع حجزك من «حجوزاتي» في «حسابي»، وتقدر تلغي وفق السياسة قبل ساعتين من الموعد — وستصلك حالة الحجز فور أي تغيير.</p>',
+    table:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ احضر في موعدك وأخبر الاستقبال برقم الحجز — وتابع حالة حجزك من «حجوزاتي» في «حسابي».</p>',
+    svc:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ سيتواصل معك النشاط لتأكيد التفاصيل — وتابع حالة الحجز من «حجوزاتي» في «حسابي».</p>',
+    med:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ احضر قبل موعدك بعشر دقائق ومعك بطاقتك — وتابع موعدك من «حجوزاتي» في «حسابي».</p>',
+    rx:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ ستجهّز الصيدلية طلبك ويخرج للتوصيل فور الدفع — وتابع حالته من «طلباتي من الصيدليات» في «حسابي».</p>',
+    sub:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ اشتراكك مفعّل الآن بالكامل — تابع حالة اشتراكك وموعد الاستحقاق القادم من تبويب «الاشتراك الشهري» في لوحة نشاطك.</p>',
+    order:'<p class="small" style="margin:10px 0 0;color:var(--link);font-weight:700">ماذا بعد؟ تابع حالة طلبك لحظة بلحظة من «تتبع طلباتي» في «حسابي» — وسيصلك إشعار عند كل تغيير.</p>'
   };
   return map[kind] || map.order;
 }
@@ -20088,7 +20113,7 @@ function renderOnboarding(){
           ? '<div class="field"><label for="ob-cat">القسم — حدّده مالك المنصة عند منحك صلاحية النشر</label><input id="ob-cat" type="hidden" value="'+esc(obLockCat)+'" /><div class="notice notice-gold" style="margin:0">'+icon('check')+'<span>قسمك المحدد: <b>'+esc(catOf(obLockCat) ? catOf(obLockCat).name : obLockCat)+'</b> — صلاحية النشر الممنوحة لك خاصة بهذا القسم بس، ونشاطك ومنتجاتك هتظهر فيه. لتغيير القسم تواصل مع إدارة المنصة.</span></div></div>'
           : '<div class="field"><label for="ob-cat">القسم *</label><select id="ob-cat" onchange="OB.d.cat=this.value;obCarsKindToggle(this.value)">'+vendorCatOptions(OB.d.cat||'')+'</select>'+classifiedAdHintHTML(true)+'</div>')
       + (function(){ var _cc = (S.cats||[]).filter(function(c){ return c.slug==='cars'; })[0]; var _isCars = !!_cc && OB.d.cat===_cc.id; return '<div class="field" id="ob-carskind-wrap" style="'+(_isCars ? '' : 'display:none')+'"><label for="ob-carskind">نوع نشاط السيارات *</label><select id="ob-carskind">'+obCarsKindOptions(OB.d.carskind || 'used')+'</select><span class="small muted">مستعملة وجديدة وورشة: العميل بيتواصل معاك على طول بلا دفع جوه التطبيق (تحت اشتراكك)؛ التأجير: حجز باليوم والعميل بيدفع بطرق الدفع بتاعتك.</span></div>'; })()
-      + '<div class="field"><label for="ob-phone">رقم الهاتف *</label><input id="ob-phone" value="'+esc(OB.d.phone)+'" placeholder="01xxxxxxxxx" /></div>'
+      + '<div class="field"><label for="ob-phone">رقم الهاتف *</label><input id="ob-phone" type="tel" inputmode="tel" dir="ltr" value="'+esc(OB.d.phone)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-area">العنوان / المنطقة *</label><input id="ob-area" value="'+esc(OB.d.area)+'" placeholder="مثال: وسط البلد — شارع النصر" /></div>'
       + '<div class="field"><label for="ob-hours">مواعيد العمل</label><input id="ob-hours" value="'+esc(OB.d.hours)+'" /></div>'
       + '<div class="field"><label>موقع النشاط (GPS)</label><div class="small muted" style="margin-bottom:6px">حدّد موقع نشاطك الحقيقي حتى يظهر في جوجل مابس، وحتى يصلك أقرب مسؤول توصيل عند الطلبات الأونلاين. الإحداثيات تُحفظ مع بيانات النشاط بس. تقدر تحددها من GPS أو تكتبها يدوي — مثلًا من جوجل مابس: اضغط مطولًا على مكان نشاطك وانسخ الرقمين.</div><div id="ob-geo-status">' + obGeoStatusHTML() + '</div><div class="form-grid" style="margin-top:8px"><div class="field"><label for="ob-lat">خط العرض</label><input id="ob-lat" dir="ltr" inputmode="decimal" value="'+(typeof OB.d.lat === 'number' ? OB.d.lat : '')+'" placeholder="30.751545" /></div><div class="field"><label for="ob-lng">خط الطول</label><input id="ob-lng" dir="ltr" inputmode="decimal" value="'+(typeof OB.d.lng === 'number' ? OB.d.lng : '')+'" placeholder="31.457491" /></div></div><div id="ob-geo-err" class="small" style="color:var(--red,#b3261e);min-height:1.2em"></div><div class="form-actions" style="margin-top:6px"><button type="button" class="btn btn-gold btn-sm" onclick="w3VendorGeoCapture()">تحديد موقعي الحالي (GPS)</button><button type="button" class="btn btn-soft btn-sm" onclick="obApplyManualGeo()">حفظ الإحداثيات يدوي</button></div></div>'
@@ -20124,7 +20149,7 @@ function renderOnboarding(){
       + '<div class="form-grid">'
       + '<div class="field"><label for="ob-bank">رقم الحساب البنكي</label><input id="ob-bank" dir="ltr" value="'+esc(OB.d.bank)+'" placeholder="رقم الحساب" /></div>'
       + '<div class="field"><label for="ob-wallet-type">نوع المحفظة</label><select id="ob-wallet-type"><option value="vodafone"'+(OB.d.wType==='vodafone' ? ' selected' : '')+'>فودافون كاش</option><option value="etisalat"'+(OB.d.wType==='etisalat' ? ' selected' : '')+'>اتصالات كاش</option><option value="orange"'+(OB.d.wType==='orange' ? ' selected' : '')+'>أورانج كاش</option></select></div>'
-      + '<div class="field"><label for="ob-wallet">رقم المحفظة</label><input id="ob-wallet" dir="ltr" value="'+esc(OB.d.wallet)+'" placeholder="01xxxxxxxxx" /></div>'
+      + '<div class="field"><label for="ob-wallet">رقم المحفظة</label><input id="ob-wallet" type="tel" inputmode="tel" dir="ltr" value="'+esc(OB.d.wallet)+'" placeholder="01xxxxxxxxx" /></div>'
       + '<div class="field"><label for="ob-instapay">رقم / عنوان إنستا باي</label><input id="ob-instapay" dir="ltr" value="'+esc(OB.d.insta)+'" placeholder="إنستا باي" /></div>'
       + '</div>'
       + '<div class="form-actions" style="margin-top:16px"><button class="btn btn-ghost" onclick="OB.step=2;render()">السابق</button><button class="btn btn-gold" id="ob-finish-btn" onclick="finishOnboarding()">إنهاء — إنشاء نشاطي</button></div></section>';
@@ -20293,7 +20318,7 @@ function regStep2HTML(){
   var a = S.account || {};
   return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
     + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك. لم يصلك؟ تحقّق من مجلد الرسائل غير المرغوب فيها (Spam)، أو اضغط «إعادة إرسال الكود».</p>'
-    + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" required aria-describedby="rg-code-err" dir="ltr" inputmode="numeric" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /><div class="field-err" id="rg-code-err"></div></div>'
+    + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" required aria-describedby="rg-code-err" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /><div class="field-err" id="rg-code-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="verifyRegCode()">تفعيل حسابي</button><button class="btn btn-soft" onclick="resendRegCode()">إعادة إرسال الكود</button><button class="btn btn-ghost" onclick="openRegister(\'\',true)">تعديل الاسم/الإيميل</button></div>';
 }
 /* R35: the live sendRegCode / verifyRegCode are the server-based
@@ -22051,7 +22076,7 @@ function openLogin(){
      والرقم السري، والتطبيق يعرف من الحساب نفسه أن صاحبه من الفريق. */
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تسجيل الدخول</h3>'
     + '<p class="small muted" style="margin-top:0">ادخل بإيميلك أو رقم موبايلك والرقم السري — نفس الدخول للجميع: أعضاء فريق المنصة يدخلون من هنا أيضًا بإيميلهم أو رقم موبايلهم.</p>'
-    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" required aria-describedby="lg-email-err" type="text" dir="ltr" placeholder="name@mail.com أو 01xxxxxxxxx" autocomplete="username" /><div class="field-err" id="lg-email-err"></div></div>'
+    + '<div class="field"><label for="lg-email">الإيميل أو رقم الموبايل *</label><input id="lg-email" required aria-describedby="lg-email-err" type="text" dir="ltr" placeholder="name@mail.com / 01xxxxxxxxx" autocomplete="username" /><div class="field-err" id="lg-email-err"></div></div>'
     + '<div class="field" style="margin-top:10px"><label for="lg-pass">الرقم السري *</label><input id="lg-pass" required aria-describedby="lg-pass-err" type="password" dir="ltr" autocomplete="current-password" /><div class="field-err" id="lg-pass-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitLogin()">دخول</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>'
     + '<p class="small" style="margin:12px 0 0">لسه معندكش حساب؟ <button class="btn btn-soft btn-sm" onclick="openRegister(\'\',true)">تسجيل حساب جديد</button></p>');
@@ -24257,7 +24282,7 @@ function renderCourierSetup(){
     + '<div class="notice notice-red" style="margin-bottom:14px">'+icon('pin')+'<span><b>تنبيه مهم قبل ما تبدأ:</b> لازم الموقع (GPS) يفضل <b>شغّال معاك طول الوقت</b> وانت شغّال توصيل — عشان لما حد يطلب أونلاين، صاحب النشاط يقدر يشوف مين أقرب واحد ليه ويبعت له الطلب. لو الموقع مقفول مش هتظهر في قائمة الأقرب ومش هتوصلك طلبات.</span></div>'
     + '<section class="card form-card"><div class="form-grid">'
     + '<div class="field"><label for="cs-name">الاسم بالكامل *</label><input id="cs-name" value="'+esc(cu.name||'')+'" /></div>'
-    + '<div class="field"><label for="cs-phone">رقم الهاتف *</label><input id="cs-phone" value="'+esc(cu.phone||'')+'" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="cs-phone">رقم الهاتف *</label><input id="cs-phone" type="tel" inputmode="tel" dir="ltr" value="'+esc(cu.phone||'')+'" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="cs-vehicle">وسيلة التوصيل *</label><select id="cs-vehicle"><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>توكتوك</option><option>سيرًا على الأقدام</option></select></div>'
     + '<div class="field"><label for="cs-idno">رقم البطاقة (عند الحاجة)</label><input id="cs-idno" dir="ltr" placeholder="اختياري في النموذج" /></div>'
     + '<div class="field"><label for="cs-company">تبع شركة ولا حر؟ *</label><select id="cs-company">' + w8CompanyOptions('') + '</select><span class="small muted">اختر شركة التوصيل التي تنتمي إليها، أو «حر» إن كنت تعمل لحسابك.</span></div>'
@@ -24268,7 +24293,7 @@ function renderCourierSetup(){
     + '<div class="field" style="margin-top:8px"><label>أماكن معروفة (اضغط لإضافة)</label><div class="chip-row" style="gap:10px">'
     + ((typeof W3!=='undefined' && W3 && W3.fees && W3.fees.length ? W3.fees : (S.zones||[]).map(function(z){ return {placeName:z.name}; }))||[]).map(function(f){ var nm = f.placeName||f.name||''; return '<button type="button" class="btn btn-soft btn-sm" onclick="w3CoverageAddChip(\''+escJs(nm)+'\')">'+esc(nm)+'</button>'; }).join('')
     + '</div></div>'
-    + '<div class="field" style="margin-top:12px"><label style="display:flex;gap:8px;align-items:flex-start"><input id="cs-loc" type="checkbox" style="margin-top:4px;width:18px;height:18px;accent-color:var(--green-700)" /><span><b>أكّدت التنبيه:</b> فاهم إن الموقع (GPS) لازم يفضل شغّال معايا طول فترة عملي، عشان أظهر عند أصحاب الأنشطة كأقرب مسؤول توصيل لما ييجي طلب أونلاين. *</span></label></div>'
+    + '<div class="field" style="margin-top:12px"><label style="display:flex;gap:8px;align-items:flex-start"><input id="cs-loc" type="checkbox" style="margin-top:4px;width:18px;height:18px;accent-color:var(--link)" /><span><b>أكّدت التنبيه:</b> فاهم إن الموقع (GPS) لازم يفضل شغّال معايا طول فترة عملي، عشان أظهر عند أصحاب الأنشطة كأقرب مسؤول توصيل لما ييجي طلب أونلاين. *</span></label></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="saveCourierSetup()">حفظ البيانات وفتح مهام التوصيل</button></div></section>';
   return h;
 }
@@ -24489,7 +24514,7 @@ function jobsExtraHTML(){
       + '<div class="field"><label for="js-name">الاسم بالكامل *</label><input id="js-name" placeholder="اسمك" /></div>'
       + '<div class="field"><label for="js-spec">التخصص / المهنة *</label><input id="js-spec" placeholder="مثال: محاسبة، مبيعات، سواقة، نجارة…" /></div>'
       + '<div class="field"><label for="js-area">المنطقة</label><input id="js-area" placeholder="مثال: ديرب نجم" value="ديرب نجم" /></div>'
-      + '<div class="field"><label for="js-phone">رقم الموبايل للتواصل *</label><input id="js-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+      + '<div class="field"><label for="js-phone">رقم الموبايل للتواصل *</label><input id="js-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
       + '</div><div class="field" style="margin-top:10px"><label for="js-note">نبذة عن خبرتك</label><textarea id="js-note" rows="2" placeholder="سنوات الخبرة، مهاراتك، نوع العمل اللي بتدور عليه…"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-gold" onclick="submitJobSeeker()">نشر بياناتي في «عاوز وظيفة»</button></div></section>';
     var seekers = S.jobSeekers || [];
@@ -24755,7 +24780,7 @@ function w8ViewingSlots(bizId){
     box.innerHTML = slots.map(function(s){
       var booked = bookedSet[s] === true;
       if(booked) return '<label class="slot off" style="cursor:not-allowed;opacity:.65"><input type="radio" disabled style="width:17px;height:17px;min-height:0" /> '+fmtHour(parseInt(s.split(':')[0],10))+((s.split(':')[1] !== '00') ? ':'+s.split(':')[1] : '')+'<small>محجوزة</small></label>';
-      return '<label class="slot avail" style="cursor:pointer"><input type="radio" name="evt-vslot-'+bizId+'" value="'+s+'" onchange="window.__w8vslot=\''+s+'\';var _b=document.getElementById(\'evt-vsend-'+bizId+'\');if(_b)_b.disabled=false;" style="width:17px;height:17px;accent-color:var(--green-700);min-height:0" /> '+fmtHour(parseInt(s.split(':')[0],10))+((s.split(':')[1] !== '00') ? ':'+s.split(':')[1] : '')+'<small>متاحة</small></label>';
+      return '<label class="slot avail" style="cursor:pointer"><input type="radio" name="evt-vslot-'+bizId+'" value="'+s+'" onchange="window.__w8vslot=\''+s+'\';var _b=document.getElementById(\'evt-vsend-'+bizId+'\');if(_b)_b.disabled=false;" style="width:17px;height:17px;accent-color:var(--link);min-height:0" /> '+fmtHour(parseInt(s.split(':')[0],10))+((s.split(':')[1] !== '00') ? ':'+s.split(':')[1] : '')+'<small>متاحة</small></label>';
     }).join('');
   }).catch(function(e){ box.innerHTML = '<div class="notice notice-red">'+icon('info')+'<span>ماقدرناش نحمّل الفترات المتاحة — أعد المحاولة بعد لحظات.</span></div>'; });
 }
@@ -25122,7 +25147,7 @@ function carsExtraHTML(){
     + '<div class="field"><label for="car-area">المنطقة المستهدفة</label><select id="car-area">'+(S.adAreas && S.adAreas.length ? S.adAreas : AD_TARGET_AREAS).map(function(a){ return '<option'+(a==='الكل'?' selected':'')+'>'+esc(a)+'</option>'; }).join('')+'</select></div>'
     + '<div class="field"><label for="car-price">السعر (ج.م) *</label><input id="car-price" type="number" min="1" placeholder="500000" /></div>'
     + '<div class="field"><label for="car-feat">المميزات</label><input id="car-feat" placeholder="مثال: أوتوماتيك، تكييف، فحص كامل" /></div>'
-    + '<div class="field"><label for="car-contact">رقم التواصل *</label><input id="car-contact" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="car-contact">رقم التواصل *</label><input id="car-contact" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '</div><div class="field" style="margin-top:10px"><label for="car-desc">الوصف</label><textarea id="car-desc" rows="2" placeholder="حالة العربية، العداد، الأوراق…"></textarea></div>'
     + '<div class="field" style="margin-top:10px"><label>صورة السيارة (اختياري — نفس آلية صور المنتجات: ارفع من جهازك)</label>'+(typeof imgUploadHTML==='function' ? imgUploadHTML('car', '') : '')+'</div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="submitCarListing()">إرسال إعلان السيارة للمراجعة</button></div></section>'
@@ -28913,7 +28938,7 @@ var OA_REVSTARS = 5;
 function paintOaRevStars(){
   var z = document.getElementById('oa-rev-stars'); if(!z) return;
   var btns = z.querySelectorAll('button');
-  btns.forEach(function(btn, i){ btn.className = (i < OA_REVSTARS) ? 'on' : ''; });
+  btns.forEach(function(btn, i){ btn.className = (i < OA_REVSTARS) ? 'on' : ''; btn.setAttribute('aria-pressed', i < OA_REVSTARS ? 'true' : 'false'); });
 }
 function openCourierReview(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
@@ -28921,8 +28946,8 @@ function openCourierReview(localId){
   OA_REVSTARS = 5;
   openModal('<h3>قيّم المندوب</h3>'
     + '<p class="muted">قيّم تجربة التوصيل لطلبك المفتوح من «'+esc(o.shopName||'')+'».</p>'
-    + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="oa-rev-stars">'
-    + [1,2,3,4,5].map(function(n){ return '<button type="button" class="on" onclick="OA_REVSTARS='+n+';paintOaRevStars()" aria-label="'+n+' نجوم">★</button>'; }).join('')
+    + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="oa-rev-stars" role="group" aria-label="تقييمك بالنجوم">'
+    + [1,2,3,4,5].map(function(n){ return '<button type="button" class="on" onclick="OA_REVSTARS='+n+';paintOaRevStars()" aria-label="'+n+' نجوم" aria-pressed="true">★</button>'; }).join('')
     + '</span></div>'
     + '<div class="field"><label for="oa-rev-comment">تعليقك</label><textarea id="oa-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="submitCourierReview(\''+o.id+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
@@ -28936,7 +28961,7 @@ function openCourierReview(localId){
 var RP_REVSTARS = 5;
 function paintRpRevStars(){
   var z = document.getElementById('rp-rev-stars'); if(!z) return;
-  z.querySelectorAll('button').forEach(function(btn, i){ btn.className = (i < RP_REVSTARS) ? 'on' : ''; });
+  z.querySelectorAll('button').forEach(function(btn, i){ btn.className = (i < RP_REVSTARS) ? 'on' : ''; btn.setAttribute('aria-pressed', i < RP_REVSTARS ? 'true' : 'false'); });
 }
 function openOrderReviewPrompt(localId){
   var o = null; S.orders.forEach(function(x){ if(x.id===localId) o=x; });
@@ -28949,8 +28974,8 @@ function openOrderReviewPrompt(localId){
     RP_REVSTARS = pr.currentStars || 5;
     openModal('<h3>قيّم النشاط</h3>'
       + '<p class="muted">وصل طلبك من «'+esc(pr.vendorName || (bizOf(o.biz)||{}).name || '')+'» — قيّم تجربتك بالنجوم.</p>'
-      + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rp-rev-stars">'
-      + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=RP_REVSTARS?'on':'')+'" onclick="RP_REVSTARS='+n+';paintRpRevStars()" aria-label="'+n+' نجوم">★</button>'; }).join('')
+      + '<div class="field"><label>تقييمك بالنجوم</label><span class="star-pick" id="rp-rev-stars" role="group" aria-label="تقييمك بالنجوم">'
+      + [1,2,3,4,5].map(function(n){ return '<button type="button" class="'+(n<=RP_REVSTARS?'on':'')+'" onclick="RP_REVSTARS='+n+';paintRpRevStars()" aria-label="'+n+' نجوم" aria-pressed="'+(n<=RP_REVSTARS)+'">★</button>'; }).join('')
       + '</span></div>'
       + '<div class="field"><label for="rp-rev-comment">تعليقك (اختياري)</label><textarea id="rp-rev-comment" rows="2" placeholder="اكتب تجربتك باختصار…"></textarea></div>'
       + '<div class="form-actions"><button class="btn btn-green" onclick="submitOrderReviewPrompt(\''+o.id+'\',\''+pr.vendorId+'\')">نشر التقييم</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
@@ -33983,7 +34008,7 @@ adminRoles = function(){
             var on = rp[d[0]] && rp[d[0]][k[0]];
             var inert = permCellInert(d[0], k[0]);
             var cpOff = inert && !on;
-            return '<td style="padding:10px"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"' : (inert ? ' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"' : '')) + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:22px;height:22px;accent-color:var(--green-700);min-height:0;cursor:pointer" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
+            return '<td style="padding:10px"><input type="checkbox" ' + (on ? 'checked' : '') + (cpOff ? ' disabled title="خانة بلا مقابل في المنصة — لا تمنح شيئًا"' : (inert ? ' title="خانة خاملة مخزّنة قديمًا — إلغاء تعليمها يسحب كودها"' : '')) + ' onchange="setPerm(\'' + r.id + '\',\'' + d[0] + '\',\'' + k[0] + '\',this.checked)" style="width:22px;height:22px;accent-color:var(--link);min-height:0;cursor:pointer" aria-label="' + d[1] + ' — ' + k[1] + '" /></td>';
           }).join('') + '</tr>';
         }).join('')
       + '</tbody></table></div></section>';
@@ -33991,7 +34016,7 @@ adminRoles = function(){
   h += '</div><div class="sec-head"><h2>ما يراه صاحب النشاط في لوحته</h2><span class="demo-badge">تحكم المالك — يُطبَّق على طول</span><span class="line"></span></div>'
     + '<section class="card form-card" style="margin-bottom:16px"><p class="small muted" style="margin:0 0 12px">حدّد التبويبات التي تظهر لصاحب النشاط في لوحته — التبويب غير المفعّل <b>لا يظهر أصلًا</b> في لوحته وماينفعش الوصول إليه حتى بالتعيين المباشر. التغيير يُحفظ ويُطبَّق على طول.</p>'
     + '<div class="grid" style="gap:6px">'
-    + [['products', 'المنتجات'], ['orders', 'الطلبات'], ['bookings', 'الحجوزات (ملاعب/أماكن ألعاب/طاولات)'], ['payments', 'مدفوعات نشاطي والتسويات'], ['field', 'أسعار ومواعيد الملعب / مكان الألعاب'], ['hall', 'أسعار القاعة وساعات المعاينة'], ['doctor', 'مواعيدي وحجوزات المرضى'], ['rx', 'طلبات الأدوية والروشتات'], ['jobs', 'وظائفي والتقديمات'], ['svc', 'حجوزات الخدمات الواردة'], ['sub', 'الاشتراك الشهري'], ['paydetails', 'بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ' + (vendorVis(v[0]) ? 'checked' : '') + ' onchange="setVendorVis(\'' + v[0] + '\',this.checked)" style="width:17px;height:17px;accent-color:var(--green-700)" /> ' + v[1] + '</label>'; }).join('')
+    + [['products', 'المنتجات'], ['orders', 'الطلبات'], ['bookings', 'الحجوزات (ملاعب/أماكن ألعاب/طاولات)'], ['payments', 'مدفوعات نشاطي والتسويات'], ['field', 'أسعار ومواعيد الملعب / مكان الألعاب'], ['hall', 'أسعار القاعة وساعات المعاينة'], ['doctor', 'مواعيدي وحجوزات المرضى'], ['rx', 'طلبات الأدوية والروشتات'], ['jobs', 'وظائفي والتقديمات'], ['svc', 'حجوزات الخدمات الواردة'], ['sub', 'الاشتراك الشهري'], ['paydetails', 'بيانات الدفع الخاصة بي']].map(function(v){ return '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" ' + (vendorVis(v[0]) ? 'checked' : '') + ' onchange="setVendorVis(\'' + v[0] + '\',this.checked)" style="width:17px;height:17px;accent-color:var(--link)" /> ' + v[1] + '</label>'; }).join('')
     + '</div></section>';
   /* الأقسام — من الخادم */
   h += '<div class="sec-head"><h2>الأقسام (إدارات الشركة) — من المنصة</h2><span class="line"></span></div>'
@@ -34011,8 +34036,8 @@ adminRoles = function(){
     + '<section class="card form-card" style="margin-bottom:16px"><input type="hidden" id="emp-f-id" value="" />'
     + '<div class="form-grid">'
     + '<div class="field"><label for="emp-f-name">اسم الموظف *</label><input id="emp-f-name" placeholder="مثال: أحمد علي" /></div>'
-    + '<div class="field"><label for="emp-f-phone">رقم الموبايل * (للدخول)</label><input id="emp-f-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
-    + '<div class="field"><label for="emp-f-email">البريد الإلكتروني (اختياري)</label><input id="emp-f-email" dir="ltr" placeholder="name@example.com" /></div>'
+    + '<div class="field"><label for="emp-f-phone">رقم الموبايل * (للدخول)</label><input id="emp-f-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="emp-f-email">البريد الإلكتروني (اختياري)</label><input id="emp-f-email" type="email" dir="ltr" autocomplete="off" placeholder="name@example.com" /></div>'
     + '<div class="field"><label for="emp-f-title">المسمى الوظيفي *</label><input id="emp-f-title" placeholder="مثال: موظف خدمة مستخدمين" /></div>'
     + '<div class="field"><label for="emp-f-dept">الإدارة / القسم *</label><select id="emp-f-dept"' + (!(W4.departments || []).length ? ' disabled' : '') + '>' + (W4.departments || []).map(function(d){ return '<option value="' + d.id + '">' + esc(d.nameAr || '') + '</option>'; }).join('') + '</select></div>'
     + '<div class="field"><label for="emp-f-manager">المدير المباشر</label><select id="emp-f-manager"><option value="">بدون مدير مباشر</option>' + (W4.employees || []).map(function(m){ return '<option value="' + m.id + '">' + esc(w4EmpNameOf(m)) + '</option>'; }).join('') + '</select></div>'
@@ -35528,7 +35553,7 @@ vendorTeamTab = function(b){
     + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. الموظف يسجّل كعميل الأول، وانت تبحث عنه <b>بالاسم ورقم الموبايل معًا</b> (الرقم لازم يطابق 100% والاسم قريب من المسجّل) وتبعتله دعوة — ما يبقاش في فريقك إلا بعد ما يقبلها من حسابه، وبعدها يدخل لوحة نشاطك بصلاحياته بس. <b>مايقدرش أي عضو</b>: إدارة الفريق أو الاشتراك أو بيانات الدفع (دي لك وحدك)، وتأكيد/رفض الإيصالات صلاحية صريحة لوحدها.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="tm-name">اسم الموظف (زي ما هو مسجّل تقريبًا)</label><input id="tm-name" placeholder="الاسم الكامل للعميل" /></div>'
-    + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="tm-phone">رقم الموبايل المسجّل (بالظبط)</label><input id="tm-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="tm-role">دور العضو في النشاط</label><select id="tm-role"><option value="staff">موظف</option><option value="manager">مدير نشاط</option><option value="cashier">كاشير</option><option value="receptionist">استقبال</option></select></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-soft" onclick="i1SearchEmployee(\'' + bizId + '\')">بحث بالاسم والموبايل معًا</button></div>'
@@ -35666,7 +35691,7 @@ function i2CompanyCardHTML(b){
     + '<p class="small muted" style="margin:0 0 12px">المندوب يسجّل كعميل عادي الأول، وانت تبحث عنه <b>بالاسم الكامل ورقم الموبايل معًا بالظبط</b> وتبعتله دعوة — ما يبقاش تابعًا لشركتك إلا بعد ما يقبلها بنفسه. الرقم لازم يطابق 100% والاسم قريب من المسجّل. إشعارات شغله توصله وتوصلك معًا، وانت اللي تضبط صلاحياته ضمن صلاحيات جانب التاجر.</p>'
     + '<div class="form-grid">'
     + '<div class="field"><label for="i2-name">الاسم الكامل للعميل</label><input id="i2-name" placeholder="الاسم زي ما هو مسجّل بالظبط" /></div>'
-    + '<div class="field"><label for="i2-phone">رقم الموبايل المسجّل</label><input id="i2-phone" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="i2-phone">رقم الموبايل المسجّل</label><input id="i2-phone" type="tel" inputmode="tel" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
     + '</div>'
     + '<div class="form-actions"><button class="btn btn-soft" onclick="i2SearchCourier(\'' + b.id + '\')">بحث بالاسم والموبايل معًا</button>'
     + '<button class="btn btn-green" onclick="i2InviteCourier(\'' + b.id + '\')">إرسال دعوة مندوب</button></div>'
@@ -36853,11 +36878,11 @@ function mineUnifiedHTML(){
     if(!b){
       b = document.createElement('div');
       b.id = 'w5ApiBanner';
-      b.setAttribute('dir', 'rtl');
-      b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;background:#7a1f1f;color:#fff;padding:10px 14px;font-weight:700;font-size:.95rem;box-shadow:0 2px 10px rgba(0,0,0,.35)';
+      b.setAttribute('dir', 'rtl'); b.setAttribute('role', 'alert');
+      b.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;background:#7a1f1f;color:#fff;padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px;font-weight:700;font-size:.95rem;box-shadow:0 2px 10px rgba(0,0,0,.35)';
       b.innerHTML = '<span>ماقدرناش نتصل بالمنصة — تحقق من الاتصال وبعدين اضغط لإعادة المحاولة</span>'
         + '<button id="w5ApiRetryBtn" style="background:#c9a227;color:#1c1c1c;border:0;border-radius:8px;padding:7px 16px;font-weight:800;cursor:pointer">إعادة المحاولة</button>'
-        + '<button id="w5ApiHideBtn" aria-label="إغلاق" style="background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:6px 10px;cursor:pointer">✕</button>';
+        + '<button id="w5ApiHideBtn" aria-label="إغلاق" style="background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:6px 10px;cursor:pointer;min-width:44px;min-height:44px">✕</button>';
       document.body.appendChild(b);
       document.getElementById('w5ApiRetryBtn').addEventListener('click', function(){ w5RetryApi(); });
       document.getElementById('w5ApiHideBtn').addEventListener('click', function(){ w5HideApiBanner(); });
@@ -37060,22 +37085,22 @@ function mineUnifiedHTML(){
     + '#app.w5-admin .panel-head + p.muted{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px 16px;margin:0 0 14px;color:var(--ink-2);font-size:.95rem;box-shadow:var(--shadow-sm);}'
     + '#app.w5-admin .tabs{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:8px;gap:6px;margin:0 0 20px;box-shadow:var(--shadow-sm);}'
     + '#app.w5-admin .tab-btn{border:1px solid transparent;background:transparent;border-radius:12px;padding:9px 15px;font-size:.92rem;color:var(--ink-2);transition:background .15s,color .15s,box-shadow .15s;}'
-    + '#app.w5-admin .tab-btn:hover{background:var(--green-50);color:var(--green-900);}'
+    + '#app.w5-admin .tab-btn:hover{background:var(--green-50);color:var(--link);}'
     + '#app.w5-admin .tab-btn.active{background:linear-gradient(135deg,var(--green-800),var(--green-600));color:#fff;border-color:transparent;box-shadow:0 6px 16px rgba(11,61,42,.30);}'
     + '#app.w5-admin .sec-head{margin:30px 0 14px;align-items:center;}'
-    + '#app.w5-admin .sec-head h2{font-size:1.28rem;color:var(--green-900);border-right:4px solid var(--gold);padding-right:12px;line-height:1.4;}'
+    + '#app.w5-admin .sec-head h2{font-size:1.28rem;color:var(--link);border-inline-start:4px solid var(--gold);padding-inline-start:12px;line-height:1.4;}'
     + '#app.w5-admin .card{border-radius:18px;box-shadow:0 1px 3px rgba(7,39,28,.05),0 10px 28px rgba(7,39,28,.06);}'
     + '#app.w5-admin .form-card{padding:20px 22px;}'
     + '#app.w5-admin .row-card{border-radius:16px;padding:16px 18px;transition:border-color .15s,box-shadow .15s;}'
     + '#app.w5-admin .row-card:hover{border-color:var(--gold-soft);box-shadow:0 4px 18px rgba(7,39,28,.10);}'
     + '#app.w5-admin .notice{border-radius:16px;padding:14px 16px;box-shadow:var(--shadow-sm);}'
-    + '#app.w5-admin .notice-gold{border-right:4px solid var(--gold);}'
-    + '#app.w5-admin .notice-green{border-right:4px solid var(--green-600);}'
-    + '#app.w5-admin .notice-red{border-right:4px solid var(--danger);}'
+    + '#app.w5-admin .notice-gold{border-inline-start:4px solid var(--gold);}'
+    + '#app.w5-admin .notice-green{border-inline-start:4px solid var(--green-600);}'
+    + '#app.w5-admin .notice-red{border-inline-start:4px solid var(--danger);}'
     + '#app.w5-admin .stat-card{padding:18px;border-radius:18px;}'
     + '#app.w5-admin .stat-card .ic{width:46px;height:46px;border-radius:14px;background:linear-gradient(135deg,var(--green-800),var(--green-600));color:#fff;margin-bottom:10px;box-shadow:0 6px 14px rgba(11,61,42,.25);}'
     + '#app.w5-admin .stat-card b{font-size:1.65rem;}'
-    + '#app.w5-admin .fin-table th{background:var(--green-50);color:var(--green-900);font-weight:900;padding:11px 12px;border-bottom:2px solid var(--green-100);}'
+    + '#app.w5-admin .fin-table th{background:var(--green-50);color:var(--link);font-weight:900;padding:11px 12px;border-bottom:2px solid var(--green-100);}'
     + '#app.w5-admin .fin-table td{padding:11px 12px;}'
     + '#app.w5-admin .fin-table tbody tr:hover td{background:var(--green-50);}'
     + '#app.w5-admin .btn-green{box-shadow:0 4px 12px rgba(11,61,42,.22);}'
@@ -37084,7 +37109,7 @@ function mineUnifiedHTML(){
     + '#app.w5-admin input:focus,#app.w5-admin select:focus,#app.w5-admin textarea:focus{outline:none;box-shadow:0 0 0 3px var(--green-600);}'
     + '#modalZone .sheet{border-radius:20px 20px 0 0;}'
     + '#modalZone .sheet-bar{border-bottom:2px solid var(--gold-soft);}'
-    + '#modalZone .sheet-bar .sheet-title{color:var(--green-900);}';
+    + '#modalZone .sheet-bar .sheet-title{color:var(--link);}';
   try{
     var __w5design = document.createElement('style');
     __w5design.id = 'w5-admin-design';
@@ -37134,9 +37159,9 @@ function mineUnifiedHTML(){
       + '.w6-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:w6rot .7s linear infinite;vertical-align:-2px;margin-inline-end:6px}'
       + '@keyframes w6rot{to{transform:rotate(360deg)}}'
       + 'button.btn-busy{opacity:.75;cursor:wait}'
-      + '#w6LoadingBar{position:fixed;top:0;left:0;right:0;z-index:100000;display:none;align-items:center;justify-content:center;gap:9px;background:var(--green-900,#0b3d2a);color:#fff;padding:8px 12px;font-weight:800;font-size:.92rem;box-shadow:0 2px 10px rgba(0,0,0,.3)}'
+      + '#w6LoadingBar{position:fixed;top:0;left:0;right:0;z-index:100000;display:none;align-items:center;justify-content:center;gap:9px;background:var(--green-900,#0b3d2a);color:#fff;padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;font-weight:800;font-size:.92rem;box-shadow:0 2px 10px rgba(0,0,0,.3)}'
       + '#w6LoadingBar .w6-spin{width:16px;height:16px}'
-      + '#w6SyncDot{position:fixed;bottom:14px;inset-inline-start:14px;z-index:99999;display:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:var(--green-900,#0b3d2a);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none}'
+      + '#w6SyncDot{position:fixed;bottom:calc(14px + env(safe-area-inset-bottom,0px));inset-inline-start:14px;z-index:99999;display:none;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:var(--green-900,#0b3d2a);color:#fff;box-shadow:0 2px 8px rgba(0,0,0,.3);pointer-events:none}'
       + '#w6SyncDot .w6-spin{margin:0}'
       + '@media (prefers-reduced-motion: reduce){.w6-spin{animation:none}}';
     document.head.appendChild(st);
@@ -37175,7 +37200,7 @@ function mineUnifiedHTML(){
         if(!bar){
           bar = document.createElement('div');
           bar.id = 'w6LoadingBar';
-          bar.setAttribute('dir', 'rtl');
+          bar.setAttribute('dir', 'rtl'); bar.setAttribute('role', 'status');
           bar.innerHTML = '<span class="w6-spin"></span><span>جاري الاتصال بالمنصة…</span>';
           document.body.appendChild(bar);
         }
@@ -44901,7 +44926,7 @@ function w45EditMember(userId){
   var gd = u ? (u.gender || '') : '';
   openModal('<div class="modal-head"><h3>تعديل بيانات العضو' + (nm ? ' «' + esc(nm) + '»' : '') + '</h3></div>'
     + '<div class="field"><label for="w45-m-name">الاسم الكامل</label><input id="w45-m-name" value="' + esc(nm) + '" /></div>'
-    + '<div class="field"><label for="w45-m-phone">رقم الهاتف</label><input id="w45-m-phone" value="' + esc(ph) + '" dir="ltr" placeholder="01xxxxxxxxx" /></div>'
+    + '<div class="field"><label for="w45-m-phone">رقم الهاتف</label><input id="w45-m-phone" type="tel" inputmode="tel" dir="ltr" value="' + esc(ph) + '" placeholder="01xxxxxxxxx" /></div>'
     + '<div class="field"><label for="w45-m-email">البريد الإلكتروني</label><input id="w45-m-email" value="' + esc(em) + '" dir="ltr" /></div>'
     + '<div class="field"><label for="w45-m-city">المدينة</label><input id="w45-m-city" value="' + esc(ct) + '" /></div>'
     + '<div class="field"><label for="w45-m-gender">النوع (اختياري — يحدد اللقب: أستاذ/دكتور/التاجر… والسيد/السيدة)</label><select id="w45-m-gender"><option value=""' + (gd ? '' : ' selected') + '>— بدون تحديد —</option><option value="male"' + (gd === 'male' ? ' selected' : '') + '>ذكر</option><option value="female"' + (gd === 'female' ? ' selected' : '') + '>أنثى</option></select></div>'
