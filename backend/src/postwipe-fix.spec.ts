@@ -73,7 +73,7 @@ function fakeDs(target: any) {
   const repos = new Map<any, any>([
     [Category, { findOne: async () => ({ id: 'cat-cls', slug: 'classifieds' }) }],
     [Vendor, {
-      find: async () => [],
+      find: async (q: any) => (typeof q?.where?.nameAr === 'string' && target ? [target] : []),
       findOne: async () => target,
       create: (x: any) => ({ ...x }),
       save: async (x: any) => { saved.push(x); return { id: 'v-cls', ...x }; },
@@ -112,5 +112,38 @@ describe('post-wipe merged classifieds dues', () => {
       nameAr: MERGED_ADS_ACTIVITY_NAME, commissionPercent: 0,
       commissionExplicit: true, revenueModel: 'commission', pendingTerms: null,
     });
+  });
+});
+
+
+describe('post-wipe duplicate merged classifieds activities', () => {
+  it('same-name duplicates converge to the earliest row', async () => {
+    const keep = { id: 'v-1', nameAr: MERGED_ADS_ACTIVITY_NAME, categoryId: 'cat-cls', commissionPercent: 0, commissionExplicit: true, revenueModel: 'commission', pendingTerms: null };
+    const dup = { ...keep, id: 'v-2' };
+    const deleted: any[] = [];
+    const repos = new Map<any, any>([
+      [Category, { findOne: async () => ({ id: 'cat-cls', slug: 'classifieds' }) }],
+      [Vendor, {
+        find: async (q: any) => (typeof q?.where?.nameAr === 'string' ? [keep, dup] : []),
+        findOne: async () => keep,
+        create: (x: any) => ({ ...x }),
+        save: async (x: any) => x,
+      }],
+      [User, { findOne: async () => ({ id: 'u-owner', role: 'admin' }) }],
+      [Subscription, { find: async () => [], delete: async () => undefined }],
+      [SubscriptionPayment, { delete: async () => undefined }],
+    ]);
+    const ds: any = {
+      getRepository: (e: any) => repos.get(e),
+      transaction: async (fn: any) => fn({
+        update: async () => undefined,
+        delete: async (e: any, w: any) => { deleted.push([e?.name, w]); },
+        query: async () => undefined,
+      }),
+    };
+    const r: any = await healMergedAdsActivity(ds);
+    expect(r.keptId).toBe('v-1');
+    expect(r.removed).toBe(1);
+    expect(deleted).toContainEqual(['Vendor', { id: 'v-2' }]);
   });
 });

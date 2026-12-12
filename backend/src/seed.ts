@@ -292,7 +292,19 @@ async function zeroMergedAdsTerms(ds: DataSource, target: Vendor): Promise<boole
   return touched || unpaid.length > 0;
 }
 
-export async function healMergedAdsActivity(ds: DataSource) {
+// Heal calls race each other (boot + GET /vendors + reset): after a
+// factory wipe several concurrent calls each saw NO merged row and
+// each created one — live showed 5 duplicate «الإعلانات المبوبة»
+// activities (2026-12-12). Serialize in-process, and converge any
+// same-name duplicates a cross-process race already created.
+let healMergedAdsQueue: Promise<unknown> = Promise.resolve();
+export function healMergedAdsActivity(ds: DataSource) {
+  const run = healMergedAdsQueue.then(() => healMergedAdsActivityInner(ds));
+  healMergedAdsQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function healMergedAdsActivityInner(ds: DataSource) {
   const cats = ds.getRepository(Category);
   const cls = await cats.findOne({ where: { slug: 'classifieds' } });
   if (!cls) return { healed: false, reason: 'no classifieds category' };
@@ -301,9 +313,14 @@ export async function healMergedAdsActivity(ds: DataSource) {
     where: { categoryId: cls.id, nameAr: In(LEGACY_ADS_ACTIVITY_NAMES) },
     order: { createdAt: 'ASC' },
   });
-  let target = await vendors.findOne({ where: { categoryId: cls.id, nameAr: MERGED_ADS_ACTIVITY_NAME } });
+  const mergedRows = await vendors.find({
+    where: { categoryId: cls.id, nameAr: MERGED_ADS_ACTIVITY_NAME },
+    order: { createdAt: 'ASC' },
+  });
+  let target = mergedRows[0] ?? null;
+  const duplicateMerged = mergedRows.slice(1);
   let renamed = false;
-  if (!legacy.length) {
+  if (!legacy.length && !duplicateMerged.length) {
     if (target) {
       const zeroed = await zeroMergedAdsTerms(ds, target);
       return { healed: zeroed, reason: zeroed ? 'terms zeroed' : 'already merged', keptId: target.id };
@@ -317,10 +334,10 @@ export async function healMergedAdsActivity(ds: DataSource) {
       ownerId: owner.id, nameAr: MERGED_ADS_ACTIVITY_NAME, categoryId: cls.id,
       city: 'ديرب نجم', area: 'أونلاين', status: 'approved',
       description: MERGED_ADS_DESCRIPTION,
-      hours: 'على مدار الساعة', phone: '01000001701',
+      hours: 'على مدار الساعة', phone: null,
       commissionPercent: 0, commissionExplicit: true,
       revenueModel: 'commission', pendingTerms: null,
-      paymentDetails: { wallets: { vodafone: '01000001701' }, walletNames: { vodafone: 'نشاط الإعلانات المدمجة' } },
+      paymentDetails: {},
     }));
     return { healed: true, created: true, keptId: target.id, removed: 0 };
   }
@@ -332,7 +349,7 @@ export async function healMergedAdsActivity(ds: DataSource) {
     await vendors.save(target);
     renamed = true;
   }
-  const doomed = legacy.filter((v) => v.id !== target!.id);
+  const doomed = [...legacy.filter((v) => v.id !== target!.id), ...duplicateMerged];
   let removed = 0;
   for (const dup of doomed) {
     await ds.transaction(async (tx) => {

@@ -31,7 +31,7 @@ import {
 import type { AuthedUser } from '../common';
 import { assertOwnerOrGranted } from '../rbac';
 import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
-import { healMergedAdsActivity } from '../seed';
+import { healMergedAdsActivity, CATEGORIES_19 } from '../seed';
 import { inflightUserDeletes, resetFlight } from '../single-flight';
 import { CatalogService, CatalogModule } from '../catalog/catalog.module';
 import { CommerceService, CommerceModule } from '../commerce/commerce.module';
@@ -995,6 +995,19 @@ export class ResetService {
         );
       }
       await del(User, plan.deletedUserIds);
+      // Factory = clean platform: owner-created/test categories
+      // (e.g. «اختبار قسم جديد» cat-*) are not core structure and
+      // must not survive the wipe. Core 19 slugs stay; a category
+      // still holding a spared vendor is kept (keepIds wins).
+      if (plan.mode === 'factory') {
+        const coreSlugs = new Set(CATEGORIES_19.map(([slug]) => slug));
+        const remainingVendorCatIds = new Set(
+          (await tx.getRepository(Vendor).find()).map((v) => v.categoryId),
+        );
+        const extraCats = (await tx.getRepository(Category).find())
+          .filter((c) => !coreSlugs.has(c.slug) && !remainingVendorCatIds.has(c.id));
+        for (const c of extraCats) await tx.getRepository(Category).delete({ id: c.id });
+      }
       // تقييمات الأنشطة المستثناة: إن حُذف تقييم لمستخدم محذوف على
       // نشاط مستثنًى، أعد حساب المتوسط من الباقي فقط (إن وُجد باقٍ؛
       // وإلا يُترك العرض كما هو — البذرة نفسها تعرض متوسطًا بعدد 0).
