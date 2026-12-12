@@ -19,7 +19,7 @@ import {
 } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, QueryFailedError, DataSource } from 'typeorm';
+import { Repository, QueryFailedError, DataSource, EntityManager } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsBoolean, IsIn, MinLength, MaxLength, Max } from 'class-validator';
 import { Coupon, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -268,10 +268,15 @@ export class CouponsService {
    *  creation. Returns the coupon + the discount for the given
    *  subtotal; any failure is a 400 with an Arabic message. */
   // تحقق من الكوبون لطلب ما واحسب خصمه (الكود + الإجمالي + التاجر)؛ كود غير صالح أو منتهٍ أو موقوف يرفض.
-  async resolveForOrder(code: string, subtotal: number, vendorId?: string): Promise<{ coupon: Coupon; discount: number }> {
+  async resolveForOrder(code: string, subtotal: number, vendorId?: string, manager?: EntityManager): Promise<{ coupon: Coupon; discount: number }> {
     const normalized = normalizeCouponCode(code);
     if (!normalized) throw new BadRequestException('كود الكوبون مطلوب');
-    const c = await this.coupons.findOne({ where: { code: normalized } });
+    // Audit-arch: callers inside a transaction pass their manager so
+    // the read rides the tx connection instead of starving the pool
+    // (max=10) for a second one while holding row locks.
+    const c = manager
+      ? await manager.findOne(Coupon, { where: { code: normalized } })
+      : await this.coupons.findOne({ where: { code: normalized } });
     if (!c) throw new BadRequestException('كوبون «' + normalized + '» غير موجود في كوبونات المنصة');
     if (!c.active) throw new BadRequestException('كوبون «' + c.code + '» معطّل حاليًا من الإدارة');
     if (this.isExpired(c)) throw new BadRequestException('انتهت صلاحية كوبون «' + c.code + '»');

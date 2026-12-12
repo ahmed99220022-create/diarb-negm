@@ -21,6 +21,7 @@ import { httpPerfMiddleware } from './http-cache';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
+import { pruneRateLimitMap } from './rate-limit-window';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -57,7 +58,7 @@ async function dedupeDuplicateEmails() {
          SELECT id FROM (
            SELECT id, ROW_NUMBER() OVER (
              PARTITION BY email
-             ORDER BY email_verified DESC, created_at ASC, id ASC
+             ORDER BY "emailVerified" DESC, "createdAt" ASC, id ASC
            ) AS rn FROM users WHERE email IS NOT NULL
          ) ranked WHERE rn > 1
        )`,
@@ -110,7 +111,10 @@ async function convertLegacyTimestamps() {
     let converted = 0;
     const failed: string[] = [];
     for (const r of rows as { table_name: string; column_name: string }[]) {
-      const zone = r.column_name === 'created_at' || r.column_name === 'updated_at' ? 'UTC' : 'Africa/Cairo';
+      // Audit-arch: actual column names are camelCase ("createdAt");
+      // the snake_case comparison never matched, so created/updated
+      // walls would have been read as Cairo instead of UTC.
+      const zone = r.column_name === 'createdAt' || r.column_name === 'updatedAt' ? 'UTC' : 'Africa/Cairo';
       try {
         await client.query(
           `ALTER TABLE "${r.table_name}" ALTER COLUMN "${r.column_name}"
@@ -209,6 +213,10 @@ async function bootstrap() {
   // build the partial unique index over it (see above).
   await assertNoDuplicateLiveReceipts();
   const app = await NestFactory.create(AppModule);
+  // Audit-arch: SIGTERM (every deploy) drains HTTP + runs module
+  // destroy hooks (scheduler timers, TypeORM pool) instead of
+  // killing in-flight transactions mid-write.
+  app.enableShutdownHooks();
   // CORS: قائمة سماح صريحة (src/cors.ts) — لا انعكاس لأي origin
   // ولا credentials (المصادقة Bearer). نطاق جديد = CORS_ORIGINS.
   app.enableCors(corsOptions());
@@ -268,6 +276,10 @@ async function bootstrap() {
     if (!AUTH_SENSITIVE.has(req.path)) return next();
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     const now = Date.now();
+    // Audit-arch: bound the per-IP map (rotating IPs leaked memory —
+    // entries were only filtered when the same IP returned).
+    pruneRateLimitMap(authHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
+    pruneRateLimitMap(codeHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
     if (CODE_SENDING.has(req.path)) {
       const ch = (codeHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
       if (ch.length >= 120) {
@@ -301,7 +313,11 @@ async function bootstrap() {
     console.error('[unhandledRejection]', reason instanceof Error ? (reason.stack ?? reason.message) : reason);
   });
   process.on('uncaughtException', (err) => {
+    // Audit-arch: after an uncaught exception the process state is
+    // undefined (Node docs) — log and exit so the platform restarts
+    // a clean instance instead of serving from a half-dead one.
     console.error('[uncaughtException]', err?.stack ?? err);
+    process.exit(1);
   });
   const port = Number(process.env.PORT ?? 3000);
 
@@ -671,4 +687,10 @@ async function bootstrap() {
     console.error('[daily-job] scheduler failed to start:', (e as Error).message);
   }
 }
-bootstrap();
+bootstrap().catch((e) => {
+  // Audit-arch: a boot failure (seed/config/DB) must exit non-zero
+  // so the platform restarts/alerts — an unhandled rejection left a
+  // zombie process that never listened and never died.
+  console.error('[bootstrap] fatal:', e instanceof Error ? (e.stack ?? e.message) : e);
+  process.exit(1);
+});

@@ -33,6 +33,7 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
+import { pruneRateLimitMap } from '../rate-limit-window';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -338,6 +339,9 @@ export class AuthService {
    *  خاناتها بـreleaseLoginAttempt فلا تُحسب إخفاقًا كما قبل. */
   private reserveLoginAttempt(key: string) {
     const now = Date.now();
+    // Audit-arch: bound the map (rotating identifiers leaked memory).
+    pruneRateLimitMap(this.loginFailures,
+      (rec) => now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS);
     const rec = this.loginFailures.get(key);
     if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
       this.loginFailures.set(key, { count: 1, firstAt: now });

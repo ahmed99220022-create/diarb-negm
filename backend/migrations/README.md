@@ -34,6 +34,9 @@ later file before an earlier one.
 | 17 | `r3fix-commission-statement-last-reminded.sql` | `commission_statements.lastRemindedOn` varchar(10) (R3-D129 daily reminder claim; column only) | Round 3 fix F1a |
 | 18 | `r3fix-settlement-unique.sql` | Unique `UQ_settlements_vendor_period` on `settlements(vendorId, period)` — created ONLY when no legacy duplicates exist; duplicates print a WARNING and skip (never a silent delete; resolve by hand, re-run). Advisory lock in code is the primary guard (R3-D120) | Round 3 fix F1b |
 | 19 | `r4-payment-reference-claims-rls.sql` | RLS على جدول `payment_reference_claims` الجديد (مطالبات مرجع الدفع عبر الأنواع) — سجل/backstop فقط؛ البوت نفسه يفرض الـ RLS على كل الجداول من `src/rls.ts` | Round 4 (2026-12-10) |
+| 20 | `commission-late-freeze.sql` | `vendors.activityFrozen/frozenAt/frozenById/freezeReason` + `commission_statements.extendedUntil/extendedById` + RLS re-assert | 2026-12-11 |
+| 21 | `fix-money-vendor-terms-history-rls.sql` | RLS على `vendor_terms_history` | 2026-12-11 |
+| 22 | `audit-arch-indexes.sql` | Hot-path indexes (OTP/order-history/courier-pool/notifications/audit/tickets/tasks/settlements…), CONCURRENTLY, names match `src/entities.ts` | Audit-arch (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).

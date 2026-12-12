@@ -3150,7 +3150,15 @@ export class CommerceService {
       }
       let subtotal = 0;
       const items: OrderItem[] = [];
-      for (const it of dto.items) {
+      // Audit-arch: lock product rows in ONE global order (productId
+      // ascending). Locking in cart order deadlocks two concurrent
+      // carts holding the same products in reverse order (one tx
+      // dies with 40P01 -> bare 500). Display order is restored
+      // below via the original index.
+      const lockOrderedItems = dto.items
+        .map((it, idx) => ({ it, idx }))
+        .sort((a, b) => (a.it.productId < b.it.productId ? -1 : a.it.productId > b.it.productId ? 1 : a.idx - b.idx));
+      for (const { it, idx } of lockOrderedItems) {
         // R55: a non-UUID productId must 404 (same message as an unknown product UUID), never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(it.productId)) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         // قفل صف المنتج داخل المعاملة: طلبان متزامنان على آخر قطعة
@@ -3186,17 +3194,21 @@ export class CommerceService {
         if (!orderTotalWithinLimit(total) || !orderTotalWithinLimit(subtotal)) {
           throw new BadRequestException('إجمالي الطلب كبير أوي — قلّل الكمية أو قسّم الطلب على طلبين.');
         }
-        items.push(tx.create(OrderItem, {
+        items[idx] = tx.create(OrderItem, {
           productId: p.id, nameSnapshot: p.nameAr,
           priceSnapshot: Number(p.price), quantity: it.quantity, total,
           size: itemSize || null, quantityType: p.quantityType ?? 'limited',
-        }));
+        });
       }
       // قرار منتج 3 — لقطة شروط عمولة التاجر وقت الإنشاء (النسبة
       // الفعالة + هل تستحق): تغيير النموذج/النسبة لاحقًا لا يرجّع
       // على الطلبات القديمة — كل طلب يفضل على لقطته.
-      const globalPctRow = await this.config.findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
-        ?? await this.config.findOne({ where: { key: 'commission_global' } });
+      // Audit-arch: read config on the TRANSACTION manager. The
+      // repository read needed a second pool connection while this
+      // tx held one (pool max=10): 10 concurrent checkouts could
+      // starve each other into connectionTimeout 500s.
+      const globalPctRow = await tx.findOne(AppConfig, { where: { key: GLOBAL_COMMISSION_RATE_KEY } })
+        ?? await tx.findOne(AppConfig, { where: { key: 'commission_global' } });
       // R1-D301: بوابة الاستحقاق — طلبات الأقسام الستة بس (مفروضة
       // أصلًا فوق، واللقطة تحملها صراحة).
       const _snap = commissionSnapshotFor({
@@ -3247,7 +3259,7 @@ export class CommerceService {
         // never discounted.
         discount: coupon ? computeCouponDiscount(coupon, subtotal) : 0,
         couponCode: coupon ? coupon.code : null,
-        total: coupon ? subtotal - computeCouponDiscount(coupon, subtotal) : subtotal,
+        total: coupon ? round2(subtotal - computeCouponDiscount(coupon, subtotal)) : subtotal,
         deliveryGroupId: groupId,
         idempotencyKey: idemKey,
         idempotencyFingerprint: idemFingerprint,
@@ -3444,7 +3456,7 @@ export class CommerceService {
       const deliveryAddress = this.formatDeliveryAddress(addr);
       const deliveryPhoneStored = realPhone(deliveryPhone)
         ?? realPhone(addr?.phone)
-        ?? realPhone((await this.users.findOne({ where: { id: user.id } }))?.phone) ?? undefined;
+        ?? realPhone((await tx.findOne(User, { where: { id: user.id }, select: { phone: true } }))?.phone) ?? undefined;
       await tx.save(tx.create(Delivery, {
         orderId: o.id, status: 'pending',
         fee, groupOrderIds: [o.id],
@@ -4405,7 +4417,12 @@ export class CommerceService {
       // صحيح + مخزون كافٍ للزيادة) قبل أي تغيير في المخزون.
       let subtotal = 0;
       const lines: { p: Product; quantity: number; size: string; delta: number }[] = [];
-      for (const it of dto.items) {
+      // Audit-arch: same global product lock order as createOrder
+      // (productId ascending) — cart order deadlocks vs a reversed
+      // concurrent cart/edit.
+      const lockOrderedEditItems = [...dto.items]
+        .sort((a, b) => (a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0));
+      for (const it of lockOrderedEditItems) {
         // R55: a non-UUID productId must 404, never reach Postgres as a uuid cast and 500.
         if (!UUID_RE.test(it.productId)) throw new NotFoundException(`المنتج غير موجود عند النشاط ده`);
         const p = await tx.findOne(Product, {
@@ -4441,18 +4458,25 @@ export class CommerceService {
         if (l.delta !== 0) { l.p.stock -= l.delta; await tx.save(l.p); }
       }
       const newKeys = new Set(lines.map((l) => keyOf(l.p.id, l.size)));
-      for (const oldIt of oldInTx) {
-        if (!newKeys.has(keyOf(oldIt.productId, oldIt.size)) && oldIt.quantityType !== 'open') {
-          const p = await tx.findOne(Product, { where: { id: oldIt.productId } });
-          if (p) { p.stock += oldIt.quantity; await tx.save(p); }
-        }
+      // Audit-arch: restock removed lines under the product row lock
+      // (was an unlocked read-modify-write: a concurrent checkout's
+      // decrement could be overwritten by the stale absolute value),
+      // in the same global productId order.
+      const removedLines = oldInTx
+        .filter((oldIt) => !newKeys.has(keyOf(oldIt.productId, oldIt.size)) && oldIt.quantityType !== 'open')
+        .sort((a, b) => (a.productId < b.productId ? -1 : a.productId > b.productId ? 1 : 0));
+      for (const oldIt of removedLines) {
+        const p = await tx.findOne(Product, {
+          where: { id: oldIt.productId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (p) { p.stock += oldIt.quantity; await tx.save(p); }
       }
       // استبدال البنود: حذف القديم كله وإدخال الجديد بأسعار الخادم.
       await tx.remove(oldInTx);
       const newItems = lines.map((l) => tx.create(OrderItem, {
         orderId: o.id, productId: l.p.id, nameSnapshot: l.p.nameAr,
         priceSnapshot: Number(l.p.price), quantity: l.quantity,
-        total: Number(l.p.price) * l.quantity, size: l.size || null,
+        total: round2(Number(l.p.price) * l.quantity), size: l.size || null,
         quantityType: l.p.quantityType ?? 'limited',
       }));
       await tx.save(newItems);
@@ -4462,7 +4486,7 @@ export class CommerceService {
       let discount = 0;
       if (orderInTx.couponCode) {
         try {
-          const { discount: d } = await this.coupons.resolveForOrder(orderInTx.couponCode, subtotal, v.id);
+          const { discount: d } = await this.coupons.resolveForOrder(orderInTx.couponCode, subtotal, v.id, tx);
           discount = d;
         } catch {
           discount = Math.min(Number(orderInTx.discount ?? 0), subtotal);
@@ -4470,7 +4494,7 @@ export class CommerceService {
       }
       orderInTx.subtotal = subtotal;
       orderInTx.discount = discount;
-      orderInTx.total = subtotal - discount;
+      orderInTx.total = round2(subtotal - discount);
       if (newDeliveryFee !== null) {
         orderInTx.deliveryFee = newDeliveryFee;
         orderInTx.cashOnDeliveryFee = newDeliveryFee;
@@ -4570,24 +4594,48 @@ export class CommerceService {
    *  skipped gracefully (same rule as deleteOrder's restore). */
   private async restoreOrderStock(o: Order): Promise<void> {
     if (o.stockRestored) return;
-    const items = await this.orderItems.find({ where: { orderId: o.id } });
-    for (const it of items) {
-      // بند مفتوح الكمية لم يحجز مخزونًا أصلًا — لا إرجاع له حتى لو
-      // المنتج بقى محدودًا بعد الطلب (اللقطة هي الحكم).
-      if (it.quantityType === 'open') continue;
-      const p = await this.products.findOne({ where: { id: it.productId } });
-      if (p) {
-        const oldStock = p.stock;
-        p.stock += it.quantity;
-        await this.products.save(p);
-        // F32 DISCOVERY — returning reserved stock is a restock: the
-        // watchers of a sold-out product get their one notification
-        // (once per stockout event). Best-effort, never breaks cancel.
-        try { await this.stockWatch.noteStockChange(p.id, oldStock, p.isAvailable); } catch { /* best effort */ }
+    // Audit-arch: claim + restock in ONE transaction. The old
+    // read-modify-write loop double-restocked when (a) two processes
+    // cancelled/deleted concurrently (both read stockRestored=false)
+    // or (b) the process died mid-loop (flag never set, retry
+    // restocked the already-restored lines again), and its absolute
+    // stock writes could overwrite a concurrent checkout decrement.
+    // Now: conditional UPDATE claims the restore exactly once,
+    // quantities aggregate per product, and each restock is an
+    // atomic stock = stock + qty in global productId order (the
+    // same lock order create/edit/delete use). Watcher
+    // notifications fire only after commit.
+    const restocked: Array<{ id: string; oldStock: number; available: boolean }> = [];
+    await this.ds.transaction(async (tx) => {
+      const claim = await tx.update(Order,
+        { id: o.id, stockRestored: false }, { stockRestored: true });
+      if ((claim.affected ?? 0) !== 1) return;
+      const items = await tx.find(OrderItem, { where: { orderId: o.id } });
+      const qtyByProduct = new Map<string, number>();
+      for (const it of items) {
+        // بند مفتوح الكمية لم يحجز مخزونًا أصلًا — لا إرجاع له حتى لو
+        // المنتج بقى محدودًا بعد الطلب (اللقطة هي الحكم).
+        if (it.quantityType === 'open') continue;
+        qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) ?? 0) + it.quantity);
       }
-    }
+      for (const productId of [...qtyByProduct.keys()].sort()) {
+        const qty = qtyByProduct.get(productId)!;
+        const rows: Array<{ stock: number; isAvailable: boolean }> = await tx.query(
+          'UPDATE products SET stock = stock + $1 WHERE id = $2 RETURNING stock, "isAvailable"',
+          [qty, productId],
+        );
+        if (rows.length) {
+          restocked.push({ id: productId, oldStock: Number(rows[0].stock) - qty, available: rows[0].isAvailable });
+        }
+      }
+    });
     o.stockRestored = true;
-    await this.orders.save(o);
+    // F32 DISCOVERY — returning reserved stock is a restock: the
+    // watchers of a sold-out product get their one notification
+    // (once per stockout event). Best-effort, never breaks cancel.
+    for (const r of restocked) {
+      try { await this.stockWatch.noteStockChange(r.id, r.oldStock, r.available); } catch { /* best effort */ }
+    }
   }
 
   /** Shared cancel core (customer cancel + business refuse). The refund
@@ -4787,14 +4835,28 @@ export class CommerceService {
       // carries stockRestored=true, and restoring again here would
       // double-count. A never-cancelled order (including one cancelled
       // before round 21, when cancel never restored) still restores.
-      if (!o.stockRestored) {
+      // Audit-arch: re-read the flag under the order row lock (the
+      // pre-tx read `o` goes stale if a cancel restores concurrently
+      // — that race double-restocked), aggregate per product, and
+      // restock with atomic increments in global productId order.
+      const lockedOrder = await tx.findOne(Order, {
+        where: { id: orderId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (lockedOrder && !lockedOrder.stockRestored) {
         const items = await tx.find(OrderItem, { where: { orderId } });
+        const qtyByProduct = new Map<string, number>();
         for (const it of items) {
           if (it.quantityType === 'open') continue;
-          const p = await tx.findOne(Product, { where: { id: it.productId } });
-          if (p) {
-            restocked.push({ id: p.id, oldStock: p.stock, available: p.isAvailable });
-            p.stock += it.quantity; await tx.save(p);
+          qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) ?? 0) + it.quantity);
+        }
+        for (const productId of [...qtyByProduct.keys()].sort()) {
+          const qty = qtyByProduct.get(productId)!;
+          const rows: Array<{ stock: number; isAvailable: boolean }> = await tx.query(
+            'UPDATE products SET stock = stock + $1 WHERE id = $2 RETURNING stock, "isAvailable"',
+            [qty, productId],
+          );
+          if (rows.length) {
+            restocked.push({ id: productId, oldStock: Number(rows[0].stock) - qty, available: rows[0].isAvailable });
           }
         }
       }

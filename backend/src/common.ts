@@ -104,7 +104,13 @@ export class JwtAuthGuard implements CanActivate {
     }
     // DB session check — fail closed if the user row is gone.
     const ds = this.dataSource();
-    const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
+    // Audit-arch: select only the gate columns — this runs on EVERY
+    // guarded request and used to haul the full row (passwordHash
+    // included) over the pooler each time.
+    const u = await ds.getRepository(User).findOne({
+      where: { id: payload.sub },
+      select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true },
+    });
     if (!u) throw new UnauthorizedException('الحساب ده لم يعد موجودًا');
     if (u.status !== 'active') throw new UnauthorizedException('حالة حسابك دلوقتي: ' + u.status);
     // R56 (NEW-3) — logout revocation: the token's version must match
@@ -138,7 +144,9 @@ export class JwtAuthGuard implements CanActivate {
     // normal verified session. A suspended/terminated record never
     // vouches.
     if (!allowlisted && u.role !== 'admin' && !u.emailVerified && !u.phoneVerified) {
-      const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+      const emp = await ds.getRepository(Employee).findOne({
+        where: { userId: u.id }, select: { id: true, accountStatus: true },
+      });
       if (!emp || emp.accountStatus !== 'active') {
         throw new ForbiddenException('حسابك لسه مش مفعّل — كمّل كود التفعيل المكوّن من 6 أرقام الأول');
       }
@@ -175,13 +183,18 @@ export class OptionalJwtGuard implements CanActivate {
       try {
         const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
         const ds = this.dataSource();
-        const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });
+        const u = await ds.getRepository(User).findOne({
+          where: { id: payload.sub },
+          select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
+        });
         if (u && u.status === 'active'
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
           && !u.mustChangePassword) {
           let vouched = u.role === 'admin' || u.emailVerified || u.phoneVerified;
           if (!vouched) {
-            const emp = await ds.getRepository(Employee).findOne({ where: { userId: u.id } });
+            const emp = await ds.getRepository(Employee).findOne({
+              where: { userId: u.id }, select: { id: true, accountStatus: true },
+            });
             vouched = !!emp && emp.accountStatus === 'active';
           }
           if (vouched) {
