@@ -46731,11 +46731,11 @@ function dnCatalogNeeded(){
   try{
     if(typeof window === 'undefined' || !window.__dnEntered) return false;
     var scr = (typeof dnPollScreen === 'function') ? dnPollScreen() : {role:'customer', page:'home'};
-    if(scr.role === 'customer'){
-      if(['home','cat','biz','search','map'].indexOf(scr.page) > -1) return true;
-      if(scr.page === 'mine' && (scr.mineTab === 'favorites' || scr.mineTab === 'baskets')) return true;
-      return false;
-    }
+    /* الشاشة هي الحكم مش الدور: بعد خروج المالك/الريفريش ممكن يفضل
+       role قديم (admin/vendor) والزائر واقف على الرئيسية — لو ربطنا
+       الجلب بالدور فضلت عدّادات الأقسام «جاري التحميل» للأبد. */
+    if(['home','cat','biz','search','map'].indexOf(scr.page) > -1) return true;
+    if(scr.page === 'mine' && (scr.mineTab === 'favorites' || scr.mineTab === 'baskets')) return true;
     if(scr.role === 'admin' && scr.adminTab === 'prodreview') return true;
     return false;
   }catch(e){ return false; }
@@ -46744,38 +46744,46 @@ function dnLoadCatalog(){
   if(__dnCatalogLoaded) return Promise.resolve(true);
   if(__dnCatalogPromise) return __dnCatalogPromise;
   if(Date.now() < __dnCatalogRetryAt) return Promise.resolve(false);
-  var jobs = [];
-  try{ if(typeof refreshServerVendors === 'function') jobs.push(refreshServerVendors()); }catch(e){}
-  try{ if(typeof refreshServerProducts === 'function') jobs.push(refreshServerProducts()); }catch(e){}
+  /* عدّادات الأقسام والبحث معتمدين على الأنشطة بس: وصولها (ولو
+     فاضية بعد مسح شامل) ينهي حالة التحميل فورًا، والمنتجات/الأخبار
+     يكملوا في الخلفية — انتظار الكل بـ Promise.all كان يعلّق
+     العدّادات لو طلب واحد اتأخر أو علّق. وفشل الأنشطة وحده هو
+     الفشل الحقيقي (منتجات فاضية لا تعني أنشطة صفر). */
+  var vendorsJob = null;
+  try{ if(typeof refreshServerVendors === 'function') vendorsJob = refreshServerVendors(); }catch(e){}
   try{
-    if(typeof dnGetDeduped === 'function') jobs.push(dnGetDeduped('/news').then(function(list){
-      if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: (typeof w3FmtCairoDate === 'function' ? w3FmtCairoDate(n.createdAt) : '')}; });
-    }).catch(function(){ return null; }));
-  }catch(e){}
-  __dnCatalogPromise = Promise.all(jobs.map(function(j){ return Promise.resolve(j).catch(function(){ return null; }); })).then(function(res){
-    __dnCatalogPromise = null;
-    /* نجاح جزئي (الأنشطة وصلت) يكفي لاعتباره محمّلًا؛ فشل الكل يعيد
-       المحاولة عند التنقل التالي بعد مهلة قصيرة، بلا حلقة طلبات. */
-    var ok = res.some(function(r){ return Array.isArray(r); });
-    if(ok){
-      __dnCatalogLoaded = true;
-      /* السلة المحفوظة تُستعاد بعد وصول المنتجات (applyMe حاول قبلها
-         والمنتجات لم تكن وصلت) — بس لو السلة فاضية حتى لا نمسح
-         ما أضافه المستخدم أثناء التحميل. */
+    if(typeof refreshServerProducts === 'function') Promise.resolve(refreshServerProducts()).then(function(){
+      /* السلة المحفوظة تُستعاد بعد وصول المنتجات — بس لو فاضية. */
       try{
         if(typeof S !== 'undefined' && S && !(S.cart && S.cart.length)){
           if(typeof w9RestoreSignedCart === 'function') w9RestoreSignedCart();
           if(typeof w9MergeGuestCart === 'function') w9MergeGuestCart();
         }
       }catch(e){}
+      try{ if(__dnCatalogLoaded && dnCatalogNeeded() && typeof render === 'function') render(); }catch(e){}
+    }).catch(function(){ return null; });
+  }catch(e){}
+  try{
+    if(typeof dnGetDeduped === 'function') dnGetDeduped('/news').then(function(list){
+      if(Array.isArray(list)) S.newsItems = list.map(function(n){ return {id:n.id, title:n.title, body:n.body, source:n.source, cat:n.cat||'', date: (typeof w3FmtCairoDate === 'function' ? w3FmtCairoDate(n.createdAt) : '')}; });
+    }).catch(function(){ return null; });
+  }catch(e){}
+  __dnCatalogPromise = Promise.resolve(vendorsJob).then(function(list){
+    __dnCatalogPromise = null;
+    var ok = Array.isArray(list);
+    if(ok){
+      __dnCatalogLoaded = true;
       try{ if(dnCatalogNeeded()){ if(typeof w6SafeRender === 'function') w6SafeRender(); else if(typeof render === 'function') render(); } }catch(e){}
     } else {
       __dnCatalogRetryAt = Date.now() + 30000;
-      /* فشل التحميل: شاشة البحث/الرئيسية تعرض «جاري التحميل» — أعد
-         المحاولة والرسم تلقائيًا بعد المهلة بدل تركها معلّقة. */
       try{ setTimeout(function(){ try{ if(dnCatalogNeeded()){ dnLoadCatalog(); if(typeof render === 'function') render(); } }catch(e){} }, 30500); }catch(e){}
     }
     return ok;
+  }).catch(function(){
+    __dnCatalogPromise = null;
+    __dnCatalogRetryAt = Date.now() + 30000;
+    try{ setTimeout(function(){ try{ if(dnCatalogNeeded()){ dnLoadCatalog(); if(typeof render === 'function') render(); } }catch(e){} }, 30500); }catch(e){}
+    return false;
   });
   return __dnCatalogPromise;
 }
