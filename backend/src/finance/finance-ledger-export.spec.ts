@@ -62,7 +62,9 @@ describe('exportLedger — لا اقتطاع صامت عند 500 (F32)', () => {
     expect(csv).toContain(`تكلفة تصدير ${String(TOTAL).padStart(4, '0')}`);
     // إجمالي الخارج من كل الصفوف، لا من أول 500 فقط.
     expect(csv).toContain(`إجمالي الخارج (ج.م),${TOTAL}.00`);
-    expect(csv).toContain("الصافي — داخل ناقص خارج (ج.م),'" + `-${TOTAL}.00`);
+    // Negative net stays a numeric cell (no formula-guard apostrophe:
+    // pure numeric strings are amounts, not formulas — integration fix).
+    expect(csv).toContain(`الصافي — داخل ناقص خارج (ج.م),-${TOTAL}.00`);
   });
 
   it('GET /finance/ledger تبقى مصفّحة: 500 للصفحة + total/truncated + الصفحة التالية', async () => {
