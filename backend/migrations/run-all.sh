@@ -46,9 +46,13 @@ FILES=(
   r4-payment-reference-claims-rls.sql
   commission-late-freeze.sql
   fix-money-vendor-terms-history-rls.sql
+  audit-arch-indexes.sql
 )
 
-q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());" || exit 1
+# RLS in the same breath as creation (AGENTS.md rule: every new
+# table enables RLS in its own migration) — schema_migrations is
+# not an entity table, so rls.ts at boot never covers it.
+q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;" || exit 1
 
 for f in "${FILES[@]}"; do
   applied="$(q "SELECT count(*) FROM schema_migrations WHERE name = '$f';")"

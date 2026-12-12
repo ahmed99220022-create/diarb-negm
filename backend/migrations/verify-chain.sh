@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 19 files and skips them on the second run.
+#     run-all.sh records all 22 files and skips them on the second run.
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
 #     (incl. degenerate ' - . ' / '   ' -> NULL, Arabic-Indic digits,
@@ -66,6 +66,9 @@ FILES=(
   r3fix-commission-statement-last-reminded.sql
   r3fix-settlement-unique.sql
   r4-payment-reference-claims-rls.sql
+  commission-late-freeze.sql
+  fix-money-vendor-terms-history-rls.sql
+  audit-arch-indexes.sql
 )
 
 # ---------------------------------------------------------------- test 1: empty DB
@@ -76,11 +79,11 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records all 19, then skips all 19.
+# run-all.sh on the empty DB records all 22, then skips all 22.
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 19 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 22 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 19 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 22 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 
 # ---------------------------------------------------------------- test 2: fixture DB
@@ -110,13 +113,13 @@ CREATE TABLE vendors (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "nameAr" va
 CREATE TABLE orders (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "orderNumber" varchar, "receiptStatus" varchar, "paymentStatus" varchar, "vendorId" varchar, "userId" uuid, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
 CREATE TABLE bookable_resources (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), type varchar);
 CREATE TABLE bookings (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "bookingNumber" varchar, "receiptStatus" varchar, "paymentStatus" varchar, "vendorId" varchar, "resourceId" uuid, date varchar, "startTime" varchar, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
-CREATE TABLE settlements (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "vendorId" uuid, period varchar);
+CREATE TABLE settlements (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "vendorId" uuid, period varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
 CREATE TABLE refund_requests (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE addresses (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE audit_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "actorId" uuid, action varchar, "resourceType" varchar, "resourceId" varchar, details jsonb, "createdAt" timestamptz NOT NULL DEFAULT now());
 CREATE TABLE order_items (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "orderId" varchar);
 CREATE TABLE ad_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "paidAt" timestamptz);
-CREATE TABLE deliveries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "courierId" varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
+CREATE TABLE deliveries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "courierId" varchar, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
 INSERT INTO users (role) VALUES ('admin');
 -- Adversarial rows: (receiptNumber, method, status, preset norm)
 INSERT INTO payment_receipts ("receiptNumber", method, status, "receiptNumberNorm") VALUES

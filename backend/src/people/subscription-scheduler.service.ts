@@ -31,7 +31,7 @@
 // after listen (boot run + Cairo-midnight ticks, R4-D422), and the
 // owner can trigger it
 // from POST /subscriptions/admin/run-daily-job.
-import { Injectable, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, Inject, forwardRef, OnModuleDestroy } from '@nestjs/common';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { PeopleService } from './people.module';
 import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
@@ -90,7 +90,7 @@ export type DailyJobReport = {
 };
 
 @Injectable()
-export class SubscriptionSchedulerService {
+export class SubscriptionSchedulerService implements OnModuleDestroy {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private currentRun: Promise<DailyJobReport> | null = null;
   private tasks = new Map<string, DailyTask>();
@@ -102,6 +102,12 @@ export class SubscriptionSchedulerService {
    *  sweep has its escalationNotifiedAt guard). */
   private intervalTasks = new Map<string, { fn: DailyTask; ms: number }>();
   private intervalTimers = new Map<string, ReturnType<typeof setInterval>>();
+  /** Audit-arch: per-task in-flight guard — a sweep slower than its
+   *  interval must never overlap itself (duplicate notifications /
+   *  double work); the tick is skipped and the next one retries. */
+  private intervalRunning = new Set<string>();
+  private started = false;
+  private currentRunSuspend = true;
   private lastRun: DailyJobReport | null = null;
 
   // The scheduler lives in its own file but PeopleService lives in
@@ -127,6 +133,29 @@ export class SubscriptionSchedulerService {
    *  other timers. */
   registerIntervalTask(name: string, fn: DailyTask, intervalMs: number) {
     this.intervalTasks.set(name, { fn, ms: intervalMs });
+    // Audit-arch: registering after start() used to be a silent
+    // no-op (timers were only created inside start()). Start it now.
+    if (this.started && !this.intervalTimers.has(name)) {
+      this.startIntervalTask(name, fn, intervalMs);
+    }
+  }
+  private startIntervalTask(name: string, fn: DailyTask, ms: number) {
+    const runOnce = () => {
+      if (this.intervalRunning.has(name)) {
+        console.error(`[interval-task ${name}] previous run still in flight — tick skipped`);
+        return;
+      }
+      this.intervalRunning.add(name);
+      fn()
+        .catch((e: unknown) => {
+          console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
+        })
+        .finally(() => { this.intervalRunning.delete(name); });
+    };
+    runOnce();
+    const t = setInterval(runOnce, ms);
+    if (typeof (t as any)?.unref === 'function') (t as any).unref();
+    this.intervalTimers.set(name, t);
   }
   unregisterIntervalTask(name: string) {
     this.intervalTasks.delete(name);
@@ -151,6 +180,7 @@ export class SubscriptionSchedulerService {
   // ابدأ المهمة اليومية: تشغيل عند الإقلاع (بلا إيقاف) ثم عند منتصف ليل القاهرة.
   start() {
     if (this.timer) return;
+    this.started = true;
     this.runDailyJob(new Date(), { suspend: false }).catch((e: unknown) => {
       console.error('[daily-job] boot run failed:', e instanceof Error ? e.message : String(e));
     });
@@ -164,16 +194,7 @@ export class SubscriptionSchedulerService {
     // the timer (the next tick retries).
     for (const [name, { fn, ms }] of this.intervalTasks) {
       if (this.intervalTimers.has(name)) continue;
-      fn().catch((e: unknown) => {
-        console.error(`[interval-task ${name}] boot run failed:`, e instanceof Error ? e.message : String(e));
-      });
-      const t = setInterval(() => {
-        fn().catch((e: unknown) => {
-          console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
-        });
-      }, ms);
-      if (typeof (t as any)?.unref === 'function') (t as any).unref();
-      this.intervalTimers.set(name, t);
+      this.startIntervalTask(name, fn, ms);
     }
   }
   private scheduleNextDaily(bootCatchUp: boolean) {
@@ -194,9 +215,13 @@ export class SubscriptionSchedulerService {
   stop() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.started = false;
     for (const t of this.intervalTimers.values()) clearInterval(t);
     this.intervalTimers.clear();
   }
+  /** Graceful shutdown (enableShutdownHooks in main.ts): timers stop
+   *  with the module instead of firing into a closing DataSource. */
+  onModuleDestroy() { this.stop(); }
 
   /** One full daily run. Concurrent callers share the in-flight run.
    *  `opts.suspend` (default true) gates the suspension step only:
@@ -204,8 +229,17 @@ export class SubscriptionSchedulerService {
    *  (POST /subscriptions/admin/run-daily-job) and the midnight timer use
    *  the default, so a deliberate run still suspends per the rule. */
   async runDailyJob(now = new Date(), opts: { suspend?: boolean } = {}): Promise<DailyJobReport> {
-    if (this.currentRun) return this.currentRun;
     const suspendEnabled = opts.suspend !== false;
+    if (this.currentRun) {
+      // Audit-arch: a suspend-enabled caller (manual owner trigger /
+      // midnight) must not silently share the boot run's
+      // suspend:false report — it waits, then runs for real.
+      if (suspendEnabled && !this.currentRunSuspend) {
+        await this.currentRun.catch(() => undefined);
+        return this.runDailyJob(now, opts);
+      }
+      return this.currentRun;
+    }
     const startedAt = new Date().toISOString();
     const today = dayStr(now)!;
     const dayOfMonth = now.getDate();
@@ -386,6 +420,7 @@ export class SubscriptionSchedulerService {
       return report;
     })();
     this.currentRun = run;
+    this.currentRunSuspend = suspendEnabled;
     try {
       return await run;
     } finally {

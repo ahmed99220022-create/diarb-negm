@@ -1,7 +1,8 @@
 // Diarb Negm backend — AppModule.
 // ORM choice: TypeORM (documented in README § "Tech decisions").
 // synchronize: true is DEV ONLY — in production use migrations.
-import { Module, Controller, Get } from '@nestjs/common';
+import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
 import { AuthModule } from './auth/auth.module';
@@ -55,9 +56,34 @@ export function healthBuildInfo(): {
 
 @Controller()
 export class HealthController {
+  constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {}
   @Get('health')
   health() {
     return { status: 'ok', app: 'diarb-negm-backend', version: '0.1.0', db: 'postgresql', ...healthBuildInfo() };
+  }
+  /** Audit-arch: readiness probe. /health is liveness only — it
+   *  answered ok even with the DB unreachable, so no probe could
+   *  tell a serving instance from a zombie. /health/ready pings
+   *  the DB (2s budget) and 503s when it cannot. Point platform
+   *  readiness/health checks here only if a DB outage should
+   *  restart the instance; liveness stays /health. */
+  @Get('health/ready')
+  async ready() {
+    if (!this.ds) throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        this.ds.query('SELECT 1'),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('db ping timeout')), 2000);
+        }),
+      ]);
+    } catch {
+      throw new ServiceUnavailableException('قاعدة البيانات غير متاحة');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    return { status: 'ready', db: 'ok', ...healthBuildInfo() };
   }
   @Get()
   root() {

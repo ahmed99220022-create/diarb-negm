@@ -572,6 +572,8 @@ export class User {
 }
 
 @Entity('otp_codes')
+@Index('IDX_arch_otp_phone_purpose_created', ['phone', 'purpose', 'createdAt'])
+@Index('IDX_arch_otp_email_purpose_created', ['email', 'purpose', 'createdAt'])
 export class OtpCode {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Phone path (login OTP) — null for email codes. */
@@ -778,6 +780,7 @@ export class Vendor {
 
 @Entity('products')
 @Index(['vendorId'])
+@Index('IDX_arch_products_category_available', ['categoryId', 'isAvailable'])
 export class Product {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
@@ -1094,6 +1097,7 @@ export class OrderItem {
 }
 
 @Entity('order_status_history')
+@Index('IDX_arch_order_history_order_created', ['orderId', 'createdAt'])
 export class OrderStatusHistory {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => Order, (o) => o.history) @JoinColumn({ name: 'orderId' }) order!: Order;
@@ -1363,6 +1367,8 @@ export class Booking {
 
 @Entity('couriers')
 @Index(['userId'])
+@Index('IDX_arch_couriers_company', ['companyId'])
+@Index('IDX_arch_couriers_status_availability', ['status', 'availability'])
 export class Courier {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -1527,6 +1533,7 @@ export class DeliveryCompanyPayment {
 // Finish-line perf slice (2026-12-07): the courier finance report reads
 // a courier's deliveries in creation order.
 @Index('IDX_perf_deliveries_courier_created', ['courierId', 'createdAt'])
+@Index('IDX_arch_deliveries_status_created', ['status', 'createdAt'])
 export class Delivery {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() orderId!: string;
@@ -1616,6 +1623,7 @@ export class SubscriptionPlan {
 
 @Entity('subscriptions')
 @Index(['vendorId'])
+@Index('IDX_arch_subscriptions_status_ends', ['status', 'endsAt'])
 export class Subscription {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -1835,6 +1843,7 @@ export class DeliveryFeeMatrix {
 
 @Entity('notifications')
 @Index(['userId'])
+@Index('IDX_arch_notifications_user_read_created', ['userId', 'isRead', 'createdAt'])
 export class Notification {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -1930,6 +1939,8 @@ export class RoleEntity {
 // and GET /admin/audit-log read ORDER BY createdAt DESC LIMIT 500 —
 // the table had no createdAt index (sequential scan + sort per read).
 @Index('IDX_perf_audit_log_created_at', ['createdAt'])
+@Index('IDX_arch_audit_actor_created', ['actorId', 'createdAt'])
+@Index('IDX_arch_audit_resource', ['resourceType', 'resourceId'])
 export class AuditLog {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ nullable: true }) actorId?: string;
@@ -1980,6 +1991,8 @@ export class AppConfig {
  *  both checks are enforced server-side in ReviewsService. */
 @Entity('reviews')
 @Index(['vendorId'])
+@Index('IDX_arch_reviews_courier', ['courierId'])
+@Index('IDX_arch_reviews_order', ['orderId'])
 @Index(['userId', 'vendorId'], { unique: true })
 export class Review {
   @PrimaryGeneratedColumn('uuid') id!: string;
@@ -2032,6 +2045,7 @@ export class VendorVerification {
 
 /** One submitted verification document (ID, trade licence, ...). */
 @Entity('verification_documents')
+@Index('IDX_arch_verif_docs_vendor', ['vendorId'])
 export class VerificationDocument {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -2047,6 +2061,7 @@ export class VerificationDocument {
 
 /** Vendor violation log — a proven violation can revoke a badge. */
 @Entity('vendor_violations')
+@Index('IDX_arch_vendor_violations_vendor_created', ['vendorId', 'createdAt'])
 export class VendorViolation {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -2062,6 +2077,9 @@ export class VendorViolation {
 @Entity('support_tickets')
 @Index(['ticketNumber'], { unique: true })
 @Index(['createdById'])
+@Index('IDX_arch_tickets_status_created', ['status', 'createdAt'])
+@Index('IDX_arch_tickets_assignee_status', ['assigneeId', 'status'])
+@Index('IDX_arch_tickets_order', ['orderId'])
 export class SupportTicket {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() ticketNumber!: string;
@@ -2158,6 +2176,8 @@ export class VendorTeamInvitation {
 /** Internal company task (friend prompt §27 item 9): a complaint, order or
  *  ops issue turned into a task for a named employee. */
 @Entity('company_tasks')
+@Index('IDX_arch_company_tasks_assignee_status', ['assigneeId', 'status'])
+@Index('IDX_arch_company_tasks_status_due', ['status', 'dueDate'])
 export class CompanyTask {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'varchar' }) sourceType!: TaskSourceType;
@@ -2348,6 +2368,8 @@ export class Department {
  *  employee; job title, department, direct manager, hire date, status. */
 @Entity('employees')
 @Index(['userId'], { unique: true })
+@Index('IDX_arch_employees_department', ['departmentId'])
+@Index('IDX_arch_employees_manager', ['managerId'])
 export class Employee {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -2514,6 +2536,7 @@ export class JobApplication {
 /** A job seeker's public profile («باحثون عن عمل»). */
 @Entity('seeker_profiles')
 @Index(['specialization'])
+@Index('IDX_arch_seeker_user', ['userId'])
 export class SeekerProfile {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -3200,6 +3223,11 @@ export class CommissionStatement {
   @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
 }
 @Entity('settlements')
+// Non-unique on purpose: the unique backstop stays migration-only
+// (r3fix-settlement-unique.sql) so synchronize can never fail boot
+// over pre-existing duplicates; this index only speeds the lookup.
+@Index('IDX_arch_settlements_vendor_period', ['vendorId', 'period'])
+@Index('IDX_arch_settlements_created', ['createdAt'])
 export class Settlement {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -3567,7 +3595,7 @@ export const ALL_ENTITIES = [
   Review,
   PushSubscription,
   Favorite, StockWatcher,
-  ServiceRequestQuote, NewsItem, PlatformCost,
+  ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
   PlatformBackup, PlatformBackupChunk,];
