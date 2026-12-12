@@ -1,0 +1,33 @@
+// Audit-arch2 — Express 'trust proxy' resolution.
+//
+// The backend runs behind Railway's edge proxy, but nothing set
+// trust proxy, so req.ip was the PROXY's address for every client:
+// the per-IP auth flood guard in main.ts (300/min, code-sending
+// 120/min) was effectively one global bucket for all users — one
+// busy minute (or one attacker) 429s everybody — and backup audit
+// rows recorded the proxy IP instead of the actor's.
+//
+// Trusting X-Forwarded-For unconditionally would be worse: a
+// directly-exposed instance would let anyone spoof the header and
+// evade the per-IP caps. So: default ON (1 hop) only when the
+// platform itself says we are behind its proxy (Railway injects
+// RAILWAY_DEPLOYMENT_ID / RAILWAY_ENVIRONMENT_NAME), OFF otherwise
+// (local dev, tests, direct VPS). TRUST_PROXY overrides either way:
+// '0'/'false' = off, a positive integer = that many hops,
+// 'true' = 1 hop (never Express's trust-all, which trusts a
+// client-supplied chain of any length).
+
+export function resolveTrustProxy(
+  env: NodeJS.ProcessEnv = process.env,
+): number | false {
+  const raw = env.TRUST_PROXY?.trim().toLowerCase();
+  if (raw !== undefined && raw !== '') {
+    if (raw === '0' || raw === 'false' || raw === 'no') return false;
+    if (raw === 'true' || raw === 'yes') return 1;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n > 0) return n;
+    return false; // unparseable: fail closed, never trust-all
+  }
+  if (env.RAILWAY_DEPLOYMENT_ID || env.RAILWAY_ENVIRONMENT_NAME) return 1;
+  return false;
+}

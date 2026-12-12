@@ -48,6 +48,16 @@ FILES=(
   fix-money-vendor-terms-history-rls.sql
   audit-arch-indexes.sql
   ultimate-perf-indexes.sql
+  idea2-delivery-company-couriers.sql
+  phasea-product-quantity-type.sql
+  f32-discovery-favorites-stockwatch-rls.sql
+  f32-delivery-review-prompt.sql
+  stale-order-cancelled-by.sql
+  stale-order-reminder-columns.sql
+  recurring-orders.sql
+  platform-backup.sql
+  audit-arch2-indexes.sql
+  ultimate-db-courier-unique.sql
 )
 
 # RLS in the same breath as creation (AGENTS.md rule: every new

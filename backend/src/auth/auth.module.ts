@@ -200,6 +200,19 @@ export class AuthService {
    *  other link; the employee session, the JWT employeeId claim and
    *  the frontend's employee UI all derive from this one place, so
    *  they can never disagree. */
+  /** Audit-arch2: otp_codes only ever grew — every register/login/
+   *  resend inserts a row and nothing deleted expired ones, so the
+   *  verify lookups scan an ever-bigger index at platform scale.
+   *  Codes live minutes; the resend/recency gates look back at
+   *  most an hour. Delete rows expired >7 days ago (generous
+   *  forensic window; codeHash only, no plaintext ever stored).
+   *  Rides the existing scheduler as a 6h interval task (main.ts). */
+  async pruneExpiredOtps(now = new Date()): Promise<{ deleted: number }> {
+    const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const r = await this.otps.delete({ expiresAt: LessThan(cutoff) });
+    return { deleted: r.affected ?? 0 };
+  }
+
   async sessionBinding(userId: string): Promise<SessionBinding> {
     const [user, emp, mine, cour, teamRows] = await Promise.all([
       this.users.findOne({ where: { id: userId } }),

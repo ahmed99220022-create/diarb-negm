@@ -91,6 +91,37 @@ export function isPoolCheckoutTimeout(exception: unknown): boolean {
     && exception.message.includes('timeout exceeded when trying to connect');
 }
 
+/** Audit-arch2: client-caused Postgres errors must not surface as
+ *  500. A malformed uuid in ANY path/body/query id that reaches a
+ *  uuid column throws 22P02 — services guard the ids they know
+ *  about (R55/W20-B2 scattered UUID_RE checks), but ~199 @Param('id')
+ *  routes plus body ids meant any missed one was a 500 + stack log
+ *  instead of the contract's 404 (fix-f32-api-contract: bad UUIDs
+ *  are 404, never 500). Same class: numeric overflow (22003, e.g.
+ *  a price past decimal(10,2)), string-too-long (22001), not-null
+ *  (23502) and check (23514) are the caller's data -> 400; unique
+ *  (23505) / FK (23503) violations that no service mapped are a
+ *  state conflict -> 409. Genuine DB failures (connection, syntax,
+ *  undefined table/column) stay 500. The raw PG detail/constraint
+ *  text never leaves the server. */
+const PG_CLIENT_ERRORS: Record<string, { status: number; messageAr: string }> = {
+  '22P02': { status: 404, messageAr: 'المطلوب غير موجود' },
+  '22003': { status: 400, messageAr: 'قيمة رقمية أكبر من المسموح — راجع البيانات وحاول مرة أخرى' },
+  '22001': { status: 400, messageAr: 'قيمة أطول من المسموح — راجع البيانات وحاول مرة أخرى' },
+  '23502': { status: 400, messageAr: 'في بيانات مطلوبة ناقصة — راجع البيانات وحاول مرة أخرى' },
+  '23514': { status: 400, messageAr: 'الطلب غير صحيح — راجع البيانات وحاول مرة أخرى' },
+  '23505': { status: 409, messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى' },
+  '23503': { status: 409, messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى' },
+};
+
+export function pgClientError(exception: unknown): { status: number; messageAr: string } | null {
+  if (exception instanceof HttpException) return null;
+  const e = exception as { code?: unknown; driverError?: { code?: unknown } } | null;
+  const code = typeof e?.driverError?.code === 'string' ? e.driverError.code
+    : typeof e?.code === 'string' ? e.code : null;
+  return code ? (PG_CLIENT_ERRORS[code] ?? null) : null;
+}
+
 @Catch()
 export class LoggingExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
@@ -99,8 +130,9 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     const req = ctx.getRequest();
     const poolTimeout = !(exception instanceof HttpException)
       && isPoolCheckoutTimeout(exception);
+    const pg = poolTimeout ? null : pgClientError(exception);
     const status = exception instanceof HttpException
-      ? exception.getStatus() : poolTimeout ? 503 : 500;
+      ? exception.getStatus() : poolTimeout ? 503 : (pg?.status ?? 500);
     if (status >= 500) {
       // eslint-disable-next-line no-console
       // Ultimate-infra: structured prefix ties the line to the
@@ -122,7 +154,9 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       ? exception.getResponse()
       : poolTimeout
         ? { statusCode: 503, message: 'الخدمة مشغولة دلوقتي — حاول مرة أخرى بعد لحظات' }
-        : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
+        : pg
+          ? { statusCode: pg.status, message: pg.messageAr }
+          : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
     if (typeof body === 'object' && body !== null) {
       const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
       if ('message' in out) out.message = arabicUserMessage(status, out.message);

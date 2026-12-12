@@ -8,5 +8,5 @@
 --
 -- لا جدول جديد هنا — عمودان على orders فقط، فلا حاجة لـ RLS
 -- (قاعدة ~/AGENTS.md تخص الجداول الجديدة).
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS "staleRemindedAt" timestamptz;
-ALTER TABLE orders ADD COLUMN IF NOT EXISTS "staleReminderCount" integer NOT NULL DEFAULT 0;
+ALTER TABLE IF EXISTS orders ADD COLUMN IF NOT EXISTS "staleRemindedAt" timestamptz;
+ALTER TABLE IF EXISTS orders ADD COLUMN IF NOT EXISTS "staleReminderCount" integer NOT NULL DEFAULT 0;

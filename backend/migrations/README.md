@@ -37,6 +37,17 @@ later file before an earlier one.
 | 20 | `commission-late-freeze.sql` | `vendors.activityFrozen/frozenAt/frozenById/freezeReason` + `commission_statements.extendedUntil/extendedById` + RLS re-assert | 2026-12-11 |
 | 21 | `fix-money-vendor-terms-history-rls.sql` | RLS على `vendor_terms_history` | 2026-12-11 |
 | 22 | `audit-arch-indexes.sql` | Hot-path indexes (OTP/order-history/courier-pool/notifications/audit/tickets/tasks/settlements…), CONCURRENTLY, names match `src/entities.ts` | Audit-arch (2026-12-12) |
+| 23 | `ultimate-perf-indexes.sql` | Catalog-list indexes (vendors status/category+created, products created/vendor+created), CONCURRENTLY, empty-DB guarded, names match `src/entities.ts` | Ultimate-perf (2026-12-12); chained ultimate-integration |
+| 24 | `idea2-delivery-company-couriers.sql` | `delivery_companies.vendorId/ownerUserId` + unique vendor index, `couriers.affiliationSource`, `vendor_team_invitations` table + RLS | Idea 2 (2026-12-10); chained audit-arch2 |
+| 25 | `phasea-product-quantity-type.sql` | `products/order_items.quantityType` + check constraints | Phase A (2026-12-10); chained audit-arch2 |
+| 26 | `f32-discovery-favorites-stockwatch-rls.sql` | RLS on `favorites`/`stock_watchers`, `products.lastStockoutAt` | F32 discovery; chained audit-arch2 |
+| 27 | `f32-delivery-review-prompt.sql` | `orders.reviewSubmittedAt` | F32 delivery; chained audit-arch2 |
+| 28 | `stale-order-cancelled-by.sql` | `orders.cancelledBy` | Stale orders (2026-12-09); chained audit-arch2 |
+| 29 | `stale-order-reminder-columns.sql` | `orders.staleRemindedAt/staleReminderCount` | Stale orders (2026-12-09); chained audit-arch2 |
+| 30 | `recurring-orders.sql` | `recurring_orders` + `recurring_order_drafts` tables, indexes, RLS | Recurring orders; chained audit-arch2 |
+| 31 | `platform-backup.sql` | `platform_backups` + `platform_backup_chunks` tables, unique guards, RLS | Platform backup (2026-12-11); chained audit-arch2 |
+| 32 | `audit-arch2-indexes.sql` | FK-lookup indexes (users.customRoleId, bookings.resourceId/productId, subscriptions.planId, delivery_fees.zoneId, payment_confirmations.orderId), CONCURRENTLY, table+column guarded, names match `src/entities.ts` | Audit-arch2 (2026-12-12) |
+| 33 | `ultimate-db-courier-unique.sql` | Conditional unique index `UQ_couriers_user_id` on `couriers."userId"` (skips + warns if duplicate courier rows exist, deletes nothing), RLS re-assert, empty-DB guarded | Ultimate-db (2026-12-12); chained ultimate-integration |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).

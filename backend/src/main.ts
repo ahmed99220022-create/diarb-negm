@@ -24,6 +24,8 @@ import { corsOptions } from './cors';
 import { pruneRateLimitMap } from './rate-limit-window';
 import { securityHeadersMiddleware } from './security-headers';
 import { observabilityMiddleware } from './observability';
+import { resolveTrustProxy } from './trust-proxy';
+import { AuthService } from './auth/auth.module';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -219,6 +221,14 @@ async function bootstrap() {
   // destroy hooks (scheduler timers, TypeORM pool) instead of
   // killing in-flight transactions mid-write.
   app.enableShutdownHooks();
+  // Audit-arch2: behind Railway's proxy req.ip was the proxy for
+  // everyone, collapsing the per-IP auth flood guard below into
+  // one global bucket. Trust exactly the platform hop (env-gated,
+  // see trust-proxy.ts — never trust-all).
+  const trustProxy = resolveTrustProxy();
+  if (trustProxy !== false) {
+    app.getHttpAdapter().getInstance().set('trust proxy', trustProxy);
+  }
   // CORS: قائمة سماح صريحة (src/cors.ts) — لا انعكاس لأي origin
   // ولا credentials (المصادقة Bearer). نطاق جديد = CORS_ORIGINS.
   app.enableCors(corsOptions());
@@ -694,6 +704,10 @@ async function bootstrap() {
     // عند الإقلاع يحصد أي صف running عالق من انهيار سابق.
     const backupSvc = app.get(BackupService);
     sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000);
+    // Audit-arch2: otp_codes retention — expired codes (>7d) are
+    // deleted every 6h on the same timer; no new scheduler.
+    const authSvc = app.get(AuthService);
+    sched.registerIntervalTask('prune-expired-otps', () => authSvc.pruneExpiredOtps(), 6 * 60 * 60 * 1000);
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)');
   } catch (e) {
