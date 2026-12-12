@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><title>Final live scenario</title></head>
+<body>
+<h1>Final live scenario — running…</h1>
+<pre id="final-scenario-summary">running</pre>
+<script>
+(async () => {
+  const pre = document.getElementById('final-scenario-summary');
+  try {
+    const r = await fetch('https://muse.ai/files/1354413244431611/1194406496470693/agpxnzkwvs0qbxuv2ljzuxbb/final-live-scenario.js');
+    if (!r.ok) throw new Error('fetch scenario failed: ' + r.status);
+    const t = await r.text();
+    eval(t);
+    const s = await window.__finalScenario;
+    pre.textContent = JSON.stringify(s, null, 2);
+    document.title = 'Final live scenario — done';
+  } catch (e) {
+    pre.textContent = 'ERROR: ' + (e && e.stack || e);
+    document.title = 'Final live scenario — error';
+  }
+})();
+</script>
+</body>
+</html>
