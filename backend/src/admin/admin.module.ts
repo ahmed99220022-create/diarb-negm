@@ -4,7 +4,7 @@
 // Also: users, delivery fees, app config, audit log, reports.
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
-  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe,
+  UseGuards, NotFoundException, ForbiddenException, BadRequestException, ConflictException, ValidationPipe, UnauthorizedException,
   Header,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
@@ -168,6 +168,12 @@ export class ResetDto {
 // R64 Path A (D17) — الخريطة + علم إعادة التعيين يعيشان في
 // single-flight.ts لأن ResetService يشاركهما (إعادة تعيين جارية
 // تمنع حذف مستخدم، وحذف مستخدم جارٍ يمنع إعادة التعيين).
+
+export class DeleteMeDto {
+  @IsString() password!: string;
+  @IsString() @MaxLength(32) confirm!: string;
+}
+const deleteMeAttempts = new Map<string, { count: number; until: number }>();
 
 @Injectable()
 export class AdminService {
@@ -1269,8 +1275,34 @@ export class AdminService {
    *  another assignee's work) but their createdById is NULLED (R35,
    *  S11-D-14 — the column is nullable since R35, so no creator id
    *  dangles at a deleted user). */
-  async deleteUser(id: string, admin: AuthedUser) {
-    await this.assertOwner(admin, 'admin.users');
+  /** Ahmed 2026-12-12: permanent self-delete — password + typing «احذف»,
+   *  5 wrong passwords lock it for 15 minutes. Then the same cascade as
+   *  owner delete, so email/phone are freed for a fresh registration. */
+  async deleteMe(u: AuthedUser, dto: DeleteMeDto) {
+    if ((dto.confirm ?? '').trim() !== 'احذف') throw new BadRequestException('اكتب «احذف» للتأكيد');
+    const rec = deleteMeAttempts.get(u.id);
+    if (rec && rec.until > Date.now() && rec.count >= 5) {
+      throw new UnauthorizedException('محاولات كتير غلط — استنى 15 دقيقة وحاول تاني');
+    }
+    const me = await this.users.findOne({ where: { id: u.id } });
+    if (!me) throw new UnauthorizedException('المستخدم غير موجود');
+    const bcrypt = await import('bcrypt');
+    if (!(await bcrypt.compare(dto.password, me.passwordHash))) {
+      const r = rec && rec.until > Date.now() ? rec : { count: 0, until: Date.now() + 15 * 60 * 1000 };
+      r.count += 1; deleteMeAttempts.set(u.id, r);
+      throw new UnauthorizedException('كلمة المرور غير صحيحة');
+    }
+    deleteMeAttempts.delete(u.id);
+    return this.deleteUser(u.id, u, { selfDelete: true });
+  }
+
+  async deleteUser(id: string, admin: AuthedUser, opts: { selfDelete?: boolean } = {}) {
+    // Ahmed 2026-12-12: a customer may permanently delete his OWN account
+    // (password-verified in AuthController) and later re-register with the
+    // same email/phone. Self-delete reuses this exact cascade + live-order
+    // guards; only the owner-authority checks are skipped, and the
+    // protected-account guard still applies (owner/Ahmed accounts).
+    if (!opts.selfDelete) await this.assertOwner(admin, 'admin.users');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
@@ -1278,12 +1310,14 @@ export class AdminService {
     // R64 (D0) — الحسابات المحمية (المالك نفسه، وحسابات أحمد
     // 01000000004 / aaa@aaa.com) لا تُحذف أبدًا — لا بالخطأ ولا
     // عمدًا. حارس واحد مشترك (common.ts).
-    if (isProtectedUser(u, admin.id)) throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
+    if (isProtectedUser(u, opts.selfDelete ? undefined : admin.id)) throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
     // حماية التسلسل (2026-12-10): موظف ما يمسحش مديره (تاجر/منصة/مالك).
-    if (await isManagerOf(this.ds, admin.id, u.id)) {
-      throw new ForbiddenException('ممنوع تمسح حساب مديرك — حماية التسلسل');
+    if (!opts.selfDelete) {
+      if (await isManagerOf(this.ds, admin.id, u.id)) {
+        throw new ForbiddenException('ممنوع تمسح حساب مديرك — حماية التسلسل');
+      }
+      await assertCanActOnUser(this.ds, admin, u.id);
     }
-    await assertCanActOnUser(this.ds, admin, u.id);
     const fullName = u.fullName;
     const role = u.role;
     const email = u.email;
@@ -3155,6 +3189,11 @@ export class AdminController {
   @RequirePermissions('admin.users') @Delete('users/:id')
   deleteUser(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.deleteUser(id, u);
+  }
+  /** Self-delete: auth only (no permission metadata), password-gated. */
+  @Post('delete-me')
+  deleteMe(@Body(new ValidationPipe({ whitelist: true })) dto: DeleteMeDto, @CurrentUser() u: AuthedUser) {
+    return this.svc.deleteMe(u, dto);
   }
   /** R64 (D1-8) — owner-only delete of a delivery company by name:
    *  every courier carrying that company becomes freelance («حر»).

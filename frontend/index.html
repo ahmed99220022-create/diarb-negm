@@ -44898,6 +44898,22 @@ function w45SaveMember(userId){
     closeModal(); toast('تم حفظ بيانات العضو.'); render();
   }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نحفظ بيانات العضو.') : ((e && e.message) || 'ماقدرناش نحفظ بيانات العضو.')), true); });
 }
+function openDeleteMe(){
+  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>حذف حسابي نهائيًا</h3>'
+    + '<div class="notice notice-gold"><span><b>الحذف نهائي ومفيش تراجع.</b><br />هيتمسح حسابك وبياناتك، وبعدها تقدر تسجل من جديد بنفس الإيميل ورقم الموبايل عادي.</span></div>'
+    + '<div class="field"><label for="del-me-pass">كلمة المرور</label><input id="del-me-pass" type="password" autocomplete="current-password" /></div>'
+    + '<div class="field"><label for="del-me-confirm">اكتب «احذف» للتأكيد</label><input id="del-me-confirm" /></div>'
+    + '<div class="form-actions"><button class="btn btn-red" onclick="submitDeleteMe()">احذف حسابي نهائيًا</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+}
+function submitDeleteMe(){
+  var pw = (document.getElementById('del-me-pass') || {}).value || '';
+  var cf = ((document.getElementById('del-me-confirm') || {}).value || '').trim();
+  if(!pw || cf !== 'احذف'){ toast('اكتب كلمة المرور وكلمة «احذف» للتأكيد.', true); return; }
+  apiPost('/admin/delete-me', {password: pw, confirm: cf}).then(function(){
+    closeModal(); toast('اتمسح حسابك نهائيًا. تقدر تسجل من جديد بنفس الإيميل.');
+    try{ if(typeof doLogout === 'function') doLogout(); }catch(e){}
+  }).catch(function(e){ toast((typeof srvErrMsg === 'function' ? srvErrMsg(e, 'ماقدرناش نمسح الحساب.') : ((e && e.message) || 'ماقدرناش نمسح الحساب.')), true); });
+}
 function w45EditMe(){
   var meId = '';
   try{ meId = (typeof w14OwnerId === 'function' && w14OwnerId()) ? w14OwnerId() : ((S.account && S.account.customerId) || S.currentCustomerId || ''); }catch(e){}
@@ -44918,7 +44934,8 @@ function w45EditMe(){
     + '<p class="small" style="margin:10px 0 0">' + (isVendor ? 'بصفتك صاحب نشاط: تقدر تغير <b>كلمة المرور</b> من هنا، و<b>بيانات الدفع الخاصة بنشاطك</b> من لوحة نشاطك — أما الاسم والإيميل والهاتف فبموافقة الإدارة (واتساب أعلاه).' : 'بصفتك عميل: تقدر تغير <b>كلمة المرور بس</b> من هنا — أما الاسم والإيميل والهاتف فبموافقة الإدارة (واتساب أعلاه).') + '</p>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="closeModal();openChangePass()">تغيير كلمة المرور</button>'
     + (isVendor ? '<button class="btn btn-gold" onclick="closeModal();w15OpenPanel(\'vendor\');vendorTab=\'paydetails\';render()">بيانات الدفع الخاصة بي</button>' : '')
-    + '<a class="btn btn-soft" href="' + safeHref(wa) + '" target="_blank" rel="noopener noreferrer">واتساب الإدارة — 01091463109</a><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+    + '<a class="btn btn-soft" href="' + safeHref(wa) + '" target="_blank" rel="noopener noreferrer">واتساب الإدارة — 01091463109</a><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>'
+    + '<div class="form-actions"><button class="btn btn-red" onclick="closeModal();openDeleteMe()">حذف حسابي نهائيًا</button></div>');
 }
 
 /* --- role rename (PATCH /admin/roles/:id {name}) --- */
