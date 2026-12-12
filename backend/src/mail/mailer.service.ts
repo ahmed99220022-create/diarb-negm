@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
+import { isProductionLike, testAffordancesAllowed } from '../prod-env';
 
 /**
  * R35 — real email for activation codes (Ahmed 2026-12-02: «عاوز كل
@@ -70,12 +71,13 @@ import { isUndeliverableEmailDomain } from '../email-domain';
  *     card). It takes priority over SMTP whenever it is configured.
  *  1. SMTP — when MAIL_HOST is set. Fallback only (blocked on
  *     Railway Free/Trial and on Render free).
- *  2. File outbox — when MAIL_HOST is NOT set AND NODE_ENV is not
- *     'production'. The email (including the code) is appended as one
- *     JSON line to <MAIL_OUTBOX_DIR>/outbox.jsonl so the E2E harness
- *     can retrieve it through the test-only endpoint
- *     GET /auth/_test/last-code. NEVER used in production.
- *  3. Fail closed — MAIL_HOST unset AND NODE_ENV === 'production':
+ *  2. File outbox — explicit local dev/test on a non-production-like
+ *     env only (prod-env.ts). The email (including the code) is
+ *     appended as one JSON line to <MAIL_OUTBOX_DIR>/outbox.jsonl so
+ *     the E2E harness can retrieve it through the test-only endpoint
+ *     GET /auth/_test/last-code. NEVER used in production-like envs
+ *     (Railway markers count, NODE_ENV or not) or bare boots.
+ *  3. Fail closed — no real transport outside local dev/test:
  *     sendActivationCode THROWS. The activation code must never fall
  *     back to being returned in an API response (the R34 behaviour
  *     this round removes).
@@ -366,7 +368,7 @@ export class MailerService {
     code: string,
     fullName: string,
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
-    if (process.env.NODE_ENV === 'production' && isUndeliverableEmailDomain(email)) {
+    if (isProductionLike() && isUndeliverableEmailDomain(email)) {
       this.log.warn(`activation email suppressed for undeliverable domain: ${email}`);
       throw new ServiceUnavailableException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
     }
@@ -436,13 +438,18 @@ export class MailerService {
       return { sent: true, transport: 'smtp' };
     }
 
-    if (process.env.NODE_ENV === 'production') {
+    // File outbox is a test affordance: explicit local dev/test on
+    // a non-production-like env only. Production-like (Railway
+    // markers, NODE_ENV=production) or a bare NODE_ENV-unset boot
+    // with no real transport fails closed — codes are never
+    // written to a readable file on a live-shaped deploy.
+    if (!testAffordancesAllowed()) {
       throw new ServiceUnavailableException(
         'خدمة البريد مش مهيأة على الخادم — ماينفعش نبعت بريد التفعيل دلوقتي، كلّم إدارة المنصة',
       );
     }
 
-    // Non-production only: file outbox for the E2E harness.
+    // Local dev/test only: file outbox for the E2E harness.
     fs.mkdirSync(this.outboxDir, { recursive: true });
     const entry = {
       to: email,
@@ -465,6 +472,11 @@ export class MailerService {
    */
   // آخر كود تفعيل كُتب في ملف التطوير المحلي (للتطوير فقط — لا يُستخدم في الإنتاج).
   lastFileCode(email: string): string | null {
+    // Never serve a stale outbox: not in production-like / bare
+    // boots, and not when a real transport is configured (the code
+    // then exists only in the real inbox).
+    if (!testAffordancesAllowed()) return null;
+    if (this.isGmailApi() || this.smtpHost) return null;
     const file = path.join(this.outboxDir, 'outbox.jsonl');
     if (!fs.existsSync(file)) return null;
     const lines = fs

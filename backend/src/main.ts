@@ -26,6 +26,7 @@ import { securityHeadersMiddleware } from './security-headers';
 import { observabilityMiddleware } from './observability';
 import { resolveTrustProxy } from './trust-proxy';
 import { AuthService } from './auth/auth.module';
+import { assertProductionConfig } from './prod-env';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -206,6 +207,11 @@ async function assertNoDuplicateLiveReceipts() {
 }
 
 async function bootstrap() {
+  // Final prod gate FIRST, before any DB touch: production-like
+  // envs (NODE_ENV=production or Railway markers) refuse to boot
+  // with missing/unsafe required config or test-only switches
+  // (prod-env.ts). Local dev/test is unaffected.
+  assertProductionConfig();
   // Duplicate-email dedupe BEFORE the ORM boots (see above).
   await dedupeDuplicateEmails();
   // Fix round 15, R-17 — convert pre-existing naive timestamps with the
@@ -232,12 +238,12 @@ async function bootstrap() {
   // CORS: قائمة سماح صريحة (src/cors.ts) — لا انعكاس لأي origin
   // ولا credentials (المصادقة Bearer). نطاق جديد = CORS_ORIGINS.
   app.enableCors(corsOptions());
-  // Ultimate-security: behind Railway's edge proxy req.ip was the
-  // PROXY's address for every client, so the per-IP auth flood
-  // guards below were effectively one global bucket an attacker
-  // could exhaust for everyone. Trust exactly one proxy hop so
-  // req.ip is the real client from X-Forwarded-For.
-  app.getHttpAdapter().getInstance().set('trust proxy', 1);
+  // NOTE: trust proxy is set ONCE above from resolveTrustProxy()
+  // (Railway markers => 1 hop, TRUST_PROXY overrides, off locally).
+  // A second unconditional `set('trust proxy', 1)` here used to
+  // override that resolution — TRUST_PROXY=0 was silently ignored
+  // and a directly-exposed instance trusted spoofed
+  // X-Forwarded-For, evading the per-IP auth flood guards.
   app.use(securityHeadersMiddleware());
   // Ultimate-infra: X-Request-Id + slow-request JSON log + counters
   // for /health (src/observability.ts). Before body parsing/routes so

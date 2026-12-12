@@ -28,6 +28,7 @@
 import { createHash } from 'crypto';
 import { lookup as dnsLookup } from 'dns';
 import { isIP } from 'net';
+import { isLocalDevEnv } from './prod-env';
 
 /** S4b (Ahmed, 2026-12-07 21:23 — «ساعة مش ٢٤»): vendor reply deadline
  *  on a payment confirmation is ONE HOUR. Env-overridable for tests;
@@ -383,8 +384,11 @@ export async function fetchReceiptPhotoBytes(
     return null;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  const allowLoopback =
-    process.env.NODE_ENV === 'test' || process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1';
+  // Loopback photo hosts only in explicit local dev/test; a stray
+  // ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 or NODE_ENV=test on a
+  // production-like (Railway) deploy must not open the SSRF hole.
+  const allowLoopback = isLocalDevEnv() &&
+    (process.env.NODE_ENV === 'test' || process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1');
   const host = parsed.hostname;
   if (isIP(host)) {
     if (isPrivateOrReservedIp(host) && !allowLoopback) return null;

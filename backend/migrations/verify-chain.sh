@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 34 chain files + 1 convergent and skips
+#     run-all.sh records all 35 chain files + 1 convergent and skips
 #     the chain on the second run (convergent re-runs by design).
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
@@ -82,6 +82,7 @@ FILES=(
   audit-arch2-indexes.sql
   ultimate-db-courier-unique.sql
   ultimate-db-hardening-indexes.sql
+  final-prod-gate-rls.sql
   ultimate-db-hardening.sql
 )
 
@@ -93,12 +94,12 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 34 chain + 1 convergent = 35,
-# then skips the 34 chain files (convergent re-runs).
+# run-all.sh on the empty DB records 35 chain + 1 convergent = 36,
+# then skips the 35 chain files (convergent re-runs).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 35 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 36 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 34 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 35 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 
 # ---------------------------------------------------------------- test 2: fixture DB
@@ -185,6 +186,11 @@ check "S4 photo-hash index exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SEL
 check "S4 sub-receipt index exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM pg_indexes WHERE indexname='IDX_sub_receipts_live_method_ref';")"
 check "R35 global index dropped by S4" 0 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM pg_indexes WHERE indexname='IDX_payment_receipts_live_receipt_number';")"
 check "coupons DIARB10 seeded" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM coupons WHERE code='DIARB10';")"
+# Final prod gate: coupons + backup tables RLS-enabled with PUBLIC
+# privileges revoked (deny policies for anon/authenticated need the
+# Supabase roles, absent on throwaway PG — covered by the role test).
+check "coupons+backup RLS enabled (expect 3)" 3 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM pg_class WHERE relname IN ('coupons','platform_backups','platform_backup_chunks') AND relrowsecurity;")"
+check "coupons+backup PUBLIC privileges revoked (expect 0)" 0 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.role_table_grants WHERE table_name IN ('coupons','platform_backups','platform_backup_chunks') AND grantee='PUBLIC';")"
 check "users.tokenVersion column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='tokenVersion';")"
 check "orders.deliveryPhone column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name='deliveryPhone';")"
 check "addresses.zoneId column exists" 1 "$(psql -d mig_verify_fixture -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='addresses' AND column_name='zoneId';")"

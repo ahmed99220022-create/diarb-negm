@@ -28,6 +28,7 @@ import { STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS } from './role-permiss
 import { ORDER_CATEGORY_SLUGS } from './commission';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
 import { areaZoneId, DELIVERY_ZONE_IDS } from './delivery-math';
+import { isLocalDevEnv } from './prod-env';
 
 /** اشتراك قسم الخروجات والألعاب الشهري (جنيه) — باقة قياسية،
  *  المالك يقدر يغيّرها من لوحته. */
@@ -490,8 +491,10 @@ export async function seed(ds: DataSource) {
 
   // R35 (D-40): seed passwords come ONLY from env vars, or are
   // generated randomly in local dev. Never a published literal.
-  const isLocalDev = process.env.NODE_ENV === 'development'
-    || process.env.NODE_ENV === 'test' || process.env.LOCAL_DEV === 'true';
+  // Production-like (Railway markers / NODE_ENV=production) wins
+  // over LOCAL_DEV/NODE_ENV=test — random seed passwords are a
+  // local-dev affordance only (prod-env.ts).
+  const isLocalDev = isLocalDevEnv();
   const ownerPassword = process.env.OWNER_PASSWORD;
   const defaultPassword = process.env.SEED_DEFAULT_PASSWORD;
   let generatedPasswords: { owner: string; default: string } | undefined;

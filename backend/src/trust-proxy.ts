@@ -17,6 +17,8 @@
 // 'true' = 1 hop (never Express's trust-all, which trusts a
 // client-supplied chain of any length).
 
+import { RAILWAY_MARKERS } from './prod-env';
+
 export function resolveTrustProxy(
   env: NodeJS.ProcessEnv = process.env,
 ): number | false {
@@ -28,6 +30,6 @@ export function resolveTrustProxy(
     if (Number.isInteger(n) && n > 0) return n;
     return false; // unparseable: fail closed, never trust-all
   }
-  if (env.RAILWAY_DEPLOYMENT_ID || env.RAILWAY_ENVIRONMENT_NAME) return 1;
+  if (RAILWAY_MARKERS.some((k) => (env[k] ?? '').trim() !== '')) return 1;
   return false;
 }

@@ -40,6 +40,7 @@ import { OpsService, OpsModule } from '../ops/ops.module';
 import { UploadsService, UploadsModule, extractStoragePath, STORAGE_KIND_PREFIXES } from '../uploads/uploads.module';
 import { AuthService, AuthModule } from '../auth/auth.module';
 import { HttpException, HttpStatus } from '@nestjs/common';
+import { testAffordancesAllowed } from '../prod-env';
 
 /** R64 (D25) — وضعا إعادة التعيين: `demo` يمسح حسب D16 ثم يبذر
  *  ديمو؛ `factory` يمسح كل شيء تجاري وكل الحسابات إلا المالك
@@ -86,6 +87,10 @@ function storeResetResult(requestId: string, status: number, body: Record<string
  *  (after the seed attempt, before the completion audit row). No
  *  variable set → every call is an immediate no-op. */
 function testPause(phase: string): Promise<void> {
+  // Test-only failure injection: inert unless explicit local
+  // dev/test on a non-production-like env (prod-env.ts) — a stray
+  // WIPE_TEST_PAUSE_* on Railway can never stall a live reset.
+  if (!testAffordancesAllowed()) return Promise.resolve();
   const ms = Number(process.env[`WIPE_TEST_PAUSE_${phase}_MS`] ?? 0);
   if (!ms || ms <= 0) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));

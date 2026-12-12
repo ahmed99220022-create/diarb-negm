@@ -13,6 +13,8 @@
 // vCPU، وMEMORY_USAGE_GB دقائق جيجا، وNETWORK_TX_GB جيجا خارجة،
 // وDISK_USAGE_GB دقائق جيجا.
 
+import { isLocalDevEnv } from '../prod-env';
+
 /** الرصيد المجاني الشهري لحساب ديرب نجم على Railway (دولار). */
 export const HOSTING_CREDIT_LIMIT_USD = 5;
 /** دقائق الشهر التي يحسب عليها Railway (30 يومًا). */
@@ -246,7 +248,7 @@ export function normalizeBackendBaseUrl(input: unknown): string | null {
   const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   const loopback = host === 'localhost' || host.endsWith('.localhost')
     || host.endsWith('.local') || host.endsWith('.internal');
-  if (loopback && process.env.LOCAL_DEV !== 'true') return null;
+  if (loopback && !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true')) return null;
   // Ultimate-security (SSRF): the health check fetches this URL
   // server-side. Private/reserved IP literals (cloud metadata
   // 169.254.169.254, RFC1918, loopback, CGNAT, documentation,
@@ -254,7 +256,7 @@ export function normalizeBackendBaseUrl(input: unknown): string | null {
   // must never be probed, whatever scheme/port was supplied.
   // NOTE: a public hostname resolving to a private address (DNS
   // rebinding) is not caught here — see audit report residual.
-  if (isPrivateOrReservedIpLiteral(host) && process.env.LOCAL_DEV !== 'true') return null;
+  if (isPrivateOrReservedIpLiteral(host) && !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true')) return null;
   if (u.pathname !== '/' && u.pathname !== '') return null;
   if (u.search || u.hash) return null;
   return `${u.protocol}//${u.host}`;
