@@ -79,13 +79,28 @@ export function arabicDiagnosticError(contextAr: string): string {
   return `${contextAr} — حصل خطأ داخلي أثناء التنفيذ، والتفاصيل مسجلة في سجل الخادم`;
 }
 
+/** ULTIMATE-PERF (2026-12-12, measured local): at concurrency 1000
+ *  the pg pool (max 10, connectionTimeoutMillis 5000) queued
+ *  checkouts past 5s and every queued request surfaced as a 500
+ *  «timeout exceeded when trying to connect» (173/1000 on
+ *  GET /products). That is overload, not a bug: answer 503 +
+ *  Retry-After so clients/proxies back off instead of treating it
+ *  as a server fault. Narrow match on the pg-pool message only. */
+export function isPoolCheckoutTimeout(exception: unknown): boolean {
+  return exception instanceof Error
+    && exception.message.includes('timeout exceeded when trying to connect');
+}
+
 @Catch()
 export class LoggingExceptionFilter implements ExceptionFilter {
   catch(exception: unknown, host: ArgumentsHost) {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse();
     const req = ctx.getRequest();
-    const status = exception instanceof HttpException ? exception.getStatus() : 500;
+    const poolTimeout = !(exception instanceof HttpException)
+      && isPoolCheckoutTimeout(exception);
+    const status = exception instanceof HttpException
+      ? exception.getStatus() : poolTimeout ? 503 : 500;
     if (status >= 500) {
       // eslint-disable-next-line no-console
       console.error(
@@ -93,9 +108,12 @@ export class LoggingExceptionFilter implements ExceptionFilter {
         exception instanceof Error ? (exception.stack ?? exception.message) : exception,
       );
     }
+    if (poolTimeout) res.setHeader?.('Retry-After', '2');
     const body = exception instanceof HttpException
       ? exception.getResponse()
-      : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
+      : poolTimeout
+        ? { statusCode: 503, message: 'الخدمة مشغولة دلوقتي — حاول مرة أخرى بعد لحظات' }
+        : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
     if (typeof body === 'object' && body !== null) {
       const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
       if ('message' in out) out.message = arabicUserMessage(status, out.message);

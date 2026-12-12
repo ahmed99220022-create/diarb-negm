@@ -1358,7 +1358,7 @@ export class ResetService {
     // يحتاجه (createAd يرفض بدونه) — الشفاء هنا يجعل seed-demo
     // مكتفيًا بذاته كمسار استرداد. لا-عملية إن وُجد أصلًا، ولا
     // يمس أي نشاط حقيقي (اسمان قديمان دقيقان فقط).
-    await healMergedAdsActivity(this.ds).catch(() => undefined);
+    await healMergedAdsActivity(this.ds, { force: true }).catch(() => undefined);
     // WGF2 — كنس يتامى الديمو: عميل في النطاق المحجوز بلا أي
     // طلب/حجز هو بقايا قسم فشل بعد إنشاء عميله — يُحذف قبل الحلقة
     // حتى لا يتسرب عميل زائد عند إعادة البذر.

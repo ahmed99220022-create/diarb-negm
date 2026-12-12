@@ -47,6 +47,7 @@ FILES=(
   commission-late-freeze.sql
   fix-money-vendor-terms-history-rls.sql
   audit-arch-indexes.sql
+  ultimate-perf-indexes.sql
 )
 
 # RLS in the same breath as creation (AGENTS.md rule: every new

@@ -297,10 +297,57 @@ async function zeroMergedAdsTerms(ds: DataSource, target: Vendor): Promise<boole
 // each created one — live showed 5 duplicate «الإعلانات المبوبة»
 // activities (2026-12-12). Serialize in-process, and converge any
 // same-name duplicates a cross-process race already created.
-let healMergedAdsQueue: Promise<unknown> = Promise.resolve();
-export function healMergedAdsActivity(ds: DataSource) {
-  const run = healMergedAdsQueue.then(() => healMergedAdsActivityInner(ds));
-  healMergedAdsQueue = run.catch(() => undefined);
+//
+// ULTIMATE-PERF (2026-12-12, measured local): the old promise QUEUE
+// made every GET /vendors wait behind every earlier list request's
+// heal (~4 queries each) — a hard ~10-17 rps ceiling on the vendor
+// list at ANY concurrency (conc=10 p50 979ms, conc=100 p50 5.4s,
+// conc=500: 220/500 client timeouts), even though the heal is a
+// no-op once converged. Now: single-flight (concurrent callers share
+// ONE run — the duplicate-creation race stays closed) + a 30s TTL
+// cache of the converged result, so the hot list path pays nothing.
+// State is keyed by DataSource identity (tests use fake DS objects).
+// Boot and factory-reset pass { force: true }: a wipe must recreate
+// the activity immediately, never wait out a cached "already merged".
+export const HEAL_MERGED_ADS_TTL_MS = 30_000;
+interface HealMergedAdsState {
+  inFlight: Promise<unknown> | null;
+  lastOkAt: number;
+  lastResult: unknown;
+}
+const healMergedAdsStates = new WeakMap<object, HealMergedAdsState>();
+export async function healMergedAdsActivity(
+  ds: DataSource,
+  opts?: { force?: boolean },
+): Promise<any> {
+  let st = healMergedAdsStates.get(ds);
+  if (!st) {
+    st = { inFlight: null, lastOkAt: 0, lastResult: undefined };
+    healMergedAdsStates.set(ds, st);
+  }
+  if (!opts?.force) {
+    if (st.inFlight) return st.inFlight;
+    if (st.lastOkAt && Date.now() - st.lastOkAt < HEAL_MERGED_ADS_TTL_MS) {
+      return st.lastResult;
+    }
+  } else {
+    // A forced heal (boot/reset) must observe state AFTER any run
+    // that started before the wipe — wait out in-flight runs, then
+    // run fresh (a newer run may have started while we waited).
+    let pending: Promise<unknown> | null = st.inFlight;
+    while (pending) {
+      await pending.catch(() => undefined);
+      pending = st.inFlight === pending ? null : st.inFlight;
+    }
+  }
+  const run = healMergedAdsActivityInner(ds).then((r) => {
+    st!.lastOkAt = Date.now();
+    st!.lastResult = r;
+    return r;
+  });
+  st.inFlight = run;
+  const clear = () => { if (st!.inFlight === run) st!.inFlight = null; };
+  run.then(clear, clear);
   return run;
 }
 

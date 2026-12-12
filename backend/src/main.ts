@@ -387,7 +387,7 @@ async function bootstrap() {
   // here must never fail the boot.
   try {
     const ds = app.get(DataSource);
-    const r15ads = await healMergedAdsActivity(ds);
+    const r15ads = await healMergedAdsActivity(ds, { force: true }); // ULTIMATE-PERF: boot always converges, never TTL-cached
     console.log('[ads-merge-heal]', JSON.stringify(r15ads));
   } catch (e) {
     console.error('[ads-merge-heal] failed:', (e as Error).message);

@@ -1388,6 +1388,20 @@ export class CatalogService {
     const publicOnly = !privileged && !ownScope;
     if (publicOnly && status && status !== 'approved') return [];
     const effectiveStatus = publicOnly ? 'approved' : status;
+    // ULTIMATE-PERF (2026-12-12, measured local, 5,000 vendors): the
+    // list/search loaded EVERY matching vendor row, filtered and
+    // paginated in JS — one ?limit=20 request cost ~200ms alone and
+    // the list collapsed to ~4 rps at concurrency 10. When no
+    // JS-only filter/reorder is active (date range, openNow,
+    // nearest, favoritesFirst), push the category gate + LIMIT/
+    // OFFSET into SQL and load one page. Semantics identical: the
+    // EXISTS gate is inactiveCategoryIds in SQL (missing category =
+    // inactive; isActive NULL counts active, as isCategoryActive).
+    const pg = parsePagination(opts);
+    const dbPage = !from && !to && !openNow && opts?.sort !== 'nearest'
+      && !(opts?.favoritesFirst && requester);
+    const activeCategoryGate = `EXISTS (SELECT 1 FROM categories c
+      WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`;
     let out: Vendor[];
     if (q?.trim()) {
       // PERF — the search used to load EVERY vendor AND every user and
@@ -1422,7 +1436,18 @@ export class CatalogService {
              AND ${ownerNameFold} ILIKE :like))`,
         { like },
       );
-      out = await qb.orderBy('v."createdAt"', 'DESC').getMany();
+      if (dbPage && publicOnly) qb.andWhere(activeCategoryGate);
+      qb.orderBy('v."createdAt"', 'DESC');
+      if (dbPage) qb.limit(pg.take).offset(pg.skip);
+      out = await qb.getMany();
+    } else if (dbPage) {
+      const qb = this.vendors.createQueryBuilder('v');
+      if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
+      if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
+      if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
+      if (publicOnly) qb.andWhere(activeCategoryGate);
+      out = await qb.orderBy('v."createdAt"', 'DESC')
+        .limit(pg.take).offset(pg.skip).getMany();
     } else {
       out = await this.vendors.find({
         where: {
@@ -1436,7 +1461,8 @@ export class CatalogService {
     // بوابات الأقسام: بحث/قائمة العامة لا تُظهر أنشطة قسم معطّل
     // (كانت الرئيسية بس اللي تخفيه). المالك/الموظف المخول وصاحب
     // النشاط (ownScope) يشوفوا زي قبل كده.
-    if (publicOnly && out.length) {
+    // (ULTIMATE-PERF: على مسار dbPage البوابة اتطبقت في SQL خلاص.)
+    if (!dbPage && publicOnly && out.length) {
       const inactive = await this.inactiveCategoryIds(out.map((v) => v.categoryId));
       if (inactive.size) out = out.filter((v) => !inactive.has(v.categoryId));
     }
@@ -1485,7 +1511,9 @@ export class CatalogService {
     // ترقيم صفحات حقيقي: القصّ بعد كل المرشحات والترتيب وقبل
     // الإثراء — ملخصات الاشتراكات والإثراء لصفحة واحدة بس، لا
     // للكتالوج كله في كل طلب. الافتراضي 100 (سقف 500).
-    out = paginateArray(out, parsePagination(opts));
+    // (ULTIMATE-PERF: مسار dbPage قصّ في SQL؛ القصّ هنا للمسارات
+    // اللي فيها مرشحات/ترتيب JS بس.)
+    if (!dbPage) out = paginateArray(out, pg);
     // AUDIT-PERF: التلاتة مستقلين وكانوا تسلسليين (كل واحد round-trips
     // للـpooler) — بالتوازي، وبنمرّر صفوف الأنشطة المحمّلة أصلًا عشان
     // الملخصات متعيدش تحميلها من القاعدة.
@@ -3305,9 +3333,27 @@ export class CatalogService {
       .leftJoin('p.vendor', 'v');
     if (!ownVendor && !isAdmin) qb.where('v.status = :approved', { approved: 'approved' });
     if (vendorId) qb.andWhere('p.vendorId = :vendorId', { vendorId });
-    let rows = await qb.orderBy('p.createdAt', 'DESC').getMany();
+    // ULTIMATE-PERF (2026-12-12, measured local, 20,022 products):
+    // the list loaded EVERY product, reloaded every vendor for the
+    // category gate, then paginated in JS — one ?limit=20 request
+    // cost ~270-520ms alone, ~3 rps at concurrency 10. Unless
+    // favoritesFirst needs the full set to reorder, the gate and
+    // LIMIT/OFFSET now run in SQL and one page loads. Gate semantics
+    // identical to inactiveCategoryIds (missing category = inactive;
+    // isActive NULL counts active).
+    const pg = parsePagination(opts);
+    const dbPage = !(opts?.favoritesFirst && caller);
+    if (dbPage && !ownVendor && !isAdmin) {
+      qb.andWhere(`EXISTS (SELECT 1 FROM categories c
+        WHERE c.id::text = v."categoryId" AND c."isActive" IS NOT FALSE)`);
+    }
+    qb.orderBy('p.createdAt', 'DESC');
+    if (dbPage) qb.limit(pg.take).offset(pg.skip);
+    let rows = await qb.getMany();
     // بوابات الأقسام: منتجات قسم معطّل لا تظهر للعامة (بحث/قائمة).
-    if (!ownVendor && !isAdmin && rows.length) {
+    // (ULTIMATE-PERF: على مسار dbPage البوابة في SQL؛ هنا مسار
+    // favoritesFirst بس.)
+    if (!dbPage && !ownVendor && !isAdmin && rows.length) {
       const vids = [...new Set(rows.map((r) => r.vendorId))];
       const vs = await this.vendors.find({ where: vids.map((id) => ({ id })) });
       const inactive = await this.inactiveCategoryIds(vs.map((v) => v.categoryId));
@@ -3319,13 +3365,14 @@ export class CatalogService {
     // ترقيم صفحات: القصّ بعد بوابة الأقسام وقبل الإثراء/الأعلام.
     // favoritesFirst يرتّب أولًا ثم يقصّ (يحتاج الأعلام)، وغيره
     // يقصّ مباشرة فلا تُثرى إلا صفحة واحدة.
-    const pg = parsePagination(opts);
     if (opts?.favoritesFirst && caller) {
       const flagged = await this.attachProductFlags(await this.presentProductRows(rows), caller);
       return paginateArray(
         [...flagged.filter((r) => r.isFavorite), ...flagged.filter((r) => !r.isFavorite)], pg);
     }
-    return this.attachProductFlags(await this.presentProductRows(paginateArray(rows, pg)), caller);
+    // ULTIMATE-PERF: dbPage rows are already the page (SQL LIMIT).
+    return this.attachProductFlags(
+      await this.presentProductRows(dbPage ? rows : paginateArray(rows, pg)), caller);
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
