@@ -1206,14 +1206,14 @@ var S = null;
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
-/* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
+/* R52 — build stamp: 'c92d301' is replaced with the short commit sha
    at deploy time (tools/stamp-version.sh) and the same value is published
    in version.json, so a tab running an older deploy can detect the newer
    one (live R51 re-check 2026-12-05 ran a stale tab: the wrong-code toast
    and pending-login fixes were live on the server but the tab still ran
    the old file). While the stamp is still the placeholder (local dev),
    the version check is skipped. */
-var DN_BUILD = '7c99a00';
+var DN_BUILD = 'c92d301';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
@@ -2899,7 +2899,7 @@ function notifyNewVersion(){
 }
 function checkAppVersion(){
   try{
-    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '__DN_BUILD__') return;
+    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === 'c92d301') return;
     if(typeof fetch !== 'function') return;
     fetch('version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
       if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
@@ -21287,7 +21287,7 @@ function submitChangePass(){
   if(nw.length<6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
   if(nw!==nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
   /* التغيير على الخادم — لا تُحفظ أي كلمة مرور في الواجهة إطلاقًا */
-  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(){
+  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(res){ if(res && res.token) setToken(res.token);
     addLog('غيّر «'+cu.name+'» رقمه السري من داخل حسابه.');
     closeModal();
     toast('تم تغيير الرقم السري بنجاح — استخدمه في تسجيل الدخول القادم.');
@@ -36141,7 +36141,7 @@ submitChangePass = function(){
   if(!old){ dnFieldError('cp-old','أدخل الرقم السري الحالي.'); return; }
   if(nw.length < 6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
   if(nw !== nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
-  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(){
+  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(res){ if(res && res.token) setToken(res.token);
     addLog('غيّر «' + cu.name + '» رقمه السري من داخل حسابه.');
     closeModal();
     toast('تم تغيير الرقم السري بنجاح — استخدمه في تسجيل الدخول القادم.');
