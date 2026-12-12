@@ -31,7 +31,8 @@
 // after listen (boot run + Cairo-midnight ticks, R4-D422), and the
 // owner can trigger it
 // from POST /subscriptions/admin/run-daily-job.
-import { Injectable, Inject, forwardRef, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Inject, Optional, forwardRef, OnModuleDestroy } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { PeopleService } from './people.module';
 import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
@@ -85,6 +86,9 @@ export type DailyJobReport = {
   commissionReminders?: { date: string; reminded: number; escalated: number; skipped: number } | null;
   /** تدفق التفعيل (2026-12-10): انتقالات تجربة/رسوم مستحقة اليوم. */
   activationTransitions?: number;
+  /** Scale-storage: true when another instance held the distributed
+   *  daily-job lock, so this instance skipped the run entirely. */
+  skippedLocked?: boolean;
   tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
   errors: string[];
 };
@@ -114,7 +118,56 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
   // people.module.ts, which imports this file — a plain constructor
   // injection would read an undefined (circular) PeopleService at
   // module-eval time, so the reference is resolved lazily.
-  constructor(@Inject(forwardRef(() => PeopleService)) private people: PeopleService) {}
+  constructor(
+    @Inject(forwardRef(() => PeopleService)) private people: PeopleService,
+    // Scale-storage: optional so unit tests constructing the service
+    // with only a fake PeopleService keep working (no DS = no lock,
+    // the historical single-instance behaviour).
+    @Optional() @Inject(DataSource) private ds?: DataSource,
+  ) {}
+
+  /** Scale-storage — distributed single-runner lock. Every replica
+   *  starts its own timers (main.ts), so without this N instances run
+   *  the daily job + every interval sweep N times: the sweeps are
+   *  idempotent, but duplicate runs still multiply DB load and race
+   *  each other's notifications. A session-level pg advisory lock
+   *  (held on one pooled connection for the run's duration) makes
+   *  exactly one instance the runner; the others skip the tick.
+   *  Requires SESSION-mode pooling (the current Supabase 5432 URL) —
+   *  a transaction-mode pooler would hand the lock to another client
+   *  between statements. SCHEDULER_LOCK=off disables (tests/local).
+   *  Lock-infra errors fail OPEN (run anyway): the tasks are
+   *  idempotent by construction, and a lock outage must not silently
+   *  stop suspensions/reminders/backups. */
+  async withDistributedLock<T>(name: string, fn: () => Promise<T>): Promise<{ acquired: boolean; result?: T }> {
+    if (!this.ds || process.env.SCHEDULER_LOCK === 'off') {
+      return { acquired: true, result: await fn() };
+    }
+    const runner = this.ds.createQueryRunner();
+    let locked = false;
+    try {
+      await runner.connect();
+      const rows = await runner.query(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`dn-sched:${name}`]);
+      locked = rows?.[0]?.locked === true;
+    } catch (e) {
+      console.error(`[scheduler-lock ${name}] lock check failed, running unlocked:`,
+        e instanceof Error ? e.message : String(e));
+      await runner.release().catch(() => undefined);
+      return { acquired: true, result: await fn() };
+    }
+    if (!locked) {
+      await runner.release().catch(() => undefined);
+      return { acquired: false };
+    }
+    try {
+      return { acquired: true, result: await fn() };
+    } finally {
+      await runner.query('SELECT pg_advisory_unlock(hashtext($1))', [`dn-sched:${name}`])
+        .catch(() => undefined);
+      await runner.release().catch(() => undefined);
+    }
+  }
 
   // سجّل مهمة يومية أخرى في المؤقّت الوحيد للتطبيق (بدل مؤقّت لكل وحدة).
   /** D-19 hook: another module registers its daily work (e.g. the
@@ -146,7 +199,10 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         return;
       }
       this.intervalRunning.add(name);
-      fn()
+      this.withDistributedLock(name, fn)
+        .then(({ acquired }) => {
+          if (!acquired) console.log(`[interval-task ${name}] another instance holds the lock — tick skipped`);
+        })
         .catch((e: unknown) => {
           console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
         })
@@ -250,7 +306,29 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       graceExpired: [], suspended: [], suspensionSkipped: [], alreadySuspended: [], suspendedTotal: 0, remindersSent: 0, remindersSkipped: 0,
       tasks: {}, errors: [],
     };
-    const run = (async () => {
+    const run = (async (): Promise<DailyJobReport> => {
+      const { acquired, result } = await this.withDistributedLock('daily-job', () => this.executeDailyJob(report, today, dayOfMonth, dueSoonUntil, suspendEnabled));
+      if (!acquired || !result) {
+        report.skippedLocked = true;
+        report.finishedAt = new Date().toISOString();
+        console.log('[daily-job] another instance holds the lock — run skipped');
+        return report;
+      }
+      return result;
+    })();
+    this.currentRun = run;
+    this.currentRunSuspend = suspendEnabled;
+    try {
+      return await run;
+    } finally {
+      if (this.currentRun === run) this.currentRun = null;
+    }
+  }
+
+  private async executeDailyJob(
+    report: DailyJobReport, today: string, dayOfMonth: number,
+    dueSoonUntil: string, suspendEnabled: boolean,
+  ): Promise<DailyJobReport> {
       try {
         // Owner-configurable grace period (2026-12-08): read once per
         // run so a mid-run panel edit cannot suspend half the vendors
@@ -418,13 +496,5 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         }));
       }
       return report;
-    })();
-    this.currentRun = run;
-    this.currentRunSuspend = suspendEnabled;
-    try {
-      return await run;
-    } finally {
-      if (this.currentRun === run) this.currentRun = null;
-    }
   }
 }

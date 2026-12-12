@@ -664,7 +664,14 @@ async function bootstrap() {
   // suspension happens only on a scheduled run (Cairo midnight, or
   // the bounded 1h post-boot catch-up — R4-D422) or the manual
   // owner trigger, after the reminder week the spec requires.
-  try {
+  // Scale-storage: SCHEDULER_ENABLED=false makes this process an
+  // API-only replica (no daily job / interval sweeps / nightly
+  // backup tick). Exactly one instance should run the scheduler;
+  // the pg advisory lock in the scheduler is the safety net when
+  // more than one does. Default on — single-instance unchanged.
+  if (process.env.SCHEDULER_ENABLED === 'false') {
+    console.log('[daily-job] SCHEDULER_ENABLED=false — API-only replica, scheduler not started');
+  } else try {
     const sched = app.get(SubscriptionSchedulerService);
     // MERGE (D-S8): the 24h unpaid-booking expiry rides the ONE daily
     // job — no second scheduler. Registered BEFORE start() so the boot

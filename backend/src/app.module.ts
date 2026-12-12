@@ -145,7 +145,11 @@ export class HealthController {
       // Do NOT raise this number without raising the pooler's
       // pool_size first (Supabase dashboard -> Database -> Pooler).
       extra: {
-        max: 10,
+        // Scale-storage: per-instance pool size is env-tunable so N
+        // replicas can split the pooler ceiling (e.g. 2 instances x
+        // DB_POOL_MAX=5 under the free pool_size=15) instead of each
+        // instance grabbing 10 and the 16th connection being refused.
+        max: Math.min(50, Math.max(1, Number(process.env.DB_POOL_MAX ?? 10) || 10)),
         connectionTimeoutMillis: 5000,
         idleTimeoutMillis: 30000,
         statement_timeout: 30000,
