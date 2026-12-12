@@ -1972,7 +1972,10 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect([200, 201]).toContain(ap.status);
     // بوابة «ادفع الأول» (أحمد 2026-12-09): السماح بالنشر الأول قبل الدفع.
     const allow = await reqB('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
-    expect(allow.status).toBe(200);
+    // grant-trial is a Nest POST with no @HttpCode -> 201 (every other
+    // call site in this file accepts [200, 201]); exact 200 here hid
+    // behind the API_BASE_FAIL skip and failed 7 R64 tests when run.
+    expect([200, 201]).toContain(allow.status);
     const pd = await reqB('PATCH', `/vendors/${vendorId}/payment-details`, owner.token, { paymentDetails: R64_DETAILS });
     expect(pd.status).toBe(200);
     const prod = await reqB('POST', `/vendors/${vendorId}/products`, owner.token, { description: 'وصف منتج اختبار',
@@ -2634,7 +2637,8 @@ failDescribe('Round 64 — reset bucket failure (D31a, fake storage)', () => {
       await freq('POST', `/vendors/${v.body.id}/approve`, admin, { amountMonthly: 500, commissionPercent: 10 });
       await freq('POST', `/subscriptions/vendor/${v.body.id}/grant-trial`, admin, { days: 365 });
       const bucketPath = `product/${owner.id}/test.jpg`;
-      const bucketUrl = `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
+      // https: product contract rejects http imageUrls (R3-D302); extractStoragePath is host/scheme-agnostic and the delete goes to SUPABASE_URL (the fake storage), so https here keeps the fixture valid.
+      const bucketUrl = `https://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/${bucketPath}`;
       const prod = await freq('POST', `/vendors/${v.body.id}/products`, owner.token, { description: 'وصف منتج اختبار',
         nameAr: 'منتج دلو', categoryId: rest.id, price: 10, stock: 5, imageUrl: bucketUrl,
       });

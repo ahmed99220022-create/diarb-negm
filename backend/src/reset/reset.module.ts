@@ -1406,7 +1406,7 @@ export class ResetService {
             // بلا العلم فكانت البوابة تقفل منتجات العرض كلها).
             const prod = await this.catalog.createProduct(vendor.id, admin.id, {
               nameAr: p.nameAr, description: `${p.nameAr} — منتج عرض تجريبي.`,
-              categoryId, price: p.price, stock: 20, unit: 'قطعة',
+              categoryId, price: p.price, stock: 20, unit: 'piece', // unit codes are piece/kilo/liter/pack (catalog validator); Arabic 'قطعة' failed every order section
             } as never, true) as { id: string };
             createdProducts.push({ id: prod.id });
             counts.products++;
@@ -1484,7 +1484,7 @@ export class ResetService {
             nameAr: section.products![0].nameAr,
             description: `${section.products![0].nameAr} — خدمة عرض تجريبية.`,
             categoryId, price: section.products![0].price,
-            stock: 20, unit: 'خدمة', kind: 'service',
+            stock: 20, unit: 'piece', kind: 'service', // see unit-code note above ('خدمة' is not a unit code)
           } as never, true) as { id: string };
           counts.products++;
           const date = this.cairoDatePlus(1);
