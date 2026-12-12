@@ -1,5 +1,7 @@
-// Ahmed 2026-12-12: one email = one customer; permanent self-delete
-// frees the email (and phone) to register again as a brand-new account.
+// Ahmed 2026-12-12: one email = one customer; NO self-delete button —
+// a returning customer logs in with the same email and finds his data
+// and activity records intact. Only owner permanent deletion frees the
+// email (and phone) to register again as a brand-new account.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 async function req(method: string, path: string, token?: string, payload?: unknown) {
   const res = await fetch(BASE + path, {
@@ -9,7 +11,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
   });
   return { status: res.status, body: await res.json().catch(() => ({})) as any };
 }
-describe('email uniqueness + delete + re-register', () => {
+describe('email uniqueness + return restores data + owner delete frees email', () => {
   const stamp = Date.now();
   const email = `rereg-${stamp}@example.test`;
   const phone = `010${String(stamp).slice(-8)}`;
@@ -33,12 +35,20 @@ describe('email uniqueness + delete + re-register', () => {
       { fullName: name, email: `other-${stamp}@example.test`, password: pw, phone });
     expect(dupPhone.status).toBe(400);
   });
-  it('self-delete needs password + confirm word, then succeeds', async () => {
-    expect((await req('POST', '/admin/delete-me', token, { password: 'wrong-pass', confirm: 'احذف' })).status).toBe(401);
-    expect((await req('POST', '/admin/delete-me', token, { password: pw, confirm: 'تمام' })).status).toBe(400);
-    const del = await req('POST', '/admin/delete-me', token, { password: pw, confirm: 'احذف' });
-    expect([200, 201]).toContain(del.status); expect(del.body.deleted).toBe(true);
-    expect((await req('GET', '/auth/me', token)).status).toBe(401);
+  it('no self-delete endpoint; returning login restores same account/data', async () => {
+    expect((await req('POST', '/admin/delete-me', token, { password: pw, confirm: 'احذف' })).status).toBe(404);
+    const back = await req('POST', '/auth/login-email', undefined, { email, password: pw });
+    expect([200, 201]).toContain(back.status); expect(back.body.token).toBeTruthy();
+    const me = await req('GET', '/auth/me', back.body.token);
+    expect(me.body.id).toBe(firstId); expect(me.body.email).toBe(email); expect(me.body.phone).toBe(phone);
+  });
+  it('owner permanent deletion frees email + phone', async () => {
+    const ownerPw = process.env.OWNER_PASSWORD;
+    if (!ownerPw) throw new Error('OWNER_PASSWORD env var is required');
+    const owner = await req('POST', '/auth/login', undefined, { phone: '01000000000', password: ownerPw });
+    expect(owner.body.token).toBeTruthy();
+    const del = await req('DELETE', `/admin/users/${firstId}`, owner.body.token);
+    expect([200, 201]).toContain(del.status);
     expect((await req('POST', '/auth/login-email', undefined, { email, password: pw })).status).toBe(401);
   });
   it('same email + phone register again as a NEW account and activate', async () => {

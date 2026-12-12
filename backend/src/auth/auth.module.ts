@@ -591,7 +591,9 @@ export class AuthService {
       if (phoneOwner && phoneOwner.id !== existing.id) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
-      if (existing.emailVerified) throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل');
+      // Ahmed 2026-12-12: no self-delete; a returning customer logs in
+      // with the same email and finds his data/activity records intact.
+      if (existing.emailVerified) throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
       // Unverified account (e.g. the first activation email never
       // arrived / sending failed): re-issue a fresh code instead of
       // blocking the user with 'already registered'.
@@ -639,7 +641,7 @@ export class AuthService {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
         const phoneRace = await this.users.findOne({ where: { phone } });
         if (phoneRace) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
-        throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل');
+        throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
       }
       throw e;
     }
