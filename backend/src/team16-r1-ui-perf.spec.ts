@@ -5,8 +5,7 @@
 //  3) لا fetch handler في service worker (قابلية تثبيت PWA) ولا meta description.
 import * as fs from 'fs';
 import * as path from 'path';
-import { gunzipSync } from 'zlib';
-import { acceptsGzip, httpCompression } from './http-compression';
+import { acceptsGzip } from './http-cache';
 
 const HTML = fs.readFileSync(
   path.join(__dirname, '..', '..', 'frontend', 'index.html'),
@@ -23,80 +22,10 @@ const MANIFEST = JSON.parse(
   ),
 );
 
-function mockRes() {
-  const headers: Record<string, string> = {};
-  const res: any = {
-    statusCode: 200,
-    sent: undefined as unknown,
-    getHeader: (k: string) => headers[k.toLowerCase()],
-    setHeader: (k: string, v: string) => {
-      headers[k.toLowerCase()] = v;
-    },
-    removeHeader: (k: string) => {
-      delete headers[k.toLowerCase()];
-    },
-    send(body: unknown) {
-      res.sent = body;
-      return res;
-    },
-  };
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  return { res, headers };
-}
-
-function run(req: any, body: unknown) {
-  const { res, headers } = mockRes();
-  httpCompression(req, res, () => undefined);
-  res.send(body);
-  return { res, headers };
-}
-
-const BIG = JSON.stringify({ rows: Array.from({ length: 500 }, (_, i) => ({ id: i, name: 'نشاط تجاري في ديرب نجم' })) });
-
+// AUDIT-PERF: اختبارات gzip/Cache-Control انتقلت لـhttp-cache.spec +
+// audit-perf.spec — middleware الضغط القديم (http-compression) اتشال
+// لأنه كان بيكسر كاش القوائم العامة لعملاء gzip.
 describe('Team16 R1 — gzip + كاش إعادة التحقق', () => {
-  it('يضغط JSON الكبير عند قبول gzip ويفكّ لنفس النص', () => {
-    const { res, headers } = run(
-      { method: 'GET', path: '/vendors', headers: { 'accept-encoding': 'gzip, deflate' } },
-      BIG,
-    );
-    expect(headers['content-encoding']).toBe('gzip');
-    expect(headers['vary']).toContain('Accept-Encoding');
-    expect(headers['cache-control']).toBe('private, no-cache');
-    expect(Buffer.isBuffer(res.sent)).toBe(true);
-    expect((res.sent as Buffer).length).toBeLessThan(BIG.length / 5);
-    expect(gunzipSync(res.sent as Buffer).toString('utf8')).toBe(BIG);
-  });
-
-  it('لا ضغط بلا قبول، ولا عند gzip;q=0، ولا للصغير', () => {
-    for (const enc of [undefined, 'gzip;q=0', 'deflate']) {
-      const { res, headers } = run(
-        { method: 'GET', path: '/vendors', headers: { 'accept-encoding': enc } },
-        BIG,
-      );
-      expect(headers['content-encoding']).toBeUndefined();
-      expect(res.sent).toBe(BIG);
-    }
-    const small = run(
-      { method: 'GET', path: '/health', headers: { 'accept-encoding': 'gzip' } },
-      '{"ok":true}',
-    );
-    expect(small.headers['content-encoding']).toBeUndefined();
-  });
-
-  it('auth/backup لا تُخزَّن، وPOST بلا Cache-Control، ولا تجاوز لضبط المعالج', () => {
-    const auth = run(
-      { method: 'GET', path: '/auth/me', headers: {} },
-      BIG,
-    );
-    expect(auth.headers['cache-control']).toBe('no-store');
-    const post = run(
-      { method: 'POST', path: '/orders', headers: { 'accept-encoding': 'gzip' } },
-      BIG,
-    );
-    expect(post.headers['cache-control']).toBeUndefined();
-    expect(post.headers['content-encoding']).toBe('gzip');
-  });
-
   it('acceptsGzip يحترم q=0', () => {
     expect(acceptsGzip('gzip')).toBe(true);
     expect(acceptsGzip('br, gzip;q=0.5')).toBe(true);
