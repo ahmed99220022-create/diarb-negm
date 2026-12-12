@@ -165,6 +165,22 @@ describe('W1 audit — register() phone path validates the number (D2)', () => {
     expect(users.create).not.toHaveBeenCalled();
   });
 
+  // Second-pass live check (2026-12-12): register() skipped the R61
+  // name-script rule — a script/digit name was stored verbatim via
+  // POST /auth/register while register-email rejected it.
+  it.each([
+    'عميل الجولة رقم 8', // digit part
+    '<script>alert(1)</script> أحمد نجاح فرج', // script tag part
+    'أحمد! نجاح فرج عبد', // symbol
+    'مندوب اختبار عام G7', // digit inside a part
+  ])('rejects a name with digits/symbols/script (%s) with an Arabic 400, like registerEmail', async (fullName) => {
+    const users = stubRepo();
+    const svc = makeService(users);
+    await expect(svc.register({ ...base, fullName }))
+      .rejects.toThrow('حروف عربي أو إنجليزي');
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
   it('stores the normalised number for a valid phone', async () => {
     const users = stubRepo();
     users.findOne.mockResolvedValue(null);

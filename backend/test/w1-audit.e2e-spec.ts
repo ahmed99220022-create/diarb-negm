@@ -124,6 +124,21 @@ describe('W1 1.01 registration', () => {
     expect(JSON.stringify(r.body)).toMatch(/الموبايل/);
   });
 
+  // Second-pass live check (2026-12-12): POST /auth/register accepted
+  // a script/digit fullName verbatim while register-email rejected it.
+  it('register: rejects a script/digit name like register-email (name-script rule)', async () => {
+    for (const fullName of [
+      'عميل الجولة رقم 8',
+      '<script>alert(1)</script> أحمد نجاح فرج',
+    ]) {
+      const r = await req('POST', '/auth/register', undefined, {
+        phone: '01091000103', password: 'TestPass2026!', fullName,
+      });
+      expect(r.status).toBe(400);
+      expect(JSON.stringify(r.body)).toMatch(/حروف عربي أو إنجليزي/);
+    }
+  });
+
   it('register-email: missing phone 400; code via mail outbox activates', async () => {
     const email = `w1-${Date.now()}@example.test`;
     let r = await req('POST', '/auth/register-email', undefined, { fullName: 'تدقيق موجة أولى اختبار', email, password: 'TestPass2026!' });

@@ -394,6 +394,14 @@ export class AuthService {
     if (!isFourPartName(dto.fullName)) {
       throw new BadRequestException('الاسم الكامل يجب أن يتكوّن من أربعة مقاطع');
     }
+    // Second-pass live check (2026-12-12): the phone path skipped the
+    // R61 name-script rule registerEmail enforces, so a script/digit
+    // name was stored verbatim via POST /auth/register while the email
+    // path rejected it. Mirror registerEmail exactly: every part
+    // Arabic-script or Latin letters only (no digits/symbols).
+    if (!isNameScriptValid(dto.fullName)) {
+      throw new BadRequestException('الاسم لازم يتكوّن من حروف عربي أو إنجليزي بس، من غير أرقام أو رموز');
+    }
     // W1 audit (2026-12-06, D2): the phone path never validated the
     // number — «12345» registered live (201) and got an activation
     // code. Same Egyptian-mobile rule as registerEmail / updateMe
