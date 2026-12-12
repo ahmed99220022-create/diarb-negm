@@ -1119,6 +1119,10 @@ export class CatalogService {
   }
 
   async createVendor(ownerId: string, dto: VendorDto) {
+    // Ultimate-business audit: whitespace-only name passed the DTO and
+    // dedup/twin checks compared raw strings — trim once, require real.
+    dto.nameAr = (dto.nameAr ?? '').trim();
+    if (!dto.nameAr) throw new BadRequestException('اسم النشاط مطلوب');
     // R55: a non-UUID categoryId must 404, never reach Postgres as a uuid
     // cast and 500 — the crash is downstream in the subscription-summary
     // enrichment (loadSubscriptionContext reads the stored categoryId
@@ -1236,6 +1240,8 @@ export class CatalogService {
    *  «مدفوع»). 404 when the owner user or the category does not exist;
    *  403 for anyone but the owner (DB role check, not just the JWT). */
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
+    dto.nameAr = (dto.nameAr ?? '').trim();
+    if (!dto.nameAr) throw new BadRequestException('اسم النشاط مطلوب');
     await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
     // عمولة الموظف على التجار اللي جابهم — الجالب الممرر مع الإنشاء
     // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».

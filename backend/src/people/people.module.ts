@@ -5574,19 +5574,19 @@ export class PeopleService {
     // بها أحدًا — إشعار «دُفع 0 جنيه» لا يُرسَل أبدًا.
     if (freshTotal > 0) {
       await this.notifyAdmins('subscription', 'تم دفع اشتراك نقدًا',
-        `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
-        { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: Number(plan?.priceMonthly ?? 0) });
+        `تم دفع اشتراك نشاط «${v?.nameAr ?? s.vendorId}» نقدًا — ${freshTotal} جنيه`,
+        { subscriptionId: s.id, vendorId: s.vendorId, merchantName: v?.nameAr ?? null, amount: freshTotal });
       // R35 (N-D3): the VENDOR OWNER is told his cash payment was
       // recorded — mirroring the commission notice in
       // markCommissionCashPaid below.
       if (v) {
         // F32: via notify() — adds sender 'مالك المنصة' + best-effort push.
         await this.notify(v.ownerId, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
-          `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
-          { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
+          `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${freshTotal} جنيه`,
+          { subscriptionId: s.id, vendorId: s.vendorId, amount: freshTotal, senderName: 'مالك المنصة' });
         await this.notifyTeamPaymentsView(v, 'subscription', 'تم تسجيل دفع الاشتراك نقدًا',
-          `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${Number(plan?.priceMonthly ?? 0)} جنيه`,
-          { subscriptionId: s.id, vendorId: s.vendorId, amount: Number(plan?.priceMonthly ?? 0), senderName: 'مالك المنصة' });
+          `سجّل المالك دفع اشتراك نشاط «${v.nameAr}» نقدًا — ${freshTotal} جنيه`,
+          { subscriptionId: s.id, vendorId: s.vendorId, amount: freshTotal, senderName: 'مالك المنصة' });
       }
     }
     if (freshTotal > 0) await this.onSubscriptionPaymentConfirmed(s.vendorId, admin.id);
@@ -5627,6 +5627,7 @@ export class PeopleService {
     // التاجر مرجع الإيصال نفسه.
     receiptId?: string;
   }) {
+    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
     const now = new Date();
     // النموذج المتدحرج (أحمد 2026-12-09): «تم الاستلام» تفعّل شهرًا
     // كاملًا من لحظة الضغطة هذه — لا من أول الشهر. الدفع المبكر
@@ -5706,6 +5707,9 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
     if (!s) throw new NotFoundException('الاشتراك غير موجود');
+    // Ultimate-business audit: cancelled is terminal (markCashPaid /
+    // extendGrace already 409) — this door revived it to active.
+    if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     const amountMonthly = Number(plan?.priceMonthly ?? 0);
     if (!amountMonthly || amountMonthly <= 0) {
@@ -6701,6 +6705,7 @@ export class PeopleService {
       throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
     const s = await this.vendorSubscription(vendorId);
+    if (s && s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
     // تدفق التفعيل/الرسوم: المبلغ المطلوب هو مبلغ الشروط المعلّقة
     // لو فيه (رسوم جديدة لسه ما اتطبقتش على الخطة)، وإلا سعر الخطة.
     const pendingTerms = normalizePendingTerms(v.pendingTerms);
@@ -7046,6 +7051,12 @@ export class PeopleService {
     // مبلغه. ملاحظة: لا حارس «الشهر الحالي مدفوع» بعد اليوم —
     // التأكيد المتأخر لإيصال شهر قديم يشتري شهرًا جديدًا من لحظة
     // التأكيد (متدحرج)، لا 409.
+    const _cancelCheck = r.subscriptionId
+      ? await this.subs.findOne({ where: { id: r.subscriptionId } })
+      : await this.vendorSubscription(r.vendorId);
+    if (_cancelCheck && _cancelCheck.status === 'cancelled') {
+      throw new ConflictException('الاشتراك ده ملغي — ارفض الإيصال واعمل اشتراك جديد بدلًا منه');
+    }
     const subPayments = (await this.payments.find({ where: { vendorId: r.vendorId } }))
       .filter((p) => p.kind === 'subscription');
     const paidSinceSubmit = subPayments
@@ -7352,7 +7363,9 @@ export class PeopleService {
     if (!v) throw new NotFoundException('النشاط غير موجود');
     v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);
-    if (s) { s.status = 'suspended'; await this.subs.save(s); }
+    // Ultimate-business audit: suspending must not overwrite a
+    // terminal cancelled subscription back into a revivable state.
+    if (s && s.status !== 'cancelled') { s.status = 'suspended'; await this.subs.save(s); }
     await this.audit.save(this.audit.create({
       actorId: actorId ?? undefined, action: 'vendor.suspended', resourceType: 'vendor', resourceId: vendorId,
       details: { reason },

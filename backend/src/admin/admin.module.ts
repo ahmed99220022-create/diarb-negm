@@ -2377,7 +2377,7 @@ export class AdminService {
    *  aggregate (but never the unfiltered totals); `vendorIds` is the
    *  allowed set (empty = no restriction). */
   private async reportAggregates(f: {
-    categoryId: string | null; unresolvable: boolean; vendorIds: string[];
+    categoryId: string | null; unresolvable: boolean; vendorIds: string[]; vendorFilterActive?: boolean;
     from: string | null; to: string | null; globalPct: number; pharmCatId: string | null;
   }): Promise<{
     unfiltered: { total: number; bySection: { cat: string | null; rtype: string | null; n: number }[]; ordersTotal: number; ordersCancelled: number };
@@ -2389,7 +2389,7 @@ export class AdminService {
     pendingRefunds: { vid: string; d: string; pending: number }[];
     paidByDay: { d: string; kind: 'orders' | 'bookings'; n: number; revenue: number }[];
   }> {
-    const hasVendorFilter = f.vendorIds.length > 0;
+    const hasVendorFilter = f.vendorFilterActive ?? f.vendorIds.length > 0;
     const cat = f.categoryId;
     const commissionPctSql = `CASE WHEN v.id IS NULL THEN $7 WHEN v."revenueModel" IN ('commission', 'both') THEN (CASE WHEN v."commissionExplicit" OR COALESCE(v."commissionPercent", 0) > 0 THEN COALESCE(v."commissionPercent", 0) ELSE $7 END) ELSE 0 END`;
     // تدقيق 2026-12-10: لقطة الطلب/الحجز تغلب النسبة الحالية (نفس
@@ -2558,6 +2558,14 @@ export class AdminService {
    *  builders need. The heavy tables (orders/bookings) are never loaded
    *  here — reportAggregates above aggregates them in SQL. */
   private async reportFilterContext(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string }) {
+    // Ultimate-business audit: invalid dates reached SQL ::date casts
+    // (500); validate like finance.parseRange.
+    if ((opts.from && !isRealDateStr(opts.from)) || (opts.to && !isRealDateStr(opts.to))) {
+      throw new BadRequestException('التاريخ غير صحيح — اكتب تاريخًا حقيقيًا بصيغة YYYY-MM-DD');
+    }
+    if (opts.from && opts.to && opts.from > opts.to) {
+      throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
+    }
     const cats = await this.categories.find();
     const categoryId = this.resolveCategoryId(opts.category, cats);
     const categoryUnresolvable = !!opts.category?.trim() && !categoryId;
@@ -2568,20 +2576,32 @@ export class AdminService {
     const catName = new Map(cats.map((c) => [c.id, c.nameAr]));
     const catSlug = new Map(cats.map((c) => [c.id, c.slug]));
     const globalPct = await this.globalCommissionPercent();
-    const allowedVendorIds = new Set<string>();
+    // Ultimate-business audit: an unknown vendorId/ownerId used to
+    // leave the set empty = "no restriction", returning EVERY vendor;
+    // vendorId+ownerId unioned instead of intersecting. A supplied
+    // filter that matches nothing must match nothing.
+    const vendorFilterActive = !!(opts.vendorId || opts.ownerId);
+    let allowedVendorIds: Set<string> | null = null;
     if (opts.vendorId) {
+      allowedVendorIds = new Set<string>();
       if (venById.has(opts.vendorId)) allowedVendorIds.add(opts.vendorId);
       else for (const v of vendors) if (v.ownerId === opts.vendorId) allowedVendorIds.add(v.id);
     }
-    if (opts.ownerId) for (const v of vendors) if (v.ownerId === opts.ownerId) allowedVendorIds.add(v.id);
+    if (opts.ownerId) {
+      const byOwner = new Set(vendors.filter((v) => v.ownerId === opts.ownerId).map((v) => v.id));
+      allowedVendorIds = allowedVendorIds
+        ? new Set([...allowedVendorIds].filter((id) => byOwner.has(id)))
+        : byOwner;
+    }
+    const allowed = allowedVendorIds ?? new Set<string>();
     const matchVendor = (vendorId: string | null | undefined) => {
       if (!vendorId) return false;
-      if (allowedVendorIds.size && !allowedVendorIds.has(vendorId)) return false;
+      if (vendorFilterActive && !allowed.has(vendorId)) return false;
       return true;
     };
     return {
       cats, categoryId, categoryUnresolvable, vendors, users, venById, userById,
-      catName, catSlug, globalPct, allowedVendorIds, matchVendor,
+      catName, catSlug, globalPct, allowedVendorIds: allowed, vendorFilterActive, matchVendor,
       pharmCatId: this.resolveCategoryId('pharmacies', cats),
     };
   }
@@ -2591,7 +2611,7 @@ export class AdminService {
     const { categoryId, categoryUnresolvable, vendors, venById, userById, catName, catSlug, globalPct } = ctx;
     const agg = await this.reportAggregates({
       categoryId, unresolvable: categoryUnresolvable,
-      vendorIds: [...ctx.allowedVendorIds],
+      vendorIds: [...ctx.allowedVendorIds], vendorFilterActive: ctx.vendorFilterActive,
       from: opts.from ?? null, to: opts.to ?? null,
       globalPct, pharmCatId: ctx.pharmCatId,
     });
@@ -2678,7 +2698,7 @@ export class AdminService {
     if (!opts.from && !opts.to) {
       const candidates = vendors.filter((v) => {
         if (categoryUnresolvable) return false;
-        if (ctx.allowedVendorIds.size && !ctx.allowedVendorIds.has(v.id)) return false;
+        if (ctx.vendorFilterActive && !ctx.allowedVendorIds.has(v.id)) return false;
         if (categoryId && v.categoryId !== categoryId) return false;
         return true;
       });
@@ -2746,7 +2766,7 @@ export class AdminService {
     const { categoryId, categoryUnresolvable, vendors, venById, userById, catName, catSlug, globalPct } = ctx;
     const agg = await this.reportAggregates({
       categoryId, unresolvable: categoryUnresolvable,
-      vendorIds: [...ctx.allowedVendorIds],
+      vendorIds: [...ctx.allowedVendorIds], vendorFilterActive: ctx.vendorFilterActive,
       from: opts.from ?? null, to: opts.to ?? null,
       globalPct, pharmCatId: ctx.pharmCatId,
     });
@@ -2846,7 +2866,7 @@ export class AdminService {
     if (!opts.from && !opts.to) {
       const candidates = vendors.filter((v) => {
         if (categoryUnresolvable) return false;
-        if (ctx.allowedVendorIds.size && !ctx.allowedVendorIds.has(v.id)) return false;
+        if (ctx.vendorFilterActive && !ctx.allowedVendorIds.has(v.id)) return false;
         if (categoryId && v.categoryId !== categoryId) return false;
         return true;
       });
