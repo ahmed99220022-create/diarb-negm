@@ -34,6 +34,7 @@ import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 import { pruneRateLimitMap } from '../rate-limit-window';
+import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -677,7 +678,7 @@ export class AuthService {
       throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
     }
     const email = dto.email.trim().toLowerCase();
-    if (process.env.NODE_ENV === 'production' && isUndeliverableEmailDomain(email)) {
+    if (isProductionLike() && isUndeliverableEmailDomain(email)) {
       throw new BadRequestException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
     }
     const existing = await this.users.findOne({ where: { email } });
@@ -1006,7 +1007,11 @@ export class AuthService {
     // never uses this path (the UI registers via /auth/register-email
     // only), so gating the return on NODE_ENV breaks nothing live; the
     // code is issued + stored either way and verified the same way.
-    if (process.env.NODE_ENV === 'production') {
+    // Final prod gate: the code is returned ONLY in explicit local
+    // dev/test on a non-production-like env. Railway markers (or a
+    // bare NODE_ENV-unset boot) withhold it exactly like
+    // NODE_ENV=production — forgetting NODE_ENV cannot leak codes.
+    if (!testAffordancesAllowed()) {
       return { phone, purpose, devOnly: false, codeSent: false, note: 'SMS provider not connected — activation code is not returned in production' };
     }
     return { phone, purpose, devOnly: true, code, note: 'SMS provider not connected — code returned for dev testing only' };
@@ -1102,13 +1107,15 @@ export class AuthController {
    * to read the code from the register response / the on-screen box;
    * both are gone now, so the harness uses this instead.
    *
-   * HARD GATE: 404 whenever NODE_ENV === 'production', so the live
-   * app can never expose a code. It also returns 404 when SMTP is
-   * configured (the code then exists only in the real inbox).
+   * HARD GATE: 404 unless explicit local dev/test on a
+   * non-production-like env (prod-env.ts) — NODE_ENV=production,
+   * any Railway marker, or a bare NODE_ENV-unset boot all 404, so
+   * the live app can never expose a code. Also 404 when a real
+   * mail transport is configured (lastFileCode enforces that).
    */
   @Get('_test/last-code')
   testLastCode(@Query('email') email: string) {
-    if (process.env.NODE_ENV === 'production') throw new NotFoundException();
+    if (!testAffordancesAllowed()) throw new NotFoundException();
     if (!email) throw new BadRequestException('البريد الإلكتروني إجباري');
     const em = email.trim().toLowerCase();
     const code = this.mailer.lastFileCode(em);
@@ -1273,11 +1280,18 @@ export class AuthController {
         // is by tokenVersion (R56): POST /auth/logout bumps the user's live
         // version and the guard rejects the old token. Tokens therefore
         // carry no `exp` claim; signOptions has no expiresIn.
-        const secret = process.env.JWT_SECRET;
-        if (secret) return { secret, signOptions: {} };
-        const isLocalDev = process.env.NODE_ENV === 'development'
-          || process.env.NODE_ENV === 'test' || process.env.LOCAL_DEV === 'true';
-        if (!isLocalDev) {
+        const secret = process.env.JWT_SECRET?.trim();
+        if (secret) {
+          // A weak/placeholder secret in production is a missing
+          // secret (assertProductionConfig also enforces at boot).
+          if (isProductionLike() && secret.length < 32) {
+            throw new Error('JWT_SECRET is too short for production (need >= 32 random chars)');
+          }
+          return { secret, signOptions: {} };
+        }
+        // Random per-boot secret ONLY in explicit local dev/test;
+        // production-like envs fail closed even with LOCAL_DEV=true.
+        if (!isLocalDevEnv()) {
           throw new Error('JWT_SECRET is not set — refusing to sign tokens with a fallback secret');
         }
         console.warn('[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)');

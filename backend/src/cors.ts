@@ -5,6 +5,8 @@
 // (مفصولة بفواصل، للنطاق الخاص لما يجهز) + localhost في التطوير بس.
 // المصادقة Bearer token مش كوكيز، فـcredentials مش لازمة أصلًا —
 // مقفولة، وبكده حتى origin مسموح ما يقدرش يبعت كوكيز جلسة.
+import { isLocalDevEnv } from './prod-env';
+
 const PROD_ORIGINS = [
   'https://ahmed99220022-create.github.io',
   'https://diarb-negm.pages.dev',
@@ -14,7 +16,9 @@ export function allowedCorsOrigins(env: NodeJS.ProcessEnv = process.env): string
   const extra = (env.CORS_ORIGINS ?? '')
     .split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
   const origins = [...PROD_ORIGINS, ...extra];
-  if (env.NODE_ENV !== 'production') {
+  // Localhost origins only in explicit local dev/test — never on a
+  // Railway deploy that merely forgot NODE_ENV (prod-env.ts).
+  if (isLocalDevEnv(env)) {
     origins.push(
       'http://localhost:3000', 'http://localhost:5173', 'http://localhost:8080',
       'http://127.0.0.1:3000', 'http://127.0.0.1:5173', 'http://127.0.0.1:8080',

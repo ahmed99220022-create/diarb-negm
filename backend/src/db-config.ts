@@ -31,15 +31,13 @@ export interface SynchronizeEnv {
   NODE_ENV?: string;
   RAILWAY_DEPLOYMENT_ID?: string;
   RAILWAY_ENVIRONMENT_NAME?: string;
+  [key: string]: string | undefined;
 }
 
-export function isProductionLike(env: SynchronizeEnv): boolean {
-  return (
-    env.NODE_ENV === 'production' ||
-    Boolean(env.RAILWAY_DEPLOYMENT_ID) ||
-    Boolean(env.RAILWAY_ENVIRONMENT_NAME)
-  );
-}
+// One production-detection rule for the whole backend (prod-env.ts):
+// NODE_ENV=production OR any platform-injected Railway marker.
+export { isProductionLike } from './prod-env';
+import { isProductionLike } from './prod-env';
 
 export function resolveSynchronize(env: SynchronizeEnv = process.env): boolean {
   const raw = env.DB_SYNCHRONIZE?.trim().toLowerCase();

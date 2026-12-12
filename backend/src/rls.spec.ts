@@ -33,7 +33,7 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
       new Set(['vendors']),
     );
     const r = await enforceRlsOnAllTables(ds);
-    expect(r).toEqual({ tables: 3, alreadyEnabled: 1, enabled: 2, failed: [] });
+    expect(r).toEqual({ tables: 3, alreadyEnabled: 1, enabled: 2, denyPolicies: [], failed: [] });
     expect(alters).toEqual([
       'ALTER TABLE "delivery_fee_matrix" ENABLE ROW LEVEL SECURITY',
       'ALTER TABLE "orders" ENABLE ROW LEVEL SECURITY',
@@ -49,6 +49,28 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
       'ALTER TABLE "a_table" ENABLE ROW LEVEL SECURITY',
       'ALTER TABLE "c_table" ENABLE ROW LEVEL SECURITY',
     ]);
+  });
+
+  it('coupons + backup tables get explicit deny policy + revokes at boot', async () => {
+    const queries: string[] = [];
+    const ds = {
+      entityMetadatas: ['coupons', 'platform_backups', 'platform_backup_chunks', 'orders']
+        .map((tableName) => ({ tableName })),
+      query: async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
+        return [];
+      },
+    } as any;
+    const r = await enforceRlsOnAllTables(ds);
+    expect(r.denyPolicies).toEqual(['coupons', 'platform_backups', 'platform_backup_chunks']);
+    expect(r.failed).toEqual([]);
+    const block = queries.find((q) => q.includes('deny_anon_authenticated'))!;
+    expect(block).toContain('REVOKE ALL ON TABLE public.%I FROM PUBLIC');
+    expect(block).toContain('USING (false) WITH CHECK (false)');
+    expect(block).toContain("'anon', 'authenticated'");
+    // No FORCE: the backend owner role must keep bypassing RLS.
+    expect(block).not.toContain('FORCE');
   });
 
   it('a table synchronize has not created yet is reported, not altered', async () => {

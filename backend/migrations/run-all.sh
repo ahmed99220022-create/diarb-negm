@@ -69,6 +69,7 @@ FILES=(
   audit-arch2-indexes.sql
   ultimate-db-courier-unique.sql
   ultimate-db-hardening-indexes.sql
+  final-prod-gate-rls.sql
 )
 
 CONVERGENT=(

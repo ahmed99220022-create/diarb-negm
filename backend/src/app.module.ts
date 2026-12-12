@@ -8,6 +8,7 @@ import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
 import { resolveSynchronize } from './db-config';
+import { isProductionLike } from './prod-env';
 import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { CommerceModule } from './commerce/commerce.module';
@@ -156,7 +157,9 @@ export class HealthController {
       },
       // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
       // counting / slow-endpoint diagnosis). Off by default; never on live.
-      logging: process.env.DB_LOGGING === 'true' ? ['query', 'error'] : false,
+      // SQL logging never in production-like envs (assertProductionConfig
+      // also refuses DB_LOGGING=true there) — queries can carry PII.
+      logging: process.env.DB_LOGGING === 'true' && !isProductionLike() ? ['query', 'error'] : false,
     }),
     AuthModule,
     CatalogModule,

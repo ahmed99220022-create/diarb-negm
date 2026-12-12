@@ -1,0 +1,137 @@
+// Final production gate — ONE production-detection rule for the whole
+// backend. Before this module, only db-config.ts knew about Railway
+// markers; every other gate keyed off raw `NODE_ENV === 'production'`
+// (or `LOCAL_DEV === 'true'`), so a Railway deploy that forgot
+// NODE_ENV — or carried a stray LOCAL_DEV=true — silently re-enabled
+// the test-code endpoint, phone-code return, mail file outbox,
+// localhost CORS, loopback SSRF allowances and random-secret /
+// random-seed-password fallbacks. Production-like now wins over
+// every local-dev signal, everywhere, and test affordances require
+// an explicit local-dev/test signal on a non-production-like env.
+
+export type ProdEnv = Record<string, string | undefined>;
+
+/** Platform-injected Railway markers (docs.railway.com/variables/
+ *  reference). RAILWAY_API_TOKEN is deliberately NOT a marker: it is
+ *  operator-set (hosting metrics) and may exist in a local shell. */
+export const RAILWAY_MARKERS = [
+  'RAILWAY_DEPLOYMENT_ID',
+  'RAILWAY_ENVIRONMENT_NAME',
+  'RAILWAY_ENVIRONMENT_ID',
+  'RAILWAY_ENVIRONMENT',
+  'RAILWAY_PROJECT_ID',
+  'RAILWAY_SERVICE_ID',
+  'RAILWAY_GIT_COMMIT_SHA',
+] as const;
+
+const norm = (v: string | undefined): string => (v ?? '').trim().toLowerCase();
+const present = (v: string | undefined): boolean => (v ?? '').trim() !== '';
+
+export function isProductionLike(env: ProdEnv = process.env): boolean {
+  if (norm(env.NODE_ENV) === 'production') return true;
+  return RAILWAY_MARKERS.some((k) => present(env[k]));
+}
+
+/** Explicit local development / test, and NEVER production-like.
+ *  NODE_ENV unset is not local dev: a bare `node dist/main.js` gets
+ *  production behaviour for every test affordance (fail closed). */
+export function isLocalDevEnv(env: ProdEnv = process.env): boolean {
+  if (isProductionLike(env)) return false;
+  const nodeEnv = norm(env.NODE_ENV);
+  return nodeEnv === 'development' || nodeEnv === 'test' || norm(env.LOCAL_DEV) === 'true';
+}
+
+/** Test/debug affordances (_test/last-code, returned phone codes,
+ *  mail file outbox, wipe pauses, loopback allowances) exist only
+ *  here. In production-like envs they are absent, not just gated. */
+export function testAffordancesAllowed(env: ProdEnv = process.env): boolean {
+  return isLocalDevEnv(env);
+}
+
+const PLACEHOLDER_SECRETS = new Set([
+  'change-me-to-a-long-random-secret',
+  'ci-fake-jwt-secret-not-real',
+]);
+
+/** Fail closed at boot in production-like envs: required config must
+ *  be present and sane, and test-only switches must be absent. Only
+ *  variable NAMES are reported, never values. No-op outside
+ *  production-like envs (local dev keeps its random fallbacks).
+ *
+ *  Required: a real JWT_SECRET (>= 32 chars, not a published
+ *  placeholder); a database target (DATABASE_URL, or the full
+ *  DB_HOST/DB_USER/DB_PASSWORD/DB_NAME set — no localhost/dev
+ *  defaults); a real mail transport (full Gmail API trio or
+ *  MAIL_HOST — the file outbox is not a transport). Partial
+ *  credential sets (Gmail trio, Supabase pair) are misconfiguration,
+ *  not a fallback. Seed passwords stay gated in seed.ts itself:
+ *  they are only required when seeding an empty DB. */
+export function assertProductionConfig(env: ProdEnv = process.env): void {
+  if (!isProductionLike(env)) return;
+  const problems: string[] = [];
+
+  const jwt = (env.JWT_SECRET ?? '').trim();
+  if (!jwt) problems.push('JWT_SECRET is not set');
+  else if (jwt.length < 32 || PLACEHOLDER_SECRETS.has(jwt)) {
+    problems.push('JWT_SECRET is too short or a published placeholder (need >= 32 random chars)');
+  }
+
+  if (present(env.DATABASE_URL)) {
+    let ok = false;
+    try {
+      const u = new URL(env.DATABASE_URL!.trim());
+      ok = (u.protocol === 'postgres:' || u.protocol === 'postgresql:') && !!u.hostname;
+    } catch { ok = false; }
+    if (!ok) problems.push('DATABASE_URL is not a valid postgres:// URL');
+  } else {
+    const parts = ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME']
+      .filter((k) => !present(env[k]));
+    if (parts.length) {
+      problems.push(`DATABASE_URL is not set and discrete DB config is incomplete (missing ${parts.join(', ')})`);
+    } else if (env.DB_PASSWORD!.trim() === 'diarbnegm_dev') {
+      problems.push('DB_PASSWORD is the published local-dev default');
+    }
+  }
+
+  const gmail = ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN'];
+  const gmailSet = gmail.filter((k) => present(env[k]));
+  if (gmailSet.length > 0 && gmailSet.length < gmail.length) {
+    problems.push(`partial Gmail API config (set: ${gmailSet.join(', ')}; need all three or none)`);
+  }
+  if (gmailSet.length === 0 && !present(env.MAIL_HOST)) {
+    problems.push('no mail transport configured (need the Gmail API trio or MAIL_HOST)');
+  }
+
+  const supa = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'];
+  const supaSet = supa.filter((k) => present(env[k]));
+  if (supaSet.length === 1) {
+    problems.push(`partial Supabase config (set: ${supaSet.join(', ')}; need both or neither)`);
+  }
+
+  for (const origin of (env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
+    let ok = false;
+    try { ok = new URL(origin).protocol === 'https:'; } catch { ok = false; }
+    if (!ok) problems.push('CORS_ORIGINS must contain only https:// origins in production');
+  }
+
+  // Test-only switches must never ride along into production. The
+  // gates already ignore them when production-like; refusing to boot
+  // makes the misconfiguration visible instead of silently latent.
+  if (norm(env.LOCAL_DEV) === 'true') problems.push('LOCAL_DEV=true is forbidden in production');
+  if (norm(env.ALLOW_LOOPBACK_RECEIPT_PHOTOS) === '1') {
+    problems.push('ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 is forbidden in production');
+  }
+  if (norm(env.DB_LOGGING) === 'true') problems.push('DB_LOGGING=true is forbidden in production (SQL logs)');
+  for (const k of Object.keys(env)) {
+    if (k.startsWith('WIPE_TEST_PAUSE_') && present(env[k]) && Number(env[k]) > 0) {
+      problems.push(`${k} is a test-only switch and is forbidden in production`);
+    }
+  }
+
+  if (problems.length) {
+    throw new Error(
+      'Refusing to boot in production with missing/unsafe config:\n - ' +
+        problems.join('\n - '),
+    );
+  }
+}
