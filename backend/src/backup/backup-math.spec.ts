@@ -3,7 +3,7 @@ import {
   cairoParts, backupFileName, nightlyDateKey, nightlyDecision, retentionVictims,
   quotaVerdict, canonicalRow, DEFAULT_DB_QUOTA_BYTES,
   backupAccessAllowed, isBaseRoleName, nightlyFailureStats,
-  runBackupBuild, streamGzipToChunks,
+  runBackupBuild, streamGzipToChunks, ExternalMediaCollector,
 } from './backup-math';
 import type { BackupCancel } from './backup-math';
 import { gunzipSync } from 'zlib';
@@ -262,5 +262,34 @@ describe('backup — D-BK2 timeout cancels and waits for settle', () => {
     await expect(runBackupBuild(async () => { throw new Error('quota-abort'); }, 5000))
       .rejects.toThrow('quota-abort');
     await expect(runBackupBuild(async () => 42, 5000)).resolves.toBe(42);
+  });
+});
+
+describe('backup — external media inventory (final-security)', () => {
+  it('inventories distinct Storage refs per bucket + data URLs, ignores other URLs', () => {
+    const c = new ExternalMediaCollector();
+    c.addValue({ imageUrl: 'https://x.supabase.co/storage/v1/object/public/photos/products/a.jpg' });
+    c.addValue({ imageUrl: 'https://x.supabase.co/storage/v1/object/public/photos/products/a.jpg' }); // dup ref
+    c.addValue({ data: { receipt: 'https://x.supabase.co/storage/v1/object/photos-private/receipt/r1.jpg?token=zzz' } });
+    c.addValue({ imageUrl: 'data:image/jpeg;base64,/9j/abc' });
+    c.addValue({ imageUrl: 'https://images.pexels.com/photos/1/x.jpeg' });
+    c.addValue([{ nested: 'https://x.supabase.co/storage/v1/object/public/photos/rx%20one.jpg' }]);
+    const inv = c.inventory();
+    expect(inv.storage_refs_total).toBe(4);
+    expect(inv.storage_refs_distinct).toBe(3);
+    expect(inv.by_bucket).toEqual({ photos: 2, 'photos-private': 1 });
+    expect(inv.data_url_images).toBe(1);
+    expect(inv.paths_sha256).toMatch(/^[0-9a-f]{64}$/);
+    // Deterministic: same refs in another order -> same hash.
+    const c2 = new ExternalMediaCollector();
+    c2.addValue('https://y/storage/v1/object/photos-private/receipt/r1.jpg');
+    c2.addValue('https://y/storage/v1/object/public/photos/rx%20one.jpg');
+    c2.addValue('https://y/storage/v1/object/public/photos/products/a.jpg');
+    expect(c2.inventory().paths_sha256).toBe(inv.paths_sha256);
+  });
+  it('empty inventory hashes the empty list, counts zero', () => {
+    const inv = new ExternalMediaCollector().inventory();
+    expect(inv.storage_refs_distinct).toBe(0);
+    expect(inv.by_bucket).toEqual({});
   });
 });

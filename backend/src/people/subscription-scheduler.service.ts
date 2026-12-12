@@ -40,6 +40,30 @@ import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 
 export type DailyTask = () => Promise<unknown>;
+/** Final-security task classification. `exclusive` tasks contain
+ *  check-then-act / notify-then-claim steps that are NOT safe under
+ *  concurrent execution, so they must fail CLOSED when the
+ *  distributed lock cannot be acquired or lock infra errors.
+ *  `concurrent-safe` tasks claim each unit of work with one atomic
+ *  conditional UPDATE/DELETE (documented at registration in
+ *  main.ts), so on lock-infra failure they may run unlocked rather
+ *  than stall. Default for any new task: exclusive (fail closed). */
+export type SchedulerTaskOptions = { exclusive?: boolean };
+export type DistributedLockResult<T> = {
+  acquired: boolean; result?: T;
+  reason?: 'lock-held' | 'lock-error' | 'lock-unavailable' | 'unlocked-concurrent-safe' | 'unlocked-non-production';
+};
+/** SCHEDULER_ENABLED parsing, fail closed: only an explicit true-ish
+ *  value (or unset, the documented single-instance default) starts
+ *  timers. false/0/no/off (any case) = API-only replica. Any other
+ *  non-empty value is a typo — do NOT start the scheduler on a
+ *  replica the operator may have meant to be API-only. */
+export function schedulerEnabledFromEnv(raw: string | undefined): boolean {
+  if (raw === undefined) return true;
+  const v = raw.trim().toLowerCase();
+  if (v === '' || v === 'true' || v === '1' || v === 'yes' || v === 'on') return true;
+  return false; // false/0/no/off and every unrecognised value
+}
 /** R4-D422 — حد التأخر الموثق للانتقالات اليومية: التشغيل
  *  المجدول عند منتصف ليل القاهرة التالي (+5 ثوانٍ حاجز عشان
  *  اليوم يكون قلب فعلًا)، ولو الإقلاع حصل بعد حد انتقال
@@ -89,6 +113,9 @@ export type DailyJobReport = {
   /** Scale-storage: true when another instance held the distributed
    *  daily-job lock, so this instance skipped the run entirely. */
   skippedLocked?: boolean;
+  /** Final-security: why a run was skipped without executing
+   *  ('lock-held' | 'lock-error' | 'lock-unavailable'). */
+  skippedReason?: string;
   tasks: Record<string, { ok: boolean; result?: unknown; error?: string }>;
   errors: string[];
 };
@@ -104,7 +131,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  on their own timers, immediately at start() and then every
    *  intervalMs; each is idempotent by construction (the escalation
    *  sweep has its escalationNotifiedAt guard). */
-  private intervalTasks = new Map<string, { fn: DailyTask; ms: number }>();
+  private intervalTasks = new Map<string, { fn: DailyTask; ms: number; exclusive: boolean }>();
   private intervalTimers = new Map<string, ReturnType<typeof setInterval>>();
   /** Audit-arch: per-task in-flight guard — a sweep slower than its
    *  interval must never overlap itself (duplicate notifications /
@@ -126,22 +153,38 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     @Optional() @Inject(DataSource) private ds?: DataSource,
   ) {}
 
-  /** Scale-storage — distributed single-runner lock. Every replica
-   *  starts its own timers (main.ts), so without this N instances run
-   *  the daily job + every interval sweep N times: the sweeps are
-   *  idempotent, but duplicate runs still multiply DB load and race
-   *  each other's notifications. A session-level pg advisory lock
-   *  (held on one pooled connection for the run's duration) makes
-   *  exactly one instance the runner; the others skip the tick.
-   *  Requires SESSION-mode pooling (the current Supabase 5432 URL) —
-   *  a transaction-mode pooler would hand the lock to another client
-   *  between statements. SCHEDULER_LOCK=off disables (tests/local).
-   *  Lock-infra errors fail OPEN (run anyway): the tasks are
-   *  idempotent by construction, and a lock outage must not silently
-   *  stop suspensions/reminders/backups. */
-  async withDistributedLock<T>(name: string, fn: () => Promise<T>): Promise<{ acquired: boolean; result?: T }> {
-    if (!this.ds || process.env.SCHEDULER_LOCK === 'off') {
-      return { acquired: true, result: await fn() };
+  /** Distributed single-runner lock (session-level pg advisory lock
+   *  held on one pooled connection for the run's duration; requires
+   *  SESSION-mode pooling — a transaction-mode pooler would hand the
+   *  lock to another client between statements).
+   *
+   *  Final-security — FAIL CLOSED for exclusive tasks (the default):
+   *  lock held by another instance, lock query/connect error, a
+   *  malformed lock answer, no DataSource in production, or
+   *  SCHEDULER_LOCK=off in production all mean the task does NOT run
+   *  this tick; the next tick retries. The previous fail-open
+   *  behaviour let N replicas suspend/remind/notify concurrently
+   *  exactly when lock infra was unhealthy. Concurrent-safe tasks
+   *  (atomic per-row claims, see main.ts registrations) may run
+   *  unlocked on lock-infra failure — never on a held lock, so load
+   *  still collapses to one runner in the normal case.
+   *  SCHEDULER_LOCK=off / missing DataSource are honoured only
+   *  outside production (unit tests / local single instance). */
+  async withDistributedLock<T>(
+    name: string, fn: () => Promise<T>, opts: SchedulerTaskOptions = {},
+  ): Promise<DistributedLockResult<T>> {
+    const exclusive = opts.exclusive !== false;
+    const production = process.env.NODE_ENV === 'production';
+    const lockOff = (process.env.SCHEDULER_LOCK ?? '').trim().toLowerCase() === 'off';
+    if (lockOff && production) {
+      console.error(`[scheduler-lock ${name}] SCHEDULER_LOCK=off ignored in production`);
+    }
+    if (!this.ds || (lockOff && !production)) {
+      if (exclusive && production) {
+        console.error(`[scheduler-lock ${name}] no lock available in production — exclusive task skipped (fail closed)`);
+        return { acquired: false, reason: 'lock-unavailable' };
+      }
+      return { acquired: true, reason: 'unlocked-non-production', result: await fn() };
     }
     const runner = this.ds.createQueryRunner();
     let locked = false;
@@ -149,22 +192,39 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       await runner.connect();
       const rows = await runner.query(
         'SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`dn-sched:${name}`]);
-      locked = rows?.[0]?.locked === true;
+      if (typeof rows?.[0]?.locked !== 'boolean') {
+        throw new Error('malformed advisory-lock answer');
+      }
+      locked = rows[0].locked;
     } catch (e) {
-      console.error(`[scheduler-lock ${name}] lock check failed, running unlocked:`,
+      console.error(`[scheduler-lock ${name}] lock check failed:`,
         e instanceof Error ? e.message : String(e));
       await runner.release().catch(() => undefined);
-      return { acquired: true, result: await fn() };
+      if (exclusive) return { acquired: false, reason: 'lock-error' };
+      console.error(`[scheduler-lock ${name}] concurrent-safe task running unlocked`);
+      return { acquired: true, reason: 'unlocked-concurrent-safe', result: await fn() };
     }
     if (!locked) {
       await runner.release().catch(() => undefined);
-      return { acquired: false };
+      return { acquired: false, reason: 'lock-held' };
     }
     try {
       return { acquired: true, result: await fn() };
     } finally {
-      await runner.query('SELECT pg_advisory_unlock(hashtext($1))', [`dn-sched:${name}`])
-        .catch(() => undefined);
+      let unlocked = false;
+      try {
+        const rows = await runner.query(
+          'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked', [`dn-sched:${name}`]);
+        unlocked = rows?.[0]?.unlocked === true;
+      } catch { unlocked = false; }
+      if (!unlocked) {
+        // A session lock left on a pooled connection would block
+        // every other instance until that connection dies. Destroy
+        // the session instead of returning it to the pool.
+        console.error(`[scheduler-lock ${name}] unlock failed — terminating lock session`);
+        await runner.query('SELECT pg_terminate_backend(pg_backend_pid())')
+          .catch(() => undefined);
+      }
       await runner.release().catch(() => undefined);
     }
   }
@@ -184,24 +244,25 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *  minutes). `start()` runs it immediately and then on its own
    *  timer; a failure is logged, never fatal, and never stops the
    *  other timers. */
-  registerIntervalTask(name: string, fn: DailyTask, intervalMs: number) {
-    this.intervalTasks.set(name, { fn, ms: intervalMs });
+  registerIntervalTask(name: string, fn: DailyTask, intervalMs: number, opts: SchedulerTaskOptions = {}) {
+    const exclusive = opts.exclusive !== false;
+    this.intervalTasks.set(name, { fn, ms: intervalMs, exclusive });
     // Audit-arch: registering after start() used to be a silent
     // no-op (timers were only created inside start()). Start it now.
     if (this.started && !this.intervalTimers.has(name)) {
-      this.startIntervalTask(name, fn, intervalMs);
+      this.startIntervalTask(name, fn, intervalMs, exclusive);
     }
   }
-  private startIntervalTask(name: string, fn: DailyTask, ms: number) {
+  private startIntervalTask(name: string, fn: DailyTask, ms: number, exclusive = true) {
     const runOnce = () => {
       if (this.intervalRunning.has(name)) {
         console.error(`[interval-task ${name}] previous run still in flight — tick skipped`);
         return;
       }
       this.intervalRunning.add(name);
-      this.withDistributedLock(name, fn)
-        .then(({ acquired }) => {
-          if (!acquired) console.log(`[interval-task ${name}] another instance holds the lock — tick skipped`);
+      this.withDistributedLock(name, fn, { exclusive })
+        .then(({ acquired, reason }) => {
+          if (!acquired) console.error(`[interval-task ${name}] tick skipped (${reason ?? 'lock-held'}) — exclusive task fails closed`);
         })
         .catch((e: unknown) => {
           console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
@@ -248,9 +309,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     // G2 — interval tasks: one immediate run at boot, then their own
     // cadence. A failed run is logged, never fatal, and never stops
     // the timer (the next tick retries).
-    for (const [name, { fn, ms }] of this.intervalTasks) {
+    for (const [name, { fn, ms, exclusive }] of this.intervalTasks) {
       if (this.intervalTimers.has(name)) continue;
-      this.startIntervalTask(name, fn, ms);
+      this.startIntervalTask(name, fn, ms, exclusive);
     }
   }
   private scheduleNextDaily(bootCatchUp: boolean) {
@@ -307,11 +368,12 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       tasks: {}, errors: [],
     };
     const run = (async (): Promise<DailyJobReport> => {
-      const { acquired, result } = await this.withDistributedLock('daily-job', () => this.executeDailyJob(report, today, dayOfMonth, dueSoonUntil, suspendEnabled));
+      const { acquired, result, reason } = await this.withDistributedLock('daily-job', () => this.executeDailyJob(report, today, dayOfMonth, dueSoonUntil, suspendEnabled), { exclusive: true });
       if (!acquired || !result) {
         report.skippedLocked = true;
+        report.skippedReason = reason ?? 'lock-held';
         report.finishedAt = new Date().toISOString();
-        console.log('[daily-job] another instance holds the lock — run skipped');
+        console.error(`[daily-job] run skipped (${report.skippedReason}) — exclusive job fails closed`);
         return report;
       }
       return result;

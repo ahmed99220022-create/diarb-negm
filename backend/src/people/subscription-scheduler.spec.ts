@@ -8,7 +8,7 @@
 // require error), so it is mocked — the service only needs the
 // PeopleService token for its forwardRef.
 jest.mock('./people.module', () => ({ PeopleService: class MockPeopleService {} }));
-import { SubscriptionSchedulerService } from './subscription-scheduler.service';
+import { SubscriptionSchedulerService, schedulerEnabledFromEnv } from './subscription-scheduler.service';
 import { RECEIPT_ESCALATION_HOURS, RECEIPT_ESCALATION_SWEEP_MINUTES } from '../receipt-antifraud';
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -117,5 +117,108 @@ describe('SubscriptionSchedulerService — owner-configurable grace + 0-EGP rule
     expect((await s0.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
     const s7 = new SubscriptionSchedulerService(fakePeople(7, 0) as any);
     expect((await s7.runDailyJob(dec10, { suspend: true })).suspended).toEqual([]);
+  });
+});
+
+describe('final-security — distributed lock fails closed', () => {
+  const OLD_ENV = { ...process.env };
+  afterEach(() => {
+    process.env = { ...OLD_ENV };
+    jest.restoreAllMocks();
+  });
+  function fakeDs(queryImpl: (sql: string) => Promise<any>) {
+    const queries: string[] = [];
+    return {
+      queries,
+      createQueryRunner: () => ({
+        connect: async () => undefined,
+        query: async (sql: string) => { queries.push(sql); return queryImpl(sql); },
+        release: async () => undefined,
+      }),
+    };
+  }
+
+  it('SCHEDULER_ENABLED parsing: false-ish and typos fail closed, unset/true on', () => {
+    expect(schedulerEnabledFromEnv(undefined)).toBe(true);
+    expect(schedulerEnabledFromEnv('true')).toBe(true);
+    expect(schedulerEnabledFromEnv(' TRUE ')).toBe(true);
+    for (const v of ['false', 'FALSE', '0', 'no', 'off', 'flase', 'disabled']) {
+      expect(schedulerEnabledFromEnv(v)).toBe(false);
+    }
+  });
+
+  it('exclusive task does NOT run when lock infra errors; concurrent-safe may', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ds = fakeDs(async () => { throw new Error('pooler down'); });
+    const svc = new SubscriptionSchedulerService(null as any, ds as any);
+    let ran = 0;
+    const ex = await svc.withDistributedLock('x', async () => { ran++; }, { exclusive: true });
+    expect(ex).toMatchObject({ acquired: false, reason: 'lock-error' });
+    expect(ran).toBe(0);
+    const safe = await svc.withDistributedLock('y', async () => { ran++; return 7; }, { exclusive: false });
+    expect(safe).toMatchObject({ acquired: true, result: 7 });
+    expect(ran).toBe(1);
+    // Default (no opts) is exclusive.
+    const dflt = await svc.withDistributedLock('z', async () => { ran++; });
+    expect(dflt.acquired).toBe(false);
+    expect(ran).toBe(1);
+  });
+
+  it('held lock skips both classes; malformed answer fails closed for exclusive', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    let ran = 0;
+    const held = new SubscriptionSchedulerService(null as any,
+      fakeDs(async () => [{ locked: false }]) as any);
+    expect(await held.withDistributedLock('x', async () => { ran++; }, { exclusive: false }))
+      .toMatchObject({ acquired: false, reason: 'lock-held' });
+    const bad = new SubscriptionSchedulerService(null as any,
+      fakeDs(async () => [{ locked: 'yes' }]) as any);
+    expect(await bad.withDistributedLock('x', async () => { ran++; }))
+      .toMatchObject({ acquired: false, reason: 'lock-error' });
+    expect(ran).toBe(0);
+  });
+
+  it('production: no DataSource or SCHEDULER_LOCK=off never runs exclusive unlocked', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    process.env.NODE_ENV = 'production';
+    let ran = 0;
+    const noDs = new SubscriptionSchedulerService(null as any);
+    expect(await noDs.withDistributedLock('x', async () => { ran++; }))
+      .toMatchObject({ acquired: false, reason: 'lock-unavailable' });
+    process.env.SCHEDULER_LOCK = 'off';
+    const ds = fakeDs(async (sql) => sql.includes('unlock') ? [{ unlocked: true }] : [{ locked: true }]);
+    const withDs = new SubscriptionSchedulerService(null as any, ds as any);
+    const r = await withDs.withDistributedLock('x', async () => { ran++; return 1; });
+    expect(r).toMatchObject({ acquired: true, result: 1 });
+    expect(ds.queries.some((q) => q.includes('pg_try_advisory_lock'))).toBe(true);
+    expect(ran).toBe(1); // only the properly locked run
+  });
+
+  it('failed unlock terminates the lock session instead of pooling it', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ds = fakeDs(async (sql) => {
+      if (sql.includes('pg_try_advisory_lock')) return [{ locked: true }];
+      if (sql.includes('pg_advisory_unlock')) return [{ unlocked: false }];
+      return [];
+    });
+    const svc = new SubscriptionSchedulerService(null as any, ds as any);
+    const r = await svc.withDistributedLock('x', async () => 'done');
+    expect(r).toMatchObject({ acquired: true, result: 'done' });
+    expect(ds.queries.some((q) => q.includes('pg_terminate_backend'))).toBe(true);
+  });
+
+  it('daily job report carries skippedReason and does not execute on lock error', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    let snapshotCalls = 0;
+    const people = {
+      subscriptionGraceDays: async () => 7,
+      schedulerSnapshot: async () => { snapshotCalls++; return []; },
+    };
+    const ds = fakeDs(async () => { throw new Error('db down'); });
+    const svc = new SubscriptionSchedulerService(people as any, ds as any);
+    const report = await svc.runDailyJob(new Date('2026-12-10T12:00:00'));
+    expect(report.skippedLocked).toBe(true);
+    expect(report.skippedReason).toBe('lock-error');
+    expect(snapshotCalls).toBe(0);
   });
 });
