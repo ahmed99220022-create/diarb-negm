@@ -32,7 +32,7 @@ import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestinati
 import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
-import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, effectivePermissions } from '../rbac';
 import {
@@ -7879,7 +7879,7 @@ export class PeopleService {
     const qb = this.notifications.createQueryBuilder('n')
       .where('n.userId = :uid', { uid: user.id });
     if (term) {
-      const like = `%${term}%`;
+      const like = `%${escapeLikePattern(term.slice(0, 200))}%`;
       const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
       const normLike = `translate(:nq,'أإآةى','ااهي')`;
       qb.andWhere(new Brackets((b) => {

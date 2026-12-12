@@ -61,7 +61,12 @@ export function isSafeProductImageUrl(v: unknown): boolean {
   if (!s || s.length > 2000 || /\s/.test(s)) return false;
   try {
     const u = new URL(s);
-    return u.protocol === 'https:' && !!u.hostname;
+    if (u.protocol !== 'https:' || !u.hostname) return false;
+    // Ultimate-security: a public product image must never point at
+    // a sensitive (rx/receipt) storage object — the read-time signer
+    // would otherwise re-publicise a private prescription/receipt.
+    if (/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt)\//.test(u.pathname)) return false;
+    return true;
   } catch {
     return false;
   }

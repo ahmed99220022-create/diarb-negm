@@ -32,7 +32,7 @@ import {
   DeliveryCompany, DeliveryCompanyRateHistory, DeliveryCompanyPayment,
 } from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
-import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, CurrentUser, dayStr, addCalendarDays, cairoDayStartInstant, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import { zoneIdFromPlaceType, DELIVERY_ZONE_IDS } from '../delivery-math';
 import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
@@ -815,7 +815,7 @@ export class AdminService {
     await this.assertOwner(admin, 'admin.users');
     const term = (q ?? '').trim().slice(0, 200); // R4-D463: search-term ceiling (LIKE cost)
     if (term.length < 2) return [];
-    const like = `%${term}%`;
+    const like = `%${escapeLikePattern(term)}%`;
     // F32 (search-export): Arabic spelling tolerance — أ/إ/آ→ا، ة→ه،
     // ى→ي on BOTH sides, so «احمد» finds «أحمد» (same normAr rule the
     // frontend global search uses). translate() is a plain function
@@ -2080,7 +2080,7 @@ export class AdminService {
     const term = (q.q ?? '').trim();
     const qb = this.audit.createQueryBuilder('a');
     if (term) {
-      const like = `%${term}%`;
+      const like = `%${escapeLikePattern(term)}%`;
       const norm = (col: string) => `translate(${col},'أإآةى','ااهي')`;
       const normLike = `translate(:aq,'أإآةى','ااهي')`;
       qb.andWhere(new Brackets((b) => {
@@ -3013,7 +3013,9 @@ export class AdminService {
     const today = dayStr(new Date()) ?? '';
     const todayRep = await this.bookingsCounts({ from: today, to: today });
     const cell = (val: unknown): string => {
-      const s = val == null ? '' : String(val);
+      // CSV formula injection guard (see finance/budget-export csvCell).
+      let s = val == null ? '' : String(val);
+      if (typeof val === 'string' && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const line = (vals: unknown[]): string => vals.map(cell).join(',');

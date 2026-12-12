@@ -315,7 +315,9 @@ export class HostingService {
       const timer = setTimeout(() => ctrl.abort(), HEALTH_CHECK_TIMEOUT_MS);
       let res: Response;
       try {
-        res = await fetch(healthCheckUrl(baseUrl), { signal: ctrl.signal });
+        // redirect:'manual' — a public URL must not bounce the
+        // server-side probe into an internal address (SSRF).
+        res = await fetch(healthCheckUrl(baseUrl), { signal: ctrl.signal, redirect: 'manual' });
       } finally {
         clearTimeout(timer);
       }

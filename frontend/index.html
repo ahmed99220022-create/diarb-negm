@@ -2417,6 +2417,14 @@ function actAsBarHTML(){
    وكل وقت معروض بتوقيت Africa/Cairo، لا توقيت الجهاز. لا تستخدم
    'ar-EG' الصافية (أرقام مشرقية ١٢٣) في أي نص يظهر للمستخدم. */
 function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+/* Ultimate-security: esc() does NOT make a value safe inside a
+   single-quoted JS string in an inline handler
+   (onclick="fn('"+escJs(x)+"')"): a stored value containing '
+   breaks out and runs script on click (e.g. a delivery-fee
+   placeName). escJs additionally backslash-escapes backslash,
+   single quote and line breaks for that JS-string context.
+   Use escJs for EVERY interpolation inside onclick='...'. */
+function escJs(s){ return esc(String(s==null?'':s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n')); }
 /* R4-D428 — scheme allowlist for every dynamic (server/user) URL.
    esc() only escapes HTML; a poisoned javascript:/data:text/html/http:
    value stayed clickable. safeUrl returns '' for anything not allowed:
@@ -3745,7 +3753,7 @@ function renderMapPage(){
      /* رقائق فلتر المنطقة */
      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">'
      + '<button class="btn btn-sm' + (mapZoneFilter === 'all' ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'all\';render()">كل المناطق</button>'
-     + zones.map(function(z){ return '<button class="btn btn-sm' + (mapZoneFilter === z.id ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'' + esc(z.id) + '\';render()">' + esc(z.name) + '</button>'; }).join('')
+     + zones.map(function(z){ return '<button class="btn btn-sm' + (mapZoneFilter === z.id ? ' btn-green' : ' btn-soft') + '" onclick="mapZoneFilter=\'' + escJs(z.id) + '\';render()">' + esc(z.name) + '</button>'; }).join('')
      + '</div></section>';
   /* W4 audit 2026-12-06 (4.21 / note 14): the schematic SVG map is gone —
      only Google Maps location links remain. mapSVGHTML() below is kept
@@ -5726,7 +5734,7 @@ function vendorHoursTab(b){
     + '<div class="field"><label for="vh-reason">سبب الإجازة (بيظهر للعميل — اختياري)</label><input id="vh-reason" value="'+esc(b.closedReason||'')+'" placeholder="مثال: سفر" /></div>'
     + '<div class="form-actions"><button class="btn btn-green" onclick="saveVendorHours(\''+b.id+'\')">حفظ مواعيد العمل</button>'
     + '<button class="btn btn-ghost" onclick="clearVendorVacation(\''+b.id+'\')">إنهاء الإجازة</button></div>'
-    + ((b.closedFrom && b.closedUntil) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-soft" onclick="loadAffectedBookings(\''+b.id+'\',\''+esc(b.closedFrom)+'\',\''+esc(b.closedUntil)+'\')">عرض المواعيد المتأثرة بالإجازة</button></div>' : '')
+    + ((b.closedFrom && b.closedUntil) ? '<div class="form-actions" style="margin-top:10px"><button class="btn btn-soft" onclick="loadAffectedBookings(\''+b.id+'\',\''+escJs(b.closedFrom)+'\',\''+escJs(b.closedUntil)+'\')">عرض المواعيد المتأثرة بالإجازة</button></div>' : '')
     + '<div id="vh-affected" style="margin-top:14px"></div>'
     + '</section>';
   return h;
@@ -8767,7 +8775,7 @@ function w6TierVariantsHTML(){
       var catName = t.category;
       try{ var c = catOf((typeof slugToLocal === 'function') ? slugToLocal(t.category) : t.category); if(c) catName = c.name; }catch(e){}
       return '<div class="card row-card"><div class="grow"><b class="t">' + esc(catName) + ' — ' + esc(t.size) + '</b><br /><span class="small muted">' + egp(Number(t.amount) || 0) + '/شهر</span></div>'
-        + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w6TierVariantDel(\'' + esc(t.category) + '\',\'' + esc(t.size) + '\')">مسح الشريحة</button></div></div>';
+        + '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="w6TierVariantDel(\'' + escJs(t.category) + '\',\'' + escJs(t.size) + '\')">مسح الشريحة</button></div></div>';
     }).join('') + '</div>';
   }
   h += '<div class="form-grid" style="margin-top:10px">'
@@ -10075,7 +10083,7 @@ function adminPendingReceipts(){
         /* R64: مسح الإيصال — التبويب payments لا __owner__، فالزر خلف
            بوابة مالك inline والمعالج يفحص المالك الأول. معرّف الإيصال
            r.id (صف GET /payments/pending-receipts) لا معرّف الطلب. */
-        + '<div class="row-actions">' + (hasCode(r.kind==='order' ? 'orders.confirm_payment' : 'bookings.confirm_payment') ? '<button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+esc(r.id)+'\')">امسح نهائي</button>' : '') + '</div>'
+        + '<div class="row-actions">' + (hasCode(r.kind==='order' ? 'orders.confirm_payment' : 'bookings.confirm_payment') ? '<button class="btn btn-green btn-sm" onclick="w8OwnerConfirmReceipt(\''+(r.kind||'')+'\',\''+escJs(srvId)+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="w8OwnerRejectReceipt(\''+(r.kind||'')+'\',\''+esc(srvId)+'\')">رفض الإيصال</button>' : '') + ((S.isOwner && !actingAs && typeof w6AskDeleteReceipt === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteReceipt(\''+esc(r.id)+'\')">امسح نهائي</button>' : '') + '</div>'
         + '</div>';
     });
     h += '</div>';
@@ -11021,7 +11029,7 @@ function openPayoutProofModal(refundId){
     + imgUploadHTML('rf-payout-proof', '')
     + '<div class="field" style="margin-top:10px"><label for="rf-payout-note">ملاحظة (اختياري)</label><input id="rf-payout-note" placeholder="مثال: حوّلت المبلغ على إنستاباي" /></div>'
     + '<p class="small muted">رقم الإيصال أو صورة الإثبات إجباري — واحد على الأقل.</p>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="submitPayoutProof(\''+refundId+'\',\''+esc(pinned||'')+'\')">أرسل الإثبات إلى العميل</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
+    + '<div class="form-actions"><button class="btn btn-green" onclick="submitPayoutProof(\''+refundId+'\',\''+escJs(pinned||'')+'\')">أرسل الإثبات إلى العميل</button><button class="btn btn-ghost" onclick="closeModal()">إلغاء</button></div>');
 }
 function submitPayoutProof(refundId, pinned){
   var numEl = document.getElementById('rf-payout-number');
@@ -18094,7 +18102,7 @@ function exportStatsCSV(){
   rows.push([]);
   rows.push(['الإجماليات','','','','','','','','','','','','','', t.paid || 0, t.supplied || 0, t.hold || 0, t.refunded || 0, t.paidOnline || 0, t.paidCash || 0, t.holdOnline || 0, t.holdCash || 0]);
   rows.push(['الربح (عمولة + اشتراك + إعلانات − عمولة موظفين − تكاليف)', '', '', '', '', '', '', '', '', '', '', '', '', t.profit != null ? t.profit : '']);
-  var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
+  var csv = rows.map(function(r){ return r.map(function(c){ var v = String(c == null ? '' : c); if(/^[\t\r ]*[=+\-@|%]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }).join(','); }).join('\n');
   var blob = new Blob(['\ufeff' + csv], {type: 'text/csv;charset=utf-8'});
   var url = URL.createObjectURL(blob);
   var link = document.createElement('a');
@@ -18608,7 +18616,7 @@ function recentSearchesHTML(){
   var items = S.recentSearches||[];
   if(!items.length) return '';
   return '<div class="hero-tags" style="margin-top:8px"><span style="align-self:center;font-size:.85rem;color:#c4dac9">بحثت مؤخرًا عن:</span>'
-    + items.map(function(q){ return '<button onclick="quickSearch(\''+esc(q).replace(/\'/g,'')+'\')">'+esc(q)+'</button>'; }).join('') + '</div>';
+    + items.map(function(q){ return '<button onclick="quickSearch(\''+escJs(q).replace(/\'/g,'')+'\')">'+esc(q)+'</button>'; }).join('') + '</div>';
 }
 function searchSuggestOptions(){
   var opts = (S.recentSearches||[]).concat(['مشويات','صيدلية','ملعب','سماعات','طبيب أطفال','شقة للإيجار']);
@@ -21080,7 +21088,7 @@ function openCommPayment(bizId){
     + '<div class="notice" style="margin-bottom:12px">' + icon('info') + '<span><b>الدفع لمالك المنصة بإحدى الطرق الأربع: نقدي، محفظة، إنستاباي، حساب بنكي.</b> حوّل من تطبيقك إلى بيانات الدفع المسجلة أدناه، وبعدين أدخل رقم العملية — ولا يُسجَّل أي مبلغ قبل أن يؤكد المالك استلامه.</span></div>'
     + '<div class="field"><label for="comm-pay-amount">المبلغ (ج.م) — المستحق عليك ' + egp(d.owed) + '</label><input id="comm-pay-amount" type="number" min="1" step="any" value="' + d.owed + '" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
     + '<div class="field" style="margin-top:12px"><label>طريقة الدفع</label><div class="pay-grid">'
-    + SUB_PAY_METHODS.map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + esc(m.name) + '<small>' + esc(m.desc) + '</small></span></label>'; }).join('')
+    + SUB_PAY_METHODS.map(function(m, i){ return '<label class="pay-card"><input type="radio" name="sub-pay-method" value="' + m.id + '"' + (i === 0 ? ' checked' : '') + ' onclick="subPayMethodChanged()" /><span>' + escJs(m.name) + '<small>' + escJs(m.desc) + '</small></span></label>'; }).join('')
     + '</div></div>'
     + '<div id="sub-pay-details" style="margin-top:10px"></div>'
     + '<div class="field" id="sub-receipt-field" style="display:none;margin-top:12px"><label for="sub-receipt-number">رقم العملية / الإيصال (إلزامي للتحويل)</label><input id="sub-receipt-number" type="text" maxlength="64" placeholder="مثال: TXN-123456" style="width:100%;border:1.5px solid var(--line);border-radius:9px;padding:8px 10px;background:var(--surface)" /></div>'
@@ -23187,7 +23195,7 @@ function adminExpenses(){
       + '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">تفصيلة المصروفات</caption><thead><tr><th scope="col">التاريخ</th><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ</th><th scope="col">أضافه</th><th scope="col">الإيصال</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     items.forEach(function(i){
       h += '<tr><td>' + esc(i.date || '') + '</td><td>' + esc(i.categoryName || '—') + '</td><td><b>' + esc(i.label || '—') + '</b></td><td><b>' + egp(Number(i.amount || 0)) + '</b></td><td>' + esc(i.createdByName || '—') + '</td><td>' + (safeUrl(i.receiptUrl,{image:true}) ? '<a href="' + safeHref(i.receiptUrl, {image:true}) + '" target="_blank" rel="noopener noreferrer">عرض الإيصال</a>' : '—') + '</td>'
-        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="expEdit(\'' + esc(i.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="expDel(\'' + esc(i.id) + '\',\'' + esc((i.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
+        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="expEdit(\'' + escJs(i.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="expDel(\'' + esc(i.id) + '\',\'' + esc((i.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
         + '</tr>';
     });
     h += '</tbody></table></section>';
@@ -23215,8 +23223,8 @@ function adminExpenses(){
       catsFull.forEach(function(c){
         h += '<tr><td><b>' + esc(c.name) + '</b>' + (c.isDefault ? ' <span class="small muted">(جاهزة)</span>' : '') + '</td><td>' + fmt(Number(c.expenseCount || 0)) + '</td>'
           + '<td><input id="exp-cat-name-' + esc(c.id) + '" value="' + esc(c.name) + '" style="min-width:140px" /></td>'
-          + '<td><button class="btn btn-soft btn-sm" onclick="expCatRename(\'' + esc(c.id) + '\')">حفظ الاسم</button>'
-          + (Number(c.expenseCount || 0) === 0 ? ' <button class="btn btn-danger btn-sm" onclick="expCatDel(\'' + esc(c.id) + '\',\'' + esc(c.name.replace(/'/g, '')) + '\')">مسح</button>' : ' <span class="small muted">مستخدمة — لا تُمسح</span>')
+          + '<td><button class="btn btn-soft btn-sm" onclick="expCatRename(\'' + escJs(c.id) + '\')">حفظ الاسم</button>'
+          + (Number(c.expenseCount || 0) === 0 ? ' <button class="btn btn-danger btn-sm" onclick="expCatDel(\'' + escJs(c.id) + '\',\'' + escJs(c.name.replace(/'/g, '')) + '\')">مسح</button>' : ' <span class="small muted">مستخدمة — لا تُمسح</span>')
           + '</td></tr>';
       });
       h += '</tbody></table></div>';
@@ -23365,8 +23373,8 @@ function adminBudgetPlanning(){
         + '<td' + (over ? ' style="color:#c0392b;font-weight:700"' : '') + '>' + egp(Number(r.remaining || 0)) + '</td>'
         + '<td>' + pct + '</td><td>' + status + '</td>'
         + (manage ? '<td>' + (b
-          ? '<button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + esc(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((r.categoryName || '').replace(/'/g, '')) + '\')">مسح</button>'
-          : (r.categoryId ? '<button class="btn btn-soft btn-sm" onclick="budgetSetForCategory(\'' + esc(r.categoryId) + '\')">تحديد ميزانية</button>' : '—'))
+          ? '<button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + escJs(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((r.categoryName || '').replace(/'/g, '')) + '\')">مسح</button>'
+          : (r.categoryId ? '<button class="btn btn-soft btn-sm" onclick="budgetSetForCategory(\'' + escJs(r.categoryId) + '\')">تحديد ميزانية</button>' : '—'))
           + '</td>' : '')
         + '</tr>';
     });
@@ -23391,7 +23399,7 @@ function adminBudgetPlanning(){
       budgets.forEach(function(b){
         var setAt = b.setAt ? String(b.setAt).slice(0, 19).replace('T', ' ') : '—';
         h += '<tr><td><b>' + esc(b.categoryName || '—') + '</b></td><td>' + egp(Number(b.amount || 0)) + '</td><td>' + esc(b.setByName || '—') + '</td><td>' + esc(setAt) + '</td>'
-          + '<td><button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + esc(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((b.categoryName || '').replace(/'/g, '')) + '\')">مسح</button></td></tr>';
+          + '<td><button class="btn btn-soft btn-sm" onclick="budgetEdit(\'' + escJs(b.id) + '\')">تعديل</button> <button class="btn btn-danger btn-sm" onclick="budgetDel(\'' + esc(b.id) + '\',\'' + esc((b.categoryName || '').replace(/'/g, '')) + '\')">مسح</button></td></tr>';
       });
       h += '</tbody></table></div></section>';
     }
@@ -23575,11 +23583,11 @@ function adminBudgetRecurring(){
     h += '<section class="card" style="padding:6px 10px;overflow-x:auto;margin-bottom:14px"><table class="fin-table"><caption class="small muted" style="text-align:right;padding:6px 0">قواعد المصروفات المتكررة</caption><thead><tr><th scope="col">الفئة</th><th scope="col">البيان</th><th scope="col">المبلغ الشهري</th><th scope="col">يوم الاستحقاق</th><th scope="col">الحالة</th><th scope="col">وُلّدت هذا الشهر؟</th>' + (manage ? '<th scope="col">إجراءات</th>' : '') + '</tr></thead><tbody>';
     rules.forEach(function(r){
       h += '<tr><td>' + esc(r.categoryName || '—') + '</td><td><b>' + esc(r.label || '—') + '</b></td><td><b>' + egp(Number(r.amount || 0)) + '</b></td><td>يوم ' + fmt(Number(r.dayOfMonth || 0)) + '</td><td>' + (r.isActive ? 'نشطة' : 'متوقفة') + '</td><td>' + (r.generatedThisMonth ? 'نعم' : 'لا') + '</td>'
-        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="recEdit(\'' + esc(r.id) + '\')">تعديل</button> '
+        + (manage ? '<td><button class="btn btn-soft btn-sm" onclick="recEdit(\'' + escJs(r.id) + '\')">تعديل</button> '
           + (r.isActive
-            ? '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + esc(r.id) + '\',false)">إيقاف</button> '
-            : '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + esc(r.id) + '\',true)">تفعيل</button> ')
-          + '<button class="btn btn-danger btn-sm" onclick="recDel(\'' + esc(r.id) + '\',\'' + esc((r.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
+            ? '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + escJs(r.id) + '\',false)">إيقاف</button> '
+            : '<button class="btn btn-soft btn-sm" onclick="recToggle(\'' + escJs(r.id) + '\',true)">تفعيل</button> ')
+          + '<button class="btn btn-danger btn-sm" onclick="recDel(\'' + escJs(r.id) + '\',\'' + escJs((r.label || '').replace(/'/g, '')) + '\')">مسح</button></td>' : '')
         + '</tr>';
     });
     h += '</tbody></table></section>';
@@ -23704,7 +23712,7 @@ function adminBudgetAlerts(){
       h += '<tr' + (a.level === 'over' ? ' style="background:#fdecea"' : '') + '><td><b>' + esc(a.categoryName || '—') + '</b></td>'
         + '<td>' + esc(a.month || '') + '</td><td>' + pct + '</td><td>' + level + '</td>'
         + '<td>' + esc(sentAt) + '</td><td>' + read + '</td>'
-        + (manage ? '<td>' + (a.isRead ? '—' : '<button class="btn btn-soft btn-sm" onclick="budgetAlertMarkRead(\'' + esc(a.id) + '\')">تعليم كمقروء</button>') + '</td>' : '')
+        + (manage ? '<td>' + (a.isRead ? '—' : '<button class="btn btn-soft btn-sm" onclick="budgetAlertMarkRead(\'' + escJs(a.id) + '\')">تعليم كمقروء</button>') + '</td>' : '')
         + '</tr>';
     });
     h += '</tbody></table></section>';
@@ -24258,7 +24266,7 @@ function renderCourierSetup(){
     + '</div>'
     + '<div class="field" style="margin-top:12px"><label for="cs-coverage">مناطق التغطية التي تخدمها * — اكتب أسماء القرى أو العزب أو المدن التي تكون فيها دائمًا، كل اسم في سطر</label><textarea id="cs-coverage" rows="3" placeholder="مثال:\nصفط زريق\nبهنيا\nعزبة الجندي\nديرب نجم"></textarea><span class="small muted">اختياري: اختر من الأماكن المعروفة أدناه لإضافتها — وتقدر تكتب أي اسم مش موجود في القايمة.</span></div>'
     + '<div class="field" style="margin-top:8px"><label>أماكن معروفة (اضغط لإضافة)</label><div class="chip-row" style="gap:10px">'
-    + ((typeof W3!=='undefined' && W3 && W3.fees && W3.fees.length ? W3.fees : (S.zones||[]).map(function(z){ return {placeName:z.name}; }))||[]).map(function(f){ var nm = f.placeName||f.name||''; return '<button type="button" class="btn btn-soft btn-sm" onclick="w3CoverageAddChip(\''+esc(nm)+'\')">'+esc(nm)+'</button>'; }).join('')
+    + ((typeof W3!=='undefined' && W3 && W3.fees && W3.fees.length ? W3.fees : (S.zones||[]).map(function(z){ return {placeName:z.name}; }))||[]).map(function(f){ var nm = f.placeName||f.name||''; return '<button type="button" class="btn btn-soft btn-sm" onclick="w3CoverageAddChip(\''+escJs(nm)+'\')">'+esc(nm)+'</button>'; }).join('')
     + '</div></div>'
     + '<div class="field" style="margin-top:12px"><label style="display:flex;gap:8px;align-items:flex-start"><input id="cs-loc" type="checkbox" style="margin-top:4px;width:18px;height:18px;accent-color:var(--green-700)" /><span><b>أكّدت التنبيه:</b> فاهم إن الموقع (GPS) لازم يفضل شغّال معايا طول فترة عملي، عشان أظهر عند أصحاب الأنشطة كأقرب مسؤول توصيل لما ييجي طلب أونلاين. *</span></label></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="saveCourierSetup()">حفظ البيانات وفتح مهام التوصيل</button></div></section>';
@@ -24830,7 +24838,7 @@ function listingCard(l, showReport){
     + '<div class="biz-meta"><span>المعلن: '+esc(adPublicOwnerName(l.owner))+'</span></div>'
     + '<div class="biz-foot">'+(l.hidePrice ? '' : '<span class="price" style="align-self:center;font-size:1.15rem">'+egp(l.price)+'</span>')
     + '<button class="btn btn-soft btn-sm" style="flex:0 1 auto" onclick="trackContact(\'lst\',\''+l.id+'\')">'+icon('tel')+' إظهار رقم التواصل</button>'
-    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+esc(String(l.title||'').replace(/'/g,''))+'\')">رد على الإعلان</button>' : '')
+    + ((l.serverAdId && !l.mine) ? '<button class="btn btn-green btn-sm" style="flex:0 1 auto" onclick="openAdReply(\''+l.serverAdId+'\',\''+escJs(String(l.title||'').replace(/'/g,''))+'\')">رد على الإعلان</button>' : '')
     + (showReport ? '<button class="btn btn-danger btn-sm" style="flex:0 1 auto" onclick="reportListing(\''+l.id+'\')">'+(l.kind==='estate'?'الإبلاغ عن إعلان وهمي':'إبلاغ عن إعلان مخالف')+'</button>' : '')
     + '</div></div></article>';
 }
@@ -27982,7 +27990,7 @@ function w3ReceiptFormHTML(ent){
     return '<div class="notice notice-green">'+icon('check')+'<span>'+_sent+' — بانتظار تأكيد صاحب النشاط لاستلام الدفع.</span></div>'
       + ((ent.receiptPhotoUrl || ent.hasReceiptPhoto) ? w3ReceiptPhotoThumb(ent.receiptPhotoUrl, ent) : '')
       /* S4b — زر النزاع: شكوى عند المالك بكل الأدلة (الإيصال، الرقم، المبلغ، التواريخ). */
-      + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="w3OpenReceiptDispute(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">فتح نزاع على تأكيد الدفع</button></div>';
+      + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="w3OpenReceiptDispute(\''+escJs(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">فتح نزاع على تأكيد الدفع</button></div>';
   }
   if(!(ent.paymentStatus==='awaiting_payment_confirmation' || ent.paymentStatus==='pending_payment')) return '';
   return w3ReceiptFormInnerHTML(ent, 'أرسل رقم الإيصال أو صورة الإيصال');
@@ -27996,7 +28004,7 @@ function w3ReceiptFormInnerHTML(ent, title){
     /* S4 — ملاحظة قراءة الـ OCR (تُملأ لوحده عند رفع الصورة). */
     + '<p class="small muted" id="w3-ocr-note" style="margin:0"></p>'
     + '<div class="field"><label>صورة الإيصال (اختياري — أو رقم الإيصال)</label>' + imgUploadHTML('w3-receipt-photo', '') + '</div>'
-    + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل الإيصال — '+egp(w3ReceiptAmountOf(ent))+'</button></div>'
+    + '<div class="form-actions"><button class="btn btn-green" id="w3-receipt-submit" disabled onclick="w3SubmitReceipt(\''+escJs(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">أرسل الإيصال — '+egp(w3ReceiptAmountOf(ent))+'</button></div>'
     + '<p class="small muted">لا يُحتسب طلبك مدفوعًا بإرسال الإيصال وحده — يبقى «بانتظار تأكيد صاحب النشاط» حتى يؤكد صاحب النشاط استلام الدفع من لوحته.</p>'
     + '<p class="small muted">عندك <b>24 ساعة</b> من إنشاء الحجز لإتمام الدفع — بعدها تُحرَّر الفترة لوحده ويمكن لغيرك حجزها.</p></section>';
 }
@@ -29466,7 +29474,7 @@ function w3BookResource(biz, type, date, startTime, hoursCount, mirrorKind, onDo
           + w3MethodOptionsHTML(_payMethods, 'w3bk-method', _rmode !== 'cash_full')
           + '</div>'
           + '<div class="form-actions">' + (_payMethods.length
-            ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+esc(date)+'\',\''+esc(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+esc(biz.id)+'\')">'+_confirmLabel+'</button>'
+            ? '<button class="btn btn-green" onclick="w3SubmitBooking(\''+res.id+'\',\''+escJs(date)+'\',\''+escJs(startTime)+'\','+hoursCount+',\''+mirrorKind+'\',\''+escJs(biz.id)+'\')">'+_confirmLabel+'</button>'
             : '<button class="btn btn-green" disabled>لا توجد طريقة دفع متاحة</button>')
           + '<button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>';
         window.__w3booking = {res:res, date:date, startTime:startTime, hoursCount:hoursCount, mirrorKind:mirrorKind, bizId:biz.id, onDone:onDone, visit:visit, est:est};
@@ -29643,7 +29651,7 @@ registerCourier = function(){
   openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>تنبيه مهم قبل إرسال طلبك</h3>'
     + '<div class="notice notice-red">'+icon('pin')+'<span><b>لازم الموقع (GPS) يفضل شغّال معاك طول الوقت وانت شغّال توصيل</b> — عشان لما حد يطلب أونلاين، صاحب النشاط يقدر يشوف مين أقرب واحد ليه ويبعت له الطلب. لو الموقع مقفول مش هتظهر في قائمة الأقرب ومش هتوصلك طلبات.</span></div>'
     + '<p>الاسم: <b>'+esc(name)+'</b> — الهاتف: <b dir="ltr">'+esc(phone)+'</b><br />وسيلة التوصيل: <b>'+esc(vehicle)+'</b> — منطقة التغطية: <b>'+esc(zoneLabel)+'</b></p>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="w3SubmitCourierRegister(\''+esc(vehicle)+'\',\''+esc(zoneLabel)+'\')">أوافق — الموقع يفضل شغّال معايا طول الوقت، أرسل الطلب</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+    + '<div class="form-actions"><button class="btn btn-green" onclick="w3SubmitCourierRegister(\''+escJs(vehicle)+'\',\''+escJs(zoneLabel)+'\')">أوافق — الموقع يفضل شغّال معايا طول الوقت، أرسل الطلب</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
 };
 function w3SubmitCourierRegister(vehicle, zoneLabel){
   var v = W3_VEHICLE[vehicle] || 'motorcycle';
@@ -29903,7 +29911,7 @@ function w3CourierTaskActions(d, mineTask){
      «تم التسليم» يطلب كود العميل. */
   if(d.status==='accepted'){
     var notReady = d.readyAt && Date.now() < new Date(d.readyAt).getTime();
-    return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'picked_up\')"'+(notReady ? ' disabled title="الطلب ليس جاهزًا بعد — '+esc(w3ReadyLabel(d))+'"' : '')+'>استلمت الطلب</button>'
+    return '<button class="btn btn-green btn-sm" onclick="w3CourierStatus(\''+d.id+'\',\'picked_up\')"'+(notReady ? ' disabled title="الطلب ليس جاهزًا بعد — '+escJs(w3ReadyLabel(d))+'"' : '')+'>استلمت الطلب</button>'
       + (notReady ? '<span class="muted small">جاهز '+esc(w3ReadyLabel(d))+'</span>' : '')
       + '<button class="btn btn-danger btn-sm" onclick="w3CourierApologize(\''+d.id+'\')">اعتذار عن المهمة</button>';
   }
@@ -36375,7 +36383,7 @@ function w4CancelBtnHTML(e){
        allows the owner to cancel his own pending/confirmed request). */
     if(['order','rx','field','table','med','svc','viewing'].indexOf(e.kind) === -1) return '';
     var label = (e.kind === 'order' || e.kind === 'rx') ? 'إلغاء الطلب' : (e.kind === 'viewing' ? 'إلغاء طلب المعاينة' : 'إلغاء الحجز');
-    return ' <button class="btn btn-danger btn-sm" onclick="w4CancelUnified(\''+e.kind+'\',\''+esc(e.id||'')+'\')">'+label+'</button>';
+    return ' <button class="btn btn-danger btn-sm" onclick="w4CancelUnified(\''+e.kind+'\',\''+escJs(e.id||'')+'\')">'+label+'</button>';
   }catch(err){ return ''; }
 }
 /* R20 (Y1): w4CancelBtnHTML passes the LOCAL mirror id from mineUnifiedList
@@ -36410,7 +36418,7 @@ function w4CancelUnified(kind, id){
       openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>إلغاء الطلب '+esc(rx.no||'')+'</h3>'
         + '<p>سيُلغى الطلب «'+esc(rx.no||'')+'» لدى «'+esc(bizOf(rx.biz)?bizOf(rx.biz).name:'')+'» — الإجمالي: <b class="price">'+egp(rx.price||0)+'</b></p>'
         + '<div class="field"><label for="w3-cancel-reason">سبب الإلغاء (اختياري)</label><input id="w3-cancel-reason" placeholder="مثال: غيّرت رأيي" /></div>'
-        + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+esc(rx.serverId||'')+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
+        + '<div class="form-actions"><button class="btn btn-danger" onclick="w4CancelRxGo(\''+escJs(rx.serverId||'')+'\')">تأكيد الإلغاء</button><button class="btn btn-ghost" onclick="closeModal()">تراجع</button></div>');
       return;
     }
     /* GAPS: a viewing request is NOT a booking — resolve its server
@@ -39332,11 +39340,11 @@ function adminSubscribers(){
             return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + (p.kind === 'commission' ? ' <span class="pill pill-gold">عمولة</span>' : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
           }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
         + '</div>' : '')
-      + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
+      + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + escJs(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
       /* R64: مسح المشترك = مسح نشاطه التجاري (الصف نشاط) — نفس معالج
          مسح النشاط في تبويب الأنشطة. التبويب نفسه __owner__ فلا حاجة
          لبوابة inline هنا؛ المعالج يفحص المالك الأول. */
-      + ((it.vendorId && typeof w6AskDeleteVendor === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\'' + esc(String(it.vendorId)) + '\')">مسح النشاط نهائي</button>' : '')
+      + ((it.vendorId && typeof w6AskDeleteVendor === 'function') ? '<button class="btn btn-danger btn-sm" onclick="w6AskDeleteVendor(\'' + escJs(String(it.vendorId)) + '\')">مسح النشاط نهائي</button>' : '')
       + '</div></div>';
   });
   h += '</div>';
@@ -39497,7 +39505,7 @@ function w6PanelSearch(q){
   groups.forEach(function(g){
     h += '<div class="w6-sr-group">' + esc(g.label) + ' (' + g.items.length + ')</div>';
     g.items.forEach(function(it){
-      h += '<button onclick="w6SearchGo(\'' + g.tab + '\',\'' + esc(it.hl).replace(/'/g, "\\'") + '\')"><b>' + esc(it.title) + '</b>' + (it.sub ? ' — <span class="muted">' + esc(it.sub) + '</span>' : '') + '</button>';
+      h += '<button onclick="w6SearchGo(\'' + g.tab + '\',\'' + escJs(it.hl).replace(/'/g, "\\'") + '\')"><b>' + esc(it.title) + '</b>' + (it.sub ? ' — <span class="muted">' + esc(it.sub) + '</span>' : '') + '</button>';
     });
   });
   box.innerHTML = h + '</div>';
@@ -40143,17 +40151,17 @@ adminSubscribers = function(){
               return '<div class="kv"><span>' + esc(p.month || p.period || w4ShortDate(p.paidAt || p.date || '')) + (mm ? ' — ' + esc(mm) : '') + (p.kind === 'commission' ? ' <span class="pill pill-gold">عمولة</span>' : '') + '</span><b>' + egp(Number(p.amount || 0) || 0) + '</b></div>';
             }).join('') : '<p class="small muted" style="margin:4px 0 0">لا توجد دفعات مسجلة في الفترة المحددة.</p>')
           + '</div>' : '')
-        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + esc(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
+        + '</div><div class="row-actions"><button class="btn btn-soft btn-sm" onclick="w6ToggleSubDetail(\'' + escJs(key) + '\')">' + (W6.subsOpen[key] ? 'إخفاء الدفعات' : 'عرض الدفعات') + '</button>'
         /* R35 (B-D1): إجراءات الاشتراك داخل تبويب المشتركين نفسه —
            نفس دوال تبويب الاشتراكات (w4SubCashPaid / w4SubExtendGrace /
            w4SubSuspend). زر الاعتماد للصفوف المعلّقة احتياطي بس —
            الصفوف المعلّقة مستبعَدة من القائمة أصلًا (D-15) ويُعتمد
            الطلب من تبويب طلبات الانضمام. */
-        + (it.subscriptionId && revHasSub(_rb || _rModel) ? '<button class="btn btn-gold btn-sm" onclick="w6SubCashPaidMonths(\'' + esc(it.subscriptionId) + '\')">تأكيد دفع كاش</button><input id="w6-cash-months-' + esc(it.subscriptionId) + '" type="number" min="1" max="24" value="1" title="عدد الأشهر المُسدَّدة" style="width:56px" />' : '')
-        + (it.subscriptionId && revHasSub(_rb || _rModel) ? '<input id="w4-grace-' + esc(it.subscriptionId) + '" type="number" min="1" max="60" value="7" title="أيام فترة السماح" style="width:56px" /><button class="btn btn-soft btn-sm" onclick="w4SubExtendGrace(\'' + esc(it.subscriptionId) + '\')">تمديد سماح</button>' : '')
-        + (it.vendorId ? '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + esc(it.vendorId) + '\')">إيقاف مؤقت</button>' : '')
+        + (it.subscriptionId && revHasSub(_rb || _rModel) ? '<button class="btn btn-gold btn-sm" onclick="w6SubCashPaidMonths(\'' + escJs(it.subscriptionId) + '\')">تأكيد دفع كاش</button><input id="w6-cash-months-' + esc(it.subscriptionId) + '" type="number" min="1" max="24" value="1" title="عدد الأشهر المُسدَّدة" style="width:56px" />' : '')
+        + (it.subscriptionId && revHasSub(_rb || _rModel) ? '<input id="w4-grace-' + esc(it.subscriptionId) + '" type="number" min="1" max="60" value="7" title="أيام فترة السماح" style="width:56px" /><button class="btn btn-soft btn-sm" onclick="w4SubExtendGrace(\'' + escJs(it.subscriptionId) + '\')">تمديد سماح</button>' : '')
+        + (it.vendorId ? '<button class="btn btn-danger btn-sm" onclick="w4SubSuspend(\'' + escJs(it.vendorId) + '\')">إيقاف مؤقت</button>' : '')
         + ((it.vendorStatus === 'pending') ? '<button class="btn btn-green btn-sm" onclick="w6SubGoJoinRequests()">اعتماد الطلب</button>' : '')
-        + (w17CanDeleteUser ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\'' + esc(w17OwnerId) + '\')">مسح حساب صاحب الاشتراك</button>' : '') + '</div></div>';
+        + (w17CanDeleteUser ? '<button class="btn btn-danger btn-sm" onclick="w7AskDeleteUser(\'' + escJs(w17OwnerId) + '\')">مسح حساب صاحب الاشتراك</button>' : '') + '</div></div>';
     });
     h += '</div>';
   }
@@ -46688,10 +46696,10 @@ function adminBackup(){
       + (r.error ? '<br />' + esc(r.error) : '')
       + '</span></div>'
       + (r.status === 'ready'
-        ? '<button class="btn btn-green btn-sm" onclick="wBackupDownload(\'' + r.id + '\',\'' + esc(r.fileName) + '\')" ' + (B.dlBusy === r.id ? 'disabled' : '') + '>' + (B.dlBusy === r.id ? 'جاري التنزيل…' : 'تنزيل') + '</button>'
+        ? '<button class="btn btn-green btn-sm" onclick="wBackupDownload(\'' + r.id + '\',\'' + escJs(r.fileName) + '\')" ' + (B.dlBusy === r.id ? 'disabled' : '') + '>' + (B.dlBusy === r.id ? 'جاري التنزيل…' : 'تنزيل') + '</button>'
         : '')
       + (r.status !== 'running'
-        ? ' <button class="btn btn-ghost btn-sm" onclick="wBackupDelete(\'' + r.id + '\',\'' + kindAr + ' ' + esc(when) + '\')">امسح</button>'
+        ? ' <button class="btn btn-ghost btn-sm" onclick="wBackupDelete(\'' + r.id + '\',\'' + kindAr + ' ' + escJs(when) + '\')">امسح</button>'
         : '')
       + '</div>';
   });

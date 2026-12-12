@@ -22,6 +22,7 @@ import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
 import { pruneRateLimitMap } from './rate-limit-window';
+import { securityHeadersMiddleware } from './security-headers';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -220,6 +221,13 @@ async function bootstrap() {
   // CORS: قائمة سماح صريحة (src/cors.ts) — لا انعكاس لأي origin
   // ولا credentials (المصادقة Bearer). نطاق جديد = CORS_ORIGINS.
   app.enableCors(corsOptions());
+  // Ultimate-security: behind Railway's edge proxy req.ip was the
+  // PROXY's address for every client, so the per-IP auth flood
+  // guards below were effectively one global bucket an attacker
+  // could exhaust for everyone. Trust exactly one proxy hop so
+  // req.ip is the real client from X-Forwarded-For.
+  app.getHttpAdapter().getInstance().set('trust proxy', 1);
+  app.use(securityHeadersMiddleware());
   // Perf (perf-gzip-etag): gzip + ETag/304 + كاش القوائم العامة
   // (src/http-cache.ts). ETag بتاع Express مقفول عشان الـmiddleware
   // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش

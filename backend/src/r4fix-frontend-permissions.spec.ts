@@ -240,7 +240,7 @@ function makePendingReceipts(codes: string[], pending: any, subReceipts: any) {
   const calls = { subHtml: 0 };
   const fn: () => string = new Function(
     'W4', 'w8LoadPendingReceipts', 'adminTab', 'render', 'hasCode',
-    'w4PendingSubReceiptsHTML', 'W4_PENDING_SUB_RECEIPTS', 'esc',
+    'w4PendingSubReceiptsHTML', 'W4_PENDING_SUB_RECEIPTS', 'esc', 'escJs',
     'payStatusPill', 'w3ReceiptRowBadges', 'w4TitledCustomerName', 'egp',
     'methodLabel', 'w3FmtCairo', 'w3ReceiptPhotoThumb', 'S', 'actingAs',
     'w6AskDeleteReceipt', 'safeUrl', 'safeHref',
@@ -253,7 +253,7 @@ function makePendingReceipts(codes: string[], pending: any, subReceipts: any) {
         ? `<div>SUB-RECEIPTS:${subReceipts.length}</div>`
         : '<div>SUB-RECEIPTS:loading</div>';
     },
-    subReceipts, (x: any) => String(x ?? ''), () => '',
+    subReceipts, (x: any) => String(x ?? ''), (x: any) => String(x ?? ''), () => '',
     () => '', () => 'عميل', (x: any) => String(x), () => 'تحويل',
     () => '', () => '', { isOwner: false }, 'e1', () => undefined,
     // R4-D428: adminPendingReceipts now gates the receipt-photo link

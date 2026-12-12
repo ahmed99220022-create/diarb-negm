@@ -45,7 +45,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
-import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
@@ -3485,7 +3485,7 @@ export class CatalogService {
     const rows = await this.products
       .createQueryBuilder('p')
       .leftJoinAndSelect('p.vendor', 'v')
-      .where('p.nameAr ILIKE :n', { n: `%${nameAr}%` })
+      .where('p.nameAr ILIKE :n', { n: `%${escapeLikePattern(nameAr.slice(0, 200))}%` })
       .andWhere('p.isAvailable = true')
       // Fix round 21, pass 2 (D1): no price comparison against a
       // vendor the public cannot buy from yet — pending vendors stay
@@ -3498,6 +3498,7 @@ export class CatalogService {
       // Cast like admin/people do (c.id::text = v."categoryId").
       .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" = true)')
       .orderBy('p.price', 'ASC')
+      .take(100) // ultimate-security: unbounded public result set
       .getMany();
     return rows.map((p) => ({
       productId: p.id, nameAr: p.nameAr, price: Number(p.price),
@@ -3524,7 +3525,7 @@ export class CatalogService {
     });
     const ids = pharmacies.map((v) => v.id);
     if (!ids.length) return [];
-    const like = q ? `%${q.slice(0, 200)}%` : null; // R4-D463 search ceiling
+    const like = q ? `%${escapeLikePattern(q.slice(0, 200))}%` : null; // R4-D463 search ceiling
     const rows = await this.products
       .createQueryBuilder('p')
       .where('p.vendorId IN (:...ids)', { ids })

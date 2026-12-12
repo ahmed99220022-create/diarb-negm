@@ -8,7 +8,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Put, Delete, Param, Body,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe, Query,
+  ConflictException, ValidationPipe, Query, Req, HttpException,
 } from '@nestjs/common';
 import { prepareNotification, roleAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -42,6 +42,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
+import { pruneRateLimitMap } from '../rate-limit-window';
 import { assertMoneyCap, assertNumericCap, assertPasswordByteCap, isRealDateStr } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
 import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
@@ -2175,14 +2176,30 @@ export class OpsService {
     await this.log(user.id, 'ticket.deleted', 'support_ticket', id, { ticketNumber });
     return { deleted: true, ticketId: id, ticketNumber };
   }
-  async bumpAd(id: string, field: 'impressions' | 'clicks') {
+  // Ultimate-security: impression/click are unauthenticated (guests
+  // see ads), so an unbounded counter let anyone inflate a paid
+  // campaign's metrics (or a rival's) with a loop, and the
+  // read-modify-write lost concurrent bumps. Cap per IP+ad+field
+  // (60/min — far above human viewing, incl. shared NAT) and
+  // increment atomically in one UPDATE.
+  private adBumpHits = new Map<string, number[]>();
+  async bumpAd(id: string, field: 'impressions' | 'clicks', ip = 'unknown') {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
-    const a = await this.ads.findOne({ where: { id } });
-    if (!a) throw new NotFoundException('الإعلان غير موجود');
-    a[field] += 1;
-    await this.ads.save(a);
-    return { id: a.id, [field]: a[field] };
+    const now = Date.now();
+    this.adBumpHits ??= new Map();
+    pruneRateLimitMap(this.adBumpHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
+    const key = `${ip}:${id}:${field}`;
+    const hits = (this.adBumpHits.get(key) ?? []).filter((t) => now - t < 60 * 1000);
+    if (hits.length >= 60) {
+      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
+    }
+    hits.push(now);
+    this.adBumpHits.set(key, hits);
+    const r = await this.ads.increment({ id }, field, 1);
+    if (!r.affected) throw new NotFoundException('الإعلان غير موجود');
+    const a = await this.ads.findOne({ where: { id }, select: { id: true, impressions: true, clicks: true } });
+    return { id, [field]: a ? a[field] : hits.length };
   }
   /** Fix round 9, N7 — one-time ad-ledger heal. The round-8 live
    *  re-check found the ledger at 300 / 2 (two 150 EGP rows) because
@@ -3488,8 +3505,8 @@ export class AdsController {
   @Post(':id/reply') reply(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { message?: string }) {
     return this.svc.replyAd(id, u, b?.message);
   }
-  @Post(':id/impression') impression(@Param('id') id: string) { return this.svc.bumpAd(id, 'impressions'); }
-  @Post(':id/click') click(@Param('id') id: string) { return this.svc.bumpAd(id, 'clicks'); }
+  @Post(':id/impression') impression(@Param('id') id: string, @Req() req: any) { return this.svc.bumpAd(id, 'impressions', req?.ip ?? 'unknown'); }
+  @Post(':id/click') click(@Param('id') id: string, @Req() req: any) { return this.svc.bumpAd(id, 'clicks', req?.ip ?? 'unknown'); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Post(':id/review') review(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { status: 'approved' | 'rejected' | 'stopped' | 'banned'; note?: string; banOwner?: boolean }) {
     return this.svc.reviewAd(id, u, b.status, b.note, !!b.banOwner);

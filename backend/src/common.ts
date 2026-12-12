@@ -109,7 +109,7 @@ export class JwtAuthGuard implements CanActivate {
     // included) over the pooler each time.
     const u = await ds.getRepository(User).findOne({
       where: { id: payload.sub },
-      select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true },
+      select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
     });
     if (!u) throw new UnauthorizedException('الحساب ده لم يعد موجودًا');
     if (u.status !== 'active') throw new UnauthorizedException('حالة حسابك دلوقتي: ' + u.status);
@@ -151,7 +151,11 @@ export class JwtAuthGuard implements CanActivate {
         throw new ForbiddenException('حسابك لسه مش مفعّل — كمّل كود التفعيل المكوّن من 6 أرقام الأول');
       }
     }
-    req.user = { ...payload, id: payload.sub };
+    // Ultimate-security: role/phone from DB, never stale JWT claims.
+    // Tokens do not expire (R59), so a demoted admin/vendor keeping the
+    // old claim would retain service-layer admin checks forever; the
+    // OptionalJwtGuard already re-reads role — mirror it here.
+    req.user = { ...payload, id: payload.sub, role: u.role, phone: u.phone ?? null };
     return true;
   }
 }
@@ -348,6 +352,12 @@ export function isNamedProtectedIdentity(
  *  Egyptian mobile: 11 digits, 01[0125] + 8 digits (010/011/012/015).
  *  Input is normalised first (spaces/dashes/parens stripped) so a
  *  pasted «0100 000 0001» still validates and is stored canonical. */
+/** Escape LIKE/ILIKE wildcards in user search text (%, _, \) so a
+ *  search term matches literally instead of acting as a pattern
+ *  (enumeration / costly scans). Postgres default escape is backslash. */
+export function escapeLikePattern(term: string): string {
+  return String(term).replace(/[\\%_]/g, (c) => `\\${c}`);
+}
 export const EGYPTIAN_MOBILE_RE = /^01[0125]\d{8}$/;
 export function normalizeEgyptianPhone(phone: unknown): string {
   return typeof phone === 'string' ? phone.replace(/[\s\-()]/g, '').trim() : '';

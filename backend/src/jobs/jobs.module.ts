@@ -16,7 +16,7 @@ import { IsString, IsOptional, IsNumber, IsIn, MaxLength } from 'class-validator
 import { Job, JobApplication, SeekerProfile, Vendor, User, Notification, AuditLog } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
-import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone } from '../common';
+import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
@@ -224,7 +224,7 @@ export class JobsService {
     if (specialization) where.specialization = specialization;
     let list: Job[];
     if (q) {
-      const like = `%${q}%`;
+      const like = `%${escapeLikePattern(q.slice(0, 200))}%`;
       // R35 (S4-D05): the area search sends the area as q= — location
       // must be searched too, or a job whose title/description never
       // mentions its area is dropped server-side before the client's

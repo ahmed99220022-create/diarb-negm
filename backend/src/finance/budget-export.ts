@@ -21,7 +21,13 @@ export const UNCATEGORIZED_COST_CATEGORY = 'غير مصنّف';
 /** خلية CSV: تُقتبس فقط عند وجود فاصلة أو علامة اقتباس أو سطر
  *  جديد (سابقة bookingsCountsCsv في admin.module.ts). */
 export function csvCell(value: unknown): string {
-  const s = value == null ? '' : String(value);
+  let s = value == null ? '' : String(value);
+  // Ultimate-security (CSV formula injection): a user-controlled
+  // string starting with = + - @ (or tab/CR then one) executes as a
+  // spreadsheet formula when the owner opens the export. Prefix a
+  // single quote (Excel/Sheets show the text, never evaluate it).
+  // Real numbers (typeof number) are untouched, so -5 stays -5.
+  if (typeof value === 'string' && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

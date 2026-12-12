@@ -47,6 +47,7 @@ import { randomUUID } from 'crypto';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { arabicDiagnosticError } from '../http-exception-filter';
+import { pruneRateLimitMap } from '../rate-limit-window';
 
 /** DI token for the HTTP client so unit tests can substitute a fake
  *  Supabase Storage server without touching the network. */
@@ -101,20 +102,27 @@ export function rewriteSensitivePhotoUrls(
   value: unknown,
   baseUrl: string,
   seen: WeakSet<object> = new WeakSet(),
+  authenticated = true,
 ): unknown {
   if (typeof value === 'string') {
     if (!value.includes('/storage/v1/object/')) return value;
     return value.replace(SENSITIVE_URL_RE, (_m, bucket: string, path: string) => {
+      // Ultimate-security: never SIGN a sensitive photo into an
+      // unauthenticated/public response (e.g. a product/vendor image
+      // field pointing at someone's rx/receipt object would otherwise
+      // be re-publicised, signed, to every guest and shared cache).
+      // Guests get the URL stripped; scoped authenticated reads sign.
+      if (!authenticated) return '';
       const exp = Date.now() + SIGNED_TTL_MS;
       const sig = signPrivatePhoto(bucket, path, exp);
-      if (!sig || !baseUrl) return _m;
+      if (!sig || !baseUrl) return '';
       return `${baseUrl}/uploads/private/${path}?b=${bucket}&exp=${exp}&sig=${sig}`;
     });
   }
   if (Array.isArray(value)) {
     if (seen.has(value)) return value;
     seen.add(value);
-    return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl, seen));
+    return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated));
   }
   if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
     if (seen.has(value)) return value;
@@ -126,13 +134,13 @@ export function rewriteSensitivePhotoUrls(
       // the raw public receipt/rx URL inside notification data.
       const rec = value as Record<string, unknown>;
       for (const [k, v] of Object.entries(rec)) {
-        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen);
+        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated);
       }
       return value;
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen);
+      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated);
     }
     return out;
   }
@@ -154,7 +162,7 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
     const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim();
     const host = String(req?.headers?.host ?? '').trim();
     const baseUrl = host ? `${proto}://${host}` : '';
-    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl)));
+    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl, new WeakSet(), Boolean(req?.headers?.authorization))));
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -401,6 +409,26 @@ export class UploadsService {
     });
   }
 
+  // Ultimate-security: authenticated uploads were unbounded — one
+  // account could fill the free 1 GB storage bucket with 5 MB
+  // photos. Generous cap (120/hour/user) far above real vendor
+  // product-photo work; process-local like the other limiters.
+  private uploadHits = new Map<string, number[]>();
+  private assertUploadRate(userId: string) {
+    const now = Date.now();
+    this.uploadHits ??= new Map();
+    pruneRateLimitMap(this.uploadHits, (hits) => hits.every((t) => now - t >= 60 * 60 * 1000));
+    const hits = (this.uploadHits.get(userId) ?? []).filter((t) => now - t < 60 * 60 * 1000);
+    if (hits.length >= 120) {
+      throw new BadRequestException({
+        statusCode: 429, code: 'photo-rate-limited',
+        message: 'رفعت صور كتير في وقت قصير — استنى شوية وحاول تاني',
+      });
+    }
+    hits.push(now);
+    this.uploadHits.set(userId, hits);
+  }
+
   async uploadPhoto(userId: string, file: UploadedPhotoFile, kind: PhotoKind) {
     // التحقق من النوع والمحتوى قبل فحص التهيئة: ملف متنكّر يُرفض
     // 400 دايمًا، حتى لو التخزين مش مهيأ.
@@ -431,6 +459,7 @@ export class UploadsService {
         message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
     }
+    this.assertUploadRate(userId);
     const cfg = this.requireConfigured();
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
     const sensitive = isSensitivePhotoKind(kind);

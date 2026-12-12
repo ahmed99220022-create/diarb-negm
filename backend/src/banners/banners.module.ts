@@ -13,7 +13,7 @@ import {
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { IsString, IsOptional, IsNumber, IsBoolean, MinLength, Max, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsBoolean, MinLength, Max, MaxLength, Matches } from 'class-validator';
 import { Banner, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -29,7 +29,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export class CreateBannerDto {
   @IsString() @MinLength(1) @MaxLength(255) title!: string;
   @IsString() @MinLength(1) @MaxLength(2000) text!: string;
-  @IsOptional() @IsString() @MaxLength(32) color?: string;
+  @IsOptional() @IsString() @Matches(/^#[0-9a-fA-F]{6}$/) color?: string; // hex only: rendered into style=
   @IsOptional() @IsNumber() @Max(1000000) sortOrder?: number;
 }
 /** R4-D460: real all-optional DTO for PATCH (was Partial<> = no pipe). */
@@ -38,7 +38,7 @@ export class UpdateBannerDto {
   // clean (silent trap), so the caps are added semantically here.
   @IsOptional() @IsString() @MinLength(1) @MaxLength(255) title?: string;
   @IsOptional() @IsString() @MinLength(1) @MaxLength(2000) text?: string;
-  @IsOptional() @IsString() @MaxLength(32) color?: string;
+  @IsOptional() @IsString() @Matches(/^#[0-9a-fA-F]{6}$/) color?: string; // hex only: rendered into style=
   @IsOptional() @IsNumber() @Max(1000000) sortOrder?: number;
   @IsOptional() @IsBoolean() active?: boolean;
 }
@@ -78,7 +78,7 @@ export class BannersService {
     const b = this.banners.create({
       title: dto.title.trim(),
       text: dto.text.trim(),
-      color: dto.color || '#11603f',
+      color: /^#[0-9a-fA-F]{6}$/.test(dto.color ?? '') ? dto.color! : '#11603f',
       sortOrder: dto.sortOrder ?? 0,
       active: true,
     });
@@ -93,7 +93,7 @@ export class BannersService {
     if (!b) throw new NotFoundException('البانر غير موجود');
     if (dto.title !== undefined) b.title = dto.title.trim();
     if (dto.text !== undefined) b.text = dto.text.trim();
-    if (dto.color !== undefined) b.color = dto.color;
+    if (dto.color !== undefined) b.color = /^#[0-9a-fA-F]{6}$/.test(dto.color ?? '') ? dto.color : '#11603f';
     if (dto.sortOrder !== undefined) b.sortOrder = dto.sortOrder;
     if (dto.active !== undefined) b.active = dto.active;
     return presentBanner(await this.banners.save(b));
