@@ -137,6 +137,13 @@ describe('2+3) Upload content check + sensitive private bucket', () => {
     expect(verifyPrivatePhoto('photos-private', 'receipt/u1/a.jpg',
       Date.now() - 1000, u.searchParams.get('sig')!)).toBe(false);
   });
+  it('read-time rewrite also signs URLs inside entity/class instances (notifications)', () => {
+    class Note { data = { receiptPhotoUrl: 'https://example-ref.supabase.co/storage/v1/object/public/photos/receipt/u1/n.jpg' }; }
+    const note = new Note();
+    const out = rewriteSensitivePhotoUrls([note], 'https://api.example.com') as Note[];
+    expect(out[0].data.receiptPhotoUrl).toContain('/uploads/private/receipt/u1/n.jpg?b=photos&');
+    expect(out[0].data.receiptPhotoUrl).not.toContain('/object/public/');
+  });
 });
 
 describe('4) CORS allowlist, no credentials', () => {

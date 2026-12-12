@@ -610,6 +610,16 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
   // uploads.service.spec.ts accept-'receipt' case.
   const photoUrl = (tag: string) =>
     `https://example.supabase.co/storage/v1/object/public/photos/receipt/test-user/r60-${tag}.jpg`;
+  // audit-security: sensitive receipt photos are never echoed as public
+  // URLs — responses carry a short-lived signed /uploads/private URL
+  // for the same object path.
+  const expectSignedReceiptPhoto = (actual: unknown, photo: string) => {
+    const file = photo.split('/').pop();
+    expect(typeof actual).toBe('string');
+    expect(actual as string).toContain(`/uploads/private/receipt/test-user/${file}?b=photos&`);
+    expect(actual as string).toContain('&sig=');
+    expect(actual as string).not.toContain('/object/public/');
+  };
 
   it('(g) R60 photo-only order receipt: submit -> vendor sees photo + no number -> confirm -> customer hears «وجاري تجهيز طلبك»', async () => {
     const { vendor, product } = await seededRestaurant();
@@ -623,18 +633,18 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.paymentStatus).toBe('receipt_submitted');
     expect(sub.body.receiptStatus).toBe('pending');
-    expect(sub.body.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     expect(sub.body.receiptNumber).toBeNull();
     const view = await req('GET', `/orders/${order.id}`, vTok);
     expect(view.status).toBe(200);
-    expect(view.body.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(view.body.receiptPhotoUrl, photo);
     expect(view.body.receiptNumber).toBeNull();
     expect(view.body.customerPhone).toBe('01000000003');
     const pending = await req('GET', '/payments/pending-receipts', vTok);
     expect(pending.status).toBe(200);
     const row = (pending.body as any[]).find((r) => r.orderId === order.id);
     expect(row).toBeTruthy();
-    expect(row.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(row.receiptPhotoUrl, photo);
     expect(row.receiptNumber).toBeNull();
     // The vendor's bell carries the photo URL and never renders
     // «إيصال رقم undefined» for a photo-only receipt.
@@ -642,7 +652,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(bell.status).toBe(200);
     const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب');
     expect(note).toBeTruthy();
-    expect(note.data.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(note.data.receiptPhotoUrl, photo);
     expect(note.bodyAr).toContain('صورة الإيصال');
     expect(note.bodyAr).not.toContain('undefined');
     expect(note.bodyAr).not.toContain('إيصال رقم');
@@ -672,12 +682,12 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.receiptNumber).toBe(rn);
-    expect(sub.body.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     const pending = await req('GET', '/payments/pending-receipts', vTok);
     const row = (pending.body as any[]).find((r) => r.orderId === order.id);
     expect(row).toBeTruthy();
     expect(row.receiptNumber).toBe(rn);
-    expect(row.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(row.receiptPhotoUrl, photo);
     const bell = await req('GET', '/notifications?limit=100', vTok);
     const note = (bell.body as any[]).find((n) => n.data?.orderId === order.id && n.titleAr === 'إيصال دفع جديد لطلب');
     expect(note).toBeTruthy();
@@ -699,7 +709,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.paymentStatus).toBe('receipt_submitted');
-    expect(sub.body.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     const conf = await req('POST', `/orders/${order.id}/confirm-receipt`, vTok);
     expect(conf.body.paymentStatus).toBe('paid');
   });
@@ -724,7 +734,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
       method: 'instapay', receiptPhotoUrl: photo, amount: Number(order.onlinePayableTotal),
     });
     expect([200, 201]).toContain(sub.status);
-    expect(sub.body.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     const rej = await req('POST', `/orders/${order.id}/reject-receipt`, vTok, { reason: 'الصورة غير واضحة' });
     expect([200, 201]).toContain(rej.status);
     expect(rej.body.receiptStatus).toBe('rejected');
@@ -760,12 +770,12 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(sub.status);
     expect(sub.body.paymentStatus).toBe('receipt_submitted');
-    expect(sub.body.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(sub.body.receiptPhotoUrl, photo);
     expect(sub.body.receiptNumber).toBeNull();
     const pending = await req('GET', '/payments/pending-receipts', vTok);
     const row = (pending.body as any[]).find((r) => r.bookingId === body.id);
     expect(row).toBeTruthy();
-    expect(row.receiptPhotoUrl).toBe(photo);
+    expectSignedReceiptPhoto(row.receiptPhotoUrl, photo);
     const conf = await req('POST', `/bookings/${body.id}/confirm-receipt`, vTok);
     expect([200, 201]).toContain(conf.status);
     expect(conf.body.status).toBe('confirmed');

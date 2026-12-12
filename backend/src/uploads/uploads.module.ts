@@ -97,7 +97,11 @@ export function verifyPrivatePhoto(bucket: string, path: string, exp: number, si
 /** رابط حسّاس مخزّن (دلو خاص جديد، أو دلو عام قديم قبل الإصلاح)
  *  → رابط بروكسي موقّع قصير العمر. غير الحساس يفضل زي ما هو. */
 const SENSITIVE_URL_RE = /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt)\/[^\s"'<>?#]+)/g;
-export function rewriteSensitivePhotoUrls(value: unknown, baseUrl: string): unknown {
+export function rewriteSensitivePhotoUrls(
+  value: unknown,
+  baseUrl: string,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
   if (typeof value === 'string') {
     if (!value.includes('/storage/v1/object/')) return value;
     return value.replace(SENSITIVE_URL_RE, (_m, bucket: string, path: string) => {
@@ -107,13 +111,28 @@ export function rewriteSensitivePhotoUrls(value: unknown, baseUrl: string): unkn
       return `${baseUrl}/uploads/private/${path}?b=${bucket}&exp=${exp}&sig=${sig}`;
     });
   }
-  if (Array.isArray(value)) return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl));
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
+    return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl, seen));
+  }
   if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
+    if (seen.has(value)) return value;
+    seen.add(value);
     const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return value;
+    if (proto !== Object.prototype && proto !== null) {
+      // Entity/class instances (e.g. Notification rows returned as-is):
+      // rewrite own enumerable fields in place — skipping them leaked
+      // the raw public receipt/rx URL inside notification data.
+      const rec = value as Record<string, unknown>;
+      for (const [k, v] of Object.entries(rec)) {
+        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen);
+      }
+      return value;
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = rewriteSensitivePhotoUrls(v, baseUrl);
+      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen);
     }
     return out;
   }
