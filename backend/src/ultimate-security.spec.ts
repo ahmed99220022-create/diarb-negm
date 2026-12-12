@@ -104,6 +104,9 @@ describe('5) CSV formula injection', () => {
       expect(csvCell(bad).startsWith("'") || csvCell(bad).startsWith('"\'')).toBe(true);
     }
     expect(csvCell(-5)).toBe('-5');
+    // fmtMoney negative amounts are numeric strings, not formulas.
+    expect(csvCell('-147.00')).toBe('-147.00');
+    expect(csvCell('+12.50')).toBe('+12.50');
     expect(csvCell('محل النور')).toBe('محل النور');
   });
 });

@@ -28,7 +28,12 @@ export function csvCell(value: unknown): string {
   // spreadsheet formula when the owner opens the export. Prefix a
   // single quote (Excel/Sheets show the text, never evaluate it).
   // Real numbers (typeof number) are untouched, so -5 stays -5.
-  if (typeof value === 'string' && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+  // Pure numeric STRINGS are also untouched: fmtMoney returns
+  // '-147.00' for a negative profit, and prefixing it turned the
+  // amount into text (budget-export e2e: Number('...') = NaN).
+  // '-2+5' is not pure numeric and stays neutralised.
+  if (typeof value === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
+    && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

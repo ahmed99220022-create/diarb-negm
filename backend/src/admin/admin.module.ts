@@ -3035,7 +3035,9 @@ export class AdminService {
     const cell = (val: unknown): string => {
       // CSV formula injection guard (see finance/budget-export csvCell).
       let s = val == null ? '' : String(val);
-      if (typeof val === 'string' && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+      // Pure numeric strings stay numeric (negative amounts); see budget-export.
+      if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
+        && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const line = (vals: unknown[]): string => vals.map(cell).join(',');
