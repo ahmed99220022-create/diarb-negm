@@ -5,13 +5,1160 @@
 <h1>Final live scenario — running…</h1>
 <pre id="final-scenario-summary">running</pre>
 <script>
+/*
+ * Diarb Negm — FINAL LIVE SCENARIO (browser-context script)
+ * =========================================================
+ * Run INSIDE the owner-logged-in page:
+ *   https://ahmed99220022-create.github.io/diarb-negm/
+ * The owner JWT is read from localStorage 'diarbNegmJwt' and used
+ * in-page only — it is never logged and never put in the summary.
+ * API: https://diarb-negm-production.up.railway.app (no prefix, Bearer).
+ *
+ * Usage (paste/eval the whole file in the page, then):
+ *   const summary = await window.__finalScenario;
+ * The eval completion value is the same promise. The resolved summary
+ * is also stored on window.__finalScenarioResult.
+ *
+ * Scenario: 100 phone-registered customers (unique Egyptian mobiles,
+ * 4-part Arabic letters-only names, one common test password), owner
+ * activates each (POST /admin/users/:id/activate), each logs in.
+ * 10 vendor customers request 30 activities (5x5 + 5x1) across all
+ * sections except disabled news (3 transport delivery companies,
+ * 1 car-rental, 1 used-cars, 1 government contact activity included).
+ * Owner approves with varied terms (0/0 both, commission-only +
+ * agree-terms, subscription + agree + submit-receipt + owner confirm,
+ * both). Each vendor owner invites 2 distinct customers as team
+ * employees (search name+phone -> team-invitations -> accept) with
+ * different permissions. 3 transport vendors each invite 3 couriers
+ * via delivery-company/couriers -> accept -> owner PATCH
+ * /couriers/:id/approve -> courier gpsAcknowledged + vehicle/coverage.
+ * Owner adds 3 owner employees from customers via
+ * /admin/employees/with-user + custom roles (different permissions)
+ * via /admin/roles + /admin/users/:id/assign-role.
+ * Products/resources + InstaPay payment details per activity.
+ * Remaining customers order/book/contact across ALL sections:
+ * orders (restaurants/fashion/mobiles/pharmacies/supermarkets/shops:
+ * pay receipt -> vendor confirm -> courier accept/picked_up/on_way/
+ * delivered handover + customer confirm-code, some pickup delivered),
+ * bookings (sports/doctors/education/events/outings/car-rental),
+ * service bookings (home-services/transport, incl. service-request
+ * quote flow), contact (real-estate viewing + estate ad reply, jobs
+ * apply, classifieds listing reply, used-car ad reply, government +
+ * news read). Some paid orders are vendor-rejected / vendor-cancelled
+ * / customer-cancelled -> refund wallet -> (owner approve when
+ * pending) -> vendor payout-proof -> customer confirm-received ->
+ * per-vendor wallet balance verified back to zero.
+ * Paid ads: one vendor campaign + one customer classified listing,
+ * 200 EGP receipt each, owner review approve, GET /ads/active must
+ * contain both, ads/report captured. Before/after finance/report,
+ * ads/report and subscriptions dues are captured and deltas +
+ * the profit formula (commission + subscription + adRevenue - costs
+ * - employeeCommission) are verified.
+ *
+ * Robustness: every step records {step,status,message} into
+ * summary.errors and the run continues; auth calls are paced under
+ * the server guards (code-sending 120/min, auth-sensitive 300/min —
+ * this script stays <=90/min and <=240/min); 429s honour Retry-After;
+ * receipt numbers are unique per run; orders/ads carry idempotency
+ * keys. NOTHING here cleans up after itself — it creates real test
+ * data on the live platform by design (final live test).
+ */
+window.__finalScenario = (async () => {
+  'use strict';
+  const API = 'https://diarb-negm-production.up.railway.app';
+  const RUN_ID = Date.now().toString(36).toUpperCase() +
+    Math.random().toString(36).slice(2, 6).toUpperCase();
+  const TEST_PASSWORD = 'FinalTest#2026';
+  const AREA = 'ديرب نجم';
+  const startedAt = new Date().toISOString();
+  const errors = [];
+  const checks = [];
+  const counts = {};
+  const bump = (k, n) => { counts[k] = (counts[k] || 0) + (n == null ? 1 : n); };
+  const check = (name, ok, detail) => {
+    checks.push({ name, ok: !!ok, detail: detail == null ? null : String(detail) });
+    if (!ok) errors.push({ step: 'check:' + name, status: 0, message: String(detail || 'check failed') });
+    return !!ok;
+  };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  let receiptSeq = 0;
+  const receiptNo = (tag) => ('FT' + RUN_ID + '-' + tag + '-' + (++receiptSeq)).slice(0, 64);
+  const idem = (tag) => 'ft-' + RUN_ID.toLowerCase() + '-' + tag + '-' + (++receiptSeq);
+
+  // ---------- rate-limit pacing (auth guards: 120/min code, 300/min auth) ----------
+  const authHits = [];   // register/login/verify/resend/otp
+  const codeHits = [];   // register/resend/otp-request subset
+  async function pace(list, limitPerMin) {
+    for (;;) {
+      const now = Date.now();
+      while (list.length && now - list[0] >= 60000) list.shift();
+      if (list.length < limitPerMin) { list.push(now); return; }
+      await sleep(Math.max(250, 60000 - (now - list[0]) + 250));
+    }
+  }
+  const AUTH_SENSITIVE = /^\/auth\/(register|register-email|login|login-email|verify-phone|verify-email|otp\/|resend)/;
+  const CODE_SENDING = /^\/auth\/(register|register-email|otp\/request|resend)/;
+
+  // ---------- HTTP helper: never throws, records errors, continues ----------
+  async function api(method, path, opts) {
+    opts = opts || {};
+    const step = opts.step || (method + ' ' + path);
+    let last = { ok: false, status: 0, data: null };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (CODE_SENDING.test(path)) await pace(codeHits, 90);
+      if (AUTH_SENSITIVE.test(path)) await pace(authHits, 240);
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (opts.token) headers.Authorization = 'Bearer ' + opts.token;
+        const res = await fetch(API + path, {
+          method, headers,
+          body: opts.body == null ? undefined : JSON.stringify(opts.body),
+        });
+        const text = await res.text();
+        let data = null;
+        try { data = text ? JSON.parse(text) : null; } catch (e) { data = text; }
+        last = { ok: res.ok, status: res.status, data };
+        if (res.status === 429 && attempt < 2) {
+          const ra = Number(res.headers.get('Retry-After')) || 65;
+          await sleep(Math.min(Math.max(ra, 5), 75) * 1000);
+          continue;
+        }
+        if (res.status >= 500 && method === 'GET' && attempt < 1) { await sleep(2000); continue; }
+        break;
+      } catch (e) {
+        last = { ok: false, status: 0, data: null, netError: String(e && e.message || e) };
+        if (attempt < 1) { await sleep(2000); continue; }
+        break;
+      }
+    }
+    if (!last.ok && opts.recordError !== false) {
+      const d = last.data;
+      const msg = last.netError ||
+        (d && (d.message || d.error)) ||
+        (typeof d === 'string' ? d.slice(0, 300) : 'HTTP ' + last.status);
+      errors.push({ step, status: last.status, message: Array.isArray(msg) ? msg.join('؛ ') : String(msg) });
+    }
+    return last;
+  }
+  const asList = (d) => Array.isArray(d) ? d
+    : (d && (d.items || d.ads || d.rows || d.results || d.data)) || [];
+  async function batch(items, size, fn) {
+    const out = [];
+    for (let i = 0; i < items.length; i += size) {
+      out.push(...await Promise.all(items.slice(i, i + size).map(fn)));
+    }
+    return out;
+  }
+  const futureDate = (days) => {
+    const d = new Date(Date.now() + days * 86400000);
+    return d.toISOString().slice(0, 10);
+  };
+
+  // ---------- owner session ----------
+  const ownerToken = localStorage.getItem('diarbNegmJwt');
+  if (!ownerToken) {
+    const s = { runId: RUN_ID, fatal: 'owner JWT missing in localStorage diarbNegmJwt — log in as owner first', errors, counts };
+    window.__finalScenarioResult = s;
+    return s;
+  }
+  const me = await api('GET', '/auth/me', { token: ownerToken, step: 'owner:me' });
+  check('owner session is admin', me.ok && me.data && me.data.role === 'admin',
+    'role=' + (me.data && me.data.role));
+
+  // ---------- categories ----------
+  const catsRes = await api('GET', '/categories', { token: ownerToken, step: 'categories:list' });
+  const catBySlug = {};
+  for (const c of asList(catsRes.data)) if (c && c.slug) catBySlug[c.slug] = c;
+  const ORDER_SLUGS = ['restaurants', 'fashion', 'mobiles', 'pharmacies', 'supermarkets', 'shops'];
+  const ALL_SLUGS = ['sports', 'restaurants', 'fashion', 'mobiles', 'doctors', 'pharmacies',
+    'supermarkets', 'real-estate', 'cars', 'jobs', 'education', 'home-services', 'events',
+    'transport', 'shops', 'government', 'classifieds', 'outings'];
+  check('all sections present (news excluded)', ALL_SLUGS.every((s) => catBySlug[s]),
+    'missing=' + ALL_SLUGS.filter((s) => !catBySlug[s]).join(','));
+  if (catBySlug.news) check('news section disabled', catBySlug.news.isActive === false,
+    'news.isActive=' + catBySlug.news.isActive);
+
+  // ---------- before reports ----------
+  const rangeFrom = futureDate(-7), rangeTo = futureDate(1);
+  async function captureReports(tag) {
+    const fin = await api('GET', '/finance/report?from=' + rangeFrom + '&to=' + rangeTo,
+      { token: ownerToken, step: tag + ':finance/report' });
+    const ads = await api('GET', '/ads/report', { token: ownerToken, step: tag + ':ads/report' });
+    const dues = await api('GET', '/subscriptions/admin/dues',
+      { token: ownerToken, step: tag + ':subscriptions dues' });
+    return {
+      financeTotals: (fin.data && fin.data.totals) || null,
+      financeLines: fin.data && Array.isArray(fin.data.lines) ? fin.data.lines.length : null,
+      adsReport: ads.data || null,
+      dues: dues.data ? {
+        totalOwed: dues.data.totalOwed, totalCommissionOwed: dues.data.totalCommissionOwed,
+        overdueCount: dues.data.overdueCount, totalMonthly: dues.data.totalMonthly,
+        totalPaidThisMonth: dues.data.totalPaidThisMonth,
+        totalPaidLifetime: dues.data.totalPaidLifetime, count: dues.data.count,
+        noSubscriptionCount: dues.data.noSubscriptionCount, allSettled: dues.data.allSettled,
+        byModel: dues.data.byModel || null,
+      } : null,
+    };
+  }
+  const before = await captureReports('before');
+
+  // ---------- 100 customers: register -> owner activate -> login ----------
+  const FIRST = ['أحمد', 'محمد', 'سارة', 'مريم', 'عمر', 'خالد', 'نور', 'هبة', 'كريم', 'ليلى',
+    'يوسف', 'فاطمة', 'حسن', 'ريم', 'طارق', 'دينا', 'سامح', 'منى', 'وليد', 'آية'];
+  const SECOND = ['محمود', 'إبراهيم', 'حسين', 'عبدالله', 'السيد', 'رضوان', 'الشاذلي', 'حجازي',
+    'النجار', 'سليمان', 'عثمان', 'الخطيب', 'فرحات', 'الزهراني', 'القاضي', 'بدوي', 'الشريف',
+    'حمدان', 'العمري', 'زغلول'];
+  const THIRD = ['عبدالرحمن', 'عبدالعزيز', 'عبدالحميد', 'عبدالسلام', 'عبدالفتاح', 'عبدالمجيد',
+    'عبدالناصر', 'عبدالهادي', 'عبدالكريم', 'عبداللطيف'];
+  const FOURTH = ['الشرقاوي', 'الديرباوي', 'المنصوري', 'الزقازيقي', 'الحسيني', 'العباسي',
+    'القاهري', 'الإسكندراني', 'الطنطاوي', 'المحلاوي'];
+  const nameFor = (i) => [FIRST[i % 20], SECOND[Math.floor(i / 20) % 20],
+    THIRD[i % 10], FOURTH[Math.floor(i / 10) % 10]].join(' ');
+  // 010 + 5-digit run seed + 3-digit index = unique Egyptian mobile per run.
+  let phoneSeed = Math.floor(Date.now() / 1000) % 100000;
+  const phoneFor = (i, seed) => '010' + String(seed).padStart(5, '0') + String(i).padStart(3, '0');
+
+  const users = [];
+  for (let i = 0; i < 100; i++) {
+    users.push({ idx: i, name: nameFor(i), phone: phoneFor(i, phoneSeed), id: null, token: null });
+  }
+  await batch(users, 10, async (u) => {
+    for (let shift = 0; shift < 6; shift++) {
+      u.phone = phoneFor(u.idx, (phoneSeed + shift) % 100000);
+      const r = await api('POST', '/auth/register', {
+        step: 'register:' + u.idx, recordError: false,
+        body: { phone: u.phone, password: TEST_PASSWORD, fullName: u.name, city: AREA },
+      });
+      if (r.ok && r.data && r.data.id) { u.id = r.data.id; bump('registered'); return; }
+      const msg = String((r.data && r.data.message) || '');
+      if (!/مسجّل|مسجل|already/i.test(msg)) {
+        errors.push({ step: 'register:' + u.idx, status: r.status, message: msg || 'register failed' });
+        return;
+      }
+      // phone taken (earlier run with same seed window): shift seed, retry
+    }
+    errors.push({ step: 'register:' + u.idx, status: 0, message: 'phone seed exhausted' });
+  });
+  await batch(users.filter((u) => u.id), 10, async (u) => {
+    const r = await api('POST', '/admin/users/' + u.id + '/activate',
+      { token: ownerToken, step: 'activate:' + u.idx, body: {} });
+    if (r.ok) bump('activated');
+  });
+  async function login(u, step) {
+    const r = await api('POST', '/auth/login', {
+      step: step || ('login:' + u.idx),
+      body: { phone: u.phone, password: TEST_PASSWORD },
+    });
+    if (r.ok && r.data && r.data.token) { u.token = r.data.token; u.role = r.data.role; return true; }
+    return false;
+  }
+  await batch(users.filter((u) => u.id), 10, async (u) => { if (await login(u)) bump('loggedIn'); });
+  check('100 customers registered+activated+logged in',
+    counts.registered === 100 && counts.activated === 100 && counts.loggedIn === 100,
+    JSON.stringify({ r: counts.registered, a: counts.activated, l: counts.loggedIn }));
+
+  const vendorOwners = users.slice(0, 10);
+  const teamPool = users.slice(10, 30);       // 20 team employees
+  const courierPool = users.slice(30, 39);    // 9 couriers
+  const ownerEmpPool = users.slice(39, 42);   // 3 owner employees
+  const customers = users.slice(42);          // 58 remaining customers
+  let custCursor = 0;
+  const nextCustomer = () => customers[(custCursor++) % customers.length];
+
+  // ---------- 30 activities: 5 vendors x5 + 5 vendors x1 ----------
+  const PLAN = [
+    ['restaurants', 'fashion', 'mobiles', 'pharmacies', 'supermarkets'],
+    ['shops', 'sports', 'doctors', 'education', 'events'],
+    ['outings', 'home-services', 'transport', 'real-estate', 'jobs'],
+    ['transport', 'restaurants', 'sports', 'doctors', 'shops'],
+    ['transport', 'fashion', 'home-services', 'events', 'education'],
+    ['cars'], ['cars'], ['government'], ['mobiles'], ['outings'],
+  ];
+  const SECTION_AR = {
+    sports: 'ملاعب', restaurants: 'مطعم', fashion: 'ملابس', mobiles: 'موبايلات',
+    doctors: 'عيادة', pharmacies: 'صيدلية', supermarkets: 'سوبر ماركت',
+    'real-estate': 'عقارات', cars: 'سيارات', jobs: 'توظيف', education: 'تعليم',
+    'home-services': 'خدمات منزلية', events: 'مناسبات', transport: 'نقل وتوصيل',
+    shops: 'محلات', government: 'خدمات حكومية', outings: 'خروجات وألعاب',
+  };
+  // Varied owner terms, rotated by activity index.
+  function termsFor(i, slug, carsKind) {
+    if (slug === 'government') return { revenueModel: 'both', amountMonthly: 0, commissionPercent: 0 };
+    if (slug === 'cars' && carsKind === 'rental')
+      return { revenueModel: 'both', amountMonthly: 100, commissionPercent: 10 };
+    if (slug === 'cars') return { revenueModel: 'subscription', amountMonthly: 100, commissionPercent: 0 };
+    switch (i % 5) {
+      case 0: return { revenueModel: 'both', amountMonthly: 0, commissionPercent: 0 };
+      case 1: return { revenueModel: 'commission', commissionPercent: 10 };
+      case 2: return { revenueModel: 'subscription', amountMonthly: 200, commissionPercent: 0 };
+      case 3: return { revenueModel: 'both', amountMonthly: 150, commissionPercent: 5 };
+      default: return { revenueModel: 'both', amountMonthly: 100, commissionPercent: 10 };
+    }
+  }
+  const activities = [];
+  let actSeq = 0;
+  PLAN.forEach((slugs, ownerIdx) => {
+    slugs.forEach((slug) => {
+      const i = actSeq++;
+      const carsKind = slug === 'cars' ? (ownerIdx === 5 ? 'rental' : 'used') : null;
+      activities.push({
+        i, slug, carsKind, owner: vendorOwners[ownerIdx], ownerIdx,
+        terms: termsFor(i, slug, carsKind), id: null, products: [], resource: null,
+        powersOn: false, subPaid: 0,
+      });
+    });
+  });
+  check('plan is 30 activities', activities.length === 30, 'n=' + activities.length);
+
+  let expectedSubscriptionPaid = 0;
+  for (const a of activities) {
+    const cat = catBySlug[a.slug];
+    if (!cat || !a.owner.token) {
+      errors.push({ step: 'vendor:create:' + a.slug, status: 0, message: 'category/owner token missing' });
+      continue;
+    }
+    const body = {
+      nameAr: 'نشاط اختبار ' + SECTION_AR[a.slug] + ' ' + RUN_ID + ' ' + a.i,
+      categoryId: cat.id, area: AREA, city: AREA, phone: a.owner.phone,
+      lat: 30.75 + a.i * 0.001, lng: 31.45 + a.i * 0.001,
+      description: 'نشاط اختبار نهائي ' + SECTION_AR[a.slug] + ' — تشغيلة ' + RUN_ID,
+      paymentDetails: {
+        instapay: a.owner.phone, instapayName: a.owner.name,
+        wallets: { vodafone: a.owner.phone }, walletNames: { vodafone: a.owner.name },
+      },
+    };
+    if (a.carsKind) body.carsKind = a.carsKind;
+    const created = await api('POST', '/vendors',
+      { token: a.owner.token, step: 'vendor:create:' + a.i + ':' + a.slug, body });
+    if (!created.ok || !created.data || !created.data.id) continue;
+    a.id = created.data.id; bump('activitiesRequested');
+
+    const approveBody = { revenueModel: a.terms.revenueModel, commissionPercent: a.terms.commissionPercent };
+    if (a.terms.revenueModel !== 'commission') approveBody.amountMonthly = a.terms.amountMonthly;
+    if (a.carsKind) approveBody.carsKind = a.carsKind;
+    const approved = await api('POST', '/vendors/' + a.id + '/approve',
+      { token: ownerToken, step: 'vendor:approve:' + a.i + ':' + a.slug, body: approveBody });
+    if (!approved.ok) continue;
+    bump('activitiesApproved');
+
+    // Activation flow driven by the server view: agree -> pay -> owner confirm.
+    for (let round = 0; round < 4; round++) {
+      const view = await api('GET', '/subscriptions/vendor/' + a.id + '/activation',
+        { token: a.owner.token, step: 'vendor:activation:' + a.i });
+      if (!view.ok || !view.data) break;
+      a.powersOn = !!view.data.powersOn;
+      if (view.data.needsAgreement) {
+        const agreed = await api('POST', '/subscriptions/vendor/' + a.id + '/agree-terms',
+          { token: a.owner.token, step: 'vendor:agree-terms:' + a.i, body: {} });
+        if (agreed.ok) bump('termsAgreed'); else break;
+        continue;
+      }
+      if (view.data.needsPayment) {
+        const amount = Number((view.data.pendingTerms || {}).amountMonthly || a.terms.amountMonthly || 0);
+        const sub = await api('POST', '/subscriptions/vendor/' + a.id + '/submit-receipt', {
+          token: a.owner.token, step: 'vendor:submit-sub-receipt:' + a.i,
+          body: { method: 'instapay', amount, receiptNumber: receiptNo('SUB' + a.i) },
+        });
+        if (!sub.ok) break;
+        bump('subReceiptsSubmitted');
+        let receiptId = sub.data && sub.data.id;
+        if (!receiptId) {
+          const pending = await api('GET', '/subscriptions/receipts/pending',
+            { token: ownerToken, step: 'owner:pending-sub-receipts' });
+          const row = asList(pending.data).find((x) => x && x.vendorId === a.id);
+          receiptId = row && row.id;
+        }
+        if (!receiptId) {
+          errors.push({ step: 'vendor:sub-receipt-id:' + a.i, status: 0, message: 'no pending receipt id found' });
+          break;
+        }
+        const conf = await api('POST', '/subscriptions/receipts/' + receiptId + '/confirm',
+          { token: ownerToken, step: 'owner:confirm-sub-receipt:' + a.i, body: {} });
+        if (conf.ok) {
+          bump('subReceiptsConfirmed');
+          a.subPaid = amount; expectedSubscriptionPaid = round2(expectedSubscriptionPaid + amount);
+        } else break;
+        continue;
+      }
+      break;
+    }
+    if (a.powersOn) bump('activitiesPowersOn');
+    else errors.push({ step: 'vendor:powers-on:' + a.i + ':' + a.slug, status: 0, message: 'powersOn=false after activation flow' });
+  }
+  // Fresh tokens now that vendor owners carry vendor powers.
+  await batch(vendorOwners, 5, (u) => login(u, 'relogin:vendor-owner:' + u.idx));
+  const bySlug = (slug) => activities.filter((a) => a.slug === slug && a.id);
+  const transportActs = bySlug('transport');
+
+  // ---------- team employees: each vendor owner invites 2 distinct customers ----------
+  const TEAM_PERMS = [
+    ['orders.view', 'orders.update_status', 'orders.confirm_payment', 'bookings.view',
+      'bookings.confirm_payment', 'products.view', 'products.create', 'products.update',
+      'payments.view', 'deliveries.view', 'deliveries.assign', 'refunds.view', 'subscriptions.view'],
+    ['orders.view', 'bookings.view', 'products.view', 'payments.view', 'deliveries.view'],
+    ['orders.view', 'orders.confirm_payment', 'products.view', 'products.update', 'refunds.view'],
+    ['bookings.view', 'bookings.confirm_payment', 'viewing.view', 'viewing.manage', 'products.view'],
+  ];
+  const TEAM_ROLES = ['manager', 'cashier', 'receptionist', 'staff'];
+  for (let ownerIdx = 0; ownerIdx < 10; ownerIdx++) {
+    const owner = vendorOwners[ownerIdx];
+    const act = activities.find((a) => a.ownerIdx === ownerIdx && a.id);
+    if (!act) continue;
+    for (let k = 0; k < 2; k++) {
+      const invitee = teamPool[ownerIdx * 2 + k];
+      if (!invitee.token) continue;
+      const search = await api('GET',
+        '/vendors/' + act.id + '/team-invitations/search?name=' +
+        encodeURIComponent(invitee.name) + '&phone=' + encodeURIComponent(invitee.phone),
+        { token: owner.token, step: 'team:search:' + ownerIdx + ':' + k });
+      if (search.ok && search.data && search.data.found) bump('teamSearchFound');
+      const inv = await api('POST', '/vendors/' + act.id + '/team-invitations', {
+        token: owner.token, step: 'team:invite:' + ownerIdx + ':' + k,
+        body: {
+          name: invitee.name, phone: invitee.phone,
+          role: TEAM_ROLES[(ownerIdx + k) % TEAM_ROLES.length],
+          permissions: TEAM_PERMS[(ownerIdx * 2 + k) % TEAM_PERMS.length],
+        },
+      });
+      if (!inv.ok) continue;
+      bump('teamInvited');
+      let invId = inv.data && inv.data.id;
+      if (!invId) {
+        const mine = await api('GET', '/team-invitations/mine',
+          { token: invitee.token, step: 'team:mine:' + invitee.idx });
+        const row = asList(mine.data).find((x) => x && x.vendorId === act.id);
+        invId = row && row.id;
+      }
+      if (!invId) continue;
+      const acc = await api('POST', '/team-invitations/' + invId + '/accept',
+        { token: invitee.token, step: 'team:accept:' + invitee.idx, body: {} });
+      if (acc.ok) { bump('teamAccepted'); invitee.teamVendorId = act.id; }
+    }
+  }
+  await batch(teamPool.filter((u) => u.token), 5, (u) => login(u, 'relogin:team:' + u.idx));
+
+  // ---------- couriers: 3 transport companies x 3 couriers ----------
+  const couriers = [];
+  for (let c = 0; c < transportActs.length && c < 3; c++) {
+    const act = transportActs[c];
+    for (let k = 0; k < 3; k++) {
+      const invitee = courierPool[c * 3 + k];
+      if (!invitee || !invitee.token) continue;
+      const search = await api('GET',
+        '/vendors/' + act.id + '/delivery-company/search?name=' +
+        encodeURIComponent(invitee.name) + '&phone=' + encodeURIComponent(invitee.phone),
+        { token: act.owner.token, step: 'courier:search:' + c + ':' + k });
+      if (search.ok && search.data && search.data.found) bump('courierSearchFound');
+      const inv = await api('POST', '/vendors/' + act.id + '/delivery-company/couriers', {
+        token: act.owner.token, step: 'courier:invite:' + c + ':' + k,
+        body: {
+          name: invitee.name, phone: invitee.phone,
+          permissions: ['deliveries.view', 'deliveries.accept', 'deliveries.update_status', 'orders.view'],
+        },
+      });
+      if (!inv.ok) continue;
+      bump('couriersInvited');
+      let invId = inv.data && inv.data.id;
+      if (!invId) {
+        const mine = await api('GET', '/team-invitations/mine',
+          { token: invitee.token, step: 'courier:mine:' + invitee.idx });
+        const row = asList(mine.data).find((x) => x && x.vendorId === act.id);
+        invId = row && row.id;
+      }
+      if (!invId) continue;
+      const acc = await api('POST', '/team-invitations/' + invId + '/accept',
+        { token: invitee.token, step: 'courier:accept:' + invitee.idx, body: {} });
+      if (!acc.ok) continue;
+      bump('couriersAccepted');
+      let courierId = acc.data && acc.data.courier && acc.data.courier.id;
+      if (!courierId) {
+        const meC = await api('GET', '/couriers/me',
+          { token: invitee.token, step: 'courier:me:' + invitee.idx });
+        courierId = meC.data && (meC.data.id || (meC.data.courier && meC.data.courier.id));
+      }
+      if (!courierId) {
+        errors.push({ step: 'courier:id:' + invitee.idx, status: 0, message: 'courier id not returned' });
+        continue;
+      }
+      const appr = await api('PATCH', '/couriers/' + courierId + '/approve',
+        { token: ownerToken, step: 'courier:owner-approve:' + invitee.idx, body: {} });
+      if (appr.ok) bump('couriersApproved');
+      const prof = await api('PATCH', '/couriers/me', {
+        token: invitee.token, step: 'courier:gps-profile:' + invitee.idx,
+        body: { gpsAcknowledged: true, vehicleType: 'motorcycle', coverageAreas: [AREA] },
+      });
+      if (prof.ok) bump('couriersGpsAck');
+      await api('PATCH', '/couriers/me/availability',
+        { token: invitee.token, step: 'courier:available:' + invitee.idx, body: { availability: 'available' } });
+      await api('POST', '/couriers/me/location',
+        { token: invitee.token, step: 'courier:location:' + invitee.idx, body: { lat: 30.75, lng: 31.45 } });
+      couriers.push({ user: invitee, courierId, companyVendorId: act.id });
+    }
+  }
+  await batch(couriers, 5, (c) => login(c.user, 'relogin:courier:' + c.user.idx));
+  let courierCursor = 0;
+  const nextCourier = () => couriers.length ? couriers[(courierCursor++) % couriers.length] : null;
+
+  // ---------- owner employees + custom roles ----------
+  const OWNER_ROLES = [
+    { title: 'محاسب', perms: ['admin.reports', 'refunds.view', 'subscriptions.view', 'orders.view', 'bookings.view', 'payments.view', 'expenses.view'] },
+    { title: 'مشرف طلبات', perms: ['orders.view', 'orders.update_status', 'deliveries.view', 'tickets.view', 'vendors.view'] },
+    { title: 'موظف إعلانات', perms: ['ads.view', 'ads.manage', 'news.view', 'categories.view'] },
+  ];
+  for (let k = 0; k < 3; k++) {
+    const emp = ownerEmpPool[k];
+    const spec = OWNER_ROLES[k];
+    const role = await api('POST', '/admin/roles', {
+      token: ownerToken, step: 'owner:role-create:' + k,
+      body: { name: 'دور اختبار ' + spec.title + ' ' + RUN_ID, permissions: spec.perms, description: 'دور اختبار نهائي' },
+    });
+    const roleId = role.data && role.data.id;
+    if (role.ok && roleId) bump('ownerRolesCreated');
+    const created = await api('POST', '/admin/employees/with-user', {
+      token: ownerToken, step: 'owner:employee-create:' + k,
+      body: { fullName: emp.name, phone: emp.phone, jobTitle: spec.title, userId: emp.id },
+    });
+    if (created.ok) bump('ownerEmployeesCreated');
+    if (roleId) {
+      const assigned = await api('POST', '/admin/users/' + emp.id + '/assign-role',
+        { token: ownerToken, step: 'owner:assign-role:' + k, body: { customRoleId: roleId } });
+      if (assigned.ok) bump('ownerRolesAssigned');
+    }
+    await login(emp, 'relogin:owner-employee:' + emp.idx);
+    const perms = await api('GET', '/auth/permissions',
+      { token: emp.token, step: 'owner-employee:permissions:' + k });
+    const list = (perms.data && (perms.data.permissions || perms.data)) || [];
+    check('owner employee ' + k + ' has custom permissions',
+      Array.isArray(list) && spec.perms.some((p) => list.includes(p)),
+      'perms=' + JSON.stringify(list).slice(0, 200));
+  }
+
+  // ---------- catalog: payment details, products, resources per activity ----------
+  const PRODUCT_SPEC = {
+    restaurants: [['وجبة فراخ مشوية', 180], ['وجبة كفتة على الفحم', 220]],
+    fashion: [['قميص رجالي قطن', 350], ['عباية حريمي', 650]],
+    mobiles: [['هاتف ذكي متوسط', 6500], ['سماعات لاسلكية', 900]],
+    pharmacies: [['فيتامين سي فوار', 120], ['مسكن ألم', 60]],
+    supermarkets: [['زيت طعام لتر', 95], ['أرز مصري كيلو', 40]],
+    shops: [['أدوات منزلية متنوعة', 250], ['مستلزمات مكتبية', 130]],
+    'home-services': [['خدمة سباكة منزلية', 250], ['خدمة كهرباء منزلية', 200]],
+    transport: [['خدمة توصيل طلبات', 80], ['خدمة نقل بضائع', 300]],
+    'real-estate': [['شقة سكنية للبيع', 900000]],
+    cars: [['سيارة مستعملة للبيع', 450000]],
+  };
+  const RESOURCE_SPEC = {
+    sports: { type: 'field', nameAr: 'ملعب خماسي', pricePerUnit: 200 },
+    doctors: { type: 'doctor', nameAr: 'كشف طبيب باطنة', pricePerUnit: 300 },
+    education: { type: 'lesson', nameAr: 'حصة رياضيات', pricePerUnit: 150 },
+    events: { type: 'hall', nameAr: 'قاعة أفراح', pricePerUnit: 1000 },
+    outings: { type: 'outings', nameAr: 'مكان ألعاب وخروجات', pricePerUnit: 120 },
+  };
+  for (const a of activities) {
+    if (!a.id) continue;
+    const pd = await api('PATCH', '/vendors/' + a.id + '/payment-details', {
+      token: a.owner.token, step: 'catalog:payment-details:' + a.i,
+      body: {
+        paymentDetails: {
+          instapay: a.owner.phone, instapayName: a.owner.name,
+          wallets: { vodafone: a.owner.phone }, walletNames: { vodafone: a.owner.name },
+        },
+        enabledPaymentMethods: ['instapay', 'vodafone_cash', 'cash_on_delivery'],
+        paymentMode: 'online_full',
+      },
+    });
+    if (pd.ok) bump('paymentDetailsSet');
+    if (ORDER_SLUGS.includes(a.slug)) {
+      await api('PATCH', '/vendors/' + a.id + '/prep', {
+        token: a.owner.token, step: 'catalog:prep0:' + a.i,
+        body: { prepMinutes: 0, pickupWindowMinutes: 30 },
+      });
+    }
+    const specs = PRODUCT_SPEC[a.slug] || [];
+    for (const [nameAr, price] of specs) {
+      if (a.slug === 'cars' && a.carsKind === 'rental') continue;
+      const isService = a.slug === 'home-services' || a.slug === 'transport';
+      const p = await api('POST', '/vendors/' + a.id + '/products', {
+        token: a.owner.token, step: 'catalog:product:' + a.i + ':' + nameAr,
+        body: {
+          nameAr: nameAr + ' ' + RUN_ID, description: nameAr + ' — منتج اختبار نهائي متوفر الآن',
+          categoryId: catBySlug[a.slug].id, price, stock: 1000, quantityType: 'open',
+          kind: isService ? 'service' : 'product',
+          sizes: a.slug === 'fashion' ? ['M', 'L', 'XL'] : undefined,
+        },
+      });
+      if (p.ok && p.data && p.data.id) { a.products.push(p.data); bump('productsCreated'); }
+    }
+    let resSpec = RESOURCE_SPEC[a.slug];
+    if (a.slug === 'cars' && a.carsKind === 'rental')
+      resSpec = { type: 'rental', nameAr: 'سيارة للإيجار اليومي', pricePerUnit: 800 };
+    if (resSpec) {
+      const body = {
+        categoryId: catBySlug[a.slug].id, type: resSpec.type,
+        nameAr: resSpec.nameAr + ' ' + RUN_ID, pricePerUnit: resSpec.pricePerUnit,
+        depositAmount: 0,
+        workingHours: { from: '08:00', to: '22:00', slotMinutes: resSpec.type === 'doctor' ? 30 : 60 },
+      };
+      if (resSpec.type === 'doctor') {
+        body.workingDays = [0, 1, 2, 3, 4, 5, 6];
+        body.followUpCount = 1; body.followUpPrices = [0];
+        body.maxBookingsPerHour = 5;
+      }
+      if (resSpec.type === 'lesson') body.maxBookingsPerHour = 10;
+      if (resSpec.type === 'outings') body.subtype = 'ألعاب';
+      const r = await api('POST', '/resources/vendor/' + a.id,
+        { token: a.owner.token, step: 'catalog:resource:' + a.i + ':' + a.slug, body });
+      if (r.ok && r.data && r.data.id) { a.resource = r.data; bump('resourcesCreated'); }
+    }
+    if (a.slug === 'real-estate') {
+      const vh = await api('PATCH', '/vendors/' + a.id + '/viewing-hours', {
+        token: a.owner.token, step: 'catalog:viewing-hours:' + a.i,
+        body: { fromTime: '10:00', toTime: '20:00', slotMinutes: 60, days: [0, 1, 2, 3, 4, 5, 6] },
+      });
+      if (vh.ok) bump('viewingHoursSet');
+    }
+    if (a.slug === 'jobs') {
+      const job = await api('POST', '/jobs', {
+        token: a.owner.token, step: 'catalog:job:' + a.i,
+        body: {
+          vendorId: a.id, title: 'مندوب مبيعات ' + RUN_ID, companyName: 'شركة اختبار ' + RUN_ID,
+          location: AREA, type: 'دوام كامل', salaryText: '6000 جنيه',
+          description: 'وظيفة اختبار نهائي — مبيعات وتوزيع داخل المدينة', specialization: 'مبيعات',
+        },
+      });
+      if (job.ok && job.data && job.data.id) { a.job = job.data; bump('jobsPosted'); }
+    }
+  }
+
+  // ---------- expected commission ledger (for report-delta verification) ----------
+  let expectedCommission = 0;       // all accruing vendors
+  let expectedCommissionDues = 0;   // only vendors counted in dues rows (non commission-only)
+  function commissionAdd(act, amount, sign) {
+    const t = act.terms;
+    if (!t || !(t.commissionPercent > 0)) return;
+    if (t.revenueModel !== 'commission' && t.revenueModel !== 'both') return;
+    const c = round2(amount * t.commissionPercent / 100) * (sign || 1);
+    expectedCommission = round2(expectedCommission + c);
+    if (t.revenueModel !== 'commission')
+      expectedCommissionDues = round2(expectedCommissionDues + c);
+  }
+  const coverage = new Set();
+  const cover = (slug, what) => coverage.add(slug + ':' + what);
+
+  async function payReceipt(kind, id, customer, amount, stepTag) {
+    const path = kind === 'order' ? '/orders/' + id + '/receipt' : '/bookings/' + id + '/receipt';
+    return api('POST', path, {
+      token: customer.token, step: stepTag + ':submit-receipt',
+      body: { method: 'instapay', receiptNumber: receiptNo(kind.toUpperCase()), amount },
+    });
+  }
+  async function vendorConfirmReceipt(kind, id, act, stepTag, useTeam) {
+    // First-activity orders of a vendor are confirmed by his team manager
+    // (receipt-confirm permission) when possible — exercises team powers.
+    let token = act.owner.token, who = 'vendor';
+    if (useTeam) {
+      const member = teamPool.find((u) => u.teamVendorId === act.id && u.token);
+      if (member) { token = member.token; who = 'team'; }
+    }
+    const path = kind === 'order' ? '/orders/' + id + '/confirm-receipt' : '/bookings/' + id + '/confirm-receipt';
+    const r = await api('POST', path, { token, step: stepTag + ':confirm-receipt:' + who, body: {} });
+    if (!r.ok && who === 'team') {
+      return api('POST', path, { token: act.owner.token, step: stepTag + ':confirm-receipt:vendor-fallback', body: {} });
+    }
+    return r;
+  }
+
+  // ---------- orders across order sections ----------
+  async function refundLoop(order, act, customer, mode, stepTag) {
+    // mode: 'vendor-reject' | 'vendor-cancel' | 'customer-cancel'
+    let r;
+    if (mode === 'vendor-reject') {
+      r = await api('POST', '/orders/' + order.id + '/reject', {
+        token: act.owner.token, step: stepTag + ':vendor-reject',
+        body: { reason: 'رفض اختبار نهائي — الصنف غير متوفر' },
+      });
+    } else if (mode === 'vendor-cancel') {
+      r = await api('POST', '/orders/' + order.id + '/cancel', {
+        token: act.owner.token, step: stepTag + ':vendor-cancel',
+        body: { reason: 'إلغاء اختبار نهائي من النشاط' },
+      });
+    } else {
+      r = await api('POST', '/orders/' + order.id + '/cancel', {
+        token: customer.token, step: stepTag + ':customer-cancel',
+        body: { reason: 'إلغاء اختبار نهائي من العميل' },
+      });
+    }
+    if (!r.ok) return;
+    bump('paidOrdersCancelledOrRejected');
+    commissionAdd(act, Number(order.total || 0), -1);
+    const mine = await api('GET', '/refunds/mine', { token: customer.token, step: stepTag + ':refunds-mine' });
+    const refund = asList(mine.data).find((x) => x && x.orderId === order.id);
+    if (!check(stepTag + ' refund request exists', !!refund, 'orderId=' + order.id)) return;
+    bump('refundRequests');
+    if (refund.status === 'pending') {
+      const appr = await api('POST', '/refunds/' + refund.id + '/approve',
+        { token: ownerToken, step: stepTag + ':owner-approve-refund', body: {} });
+      if (appr.ok) bump('refundsOwnerApproved');
+    }
+    const wallet1 = await api('GET', '/wallet/mine', { token: customer.token, step: stepTag + ':wallet-after-refund' });
+    const bal1 = wallet1.data && Array.isArray(wallet1.data.perVendor)
+      ? (wallet1.data.perVendor.find((p) => p.vendorId === act.id) || {}).balance : null;
+    check(stepTag + ' wallet credited', Number(bal1) > 0, 'balance=' + bal1);
+    const proof = await api('POST', '/refunds/' + refund.id + '/payout-proof', {
+      token: act.owner.token, step: stepTag + ':vendor-payout-proof',
+      body: { receiptNumber: receiptNo('PAYOUT'), payoutMethod: 'instapay', proofNote: 'تحويل استرداد اختبار نهائي' },
+    });
+    if (proof.ok) bump('refundPayoutProofs'); else return;
+    const conf = await api('POST', '/refunds/' + refund.id + '/confirm-received',
+      { token: customer.token, step: stepTag + ':customer-confirm-received', body: {} });
+    if (conf.ok) bump('refundsSettled');
+    const wallet2 = await api('GET', '/wallet/mine', { token: customer.token, step: stepTag + ':wallet-after-settle' });
+    const bal2 = wallet2.data && Array.isArray(wallet2.data.perVendor)
+      ? ((wallet2.data.perVendor.find((p) => p.vendorId === act.id) || {}).balance || 0) : null;
+    check(stepTag + ' wallet back to zero for vendor', Number(bal2) === 0, 'balance=' + bal2);
+    if (Number(bal2) === 0) bump('walletsZeroVerified');
+  }
+
+  async function courierDelivery(order, customer, stepTag) {
+    const courier = nextCourier();
+    if (!courier) {
+      errors.push({ step: stepTag + ':courier', status: 0, message: 'no approved courier available' });
+      return;
+    }
+    const pool = await api('GET', '/deliveries/pool',
+      { token: courier.user.token, step: stepTag + ':pool' });
+    const job = asList(pool.data).find((d) => d && (d.orderId === order.id ||
+      (Array.isArray(d.groupOrderIds) && d.groupOrderIds.includes(order.id))));
+    if (!check(stepTag + ' delivery in pool', !!job, 'orderId=' + order.id)) return;
+    const acc = await api('POST', '/deliveries/' + job.id + '/accept',
+      { token: courier.user.token, step: stepTag + ':courier-accept', body: {} });
+    if (!acc.ok) return;
+    bump('deliveriesAccepted');
+    for (const st of ['picked_up', 'on_way', 'delivered']) {
+      const r = await api('PATCH', '/deliveries/' + job.id + '/status',
+        { token: courier.user.token, step: stepTag + ':courier-' + st, body: { status: st } });
+      if (r.ok) bump('deliveryStage:' + st); else return;
+    }
+    const mine = await api('GET', '/deliveries/my-orders',
+      { token: customer.token, step: stepTag + ':customer-deliveries' });
+    const row = asList(mine.data).find((d) => d && d.id === job.id);
+    const code = row && row.deliveryCode;
+    if (!check(stepTag + ' customer sees delivery code', !!code, 'deliveryId=' + job.id)) return;
+    const conf = await api('POST', '/deliveries/' + job.id + '/confirm-code',
+      { token: customer.token, step: stepTag + ':customer-confirm-code', body: { code } });
+    if (conf.ok) bump('deliveriesConfirmedByCode');
+    const fresh = await api('GET', '/orders/' + order.id,
+      { token: customer.token, step: stepTag + ':order-after-delivery' });
+    check(stepTag + ' order delivered', fresh.data && fresh.data.status === 'delivered',
+      'status=' + (fresh.data && fresh.data.status));
+  }
+
+  const orderActs = activities.filter((a) => ORDER_SLUGS.includes(a.slug) && a.id && a.products.length);
+  const REFUND_MODES = ['vendor-reject', 'vendor-cancel', 'customer-cancel'];
+  for (let ai = 0; ai < orderActs.length; ai++) {
+    const act = orderActs[ai];
+    for (let k = 0; k < 3; k++) {
+      const customer = nextCustomer();
+      const product = act.products[k % act.products.length];
+      const isPickup = k === 1;
+      const isRefund = k === 2 && ai < 6;
+      const stepTag = 'order:' + act.slug + ':' + act.i + ':' + k;
+      const created = await api('POST', '/orders', {
+        token: customer.token, step: stepTag + ':create',
+        body: {
+          vendorId: act.id,
+          items: [{ productId: product.id, quantity: k === 0 ? 2 : 1, size: act.slug === 'fashion' ? 'L' : undefined }],
+          paymentMethod: 'instapay',
+          deliveryType: isPickup ? 'pickup' : 'delivery',
+          place: isPickup ? undefined : AREA + ' — شارع الاختبار النهائي',
+          deliveryPhone: customer.phone,
+          deliveryLat: isPickup ? undefined : 30.751, deliveryLng: isPickup ? undefined : 31.451,
+          useWalletCredit: false,
+          idempotencyKey: idem('order-' + act.i + '-' + k),
+        },
+      });
+      if (!created.ok || !created.data || !created.data.id) continue;
+      const order = created.data;
+      bump('ordersCreated'); cover(act.slug, 'order');
+      const amount = Number(order.amountDueOnline != null ? order.amountDueOnline : order.total);
+      const receipt = await payReceipt('order', order.id, customer, amount, stepTag);
+      if (!receipt.ok) continue;
+      bump('orderReceiptsSubmitted');
+      const conf = await vendorConfirmReceipt('order', order.id, act, stepTag, k === 0);
+      if (!conf.ok) continue;
+      bump('orderReceiptsConfirmed');
+      commissionAdd(act, Number(order.total || 0), 1);
+      if (isRefund) {
+        await refundLoop(order, act, customer, REFUND_MODES[ai % 3], stepTag);
+      } else if (isPickup) {
+        for (const st of ['preparing', 'delivered']) {
+          const r = await api('PATCH', '/orders/' + order.id + '/status',
+            { token: act.owner.token, step: stepTag + ':pickup-' + st, body: { status: st } });
+          if (r.ok) bump('pickupStage:' + st);
+        }
+        bump('pickupOrdersDelivered');
+      } else {
+        const prep = await api('PATCH', '/orders/' + order.id + '/status',
+          { token: act.owner.token, step: stepTag + ':preparing', body: { status: 'preparing' } });
+        if (prep.ok) bump('ordersPreparing');
+        await courierDelivery(order, customer, stepTag);
+      }
+    }
+  }
+
+  // ---------- bookings: sports/doctors/education/events/outings/car-rental ----------
+  const bookingActs = activities.filter((a) => a.resource &&
+    ['sports', 'doctors', 'education', 'events', 'outings'].includes(a.slug) ||
+    (a.resource && a.slug === 'cars' && a.carsKind === 'rental'));
+  let bookingSeq = 0;
+  for (const act of bookingActs) {
+    for (let k = 0; k < 2; k++) {
+      const customer = nextCustomer();
+      const seq = bookingSeq++;
+      const stepTag = 'booking:' + act.slug + ':' + act.i + ':' + k;
+      const body = {
+        resourceId: act.resource.id,
+        date: futureDate(7 + (seq % 20)),
+        startTime: act.slug === 'events' ? '18:00' : (10 + (seq % 6)) + ':00',
+        hoursCount: 1, paymentMethod: 'instapay',
+      };
+      if (act.slug === 'doctors') { body.visitReason = 'new'; body.patientName = customer.name; }
+      const created = await api('POST', '/bookings',
+        { token: customer.token, step: stepTag + ':create', body });
+      if (!created.ok || !created.data || !created.data.id) continue;
+      const booking = created.data;
+      bump('bookingsCreated'); cover(act.slug, 'booking');
+      const amount = Number(booking.amountDueOnline != null ? booking.amountDueOnline : booking.totalPrice);
+      if (amount > 0) {
+        const receipt = await payReceipt('booking', booking.id, customer, amount, stepTag);
+        if (!receipt.ok) continue;
+        bump('bookingReceiptsSubmitted');
+        const conf = await vendorConfirmReceipt('booking', booking.id, act, stepTag, k === 0);
+        if (!conf.ok) continue;
+        bump('bookingReceiptsConfirmed');
+      }
+      if (act.slug === 'cars') commissionAdd(act, Number(booking.totalPrice || 0), 1);
+      const done = await api('POST', '/bookings/' + booking.id + '/complete',
+        { token: act.owner.token, step: stepTag + ':complete', body: {} });
+      if (done.ok) bump('bookingsCompleted');
+    }
+  }
+
+  // ---------- service bookings: home-services + transport (+ quote flow) ----------
+  async function serviceBooking(act, customer, product, stepTag, quoteId) {
+    const created = await api('POST', '/bookings/service', {
+      token: customer.token, step: stepTag + ':create',
+      body: {
+        vendorId: act.id, productId: product.id, date: futureDate(5),
+        timeSlot: 'morning', paymentMethod: 'instapay',
+        notes: 'حجز خدمة اختبار نهائي', quoteId: quoteId || undefined,
+      },
+    });
+    if (!created.ok || !created.data || !created.data.id) return false;
+    const booking = created.data;
+    bump('serviceBookingsCreated'); cover(act.slug, 'service-booking');
+    const amount = Number(booking.amountDueOnline != null ? booking.amountDueOnline : booking.totalPrice);
+    if (amount > 0) {
+      const receipt = await payReceipt('booking', booking.id, customer, amount, stepTag);
+      if (!receipt.ok) return false;
+      const conf = await vendorConfirmReceipt('booking', booking.id, act, stepTag, false);
+      if (!conf.ok) return false;
+      bump('serviceBookingReceiptsConfirmed');
+    }
+    const done = await api('POST', '/bookings/' + booking.id + '/complete',
+      { token: act.owner.token, step: stepTag + ':complete', body: {} });
+    if (done.ok) bump('serviceBookingsCompleted');
+    return true;
+  }
+  const serviceActs = activities.filter((a) =>
+    (a.slug === 'home-services' || a.slug === 'transport') && a.id && a.products.length);
+  for (const act of serviceActs) {
+    for (let k = 0; k < 2; k++) {
+      await serviceBooking(act, nextCustomer(), act.products[k % act.products.length],
+        'service:' + act.slug + ':' + act.i + ':' + k, null);
+    }
+  }
+  // Service-request -> vendor quote -> choose quote (home + transport).
+  const quoteCases = [
+    { slug: 'home-services', type: 'سباكة', productIdx: 0 },
+    { slug: 'transport', type: 'توصيل طلبات', productIdx: 0 },
+  ];
+  for (const qc of quoteCases) {
+    const act = bySlug(qc.slug).find((a) => a.products.length);
+    if (!act) continue;
+    const customer = nextCustomer();
+    const stepTag = 'service-request:' + qc.slug;
+    const req = await api('POST', '/service-requests', {
+      token: customer.token, step: stepTag + ':create',
+      body: {
+        type: qc.type, area: AREA, date: futureDate(4), timeHour: 10,
+        description: 'طلب خدمة اختبار نهائي — ' + qc.type, vendorId: act.id,
+        pickup: qc.slug === 'transport' ? AREA + ' — نقطة الاستلام' : undefined,
+        destination: qc.slug === 'transport' ? AREA + ' — نقطة التسليم' : undefined,
+      },
+    });
+    if (!req.ok || !req.data || !req.data.id) continue;
+    bump('serviceRequestsCreated'); cover(qc.slug, 'service-request');
+    const product = act.products[qc.productIdx];
+    const quote = await api('POST', '/service-requests/' + req.data.id + '/quotes', {
+      token: act.owner.token, step: stepTag + ':vendor-quote',
+      body: { productId: product.id, price: Number(product.price), note: 'عرض سعر اختبار نهائي' },
+    });
+    if (!quote.ok) continue;
+    bump('serviceQuotesSubmitted');
+    const quoteId = quote.data && (quote.data.id || (quote.data.quote && quote.data.quote.id));
+    await serviceBooking(act, customer, product, stepTag + ':choose-quote', quoteId);
+  }
+
+  // ---------- contact sections: real-estate, jobs, cars, government, news ----------
+  for (const act of bySlug('real-estate')) {
+    for (let k = 0; k < 3; k++) {
+      const customer = nextCustomer();
+      const stepTag = 'contact:real-estate:' + act.i + ':' + k;
+      const vr = await api('POST', '/viewing-requests', {
+        token: customer.token, step: stepTag + ':viewing-create',
+        body: {
+          vendorId: act.id, date: futureDate(3 + k), startTime: (11 + k) + ':00',
+          notes: 'طلب معاينة اختبار نهائي', purpose: 'viewing',
+        },
+      });
+      if (!vr.ok || !vr.data || !vr.data.id) continue;
+      bump('viewingRequestsCreated'); cover('real-estate', 'viewing');
+      const st = await api('PATCH', '/viewing-requests/' + vr.data.id + '/status', {
+        token: act.owner.token, step: stepTag + ':viewing-confirm', body: { status: 'confirmed' },
+      });
+      if (st.ok) bump('viewingRequestsConfirmed');
+    }
+  }
+  for (const act of bySlug('jobs')) {
+    if (!act.job) continue;
+    for (let k = 0; k < 4; k++) {
+      const customer = nextCustomer();
+      const stepTag = 'contact:jobs:' + act.i + ':' + k;
+      const app = await api('POST', '/jobs/' + act.job.id + '/apply', {
+        token: customer.token, step: stepTag + ':apply',
+        body: {
+          name: customer.name, phone: customer.phone,
+          notes: 'تقديم اختبار نهائي', summary: 'خبرة مبيعات وتوزيع',
+        },
+      });
+      if (!app.ok) continue;
+      bump('jobApplications'); cover('jobs', 'apply');
+      const appId = app.data && app.data.id;
+      if (appId && k === 0) {
+        const rev = await api('PATCH', '/jobs/applications/' + appId, {
+          token: act.owner.token, step: stepTag + ':application-accept', body: { status: 'accepted' },
+        });
+        if (rev.ok) bump('jobApplicationsAccepted');
+      }
+    }
+    const seekerCustomer = nextCustomer();
+    const seeker = await api('POST', '/jobs/seekers', {
+      token: seekerCustomer.token, step: 'contact:jobs:seeker',
+      body: {
+        name: seekerCustomer.name, specialization: 'مبيعات', area: AREA,
+        phone: seekerCustomer.phone, note: 'باحث عن عمل — اختبار نهائي',
+      },
+    });
+    if (seeker.ok) bump('seekersCreated');
+  }
+  const govAct = bySlug('government')[0];
+  if (govAct) {
+    const reader = nextCustomer();
+    const v = await api('GET', '/vendors/' + govAct.id,
+      { token: reader.token, step: 'contact:government:read-vendor' });
+    if (v.ok) { bump('governmentReads'); cover('government', 'contact-read'); }
+    const list = await api('GET', '/vendors?categoryId=' + catBySlug.government.id,
+      { token: reader.token, step: 'contact:government:list' });
+    if (list.ok) bump('governmentListReads');
+  }
+  {
+    const reader = nextCustomer();
+    const news = await api('GET', '/news', { token: reader.token, step: 'contact:news:read' });
+    if (news.ok) { bump('newsReads'); cover('news', 'read-only'); }
+  }
+
+  // ---------- paid ads: vendor campaign + customer listing (+ free estate/car) ----------
+  const pkgs = await api('GET', '/ads/packages', { step: 'ads:packages' });
+  const pkgPrice = pkgs.data && Array.isArray(pkgs.data.packages) && pkgs.data.packages[0]
+    ? Number(pkgs.data.packages[0].price) : 200;
+  check('ad package price is 200 EGP', pkgPrice === 200, 'price=' + pkgPrice);
+  const campaignAct = activities.find((a) => a.id && a.slug === 'restaurants' && a.subPaid > 0) ||
+    activities.find((a) => a.id && a.slug === 'restaurants');
+  const adIds = {};
+  if (campaignAct) {
+    const ad = await api('POST', '/ads', {
+      token: campaignAct.owner.token, step: 'ads:vendor-campaign-create',
+      body: {
+        vendorId: campaignAct.id, kind: 'campaign', package: 'monthly',
+        titleAr: 'حملة مطعم اختبار نهائي ' + RUN_ID,
+        description: 'حملة ممولة اختبار نهائي', targetSectionId: catBySlug[campaignAct.slug].id,
+        price: pkgPrice, paidAmount: pkgPrice, receiptNumber: receiptNo('ADCAMPAIGN'),
+        paymentMethod: 'instapay', idempotencyKey: idem('ad-campaign'),
+      },
+    });
+    if (ad.ok && ad.data && ad.data.id) { adIds.campaign = ad.data.id; bump('adsCreated'); }
+  }
+  {
+    const lister = nextCustomer();
+    const ad = await api('POST', '/ads', {
+      token: lister.token, step: 'ads:customer-listing-create',
+      body: {
+        kind: 'listing', package: 'monthly', adType: 'أثاث مستعمل',
+        titleAr: 'كنبة مستعملة للبيع ' + RUN_ID, description: 'إعلان مبوب اختبار نهائي',
+        itemPrice: 3000, contactPhone: lister.phone,
+        price: pkgPrice, paidAmount: pkgPrice, receiptNumber: receiptNo('ADLISTING'),
+        paymentMethod: 'instapay', idempotencyKey: idem('ad-listing'),
+      },
+    });
+    if (ad.ok && ad.data && ad.data.id) {
+      adIds.listing = ad.data.id; bump('adsCreated'); cover('classifieds', 'listing');
+    }
+  }
+  // Free estate + used-car listings (contact-only sections), then replies.
+  const estateAct = bySlug('real-estate')[0];
+  if (estateAct) {
+    const ad = await api('POST', '/ads', {
+      token: estateAct.owner.token, step: 'ads:estate-listing-create',
+      body: {
+        vendorId: estateAct.id, kind: 'listing', package: 'monthly', adType: 'شقة للبيع',
+        titleAr: 'شقة للبيع اختبار نهائي ' + RUN_ID, description: 'شقة سكنية — تواصل مع صاحب النشاط',
+        itemPrice: 900000, sizeSqm: 120, contactPhone: estateAct.owner.phone,
+        targetSectionId: catBySlug['real-estate'].id, price: 0, paidAmount: 0,
+        idempotencyKey: idem('ad-estate'),
+      },
+    });
+    if (ad.ok && ad.data && ad.data.id) { adIds.estate = ad.data.id; bump('freeListingsCreated'); }
+  }
+  const carsUsedAct = activities.find((a) => a.slug === 'cars' && a.carsKind === 'used' && a.id);
+  if (carsUsedAct) {
+    const ad = await api('POST', '/ads', {
+      token: carsUsedAct.owner.token, step: 'ads:car-listing-create',
+      body: {
+        vendorId: carsUsedAct.id, kind: 'listing', package: 'monthly', adType: 'سيارات ومركبات',
+        titleAr: 'سيارة مستعملة للبيع ' + RUN_ID, description: 'سيارة مستعملة — تواصل مع صاحب النشاط',
+        itemPrice: 450000, contactPhone: carsUsedAct.owner.phone,
+        targetSectionId: catBySlug.cars.id, price: 0, paidAmount: 0,
+        idempotencyKey: idem('ad-car'),
+      },
+    });
+    if (ad.ok && ad.data && ad.data.id) { adIds.car = ad.data.id; bump('freeListingsCreated'); }
+  }
+  for (const key of Object.keys(adIds)) {
+    const rev = await api('POST', '/ads/' + adIds[key] + '/review', {
+      token: ownerToken, step: 'ads:owner-review-approve:' + key, body: { status: 'approved' },
+    });
+    if (rev.ok) bump('adsApproved');
+  }
+  {
+    const reader = nextCustomer();
+    const active = await api('GET', '/ads/active?limit=200',
+      { token: reader.token, step: 'ads:active-list' });
+    const activeIds = asList(active.data).map((a) => a && a.id);
+    check('GET /ads/active contains vendor campaign',
+      !!adIds.campaign && activeIds.includes(adIds.campaign), 'campaign=' + adIds.campaign);
+    check('GET /ads/active contains customer listing',
+      !!adIds.listing && activeIds.includes(adIds.listing), 'listing=' + adIds.listing);
+    for (const key of ['listing', 'estate', 'car']) {
+      if (!adIds[key]) continue;
+      const reply = await api('POST', '/ads/' + adIds[key] + '/reply', {
+        token: nextCustomer().token, step: 'ads:reply:' + key,
+        body: { message: 'مهتم بالإعلان — اختبار نهائي ' + RUN_ID },
+      });
+      if (reply.ok) {
+        bump('adReplies');
+        cover(key === 'listing' ? 'classifieds' : key === 'estate' ? 'real-estate' : 'cars', 'ad-reply');
+      }
+    }
+  }
+
+  // ---------- after reports + delta verification ----------
+  const after = await captureReports('after');
+  const d = (a, b) => round2((Number(a) || 0) - (Number(b) || 0));
+  const fb = before.financeTotals || {}, fa = after.financeTotals || {};
+  const financeDelta = {};
+  for (const k of ['count', 'paid', 'refunded', 'gross', 'netSales', 'commission',
+    'commissionSettled', 'employeeCommission', 'subscription', 'adRevenue',
+    'platformRevenue', 'costs', 'profit']) financeDelta[k] = d(fa[k], fb[k]);
+  const profitExpected = round2((Number(fa.commission) || 0) + (Number(fa.subscription) || 0) +
+    (Number(fa.adRevenue) || 0) - (Number(fa.costs) || 0) - (Number(fa.employeeCommission) || 0));
+  check('finance profit formula (after)', Math.abs(profitExpected - (Number(fa.profit) || 0)) < 0.01,
+    'expected=' + profitExpected + ' actual=' + fa.profit + ' formula=' + (fa.profitFormula || ''));
+  const deltaProfitExpected = round2(financeDelta.commission + financeDelta.subscription +
+    financeDelta.adRevenue - financeDelta.costs - financeDelta.employeeCommission);
+  check('finance profit delta identity', Math.abs(deltaProfitExpected - financeDelta.profit) < 0.01,
+    'expectedDelta=' + deltaProfitExpected + ' actualDelta=' + financeDelta.profit);
+  check('finance subscription delta = confirmed sub receipts',
+    Math.abs(financeDelta.subscription - expectedSubscriptionPaid) < 0.01,
+    'delta=' + financeDelta.subscription + ' expected=' + expectedSubscriptionPaid);
+  const expectedAdRevenue = round2(pkgPrice * ((adIds.campaign ? 1 : 0) + (adIds.listing ? 1 : 0)));
+  check('finance adRevenue delta = paid ads', Math.abs(financeDelta.adRevenue - expectedAdRevenue) < 0.01,
+    'delta=' + financeDelta.adRevenue + ' expected=' + expectedAdRevenue);
+  check('finance commission delta = expected accrued commission',
+    Math.abs(financeDelta.commission - expectedCommission) < 0.05,
+    'delta=' + financeDelta.commission + ' expected=' + expectedCommission);
+  const ab = before.adsReport || {}, aa = after.adsReport || {};
+  const adsDelta = {
+    total: d(aa.total, ab.total), approved: d(aa.approved, ab.approved),
+    revenuePaidTotal: d(aa.revenuePaidTotal, ab.revenuePaidTotal),
+    revenueAds: d(aa.revenueAds, ab.revenueAds),
+    paidCampaignsEver: d(aa.paidCampaignsEver, ab.paidCampaignsEver),
+  };
+  check('ads/report revenuePaidTotal delta = paid ads',
+    Math.abs(adsDelta.revenuePaidTotal - expectedAdRevenue) < 0.01,
+    'delta=' + adsDelta.revenuePaidTotal + ' expected=' + expectedAdRevenue);
+  const db = before.dues || {}, da = after.dues || {};
+  const duesDelta = {
+    totalOwed: d(da.totalOwed, db.totalOwed),
+    totalCommissionOwed: d(da.totalCommissionOwed, db.totalCommissionOwed),
+    totalMonthly: d(da.totalMonthly, db.totalMonthly),
+    totalPaidThisMonth: d(da.totalPaidThisMonth, db.totalPaidThisMonth),
+    totalPaidLifetime: d(da.totalPaidLifetime, db.totalPaidLifetime),
+    count: d(da.count, db.count),
+  };
+  check('dues totalPaidThisMonth delta = confirmed sub receipts',
+    Math.abs(duesDelta.totalPaidThisMonth - expectedSubscriptionPaid) < 0.01,
+    'delta=' + duesDelta.totalPaidThisMonth + ' expected=' + expectedSubscriptionPaid);
+  check('dues totalCommissionOwed delta = expected (subscriber rows)',
+    Math.abs(duesDelta.totalCommissionOwed - expectedCommissionDues) < 0.05,
+    'delta=' + duesDelta.totalCommissionOwed + ' expected=' + expectedCommissionDues);
+
+  const summary = {
+    runId: RUN_ID, startedAt, finishedAt: new Date().toISOString(),
+    testPassword: TEST_PASSWORD,
+    counts, errors, checks,
+    checksPassed: checks.filter((c) => c.ok).length,
+    checksFailed: checks.filter((c) => !c.ok).length,
+    sectionCoverage: [...coverage].sort(),
+    users: users.map((u) => ({ idx: u.idx, id: u.id, name: u.name, phone: u.phone })),
+    activities: activities.map((a) => ({
+      i: a.i, id: a.id, slug: a.slug, carsKind: a.carsKind, ownerIdx: a.ownerIdx,
+      terms: a.terms, powersOn: a.powersOn, subPaid: a.subPaid,
+      products: a.products.length, resource: a.resource ? a.resource.id : null,
+    })),
+    couriers: couriers.map((c) => ({ userIdx: c.user.idx, courierId: c.courierId, companyVendorId: c.companyVendorId })),
+    adIds,
+    expected: {
+      subscriptionPaid: expectedSubscriptionPaid, adRevenue: expectedAdRevenue,
+      commission: expectedCommission, commissionDuesRows: expectedCommissionDues,
+      adPackagePrice: pkgPrice,
+    },
+    reports: {
+      range: { from: rangeFrom, to: rangeTo }, before, after,
+      financeDelta, adsDelta, duesDelta,
+    },
+  };
+  window.__finalScenarioResult = summary;
+  console.log('[final-live-scenario] done', summary.counts,
+    'errors=' + errors.length, 'checksFailed=' + summary.checksFailed);
+  return summary;
+})();
+
+</script>
+<script>
 (async () => {
   const pre = document.getElementById('final-scenario-summary');
   try {
-    const r = await fetch('https://muse.ai/files/1354413244431611/1194406496470693/agpxnzkwvs0qbxuv2ljzuxbb/final-live-scenario.js');
-    if (!r.ok) throw new Error('fetch scenario failed: ' + r.status);
-    const t = await r.text();
-    eval(t);
     const s = await window.__finalScenario;
     pre.textContent = JSON.stringify(s, null, 2);
     document.title = 'Final live scenario — done';
