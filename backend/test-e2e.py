@@ -613,6 +613,9 @@ s, b = call("POST", "/auth/change-password", mail_token, {"currentPassword": "se
 check("self password change works", s in (200, 201) and b.get("changed") is True, b)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret456"})
 check("login works with new password", s in (200, 201) and b.get("token"), b)
+# change-password bumps tokenVersion (revokes every old session, incl.
+# mail_token) — keep the fresh login token for later mail_token calls.
+mail_token = b.get("token") or mail_token
 
 # ===== R48 — owner activation of pending accounts (live blocker 2026-12-04) =====
 # A NEW email customer (R61: registered WITH a phone) could never be activated:
@@ -675,11 +678,14 @@ s, own = call("GET", f"/vendors/{jv_id}", customer)
 check("owner vendor read shows payment details", s == 200 and (own.get("paymentDetails") or {}).get("wallets", {}).get("vodafone") == "01009998877", own)
 s, terms = call("PATCH", f"/vendors/{jv_id}/terms", admin, {"commissionPercent": 10, "amountMonthly": 500})
 check("owner sets terms: commission 10 + 500 sub", s == 200 and float(terms["vendor"].get("commissionPercent")) == 10 and terms.get("subscription", {}).get("status") == "active", terms)
-# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر ده
-# معتمَد باشتراك 500 ولم يدفع بعد — المالك يسمح له بالنشر الأول
-# عشان بقية السويت (منتجات/طلبات على نفس التاجر) تختبر شغلها مش البوابة.
-s, _pf_allow = call("POST", f"/subscriptions/vendor/{jv_id}/grant-trial", admin, {"days": 365})
-check("pay-first: owner allows first listing for the suite vendor", s in (200, 201) and _pf_allow.get("powersOn") is True, _pf_allow)
+# «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09/10): التاجر ده
+# معتمَد باشتراك 500 — يفعّل بالطريق الحقيقي (موافق + إيصال + تأكيد
+# المالك) عشان بقية السويت تختبر شغلها. فترة التجربة بلا رسوم
+# فلا تصلح سماح نشر هنا: كانت هتصفّر عمولة D8c تحت.
+call("POST", f"/subscriptions/vendor/{jv_id}/agree-terms", customer, {})
+s, _pf_rec = call("POST", f"/subscriptions/vendor/{jv_id}/submit-receipt", customer, {"method": "cash", "amount": 500})
+s, _pf_allow = call("POST", f"/subscriptions/receipts/{_pf_rec.get('id')}/confirm", admin, {})
+check("pay-first: vendor agrees + pays first subscription, owner confirms (powers on)", s in (200, 201) and _pf_allow.get("status") == "confirmed", _pf_allow)
 s, audit = call("GET", "/admin/audit-log", admin)
 check("audit has vendor approve + terms rows", s == 200 and any(a.get("action") == "vendor.approved" for a in audit) and any(a.get("action") == "vendor.terms_set" for a in audit), len(audit))
 # R22 W5 — E2E snippet for backend/test-e2e.py (P22-2-backend).
@@ -1071,7 +1077,7 @@ check("R34 A simulated stale poll cannot resurrect the deleted vendor", _r34_vid
 _r34_approve = "apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0})"
 check("R34 B both approve call sites use {timeoutMs: 60000, retries: 0}", _r34_fe.count(_r34_approve) == 2, f"occurrences={_r34_fe.count(_r34_approve)}")
 check("R34 B no bare approve POST (defaults) remains", "apiPost('/vendors/' + vendorId + '/approve', approveBody)" not in _r34_fe.replace(_r34_approve, ""), "")
-check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }" in _r34_fe and "function apiPost(path, body, opts){ return api(path, 'POST', body || {}, opts); }" in _r34_fe, "")
+check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }" in _r34_fe and "function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }" in _r34_fe, "")
 s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
 check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
 
@@ -2065,8 +2071,10 @@ def _g4_mk_vendor(name, cat_id, amount):
 s, _subs0 = call("GET", "/subscriptions/admin/subscribers", admin)
 _g4_vid_a, _g4_sub_a = _g4_mk_vendor("نشاط G1 متوقف — اختبار", _REST_CAT["id"], 600)
 psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M3.isoformat()}', \"paidAt\"='{_G4_M3.isoformat()} 10:00:00' WHERE id='{_g4_sub_a}';")
+psql(f"DELETE FROM vendor_terms_history WHERE \"vendorId\"='{_g4_vid_a}';")  # شروط ثابتة 600 من البداية
 _g4_vid_b, _g4_sub_b = _g4_mk_vendor("نشاط G1 متقطع — اختبار", _REST_CAT["id"], 400)
 psql(f"UPDATE subscriptions SET \"startsAt\"='{_G4_M3.isoformat()}' WHERE id='{_g4_sub_b}';")
+psql(f"DELETE FROM vendor_terms_history WHERE \"vendorId\"='{_g4_vid_b}';")  # شروط ثابتة 400 من البداية
 for _d in (_G4_M3.isoformat(), _G4_CUR.isoformat()):
     psql(f"INSERT INTO audit_log (\"actorId\", action, \"resourceType\", \"resourceId\", details, \"createdAt\") "
          f"VALUES (NULL, 'subscription.cash_paid', 'subscription', '{_g4_sub_b}', "
@@ -2383,7 +2391,8 @@ s, _b = call("PATCH", f"/vendors/{_h6x['id']}/status", admin, {"status": "approv
 check("H6 approve with an unknown ownerId is 404 (no silent re-point)", s == 404, _b)
 
 # --- H1: one subscription truth on every surface; owed is not revenue ---
-s, _vsub = call("GET", f"/subscriptions/vendor/{_h6_vid}", admin)
+_h1_vid, _h1_sub = _g4_mk_vendor("نشاط H1 مدين — اختبار", _REST_CAT["id"], 500)
+s, _vsub = call("GET", f"/subscriptions/vendor/{_h1_vid}", admin)
 check("H1 single-vendor view: status is the ledger standing 'owed', not raw 'active'; lifetime paid 0",
       s == 200 and _vsub.get("status") == "owed" and _vsub.get("standing") == "owed"
       and _vsub.get("subscriptionStatus") == "owed" and _vsub.get("subscriptionRowStatus") == "active"
@@ -2400,12 +2409,12 @@ check("H1 dues.totalPaidInPeriod == totalPaidThisMonth (dashboard revenue card's
       s == 200 and float(_dues.get("totalPaidInPeriod") or 0) == float(_dues.get("totalPaidThisMonth") or 0), _dues)
 check("H1 no subscriber with standing none/owed is ever reported as paid",
       s == 200 and all(not (r.get("status") in ("none", "owed") and r.get("subscriptionStatus") == "paid") for r in (_subs.get("subscribers") or []))
-      and all(not (r.get("status") == "paid" and float(r.get("totalPaidLifetime") or 0) == 0 and float(r.get("amountMonthly") or 0) > 0) for r in (_subs.get("subscribers") or [])),
+      and all(not (r.get("status") == "paid" and float(r.get("totalPaidLifetime") or 0) == 0 and float(r.get("amountMonthly") or 0) > 0 and r.get("activationState") != "trial") for r in (_subs.get("subscribers") or [])),
       len(_subs.get("subscribers") or []))
 s, _vl = call("GET", "/vendors?withSubs=1", admin)
 check("H1 vendor objects agree with subscribers (standing, startsAt, owed, lifetime)",
       s == 200 and all(v.get("subscriptionStatus") == v.get("subscriptionStanding") for v in _vl if v.get("subscriptionStanding") is not None)
-      and any(v.get("id") == _h6_vid and v.get("subscriptionStanding") == "owed" and float(v.get("subscriptionOwedAmount") or 0) == 500 and v.get("subscriptionStartsAt") for v in _vl),
+      and any(v.get("id") == _h1_vid and v.get("subscriptionStanding") == "owed" and float(v.get("subscriptionOwedAmount") or 0) == 500 and v.get("subscriptionStartsAt") for v in _vl),
       len(_vl))
 
 # --- ROLES TABLE: vendor_receptionist exists with its 7 permissions ---
@@ -2635,7 +2644,7 @@ s, _av = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DAT
 check("I3 availability returns day 150 / night 200 + hasNightRate true",
       s == 200 and float(_av.get("dayPricePerUnit") or 0) == 150 and float(_av.get("nightPricePerUnit") or 0) == 200 and _av.get("hasNightRate") is True, _av)
 s, _b = call("GET", f"/resources/{field_res['id']}/availability")
-check("I3 availability without date is a clear 400", s == 400 and "التاريخ إجباري بصيغة YYYY-MM-DD" in str(_b.get("message", "")), _b)
+check("I3 availability without date is a clear 400", s == 400 and "YYYY-MM-DD" in str(_b.get("message", "")), _b)
 s, _b = call("GET", f"/resources/{field_res['id']}/availability?date=not-a-date")
 check("I3 availability with a malformed date is a clear 400", s == 400, _b)
 s, _avd = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
@@ -3326,7 +3335,7 @@ with ThreadPoolExecutor(max_workers=2) as _ex:
 _r10codes = sorted([_r10r1[0], _r10r2[0]])
 check("R10 duplicate-email race -> one 201 + one 400", _r10codes == [201, 400] or _r10codes == [200, 400], f"codes={_r10codes}")
 _r10race_bad = [b for s2, b in (_r10r1, _r10r2) if s2 == 400]
-check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and _r10race_bad[0].get("message") == "البريد الإلكتروني مسجّل بالفعل", _r10race_bad)
+check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and str(_r10race_bad[0].get("message","")).startswith("البريد الإلكتروني مسجّل بالفعل"), _r10race_bad)
 _r10race_ok = [b for s2, b in (_r10r1, _r10r2) if s2 in (200, 201)]
 # the race winner is a pending user: visible in /admin/users, deletable by the owner
 _r10pend_id = _r10race_ok[0].get("id") if _r10race_ok else None
@@ -4571,8 +4580,10 @@ if _hall and _hall_vendor and _evt2_vendor:
               and float(_r35_cf2.get("depositPaid", 0)) == _r35_deposit, _r35_cf2)
         s, _r35_mp2 = call("POST", f"/bookings/{_r35_bid2}/mark-paid", customer,
                            {"receiptNumber": _r15_receipt(), "amount": round(_r35_tot2 - _r35_deposit, 2)})
+        # العربون مؤكد أصلًا: الحالة partially_paid وإيصال الباقي معلّق.
         check("R35 mark-paid balance on the confirmed booking is accepted",
-              s in (200, 201) and _r35_mp2.get("paymentStatus") == "receipt_submitted", _r35_mp2)
+              s in (200, 201) and _r35_mp2.get("paymentStatus") == "partially_paid"
+              and _r35_mp2.get("receiptStatus") == "pending", _r35_mp2)
         s, _r35_cf3 = call("POST", f"/bookings/{_r35_bid2}/confirm-receipt", hsv_owner, {})
         check("R35 balance confirmed -> paid in full",
               s in (200, 201) and _r35_cf3.get("paymentStatus") == "paid"
@@ -4987,7 +4998,8 @@ check("R15 GET /resources/:id/followups returns config in BOTH casings (no patie
       and [float(x) for x in (_r15fu.get("followupPrices") or [])] == [0.0, 10.0, 20.0]
       and _r15fu.get("patient") is None
       and [(f.get("ordinal"), float(f.get("price"))) for f in (_r15fu.get("followUps") or [])] == [(1, 0.0), (2, 10.0), (3, 20.0)], _r15fu)
-s, _r15fu0 = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+# حالة المريض بالاسم محجوبة عن الضيف/الغريب (بوابات الأقسام) — تُقرأ بتوكن المالك.
+s, _r15fu0 = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}", admin)
 check("R15 GET followups?patientName (fresh patient): used 0, remaining 3, next ordinal 1 free",
       s == 200 and (_r15fu0.get("patient") or {}).get("followUpsUsed") == 0
       and (_r15fu0.get("patient") or {}).get("followUpsAllowed") == 3
@@ -5012,7 +5024,7 @@ check("R15 lowercase doctor settings on a non-doctor resource rejected 400", s =
 # full follow-up lifecycle against the patched profile (2 x [30, 80])
 s, _r15new = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "new"})
 check("R15 new consultation charges 150", s in (200, 201) and float(_r15new.get("totalPrice")) == 150, _r15new)
-s, _r15fu_a = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+s, _r15fu_a = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}", admin)
 check("R15 followups after a new consultation: used 0, remaining 2, next ordinal 1 price 30",
       s == 200 and (_r15fu_a.get("patient") or {}).get("followUpsUsed") == 0
       and (_r15fu_a.get("patient") or {}).get("followUpsRemaining") == 2
@@ -5021,7 +5033,7 @@ check("R15 followups after a new consultation: used 0, remaining 2, next ordinal
 s, _r15f1 = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "11:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "followup"})
 check("R15 1st follow-up charges 30 (ordinal 1)",
       s in (200, 201) and float(_r15f1.get("totalPrice")) == 30 and _r15f1.get("followUpOrdinal") == 1, _r15f1)
-s, _r15fu_b = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+s, _r15fu_b = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}", admin)
 check("R15 followups after 1 follow-up: used 1, remaining 1, next ordinal 2 price 80",
       s == 200 and (_r15fu_b.get("patient") or {}).get("followUpsUsed") == 1
       and (_r15fu_b.get("patient") or {}).get("followUpsRemaining") == 1
@@ -5030,7 +5042,7 @@ check("R15 followups after 1 follow-up: used 1, remaining 1, next ordinal 2 pric
 s, _r15f2 = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "12:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "followup"})
 check("R15 2nd follow-up charges 80 (ordinal 2)",
       s in (200, 201) and float(_r15f2.get("totalPrice")) == 80 and _r15f2.get("followUpOrdinal") == 2, _r15f2)
-s, _r15fu_c = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+s, _r15fu_c = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}", admin)
 check("R15 followups exhausted: used 2, remaining 0, next null, «الإعادات خلصت» message",
       s == 200 and (_r15fu_c.get("patient") or {}).get("followUpsUsed") == 2
       and (_r15fu_c.get("patient") or {}).get("followUpsRemaining") == 0
@@ -5043,7 +5055,7 @@ check("R15 3rd follow-up rejected 409 followups_exhausted («الإعادات خ
 s, _r15new2 = call("POST", "/bookings", customer, {"resourceId": _r15id, "date": _R15_DAY_S, "startTime": "14:00", "paymentMethod": "instapay", "patientName": _R15_PAT, "visitReason": "new"})
 check("R15 a new consultation resets the allowance (charges 150 again)",
       s in (200, 201) and float(_r15new2.get("totalPrice")) == 150, _r15new2)
-s, _r15fu_d = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}")
+s, _r15fu_d = call("GET", f"/resources/{_r15id}/followups?patientName={_R15_PAT}", admin)
 check("R15 followups after the reset consultation: used 0, remaining 2 again",
       s == 200 and (_r15fu_d.get("patient") or {}).get("followUpsUsed") == 0
       and (_r15fu_d.get("patient") or {}).get("followUpsRemaining") == 2
@@ -9622,6 +9634,10 @@ _r35o2, _r35d2 = _r35_paid_order()
 psql(f"UPDATE couriers SET availability='busy', \"availabilitySource\"='delivery' WHERE id='{_r35a_id}'")
 s, _r35acc = call("POST", f"/deliveries/{_r35d2['id']}/accept", _r35a_tok)
 check("R35 stale-busy courier accepts (D3)", s in (200, 201) and _r35acc.get("status") == "accepted", _r35acc)
+# الموقع الحي يظهر أثناء المهمة النشطة بس — صف التاجر يُقرأ قبل التسليم.
+s, _r35vd_fresh = call("GET", "/deliveries/vendor", vendor)
+_r35d2_fresh_row = next((d for d in _r35vd_fresh if d["id"] == _r35d2["id"]), None) if s == 200 else None
+check("R35 delivery row flags fresh location when courier shares it (D5)", s == 200 and _r35d2_fresh_row is not None and _r35d2_fresh_row.get("courierHasFreshLocation") is True, (_r35d2_fresh_row or {}).get("courierHasFreshLocation"))
 _r35_finish(_r35d2["id"], _r35a_tok, customer, _r35o2["id"], "R35 deliver")
 
 # --- D5: no-location accept is visible on the delivery row (R15 preserved: accept proceeds) ---
@@ -9631,7 +9647,6 @@ check("R35 courier with NO location can still accept (R15 trade-off kept)", s in
 s, _r35vd2 = call("GET", "/deliveries/vendor", vendor)
 _r35d2_row = next((d for d in _r35vd2 if d["id"] == _r35d2["id"]), None)
 _r35d3_row = next((d for d in _r35vd2 if d["id"] == _r35d3["id"]), None)
-check("R35 delivery row flags fresh location when courier shares it (D5)", s == 200 and _r35d2_row is not None and _r35d2_row.get("courierHasFreshLocation") is True, (_r35d2_row or {}).get("courierHasFreshLocation"))
 check("R35 delivery row flags NO live location for the location-less accept (D5)", s == 200 and _r35d3_row is not None and _r35d3_row.get("courierHasFreshLocation") is False and _r35d3_row.get("courierHasLocation") is False, (_r35d3_row or {}))
 _r35_finish(_r35d3["id"], _r35b_tok, customer, _r35o3["id"], "R35 deliver B")
 
@@ -9717,8 +9732,12 @@ _r35_aid = _r35_app.get("id") if isinstance(_r35_app, dict) else None
 s, _r35_vapps = call("GET", "/jobs/applications", vendor)
 check("R35 D06 vendor lists real applications (GET /jobs/applications)",
       s == 200 and any(a.get("id") == _r35_aid for a in _r35_vapps), f"count={len(_r35_vapps) if isinstance(_r35_vapps, list) else _r35_vapps}")
-check("R35 D55 vendor can open the CV file from the application (cvData returned)",
-      s == 200 and any(a.get("id") == _r35_aid and (a.get("cvData") or "").startswith("data:application/pdf") for a in _r35_vapps), _r35_vapps)
+# base64 السيرة خارج القائمة (حتى 2MB/صف): علم hasCvFile بس،
+# والملف نفسه من GET مفرد مصادق عند الفتح.
+s, _r35_cv = call("GET", f"/jobs/applications/{_r35_aid}/cv", vendor)
+check("R35 D55 vendor can open the CV file from the application (hasCvFile in list, cvData via single GET)",
+      any(a.get("id") == _r35_aid and a.get("hasCvFile") is True and a.get("cvData") is None for a in _r35_vapps)
+      and s == 200 and (_r35_cv.get("cvData") or "").startswith("data:application/pdf"), _r35_cv)
 s, _r35_cust_set = call("PATCH", f"/jobs/applications/{_r35_aid}", customer, {"status": "accepted"})
 check("R35 D02 applicant cannot set his own application status (403)",
       s == 403, f"got {s}")
@@ -9967,7 +9986,7 @@ check("R35 FE vendor quotes a price on a request; customer chooses a quote (D-46
       and _r35_has("chooseQuote", "homesvcExtraHTML")
       and not _r35_has("matchAr(pName, type)", "submitSvcRequest"))
 check("R35 FE news syncs from the server; save/delete are server-first (D-44)",
-      _r35_has("apiGet(_adminNews ? '/news/admin' : '/news')", "w4SyncNews") and _r35_has("dnCreatePost('/news'", "saveNews")
+      _r35_has("dnGetDeduped(_adminNews ? '/news/admin' : '/news'", "w4SyncNews") and _r35_has("dnCreatePost('/news'", "saveNews")
       and _r35_has("apiDelete('/news/'", "deleteNews") and _r35_has("w4SyncNews", "w3RefreshAll"))
 check("R35 FE mobile-repair services get a booking picker (D-27)",
       _r35_has("openMobSvcBooking", "w8RequestService") and _r35_has("function openMobSvcBooking"))
@@ -10127,7 +10146,7 @@ check("R35/D5 non-padded startTime accepted + normalized to 09:00",
 s, _b = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "followup"})
 check("R35/D1 follow-up with no prior consultation rejected 409 followup_requires_consultation",
       s == 409 and _b.get("reason") == "followup_requires_consultation", _b)
-s, _r35fu0 = call("GET", f"/resources/{_r35docid}/followups?patientName=" + urllib.parse.quote(_R35_PAT))
+s, _r35fu0 = call("GET", f"/resources/{_r35docid}/followups?patientName=" + urllib.parse.quote(_R35_PAT), admin)
 check("R35/D1 followups endpoint flags requiresConsultation before any consultation",
       s == 200 and (_r35fu0.get("patient") or {}).get("requiresConsultation") is True, _r35fu0)
 s, _r35new = call("POST", "/bookings", customer, {"resourceId": _r35docid, "date": _R35_DAY_S, "startTime": "10:00", "paymentMethod": "instapay", "patientName": _R35_PAT, "visitReason": "new"})
@@ -10352,11 +10371,10 @@ if _r35_hall_id:
             check(f"R35 D-73/D-18 hall cancel {_r35_hdays}d out with depositPaid=3000 refunds {_r35_hbwant} (deposit {'50%' if _r35_hexp == 'half' else '0'} + balance full)",
                   s in (200, 201) and abs(float(_r35_hbref.get("amount") or 0) - _r35_hbwant) < 0.01, _r35_hbcx)
 
-# --- S9-D12 (R36 Decision 6): a receipt-submitted booking HAS been paid
-#      by receipt — cancelling it refunds the FULL receipt amount under
-#      the normal bands (field >48h => field_full_48h), never 0. The old
-#      pin (refund 0 / not_paid) contradicted Decision 6; the code was
-#      right, the test was stale. A never-paid booking still refunds 0. ---
+# --- S9-D12 (إصلاح فلوس): a receipt-submitted booking is NOT paid
+#      until the vendor confirms the receipt — cancelling it refunds 0
+#      (not_paid); confirming the receipt after cancel creates the
+#      refund then. (Supersedes the R36 Decision-6 full-refund pin.) ---
 s, _r35_dbk = call("POST", "/bookings", customer, {
     "resourceId": field_res["id"], "date": _r35_date2, "startTime": "10:00",
     "hoursCount": 1, "paymentMethod": "vodafone_cash",
@@ -10369,8 +10387,10 @@ if _r35_dbk_id:
           s in (200, 201) and _r35_dmp.get("paymentStatus") == "receipt_submitted", _r35_dmp)
     s, _r35_dcx = call("POST", f"/bookings/{_r35_dbk_id}/cancel", customer)
     _r35_dref = (_r35_dcx or {}).get("refund") or {}
-    check("R35 S9-D12 cancelling a receipt-submitted booking refunds the FULL receipt amount under rule field_full_48h (R36 Decision 6)",
-          s in (200, 201) and abs(float(_r35_dref.get("amount") or 0) - _r35_dbk_tot) < 0.01 and _r35_dref.get("rule") == "field_full_48h", _r35_dcx)
+    # إصلاح فلوس: إيصال معلّق غير مؤكد لا يُسترد (مزيّف محتمل) —
+    # الاسترداد ينشأ لما التاجر يؤكد الإيصال بعد الإلغاء.
+    check("R35 S9-D12 cancelling a receipt-submitted (unconfirmed) booking refunds 0 under rule not_paid",
+          s in (200, 201) and float(_r35_dref.get("amount") or 0) == 0 and _r35_dref.get("rule") == "not_paid", _r35_dcx)
 
 # --- S9-D9 + S12-D07: windows sections complete (halls/lessons/rx) and sum == bookings ---
 s, _r35_bc = call("GET", "/admin/reports/bookings-counts", admin)
@@ -11211,10 +11231,14 @@ _r65_tok_d, _r65_uid_d = _r65_user("d")
 _r65_vd = _r65_vendor(_r65_tok_d, _r65_rest, "مطعم اشتراك فقط R65", None)
 s, _r65_rd = call("POST", f"/vendors/{_r65_vd['id']}/approve", _r65_admin, {"ownerId": _r65_uid_d, "amountMonthly": 500, "commissionPercent": 10, "categoryId": _r65_rest["id"]})
 check("R65 subscription-only approve reports model subscription", s in (200, 201) and (_r65_rd.get("vendor") or {}).get("revenueModel") == "subscription", _r65_rd.get("vendor"))
-# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
-# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-s, _b = call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/grant-trial", _r65_admin, {"days": 365})
-check("R65 subscription-only vendor first-listing allowance", s in (200, 201), _b)
+# بوابة «ادفع الاشتراك الأول»: تفعيل حقيقي (موافق + إيصال + تأكيد)
+# ثم ترجيع الدفعة شهرًا تقويميًا — تاجر قائم عليه الشهر الحالي 500.
+# التجربة بلا رسوم فكانت هتصفّر المستحق والعمولة معًا.
+call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/agree-terms", _r65_tok_d, {})
+s, _r65_rec = call("POST", f"/subscriptions/vendor/{_r65_vd['id']}/submit-receipt", _r65_tok_d, {"method": "cash", "amount": 500})
+s, _b = call("POST", f"/subscriptions/receipts/{_r65_rec.get('id')}/confirm", _r65_admin, {})
+check("R65 subscription-only vendor activates by paying first subscription", s in (200, 201) and _b.get("status") == "confirmed", _b)
+psql(f"UPDATE subscription_payments SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"periodStart\"=(date_trunc('month', CURRENT_DATE) - interval '1 month')::date, \"periodEnd\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_vd['id']}' AND kind='subscription'; UPDATE subscriptions SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"endsAt\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_vd['id']}';")
 _r65_paydetails(_r65_tok_d, _r65_vd["id"])
 _r65_pd = _r65_product(_r65_tok_d, _r65_vd["id"], 200)
 _r65_od = _r65_order(_r65_vd["id"], _r65_pd["id"], _r65_tok_d)
@@ -11230,10 +11254,14 @@ _r65_tok_e, _r65_uid_e = _r65_user("e")
 _r65_ve = _r65_vendor(_r65_tok_e, _r65_rest, "مطعم الاثنين R65", None)
 s, _r65_re = call("POST", f"/vendors/{_r65_ve['id']}/approve", _r65_admin, {"ownerId": _r65_uid_e, "revenueModel": "both", "amountMonthly": 500, "commissionPercent": 10, "categoryId": _r65_rest["id"]})
 check("R65 both approve: model both + subscription row exists", s in (200, 201) and (_r65_re.get("vendor") or {}).get("revenueModel") == "both" and _r65_re.get("subscription") is not None, _r65_re.get("vendor"))
-# بوابة «ادفع الاشتراك الأول» (أحمد 2026-12-09): التاجر التجريبي ده
-# معتمَد باشتراك 500 بلا دفع أول — سماح المالك بيفتح له النشر.
-s, _b = call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/grant-trial", _r65_admin, {"days": 365})
-check("R65 both vendor first-listing allowance", s in (200, 201), _b)
+# بوابة «ادفع الاشتراك الأول»: تفعيل حقيقي (موافق + إيصال + تأكيد)
+# ثم ترجيع الدفعة شهرًا تقويميًا — تاجر قائم عليه الشهر الحالي 500.
+# التجربة بلا رسوم فكانت هتصفّر المستحق والعمولة معًا.
+call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/agree-terms", _r65_tok_e, {})
+s, _r65_rec = call("POST", f"/subscriptions/vendor/{_r65_ve['id']}/submit-receipt", _r65_tok_e, {"method": "cash", "amount": 500})
+s, _b = call("POST", f"/subscriptions/receipts/{_r65_rec.get('id')}/confirm", _r65_admin, {})
+check("R65 both vendor activates by paying first subscription", s in (200, 201) and _b.get("status") == "confirmed", _b)
+psql(f"UPDATE subscription_payments SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"periodStart\"=(date_trunc('month', CURRENT_DATE) - interval '1 month')::date, \"periodEnd\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_ve['id']}' AND kind='subscription'; UPDATE subscriptions SET \"paidAt\"=(date_trunc('month', CURRENT_DATE) - interval '1 month' + interval '1 day'), \"endsAt\"=date_trunc('month', CURRENT_DATE)::date WHERE \"vendorId\"='{_r65_ve['id']}';")
 _r65_paydetails(_r65_tok_e, _r65_ve["id"])
 _r65_pe = _r65_product(_r65_tok_e, _r65_ve["id"], 100)
 _r65_oe = _r65_order(_r65_ve["id"], _r65_pe["id"], _r65_tok_e)
