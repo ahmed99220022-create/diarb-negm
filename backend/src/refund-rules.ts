@@ -158,7 +158,7 @@ export const REFUND_POLICY = [
 // (نقي بلا استيرادات بدوره): النصف لأعلى بعيدًا عن الصفر كما
 // في SQL، فلا يختلف مبلغ استرداد بقرش بين سطح وسطح.
 export { round2 } from './money';
-import { round2, commissionOf } from './money';
+import { round2, commissionOf, percentOf } from './money';
 
 /** Hours from `now` until the appointment. Null when the appointment
  *  cannot be parsed (caller treats it as 0 — no refund — never as full). */
@@ -306,7 +306,7 @@ export function computeBookingRefund(input: ComputeBookingRefundInput, bands: Re
     const bal = round2(input.hallDeposit ? input.hallDeposit.balancePaid : paid - dep);
     const fullH = input.depositBands?.fullBeforeHours ?? 7 * 24;
     const halfH = input.depositBands?.halfBeforeHours ?? 3 * 24;
-    const depRefund = h > fullH ? dep : h > halfH ? round2(dep * 0.5) : 0;
+    const depRefund = h > fullH ? dep : h > halfH ? percentOf(dep, 50) : 0;
     const balRefund = h > bands.generalFullHours ? bal : 0;
     const amount = round2(depRefund + balRefund);
     const rule: RefundRuleKey = h > fullH ? 'hall_full_7d' : h > halfH ? 'hall_deposit_half_3d' : h > bands.generalFullHours ? 'hall_balance_only' : 'hall_none';

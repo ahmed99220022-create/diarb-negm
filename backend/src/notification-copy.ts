@@ -20,6 +20,9 @@
  * وخصوصية نص الـpush على قفل الشاشة (تُرفع للمنسق).
  */
 
+import { round2, parsePiastersStrict } from './money';
+import type { MoneyInput } from './money';
+
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const SAFE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
 
@@ -142,9 +145,10 @@ export function suspensionReasonAr(reason: string | null | undefined): string {
 
 /** مبلغ موحّد: 250.00 -> «250 جنيه»، 250.50 -> «250.5 جنيه». */
 export function moneyValueAr(value: unknown): string {
-  const n = Number(value);
-  if (!Number.isFinite(n)) return 'غير محدد';
-  const rounded = Math.round(n * 100) / 100;
+  // exact decimal (ultimate-money): 1.005 -> «1.01» لا «1» كما كان
+  // Math.round(n * 100) / 100 في float؛ الفاسد يبقى «غير محدد».
+  if (parsePiastersStrict(value as MoneyInput) === null) return 'غير محدد';
+  const rounded = round2(value as MoneyInput);
   return Number.isInteger(rounded) ? String(rounded) : String(rounded).replace(/0+$/, '').replace(/\.$/, '');
 }
 export function moneyAr(value: unknown): string {

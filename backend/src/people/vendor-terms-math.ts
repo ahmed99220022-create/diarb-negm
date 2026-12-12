@@ -11,7 +11,7 @@
 // وفترة التجربة صف kind='trial' بمبلغ/عمولة صفر فلا تستحق شيئًا.
 import { monthBoundsOf } from '../calendar';
 import { subscriptionAccrues, commissionAccrues } from '../commission';
-import { round2 } from '../money';
+import { round2, sumMoney, subMoney, compareMoney } from '../money';
 
 export type VendorTermsKind = 'terms' | 'trial';
 
@@ -176,10 +176,10 @@ export function commissionStatementAmountForPeriod(args: {
   commissionPaidTotal: number;
   openStatementRemaining: number;
 }): number {
-  return Math.max(0, round2(
-    Number(args.accruedThroughPeriod || 0)
-    - Number(args.commissionPaidTotal || 0)
-    - Number(args.openStatementRemaining || 0),
+  // طرح exact بالقروش (ultimate-money) لا float ثم تقريب.
+  return Math.max(0, subMoney(
+    subMoney(args.accruedThroughPeriod || 0, args.commissionPaidTotal || 0),
+    args.openStatementRemaining || 0,
   ));
 }
 
@@ -214,20 +214,19 @@ export function reconcileOpenStatements(
       status: s.status,
     }))
     .sort((a, b) => a.period.localeCompare(b.period));
-  let remaining = round2(rows.reduce(
-    (sum, s) => sum + Math.max(0, s.amount - s.paidAmount), 0));
-  let excess = round2(remaining - Math.max(0, round2(Number(owedTotal) || 0)));
-  if (excess <= 0.009) return [];
+  const remaining = sumMoney(rows.map((s) => Math.max(0, subMoney(s.amount, s.paidAmount))));
+  let excess = subMoney(remaining, Math.max(0, round2(Number(owedTotal) || 0)));
+  if (compareMoney(excess, 0) <= 0) return [];
   const changed: { id: string; amount: number; paidAmount: number; status: string }[] = [];
-  for (let i = rows.length - 1; i >= 0 && excess > 0.009; i--) {
+  for (let i = rows.length - 1; i >= 0 && compareMoney(excess, 0) > 0; i--) {
     const s = rows[i];
-    const due = round2(s.amount - s.paidAmount);
+    const due = subMoney(s.amount, s.paidAmount);
     if (due <= 0) continue;
     const cut = Math.min(due, excess);
-    s.amount = round2(s.amount - cut);
-    excess = round2(excess - cut);
-    s.status = s.amount <= s.paidAmount + 0.009 ? 'paid'
-      : s.paidAmount > 0.009 ? 'partial' : 'pending';
+    s.amount = subMoney(s.amount, cut);
+    excess = subMoney(excess, cut);
+    s.status = compareMoney(s.amount, s.paidAmount) <= 0 ? 'paid'
+      : compareMoney(s.paidAmount, 0) > 0 ? 'partial' : 'pending';
     changed.push({ id: s.id, amount: s.amount, paidAmount: s.paidAmount, status: s.status });
   }
   return changed;

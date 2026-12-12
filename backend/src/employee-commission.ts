@@ -20,7 +20,7 @@
 // - المبلغ المحسوب هو total الطلب (مال التاجر فقط — رسوم التوصيل
 //   كاش للمندوب ولا تدخل).
 import { isSoldOrderStatus, round2, orderMoney } from './finance/finance-buckets';
-import { commissionOf } from './money';
+import { commissionOf, addMoney, subMoney, sumMoney } from './money';
 
 /** سجل نسبة: النسبة + تاريخ سريانها. */
 export interface CommissionRateRow {
@@ -116,12 +116,12 @@ export function computeEmployeeCommission(
     if (isSoldOrderStatus(o.status)) {
       const rate = rateAt(rates, o.createdAt);
       v.executedCount += 1;
-      v.executedTotal = round2(v.executedTotal + total);
-      v.commission = round2(v.commission + commissionOf(total, rate));
+      v.executedTotal = addMoney(v.executedTotal, total);
+      v.commission = addMoney(v.commission, commissionOf(total, rate));
       noteRate(v, rate);
     } else if ((PENDING_ORDER_STATUSES as readonly string[]).includes(o.status)) {
       v.pendingCount += 1;
-      v.pendingTotal = round2(v.pendingTotal + total);
+      v.pendingTotal = addMoney(v.pendingTotal, total);
     }
     // الملغي (cancelled) لا يُحسب في أي عمود.
   }
@@ -130,17 +130,17 @@ export function computeEmployeeCommission(
     const amount = round2(Number(r.amount) || 0);
     const rate = rateAt(rates, r.at);
     v.refundedCount += 1;
-    v.refundedTotal = round2(v.refundedTotal + amount);
-    v.commission = round2(v.commission - commissionOf(amount, rate));
+    v.refundedTotal = addMoney(v.refundedTotal, amount);
+    v.commission = subMoney(v.commission, commissionOf(amount, rate));
     noteRate(v, rate);
   }
   const perVendor = [...byVendor.values()].map((v) => ({
     ...v,
-    net: Math.max(0, round2(v.executedTotal - v.refundedTotal)),
+    net: Math.max(0, subMoney(v.executedTotal, v.refundedTotal)),
     commission: Math.max(0, round2(v.commission)),
   }));
   const sum = (k: 'executedCount' | 'executedTotal' | 'pendingCount' | 'pendingTotal' | 'refundedCount' | 'refundedTotal' | 'net' | 'commission') =>
-    round2(perVendor.reduce((a, v) => a + (v[k] as number), 0));
+    sumMoney(perVendor.map((v) => v[k] as number));
   const ratesUsed = [...new Set(perVendor.flatMap((v) => v.ratesUsed))].sort((a, b) => a - b);
   return {
     executedCount: sum('executedCount'),

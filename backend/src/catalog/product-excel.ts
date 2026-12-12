@@ -24,6 +24,7 @@ import {
   PRODUCT_DESCRIPTION_MAX, PRODUCT_NAME_MAX, QuantityType, MAX_QUANTITY,
 } from '../product-quantity';
 import { isSafeProductImageUrl } from '../product-contract';
+import { round2 } from '../money';
 
 export const PRODUCT_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const PRODUCT_IMPORT_MAX_ROWS = 500;
@@ -533,7 +534,7 @@ export function validateProductImport(
     const price = parseArNumber(priceRaw);
     if (!priceRaw) errs.push('السعر فاضي — اكتب سعر المنتج بالجنيه.');
     else if (price === null) errs.push(`السعر «${priceRaw}» مش رقم مفهوم — اكتبه أرقام بس زي 150 أو 150.50.`);
-    else if (Math.round(price * 100) / 100 <= 0) errs.push('السعر لازم يكون أكبر من صفر.');
+    else if (round2(price) <= 0) errs.push('السعر لازم يكون أكبر من صفر.');
     else if (price > 99999999.99) errs.push('السعر كبير أوي — راجع الرقم.');
 
     let oldPrice: number | null = null;
@@ -543,7 +544,7 @@ export function validateProductImport(
       if (parsed === null) errs.push(`السعر قبل الخصم «${oldRaw}» مش رقم مفهوم.`);
       else if (price !== null && parsed <= price) errs.push('السعر قبل الخصم لازم يكون أكبر من السعر الحالي — أو سيبه فاضي لو مفيش خصم.');
       else if (parsed > 99999999.99) errs.push('السعر قبل الخصم كبير أوي — راجع الرقم.');
-      else oldPrice = Math.round(parsed * 100) / 100;
+      else oldPrice = round2(parsed);
     }
 
     const description = cell(cells, 'description');
@@ -635,7 +636,7 @@ export function validateProductImport(
       valid.push({
         row,
         data: {
-          nameAr, price: Math.round((price as number) * 100) / 100, oldPrice,
+          nameAr, price: round2(price as number), oldPrice,
           description, quantityType: kind === 'service' ? 'open' : quantityType,
           stock, unit, imageUrl,
           sizes: sizes?.length ? sizes : null, kind, isAvailable,

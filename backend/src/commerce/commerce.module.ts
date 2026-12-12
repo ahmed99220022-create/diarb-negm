@@ -86,6 +86,7 @@ import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/up
 // Fix round 2 (D7) — server-side coupons: discount validated +
 // computed here at order creation, never trusted from the client.
 import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons/coupons.module';
+import { markupWholeEgp } from '../money';
 // قرار منتج 3 (Subs F3) — لقطة شروط عمولة التاجر وقت إنشاء الطلب.
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
@@ -791,7 +792,9 @@ export function hallPriceFor(
   const seasonalPrice = seasonal[season][timeOfDay];
   const basePrice = seasonalPrice != null ? Number(seasonalPrice) : Number(timeOfDay === 'day' ? p.dayPrice : p.nightPrice);
   const premium = Number(p.thursdayPremiumPercent ?? 20);
-  const price = thursday ? Math.round(basePrice * (1 + premium / 100)) : basePrice;
+  // exact (ultimate-money): 50 عند +15% = 57.5 → 58؛ كان
+  // Math.round(50 * 1.15) في float يعطي 57 (جنيه ناقص).
+  const price = thursday ? markupWholeEgp(basePrice, premium) : basePrice;
   return { price, basePrice, season, isThursday: thursday, thursdayPremiumPercent: premium };
 }
 /** Fix round 15 (R-24): the fallback matrix for a hall whose owner

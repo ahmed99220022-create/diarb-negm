@@ -19,7 +19,7 @@
 //    سالبة بعكس عمولة الجزء المسترد).
 
 /** حُزم التقرير: مباع / معلّق / مسترد / ملغي. */
-import { round2, commissionOf } from '../money';
+import { round2, commissionOf, sumMoney, subMoney } from '../money';
 
 export { round2, commissionOf };
 
@@ -382,8 +382,9 @@ export const PROFIT_FORMULA = 'commission + subscription + adRevenue - costs - e
 // − عمولة موظفين = الربح. المدفوع/المسترد أموال تجار — عرض وتصالح
 // فقط، لا إيراد ولا مصروف منصة.
 export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBucket[] }): FinanceTotals {
+  // جمع exact بالقروش (ultimate-money): مجموع آلاف السطور لا ينزلق.
   const sum = (pick: (l: LineMoney) => number) =>
-    round2(input.lines.reduce((s, l) => s + pick(l), 0));
+    sumMoney(input.lines.map(pick));
   const soldCount = input.buckets.filter((b) => b === 'sold').length;
   const pendingCount = input.buckets.filter((b) => b === 'pending').length;
   const refundedCount = input.buckets.filter((b) => b === 'refunded').length;
@@ -409,9 +410,9 @@ export function computeTotals(input: FinanceTotalsInput & { buckets: FinanceBuck
     employeeCommission,
     subscription,
     adRevenue,
-    platformRevenue: round2(commission + subscription + adRevenue),
+    platformRevenue: sumMoney([commission, subscription, adRevenue]),
     costs,
-    profit: round2(commission + subscription + adRevenue - costs - employeeCommission),
+    profit: subMoney(sumMoney([commission, subscription, adRevenue]), sumMoney([costs, employeeCommission])),
     profitFormula: PROFIT_FORMULA,
     paidOnline: sum((l) => l.paidOnline ?? 0),
     paidCash: sum((l) => l.paidCash ?? 0),
@@ -455,7 +456,7 @@ export function bookingPaymentParts(b: {
   // الباقي (كاش عند الحضور أو أونلاين عند الحضور): بتاريخ دفعه
   // الفعلي balancePaidAt؛ وكله-كاش دفعة واحدة بيوصل هنا برضه
   // (online = 0 فالباقي = الإجمالي).
-  const rest = round2(totalPaid - online);
+  const rest = subMoney(totalPaid, online);
   if (rest > 0) {
     parts.push({ amount: rest, at: b.balancePaidAt ?? b.paidAt ?? null });
   }
