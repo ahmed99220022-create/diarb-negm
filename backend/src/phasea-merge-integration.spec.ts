@@ -81,7 +81,7 @@ describe('حدود الطول في إنشاء/تعديل المنتج الواح
   });
 });
 
-describe('بيانات دفع المالك: للمعلن والمشترك، لا لغيرهم', () => {
+describe('بيانات دفع المالك: لمن سيدفع فعلًا بس (تدقيق أمني 2026-12-12)', () => {
   function makePeople(user: any, roleRow?: any) {
     const ds: any = {
       getRepository: (entity: any) => ({
@@ -106,13 +106,23 @@ describe('بيانات دفع المالك: للمعلن والمشترك، لا
     const svc: any = Object.create(PeopleService.prototype);
     svc.appConfig = appConfig;
     svc.ds = ds;
+    svc.vendors = { findOne: async () => null };
+    svc.team = { find: async () => [] };
+    svc.users = { findOne: async () => user };
     void args;
     return svc as PeopleService;
   }
-  it('عميل مسجل (ads.create) يقرأ بيانات الدفع لنموذج الإعلان', async () => {
+  it('عميل مسجل عادي (ads.create عند الكل) لا يقرأ بيانات دفع المالك', async () => {
     const svc = makePeople({ id: 'u1', role: 'customer', status: 'active' });
+    await expect(svc.getOwnerPaymentDetailsFor(
+      { id: 'u1', role: 'customer' } as any,
+    )).rejects.toMatchObject({ status: 403 });
+  });
+  it('صاحب نشاط يقرأ بيانات الدفع لدفع اشتراكه', async () => {
+    const svc: any = makePeople({ id: 'u1', role: 'vendor', status: 'active' });
+    svc.vendors = { findOne: async () => ({ id: 'v1', ownerId: 'u1' }) };
     const out = await svc.getOwnerPaymentDetailsFor(
-      { id: 'u1', role: 'customer' } as any);
+      { id: 'u1', role: 'vendor' } as any);
     expect(out.configured).toBe(true);
     expect(out.instapay).toBe('owner@instapay');
   });

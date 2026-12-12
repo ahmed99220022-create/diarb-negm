@@ -9,7 +9,7 @@ import {
   UseGuards, ValidationPipe, HttpException, HttpStatus, Optional,} from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, IsNull, Not } from 'typeorm';
+import { Repository, IsNull, Not, LessThan } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
@@ -165,6 +165,8 @@ export class ImpersonateDto {
 
 @Injectable()
 export class AuthService {
+  // Hash ثابت لمقارنة توقيت وهمية عند غياب الحساب (منع تعداد بالتوقيت).
+  private static readonly DUMMY_HASH = bcrypt.hashSync('dn-dummy-timing-guard', 10);
   constructor(
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(OtpCode) private otps: Repository<OtpCode>,
@@ -245,15 +247,21 @@ export class AuthService {
     };
   }
 
-  private async token(u: User) {
+  private async token(u: User, imp?: { impersonatedBy: string }) {
     const b = await this.sessionBinding(u.id);
+    // تدقيق أمني 2026-12-12 — توكن الانتحال كان توكن جلسة كامل بلا
+    // انتهاء: لو اتسرّب يفضل حساب الموظف مفتوحًا للأبد. دلوقتي
+    // موسوم imp + من انتحل، وينتهي بعد 30 دقيقة، والحارس يمنعه من
+    // إجراءات الحساب الحساسة (تغيير كلمة المرور/الخروج/تعديل
+    // البيانات/ربط أجهزة إشعارات/انتحال آخر) — شغل الموظف نفسه بس.
     return this.jwt.sign({
       sub: u.id, phone: u.phone ?? null, role: u.role,
       // R56 (NEW-3): token version — the guard rejects this token once
       // POST /auth/logout bumps the user's live version.
       tv: u.tokenVersion ?? 0,
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
-    });
+      ...(imp ? { imp: true, impBy: imp.impersonatedBy } : {}),
+    }, imp ? { expiresIn: 30 * 60 } : {});
   }
   private async authPayload(
     u: User,
@@ -267,7 +275,8 @@ export class AuthService {
     await this.logLogin(u, b, method, extra);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
-      fullName: u.fullName, role: u.role, token: await this.token(u),
+      fullName: u.fullName, role: u.role,
+      token: await this.token(u, extra.impersonatedBy ? { impersonatedBy: extra.impersonatedBy } : undefined),
       gender: u.gender ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       ...b,
@@ -301,7 +310,11 @@ export class AuthService {
       console.error('[audit-login] failed:', (e as Error).message);
     }
   }
-  private makeCode() { return String(Math.floor(100000 + Math.random() * 900000)); }
+  private makeCode() {
+    // تدقيق أمني 2026-12-12: Math.random قابل للتنبؤ — كود التفعيل
+    // لازم من مولّد تشفيري.
+    return String(crypto.randomInt(100000, 1000000));
+  }
 
   /** R35 (S11-D-11) — login attempt limiting. Failed logins are counted
    *  per identifier (phone / email / employee id) in a 15-minute window;
@@ -351,6 +364,22 @@ export class AuthService {
    *  verifyEmail). */
   private assertOtpAttempts(otp: OtpCode) {
     if (otp.attempts >= 5) {
+      throw new BadRequestException('محاولات خاطئة كثيرة — اطلب كودًا جديدًا');
+    }
+  }
+
+  /** تدقيق أمني 2026-12-12 — حجز محاولة التخمين ذرّيًا قبل المقارنة:
+   *  كان الفحص (attempts>=5) ثم الزيادة بعد bcrypt بقراءة-تعديل-حفظ،
+   *  فعشرات التخمينات المتزامنة تعدي الفحص كله قبل ما أي زيادة
+   *  تتسجل. دلوقتي UPDATE مشروط واحد (attempts<5 وغير مستخدم)
+   *  بيحجز الخانة: 5 محاولات بس بتتقارن فعلًا مهما كان التزامن. */
+  private async reserveOtpAttempt(otp: OtpCode): Promise<void> {
+    this.assertOtpAttempts(otp);
+    const r = await this.otps.update(
+      { id: otp.id, usedAt: IsNull(), attempts: LessThan(5) },
+      { attempts: () => '"attempts" + 1' },
+    );
+    if ((r.affected ?? 0) !== 1) {
       throw new BadRequestException('محاولات خاطئة كثيرة — اطلب كودًا جديدًا');
     }
   }
@@ -425,7 +454,9 @@ export class AuthService {
     const key = `phone:${phone}`;
     this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { phone } });
-    if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+    // مقارنة وهمية لغير الموجود: زمن الرد ما يفضحش وجود الحساب.
+    const ok = await bcrypt.compare(dto.password, u?.passwordHash ?? AuthService.DUMMY_HASH);
+    if (!u || !ok) {
       throw new UnauthorizedException('رقم الموبايل أو كلمة المرور غير صحيحة');
     }
     // R35 (S11-D-01): mirror loginEmail — a phone login is rejected
@@ -528,9 +559,40 @@ export class AuthService {
     }
   }
 
+  /** تدقيق أمني 2026-12-12 — إغراق صندوق بريد واحد بصيغ plus/dot:
+   *  victim+1@ وvictim+2@ حسابات مختلفة لكن نفس الصندوق، فحدّ
+   *  الدقيقة لكل عنوان ما كانش بيوقف الإغراق. المفتاح هنا الصندوق
+   *  الفعلي: بلا +tag، ونقاط Gmail بتتشال وgooglemail تتطبع. */
+  private canonicalInbox(email: string): string {
+    const [localRaw, domainRaw = ''] = email.trim().toLowerCase().split('@');
+    let local = localRaw.split('+')[0];
+    let domain = domainRaw;
+    if (domain === 'gmail.com' || domain === 'googlemail.com') {
+      local = local.replace(/\./g, '');
+      domain = 'gmail.com';
+    }
+    return `${local}@${domain}`;
+  }
+  private inboxCodeSends = new Map<string, number[]>();
+  private assertInboxFloodCap(email: string) {
+    const key = this.canonicalInbox(email);
+    const now = Date.now();
+    const hits = (this.inboxCodeSends.get(key) ?? []).filter((t) => now - t < 60 * 60 * 1000);
+    // كود واحد في الدقيقة و5 في الساعة لنفس الصندوق مهما اختلفت الصيغة.
+    if (hits.length && now - hits[hits.length - 1] < AuthService.RESEND_COOLDOWN_MS) {
+      throw new HttpException('انتظر دقيقة قبل طلب كود جديد', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    if (hits.length >= 5) {
+      throw new HttpException('طلبت أكواد كتير — حاول مرة أخرى بعد ساعة', HttpStatus.TOO_MANY_REQUESTS);
+    }
+    hits.push(now);
+    this.inboxCodeSends.set(key, hits);
+  }
+
   private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
     return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
       await this.assertResendCooldown(email, purpose);
+      this.assertInboxFloodCap(email);
       const code = this.makeCode();
       // R51: save the new code row FIRST, then send. The old code
       // invalidated every prior code BEFORE sending — so a failed or
@@ -650,10 +712,19 @@ export class AuthService {
   }
 
   async resendEmailCode(email: string) {
-    const u = await this.users.findOne({ where: { email: email.trim().toLowerCase() } });
-    if (!u) throw new BadRequestException('البريد الإلكتروني غير مسجّل');
-    if (u.emailVerified) throw new BadRequestException('البريد الإلكتروني مفعّل بالفعل');
-    return this.issueEmailCode(u.email!, 'activation', u.fullName);  }
+    // تدقيق أمني 2026-12-12 — تعداد البريد: الرد كان بيفرّق بين
+    // «غير مسجّل» و«مفعّل بالفعل» ونجاح، فأي حد يقدر يفحص وجود أي
+    // إيميل على المنصة. دلوقتي رد واحد عام دايمًا؛ الكود بيتبعت
+    // فعلًا بس لو الحساب موجود ولسه مش مفعّل. حدّ الإغراق للصندوق
+    // بيتنفذ على الكل بنفس الشكل (429 موحّد) فما يبقاش هو الفارق.
+    const em = email.trim().toLowerCase();
+    const u = await this.users.findOne({ where: { email: em } });
+    if (u && !u.emailVerified) {
+      return this.issueEmailCode(u.email!, 'activation', u.fullName);
+    }
+    this.assertInboxFloodCap(em);
+    return { email: em, purpose: 'activation', sent: true };
+  }
 
   async verifyEmail(email: string, code: string) {
     const em = email.trim().toLowerCase();
@@ -664,9 +735,8 @@ export class AuthService {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     // R35 (D-67): 5 wrong guesses kill the code — request a new one.
-    this.assertOtpAttempts(otp);
+    await this.reserveOtpAttempt(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
-      otp.attempts += 1; await this.otps.save(otp);
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
     // R35 (D8): claim the code ATOMICALLY — two parallel verifies for
@@ -700,7 +770,8 @@ export class AuthService {
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
     const u = await this.users.findOne({ where: { email } });
-    if (!u || !(await bcrypt.compare(dto.password, u.passwordHash))) {
+    const ok = await bcrypt.compare(dto.password, u?.passwordHash ?? AuthService.DUMMY_HASH);
+    if (!u || !ok) {
       throw new UnauthorizedException('البريد الإلكتروني أو كلمة المرور غير صحيحة');
     }
     // Unified login: an ACTIVE employee record vouches for the account
@@ -925,9 +996,8 @@ export class AuthService {
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
-    this.assertOtpAttempts(otp);
+    await this.reserveOtpAttempt(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
-      otp.attempts += 1; await this.otps.save(otp);
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
@@ -951,11 +1021,14 @@ export class AuthService {
    *  (register() is the only other issuer, and it 400s on a known
    *  phone). Mirrors resendEmailCode. */
   async resendPhoneCode(phone: string) {
+    // نفس منع التعداد بتاع الإيميل: رد عام واحد، والإصدار الفعلي
+    // للحساب الموجود غير الموثّق بس.
     const u = await this.users.findOne({ where: { phone } });
-    if (!u) throw new BadRequestException('رقم الموبايل ده مش مسجّل');
-    if (u.phoneVerified || u.emailVerified) throw new BadRequestException('الحساب موثّق أصلًا');
-    await this.assertResendCooldown({ phone });
-    return this.issuePhoneCode(phone, 'activation');
+    if (u && !u.phoneVerified && !u.emailVerified) {
+      await this.assertResendCooldown({ phone });
+      return this.issuePhoneCode(phone, 'activation');
+    }
+    return { phone, purpose: 'activation', devOnly: false, codeSent: false };
   }
 
   async verifyOtp(phone: string, code: string, purpose = 'login') {
@@ -965,9 +1038,8 @@ export class AuthService {
     if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
       throw new BadRequestException('كود التحقق غير صحيح أو انتهت صلاحيته — اطلب كود جديد');
     }
-    this.assertOtpAttempts(otp);
+    await this.reserveOtpAttempt(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
-      otp.attempts += 1; await this.otps.save(otp);
       throw new BadRequestException('كود التحقق غير صحيح — راجع الكود وحاول مرة أخرى');
     }
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).

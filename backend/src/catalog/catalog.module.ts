@@ -377,7 +377,7 @@ export function normalizeSizes(input: unknown): string[] | null {
  *  header): `paymentDetails` is always `{}` here and `paymentMethods`
  *  carries the available method names. Callers that may see full
  *  values pass `full: true` to enrichVendor instead. */
-function publicVendor(v: Vendor, phoneVisible = false) {
+export function publicVendor(v: Vendor, phoneVisible = false) {
   // The `{ ...v }` spread would carry the `commissionPercent` COLUMN
   // with it — strip it explicitly: it is subscription money, full-read
   // only (enrichVendor adds it back when `full` is true). Same for
@@ -389,8 +389,18 @@ function publicVendor(v: Vendor, phoneVisible = false) {
   // أحمد 2026-12-09 (3 تعديلات — أرقام للمسجلين بس): رقم التواصل
   // `phone` لا يظهر للضيف أبدًا — null + phoneVisible: false؛ أي
   // مسجَّل (requester موجود) يشوف الرقم زي قبل كده.
-  const { commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs, phone: _ph, ...rest } = v as Vendor & { commissionPercent?: unknown; enabledPaymentMethods?: unknown; wrongfulRejectStrikes?: unknown; phone?: unknown };
-  void _cp; void _epm; void _wrs; void _ph;
+  // تدقيق أمني 2026-12-12 — حقول داخلية كانت بتتسرب مع الـspread
+  // لأي قارئ (ضيف/عميل): سبب التجميد ومين جمّد ووقته، الشروط
+  // المعلقة بمبالغها، وقت الموافقة على الشروط، الموظف الجالب
+  // (عمولته)، وعلم أول نشر القديم. دي شؤون مالك/تاجر بس.
+  const {
+    commissionPercent: _cp, enabledPaymentMethods: _epm, wrongfulRejectStrikes: _wrs,
+    phone: _ph, frozenAt: _fa, frozenById: _fb, freezeReason: _fr,
+    pendingTerms: _pt, termsAgreedAt: _ta, recruitedByEmployeeId: _rb,
+    firstListingAllowed: _fl, ...rest
+  } = v as Vendor & Record<string, unknown>;
+  void _cp; void _epm; void _wrs; void _ph; void _fa; void _fb; void _fr;
+  void _pt; void _ta; void _rb; void _fl;
   return { ...rest, phone: phoneVisible ? v.phone : null, phoneVisible, paymentDetails: {}, paymentMethods: availablePaymentMethods(v.paymentDetails, v.enabledPaymentMethods) };
 }
 /** Fix round 10 (W20-B3): does a PaymentDetails object carry ANY real
@@ -564,6 +574,12 @@ async function enrichVendor(
   // platform owner do (their reads keep the column via the spread).
   if (full && !namesVisible) {
     delete (base as any).wrongfulRejectStrikes;
+    // نفس الحقول الداخلية بتاعة publicVendor: العميل الحي يشوف
+    // أرقام الدفع اللي هيحوّل عليها بس، لا شؤون التاجر مع المنصة.
+    for (const k of ['frozenAt', 'frozenById', 'freezeReason', 'termsAgreedAt',
+      'recruitedByEmployeeId', 'firstListingAllowed']) {
+      delete (base as any)[k];
+    }
   }
   // S4b (N5) — commissionPercent is a real COLUMN, so the `{ ...v }`
   // spread above carries it: delete it from the base when the money
@@ -619,7 +635,7 @@ async function enrichVendor(
     activationState: (v as Vendor).activationState ?? 'active',
     trialEndsAt: (v as Vendor).trialEndsAt ? String((v as Vendor).trialEndsAt).slice(0, 10) : null,
     trialDays: (v as Vendor).trialDays ?? null,
-    pendingTerms: full ? normalizePendingTerms((v as Vendor).pendingTerms) : undefined,
+    pendingTerms: full && moneyVisible ? normalizePendingTerms((v as Vendor).pendingTerms) : undefined,
     // Zone-to-zone (2026-12-08) — location completeness + directions:
     // the vendor's registered place (GPS pin + area) is the delivery-
     // fee origin and the customer's directions target. `false` for

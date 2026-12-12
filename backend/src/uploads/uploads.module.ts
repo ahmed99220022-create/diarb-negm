@@ -31,11 +31,16 @@
 // the caller stores in the entity's imageUrl column exactly like the
 // base64 data URL it replaces.
 import {
-  Module, Injectable, Controller, Post, Body, UseGuards, UseInterceptors,
+  Module, Injectable, Controller, Post, Get, Body, UseGuards, UseInterceptors,
   UploadedFile, BadRequestException, ServiceUnavailableException,
   BadGatewayException, Inject, Optional, Catch, ArgumentsHost,
-  ExceptionFilter, HttpException, UseFilters, Logger,
+  ExceptionFilter, HttpException, UseFilters, Logger, Param, Query, Res,
+  ForbiddenException, NotFoundException, NestInterceptor, ExecutionContext,
+  CallHandler,
 } from '@nestjs/common';
+import { APP_INTERCEPTOR } from '@nestjs/core';
+import { Observable, map } from 'rxjs';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsIn } from 'class-validator';
 import { randomUUID } from 'crypto';
@@ -49,6 +54,90 @@ export const STORAGE_FETCH_TOKEN = 'R55_STORAGE_FETCH';
 export type StorageFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 export const PHOTO_BUCKET = 'photos';
+/** تدقيق أمني 2026-12-12 — الروشتات وصور الإيصالات بيانات حساسة
+ *  (صحية/مالية) وكانت تُرفع لنفس الدلو العام: أي حد معاه الرابط
+ *  يفتحها للأبد بلا تسجيل دخول. دلوقتي ليها دلو خاص (public:false)
+ *  والقيمة المخزنة رابط كائن غير عام؛ العرض بيتم برابط موقّع قصير
+ *  العمر (ساعة) بيولّده الخادم لحظة القراءة (PrivatePhotoInterceptor)
+ *  وبيقدّمه بروكسي الخادم نفسه — الرابط المسرب يموت بعد ساعة. */
+export const PRIVATE_PHOTO_BUCKET = 'photos-private';
+export const SENSITIVE_PHOTO_KINDS = ['rx', 'receipt'] as const;
+export function isSensitivePhotoKind(kind: string): boolean {
+  return (SENSITIVE_PHOTO_KINDS as readonly string[]).includes(kind);
+}
+
+/** فحص محتوى فعلي (magic bytes) — نوع الملف المعلن من العميل كان
+ *  هو الفحص الوحيد، فأي ملف (HTML/SVG/سكربت) بيتلبس image/jpeg
+ *  ويتخزن ويتقدم من الدلو العام. النوع الحقيقي من البايتات الأولى
+ *  بس، ولازم يطابق المعلن. */
+export function sniffImageType(buf: Buffer): string | null {
+  if (!buf || buf.length < 3) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return 'image/png';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+const SIGNED_TTL_MS = 60 * 60 * 1000;
+function signingSecret(): string | null {
+  return process.env.JWT_SECRET?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || null;
+}
+export function signPrivatePhoto(bucket: string, path: string, exp: number): string | null {
+  const secret = signingSecret();
+  if (!secret) return null;
+  return createHmac('sha256', secret).update(`${bucket}/${path}.${exp}`).digest('hex');
+}
+export function verifyPrivatePhoto(bucket: string, path: string, exp: number, sig: string): boolean {
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+  const expected = signPrivatePhoto(bucket, path, exp);
+  if (!expected || !sig || sig.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
+/** رابط حسّاس مخزّن (دلو خاص جديد، أو دلو عام قديم قبل الإصلاح)
+ *  → رابط بروكسي موقّع قصير العمر. غير الحساس يفضل زي ما هو. */
+const SENSITIVE_URL_RE = /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt)\/[^\s"'<>?#]+)/g;
+export function rewriteSensitivePhotoUrls(value: unknown, baseUrl: string): unknown {
+  if (typeof value === 'string') {
+    if (!value.includes('/storage/v1/object/')) return value;
+    return value.replace(SENSITIVE_URL_RE, (_m, bucket: string, path: string) => {
+      const exp = Date.now() + SIGNED_TTL_MS;
+      const sig = signPrivatePhoto(bucket, path, exp);
+      if (!sig || !baseUrl) return _m;
+      return `${baseUrl}/uploads/private/${path}?b=${bucket}&exp=${exp}&sig=${sig}`;
+    });
+  }
+  if (Array.isArray(value)) return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl));
+  if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = rewriteSensitivePhotoUrls(v, baseUrl);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** يوقّع روابط الصور الحساسة في كل رد JSON لحظة القراءة — القيمة
+ *  المخزنة في قاعدة البيانات بلا توقيع وبلا صلاحية عامة. رد الرفع
+ *  نفسه مستثنى: العميل بيخزّن القيمة اللي رجعت له، فلازم ترجع
+ *  بصورتها المخزنة لا برابط موقّع هيموت بعد ساعة. */
+@Injectable()
+export class PrivatePhotoInterceptor implements NestInterceptor {
+  intercept(ctx: ExecutionContext, next: CallHandler): Observable<unknown> {
+    const req = ctx.switchToHttp().getRequest();
+    const path = String(req?.path ?? req?.url ?? '').split('?')[0];
+    if (String(req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
+      return next.handle();
+    }
+    const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim();
+    const host = String(req?.headers?.host ?? '').trim();
+    const baseUrl = host ? `${proto}://${host}` : '';
+    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl)));
+  }
+}
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'rx', 'avatar', 'receipt'] as const;
 export type PhotoKind = (typeof PHOTO_KINDS)[number];
@@ -182,7 +271,7 @@ export class MulterErrorFilter implements ExceptionFilter {
  *  رابط خارجي) يعطي null — الصورة ليست في الدلو فلا تُحذف. */
 export function extractStoragePath(url: string | null | undefined): string | null {
   if (!url || typeof url !== 'string') return null;
-  const m = url.match(/\/storage\/v1\/object\/(?:public\/)?photos\/(.+)$/);
+  const m = url.match(/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(.+)$/);
   if (!m) return null;
   const path = m[1].split('?')[0].split('#')[0].replace(/^\/+/, '');
   if (!path || path.includes('..')) return null;
@@ -257,10 +346,10 @@ export class UploadsService {
    *  the branch MUST be decided on the body, or the first upload of a
    *  fresh project 502s with a valid key. A literal HTTP 404 is still
    *  accepted as "missing" (defence for any future renderer change). */
-  async ensureBucket(): Promise<void> {
+  async ensureBucket(bucket: string = PHOTO_BUCKET, isPublic: boolean = true): Promise<void> {
     const cfg = this.requireConfigured();
     const fetchFn = this.fetchImpl();
-    const get = await fetchFn(`${cfg.url}/storage/v1/bucket/${PHOTO_BUCKET}`, {
+    const get = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       headers: this.storageHeaders(cfg),
     });
     if (get.ok) return;
@@ -276,7 +365,7 @@ export class UploadsService {
       method: 'POST',
       headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        id: PHOTO_BUCKET, name: PHOTO_BUCKET, public: true,
+        id: bucket, name: bucket, public: isPublic,
         file_size_limit: MAX_PHOTO_BYTES,
         allowed_mime_types: Object.keys(MIME_TO_EXT),
       }),
@@ -294,7 +383,8 @@ export class UploadsService {
   }
 
   async uploadPhoto(userId: string, file: UploadedPhotoFile, kind: PhotoKind) {
-    const cfg = this.requireConfigured();
+    // التحقق من النوع والمحتوى قبل فحص التهيئة: ملف متنكّر يُرفض
+    // 400 دايمًا، حتى لو التخزين مش مهيأ.
     if (!PHOTO_KINDS.includes(kind)) {
       throw new BadRequestException({ statusCode: 400, code: 'photo-bad-kind', message: 'نوع الصورة غير معروف' });
     }
@@ -308,16 +398,27 @@ export class UploadsService {
     if (!file.buffer || file.buffer.length === 0) {
       throw new BadRequestException({ statusCode: 400, code: 'photo-empty', message: 'ملف الصورة فاضي' });
     }
+    // المحتوى الفعلي لازم يكون صورة من الأنواع المقبولة ويطابق
+    // النوع المعلن — ملف متنكّر (HTML/SVG/غيره) يُرفض قبل التخزين.
+    if (sniffImageType(file.buffer) !== file.mimetype) {
+      throw new BadRequestException({
+        statusCode: 400, code: 'photo-bad-content',
+        message: 'محتوى الملف مش صورة JPEG أو PNG أو WebP صحيحة',
+      });
+    }
     if (file.size > MAX_PHOTO_BYTES || file.buffer.length > MAX_PHOTO_BYTES) {
       throw new BadRequestException({
         statusCode: 400, code: 'photo-too-large',
         message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
     }
+    const cfg = this.requireConfigured();
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
-    await this.ensureBucket();
+    const sensitive = isSensitivePhotoKind(kind);
+    const bucket = sensitive ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET;
+    await this.ensureBucket(bucket, !sensitive);
     const res = await this.fetchImpl()(
-      `${cfg.url}/storage/v1/object/${PHOTO_BUCKET}/${path}`,
+      `${cfg.url}/storage/v1/object/${bucket}/${path}`,
       {
         method: 'POST',
         headers: {
@@ -336,8 +437,12 @@ export class UploadsService {
       });
     }
     return {
-      url: `${cfg.url}/storage/v1/object/public/${PHOTO_BUCKET}/${path}`,
-      path, bucket: PHOTO_BUCKET,
+      // الحساس: رابط كائن في دلو خاص (لا يفتح بلا مفتاح الخادم) —
+      // العرض برابط موقّع قصير العمر عند القراءة. العام زي ما هو.
+      url: sensitive
+        ? `${cfg.url}/storage/v1/object/${bucket}/${path}`
+        : `${cfg.url}/storage/v1/object/public/${bucket}/${path}`,
+      path, bucket, private: sensitive,
     };
   }
 
@@ -355,11 +460,26 @@ export class UploadsService {
       throw new BadRequestException({ statusCode: 400, code: 'photo-bad-path', message: 'مسار التخزين لازم يبدأ بنوع صورة معروف' });
     }
     const cfg = this.requireConfigured();
-    const res = await this.fetchImpl()(
-      `${cfg.url}/storage/v1/object/${PHOTO_BUCKET}/${path}`,
-      { method: 'DELETE', headers: this.storageHeaders(cfg) },
-    );
-    if (res.ok) return { deleted: true, path };
+    const kind = path.split('/')[0];
+    const buckets = isSensitivePhotoKind(kind)
+      ? [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET] : [PHOTO_BUCKET];
+    let res: Response | null = null;
+    for (const bucket of buckets) {
+      res = await this.fetchImpl()(
+        `${cfg.url}/storage/v1/object/${bucket}/${path}`,
+        { method: 'DELETE', headers: this.storageHeaders(cfg) },
+      );
+      if (res.ok) return { deleted: true, path };
+      // 404 في دلو = جرّب اللي بعده (كائن قديم في العام / جديد في الخاص).
+      if (res.status !== 404 && buckets.indexOf(bucket) === buckets.length - 1) break;
+      if (res.status !== 404) {
+        const t = await this.readBodyText(res);
+        let missing = false;
+        try { const j = JSON.parse(t); missing = j?.code === 'NoSuchObject' || j?.code === 'NotFound' || String(j?.statusCode) === '404'; } catch { /* */ }
+        if (!missing) break;
+      }
+    }
+    if (!res) throw new BadGatewayException({ statusCode: 502, code: 'photo-storage-error', message: 'مسح الصورة فشل — حاول مرة أخرى' });
     if (res.status === 404) return { deleted: true, path };
     const bodyText = await this.readBodyText(res);
     // R56-F2b: نفس العارض (400 على السلك + الحالة الحقيقية في
@@ -413,8 +533,21 @@ export class UploadsService {
     const cfg = this.requireConfigured();
     const fetchFn = this.fetchImpl();
     const out: string[] = [];
+    const kind = prefix.split('/')[0];
+    const buckets = isSensitivePhotoKind(kind)
+      ? [PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET] : [PHOTO_BUCKET];
+    for (const bucket of buckets) {
+      try { await this.listBucketObjects(bucket, prefix, out); }
+      catch (e) { if (bucket === buckets[buckets.length - 1] && out.length === 0) throw e; }
+    }
+    return [...new Set(out)];
+  }
+
+  private async listBucketObjects(bucket: string, prefix: string, out: string[]): Promise<void> {
+    const cfg = this.requireConfigured();
+    const fetchFn = this.fetchImpl();
     const walk = async (p: string, depth: number): Promise<void> => {
-      const res = await fetchFn(`${cfg.url}/storage/v1/object/list/${PHOTO_BUCKET}`, {
+      const res = await fetchFn(`${cfg.url}/storage/v1/object/list/${bucket}`, {
         method: 'POST',
         headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
         body: JSON.stringify({ prefix: p, limit: 1000 }),
@@ -436,7 +569,36 @@ export class UploadsService {
       }
     };
     await walk(prefix, 0);
-    return out;
+  }
+
+  /** جلب كائن حساس من التخزين بمفتاح الخادم — للبروكسي الموقّع بس.
+   *  الدلو من قائمة مغلقة والمسار بأنواع حساسة فقط. */
+  async downloadPrivate(bucket: string, path: string): Promise<{ body: Buffer; contentType: string }> {
+    if (bucket !== PHOTO_BUCKET && bucket !== PRIVATE_PHOTO_BUCKET) {
+      throw new NotFoundException('الصورة غير موجودة');
+    }
+    const kind = path.split('/')[0];
+    if (!isSensitivePhotoKind(kind) || path.includes('..')) {
+      throw new NotFoundException('الصورة غير موجودة');
+    }
+    const cfg = this.requireConfigured();
+    let res = await this.fetchImpl()(
+      `${cfg.url}/storage/v1/object/${bucket}/${path}`,
+      { headers: this.storageHeaders(cfg) },
+    );
+    // كائن قديم اتنقل من العام للخاص (سكريبت الترحيل) والرابط
+    // المخزّن لسه بيقول photos: جرّب الخاص قبل ما تقول مش موجودة.
+    if (!res.ok && bucket === PHOTO_BUCKET) {
+      res = await this.fetchImpl()(
+        `${cfg.url}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/${path}`,
+        { headers: this.storageHeaders(cfg) },
+      );
+    }
+    if (!res.ok) throw new NotFoundException('الصورة غير موجودة');
+    const buf = Buffer.from(await res.arrayBuffer());
+    const ext = path.split('.').pop()?.toLowerCase();
+    const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+    return { body: buf, contentType };
   }
 }
 
@@ -461,6 +623,31 @@ export class UploadsController {
     }
     return this.uploads.uploadPhoto(user.id, file, dto.kind);
   }
+
+  /** بروكسي الصور الحساسة: رابط موقّع قصير العمر (HMAC + انتهاء)
+   *  يولّده الخادم عند قراءة أي سجل فيه روشتة/إيصال لمن له حق
+   *  قراءة السجل أصلًا. بلا توقيع صحيح أو بعد الانتهاء: 403. */
+  @Get('private/:kind/:userId/:file')
+  async privatePhoto(
+    @Param('kind') kind: string, @Param('userId') userId: string,
+    @Param('file') file: string,
+    @Query('b') bucket: string, @Query('exp') exp: string, @Query('sig') sig: string,
+    @Res() res: any,
+  ) {
+    const path = `${kind}/${userId}/${file}`;
+    if (!verifyPrivatePhoto(bucket ?? '', path, Number(exp), sig ?? '')) {
+      throw new ForbiddenException('رابط الصورة غير صالح أو منتهي — أعد فتح السجل من التطبيق');
+    }
+    const { body, contentType } = await this.uploads.downloadPrivate(bucket, path);
+    res.set({
+      'Content-Type': contentType,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Content-Disposition': 'inline',
+      'Cache-Control': 'private, max-age=300',
+    });
+    res.send(body);
+  }
 }
 
 @Module({
@@ -468,6 +655,7 @@ export class UploadsController {
   providers: [
     UploadsService,
     { provide: STORAGE_FETCH_TOKEN, useValue: fetch },
+    { provide: APP_INTERCEPTOR, useClass: PrivatePhotoInterceptor },
   ],
   exports: [UploadsService],
 })

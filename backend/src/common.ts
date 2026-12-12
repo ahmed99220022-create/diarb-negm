@@ -26,6 +26,10 @@ export interface JwtPayload {
    *  primary owned vendor, so a token issued at login already carries
    *  them; /auth/me re-resolves them live from the DB (source of truth). */
   employeeId?: string | null; vendorId?: string | null;
+  /** تدقيق أمني 2026-12-12 — جلسة انتحال (المالك يتصرف كموظف):
+   *  موسومة وقصيرة العمر (30 دقيقة)، والحارس يمنعها من إجراءات
+   *  الحساب الحساسة. impBy = معرّف المالك المنتحِل. */
+  imp?: boolean; impBy?: string;
 }
 export interface AuthedUser extends JwtPayload { id: string }
 
@@ -84,6 +88,20 @@ export class JwtAuthGuard implements CanActivate {
     const path = String(req.path ?? req.url ?? '').split('?')[0];
     const method = String(req.method ?? '').toUpperCase();
     const allowlisted = AUTH_ALLOWLIST.some((a) => a.method === method && path.endsWith(a.path));
+    // جلسة الانتحال لشغل الموظف بس: لا تغيير كلمة مرور، لا خروج
+    // (كان هيبطل جلسات الموظف الحقيقية)، لا تعديل بيانات حسابه،
+    // لا ربط/فك أجهزة إشعارات، ولا انتحال متسلسل.
+    if (payload.imp) {
+      const denied = [
+        ['POST', '/auth/change-password'], ['POST', '/auth/logout'],
+        ['POST', '/auth/impersonate'], ['PATCH', '/auth/me'],
+        ['POST', '/push/subscriptions'], ['DELETE', '/push/subscriptions'],
+        ['POST', '/push/test'],
+      ].some(([m, p]) => m === method && path.endsWith(p));
+      if (denied) {
+        throw new ForbiddenException('الإجراء ده مش متاح في وضع «تصرّف كموظف» — ارجع لوضع المالك الأول');
+      }
+    }
     // DB session check — fail closed if the user row is gone.
     const ds = this.dataSource();
     const u = await ds.getRepository(User).findOne({ where: { id: payload.sub } });

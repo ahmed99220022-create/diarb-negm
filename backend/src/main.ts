@@ -20,6 +20,7 @@ import { LoggingExceptionFilter } from './http-exception-filter';
 import { httpPerfMiddleware } from './http-cache';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
+import { corsOptions } from './cors';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -208,9 +209,9 @@ async function bootstrap() {
   // build the partial unique index over it (see above).
   await assertNoDuplicateLiveReceipts();
   const app = await NestFactory.create(AppModule);
-  // CORS open for local development (frontend team runs on other ports).
-  // In production, restrict `origin` to the app/admin domains.
-  app.enableCors({ origin: true, credentials: true });
+  // CORS: قائمة سماح صريحة (src/cors.ts) — لا انعكاس لأي origin
+  // ولا credentials (المصادقة Bearer). نطاق جديد = CORS_ORIGINS.
+  app.enableCors(corsOptions());
   // Perf (perf-gzip-etag): gzip + ETag/304 + كاش القوائم العامة
   // (src/http-cache.ts). ETag بتاع Express مقفول عشان الـmiddleware
   // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش
@@ -254,11 +255,29 @@ async function bootstrap() {
     '/verify-phone', '/verify-email',
     '/otp/request', '/otp/verify', '/resend-phone-code', '/resend-code',
   ]);
+  // تدقيق أمني 2026-12-12 — نهايات إرسال الأكواد (تسجيل/إعادة إرسال)
+  // ليها سقف أضيق لكل IP: هي اللي بتولّع بريد وصفوف حسابات، فإغراقها
+  // أخطر من محاولات الدخول اللي ليها قفل لكل معرّف أصلًا.
+  const CODE_SENDING = new Set([
+    '/register', '/register-email', '/otp/request',
+    '/resend-phone-code', '/resend-code',
+  ]);
   const authHits = new Map<string, number[]>();
+  const codeHits = new Map<string, number[]>();
   app.use('/auth', (req: any, res: any, next: () => void) => {
     if (!AUTH_SENSITIVE.has(req.path)) return next();
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     const now = Date.now();
+    if (CODE_SENDING.has(req.path)) {
+      const ch = (codeHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
+      if (ch.length >= 120) {
+        res.set('Retry-After', '60');
+        res.status(429).json({ statusCode: 429, message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة' });
+        return;
+      }
+      ch.push(now);
+      codeHits.set(ip, ch);
+    }
     const hits = (authHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
     if (hits.length >= 300) {
       // Finish-32 edge-cases: tell the client how long to wait — the

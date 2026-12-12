@@ -11,7 +11,7 @@
 // shape, not the host.
 import * as http from 'http';
 import { Logger } from '@nestjs/common';
-import { UploadsService, PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath } from './uploads.module';
+import { UploadsService, PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -39,13 +39,15 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`) && !init?.method) {
+      if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
+        || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
         return bucketExists ? okResponse(200, { id: PHOTO_BUCKET }) : okResponse(404, { message: 'Bucket not found' });
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
         return okResponse(200, { name: PHOTO_BUCKET });
       }
-      if (url.includes(`/storage/v1/object/${PHOTO_BUCKET}/`)) {
+      if (url.includes(`/storage/v1/object/${PHOTO_BUCKET}/`)
+        || url.includes(`/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/`)) {
         return okResponse(uploadStatus, uploadStatus === 200 ? { Key: 'x' } : { message: 'boom' });
       }
       return okResponse(404, {});
@@ -78,15 +80,16 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     await expect(svc.uploadPhoto('u1', file, 'nope' as any)).rejects.toMatchObject({ status: 400 });
   });
 
-  // R60 — 'receipt' is a real kind: a receipt photo uploads under
-  // receipt/<userId>/ and returns a public URL like every other kind.
-  it("uploadPhoto() accepts kind 'receipt' and stores it under the receipt/ prefix", async () => {
+  // R60 — 'receipt' is a real kind under receipt/<userId>/.
+  // تدقيق أمني 2026-12-12: الإيصال حساس — دلو خاص ورابط غير عام.
+  it("uploadPhoto() accepts kind 'receipt' and stores it in the private bucket", async () => {
     const { svc, calls } = serviceWithFakeStorage(true);
     const res = await svc.uploadPhoto('user-42', file, 'receipt');
-    expect(res.bucket).toBe(PHOTO_BUCKET);
-    expect(res.url).toContain('/photos/receipt/user-42/');
+    expect(res.bucket).toBe(PRIVATE_PHOTO_BUCKET);
+    expect(res.url).toContain(`/object/${PRIVATE_PHOTO_BUCKET}/receipt/user-42/`);
+    expect(res.url).not.toContain('/object/public/');
     expect(res.path.startsWith('receipt/user-42/')).toBe(true);
-    expect(calls.some((c) => c.url.includes('/object/photos/receipt/user-42/'))).toBe(true);
+    expect(calls.some((c) => c.url.includes(`/object/${PRIVATE_PHOTO_BUCKET}/receipt/user-42/`))).toBe(true);
   });
 
   it('uploadPhoto() rejects a file over 5 MB with 400', async () => {
@@ -125,9 +128,11 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
 
   it('uploadPhoto() maps png/webp to the right extension', async () => {
     const { svc } = serviceWithFakeStorage(true);
-    const png = await svc.uploadPhoto('u1', { ...file, mimetype: 'image/png' }, 'avatar');
+    const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    const png = await svc.uploadPhoto('u1', { ...file, buffer: pngBuf, size: pngBuf.length, mimetype: 'image/png' }, 'avatar');
     expect(png.path).toMatch(/\.png$/);
-    const webp = await svc.uploadPhoto('u1', { ...file, mimetype: 'image/webp' }, 'rx');
+    const webpBuf = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBP')]);
+    const webp = await svc.uploadPhoto('u1', { ...file, buffer: webpBuf, size: webpBuf.length, mimetype: 'image/webp' }, 'rx');
     expect(webp.path).toMatch(/^rx\/u1\//);
     expect(webp.path).toMatch(/\.webp$/);
   });
@@ -139,7 +144,8 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`) && !init?.method) {
+      if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
+        || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
         return okResponse(bucketStatus, bucketBody);
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
@@ -237,13 +243,15 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
     const calls: { url: string; init?: RequestInit }[] = [];
     const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`) && !init?.method) {
+      if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
+        || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
         return okResponse(400, NO_SUCH_BUCKET_BODY);
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
         return okResponse(200, { name: PHOTO_BUCKET });
       }
-      if (url.includes(`/storage/v1/object/${PHOTO_BUCKET}/`)) {
+      if (url.includes(`/storage/v1/object/${PHOTO_BUCKET}/`)
+        || url.includes(`/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/`)) {
         return okResponse(200, { Key: 'x' });
       }
       return okResponse(404, {});
@@ -278,7 +286,8 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
 
   it('ensureBucket() tolerates HTTP 400 + BucketAlreadyExists body from bucket creation (boot race)', async () => {
     const raceFetch = jest.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`) && !init?.method) {
+      if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
+        || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
         return okResponse(400, NO_SUCH_BUCKET_BODY);
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
@@ -402,9 +411,11 @@ describe('UploadsService — R64 Path A storage delete', () => {
   it('removeObject() DELETEs the object path and returns deleted:true', async () => {
     const { svc, calls } = serviceWithFakeDelete(200);
     await expect(svc.removeObject('receipt/u1/abc.jpg')).resolves.toEqual({ deleted: true, path: 'receipt/u1/abc.jpg' });
-    expect(calls).toHaveLength(1);
-    expect(calls[0].init?.method).toBe('DELETE');
-    expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/receipt/u1/abc.jpg`);
+    // الحساس: الخاص أولًا (404 من الـfake) ثم العام القديم.
+    expect(calls).toHaveLength(2);
+    expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/receipt/u1/abc.jpg`);
+    expect(calls[1].init?.method).toBe('DELETE');
+    expect(calls[1].url).toBe(`${SUPABASE_URL}/storage/v1/object/${PHOTO_BUCKET}/receipt/u1/abc.jpg`);
   });
 
   it('removeObject() treats a 404 as already-deleted (idempotent)', async () => {
