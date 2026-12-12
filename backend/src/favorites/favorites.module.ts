@@ -85,9 +85,19 @@ export class FavoritesService {
       where: { userId, targetType: dto.targetType, targetId: dto.targetId },
     });
     if (existing) return { pinned: true, already: true, targetType: dto.targetType, targetId: dto.targetId };
-    await this.favs.save(this.favs.create({
-      userId, targetType: dto.targetType, targetId: dto.targetId,
-    }));
+    try {
+      await this.favs.save(this.favs.create({
+        userId, targetType: dto.targetType, targetId: dto.targetId,
+      }));
+    } catch (e) {
+      // ultimate-db: سباق تثبيت متزامن — الفائز أنشأ الصف والفهرس
+      // الفريد صدّ الخاسر بـ23505. التثبيت idempotent بوعد الواجهة،
+      // فالخاسر already:true لا 500 (كان 2×500 من 40 طلبًا متزامنًا).
+      if ((e as { code?: string })?.code === '23505') {
+        return { pinned: true, already: true, targetType: dto.targetType, targetId: dto.targetId };
+      }
+      throw e;
+    }
     return { pinned: true, already: false, targetType: dto.targetType, targetId: dto.targetId };
   }
 

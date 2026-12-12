@@ -730,18 +730,32 @@ export class PeopleService {
     vehicleType?: string; licenseNo?: string; coverageAreas?: string[];
     company?: string; companyId?: string | null; note?: string | null;
   }) {
-    const existing = await this.couriers.findOne({ where: { userId } });
-    if (existing && existing.status !== 'rejected') {
-      throw new BadRequestException('ملف المندوب موجود أصلًا');
-    }
     // Fix round 14: tuk-tuk is a vehicle now (and 'توكتوك' is its alias);
     // an unknown vehicle is a 400, never stored silently.
     const vehicleType = normalizeVehicleType(dto.vehicleType) ?? dto.vehicleType;
     const coverageAreas = cleanCoverageAreas(dto.coverageAreas) ?? dto.coverageAreas;
     const aff = await this.resolveCompanyAffiliation(dto);
     await this.assertCompanyNotFrozen(aff.companyId);
+    // ultimate-db: «ملف مندوب واحد لكل مستخدم» كان فحصًا ثم إنشاءً بلا
+    // قفل ولا فهرس فريد — 40 طلب تسجيل متزامن أنشأوا صفّين لنفس
+    // userId (مُثبت محليًا). الآن الفحص والحفظ داخل معاملة واحدة تحت
+    // قفل استشاري بمفتاح المستخدم (نفس نمط التسويات R3-D120، ونفس
+    // المفتاح في قبول دعوة الفريق حتى لا يتسابق المساران). الفهرس
+    // الفريد نفسه في هجرة ultimate-db-courier-unique.sql المشروطة —
+    // لا في الكيان، حتى لا يفشل synchronize عند الإقلاع فوق أي
+    // تكرارات قديمة؛ و23505 إن وُجد الفهرس يُترجم لنفس الـ400.
     let saved: Courier;
-    if (existing) {
+    try {
+      saved = await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `courier:${userId}`,
+        ]);
+        const repo = tx.getRepository(Courier);
+        const existing = await repo.findOne({ where: { userId } });
+        if (existing && existing.status !== 'rejected') {
+          throw new BadRequestException('ملف المندوب موجود أصلًا');
+        }
+        if (existing) {
       existing.vehicleType = vehicleType ?? existing.vehicleType;
       existing.licenseNo = dto.licenseNo ?? existing.licenseNo;
       existing.coverageAreas = coverageAreas ?? existing.coverageAreas;
@@ -766,16 +780,22 @@ export class PeopleService {
       existing.status = 'pending_approval';
       existing.gpsAcknowledged = true;
       existing.gpsAckAt = new Date();
-      saved = await this.couriers.save(existing);
-    } else {
-      saved = await this.couriers.save(this.couriers.create({
-        userId, vehicleType, licenseNo: dto.licenseNo,
-        coverageAreas: coverageAreas ?? [], status: 'pending_approval',
-        company: aff.company, companyId: aff.companyId,
-        affiliationSource: aff.companyId || aff.company ? 'self' : null,
-        note: dto.note ?? null,
-        gpsAcknowledged: true, gpsAckAt: new Date(),
-      }));
+          return repo.save(existing);
+        }
+        return repo.save(repo.create({
+          userId, vehicleType, licenseNo: dto.licenseNo,
+          coverageAreas: coverageAreas ?? [], status: 'pending_approval',
+          company: aff.company, companyId: aff.companyId,
+          affiliationSource: aff.companyId || aff.company ? 'self' : null,
+          note: dto.note ?? null,
+          gpsAcknowledged: true, gpsAckAt: new Date(),
+        }));
+      });
+    } catch (e) {
+      if ((e as { code?: string })?.code === '23505') {
+        throw new BadRequestException('ملف المندوب موجود أصلًا');
+      }
+      throw e;
     }
     // Owner must act: a courier request lands in his bell with an action.
     // Fix round 16 (R-33): the notification carried only {courierId,
@@ -1620,6 +1640,11 @@ export class PeopleService {
       let courier: Courier | null = null;
       let courierCreated = false;
       if (inv.role === 'courier') {
+        // ultimate-db: نفس قفل upsertCourierRequest — قفل الصف وحده لا
+        // يمنع سباق إنشاء صف جديد ضد تسجيل مندوب متزامن لنفس المستخدم.
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+          `courier:${user.id}`,
+        ]);
         const existing = await tx.findOne(Courier, {
           where: { userId: user.id },
           lock: { mode: 'pessimistic_write' },

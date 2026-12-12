@@ -6,8 +6,9 @@
 // حدود صارمة: يرفض أي قاعدة فيها جداول public قائمة (لا كتابة فوق
 // حي أبدًا)، يتحقق من بصمة الملف إن أُعطيت، وبعد الاستعادة يقارن
 // عدّ كل جدول وبصمة محتواه بالبيان — اختلاف واحد = فشل بصوت عالٍ.
-// حدود موثقة: الملف كله في الذاكرة؛ فشل منتصف الطريق يترك جداول
-// جزئية ترفض إعادة التشغيل حتى تنظيف يدوي؛ جدول بلا PK بصمته
+// حدود موثقة: الملف كله في الذاكرة؛ الاستعادة كلها معاملة واحدة
+// (ultimate-db) — أي فشل أو اختلاف بصمة يتراجع بكل شيء فتبقى
+// القاعدة فارغة وقابلة لإعادة المحاولة، لا جداول جزئية؛ جدول بلا PK بصمته
 // بترتيب ctid؛ matviews/aggregates/قيود domains/سياسات restrictive
 // غير ملتقطة أصلًا (لا شيء منها في التطبيق حاليًا).
 // المنح (grants) لا تُعاد عمياءً: تُراجَع يدويًا بفحص RLS في الدليل،
@@ -89,11 +90,29 @@ async function main() {
       console.error('القاعدة الهدف مش فارغة (فيها جداول public) — الاستعادة على قاعدة نظيفة معزولة بس. توقف.');
       process.exit(1);
     }
+    // ultimate-db: كل الاستعادة (DDL + صفوف + قيود + تحقق) معاملة
+    // واحدة. قبلها كان فشل منتصف الطريق يترك جداول جزئية ترفض أي
+    // إعادة تشغيل حتى تنظيف يدوي (مُثبت: ملف ملوّث ترك 79 جدولًا).
+    // DDL في Postgres معاملي، فالتراجع يعيد القاعدة فارغة كما كانت.
+    await client.query('BEGIN');
+    // عبارات «تابع عند الفشل» داخل المعاملة تحتاج savepoint — أي خطأ
+    // بدونها يُجهض المعاملة كلها فتفشل كل العبارات التالية.
+    const tolerant = async (sql, onErr) => {
+      await client.query('SAVEPOINT restore_tolerant');
+      try {
+        await client.query(sql);
+        await client.query('RELEASE SAVEPOINT restore_tolerant');
+      } catch (e) {
+        await client.query('ROLLBACK TO SAVEPOINT restore_tolerant');
+        await client.query('RELEASE SAVEPOINT restore_tolerant');
+        if (onErr) onErr(e); else throw e;
+      }
+    };
     const objs = doc.manifest.schema_objects || {};
     // 1) امتدادات/enums/domains/تسلسلات/دوال
     for (const ext of objs.extensions || []) {
       if (ext.name === 'plpgsql') continue;
-      await client.query(`CREATE EXTENSION IF NOT EXISTS ${quoteIdent(ext.name)}`).catch((e) => {
+      await tolerant(`CREATE EXTENSION IF NOT EXISTS ${quoteIdent(ext.name)}`, (e) => {
         console.warn(`extension ${ext.name}: ${e.message} (تابع — قد تكون غير متاحة في هذه البيئة)`);
       });
     }
@@ -120,7 +139,7 @@ async function main() {
            ${def.cycle ? 'CYCLE' : 'NO CYCLE'}`);
     }
     for (const fn of objs.functions || []) {
-      await client.query(fn).catch((e) => console.warn(`function skipped: ${e.message}`));
+      await tolerant(fn, (e) => console.warn(`function skipped: ${e.message}`));
     }
     // 2) جداول بأعمدتها (generated/identity/defaults كما في البيان)
     for (const t of doc.manifest.tables) {
@@ -139,9 +158,9 @@ async function main() {
     for (const seq of doc.manifest.sequences || []) {
       if (seq.owned_by && seq.owned_kind !== 'identity') {
         const [tbl, col] = seq.owned_by.split('.');
-        await client.query(
+        await tolerant(
           `ALTER SEQUENCE public.${quoteIdent(seq.name)} OWNED BY public.${quoteIdent(tbl)}.${quoteIdent(col)}`,
-        ).catch((e) => console.warn(`sequence owned_by ${seq.name}: ${e.message}`));
+          (e) => console.warn(`sequence owned_by ${seq.name}: ${e.message}`));
       }
     }
     // 3) إدخال الصفوف (بلا generated، وتجاوز identity لحفظ القيم)
@@ -188,7 +207,7 @@ async function main() {
       }
       for (const idx of t.indexes || []) {
         if (idx.constraint_backed) continue; // فهرس القيد اتعمل مع القيد
-        await client.query(idx.definition).catch((e) => {
+        await tolerant(idx.definition, (e) => {
           if (!/already exists/.test(e.message)) throw e;
         });
       }
@@ -264,10 +283,15 @@ async function main() {
          FROM pg_tables WHERE schemaname = 'public'`);
     console.log(`tables=${rls.rows[0].total} rls_on=${rls.rows[0].rls_on}`);
     if (failures) {
-      console.error(`الاستعادة فشلت التحقق في ${failures} جدول — لا تُعتبر ناجحة`);
+      await client.query('ROLLBACK');
+      console.error(`الاستعادة فشلت التحقق في ${failures} جدول — اتراجع بكل شيء والقاعدة فارغة، لا تُعتبر ناجحة`);
       process.exit(1);
     }
+    await client.query('COMMIT');
     console.log('RESTORE OK — كل الجداول مطابقة للبيان عدًّا وبصمة');
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw e;
   } finally {
     await client.end().catch(() => undefined);
   }

@@ -113,4 +113,14 @@ describe('FavoritesService (F32 discovery)', () => {
     expect(await svc.listMine('cust-2')).toEqual({ vendors: [], products: [] });
     expect(await svc.isFavorite('cust-2', 'vendor', 'v-approved')).toBe(false);
   });
+
+  it('ultimate-db: concurrent pin losing the unique-index race (23505) is already:true, never 500', async () => {
+    favs.save.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }));
+    const r = await svc.pin('cust-1', { targetType: 'vendor', targetId: 'v-approved' }, CALLER);
+    expect(r).toEqual({ pinned: true, already: true, targetType: 'vendor', targetId: 'v-approved' });
+    // A non-unique DB error still surfaces.
+    favs.save.mockRejectedValueOnce(Object.assign(new Error('boom'), { code: 'XX000' }));
+    await expect(svc.pin('cust-1', { targetType: 'vendor', targetId: 'v-approved' }, CALLER))
+      .rejects.toThrow('boom');
+  });
 });
