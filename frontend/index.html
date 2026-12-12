@@ -1758,8 +1758,8 @@ function applyMe(me){
     }
   }catch(e){}
 }
-function fetchServerPerms(){
-  return apiGet('/auth/permissions').then(function(p){
+function fetchServerPerms(prefetched){
+  return (prefetched || apiGet('/auth/permissions')).then(function(p){
     if(p){
       S.serverPerms = Array.isArray(p.permissions) ? p.permissions : [];
       if(p.role) S.meRole = p.role;
@@ -1910,18 +1910,30 @@ function bootFromApi(){
      عند دخول شاشة تحتاجها فعلًا (dnLoadCatalog في آخر الملف: رئيسية/
      قسم/نشاط/بحث/خريطة/مفضلة/مراجعة منتجات) — فمن يقف على شاشة
      البداية أو يرجع بالريفريش للوحته/حسابه لا يدفع ثمن الكتالوج. */
-  return apiGet('/health').then(function(){    return Promise.all([apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })]);
-  }).then(function(res){
+  /* تسريع الإقلاع (2026-12-12): كل طلبات البدء تنطلق بالتوازي في جولة
+     واحدة بدل ثلاث جولات متسلسلة (health ثم الهيكل ثم me ثم الصلاحيات)
+     — على خادم نايم بيصحى (Railway) كانت كل جولة تستنى اللي قبلها
+     فشاشة «جاري الاتصال» تقعد 30-50 ثانية. التطبيق على الحالة يفضل
+     بنفس الترتيب الآمن: buildServerState الأول (بيستبدل S كلها)،
+     وبعدين applyMe والصلاحيات من الردود الجاهزة. فشل الهيكل = نفس
+     إعادة المحاولة؛ /health مش بوابة منفصلة لأن /categories نفسها
+     إثبات اتصال. */
+  var __meP = getToken() ? apiGet('/auth/me') : null;
+  var __permP = getToken() ? apiGet('/auth/permissions') : null;
+  if(__meP) __meP.catch(function(){});
+  if(__permP) __permP.catch(function(){});
+  return Promise.all([apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })])
+  .then(function(res){
     buildServerState(res[0], [], [], res[1], res[2], res[4]);
     try{ applyPublicSettings(res[3]); }catch(e){}
-    window.__bootDone = true;    var restore = getToken() ? apiGet('/auth/me').then(function(me){      applyMe(me);
+    window.__bootDone = true;    var restore = __meP ? __meP.then(function(me){      applyMe(me);
       /* قاعدة الريفريش (أحمد 2026-12-11): جلسة موظف المنصة الداخل
          بنفسه تُستعاد من التوكن المحفوظ زي الدخول الموحّد بالظبط —
          قبل كده EMP_SESSION/actingAs كانا في الذاكرة بس، فالريفريش
          يطرد الموظف من لوحته ولا يقدر يفتحها تاني إلا بتسجيل دخول
          جديد. نفس شرط submitLogin حرفيًا: سجل موظف نشط وغير مالك. */
       try{ if(me && me.employee && me.employee.accountStatus === 'active' && me.role !== 'admin' && typeof setupEmployeeSession === 'function') setupEmployeeSession(me); }catch(e){}
-      return fetchServerPerms();
+      return fetchServerPerms(__permP);
     }).catch(function(err){
       /* R62 (D3) — only a real auth rejection (401/403) discards the
          session. A transient network error (err.isNetwork, no status)
@@ -3563,9 +3575,14 @@ window.addEventListener('popstate', function(ev){
 /* ================= Shared card builders ================= */
 /* بطاقة قسم ملوّنة: شريط عريض بتدرّج لون القسم نفسه وأيقونة كبيرة بيضاء، وبعدين الاسم وعدد الأنشطة.
    كل قسم له لونه المميز من بياناته (c.color) فتظهر الأقسام بألوان جميلة ومختلفة. */
+/* حالة تحميل الكتالوج (2026-12-12): قبل وصول الأنشطة/المنتجات لا نعرض
+   «0 نشاط» ولا «لا توجد نتيجة» كأنها حقيقة — نعرض تحميلًا واضحًا. */
+function dnCatalogReady(){ try{ return typeof __dnCatalogLoaded !== 'undefined' && !!__dnCatalogLoaded; }catch(e){ return false; } }
+function dnCatalogLoadingHTML(txt){ return '<div class="empty" role="status" aria-live="polite"><span class="w6-spin"></span>'+esc(txt || 'جاري تحميل الأنشطة والمنتجات من المنصة…')+'</div>'; }
 function catCardHTML(c){
   var col = c.color || '#11603f';
-  return '<button class="cat-card" onclick="goCat(\''+c.id+'\')"><span class="cat-band" style="background:linear-gradient(140deg,'+col+','+shade(col)+')"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+bizCount(c.id)+' نشاط</span></span></button>';
+  var cnt = dnCatalogReady() ? (bizCount(c.id)+' نشاط') : 'جاري تحميل الأنشطة…';
+  return '<button class="cat-card" onclick="goCat(\''+c.id+'\')"><span class="cat-band" style="background:linear-gradient(140deg,'+col+','+shade(col)+')"><span class="cat-ic">'+icon(c.icon)+'</span></span><span class="cat-meta"><b>'+esc(c.name)+'</b><span>'+cnt+'</span></span></button>';
 }
 /* «فاتح دلوقتي» (better-features فكرة 5) — شارة الفاتح/المغلق على
    بطاقة التاجر، من closedStatus الحي اللي الخادم بيركبه على كل قراءة
@@ -12831,6 +12848,7 @@ function renderSearchPage(){
      + '<input id="searchInput" type="search" value="'+esc(q)+'" placeholder="ابحث بالاسم أو المنطقة أو التخصص…" aria-label="بحث ذكي شامل" />' + searchMicBtnHtml() + '<button type="submit">بحث</button></form>'
      + '<p class="small muted">بحث ذكي في كل الأقسام: الأنشطة والمنتجات والأطباء والوظائف والعقارات والإعلانات — يتحمّل الأخطاء الإملائية الشائعة (جرّب: «دكتور اطفال»). أو اسأل <button class="btn btn-soft btn-sm" onclick="openAssistant()">المساعد الذكي</button></p>';
   if(!q){ h += '<div class="empty">اكتب كلمة للبحث في كل بيانات التطبيق.</div>'; return h; }
+  if(!dnCatalogReady()){ h += '<div class="sec-head" style="margin-top:10px"><h2>نتائج «'+esc(q)+'»</h2><span class="line"></span><p>جاري البحث…</p></div>' + dnCatalogLoadingHTML('جاري تحميل بيانات المنصة والبحث عن «'+q+'»… النتائج هتظهر أول ما البيانات توصل.'); return h; }
   /* R56 NEW-5: the old price fallback is gone. It built numQ by stripping
      every non-digit from the query (so «abc123» → 123, «xyz999» → 999) and
      matched every product/listing priced ≤ numQ — a no-match digit query
@@ -21421,6 +21439,7 @@ function renderHome(){
   h += (typeof favProductsHTML==='function' ? favProductsHTML() : '');
   if(!enabledCats.length){ h += window.__bootDone ? '<div class="empty">جميع الأقسام معطّلة دلوقتي من لوحة الإدارة.</div>' : '<div class="empty">جاري تحميل الأقسام من المنصة…</div>'; }
   else{
+    if(!dnCatalogReady()) h += dnCatalogLoadingHTML('جاري تحميل الأنشطة والمنتجات من المنصة… الأقسام ظاهرة وعدد الأنشطة هيظهر أول ما البيانات توصل.');
     h += '<div class="grid cat-grid">';
     enabledCats.forEach(function(c){
       h += '<div style="position:relative">'+catCardHTML(c)
@@ -37114,7 +37133,11 @@ function mineUnifiedHTML(){
          الشريط الكامل معلّقًا على W4.lastSync لو اتصفّر بأي مسار
          (خروج/تبديل جلسة) قبل ما يعدّي عليه w4RefreshAll. */
       if(typeof getToken === 'function' && !getToken()) return false;
-      if(typeof W4 !== 'undefined' && W4 && !W4.lastSync) return true;
+      /* الشريط الكامل لحد ما الشاشة تبقى قابلة للاستخدام (إقلاع +
+         استعادة جلسة) بس — أول مزامنة شاملة (W4) بعدها شغل خلفي
+         بدوّار صغير، مش شريط «جاري الاتصال» معلّق فوق لوحة شغالة
+         لحد ما أبطأ مهمة مزامنة تخلص (كانت 30-50 ثانية). */
+      if(window.__sessionRestoreDone === false) return true;
       return false;
     }catch(e){ return false; }
   }
@@ -46748,6 +46771,9 @@ function dnLoadCatalog(){
       try{ if(dnCatalogNeeded()){ if(typeof w6SafeRender === 'function') w6SafeRender(); else if(typeof render === 'function') render(); } }catch(e){}
     } else {
       __dnCatalogRetryAt = Date.now() + 30000;
+      /* فشل التحميل: شاشة البحث/الرئيسية تعرض «جاري التحميل» — أعد
+         المحاولة والرسم تلقائيًا بعد المهلة بدل تركها معلّقة. */
+      try{ setTimeout(function(){ try{ if(dnCatalogNeeded()){ dnLoadCatalog(); if(typeof render === 'function') render(); } }catch(e){} }, 30500); }catch(e){}
     }
     return ok;
   });
