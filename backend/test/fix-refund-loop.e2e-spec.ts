@@ -70,7 +70,7 @@ const PHONE_SALT = String(Math.floor(Math.random() * 9000) + 1000);
 async function freshCustomer() {
   const phone = `010${PHONE_SALT}${String(phoneSeq++).padStart(4, '0')}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'Refund-loop test user عام',
+    phone, password: 'TestPass2026!', fullName: 'Refund loop test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

@@ -17,6 +17,7 @@
 // sequential requests in beforeAll exceed the 60 s hook budget when
 // the VM is loaded, so the hook gets 180 s and every test 120 s
 // (same precedent as app.e2e-spec.ts / finish-notifs.e2e-spec.ts).
+import { lettersOnlyName } from './letters-name';
 jest.setTimeout(120000);
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
@@ -50,7 +51,7 @@ let phoneSeq = 0;
 async function freshCustomer(tag: string) {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `F32 discovery ${tag} user`,
+    phone, password: 'TestPass2026!', fullName: lettersOnlyName(`F32 discovery ${tag} user`),
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

@@ -17,6 +17,7 @@
 // - التذكيرات: متأخر (فات موعده ولم يُولَّد) + قرب موعد (خلال 7 أيام)
 //   + البعيد لا يظهر؛ المولَّد هذا الشهر لا يظهر متأخرًا.
 // - مسح قاعدة لا يمسح مصروفاتها المولَّدة؛ التدقيق يسجل الإنشاء والتوليد.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -60,7 +61,7 @@ async function freshEmployee(tag: string) {
   const owner = await ownerToken();
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', owner, {
-    phone, fullName: `موظف متكررات ${tag}`, jobTitle: 'موظف مبيعات',
+    phone, fullName: lettersOnlyName(`موظف متكررات ${tag}`), jobTitle: 'موظف مبيعات',
   });
   expect(status).toBe(201);
   expect(body.tempPassword).toBeTruthy();

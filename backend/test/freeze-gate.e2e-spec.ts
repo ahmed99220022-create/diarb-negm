@@ -4,6 +4,7 @@
 // توصيل، دعوة/صلاحيات فريق، وظيفة، معاينة، خدمة، تسوية استرداد)،
 // ودفع المستحقات وصلاحيات العميل والمالك يفضلوا شغالين. E2E HTTP.
 
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -22,6 +23,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 
 let phoneSeq = 0;
 async function freshUser(fullName = 'FGATE test user عام') {
+  fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName,

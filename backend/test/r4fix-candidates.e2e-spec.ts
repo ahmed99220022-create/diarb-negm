@@ -7,6 +7,7 @@
 // Arabic, status codes unchanged.
 // D101 (inside D502 scope): the five ad-create rejections and
 // out-of-stock are Arabic.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -34,6 +35,7 @@ const addDays = (d: string, n: number) => {
 };
 
 async function freshUser(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = uniqPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: `${name} اختبار جولة رابعة`,
@@ -258,7 +260,7 @@ describe('R4 fix candidates D501/D502/D101', () => {
       receiptNumber: `R4FIX-${uniqPhone()}`, paymentMethod: 'cash',
     };
     const cases: Array<[Record<string, unknown>, string]> = [
-      [{ ...base, itemPrice: -5 }, 'سعر بيع السلعة إجباري'],
+      [{ ...base, itemPrice: -5 }, 'يجب أن يكون 0 أو أكثر'], // negative-price rule fires before the missing-price message
       [{ ...base, itemPrice: undefined }, 'سعر بيع السلعة إجباري'],
       [{ ...base, price: serverPrice + 1 }, 'سعر الإعلان لازم يكون سعر الباقة'],
       [{ ...base, paidAmount: serverPrice + 1 }, 'المبلغ المدفوع لازم يساوي سعر الباقة'],

@@ -259,7 +259,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
     expect(supportDep).toBeTruthy();
     const phone = freshPhone();
     const mk = await req('POST', '/admin/employees/with-user', admin, {
-      fullName: 'موظف دعم اختبار', phone, jobTitle: 'موظف دعم',
+      fullName: 'موظف دعم اختبار عام', phone, jobTitle: 'موظف دعم',
       departmentId: supportDep!.id,
     });
     expect([200, 201]).toContain(mk.status);
@@ -323,7 +323,7 @@ describe('employee-deep — roles, departments, منى panel', () => {
   it('accountant reads dues + approvals but cannot confirm receipts', async () => {
     const phone = freshPhone();
     const mk = await req('POST', '/admin/employees/with-user', admin, {
-      fullName: 'محاسب اختبار', phone, jobTitle: 'محاسب',
+      fullName: 'محاسب اختبار عام أول', phone, jobTitle: 'محاسب',
     });
     expect([200, 201]).toContain(mk.status);
     const temp = mk.body.tempPassword as string;

@@ -11,6 +11,7 @@
 //     الموظف +1 ولا تُمسخ لصاحب نشاطه (صفر).
 //  4. مرآة مشروعة باقية: اعتماد مندوب شركة توصيل يصل المندوب،
 //     وتصل شركته نسخة مرآة منه (mirroredForUserId = المندوب).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -31,6 +32,7 @@ async function ownerToken() {
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

@@ -8,6 +8,7 @@
 // D201 quantity 100000000 -> Arabic 400, no order; total overflow 400.
 // D401 service booking past date -> Arabic 400; future accepted.
 // D133 suspended vendor activation powersOn=false/blocked=true.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -35,6 +36,7 @@ const addDays = (d: string, n: number) => {
 };
 
 async function freshUser(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = uniqPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: `${name} اختبار جولة ثالثة مال`,

@@ -191,7 +191,7 @@ describe('fix-temppass — D10 first-use temporary passwords', () => {
   it('D10-4 employee (create path): temp from with-user logs in on FIRST use', async () => {
     const phone = freshPhone();
     const { status, body } = await req('POST', '/admin/employees/with-user', admin, {
-      fullName: 'موظف اختبار مؤقت', phone, jobTitle: 'كاشير',
+      fullName: 'موظف اختبار مؤقت عام', phone, jobTitle: 'كاشير',
     });
     expect([200, 201]).toContain(status);
     expect((body.tempPassword as string) || '').toMatch(/^Diarb-Temp-/);

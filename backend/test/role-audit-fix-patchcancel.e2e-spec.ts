@@ -73,7 +73,7 @@ let receiptSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
+    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

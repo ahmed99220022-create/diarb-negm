@@ -7,6 +7,7 @@
 //     يدفعوا المستحقات ويتمتعوا بصلاحيات العميل العادي بس.
 //  4) فك التجميد عند الدفع. E2E over HTTP.
 
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 // كل اختبار بيبني تاجر/فريق/طلب كاملين عبر HTTP — أطول من مهلة
@@ -40,6 +41,7 @@ async function ownerToken(): Promise<string> {
 
 let phoneSeq = 0;
 async function freshUser(fullName = 'CFREEZE test user عام') {
+  fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName,

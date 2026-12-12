@@ -62,7 +62,7 @@ async function freshCustomer() {
   // R35 D-01/D-69: register returns an activation code, NO token, and the
   // name must be 4 parts — verify the phone, then use the verify token.
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
+    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -1934,7 +1934,7 @@ let phoneSeqB = 0;
 async function freshCustomerB() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeqB++ % 10}`;
   const { status, body } = await reqB('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
+    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -2747,7 +2747,7 @@ describe('audit-followup-1 W1 — server fields behind the frontend fixes', () =
     expect(ops.status).toBe(200);
     const found = ((ops.body as any).openIssues?.tickets as any[]).find((t) => t.id === (created.body as any).id);
     expect(found).toBeTruthy();
-    expect(found.customerName).toBe('R11 test user عام');
+    expect(found.customerName).toBe('R واحد واحد test user عام');
   });
 
   it('(c) 4.11: owner service-request rows carry no (SR-…) + offers + quotes arrays', async () => {

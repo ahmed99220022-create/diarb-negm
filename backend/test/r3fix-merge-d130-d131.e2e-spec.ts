@@ -14,6 +14,7 @@
 // receipt. Contract now: edit serialises on the same per-order key
 // as submit/confirm and re-checks the guard on the locked row, so
 // exactly one consistent outcome survives and no 500 ever appears.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -39,6 +40,7 @@ describe('R3 merge D130/D131', () => {
   let shopOwner: any; let shop: any; let product: any;
 
   async function freshUser(name: string) {
+    name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined,
       { phone, password: 'TestPass2026!', fullName: name });

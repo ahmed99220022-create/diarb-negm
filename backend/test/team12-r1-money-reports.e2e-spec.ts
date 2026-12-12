@@ -9,6 +9,7 @@
 //
 // Real HTTP against $API_BASE; seeded DB (SEED=true) like the other
 // finance e2e specs. Fresh vendors/orders per run.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -39,6 +40,7 @@ let seq = Math.floor(Date.now() / 1000) % 90000;
 const freshPhone = () => `012${String(10000000 + (seq++))}`;
 
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: name,

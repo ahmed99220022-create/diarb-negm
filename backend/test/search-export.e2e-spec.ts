@@ -21,6 +21,7 @@
 // direct psql inserts + HTTP paging in the F32 report instead.
 // NOTE on timeouts: this box runs 7 workers at once (load avg ~50),
 // so a bcrypt register can take 5 s; the 300 s budget covers it.
+import { lettersOnlyName } from './letters-name';
 jest.setTimeout(300000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -61,6 +62,7 @@ function nextPhone(): string {
 
 /** Register-only (unverified, hence pending) account. Returns its id. */
 async function registerPending(fullName: string): Promise<{ id: string; phone: string }> {
+  fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = nextPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName,
@@ -154,12 +156,12 @@ describe('F32 search-export — users/search paging + Arabic normalisation', () 
   // Per-run prefix: re-running the spec adds more users with the same
   // prefix, so the paging test counts only this run's users.
   const RUN = String(Date.now()).slice(-6);
-  const PREFIX = 'F32بحث' + RUN;
+  const PREFIX = 'بحث' + RUN.replace(/\d/g, (d) => 'ابتثجحخدذر'[Number(d)]); // R61: letters-only unique token
 
   beforeAll(async () => {
     owner = await ownerToken();
     for (let i = 0; i < 10; i++) await registerPending(`${PREFIX} مستخدم رقم ${i}`);
-    await registerPending('أحمد F32 اختبار مستخدم');
+    await registerPending('أحمد بحث اختبار مستخدم');
   });
 
   it('limit/offset pages cover a common prefix exactly once', async () => {
@@ -183,7 +185,7 @@ describe('F32 search-export — users/search paging + Arabic normalisation', () 
   });
 
   it('احمد (no hamza) finds أحمد (hamza)', async () => {
-    const r = await get('/admin/users/search?q=' + encodeURIComponent('احمد F32') + '&limit=10', owner);
+    const r = await get('/admin/users/search?q=' + encodeURIComponent('احمد بحث') + '&limit=10', owner);
     expect(r.status).toBe(200);
     expect(Array.isArray(r.body)).toBe(true);
     expect((r.body as any[]).some((u) => String(u.fullName).includes('أحمد'))).toBe(true);
@@ -197,7 +199,7 @@ describe('F32 search-export — finance ledger + approvals paging', () => {
 
   beforeAll(async () => {
     owner = await ownerToken();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server day is Cairo, not UTC
     for (let i = 0; i < 3; i++) {
       const c = await req('POST', '/finance/costs', owner, {
         date: today, label: `${COST_TAG} ${i}`, amount: 10 + i,
@@ -261,7 +263,7 @@ describe('F32 search-export — notifications keyset + server search', () => {
   async function freshCustomer(): Promise<{ token: string }> {
     const phone = nextPhone();
     const { status, body } = await req('POST', '/auth/register', undefined, {
-      phone, password: 'TestPass2026!', fullName: 'F32Notif عميل مصري أحمد',
+      phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان Notif عميل مصري أحمد',
     });
     expect(status).toBe(201);
     const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });

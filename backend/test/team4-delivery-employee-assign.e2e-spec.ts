@@ -9,6 +9,7 @@
 // تاجر في المهمة بصلاحية deliveries.assign الصريحة.
 // HTTP على $API_BASE بقاعدة مزروعة (نفس نمط idea2) — بلا اعتماد
 // على بذرة مطعم: النشاط والمنتج يُبنيان هنا.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -24,6 +25,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 let seq = 0;
 const freshPhone = () => `010${String(Date.now()).slice(-8, -1)}${seq++ % 10}`;
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

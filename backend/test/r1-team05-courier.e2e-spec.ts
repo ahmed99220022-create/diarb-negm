@@ -12,6 +12,7 @@
 // تخطي → كود تسليم وقفل وفك إدارة → كشف منفصل بذمة COD → منطقة
 // غير مضبوطة برسوم افتراضية غير صفرية → استلام ذاتي بلا مهمة.
 // Real HTTP against $API_BASE, seeded DB.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -44,6 +45,7 @@ async function seedLogin(phone: string): Promise<string> {
 
 let phoneSeq = 0;
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: `${name} اختبار جولة خامسة`,

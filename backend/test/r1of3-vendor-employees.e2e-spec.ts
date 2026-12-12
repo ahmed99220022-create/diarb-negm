@@ -8,6 +8,7 @@
 // إشعارات موظف+تاجر، إيصالات بصلاحية صريحة (طلب+حجز)، تعطيل،
 // إزالة ترجع عميل + إعادة دعوة، موظف لا يحذف مديره/نشاطه،
 // وتعديل دور الفريق لقيمة غير صالحة/مندوب عند نشاط غير شركة.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -25,6 +26,7 @@ async function req(method: string, path: string, token?: string, payload?: unkno
 let seq = 0;
 const freshPhone = () => `015${String(Date.now()).slice(-7)}${seq++ % 10}`;
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

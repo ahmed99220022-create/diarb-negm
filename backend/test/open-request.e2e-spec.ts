@@ -18,6 +18,7 @@
 //      orderId (وتقييم قبل التسليم → 403)؛ والتقييم التاني يحدّث.
 //   9. كاش بس حتى بعد التسليم: paymentStatus يفضل pending_cod،
 //      بلا إيصال (400) وبلا استرداد (400).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -62,7 +63,7 @@ let phoneSeq = 0;
 async function freshCustomer(tag: string) {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `R35 test user ${tag}`,
+    phone, password: 'TestPass2026!', fullName: lettersOnlyName(`R35 test user ${tag}`),
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

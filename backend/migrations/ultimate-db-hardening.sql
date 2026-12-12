@@ -137,3 +137,43 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+
+-- Convergent recreation of the platform-backup chunk FK (release
+-- audit 2026-12-13). FK_platform_backup_chunks_backup is owned by
+-- platform-backup.sql / BackupService.ensureSchema and is NOT in
+-- entity metadata (PlatformBackupChunk has no relation), so a
+-- synchronize boot drops it — and platform-backup.sql is a
+-- run-once chain file, so run-all.sh would skip it and never
+-- recreate the FK. This file is the convergent list entry, so the
+-- recreation lives here: absent + tables present -> re-add
+-- ON DELETE CASCADE, validated when no orphan chunks exist,
+-- NOT VALID (still enforcing new writes; validation/
+-- validate-constraints.sql picks it up) when orphans would
+-- otherwise block the whole migration run. The FK_dbh_ twin above
+-- stays: it is the hardening-owned copy, this is the named
+-- backup-owned one ensureSchema looks for. Rollback file does not
+-- drop this constraint (it predates hardening).
+DO $$
+BEGIN
+  IF to_regclass('public.platform_backup_chunks') IS NOT NULL
+     AND to_regclass('public.platform_backups') IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM pg_constraint
+                      WHERE conname = 'FK_platform_backup_chunks_backup')
+  THEN
+    IF EXISTS (SELECT 1 FROM public.platform_backup_chunks c
+                WHERE NOT EXISTS (SELECT 1 FROM public.platform_backups b
+                                   WHERE b."id" = c."backupId"))
+    THEN
+      ALTER TABLE public.platform_backup_chunks
+        ADD CONSTRAINT "FK_platform_backup_chunks_backup"
+        FOREIGN KEY ("backupId") REFERENCES public.platform_backups ("id")
+        ON DELETE CASCADE NOT VALID;
+      RAISE NOTICE 'FK_platform_backup_chunks_backup recreated NOT VALID (orphan chunks present)';
+    ELSE
+      ALTER TABLE public.platform_backup_chunks
+        ADD CONSTRAINT "FK_platform_backup_chunks_backup"
+        FOREIGN KEY ("backupId") REFERENCES public.platform_backups ("id")
+        ON DELETE CASCADE;
+    END IF;
+  END IF;
+END $$;

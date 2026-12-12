@@ -8,6 +8,7 @@
 
 // R4-D445..D450: نص الإشعار يعرض التاريخ بالعربي («10 فبراير 2027»)
 // لا ISO خامًا — التوقع بنفس الصيغة لا أضعف.
+import { lettersOnlyName } from './letters-name';
 const MONTHS_AR_T = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
 const dateArT = (iso: string) => { const [y, m, d] = iso.split('-'); return `${Number(d)} ${MONTHS_AR_T[Number(m) - 1]} ${y}`; };
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -30,6 +31,7 @@ async function ownerToken() {
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

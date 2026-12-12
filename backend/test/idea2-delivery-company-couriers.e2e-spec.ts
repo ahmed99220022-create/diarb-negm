@@ -17,6 +17,7 @@
 //     بحوزته ذمته)، وما يدخلش كشف أي شركة.
 //  5. الشركة تشيل مندوبها فيرجع حرًا ويوصله إشعار؛ وحرّاس: صاحب
 //     نشاط تاني 403، نشاط مش نقل 400، خطف مندوب شركة تانية 409.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -42,6 +43,7 @@ async function seedLogin(phone: string) {
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

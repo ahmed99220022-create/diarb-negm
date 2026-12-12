@@ -3,6 +3,7 @@
 // اعتماد مدفوع واحد، markBookingPaid ووحدات بلا مرآة، إزالة عضو،
 // payments.view (تصعيد العمولة للمفوَّض/المالك بس — بند 22 غير محسوم). دلتا معرّفات بالضبط لكل مراقب.
 // HTTP حقيقي على $API_BASE بقاعدة مزروعة طازجة (نفس نمط r4fix).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -23,6 +24,7 @@ async function ownerToken() {
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

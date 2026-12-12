@@ -10,6 +10,7 @@
 // published app talks to. The local API must be running first.
 // OWNER_PASSWORD comes from env vars (R35 D-40 — never a hardcoded
 // literal).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 // The VM runs many sibling workers; a cold login can exceed Jest's
@@ -128,6 +129,7 @@ describe('OWNER-24 approvals vendor scope (fix-f32-owner)', () => {
   let orderNo: string;
 
   async function register(phone: string, fullName: string) {
+    fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
     const reg = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName });
     expect(reg.status).toBe(201);
     const code = (reg.body as any).code;

@@ -58,7 +58,7 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R11 test user عام',
+    phone, password: 'TestPass2026!', fullName: 'R واحد واحد test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -284,14 +284,14 @@ describe('stale orders — الطلبات المتأخرة بدون دفع (Ahme
     const got = await req('GET', `/orders/${orderA.id}`, admin);
     expect(got.status).toBe(200);
     expect(got.body.cancelledBy).toBe(staff.id);
-    expect(got.body.cancelledByName).toBe('R11 test user عام');
+    expect(got.body.cancelledByName).toBe('R واحد واحد test user عام');
     expect(got.body.cancelReason).toBe('العميل مش بيرد والطلب مش مهم للتاجر');
     expect(got.body.cancelledAt).toBeTruthy();
     const mine = await req('GET', '/my-orders', customer.token);
     expect(mine.status).toBe(200);
     const mineRow = (mine.body as any[]).find((o: any) => o.id === orderA.id);
     expect(mineRow).toBeTruthy();
-    expect(mineRow.cancel?.by).toBe('R11 test user عام');
+    expect(mineRow.cancel?.by).toBe('R واحد واحد test user عام');
     expect(mineRow.cancel?.reason).toBe('العميل مش بيرد والطلب مش مهم للتاجر');
   });
 

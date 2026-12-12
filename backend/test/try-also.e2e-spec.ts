@@ -14,6 +14,7 @@
 //      عميل غير الحالي — عدّاد تجميعي بس.
 //   5. 401 من غير توكن، 400 من غير vendorId، 404 لتاجر مش موجود،
 //      و404 (مش 500) لـ vendorId مش uuid.
+import { lettersOnlyName } from './letters-name';
 jest.setTimeout(30000);
 
 const BASE = process.env.API_BASE || 'http://localhost:3000';
@@ -46,7 +47,7 @@ function seedPassword(): string {
 let phoneSeq = 0;
 async function freshCustomer(tag: string) {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
-  const fullName = `TryAlso ${tag} customer ألف`;
+  const fullName = lettersOnlyName(`TryAlso ${tag} customer ألف`);
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName,
   });

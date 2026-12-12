@@ -188,7 +188,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     customer = await freshCustomer();
     stranger = await freshCustomer();
     restaurant = await seededRestaurant();
-    today = new Date().toISOString().slice(0, 10);
+    today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server asOf is Cairo date, not UTC
 
     // اشتراك push ميت للمالك: محاولة الإرسال تُقاس (تُرفض فورًا).
     const sub = await req('POST', '/push/subscriptions', owner, deadEndpoint(`owner-${Date.now()}`));
@@ -213,7 +213,7 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // (موظف بنسبة 2% جالب للمطعم + مصروف رواتب 5000 بعد 5 أيام).
     const emp = await req('POST', '/admin/employees/with-user', owner, {
       phone: `011${Math.floor(10000000 + Math.random() * 89999999)}`,
-      fullName: 'موظف مستحقات اختبار', jobTitle: 'موظف مبيعات',
+      fullName: 'موظف مستحقات اختبار عام', jobTitle: 'موظف مبيعات',
     });
     expect([200, 201]).toContain(emp.status);
     const empId = emp.body.employee.id as string;

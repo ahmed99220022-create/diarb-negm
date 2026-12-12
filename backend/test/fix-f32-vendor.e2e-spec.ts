@@ -27,6 +27,7 @@
 //
 // Per-test timeout is 60 s: each test builds whole journeys (several
 // bcrypt + sequential HTTP calls) and the shared VM is slow.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 // 120 s: each test builds whole journeys (several bcrypt + sequential
 // HTTP calls) and the shared VM runs many workers in parallel.
@@ -59,6 +60,7 @@ async function ownerToken(): Promise<string> {
 
 let phoneSeq = 0;
 async function freshPhoneUser(fullName: string, gender?: 'male' | 'female') {
+  fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-7)}${phoneSeq++ % 10}`;
   const password = 'F32Vendor2026!';
   const { status, body } = await req('POST', '/auth/register', undefined, {
@@ -311,7 +313,7 @@ describe('F32 vendor — receipt notification carries the full facts', () => {
     const v = await freshVendor('restaurants');
     const saved = await setPaymentDetails(v.vendorId, v.token, FULL_PAYMENT_DETAILS, FULL_ENABLED);
     expect([200, 201]).toContain(saved.status);
-    const cust = await freshPhoneUser('عميل F32 اختبار إيصال');
+    const cust = await freshPhoneUser('عميل F ثلاثة اثنان اختبار إيصال');
     const o = await req('POST', '/orders', cust.token, {
       vendorId: v.vendorId, items: [{ productId: v.productId, quantity: 1 }],
       deliveryType: 'delivery', paymentMethod: 'vodafone_cash', place: 'ديرب نجم',
@@ -334,7 +336,7 @@ describe('F32 vendor — receipt notification carries the full facts', () => {
     expect(text).toContain(rn);
     expect(text).toContain('فودافون كاش');
     expect(text).not.toContain('vodafone_cash');
-    expect(text).toContain('عميل F32 اختبار إيصال');
+    expect(text).toContain('عميل F ثلاثة اثنان اختبار إيصال');
     expect(text).toContain(cust.phone);
     expect(text).toContain(o.body.orderNumber as string);
     // The pending row the vendor reviews carries the same facts.

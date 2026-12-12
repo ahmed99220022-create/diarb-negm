@@ -13,6 +13,7 @@
 // فكرة 1 (أحمد 2026-12-10): تأكيد/رفض الإيصال صلاحية موظف صريحة
 // يمنحها التاجر (orders.confirm_payment) — بيها يأكّد، ومن غيرها
 // 403 'Only the vendor can confirm receipt'.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(30000);
 
@@ -58,7 +59,7 @@ let SEQ = 0;
 async function freshUser(): Promise<{ phone: string; id: string; token: string; name: string }> {
   SEQ += 1;
   const phone = `015${String(Date.now() % 1000).padStart(3, '0')}${String(SEQ).padStart(5, '0')}`;
-  const name = `موظف فريق أ2 ${SEQ} تدقيق`;
+  const name = lettersOnlyName(`موظف فريق أ2 ${SEQ} تدقيق`);
   const r = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: name,
   });

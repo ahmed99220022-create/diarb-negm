@@ -16,6 +16,7 @@
 // - «اتدفعت»: المالك يعلّم فترة، التكرار 409، والموظف 403.
 // - القاعدة المالية: الأساس = order.total (فلوس التاجر بس — رسوم
 //   التوصيل نقدًا عند الاستلام ومش جواه)؛ الملغي لا يُحسب في أي عمود.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -78,7 +79,7 @@ async function freshEmployee(tag: string) {
   const owner = await ownerToken();
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', owner, {
-    phone, fullName: `موظف عمولة ${tag}`, jobTitle: 'موظف مبيعات',
+    phone, fullName: lettersOnlyName(`موظف عمولة ${tag}`), jobTitle: 'موظف مبيعات',
   });
   expect(status).toBe(201);
   expect(body.tempPassword).toBeTruthy();
@@ -185,7 +186,7 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
   let buyer: { id: string; token: string; phone: string };
   let order1Total = 0;
   let order1Fee = 0;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server day is Cairo, not UTC
 
   beforeAll(async () => {
     owner = await ownerToken();
@@ -315,7 +316,7 @@ describe('employee-commission (Ahmed 2026-12-08 19:01)', () => {
     // فلتر الفترة: النهارده نفس الأرقام؛ بكره صفر.
     const todayRep = await get(`/admin/employee-commissions?employeeId=${empA.employeeId}&from=${today}&to=${today}`, owner);
     expect(Number(todayRep.body.totals.commission)).toBe(2);
-    const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const tomorrow = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date(Date.now() + 86400000));
     const empty = await get(`/admin/employee-commissions?employeeId=${empA.employeeId}&from=${tomorrow}&to=${tomorrow}`, owner);
     expect(empty.body.totals.executedCount).toBe(0);
     expect(Number(empty.body.totals.commission)).toBe(0);

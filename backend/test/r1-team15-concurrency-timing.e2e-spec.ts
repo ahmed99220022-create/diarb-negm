@@ -14,6 +14,7 @@
 // Real HTTP against $API_BASE on a fresh seeded DB; the two booking
 // races are made deterministic with a direct DB lock (E2E_DB_*,
 // same pattern as stale-orders.e2e-spec.ts).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -29,6 +30,7 @@ const phone = () => '010' + String(Math.floor(10000000 + Math.random() * 8999999
 let seq = 0;
 const uniq = (s: string) => `${s} ${Date.now()}-${seq++}`;
 async function freshUser(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const ph = phone();
   const r = await req('POST', '/auth/register', undefined, {
     phone: ph, password: 'TestPass2026!', fullName: `${name} الأول الثاني الثالث`,

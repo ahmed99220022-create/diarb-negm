@@ -13,6 +13,7 @@
 //     مسح سجل موظف، ومنح موظف تاجر = 403 عربي، والمالك يمنح = ينجح.
 //  4. مالك المنصة بره نطاق النشاط: منح موظف تاجر/شركة = 403
 //     (التاجر/الشركة بس لموظفيهم).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -33,6 +34,7 @@ async function ownerToken() {
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

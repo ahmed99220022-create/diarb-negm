@@ -6,6 +6,7 @@
 // القاعدة تُقرأ مباشرة عبر IDEA1FIN_DB_URL (ستاك تجريبي خاص) —
 // أي اختلاف بين تقرير وصفوفه = فشل صريح برقميه.
 // تاجر واحد: نموذج both (اشتراك 300 + عمولة 10٪)، منتج/حجز 100.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -34,6 +35,7 @@ describe('idea1 financial verification (employee work -> vendor reports)', () =>
   const log: string[] = [];
 
   async function freshCustomer(name: string) {
+    name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
     expect(r.status).toBe(201);

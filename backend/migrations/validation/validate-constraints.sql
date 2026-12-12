@@ -1,5 +1,7 @@
 -- validation/validate-constraints.sql — VALIDATE every NOT VALID
--- FK_dbh_/CK_dbh_ constraint from ultimate-db-hardening.sql.
+-- FK_dbh_/CK_dbh_ constraint from ultimate-db-hardening.sql, plus
+-- FK_platform_backup_chunks_backup when its convergent recreation
+-- had to land NOT VALID (orphan chunks).
 -- VALIDATE scans existing rows (SHARE UPDATE EXCLUSIVE lock: writes
 -- continue). Each constraint is attempted independently: failures
 -- are reported as NOTICEs and left NOT VALID (still enforcing new
@@ -9,7 +11,8 @@ DO $$
 DECLARE c record; ok int := 0; failed int := 0;
 BEGIN
   FOR c IN SELECT conname, conrelid::regclass AS tbl FROM pg_constraint
-            WHERE (conname LIKE 'FK_dbh\_%' OR conname LIKE 'CK_dbh\_%')
+            WHERE (conname LIKE 'FK_dbh\_%' OR conname LIKE 'CK_dbh\_%'
+              OR conname = 'FK_platform_backup_chunks_backup')
               AND NOT convalidated
             ORDER BY conname
   LOOP
@@ -27,4 +30,5 @@ END $$;
 SELECT conname, conrelid::regclass AS tbl, convalidated
   FROM pg_constraint
  WHERE conname LIKE 'FK_dbh\_%' OR conname LIKE 'CK_dbh\_%'
+    OR conname = 'FK_platform_backup_chunks_backup'
  ORDER BY convalidated, conname;

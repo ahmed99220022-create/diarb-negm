@@ -12,6 +12,7 @@
 // Real HTTP against $API_BASE with a seeded DB, like the other
 // e2e specs. Every test builds its own vendor/customer so totals
 // are isolated.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -33,6 +34,7 @@ let seq = 0;
 const uniqPhone = () => `011${String(Date.now()).slice(-7)}${seq++ % 10}`;
 
 async function freshUser(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = uniqPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: `${name} اختبار جولة ثانية مال`,

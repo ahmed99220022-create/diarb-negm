@@ -86,7 +86,7 @@ let phoneSeq = 0;
 async function freshCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'F32 test user عام',
+    phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان test user عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -94,14 +94,14 @@ async function freshCustomer() {
   const v = await req('POST', '/auth/verify-phone', undefined, { phone, code: body.code });
   expect([200, 201]).toContain(v.status);
   expect(v.body.token).toBeTruthy();
-  return { id: body.id as string, phone, token: v.body.token as string, name: 'F32 test user عام' };
+  return { id: body.id as string, phone, token: v.body.token as string, name: 'F ثلاثة اثنان test user عام' };
 }
 // Register but do NOT verify: the account stays pending (for the
 // manual-activation notice test).
 async function pendingCustomer() {
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'F32 pending user عام',
+    phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان pending user عام',
   });
   expect(status).toBe(201);
   expect(body.id).toBeTruthy();
@@ -270,7 +270,7 @@ describe('F32 — notifications matrix', () => {
     expect([200, 201]).toContain(job.status);
     expect(job.body.id).toBeTruthy();
     const app = await req('POST', `/jobs/${job.body.id}/apply`, fresh.token, {
-      name: 'F32 test user عام', phone: fresh.phone,
+      name: 'F ثلاثة اثنان test user عام', phone: fresh.phone,
     });
     expect([200, 201]).toContain(app.status);
     expect(app.body.id).toBeTruthy();
@@ -285,7 +285,7 @@ describe('F32 — notifications matrix', () => {
     });
     expect([200, 201]).toContain(job2.status);
     const app2 = await req('POST', `/jobs/${job2.body.id}/apply`, fresh.token, {
-      name: 'F32 test user عام', phone: fresh.phone,
+      name: 'F ثلاثة اثنان test user عام', phone: fresh.phone,
     });
     expect([200, 201]).toContain(app2.status);
     const rej = await req('PATCH', `/jobs/applications/${app2.body.id}`, vTok, { status: 'rejected' });

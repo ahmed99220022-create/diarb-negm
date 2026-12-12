@@ -18,6 +18,7 @@
 //   lifecycle incl. reopen, KPIs, owner delete.
 // D7 (owner-24's slice — READ-ONLY regression note, no coupon code touched):
 //   DIARB10 seeded, owner create + validate + delete of one test coupon.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 // The throwaway API on a shared box answers slowly; the default 5s
 // hook timeout is far too short for a beforeAll that registers users
@@ -59,6 +60,7 @@ async function ownerToken(): Promise<string> {
 
 let phoneSeq = 0;
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName: name,

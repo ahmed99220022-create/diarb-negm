@@ -9,6 +9,7 @@
 // keep their documented contracts (order/booking confirm replay
 // idempotent 201 with no second notification; same-number receipt
 // re-submit idempotent; subscription re-confirm 409).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -51,6 +52,7 @@ describe('R3 F1a receipt atomicity', () => {
     return r.body.token as string;
   }
   async function freshUser(name: string) {
+    name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined,
       { phone, password: 'TestPass2026!', fullName: name });
@@ -423,7 +425,7 @@ describe('R3 F1a receipt atomicity', () => {
 
   it('D129: concurrent reminder sweeps x4 — one reminder; concurrent escalation sweeps x4 — one escalation', async () => {
     const { owner, stmt } = await commissionVendorWithStatement();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Cairo' }).format(new Date()); // server day is Cairo, not UTC
     const reminders = await Promise.all(Array.from({ length: 4 }, () =>
       req('POST', '/subscriptions/admin/run-commission-reminders', admin, { date: today })));
     for (const r of reminders) expect([200, 201]).toContain(r.status);

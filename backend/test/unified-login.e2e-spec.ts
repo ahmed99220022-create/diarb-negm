@@ -9,6 +9,7 @@
 // customer) with employee:null and 403s on employee-only endpoints;
 // the non-employee activation gate is unchanged; the owner `admin`
 // alias is unchanged; the removed endpoints 404.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -58,7 +59,7 @@ async function ownerToken(): Promise<string> {
 async function mkEmployee(admin: string, tag: string, jobTitle: string, email?: string) {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', admin, {
-    fullName: `موظف اختبار ${tag}`, phone, jobTitle, ...(email ? { email } : {}),
+    fullName: lettersOnlyName(`موظف اختبار ${tag}`), phone, jobTitle, ...(email ? { email } : {}),
   });
   expect([200, 201]).toContain(status);
   expect((body.tempPassword as string) || '').toMatch(/^Diarb-Temp-/);

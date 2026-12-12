@@ -25,6 +25,7 @@
 //   بس (403 على الفحص وتعليم المقروء).
 // - بلا ميزانية لا تنبيه؛ وشهر فاسد 400؛ والتدقيق يسجل
 //   budget.alert_sent/alerts_checked/alert_read.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -68,7 +69,7 @@ async function freshEmployee(tag: string) {
   const owner = await ownerToken();
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', owner, {
-    phone, fullName: `موظف تنبيهات ${tag}`, jobTitle: 'موظف مبيعات',
+    phone, fullName: lettersOnlyName(`موظف تنبيهات ${tag}`), jobTitle: 'موظف مبيعات',
   });
   expect(status).toBe(201);
   expect(body.tempPassword).toBeTruthy();

@@ -29,6 +29,7 @@
 //     own DCP- lines (subscription-kind into the subscriptions total).
 //  8. Deleting a company frees its couriers (they become «حر») —
 //     both the new entity delete and the legacy delete-by-name.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 jest.setTimeout(60000);
@@ -78,7 +79,7 @@ async function seedLogin(phone: string): Promise<string> {
 async function freshCustomer(tag: string) {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `مندوب اختبار انتماء ${tag}`,
+    phone, password: 'TestPass2026!', fullName: lettersOnlyName(`مندوب اختبار انتماء ${tag}`),
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

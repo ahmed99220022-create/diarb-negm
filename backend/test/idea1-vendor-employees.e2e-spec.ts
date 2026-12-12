@@ -9,6 +9,7 @@
 //     موظف+تاجر. admin-only مرفوضة عند الكتابة.
 //  5. إشعارات شغل مزدوجة: طلب/إيصال جديد يوصل الموظف صاحب الصلاحية
 //     والتاجر معًا.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(90000);
 
@@ -29,6 +30,7 @@ async function ownerToken() {
   return r.body.token as string;
 }
 async function freshCustomer(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

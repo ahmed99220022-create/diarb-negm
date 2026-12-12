@@ -22,6 +22,7 @@
 // as agree (cross-process agree x grant/change serialisation, all
 // work on the transaction manager incl. subscriptionSummary); the
 // four D452 cases below use the same external-client pattern.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(180000);
 
@@ -57,6 +58,7 @@ describe('R4-D409/D410 payment reference + terms agreement', () => {
   let sportsOwner: any; let sports: any; let field: any;
 
   async function freshUser(name: string) {
+    name = lettersOnlyName(name); // R61 letters-only fixture name
     const phone = freshPhone();
     const r = await req('POST', '/auth/register', undefined,
       { phone, password: 'TestPass2026!', fullName: name });

@@ -15,6 +15,7 @@
 //
 // Per-test timeout is 60 s: each test builds a whole journey (several
 // bcrypt + sequential HTTP calls) and the shared VM is slow.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 const T = 60000;
 
@@ -48,6 +49,7 @@ async function ownerToken(): Promise<string> {
 
 let phoneSeq = 0;
 async function freshPhoneUser(fullName: string) {
+  fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-7)}${phoneSeq++ % 10}`;
   const password = 'OnbTest2026!';
   const { status, body } = await req('POST', '/auth/register', undefined, { phone, password, fullName });

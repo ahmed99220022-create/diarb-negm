@@ -82,7 +82,7 @@ function freshPhone(): string {
 async function freshCustomer() {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'F32 test customer عام',
+    phone, password: 'TestPass2026!', fullName: 'F ثلاثة اثنان test customer عام',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -94,7 +94,7 @@ async function freshCustomer() {
 async function freshEmployee(owner: string) {
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', owner, {
-    fullName: 'F32 freeze test', phone, jobTitle: 'موظفة',
+    fullName: 'F ثلاثة اثنان freeze test عام', phone, jobTitle: 'موظفة',
   });
   expect([200, 201]).toContain(status);
   const emp = (body as any).employee ?? body;

@@ -17,6 +17,7 @@
 //  4. الصلاحيتان budget.view/expenses.view (وmanage) قابلتان
 //     للمنح، والكود الوهمي 400؛ وbudget.manage يسجل تكلفة.
 //  5. بلا توكن: الثلاث 401.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -139,7 +140,7 @@ async function mkEmployeeWithRole(
   expect((role.body as any).id).toBeTruthy();
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', admin, {
-    fullName: `موظف تصدير ${tag}`, phone, jobTitle: 'محاسب',
+    fullName: lettersOnlyName(`موظف تصدير ${tag}`), phone, jobTitle: 'محاسب',
   });
   expect([200, 201]).toContain(status);
   const temp = body.tempPassword as string;

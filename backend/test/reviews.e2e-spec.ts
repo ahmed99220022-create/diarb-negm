@@ -14,6 +14,7 @@
 //      unlocks reviewing that vendor;
 //   6. validation: 401 without token, 400 for stars outside 1..5,
 //      404 for an unknown vendor, 400 for GET without vendorId.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -53,7 +54,7 @@ async function freshCustomer(tag: string) {
   // name must be 4 parts — verify the phone, then use the verify token
   // (same flow as app.e2e-spec.ts freshCustomer).
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `R35 test user ${tag}`,
+    phone, password: 'TestPass2026!', fullName: lettersOnlyName(`R35 test user ${tag}`),
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();
@@ -195,7 +196,7 @@ describe('reviews (R35 D-23)', () => {
     expect(list1.reviews).toHaveLength(1);
     expect(list1.reviews[0].stars).toBe(5);
     expect(list1.reviews[0].comment).toBe('أكل ممتاز وتوصيل سريع');
-    expect(list1.reviews[0].customerName).toBe('R35 test user A');
+    expect(list1.reviews[0].customerName).toBe('R ثلاثة خمسة test user A');
 
     // Second submit by the same customer UPDATES the same row.
     const { status: s2, body: r2 } = await req('POST', '/reviews', a.token, {
@@ -279,7 +280,7 @@ describe('reviews (R35 D-23)', () => {
     const { status: gs, body: list } = await req('GET', `/reviews?vendorId=${fieldVendorId}`);
     expect(gs).toBe(200);
     expect(list.reviews).toHaveLength(1);
-    expect(list.reviews[0].customerName).toBe('R35 test user C');
+    expect(list.reviews[0].customerName).toBe('R ثلاثة خمسة test user C');
   }, 120000);
 
   test('validation + auth: 401, 400 stars, 404 vendor, 400 missing vendorId', async () => {

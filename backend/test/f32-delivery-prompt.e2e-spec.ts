@@ -6,6 +6,7 @@
 // customer gets 404, an undelivered order's prompt submit is 400
 // ORDER_NOT_DELIVERED, and a later delivered order prompts again and
 // UPDATES the same single Review row.
+import { lettersOnlyName } from './letters-name';
 jest.setTimeout(120000);
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
@@ -46,7 +47,7 @@ async function freshCustomer(tag: string) {
   // name must be 4 parts — verify the phone, then use the verify token
   // (same flow as app.e2e-spec.ts freshCustomer).
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: `R35 test user ${tag}`,
+    phone, password: 'TestPass2026!', fullName: lettersOnlyName(`R35 test user ${tag}`),
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

@@ -813,7 +813,7 @@ check("approved ad IS in active ads", s == 200 and any(a["id"] == ad2["id"] for 
 # through the same POST /auth/login as everyone else (the old
 # POST /auth/employee-login + GET /auth/employees are gone — 404,
 # checked at the top of the suite).
-s, emp2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار", "phone": EMP_PHONE, "jobTitle": "كاشير"})
+s, emp2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار عام أول", "phone": EMP_PHONE, "jobTitle": "كاشير"})
 check("employee created with temp password once", s in (200, 201) and (emp2.get("tempPassword") or "").startswith("Diarb-Temp-"), emp2)
 emp2_id = emp2["employee"]["id"]
 temp2 = emp2["tempPassword"]
@@ -2239,7 +2239,7 @@ check("G2 audit log keeps the ticket.deleted entry (audit never deleted)",
       s == 200 and any(a.get("action") == "ticket.deleted" for a in _audit), _audit[:1])
 # Employee cascade: one record per user enforced + delete removes ALL rows.
 _G2_PHONE = "0100000" + str(random.randint(1000, 9999))
-s, _emp = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار G2", "phone": _G2_PHONE, "jobTitle": "كاشير"})
+s, _emp = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار G اثنان عام", "phone": _G2_PHONE, "jobTitle": "كاشير"})
 check("G2 test employee created with user", s in (200, 201) and _emp.get("employee", {}).get("id"), _emp)
 _g2_emp_id = _emp["employee"]["id"]
 _g2_user_id = _emp["employee"]["userId"]
@@ -2444,14 +2444,14 @@ _h9_tok, _h9_uid, _h9_mail = _mk_email_user("h9emp", "موظف اختبار H9")
 s, _h9me = call("GET", "/auth/me", _h9_tok)
 _h9_acct_phone = _h9me.get("phone") if s == 200 else None
 assert _h9_acct_phone, f"H9 account phone missing: {_h9me}"
-s, _h9e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
+s, _h9e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H تسعة عام", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
 check("H9 assign EXISTING user as employee by userId -> row exists, no temp password",
       s in (200, 201) and (_h9e.get("employee") or {}).get("userId") == _h9_uid and _h9e.get("tempPassword") is None and _h9e.get("existingUser") is True, _h9e)
-s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H9", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
+s, _b = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار H تسعة عام", "phone": _h9_acct_phone, "jobTitle": "موظف استقبال اختبار", "userId": _h9_uid})
 check("H9 second assign of the same user is 409 with a clear message",
       s == 409 and "عنده سجل موظف أصلًا" in str(_b.get("message", "")), _b)
 _h9_phone = "0107777" + str(random.randint(1000, 9999))
-s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "password": "secret123"})
+s, _h9preg = call("POST", "/auth/register", body={"fullName": "موظف اختبار عام H تسعة ب", "phone": _h9_phone, "password": "secret123"})
 check("H9 phone-path user registered", s in (200, 201), _h9preg)
 # R35 (S11-D-01): phone register returns an activation code and NO token
 # — verify the code before the first login.
@@ -2461,7 +2461,7 @@ s, _h9plog = call("POST", "/auth/login", body={"phone": _h9_phone, "password": "
 _h9p_tok = _h9plog.get("token")
 s, _h9pme = call("GET", "/auth/me", _h9p_tok)
 _h9p_uid = _h9pme.get("id")
-s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار عام H9ب", "phone": _h9_phone, "jobTitle": "كاشير"})
+s, _h9e2 = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار عام H تسعة ب", "phone": _h9_phone, "jobTitle": "كاشير"})
 check("H9 assign EXISTING user as employee by phone -> links his account, no new user, no temp password",
       s in (200, 201) and (_h9e2.get("employee") or {}).get("userId") == _h9p_uid and _h9e2.get("tempPassword") is None and _h9e2.get("existingUser") is True, _h9e2)
 
@@ -4776,13 +4776,13 @@ check("B6 vendorId filter also accepts the merchant's user id (both activities)"
 
 # B6-5 employee persistence + search (notes 44 + 47)
 _b6_emp_phone = "0100000" + str(random.randint(1000, 9999))
-s, _b6e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار B6", "phone": _b6_emp_phone, "jobTitle": "كاشير B6", "hireDate": _b6_today})
+s, _b6e = call("POST", "/admin/employees/with-user", admin, {"fullName": "موظف اختبار B ستة عام", "phone": _b6_emp_phone, "jobTitle": "كاشير B6", "hireDate": _b6_today})
 _b6_emp = (_b6e.get("employee") or {}) if s in (200, 201) else {}
 _b6_emp_id = _b6_emp.get("id")
 check("B6 employee created and persisted", s in (200, 201) and _b6_emp_id, _b6e)
 s, _b6el = call("GET", "/admin/employees", admin)
 check("B6 new employee is findable in the list right after creation", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el), len(_b6el) if isinstance(_b6el, list) else _b6el)
-s, _b6el_q = call("GET", "/admin/employees?q=موظف اختبار B6", admin)
+s, _b6el_q = call("GET", "/admin/employees?q=موظف اختبار B ستة عام", admin)
 check("B6 employee search by name finds him", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el_q), _b6el_q)
 s, _b6el_q2 = call("GET", "/admin/employees?q=كاشير B6", admin)
 check("B6 employee search by job title finds him", s == 200 and any(e.get("id") == _b6_emp_id for e in _b6el_q2), _b6el_q2)
@@ -4791,7 +4791,7 @@ check("B6 employee search by hire-date range finds him", s == 200 and any(e.get(
 s, _b6el_n = call("GET", "/admin/employees?q=zzz-no-such-employee", admin)
 check("B6 employee search with no match returns empty", s == 200 and _b6el_n == [], _b6el_n)
 # owner-linked employee cannot be terminated (note 45)
-s, _b6own_e = call("POST", "/admin/employees/with-user", admin, {"fullName": "مالك المنصة", "phone": "01000000000", "jobTitle": "مالك المنصة", "userId": admin_id})
+s, _b6own_e = call("POST", "/admin/employees/with-user", admin, {"fullName": "مالك المنصة اختبار عام", "phone": "01000000000", "jobTitle": "مالك المنصة", "userId": admin_id})
 if s == 409:
     # re-run against the same DB: the owner-linked row already exists — reuse it
     s, _b6own_list = call("GET", "/admin/employees", admin)
@@ -5403,8 +5403,16 @@ check("R18 fresh seed: exactly ONE classifieds activity, named «الإعلان�
 s, _r15_unified = call("GET", "/ads/unified")
 check("R18 GET /ads/unified names the single merged section «الإعلانات المبوبة»",
       s == 200 and _r15_unified.get("sectionNameAr") == "الإعلانات المبوبة", _r15_unified.get("sectionNameAr"))
-# R-18 legacy case: two old-named rows present -> the next list read heals
+# R-18 legacy case: two old-named rows present -> a list read heals
 # them into the single merged activity (boot does the same heal).
+# Heal-TTL decision (release audit 2026-12-13): ACCEPT the 30s TTL
+# (HEAL_MERGED_ADS_TTL_MS in seed.ts), do not invalidate. The TTL is
+# what took GET /vendors off the old ~10-17 rps heal-queue ceiling,
+# and legacy rows can only appear out-of-band (SQL / pre-guard data;
+# the API 409s a second classifieds activity), so there is no API
+# write to invalidate on — boot/reset already force-heal. The test
+# therefore polls list reads past one TTL window (bounded 45s)
+# instead of demanding the very next read heal.
 _r15_tok, _r15_uid, _r15_mail = _mk_email_user("r15ads", "صاحب إعلانات R15")
 # R1-D202: a second classifieds activity can no longer be created via
 # the API (409) — legacy rows are simulated by cloning the merged row
@@ -5418,8 +5426,16 @@ _r15_leg1 = _r15_legacy_row("سوق ديرب المستعمل")
 check("R18 legacy row 1 (old name) seeded for the heal check", bool(_r15_leg1.get("id")), _r15_leg1)
 _r15_leg2 = _r15_legacy_row("إعلانات أهالي ديرب")
 check("R18 legacy row 2 (old name) seeded for the heal check", bool(_r15_leg2.get("id")), _r15_leg2)
-s, _r15_healed = call("GET", f"/vendors?categoryId={_r15_cls['id']}", admin)
-check("R18 legacy two-activity rows heal to exactly ONE merged activity on list read",
+_r15_heal_deadline = time.time() + 45  # > HEAL_MERGED_ADS_TTL_MS (30s)
+while True:
+    s, _r15_healed = call("GET", f"/vendors?categoryId={_r15_cls['id']}", admin)
+    if (s == 200 and isinstance(_r15_healed, list) and len(_r15_healed) == 1
+            and _r15_healed[0].get("nameAr") == "الإعلانات المبوبة"):
+        break
+    if time.time() >= _r15_heal_deadline:
+        break
+    time.sleep(2)
+check("R18 legacy two-activity rows heal to exactly ONE merged activity on list read (within heal TTL)",
       s == 200 and len(_r15_healed) == 1 and _r15_healed[0].get("nameAr") == "الإعلانات المبوبة",
       [v.get("nameAr") for v in _r15_healed] if isinstance(_r15_healed, list) else _r15_healed)
 s1, _r15_gone1 = call("GET", f"/vendors/{_r15_leg1['id']}", admin)
@@ -8080,7 +8096,7 @@ check("R19 B-02 customer-self delete with an APPROVED refund -> 200 (no 500)",
 # X8 (backend side): the accountant (role-accountant, holds admin.reports) reads both reports.
 _r19_acc_phone = "0109999" + str(random.randint(1000, 9999))
 s, _r19_acc = call("POST", "/admin/employees/with-user", admin,
-                   {"fullName": "محاسب اختبار R19", "phone": _r19_acc_phone, "jobTitle": "محاسب"})
+                   {"fullName": "محاسب اختبار R واحد تسعة", "phone": _r19_acc_phone, "jobTitle": "محاسب"})
 assert s in (200, 201), f"r19 accountant employee -> {s} {_r19_acc}"
 _r19_acc_uid = (_r19_acc.get("employee") or {}).get("userId")
 s, _r19_acc_asg = call("POST", f"/admin/users/{_r19_acc_uid}/assign-role", admin, {"customRoleId": "role-accountant"})

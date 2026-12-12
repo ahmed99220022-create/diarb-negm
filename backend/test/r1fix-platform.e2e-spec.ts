@@ -3,6 +3,7 @@
 // classifieds activity), D401 (coupons.manage grantable + works).
 // Runs against a live local API (fresh DB, SEED=true) like the other
 // e2e suites; passwords from env only.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 const TAG = `R1F3-${Date.now()}`;
 
@@ -38,7 +39,7 @@ let seq = 0;
 async function freshUser(label: string) {
   seq += 1;
   const phone = `011${String(Date.now()).slice(-7)}${seq % 10}`;
-  const fullName = `${label} ${TAG} user name`;
+  const fullName = lettersOnlyName(`${label} ${TAG} user name`);
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName,
   });

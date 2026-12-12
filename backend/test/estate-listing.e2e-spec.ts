@@ -58,7 +58,7 @@ async function freshCustomer() {
   // name must be 4 parts — verify the phone, then use the verify token
   // (same flow as app.e2e-spec.ts freshCustomer).
   const { status, body } = await req('POST', '/auth/register', undefined, {
-    phone, password: 'TestPass2026!', fullName: 'R35 estate test user',
+    phone, password: 'TestPass2026!', fullName: 'R ثلاثة خمسة estate test user',
   });
   expect(status).toBe(201);
   expect(body.code).toBeTruthy();

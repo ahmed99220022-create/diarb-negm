@@ -15,6 +15,7 @@
 // R3-D305: refund-over-cap (and adjacent refund/receipt money
 //   rejections) are Arabic, naming the remaining refundable amount.
 // (R3-D501/D502 are frontend-only: src/r3fix-ui-product-frontend.spec.ts)
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 jest.setTimeout(120000);
 
@@ -48,6 +49,7 @@ async function ownerToken() {
   return r.body.token as string;
 }
 async function freshUser(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = freshPhone();
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

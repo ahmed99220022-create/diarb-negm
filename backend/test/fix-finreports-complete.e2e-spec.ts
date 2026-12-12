@@ -12,6 +12,7 @@
 //  3. الدفتر {items,total,truncated} + ترقيم limit/offset حقيقي.
 //  4. كل حالة طلب (مباعة/بانتظار/ملغاة) ظاهرة في سطرها وفي الإجمالي.
 //  5. نطاق التاجر: bySection فيه قسمه فقط؛ ونطاق العميل: طلباته فقط.
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -55,6 +56,7 @@ function seedPassword(): string {
 
 let phoneSeq = 0;
 async function freshUser(fullName: string) {
+  fullName = lettersOnlyName(fullName); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-8, -1)}${phoneSeq++ % 10}`;
   const { status, body } = await req('POST', '/auth/register', undefined, {
     phone, password: 'TestPass2026!', fullName,

@@ -17,8 +17,10 @@
  *  run migrations, run this, deploy only on exit 0. It never writes.
  *  Statements that merely DROP hardening/SQL-only objects synchronize
  *  does not know about (FK_dbh_/CK_dbh_ constraints, quantity-type
- *  checks, named SQL-only indexes) are reported as EXPECTED, not
- *  drift — they are the proof hardening is present. Anything else
+ *  checks, the platform-backup chunk FK from platform-backup.sql /
+ *  BackupService.ensureSchema, named SQL-only indexes) are reported
+ *  as EXPECTED, not drift — they are the proof hardening is present.
+ *  Anything else
  *  (missing table/column/index, type change, unknown drop) fails. */
 'use strict';
 const path = require('path');
@@ -52,7 +54,7 @@ async function main() {
     const sql = await ds.driver.createSchemaBuilder().log();
     const queries = sql.upQueries.map((q) => q.query);
     const EXPECTED_DROP =
-      /DROP CONSTRAINT "(FK_dbh_|CK_dbh_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP INDEX "public"\."(IDX_4735c8dbeb58f57f2331a2011e|IDX_delivery_companies_vendorId|IDX_vendor_team_invitations_|idx_commission_statements_vendor|UQ_settlements_vendor_period|UQ_couriers_user_id|IDX_recurring_orders_|IDX_recurring_drafts_|UQ_platform_backups_|IDX_platform_backups_)/;
+      /DROP CONSTRAINT "(FK_dbh_|CK_dbh_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP CONSTRAINT "FK_platform_backup_chunks_backup"|DROP INDEX "public"\."(IDX_4735c8dbeb58f57f2331a2011e|IDX_delivery_companies_vendorId|IDX_vendor_team_invitations_|idx_commission_statements_vendor|UQ_settlements_vendor_period|UQ_couriers_user_id|IDX_recurring_orders_|IDX_recurring_drafts_|UQ_platform_backups_|IDX_platform_backups_)/;
     const expected = queries.filter((q) => EXPECTED_DROP.test(q));
     const drift = queries.filter((q) => !EXPECTED_DROP.test(q));
     if (expected.length) {

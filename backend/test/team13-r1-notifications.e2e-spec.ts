@@ -4,6 +4,7 @@
 // (مرة ثم بعد 6 ساعات، لا تكرار فوري)، صفر رسوم بلا إشعارات دفع،
 // كتم التجميد عن إشعارات النشاط مع وصول إشعارات المستحقات
 // (تغيير الرسوم وقت التجميد — عيب الجولة، كان يتكتم).
+import { lettersOnlyName } from './letters-name';
 jest.setTimeout(180000);
 const BASE = process.env.API_BASE || 'http://127.0.0.1:3613';
 let seq = 0;
@@ -35,6 +36,7 @@ async function login(phone: string, password: string) {
   return r.body.token as string;
 }
 async function freshUser(name: string) {
+  name = lettersOnlyName(name); // R61 letters-only fixture name
   const phone = `010${String(Date.now()).slice(-7)}${seq++ % 10}`;
   const r = await req('POST', '/auth/register', undefined, { phone, password: 'TestPass2026!', fullName: name });
   expect(r.status).toBe(201);

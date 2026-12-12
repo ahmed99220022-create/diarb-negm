@@ -22,6 +22,7 @@
 //     بـ 403 — القسم مخفي عنهم في الواجهة والخادم معًا.
 //  8. الصلاحيتان قابلتان للمنح: إنشاء دور بهما 201، وكود وهمي
 //     budget.frobnicate يرفض بـ 400 (فجوة GRANTABLE_DOMAINS).
+import { lettersOnlyName } from './letters-name';
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function get(path: string, token?: string) {
@@ -127,7 +128,7 @@ async function mkEmployeeWithRole(
   expect((role.body as any).id).toBeTruthy();
   const phone = freshPhone();
   const { status, body } = await req('POST', '/admin/employees/with-user', admin, {
-    fullName: `موظف تدفق نقدي ${tag}`, phone, jobTitle: 'محاسب',
+    fullName: lettersOnlyName(`موظف تدفق نقدي ${tag}`), phone, jobTitle: 'محاسب',
   });
   expect([200, 201]).toContain(status);
   const temp = body.tempPassword as string;
