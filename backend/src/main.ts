@@ -17,6 +17,7 @@ import { JobsService } from './jobs/jobs.module';
 import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
+import { httpPerfMiddleware } from './http-cache';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { httpCompression } from './http-compression';
@@ -211,6 +212,12 @@ async function bootstrap() {
   // CORS open for local development (frontend team runs on other ports).
   // In production, restrict `origin` to the app/admin domains.
   app.enableCors({ origin: true, credentials: true });
+  // Perf (perf-gzip-etag): gzip + ETag/304 + كاش القوائم العامة
+  // (src/http-cache.ts). ETag بتاع Express مقفول عشان الـmiddleware
+  // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش
+  // بيرد بنفس الـETag من غير ما يبني الرد من القاعدة).
+  app.getHttpAdapter().getInstance().set('etag', false);
+  app.use(httpPerfMiddleware());
   // D-13: vendor-uploaded product photos persist as resized data URLs
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
