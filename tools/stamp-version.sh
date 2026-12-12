@@ -33,9 +33,17 @@
 #     favicon) and FAILS BEFORE writing anything if any companion asset
 #     (privacy/sw/manifest/icons) is missing — publishing index.html
 #     alone must never look complete while its relative assets 404.
-#   - verifies: assignment stamped (1), placeholder left exactly twice
-#     (comment + guard), 0 localhost refs, prints sha256. Then commit +
-#     push gh-pages as usual (NOT done here).
+#   - minifies the stamped copy before publishing (tools/minify-frontend.mjs:
+#     terser with toplevel names preserved, conservative CSS/HTML) — the
+#     source file stays readable, only the published file shrinks. Needs
+#     node + terser from backend/node_modules (`cd backend && npm ci` once);
+#     preflight fails BEFORE writing anything if either is missing.
+#     DN_MINIFY=0 publishes the stamped file unminified (escape hatch).
+#   - verifies BEFORE replacing the published file: assignment stamped (1),
+#     placeholder left in the guard only (1 minified / 2 unminified),
+#     0 localhost refs, index.html identical to 404.html, prints sizes
+#     (raw + gzip) and sha256. Then commit + push gh-pages as usual
+#     (NOT done here).
 #
 # After pushing, confirm the live file before any browser re-check:
 #   curl -s https://ahmed99220022-create.github.io/diarb-negm/version.json
@@ -57,7 +65,40 @@ for asset in privacy.html sw.js manifest.webmanifest icon-192.png icon-512.png a
   [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
 done
 grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
-sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$PAGES/index.html"
+# تصغير الواجهة عند النشر: فحص مسبق قبل كتابة أي شيء — لو node أو terser
+# غير موجودين يقف النشر برسالة واضحة بدل نشر ملف ناقص؛ DN_MINIFY=0
+# ينشر النسخة المختومة من غير تصغير كحل احتياطي.
+MINIFY="${DN_MINIFY:-1}"
+if [ "$MINIFY" != "0" ]; then
+  command -v node >/dev/null 2>&1 || { echo "minify: node not found — install node or publish once with DN_MINIFY=0" >&2; exit 1; }
+  [ -f "$MAIN/tools/minify-frontend.mjs" ] || { echo "minify: missing $MAIN/tools/minify-frontend.mjs" >&2; exit 1; }
+  [ -d "$MAIN/backend/node_modules/terser" ] || { echo "minify: terser not installed — run: cd $MAIN/backend && npm ci (or publish once with DN_MINIFY=0)" >&2; exit 1; }
+fi
+# الختم والتصغير على ملفات مؤقتة، والتحقق منها، قبل لمس ملفات النشر —
+# أي فشل يترك index.html المنشور الحالي كما هو.
+TMP_STAMPED="$(mktemp)"
+TMP_FINAL="$(mktemp)"
+trap 'rm -f "$TMP_STAMPED" "$TMP_FINAL"' EXIT INT TERM
+sed "/^var DN_BUILD = '__DN_BUILD__';/s/__DN_BUILD__/$SHA/" "$MAIN/frontend/index.html" > "$TMP_STAMPED"
+if [ "$MINIFY" != "0" ]; then
+  node "$MAIN/tools/minify-frontend.mjs" "$TMP_STAMPED" "$TMP_FINAL"
+  EXPECT_PLACEHOLDER=1
+else
+  cp "$TMP_STAMPED" "$TMP_FINAL"
+  EXPECT_PLACEHOLDER=2
+  echo "minify: SKIPPED (DN_MINIFY=0) — publishing stamped file unminified"
+fi
+# تحقق صلب قبل الاستبدال (grep -o لأن الملف المصغّر سطوره قليلة وgrep -c
+# يعدّ السطور لا مرات الظهور): الختم مرة واحدة، placeholder الحارس باقٍ
+# بالعدد المتوقع، وصفر localhost.
+STAMPED_COUNT="$(grep -oE "DN_BUILD *= *['\"]$SHA['\"]" "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$STAMPED_COUNT" = "1" ] || { echo "expected exactly 1 stamped DN_BUILD assignment, found $STAMPED_COUNT — refusing to publish" >&2; exit 1; }
+PLACEHOLDER_COUNT="$(grep -o '__DN_BUILD__' "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$PLACEHOLDER_COUNT" = "$EXPECT_PLACEHOLDER" ] || { echo "expected $EXPECT_PLACEHOLDER __DN_BUILD__ placeholder(s) left (version guard), found $PLACEHOLDER_COUNT — refusing to publish" >&2; exit 1; }
+LOCALHOST_COUNT="$(grep -o 'localhost' "$TMP_FINAL" | wc -l | tr -d ' ')"
+[ "$LOCALHOST_COUNT" = "0" ] || { echo "found $LOCALHOST_COUNT localhost refs — refusing to publish" >&2; exit 1; }
+chmod 644 "$TMP_FINAL"
+mv "$TMP_FINAL" "$PAGES/index.html"
 # SPA fallback: 404.html is ALWAYS a verbatim copy of the stamped index.html
 # just produced, so deep links serve the current app, never a stale one.
 cp "$PAGES/index.html" "$PAGES/404.html"
@@ -76,11 +117,13 @@ cp "$MAIN/frontend/manifest.webmanifest" "$PAGES/manifest.webmanifest"
 for asset in icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
   cp "$MAIN/frontend/$asset" "$PAGES/$asset"
 done
+cmp -s "$PAGES/index.html" "$PAGES/404.html" || { echo "index.html and 404.html differ — do not publish" >&2; exit 1; }
 echo "build: $SHA  builtAt: $BUILT_AT"
-echo "assignment stamped in published index.html: $(grep -c "^var DN_BUILD = '$SHA';" "$PAGES/index.html" || true)"
-echo "placeholder left in published index.html (comment + guard = 2): $(grep -c '__DN_BUILD__' "$PAGES/index.html" || true)"
-echo "localhost refs in published index.html: $(grep -c 'localhost' "$PAGES/index.html" || true)"
-echo "onrender refs in published index.html: $(grep -c 'onrender.com' "$PAGES/index.html" || true)"
+echo "assignment stamped in published index.html: $STAMPED_COUNT"
+echo "placeholder left in published index.html (guard only, expect $EXPECT_PLACEHOLDER): $PLACEHOLDER_COUNT"
+echo "localhost refs in published index.html: $LOCALHOST_COUNT"
+echo "onrender refs in published index.html: $(grep -o 'onrender.com' "$PAGES/index.html" | wc -l | tr -d ' ')"
+echo "index.html size: $(wc -c < "$PAGES/index.html" | tr -d ' ') bytes raw, $(gzip -9 -c "$PAGES/index.html" | wc -c | tr -d ' ') bytes gzip -9"
 echo "sha256 index.html: $(sha256sum "$PAGES/index.html" | cut -d' ' -f1)"
 echo "sha256 404.html: $(sha256sum "$PAGES/404.html" | cut -d' ' -f1) (must match index.html)"
 echo "sw.js copied: $(grep -c "addEventListener('push'" "$PAGES/sw.js" || true) (push handler, expect 1)"
