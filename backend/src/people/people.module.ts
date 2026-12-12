@@ -2057,7 +2057,22 @@ export class PeopleService {
   async updateLocation(userId: string, lat: number, lng: number) {
     const c = await this.couriers.findOne({ where: { userId } });
     if (!c) throw new NotFoundException('ملف المندوب غير موجود');
-    if (c.status !== 'approved') throw new ForbiddenException('المندوب لسه مش معتمد');
+    if (c.status !== 'approved') {
+      // جولة 1 فريق 5 (مندوب حر): الإيقاف يمنع المهام الجديدة، لكن
+      // المندوب الموقوف أثناء مهمة جارية يقدر ينهيها (setDeliveryStatus
+      // لا يمنعه) — فمنع GPS عنه كان يكسر تتبع العميل وإشعار القرب
+      // ويخالف إلزام الموقع طول التوصيل. الموقوف صاحب مهمة نشطة
+      // (accepted/picked_up/on_way) يبث موقعه لإنهائها بس؛ بلا مهمة
+      // نشطة يفضل 403 زي أي غير معتمد.
+      const active = c.status === 'suspended' ? await this.deliveries.findOne({
+        where: [
+          { courierId: c.id, status: 'accepted' },
+          { courierId: c.id, status: 'picked_up' },
+          { courierId: c.id, status: 'on_way' },
+        ],
+      }) : null;
+      if (!active) throw new ForbiddenException('المندوب لسه مش معتمد');
+    }
     c.lat = lat; c.lng = lng; c.lastLocationAt = new Date();
     const saved = await this.couriers.save(c);
     // تنبيه «المندوب قرب منك» (فكرة 8) — بعد حفظ الموقع الحي مباشرة.
@@ -5075,6 +5090,13 @@ export class PeopleService {
     const audit = tx.mgr.getRepository(AuditLog);
     const v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // R1-T02: التجربة لنشاط معتمد بس — منحها لطلب pending/مرفوض
+    // كان بيكتب حالة trial وإشعار «وافق المالك» قبل قرار الاعتماد
+    // نفسه، ولو اتقلب approved بعدها من مسار الحالة يكمل بصلاحيات
+    // التجربة بلا موافقة شروط/دفع.
+    if (v.status === 'pending' || v.status === 'rejected') {
+      throw new BadRequestException('فترة التجربة لنشاط معتمد بس — اعتمد طلب الانضمام الأول');
+    }
     const days = Number(dto?.days);
     if (!Number.isInteger(days) || days < 1 || days > 365) {
       throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
@@ -5150,6 +5172,11 @@ export class PeopleService {
     const audit = tx.mgr.getRepository(AuditLog);
     let v = await vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // R1-T02: تغيير الرسوم لنشاط معتمد بس (نفس سبب التجربة فوق) —
+    // رسوم معلّقة على pending/مرفوض كانت بتتسجل وتُشعر قبل الاعتماد.
+    if (v.status === 'pending' || v.status === 'rejected') {
+      throw new BadRequestException('تغيير الرسوم لنشاط معتمد بس — اعتمد طلب الانضمام الأول');
+    }
     // R1-D304: التاريخ يتحقق قبل أي انتقال/تغيير — الماضي مرفوض
     // عربيًا ولا يوقف النشاط ولا يستبدل شروطًا معلقة قائمة.
     const effectiveDate = String(dto?.effectiveDate ?? '').slice(0, 10);

@@ -176,8 +176,8 @@ export class VendorDto {
  *  «مدفوع» with no server row. */
 export class OwnerVendorDto extends VendorDto {
   @IsString() @MaxLength(128) ownerId!: string;
-  @IsOptional() @IsNumber() @Max(99999999.99) amountMonthly?: number;
-  @IsOptional() @IsNumber() @Max(100) commissionPercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   /** R65 — the per-vendor revenue model (see VendorTermsDto). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
   /** عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) —
@@ -189,7 +189,7 @@ export class OwnerVendorDto extends VendorDto {
    *  'terms' «موافق ونطبق عليه الشروط» (الافتراضي) أو 'trial'
    *  «موافق ونديله فترة تجربة» مع trialDays. */
   @IsOptional() @IsIn(['terms', 'trial']) activationMode?: string;
-  @IsOptional() @IsNumber() @Max(365) trialDays?: number;
+  @IsOptional() @IsNumber() @Min(1) @Max(365) trialDays?: number;
 }
 /** Owner-only terms for a vendor (step 2 of the join approval):
  *  commission % on online-buy sections + the monthly subscription.
@@ -201,9 +201,9 @@ export class OwnerVendorDto extends VendorDto {
  *  section he REQUESTED (a restaurant stayed in «الملاعب والرياضة»)
  *  no matter what the owner picked at approval. */
 export class VendorTermsDto {
-  @IsOptional() @IsNumber() @Max(100) commissionPercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(128) planId?: string;
-  @IsOptional() @IsNumber() @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) amountMonthly?: number;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
    *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
@@ -234,8 +234,8 @@ export class VendorTermsDto {
  *  planId the frontend sends is only the category-tier default). */
 export class VendorApproveDto {
   @IsOptional() @IsString() @MaxLength(128) ownerId?: string;
-  @IsOptional() @IsNumber() @Max(99999999.99) amountMonthly?: number;
-  @IsOptional() @IsNumber() @Max(100) commissionPercent?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(128) planId?: string;
   /** Fix round 15 (R-31a): the owner's publishing-section choice at
    *  approval — applied BEFORE the status flip, so the auto-terms
@@ -264,7 +264,7 @@ export class VendorApproveDto {
    *  'terms' «موافق ونطبق عليه الشروط» (الافتراضي) أو 'trial'
    *  «موافق ونديله فترة تجربة» مع trialDays. */
   @IsOptional() @IsIn(['terms', 'trial']) activationMode?: string;
-  @IsOptional() @IsNumber() @Max(365) trialDays?: number;
+  @IsOptional() @IsNumber() @Min(1) @Max(365) trialDays?: number;
 }
 /** Fix round 5, H6 — the business activation toggle, persisted.
  *  The frontend toggle used to flip a LOCAL `active` flag only, so a
@@ -1241,6 +1241,9 @@ export class CatalogService {
     } else if (dto.carsKind !== undefined && dto.carsKind !== null) {
       throw new BadRequestException('نوع السيارات لقسم السيارات بس');
     }
+    // R1-T02: نفس تحقق الاعتماد قبل إنشاء الصف — مبلغ سالب كان
+    // بيخلق نشاطًا معتمدًا مفعّلًا ثم يرجع خطأ.
+    await this.assertValidTermsInput(dto);
     const { ownerId: _oid, amountMonthly, commissionPercent, revenueModel, activationMode, trialDays, recruitedByEmployeeId: _rec, ...business } = dto as OwnerVendorDto & { ownerId: string };
     await this.assertClassifiedsSingleActivity(dto.categoryId, dto.nameAr);
     // R43 — owner-created rows are approved immediately, so the twin
@@ -2148,6 +2151,48 @@ export class CatalogService {
     return this.enrichVendorRow(saved, true, await this.summaryFor(id));
   }
 
+  /** R1-T02 — تحقق شروط الاعتماد/الإنشاء قبل أي كتابة: الاعتماد
+   *  كان بيقلب الحالة approved ويرقّي صاحب النشاط الأول، وبعدين
+   *  setVendorTerms يرفض مبلغًا سالبًا/عمولة سالبة/باقة غير
+   *  موجودة — فيرجع خطأ للمالك والنشاط معتمد ومفعّل بصلاحيات
+   *  كاملة بلا أي شروط (تجاوز كامل لنماذج الإيراد). نفس العيب
+   *  في إنشاء المالك المباشر. التحقق هنا قبل قلب الحالة/الإنشاء:
+   *  مبلغ/عمولة في النطاق، باقة موجودة، نموذج/تجربة صالحان،
+   *  و«عمولة بس» بلا شروط اشتراك. */
+  private async assertValidTermsInput(dto: {
+    amountMonthly?: number; commissionPercent?: number; planId?: string;
+    revenueModel?: string; activationMode?: string; trialDays?: number;
+  }): Promise<void> {
+    if (dto.amountMonthly !== undefined) {
+      if (!Number.isFinite(dto.amountMonthly) || dto.amountMonthly < 0) {
+        throw new BadRequestException('قيمة الاشتراك الشهري لازم تكون رقم صفر أو أكتر');
+      }
+      assertMoneyCap(dto.amountMonthly, 'الاشتراك الشهري');
+    }
+    if (dto.commissionPercent !== undefined
+      && (!Number.isFinite(dto.commissionPercent) || dto.commissionPercent < 0 || dto.commissionPercent > 100)) {
+      throw new BadRequestException('نسبة العمولة لازم تكون من 0 لـ100');
+    }
+    if (dto.revenueModel !== undefined && !isRevenueModel(dto.revenueModel)) {
+      throw new BadRequestException('نموذج الإيراد لازم يكون واحد من: اشتراك بس، أو عمولة بس، أو الاتنين');
+    }
+    if (dto.activationMode !== undefined && !['terms', 'trial'].includes(dto.activationMode)) {
+      throw new BadRequestException('طريقة التفعيل لازم تكون بالشروط أو فترة تجربة');
+    }
+    if (dto.activationMode === 'trial'
+      && (!Number.isInteger(Number(dto.trialDays)) || Number(dto.trialDays) < 1 || Number(dto.trialDays) > 365)) {
+      throw new BadRequestException('عدد أيام فترة التجربة لازم يكون رقم صحيح من 1 لـ365');
+    }
+    if (dto.revenueModel === 'commission' && (dto.amountMonthly !== undefined || dto.planId)) {
+      throw new BadRequestException('نموذج «عمولة بس» لا يقبل أي شروط اشتراك (لا مبلغ شهري ولا باقة) — حدّث الصفحة وحاول مرة أخرى');
+    }
+    if (dto.planId) {
+      if (!UUID_RE.test(dto.planId)) throw new NotFoundException('الباقة غير موجودة');
+      const plan = await this.plans.findOne({ where: { id: dto.planId } });
+      if (!plan) throw new NotFoundException('الباقة غير موجودة');
+    }
+  }
+
   /** H6 — ONE-CALL join approval (owner-only). Approves the pending
    *  vendor, optionally re-points it to its true requester, and sets
    *  the subscription + commission terms in the same call — so the
@@ -2184,6 +2229,11 @@ export class CatalogService {
     if (dto.categoryIds && dto.categoryIds.length) {
       throw new BadRequestException('التاجر قسم واحد بس — اختر قسم نشر واحد عند القبول');
     }
+    // R1-T02: كل الشروط تتحقق قبل أي كتابة (جالب/قسم/حالة) —
+    // رفض الاعتماد لازم يسيب الطلب pending كما هو.
+    await this.assertValidTermsInput(dto);
+    if (dto.categoryId && !UUID_RE.test(dto.categoryId)) throw new NotFoundException('القسم غير موجود');
+    if (dto.ownerId && !UUID_RE.test(dto.ownerId)) throw new NotFoundException('حساب صاحب النشاط غير موجود');
     // R1-D202: قبل أي تعديل (جالب/قسم) — اعتماد مبوبة غير المدمج مرفوض.
     await this.assertClassifiedsSingleActivity(dto.categoryId ?? v.categoryId, v.nameAr);
     // بوابات الأقسام: لا اعتماد انضمام في قسم معطّل (القسم النهائي
@@ -2936,6 +2986,16 @@ export class CatalogService {
     if (typeof dto.description === 'string' && dto.description.trim().length > PRODUCT_DESCRIPTION_MAX) {
       throw new BadRequestException(`الوصف طويل أوي (أكتر من ${PRODUCT_DESCRIPTION_MAX} حرف) — اختصره.`);
     }
+    // R1 team7: نفس حدود Excel في اليدوي/التعديل — المقاسات كانت
+    // بلا حد يدويًا (200 مقاس دخلت) ووحدة البيع أي نص («parsec»).
+    const sizes = normalizeSizes((dto as { sizes?: string[] | string | null }).sizes);
+    if (sizes && sizes.join('،').length > 255) {
+      throw new BadRequestException('المقاسات طويلة أوي — قلّلها.');
+    }
+    if (dto.unit !== undefined && dto.unit !== null && String(dto.unit).trim() !== ''
+      && !['piece', 'kilo', 'liter', 'pack'].includes(String(dto.unit).trim())) {
+      throw new BadRequestException('وحدة البيع مش معروفة — اختر: قطعة أو كيلو أو لتر أو عبوة.');
+    }
   }
 
   async createProduct(vendorId: string, ownerId: string, dto: ProductDto, isAdmin = false) {
@@ -3371,7 +3431,11 @@ export class CatalogService {
       // out of public product discovery until approved.
       .andWhere('v.status = :approved', { approved: 'approved' })
       // بوابات الأقسام: مقارنة الأسعار لا تشمل قسمًا معطّلًا.
-      .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id = v."categoryId" AND c."isActive" = true)')
+      // team09-r1 (2026-12-12): categories.id is uuid while
+      // vendors."categoryId" is varchar — the uncast comparison
+      // 500'd every compare call (uuid = character varying).
+      // Cast like admin/people do (c.id::text = v."categoryId").
+      .andWhere('EXISTS (SELECT 1 FROM categories c WHERE c.id::text = v."categoryId" AND c."isActive" = true)')
       .orderBy('p.price', 'ASC')
       .getMany();
     return rows.map((p) => ({

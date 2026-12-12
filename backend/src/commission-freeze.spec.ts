@@ -70,6 +70,19 @@ describe('كتم إشعارات النشاط وقت التجميد', () => {
       expect(isActivityNotificationForFreeze(ownerId, type, { vendorId })).toBe(false);
     }
   });
+  // فريق 13 جولة 1 (2026-12-12): أنواع مستحقات/حالة حساب كانت
+  // تتكتم عن المجمّد فلا يعرف تغيير رسومه ولا تذكير اشتراكه.
+  it('تغيير الرسوم ووقف الشروط وتذكير الاشتراك والتفعيل توصل وقت التجميد', () => {
+    for (const type of [
+      'vendor_fee_change', 'vendor_terms_paused', 'vendor_terms_agreed',
+      'vendor_terms_pending', 'subscription_first_payment_due',
+      'subscription_due_reminder', 'subscription_suspended',
+      'commission_late_escalation', 'vendor_activated', 'vendor_reactivated',
+      'vendor_trial_started', 'vendor',
+    ]) {
+      expect(isActivityNotificationForFreeze(ownerId, type, { vendorId })).toBe(false);
+    }
+  });
   it('إشعاره كعميل عادي يوصل (صلاحيات العميل العادي شغالة)', () => {
     expect(isActivityNotificationForFreeze(ownerId, 'order', { vendorId, customerId: ownerId }))
       .toBe(false);

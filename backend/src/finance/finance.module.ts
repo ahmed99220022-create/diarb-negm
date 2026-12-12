@@ -585,7 +585,11 @@ export class FinanceService {
     const rows = await qb.getMany();
     const out = new Map<string, { amount: number; originalTotal: number | null; at: Date }>();
     for (const r of rows) {
-      if (scope.kind === 'vendor' && scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
+      // فلتر تاجر واحد للمالك (personType=vendor) يضبط scope.vendorIds
+      // مع بقاء kind='all' — التصفية بقائمة الأنشطة نفسها لا بنوع
+      // النطاق، وإلا تسرّبت سطور استرداد تجار آخرين (عبر الفترات)
+      // إلى تقرير التاجر المختار وأرقامه (فريق 12، جولة 1).
+      if (scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
       // customerId null = «كل العملاء» (فلتر personType للمالك بلا
       // personId) — لا يُصفّى أحد حينها.
       if (scope.kind === 'customer' && scope.customerId && r.userId !== scope.customerId) continue;
@@ -2066,7 +2070,8 @@ export class FinanceService {
         : [];
       const reviewerById = new Map(reviewers.map((u) => [u.id, u]));
       for (const r of rfRows) {
-        if (scope.kind === 'vendor' && scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
+        // نفس قاعدة approvedRefundMap: التصفية بقائمة الأنشطة إن وُجدت.
+        if (scope.vendorIds && !scope.vendorIds.includes(r.vendorId)) continue;
         if (scope.kind === 'customer' && r.userId !== scope.customerId) continue;
         if (Number(r.amount) <= 0) continue;
         const at = r.reviewedAt ?? r.createdAt;

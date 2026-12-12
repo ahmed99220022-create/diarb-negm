@@ -19,6 +19,7 @@ import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
+import { httpCompression } from './http-compression';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -214,6 +215,9 @@ async function bootstrap() {
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
   app.use(json({ limit: '2mb' }));
+  // Team16 R1: gzip + Cache-Control إعادة تحقق لردود JSON (انظر
+  // http-compression.ts) — قبل أي معالج حتى يشمل ردود الأخطاء أيضًا.
+  app.use(httpCompression);
   // F32 api-contract (F1): the global pipe translates class-validator
   // failures to Arabic — the API's users read Arabic, never the raw
   // English constraint text. The global pipe runs BEFORE any
