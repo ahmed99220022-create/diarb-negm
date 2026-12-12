@@ -167,6 +167,12 @@ export class LoggingExceptionFilter implements ExceptionFilter {
         && !/^[A-Z][A-Z0-9_]*$/.test(out.error)) {
         out.error = arabicUserMessage(status, out.error);
       }
+      // API governance (2026-12-12): additive only — echo the
+      // X-Request-Id (observability middleware) inside the error body
+      // so a user-reported error can be tied to the [http-500] log
+      // line without header access. Existing fields are untouched;
+      // clients ignoring unknown fields see no change.
+      if (req.requestId && !('requestId' in out)) out.requestId = req.requestId;
       if (Array.isArray(out.errors)) {
         out.errors = out.errors.map((e) => (typeof e === 'string'
           ? arabicUserMessage(status, e) : e));
@@ -175,6 +181,7 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     } else {
       res.status(status).json({
         statusCode: status, message: arabicUserMessage(status, body),
+        ...(req.requestId ? { requestId: req.requestId } : {}),
       });
     }
   }

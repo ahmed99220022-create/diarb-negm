@@ -17,7 +17,10 @@
     "test:watch": "TZ=Africa/Cairo jest --watch",
     "test:cov": "TZ=Africa/Cairo jest --coverage",
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "TZ=Africa/Cairo jest --config ./test/jest-e2e.json"
+    "test:e2e": "TZ=Africa/Cairo jest --config ./test/jest-e2e.json",
+    "api:inventory": "node tools/route-inventory.mjs",
+    "api:openapi": "node tools/route-inventory.mjs --format openapi",
+    "api:check": "node tools/route-inventory.mjs --check"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.1",
