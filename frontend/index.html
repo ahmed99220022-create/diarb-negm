@@ -1047,12 +1047,12 @@ function cityGov(){ return citySettings().governorate; }
 function applyCitySettings(){
   var c = citySettings();
   document.title = 'المنصة الخدمية - ' + c.nameAr;
-  var sn = document.querySelector('.splash-name'); if(sn) sn.innerHTML = 'المنصة الخدمية<span class="splash-city">مدينة ' + c.nameAr + '</span>';
+  var sn = document.querySelector('.splash-name'); if(sn) sn.innerHTML = 'المنصة الخدمية<span class="splash-city">مدينة ' + esc(c.nameAr) + '</span>';
   var ss = document.querySelector('.splash-slogan'); if(ss) ss.textContent = c.slogan;
   var ssub = document.querySelector('.splash-sub'); if(ssub) ssub.textContent = 'المنصة الخدمية الشاملة لـ' + c.coverage + ' — محافظة ' + c.governorate;
   var bt = document.querySelector('.brand-txt b'); if(bt) bt.textContent = 'المنصة الخدمية';
   var bc = document.querySelector('.brand-txt .brand-city'); if(bc) bc.textContent = 'مدينة ' + c.nameAr;
-  var ft = document.querySelector('footer b'); if(ft) ft.innerHTML = 'المنصة الخدمية<br />مدينة ' + c.nameAr + ' | ' + c.nameEn;
+  var ft = document.querySelector('footer b'); if(ft) ft.innerHTML = 'المنصة الخدمية<br />مدينة ' + esc(c.nameAr) + ' | ' + esc(c.nameEn);
 }
 function defaultState(){
   var st = {

@@ -59,13 +59,44 @@ export class PushKeysDto {
 }
 
 export class SubscribeDto {
-  @IsString() @IsUrl({ require_protocol: true, protocols: ['https', 'http'] }) endpoint!: string;
+  @IsString() @MaxLength(2000) @IsUrl({ require_protocol: true, protocols: ['https'] }) endpoint!: string;
   @IsObject() @ValidateNested() @Type(() => PushKeysDto) keys!: PushKeysDto;
   @IsOptional() @IsString() @MaxLength(300) userAgent?: string;
 }
 
 export class UnsubscribeDto {
-  @IsString() @IsUrl({ require_protocol: true, protocols: ['https', 'http'] }) endpoint!: string;
+  @IsString() @MaxLength(2000) @IsUrl({ require_protocol: true, protocols: ['https'] }) endpoint!: string;
+}
+
+/** تدقيق أمني 2026-12-12 — SSRF عبر نقطة نهاية الـpush: الاشتراك كان
+ *  يقبل أي http(s) URL، والخادم بعدها يبعت POST بجسم مشفّر + ترويسات
+ *  VAPID لأي عنوان يختاره المستخدم (169.254.169.254، localhost،
+ *  شبكة Railway الداخلية…). نقاط نهاية Web Push الحقيقية لا تصدر إلا
+ *  عن خدمات المتصفحات نفسها، فقائمة السماح هي الجذر: مضيفات خدمات
+ *  الإشعارات المعروفة فقط، https فقط، بلا بيانات اعتماد في الرابط
+ *  وبلا منفذ غير 443 وبلا عناوين IP. تُطبَّق عند الاشتراك وعند كل
+ *  إرسال (صفوف قديمة مخزنة قبل الإصلاح لا تُستخدم أبدًا). */
+const PUSH_ENDPOINT_HOSTS = [
+  'fcm.googleapis.com', // Chrome / Chromium (FCM)
+  'android.googleapis.com', // FCM legacy host still issued by some Chromium builds
+  'updates.push.services.mozilla.com', // Firefox
+];
+const PUSH_ENDPOINT_SUFFIXES = [
+  '.push.apple.com', // Safari (web.push.apple.com)
+  '.push.services.mozilla.com', // Firefox regional endpoints
+  '.notify.windows.com', // Edge (WNS)
+];
+export function isAllowedPushEndpoint(raw: string): boolean {
+  let u: URL;
+  try { u = new URL(String(raw ?? '').trim()); } catch { return false; }
+  if (u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  if (u.port && u.port !== '443') return false;
+  const host = u.hostname.toLowerCase();
+  // IP literals (v4/v6) are never a browser push service.
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':') || host.startsWith('[')) return false;
+  if (PUSH_ENDPOINT_HOSTS.includes(host)) return true;
+  return PUSH_ENDPOINT_SUFFIXES.some((s) => host.length > s.length && host.endsWith(s));
 }
 
 /** خصوصية هاتف العميل وبيانات الدفع في الـpush (قرار افتراضي فريق D،
@@ -287,8 +318,14 @@ export class PushService {
     const endpoint = dto.endpoint.trim();
     const p256dh = dto.keys.p256dh.trim();
     const auth = dto.keys.auth.trim();
-    if (!/^https?:\/\//.test(endpoint) || endpoint.length > 2000) {
+    if (endpoint.length > 2000 || !isAllowedPushEndpoint(endpoint)) {
       throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
+    }
+    // سقف اشتراكات للمستخدم: أجهزة حقيقية قليلة؛ بلا سقف يقدر حساب
+    // واحد يزرع آلاف النقاط ويحوّل كل إشعار لسيل طلبات صادرة.
+    const mine = await this.subs.find({ where: { userId } });
+    if (mine.length >= 10 && !mine.some((r) => r.endpoint === endpoint)) {
+      throw new BadRequestException('وصلت لأقصى عدد أجهزة للإشعارات — أوقف الإشعارات من جهاز قديم الأول');
     }
     const existing = await this.subs.findOne({ where: { endpoint } });
     if (existing) {
@@ -349,6 +386,13 @@ export class PushService {
     });
     const results: PushSendResult[] = [];
     for (const row of rows) {
+      // صف قديم بنقطة نهاية خارج قائمة السماح (قبل إصلاح SSRF):
+      // لا يُرسَل له أبدًا ويُحذف، فلا يبقى عنوان داخلي قابلًا للضرب.
+      if (!isAllowedPushEndpoint(row.endpoint)) {
+        await this.subs.delete({ id: row.id });
+        results.push({ endpoint: row.endpoint, ok: false, pruned: true, error: arabicDiagnosticError('إرسال الإشعار') });
+        continue;
+      }
       try {
         const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal' };
         const topic = fcmTopic(tag);

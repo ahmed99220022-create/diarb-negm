@@ -1954,6 +1954,18 @@ export class AdminService {
       if (o.audienceIds !== undefined && (!Array.isArray(o.audienceIds) || (o.audienceIds as unknown[]).some((x) => typeof x !== 'string'))) {
         bad('قائمة الجمهور المحدد لازم تكون قائمة معرّفات');
       }
+    } else if (['city.nameAr', 'city.nameEn', 'city.slogan', 'city.governorate', 'city.coverage'].includes(key)) {
+      // تدقيق أمني 2026-12-12 — XSS مخزّن: قيم المدينة بتتعرض لكل
+      // زائر في الترويسة وشاشة البداية، وكانت بتتقبل بأي نص (بما
+      // فيه HTML/سكربت) وتتحقن innerHTML. الواجهة بقت بتهرّبها،
+      // وهنا الجذر: نص عادي قصير بلا وسوم ولا علامات اقتباس.
+      const field = key.split('.')[1];
+      const o = asObj(value, 'قيمة المدينة لازم تكون نصًا');
+      const v = o[field];
+      if (typeof v !== 'string' || !v.trim() || v.trim().length > 120
+        || /[<>&"'`\\]/.test(v) || /[\u0000-\u001f\u007f]/.test(v)) {
+        bad('قيمة المدينة لازم تكون نصًا عاديًا قصيرًا بلا رموز HTML');
+      }
     } else if (key === 'city.mapCenter') {
       // R35 (S12/F-D8): the map centre the admin sets in the panel.
       const o = asObj(value, 'حدّد مركز الخريطة بخط عرض وخط طول');

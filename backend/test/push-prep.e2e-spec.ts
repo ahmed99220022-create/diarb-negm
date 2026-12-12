@@ -13,8 +13,9 @@
 // VAPID may or may not be configured in the test backend: the spec reads
 // GET /push/vapid-public-key first and branches — unconfigured backends
 // assert the 503 push-not-configured behaviour instead of the flow.
-// The test endpoint is https://127.0.0.1:9/... (connection refused
-// instantly) so the send attempt never touches a real push service.
+// تدقيق أمني 2026-12-12: نقاط نهاية داخلية (127.0.0.1) بقت مرفوضة
+// SSRF — الاختبار بيستخدم شكل FCM حقيقي بتوكن وهمي، والإرسال
+// بيفشل/يُحذف عند FCM من غير ما يوصل لجهاز حقيقي.
 const BASE = process.env.API_BASE || 'http://localhost:3000';
 
 async function req(method: string, path: string, token?: string, payload?: unknown) {
@@ -44,11 +45,11 @@ async function freshCustomer() {
   return { token: v.body.token as string };
 }
 
-// A syntactically valid subscription whose endpoint refuses connections
-// instantly (port 9, discard) — the send attempt fails fast, offline.
+// A syntactically valid FCM-shaped subscription with a fake token —
+// the send attempt fails at FCM (404/410 → pruned) or offline.
 function deadEndpoint(tag: string) {
   return {
-    endpoint: `https://127.0.0.1:9/fcm/send/push-prep-${tag}`,
+    endpoint: `https://fcm.googleapis.com/fcm/send/push-prep-${tag}`,
     keys: {
       p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
       auth: 'tBHItJI5svbpez7KI4CCXg',
@@ -104,6 +105,12 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     const epA = deadEndpoint(`a-${Date.now()}`);
     const epB = deadEndpoint(`b-${Date.now()}`);
 
+    // SSRF: نقطة نهاية داخلية تُرفض 400 حتى مع VAPID مهيأ.
+    const ssrf = await req('POST', '/push/subscriptions', a.token, {
+      ...epA, endpoint: 'https://169.254.169.254/latest/meta-data/',
+    });
+    expect(ssrf.status).toBe(400);
+
     // Subscribe both users.
     const subA = await req('POST', '/push/subscriptions', a.token, epA);
     expect([200, 201]).toContain(subA.status);
@@ -129,7 +136,13 @@ describe('Push prep hooks (PUSH-PREP)', () => {
     expect(test.body.sent).toBe(0);
     expect(test.body.failed).toBe(1);
     expect(test.body.results[0].endpoint).toBe(epA.endpoint);
-    expect(test.body.results[0].pruned).toBeUndefined();
+    // FCM بيرد 404/410 للتوكن الوهمي فالصف يتحذف (pruned) — أو
+    // الشبكة مقفولة فيفشل الإرسال بس. الاتنين مقبولين هنا.
+    expect([undefined, true]).toContain(test.body.results[0].pruned);
+
+    // الإرسال التجريبي ممكن يكون حذف صف A (404 من FCM) — أعده
+    // عشان خطوات إلغاء الاشتراك تحت تفضل حتمية.
+    await req('POST', '/push/subscriptions', a.token, epA);
 
     // Unsubscribe with the OTHER user's endpoint removes nothing.
     const wrongDel = await req('DELETE', '/push/subscriptions', a.token, { endpoint: epB.endpoint });

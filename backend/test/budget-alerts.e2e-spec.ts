@@ -7,8 +7,8 @@
 // employees + categories + budgets, so it is safe to run alongside
 // the other e2e specs. VAPID must be configured in the test backend
 // (boot-api.sh generates test keys) so the push attempt is observable;
-// the owner's push subscription is a dead endpoint (127.0.0.1:9 —
-// connection refused instantly, same trick as push-prep.e2e-spec.ts)
+// the owner's push subscription is a dead FCM-shaped endpoint (fake token —
+// تدقيق أمني 2026-12-12: العناوين الداخلية مرفوضة SSRF)
 // so the send attempt never touches a real push service.
 //
 // يغطي:
@@ -99,7 +99,7 @@ async function freshEmployee(tag: string) {
 // محاولة الإرسال تفشل بسرعة دون لمس أي خدمة push حقيقية.
 function deadPushSubscription() {
   return {
-    endpoint: 'https://127.0.0.1:9/fcm/send/budget-alerts-owner',
+    endpoint: 'https://fcm.googleapis.com/fcm/send/budget-alerts-owner',
     keys: {
       p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
       auth: 'tBHItJI5svbpez7KI4CCXg',

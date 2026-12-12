@@ -6460,17 +6460,30 @@ export class PeopleService {
    *  merchant pays his subscription TO. Only filled fields are
    *  returned; an empty object means Ahmed has not registered his
    *  details yet and the merchant must coordinate with him. */
-  /** قراءة بيانات دفع المالك لمن سيدفع له فعلًا: مشترك/تاجر
-   *  (subscriptions.view) أو معلن إعلان مدفوع/مبوب (ads.create —
-   *  كل عميل مسجل، لأن نموذج الإعلان يطلب التحويل لبيانات المالك
-   *  قبل الإرسال). الضيف محجوب بـ JwtAuthGuard أصلًا، وموظف بدور
-   *  مخصص بلا الصلاحيتين محجوب هنا. الكتابة للمالك بس كما هي. */
+  /** قراءة بيانات دفع المالك لمن سيدفع له فعلًا بس (انظر الفحص
+   *  داخل الدالة). الكتابة للمالك بس كما هي. */
   async getOwnerPaymentDetailsFor(user: AuthedUser) {
+    // تدقيق أمني 2026-12-12 — ads.create عند كل عميل مسجل، فكانت
+    // بيانات دفع المالك (بنك/محافظ/إنستاباي) مكشوفة لأي حساب.
+    // دلوقتي لمن سيدفع فعلًا بس: المالك، صاحب نشاط، عضو فريق نشاط
+    // بصلاحية مدفوعات/اشتراكات، أو موظف منصة بصلاحية اشتراكات.
     const { permissions } = await effectivePermissions(this.ds, user);
-    const ok = permissions.includes('*')
-      || permissions.includes('subscriptions.view')
-      || permissions.includes('ads.create');
-    if (!ok) throw new ForbiddenException('بيانات دفع المالك تظهر لمن سيدفع اشتراكًا أو إعلانًا بس');
+    let ok = permissions.includes('*') || permissions.includes('subscriptions.manage');
+    if (!ok) {
+      const own = await this.vendors.findOne({ where: { ownerId: user.id } });
+      ok = !!own;
+    }
+    if (!ok) {
+      const rows = await this.team.find({ where: { userId: user.id, status: 'active' } });
+      ok = rows.some((r) => Array.isArray(r.permissions)
+        && (r.permissions.includes('payments.view') || r.permissions.includes('subscriptions.view')));
+    }
+    if (!ok && permissions.includes('subscriptions.view')) {
+      // صلاحية اشتراكات بلا نشاط ولا فريق = موظف منصة مخوّل من المالك.
+      const me = await this.users.findOne({ where: { id: user.id } });
+      ok = !!me && me.role !== 'customer';
+    }
+    if (!ok) throw new ForbiddenException('بيانات دفع المالك تظهر لمن سيدفع اشتراكًا أو عمولة بس');
     return this.getOwnerPaymentDetails();
   }
 

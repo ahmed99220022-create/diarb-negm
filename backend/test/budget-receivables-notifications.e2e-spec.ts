@@ -8,8 +8,8 @@
 // الحقيقية — كانا يأتيان من sim-merge.sql قبل دمج الفروع.)
 // VAPID must be configured in the test backend (boot-api.sh generates
 // test keys) so the push attempt is measurable; the owner's push
-// subscription uses a dead endpoint (https://127.0.0.1:9/...) — the
-// send attempt fails fast, offline, and is reported (sent 0, failed 1).
+// subscription uses a dead FCM-shaped endpoint (fake token) — the
+// send attempt fails/prunes at FCM and is reported (sent 0, failed 1).
 // Every test builds its own fresh customer/orders/booking, so it is
 // safe to run alongside the other e2e specs (fresh DB per run).
 //
@@ -127,7 +127,7 @@ async function makePaidOrder(customerToken: string, vTok: string, vendorId: stri
 // (same trick as push-prep.e2e-spec.ts).
 function deadEndpoint(tag: string) {
   return {
-    endpoint: `https://127.0.0.1:9/fcm/send/rcn-${tag}`,
+    endpoint: `https://fcm.googleapis.com/fcm/send/rcn-${tag}`,
     keys: {
       p256dh: 'BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbz-8s5X73g',
       auth: 'tBHItJI5svbpez7KI4CCXg',

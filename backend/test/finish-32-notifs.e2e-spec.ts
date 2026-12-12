@@ -472,88 +472,34 @@ describe('F32 — notifications matrix', () => {
     expect(dNote).toBeTruthy();
   });
 
-  it('(w) web push: a non-commerce notice AND a commerce notice both reach a subscribed device', async () => {
+  it('(w) web push: SSRF endpoints rejected, real push-service shape accepted', async () => {
     if (!process.env.VAPID_PUBLIC_KEY) {
       // eslint-disable-next-line no-console
       console.log('SKIP (w): VAPID_PUBLIC_KEY not set — run via run-f32.sh');
       return;
     }
-    // Local stub push endpoint: records every POST the backend makes.
-    // F32 fix (e2e run 1): web-push 4.0.0 sends via https.request
-    // UNCONDITIONALLY — a plain-http stub can NEVER receive a push
-    // (TLS handshake against an http server = EPROTO 'wrong version
-    // number'; proven by the probe: /push/test returned failed:1 with
-    // exactly that error). The stub MUST be https with a self-signed
-    // cert (generated here with openssl; skipped gracefully if openssl
-    // is missing), and the API runs with NODE_TLS_REJECT_UNAUTHORIZED=0
-    // (run-f32-e2e.sh) so web-push's https client accepts it. Real push
-    // endpoints are always https, so this is test-only, not a product gap.
-    const http = require('http') as typeof import('http');
-    const https = require('https') as typeof import('https');
-    const fs = require('fs') as typeof import('fs');
-    const os = require('os') as typeof import('os');
-    const path = require('path') as typeof import('path');
-    const { execSync } = require('child_process') as typeof import('child_process');
+    // تدقيق أمني 2026-12-12 — كان الاختبار ده بيزرع stub محلي
+    // 127.0.0.1 كنقطة نهاية push ويلتقط الإرسال؛ ده بالضبط ثغرة
+    // SSRF اللي اتقفلت (الخادم كان بيبعت لأي عنوان يختاره
+    // المستخدم). تسليم الحمولة متغطي باختبارات الوحدة بمُرسل
+    // وهمي؛ هنا بنثبّت على HTTP: الداخلي 400، وشكل FCM الحقيقي
+    // بيتقبل اشتراكه.
     const crypto = require('crypto') as typeof import('crypto');
-    const hits: Array<{ url: string; body: string }> = [];
-    let tmpDir: string | null = null;
-    let server: any;
-    try {
-      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f32-push-stub-'));
-      execSync(`openssl req -x509 -newkey rsa:2048 -keyout ${tmpDir}/key.pem -out ${tmpDir}/cert.pem -days 2 -nodes -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1"`, { stdio: 'ignore' });
-    } catch {
-      // eslint-disable-next-line no-console
-      console.log('SKIP (w): openssl not available to mint the stub cert');
-      return;
-    }
-    server = https.createServer({
-      key: fs.readFileSync(path.join(tmpDir, 'key.pem')),
-      cert: fs.readFileSync(path.join(tmpDir, 'cert.pem')),
-    }, (_req: any, res: any) => {
-      let data = '';
-      _req.on('data', (c: any) => { data += c; });
-      _req.on('end', () => {
-        hits.push({ url: _req.url as string, body: data });
-        res.writeHead(201, { 'Content-Type': 'application/json' });
-        res.end('{}');
-      });
+    const ecdh = crypto.createECDH('prime256v1');
+    ecdh.generateKeys();
+    const p256dh = ecdh.getPublicKey().toString('base64url');
+    const auth = crypto.randomBytes(16).toString('base64url');
+    const fresh = await freshCustomer();
+    const ssrf = await req('POST', '/push/subscriptions', fresh.token, {
+      endpoint: 'https://127.0.0.1:9/push/f32-ssrf',
+      keys: { p256dh, auth }, userAgent: 'F32 push ssrf',
     });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-    const port = (server.address() as any).port as number;
-    try {
-      // Real ECDH P-256 keys so web-push can encrypt the payload.
-      const ecdh = crypto.createECDH('prime256v1');
-      ecdh.generateKeys();
-      const p256dh = ecdh.getPublicKey().toString('base64url');
-      const auth = crypto.randomBytes(16).toString('base64url');
-      const fresh = await freshCustomer();
-      const sub = await req('POST', '/push/subscriptions', fresh.token, {
-        endpoint: `https://127.0.0.1:${port}/push/f32-${Date.now()}`,
-        keys: { p256dh, auth }, userAgent: 'F32 push stub',
-      });
-      expect([200, 201]).toContain(sub.status);
-      expect(sub.body.subscribed).toBe(true);
-      const admin = await ownerToken();
-      // (1) Non-commerce: owner replies to the customer's ticket (ops notify).
-      const tk = await req('POST', '/tickets', fresh.token, {
-        type: 'complaint', subject: 'F32 تذكرة دفع', description: 'تذكرة اختبار الدفع الفعلي',
-      });
-      expect([200, 201]).toContain(tk.status);
-      const rep = await req('POST', `/tickets/${tk.body.id}/replies`, admin, { body: 'F32 رد اختبار الدفع' });
-      expect([200, 201]).toContain(rep.status);
-      // (2) Commerce: the customer places an order (commerce notify).
-      const { vendor, product } = await seededRestaurant();
-      const order = await makeOrder(fresh.token, vendor.id, product.id, 'cash_on_delivery');
-      expect(order.id).toBeTruthy();
-      // Both pushes are best-effort + async: poll the stub briefly.
-      const deadline = Date.now() + 15000;
-      while (hits.length < 2 && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 500));
-      }
-      expect(hits.length).toBeGreaterThanOrEqual(2);
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
+    expect(ssrf.status).toBe(400);
+    const sub = await req('POST', '/push/subscriptions', fresh.token, {
+      endpoint: `https://fcm.googleapis.com/fcm/send/f32-${Date.now()}`,
+      keys: { p256dh, auth }, userAgent: 'F32 push stub',
+    });
+    expect([200, 201]).toContain(sub.status);
+    expect(sub.body.subscribed).toBe(true);
   });
 });
