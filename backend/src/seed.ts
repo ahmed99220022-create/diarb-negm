@@ -275,6 +275,23 @@ export async function healVendorPaymentModes(ds: DataSource) {
   return { healed: flipped > 0 || filled > 0, flipped };
 }
 
+/** نشاط الإعلانات المدمجة نشاط المنصة نفسه (مالكه أحمد): لا اشتراك
+ *  ولا عمولة عليه أبدًا — بعد المسح الشامل كان يرجع بشروط افتراضية
+ *  فيظهر مستحق 100 جنيه على المالك نفسه. تصفير الشروط + حذف أي
+ *  اشتراك غير مدفوع (سجل المدفوعات الحقيقي لا يُمس). */
+async function zeroMergedAdsTerms(ds: DataSource, target: Vendor): Promise<boolean> {
+  let touched = false;
+  if (Number(target.commissionPercent) !== 0) { target.commissionPercent = 0; touched = true; }
+  if (!target.commissionExplicit) { target.commissionExplicit = true; touched = true; }
+  if (target.revenueModel !== 'commission') { target.revenueModel = 'commission'; touched = true; }
+  if (target.pendingTerms != null) { target.pendingTerms = null; touched = true; }
+  if (touched) await ds.getRepository(Vendor).save(target);
+  const subs = ds.getRepository(Subscription);
+  const unpaid = (await subs.find({ where: { vendorId: target.id } })).filter((s) => !s.paidAt);
+  for (const s of unpaid) await subs.delete({ id: s.id });
+  return touched || unpaid.length > 0;
+}
+
 export async function healMergedAdsActivity(ds: DataSource) {
   const cats = ds.getRepository(Category);
   const cls = await cats.findOne({ where: { slug: 'classifieds' } });
@@ -287,7 +304,10 @@ export async function healMergedAdsActivity(ds: DataSource) {
   let target = await vendors.findOne({ where: { categoryId: cls.id, nameAr: MERGED_ADS_ACTIVITY_NAME } });
   let renamed = false;
   if (!legacy.length) {
-    if (target) return { healed: false, reason: 'already merged' };
+    if (target) {
+      const zeroed = await zeroMergedAdsTerms(ds, target);
+      return { healed: zeroed, reason: zeroed ? 'terms zeroed' : 'already merged', keptId: target.id };
+    }
     // No merged row and no legacy rows (both were deleted): recreate the
     // single activity so the section is never empty.
     const users = ds.getRepository(User);
@@ -298,6 +318,8 @@ export async function healMergedAdsActivity(ds: DataSource) {
       city: 'ديرب نجم', area: 'أونلاين', status: 'approved',
       description: MERGED_ADS_DESCRIPTION,
       hours: 'على مدار الساعة', phone: '01000001701',
+      commissionPercent: 0, commissionExplicit: true,
+      revenueModel: 'commission', pendingTerms: null,
       paymentDetails: { wallets: { vodafone: '01000001701' }, walletNames: { vodafone: 'نشاط الإعلانات المدمجة' } },
     }));
     return { healed: true, created: true, keptId: target.id, removed: 0 };
@@ -332,6 +354,7 @@ export async function healMergedAdsActivity(ds: DataSource) {
     });
     removed += 1;
   }
+  await zeroMergedAdsTerms(ds, target);
   return { healed: true, created: false, keptId: target.id, removed, renamed };
 }
 
