@@ -281,7 +281,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     };
     res.write = (chunk: any, ...rest: any[]) => {
       if (passthrough) return origWrite(chunk, ...rest);
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === 'string' ? rest[0] : undefined);
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, (typeof rest[0] === 'string' ? rest[0] : undefined) as BufferEncoding | undefined);
       chunks.push(buf);
       buffered += buf.length;
       if (buffered > MAX_BUFFER_BYTES) flushPassthrough();
@@ -292,7 +292,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     res.end = (chunk?: any, ...rest: any[]) => {
       if (passthrough) return origEnd(chunk, ...rest);
       if (chunk && typeof chunk !== 'function') {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, typeof rest[0] === 'string' ? rest[0] : undefined);
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, (typeof rest[0] === 'string' ? rest[0] : undefined) as BufferEncoding | undefined);
         chunks.push(buf);
         buffered += buf.length;
       }
