@@ -421,13 +421,15 @@ describe('F32 — notifications matrix', () => {
     expect(relogin.body.token).toBeTruthy();
     // F32 fix (e2e run 2): a mustChangePassword account is 403 on every
     // endpoint except the allowlisted ones (common.ts gate) — the bell
-    // is unreadable until the temp password is changed. Change it (the
-    // change does NOT bump tokenVersion, so this same token stays valid).
+    // is unreadable until the temp password is changed. Change it:
+    // change-password revokes other sessions (tokenVersion bump,
+    // team14 r1) and returns a fresh token — use THAT for the bell.
     const chg = await req('POST', '/auth/change-password', relogin.body.token, {
       currentPassword: rst.body.tempPassword, newPassword: 'TestPass2026!',
     });
     expect([200, 201]).toContain(chg.status);
-    const rNote = (await bell(relogin.body.token as string)).find((n) => n.titleAr === 'تمت إعادة تعيين كلمة المرور الخاصة بك');
+    expect(chg.body.token).toBeTruthy();
+    const rNote = (await bell(chg.body.token as string)).find((n) => n.titleAr === 'تمت إعادة تعيين كلمة المرور الخاصة بك');
     expect(rNote).toBeTruthy();
     expect(rNote.data.senderName).toBe('مالك المنصة');
     // Pending account, owner-activated: the user hears it once he can sign in.

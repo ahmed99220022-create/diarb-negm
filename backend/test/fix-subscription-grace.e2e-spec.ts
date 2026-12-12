@@ -185,7 +185,8 @@ describe('GRACE-2 — daily job honours the grace + the 0-EGP rule (live, fail D
     // could never clear the debt; he must never be suspended for it.
     zeroVendorId = await makeProbeVendor(adminFail, ownerId, 'صفر', 0, FAIL_BASE);
     const zeroState = await vendorState(adminFail, zeroVendorId, FAIL_BASE);
-    expect(Number(zeroState.subscriptionOwedMonths)).toBe(1);
+    // قاعدة الصفر: اشتراك 0 جنيه لا يستحق شهورًا ولا مبلغًا (لا مطالبة أصلًا).
+    expect(Number(zeroState.subscriptionOwedMonths)).toBe(0);
     expect(Number(zeroState.subscriptionOwedAmount)).toBe(0);
   });
 

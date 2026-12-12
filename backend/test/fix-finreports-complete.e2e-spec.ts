@@ -233,8 +233,8 @@ describe('fix-finance-reports-complete', () => {
     // t.commission فكانت تخالف القرار (الربح 700 لا 680).
     const t = d.totals;
     expect(Number(t.profit)).toBe(
-      Number(t.paid) + Number(t.subscription) + Number(t.adRevenue)
-      - Number(t.refunded) - Number(t.costs) - Number(t.employeeCommission ?? 0),
+      Number(t.commission) + Number(t.subscription) + Number(t.adRevenue)
+      - Number(t.costs) - Number(t.employeeCommission ?? 0),
     );
     const commRow = (d.byVendor as any[]).find((r) => r.id === commVendor.vendorId);
     expect(commRow).toBeTruthy();

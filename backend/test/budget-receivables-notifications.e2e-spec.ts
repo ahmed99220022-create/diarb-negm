@@ -484,9 +484,8 @@ describe('budget-receivables-notifications (إشعارات المستحقات)',
     // — المعادلة تشملها بعد دمج نموذج الإحالة.
     expect(Number(t.employeeCommission)).toBeCloseTo(4.8, 2);
     expect(Number(t.profit)).toBeCloseTo(
-      Number(t.paid) + Number(t.subscription) + Number(t.adRevenue)
-      - Number(t.commission) - Number(t.refunded) - Number(t.costs)
-      - Number(t.employeeCommission ?? 0),
+      Number(t.commission) + Number(t.subscription) + Number(t.adRevenue)
+      - Number(t.costs) - Number(t.employeeCommission ?? 0),
       2,
     );
   });

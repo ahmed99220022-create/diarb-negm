@@ -113,11 +113,25 @@ describe('R65 — per-vendor revenue-model choice', () => {
   }
 
   async function makeProduct(ownerToken: string, vendorId: string, price: number) {
-    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
-    // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
-    // الاختبار يختبر العمولة والاشتراك مش البوابة (السماح idempotent).
-    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
-    expect([200, 201]).toContain(allow.status);
+    // تفعيل حقيقي بدل فترة التجربة: أيام التجربة بلا رسوم (اشتراك
+    // وعمولة صفر)، فكانت هتصفّر الاستحقاقات اللي الاختبار بيقيسها.
+    // موافقة التاجر على الشروط، ودفع أول اشتراك إن وُجد، وتأكيد المالك.
+    const act = await req('GET', `/subscriptions/vendor/${vendorId}/activation`, ownerToken);
+    if (act.body?.needsAgreement) {
+      const agreed = await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, ownerToken, {});
+      expect([200, 201]).toContain(agreed.status);
+    }
+    const act2 = await req('GET', `/subscriptions/vendor/${vendorId}/activation`, ownerToken);
+    if (act2.body?.needsPayment) {
+      const amount = Number(act2.body.pendingTerms?.amountMonthly ?? 0);
+      expect(amount).toBeGreaterThan(0);
+      const submitted = await req('POST', `/subscriptions/vendor/${vendorId}/submit-receipt`, ownerToken, {
+        method: 'cash', amount,
+      });
+      expect([200, 201]).toContain(submitted.status);
+      const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+      expect([200, 201]).toContain(confirmed.status);
+    }
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
       // Stock MUST be set: a product without stock defaults to 0 and
       // every order 400s with "Not enough stock".
@@ -346,13 +360,15 @@ describe('R65 — per-vendor revenue-model choice', () => {
     expect(Number(detail.body.commissionPercent)).toBe(0);
     expect(Number(detail.body.accrued)).toBe(0);
     expect(Number(detail.body.owed)).toBe(0);
-    // ...but the subscription dues DID accrue (first month, 500).
+    // ...but the subscription DID accrue and was settled: makeProduct
+    // activated the vendor for real (agree + pay first month 500 +
+    // owner confirm), so nothing is owed now.
     const subs = await req('GET', '/subscriptions/admin/subscribers', admin);
     const row = (subs.body.subscribers as any[]).find((r) => r.vendorId === sub.id);
     expect(row).toBeTruthy();
     expect(row.revenueModel).toBe('subscription');
     expect(Number(row.commissionOwed)).toBe(0);
-    expect(Number(row.owedAmount)).toBe(500);
+    expect(Number(row.owedAmount)).toBe(0);
     // A commission receipt submit is 400 for a subscription-only vendor.
     const badReceipt = await req('POST', `/subscriptions/vendor/${sub.id}/submit-commission-receipt`, ownerTok, {
       method: 'cash', amount: 1,
@@ -384,7 +400,8 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const row = (subs.body.subscribers as any[]).find((r) => r.vendorId === both.id);
     expect(row).toBeTruthy();
     expect(row.revenueModel).toBe('both');
-    expect(Number(row.owedAmount)).toBe(500);
+    // First month (500) was paid during real activation in makeProduct.
+    expect(Number(row.owedAmount)).toBe(0);
     expect(Number(row.commissionOwed)).toBeCloseTo(expected, 2);
     const dues = await req('GET', '/subscriptions/admin/dues', admin);
     expect(dues.body.byModel).toBeTruthy();
@@ -414,7 +431,9 @@ describe('R65 — per-vendor revenue-model choice', () => {
     const subs2 = await req('GET', '/subscriptions/admin/subscribers', admin);
     const row = (subs2.body.subscribers as any[]).find((r) => r.vendorId === sub.id);
     expect(row).toBeTruthy();
-    expect(Number(row.owedAmount)).toBe(500);
+    // The first month was already paid at activation; flipping back
+    // to both does not re-bill a paid month.
+    expect(Number(row.owedAmount)).toBe(0);
     expect(Number(row.commissionOwed)).toBeCloseTo(expected, 2);
     // ...and back to subscription-only: commission is 0 again.
     const toSub = await req('PATCH', `/vendors/${sub.id}/terms`, admin, { revenueModel: 'subscription' });
