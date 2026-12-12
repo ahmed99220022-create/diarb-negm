@@ -1206,7 +1206,7 @@ var S = null;
      وبذور البيانات) من العمل: الإقلاع الوحيد الآن هو bootFromApi().
    ============================================================ */
 var API_BASE = 'https://diarb-negm-production.up.railway.app';
-/* R52 — build stamp: 'c92d301' is replaced with the short commit sha
+/* R52 — build stamp: '__DN_BUILD__' is replaced with the short commit sha
    at deploy time (tools/stamp-version.sh) and the same value is published
    in version.json, so a tab running an older deploy can detect the newer
    one (live R51 re-check 2026-12-05 ran a stale tab: the wrong-code toast
@@ -2899,7 +2899,7 @@ function notifyNewVersion(){
 }
 function checkAppVersion(){
   try{
-    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === 'c92d301') return;
+    if(typeof DN_BUILD === 'undefined' || !DN_BUILD || DN_BUILD === '__DN_BUILD__') return;
     if(typeof fetch !== 'function') return;
     fetch('version.json', {cache:'no-store'}).then(function(res){ if(!res || !res.ok) throw new Error('no version'); return res.json(); }).then(function(v){
       if(!v || !v.build || v.build === DN_BUILD || v.build === __dnVerNotifiedFor) return;
