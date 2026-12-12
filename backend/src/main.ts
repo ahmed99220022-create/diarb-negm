@@ -22,6 +22,7 @@ import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
 import { pruneRateLimitMap } from './rate-limit-window';
+import { observabilityMiddleware } from './observability';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -220,6 +221,10 @@ async function bootstrap() {
   // CORS: قائمة سماح صريحة (src/cors.ts) — لا انعكاس لأي origin
   // ولا credentials (المصادقة Bearer). نطاق جديد = CORS_ORIGINS.
   app.enableCors(corsOptions());
+  // Ultimate-infra: X-Request-Id + slow-request JSON log + counters
+  // for /health (src/observability.ts). Before body parsing/routes so
+  // even a 413/500 carries an id the user can quote to support.
+  app.use(observabilityMiddleware());
   // Perf (perf-gzip-etag): gzip + ETag/304 + كاش القوائم العامة
   // (src/http-cache.ts). ETag بتاع Express مقفول عشان الـmiddleware
   // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش

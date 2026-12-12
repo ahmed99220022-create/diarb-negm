@@ -88,8 +88,17 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     const status = exception instanceof HttpException ? exception.getStatus() : 500;
     if (status >= 500) {
       // eslint-disable-next-line no-console
+      // Ultimate-infra: structured prefix ties the line to the
+      // X-Request-Id the client saw; path only (query may carry
+      // codes/tokens). Stack follows for diagnosis.
       console.error(
-        `[http-500] ${req.method} ${req.url}`,
+        '[http-500]',
+        JSON.stringify({
+          requestId: req.requestId ?? null,
+          method: req.method,
+          path: String(req.path ?? req.url ?? '').split('?')[0],
+          status,
+        }),
         exception instanceof Error ? (exception.stack ?? exception.message) : exception,
       );
     }

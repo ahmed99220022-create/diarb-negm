@@ -28,6 +28,7 @@ import { FinanceModule } from './finance/finance.module';
 import { HostingModule } from './hosting/hosting.module';
 import { RecurringModule } from './recurring/recurring.module';
 import { BackupModule } from './backup/backup.module';
+import { observabilitySnapshot } from './observability';
 /** R56-F2b: identify the running build in /health. Railway injects
  *  RAILWAY_GIT_COMMIT_SHA on GitHub-triggered deploys and always
  *  RAILWAY_DEPLOYMENT_ID (docs.railway.com/variables/reference);
@@ -59,7 +60,7 @@ export class HealthController {
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {}
   @Get('health')
   health() {
-    return { status: 'ok', app: 'diarb-negm-backend', version: '0.1.0', db: 'postgresql', ...healthBuildInfo() };
+    return { status: 'ok', app: 'diarb-negm-backend', version: '0.1.0', db: 'postgresql', ...healthBuildInfo(), ...observabilitySnapshot() };
   }
   /** Audit-arch: readiness probe. /health is liveness only — it
    *  answered ok even with the DB unreachable, so no probe could
@@ -83,7 +84,7 @@ export class HealthController {
     } finally {
       if (timer) clearTimeout(timer);
     }
-    return { status: 'ready', db: 'ok', ...healthBuildInfo() };
+    return { status: 'ready', db: 'ok', ...healthBuildInfo(), uptimeSec: observabilitySnapshot().uptimeSec };
   }
   @Get()
   root() {

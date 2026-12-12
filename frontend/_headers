@@ -1,0 +1,19 @@
+# Ultimate-infra: Cloudflare Pages response headers for the mirror
+# (https://diarb-negm.pages.dev). GitHub Pages ignores this file, so
+# the primary is unaffected; the publish step must copy _headers next
+# to index.html for the mirror to pick it up (see docs/ops-runbook.md).
+# No CSP here on purpose: the app is one inline-script file, and a
+# wrong CSP would break it — CSP needs its own tested change.
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=()
+/index.html
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-cache
+/manifest.webmanifest
+  Cache-Control: public, max-age=86400
+/*.png
+  Cache-Control: public, max-age=604800

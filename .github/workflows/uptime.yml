@@ -1,0 +1,62 @@
+name: Uptime (free monitor)
+
+# Ultimate-infra: free external monitoring with what we already have.
+# GitHub Actions is free/unlimited for this public repo; a failed run
+# emails the repo owner (GitHub notification settings permitting).
+# Every 30 minutes is deliberate: each probe wakes the Railway free
+# service and burns a little of the $5/month credit, so this is a
+# health check, NOT a keep-alive pinger (5-minute pinging would keep
+# it awake 24/7 and could exhaust the credit — see docs/ops-runbook.md).
+# Scheduled workflows only run from the default branch, and GitHub
+# pauses schedules after 60 days without repo activity — re-enable in
+# the Actions tab if that ever happens. No secrets are used or needed:
+# every URL below is public.
+
+on:
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: uptime
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Probe frontend, mirror, backend health+ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Probe all four public surfaces (2 retries each)
+        run: |
+          fail=0
+          probe() {
+            name="$1"; url="$2"; expect="$3"
+            for attempt in 1 2 3; do
+              body="$(curl -fsS --max-time 30 "$url" 2>/dev/null || true)"
+              if printf '%s' "$body" | grep -q "$expect"; then
+                echo "OK   $name (attempt $attempt)"
+                return 0
+              fi
+              echo "retry $name attempt $attempt failed"
+              sleep 20
+            done
+            echo "FAIL $name $url"
+            return 1
+          }
+          probe "frontend-github-pages" \
+            "https://ahmed99220022-create.github.io/diarb-negm/" "ديرب" || fail=1
+          probe "frontend-cloudflare-mirror" \
+            "https://diarb-negm.pages.dev/" "ديرب" || fail=1
+          probe "backend-health" \
+            "https://diarb-negm-production.up.railway.app/health" '"status":"ok"' || fail=1
+          probe "backend-ready-db" \
+            "https://diarb-negm-production.up.railway.app/health/ready" '"status":"ready"' || fail=1
+          {
+            echo "### Uptime probe"
+            echo "result: $([ "$fail" = 0 ] && echo all-ok || echo FAILURE)"
+            echo "checked: $(date -u +%FT%TZ)"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$fail"

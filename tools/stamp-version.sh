@@ -111,6 +111,10 @@ printf '{\n  "build": "%s",\n  "builtAt": "%s"\n}\n' "$SHA" "$BUILT_AT" > "$PAGE
 [ -f "$MAIN/frontend/sw.js" ] || { echo "missing $MAIN/frontend/sw.js" >&2; exit 1; }
 [ -f "$MAIN/frontend/manifest.webmanifest" ] || { echo "missing $MAIN/frontend/manifest.webmanifest" >&2; exit 1; }
 cp "$MAIN/frontend/sw.js" "$PAGES/sw.js"
+# Ultimate-infra: Cloudflare Pages _headers (security/cache for the
+# mirror). GitHub Pages ignores it; copying keeps both publish dirs
+# identical so whichever dir the mirror deploys carries the headers.
+[ -f "$MAIN/frontend/_headers" ] && cp "$MAIN/frontend/_headers" "$PAGES/_headers"
 cp "$MAIN/frontend/manifest.webmanifest" "$PAGES/manifest.webmanifest"
 # R4-D431: PWA icons next to index.html (manifest/head/sw.js reference
 # them relatively).

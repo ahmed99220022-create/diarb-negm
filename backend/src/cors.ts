@@ -33,5 +33,8 @@ export function corsOptions(env: NodeJS.ProcessEnv = process.env) {
       return cb(null, false);
     },
     credentials: false,
+    // Ultimate-infra: let the frontend read the trace id on errors
+    // so a user report can quote it (value is an opaque UUID).
+    exposedHeaders: ['X-Request-Id'],
   };
 }
