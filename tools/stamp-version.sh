@@ -61,7 +61,7 @@ ASSIGN_COUNT="$(grep -c "^var DN_BUILD = '__DN_BUILD__';" "$MAIN/frontend/index.
 # R4-D431 preflight: every relative companion asset must exist and be
 # non-empty BEFORE index.html is written, so a partial publish cannot
 # masquerade as complete.
-for asset in privacy.html sw.js manifest.webmanifest icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
+for asset in privacy.html sw.js manifest.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   [ -s "$MAIN/frontend/$asset" ] || { echo "missing companion asset $MAIN/frontend/$asset — refusing to publish index.html alone" >&2; exit 1; }
 done
 grep -q '"icons"' "$MAIN/frontend/manifest.webmanifest" || { echo "manifest.webmanifest has no icons array" >&2; exit 1; }
@@ -114,7 +114,7 @@ cp "$MAIN/frontend/sw.js" "$PAGES/sw.js"
 cp "$MAIN/frontend/manifest.webmanifest" "$PAGES/manifest.webmanifest"
 # R4-D431: PWA icons next to index.html (manifest/head/sw.js reference
 # them relatively).
-for asset in icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
+for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   cp "$MAIN/frontend/$asset" "$PAGES/$asset"
 done
 cmp -s "$PAGES/index.html" "$PAGES/404.html" || { echo "index.html and 404.html differ — do not publish" >&2; exit 1; }
@@ -129,7 +129,7 @@ echo "sha256 404.html: $(sha256sum "$PAGES/404.html" | cut -d' ' -f1) (must matc
 echo "sw.js copied: $(grep -c "addEventListener('push'" "$PAGES/sw.js" || true) (push handler, expect 1)"
 echo "manifest copied: $(grep -c '"name"' "$PAGES/manifest.webmanifest" || true) (name field, expect 1)"
 echo "manifest icons: $(grep -c 'icon-192.png' "$PAGES/manifest.webmanifest" || true)+$(grep -c 'icon-512.png' "$PAGES/manifest.webmanifest" || true) (192+512 refs, expect 1+1)"
-for asset in icon-192.png icon-512.png apple-touch-icon.png favicon.png; do
+for asset in icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png favicon.png; do
   [ -s "$PAGES/$asset" ] || { echo "icon $asset missing from publish dir after copy" >&2; exit 1; }
   echo "icon copied: $asset $(wc -c < "$PAGES/$asset" | tr -d ' ') bytes"
 done

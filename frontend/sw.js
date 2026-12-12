@@ -39,6 +39,11 @@ self.addEventListener('activate', function (event) {
  * (نفس مبرر عدم الكاش في رأس الملف). */
 self.addEventListener('fetch', function (event) {
   if (event.request.method !== 'GET') return;
+  /* AUDIT-UI: لا نعترض طلبات API/الخطوط عبر النطاقات — الاعتراض بلا كاش
+     لا يضيف شيئًا هناك ويضيف نقطة فشل؛ يكفي نفس النطاق لقابلية التثبيت. */
+  try {
+    if (new URL(event.request.url).origin !== self.location.origin) return;
+  } catch (e) { return; }
   event.respondWith(fetch(event.request));
 });
 
@@ -90,6 +95,11 @@ self.addEventListener('notificationclick', function (event) {
   event.notification.close();
   var url = (event.notification.data && event.notification.data.url) || '/';
   var target = new URL(url, self.registration.scope).href;
+  /* AUDIT-UI: رابط إشعار خارج نطاق التطبيق لا يُفتح أبدًا (تصيّد) —
+     نرجع لبداية نطاق التطبيق. */
+  try {
+    if (new URL(target).origin !== self.location.origin) target = self.registration.scope;
+  } catch (e) { target = self.registration.scope; }
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {
       for (var i = 0; i < list.length; i++) {
