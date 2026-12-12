@@ -8,7 +8,7 @@ import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes, backfillDeliveryFeeMatrix, healCategories } from './seed';
 import { enforceRlsOnAllTables } from './rls';
 import { PeopleService } from './people/people.module';
-import { SubscriptionSchedulerService } from './people/subscription-scheduler.service';
+import { SubscriptionSchedulerService, schedulerEnabledFromEnv } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
 import { RecurringService } from './recurring/recurring.service';
 import { AdminService } from './admin/admin.module';
@@ -664,13 +664,20 @@ async function bootstrap() {
   // suspension happens only on a scheduled run (Cairo midnight, or
   // the bounded 1h post-boot catch-up — R4-D422) or the manual
   // owner trigger, after the reminder week the spec requires.
-  // Scale-storage: SCHEDULER_ENABLED=false makes this process an
-  // API-only replica (no daily job / interval sweeps / nightly
-  // backup tick). Exactly one instance should run the scheduler;
-  // the pg advisory lock in the scheduler is the safety net when
-  // more than one does. Default on — single-instance unchanged.
-  if (process.env.SCHEDULER_ENABLED === 'false') {
-    console.log('[daily-job] SCHEDULER_ENABLED=false — API-only replica, scheduler not started');
+  // Scale-storage + final-security: SCHEDULER_ENABLED=false (also
+  // 0/no/off, any case) makes this process an API-only replica (no
+  // daily job / interval sweeps / nightly backup tick — no timers
+  // are created at all; the API itself is unaffected). An
+  // unrecognised value also fails closed (no scheduler) instead of
+  // silently starting timers on a meant-to-be-API-only replica.
+  // Exactly one instance should run the scheduler; the pg advisory
+  // lock is the safety net when more than one does, and exclusive
+  // tasks fail closed if that lock cannot be acquired. Default
+  // (unset) on — single-instance unchanged. Manual owner triggers
+  // remain callable on an API-only replica but go through the same
+  // lock/atomic claims (see docs/scheduler-backup-recovery-checklist.md).
+  if (!schedulerEnabledFromEnv(process.env.SCHEDULER_ENABLED)) {
+    console.log(`[daily-job] SCHEDULER_ENABLED=${process.env.SCHEDULER_ENABLED} — API-only replica, scheduler not started`);
   } else try {
     const sched = app.get(SubscriptionSchedulerService);
     // MERGE (D-S8): the 24h unpaid-booking expiry rides the ONE daily
@@ -683,7 +690,9 @@ async function bootstrap() {
     // يقعان خلال 15 دقيقة من انتهائها، لا 24-48 ساعة مع التيك
     // اليومي. المطالبة UPDATE واحدة فالتكرار آمن (لا إشعار ثانٍ)،
     // والتسجيل اليومي يفضل عشان تقرير المهمة اليومية كما كان.
-    sched.registerIntervalTask('expire-stale-bookings-interval', () => commerce.expireStaleAwaitingBookings(), 15 * 60 * 1000);
+    // Concurrent-safe: one atomic UPDATE claims each stale booking
+    // (status flip + RETURNING); a concurrent runner claims nothing.
+    sched.registerIntervalTask('expire-stale-bookings-interval', () => commerce.expireStaleAwaitingBookings(), 15 * 60 * 1000, { exclusive: false });
     // S4b — the 1-hour vendor reply deadline: the sweep escalates
     // every still-pending receipt older than an hour (owner
     // notification once per receipt + audit row). G2 (fix-s4-n1): it
@@ -692,11 +701,15 @@ async function bootstrap() {
     // RECEIPT_ESCALATION_SWEEP_MINUTES (15 min default), i.e. well
     // inside the hour. The owner can also force it from POST
     // /payments/admin/escalate-stale-receipts.
-    sched.registerIntervalTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts(), RECEIPT_ESCALATION_SWEEP_MINUTES * 60 * 1000);
+    // Concurrent-safe: conditional UPDATE claims each receipt
+    // (pending + escalationNotifiedAt IS NULL) before any notify.
+    sched.registerIntervalTask('escalate-stale-receipts', () => commerce.escalateStaleReceipts(), RECEIPT_ESCALATION_SWEEP_MINUTES * 60 * 1000, { exclusive: false });
     // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09): تذكير كل 6
     // ساعات للعميل والتاجر والمالك والموظفين الحاملين صلاحية إلغاء
     // الطلبات المتأخرة — يركب على المؤقّت نفسه كمهمة فاصلة؛ بلا
     // نظام جدولة جديد، والفحص نفسه idempotent (آخر تذكير لكل طلب).
+    // EXCLUSIVE (default): sweepStaleOrders notifies before stamping
+    // staleRemindedAt, so concurrent runs would duplicate reminders.
     sched.registerIntervalTask('remind-stale-orders', () => commerce.sweepStaleOrders(), 6 * 60 * 60 * 1000);
     // الطلب الدوري المتكرر (شريحة 6 — feat-bf-recurring-order): توليد
     // مسودات «بانتظار التأكيد» + إنهاء المنتهية (12 ساعة) يركب على
@@ -704,17 +717,25 @@ async function bootstrap() {
     // طلب ولا خصم هنا أبدًا (المسودة + إشعار فقط؛ التنفيذ بتأكيد
     // العميل الصريح في كل مرة).
     const recurring = app.get(RecurringService);
+    // EXCLUSIVE (default): check-then-create draft + advance nextRunAt
+    // is not atomic; concurrent runs could duplicate drafts/notices.
     sched.registerIntervalTask('generate-recurring-drafts', () => recurring.sweep(), 15 * 60 * 1000);
     // النسخة الاحتياطية الليلية (أحمد 2026-12-11): فحص كل دقيقة
     // بتوقيت القاهرة على المؤقّت نفسه — ذاتي التعويض، ومغلق تمامًا
     // حتى PLATFORM_BACKUP_ENABLED=true بعد بوابات RLS. أول تشغيل
     // عند الإقلاع يحصد أي صف running عالق من انهيار سابق.
     const backupSvc = app.get(BackupService);
+    // EXCLUSIVE (default): although create() itself is fenced by the
+    // one-running/nightly-date unique indexes + lease, the tick also
+    // reaps, alerts and applies retention — one runner only, and a
+    // lock outage (i.e. DB trouble) must not start a backup unlocked.
     sched.registerIntervalTask('platform-backup-nightly', () => backupSvc.nightlyTick(), 60 * 1000);
     // Audit-arch2: otp_codes retention — expired codes (>7d) are
     // deleted every 6h on the same timer; no new scheduler.
     const authSvc = app.get(AuthService);
-    sched.registerIntervalTask('prune-expired-otps', () => authSvc.pruneExpiredOtps(), 6 * 60 * 60 * 1000);
+    // Concurrent-safe: a single DELETE of rows expired >7d; concurrent
+    // runs delete disjoint/already-gone rows, no notifications.
+    sched.registerIntervalTask('prune-expired-otps', () => authSvc.pruneExpiredOtps(), 6 * 60 * 60 * 1000, { exclusive: false });
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)');
   } catch (e) {

@@ -80,6 +80,48 @@ async function main() {
     process.exit(1);
   }
   console.log(`app_commit=${doc.app_commit} kind=${doc.kind} created=${doc.created_at_utc} tables=${doc.manifest.tables_count} rows=${doc.manifest.rows_total}`);
+  // Final-security preflight: the manifest must be internally
+  // consistent before anything touches the target DB — a truncated
+  // or tampered file fails here, not halfway through the restore.
+  {
+    const tables = doc.manifest.tables || [];
+    const problems = [];
+    if (tables.length !== doc.manifest.tables_count) {
+      problems.push(`tables_count ${doc.manifest.tables_count} != manifest tables ${tables.length}`);
+    }
+    const rowSum = tables.reduce((n, t) => n + Number(t.row_count || 0), 0);
+    if (rowSum !== Number(doc.manifest.rows_total)) {
+      problems.push(`rows_total ${doc.manifest.rows_total} != sum(row_count) ${rowSum}`);
+    }
+    for (const t of tables) {
+      if (!Array.isArray(doc.tables[t.name])) problems.push(`missing rows for table ${t.name}`);
+      else if (doc.tables[t.name].length !== Number(t.row_count)) {
+        problems.push(`table ${t.name}: ${doc.tables[t.name].length} rows in file vs row_count ${t.row_count}`);
+      }
+      if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
+        problems.push(`table ${t.name}: content_sha256 missing/malformed`);
+      }
+    }
+    if (problems.length) {
+      console.error('MANIFEST INCONSISTENT — توقف قبل أي كتابة:\n - ' + problems.join('\n - '));
+      process.exit(1);
+    }
+  }
+  // External media: Storage files are NOT in this file, only their
+  // URLs in rows. Surface the inventory so the operator restores
+  // the buckets (same names/paths) and verifies before opening
+  // traffic — otherwise every photo/receipt reference is broken.
+  {
+    const media = doc.manifest.external_media;
+    if (media) {
+      console.log(`external_media: storage_refs=${media.storage_refs_distinct} distinct (${media.storage_refs_total} total) by_bucket=${JSON.stringify(media.by_bucket)} paths_sha256=${media.paths_sha256} data_url_images=${media.data_url_images}`);
+      if (media.storage_refs_distinct > 0) {
+        console.warn('تحذير: ملفات الصور/الإيصالات في Storage مش داخل النسخة — استعد الدلاء بنفس الأسماء والمسارات وتحقق من الجرد قبل فتح الموقع للمستخدمين.');
+      }
+    } else {
+      console.warn('تحذير: نسخة قديمة بلا جرد external_media — افترض وجود روابط Storage في الصفوف وتحقق من الدلاء يدويًا قبل فتح الموقع.');
+    }
+  }
 
   const client = new Client({ connectionString: url });
   await client.connect();

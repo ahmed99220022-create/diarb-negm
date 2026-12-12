@@ -26,7 +26,7 @@ import {
   NIGHTLY_ALERT_HOUR_CAIRO, QUOTA_ABORT_RATIO, STALE_RUNNING_MS,
   backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDateKey, nightlyDecision,
   nightlyFailureStats, normalizedRow, quotaVerdict, retentionVictims,
-  runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
+  ExternalMediaCollector, runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
 } from './backup-math';
 import type { BackupCancel } from './backup-math';
 
@@ -374,13 +374,14 @@ export class BackupService {
       const schema = await this.readSchema(runner, cancel);
       const tables: Array<Record<string, unknown>> = [];
       const settings: Record<string, unknown[]> = {};
+      const media = new ExternalMediaCollector();
       let rowsTotal = 0;
       // المسار الأول: عدّ + بصمة كل جدول داخل اللقطة نفسها.
       for (const t of schema.tables) {
         throwIfBackupCancelled(cancel);
         const { count, hash, rows } = await this.scanTable(
           runner, t,
-          PLATFORM_SETTINGS_TABLES.includes(t.name as string), cancel);
+          PLATFORM_SETTINGS_TABLES.includes(t.name as string), cancel, media);
         t.row_count = count;
         t.content_sha256 = hash;
         rowsTotal += count;
@@ -402,14 +403,15 @@ export class BackupService {
           kind: r.kind, size_bytes: Number(r.sizeBytes), sha256: r.sha256,
         })),
         env_var_names_expected: ENV_VAR_NAMES_EXPECTED,
+        external_media: media.inventory(),
         coverage_limits: [
           'قيم الأسرار ومتغيرات البيئة غير منسوخة — الأسماء فقط',
           'مخططا auth/storage الداخليان غير منسوخين — النطاق public',
-          'الصور/الإيصالات في Supabase Storage (bucket photos) ملفات خارج القاعدة: النسخة تحمل روابطها فقط لا محتواها؛ ما كان data URL داخل القاعدة منسوخ مع صفوفه',
+          'الصور/الإيصالات في Supabase Storage (دلاء photos وphotos-private) ملفات خارج القاعدة: النسخة تحمل روابطها فقط لا محتواها، وجردها في external_media بالبيان؛ ما كان data URL داخل القاعدة منسوخ مع صفوفه',
           'جدولا تخزين النسخ مستثنيان من المحتوى (موثق في excluded) وصف تدقيق إنشاء هذه النسخة يُكتب بعد اكتمالها فليس داخلها',
           'حدود تغطية المخطط: materialized views وaggregate functions وقيود domains وسياسات RLS التقييدية (restrictive) غير ملتقطة — لا شيء منها في التطبيق حاليًا، وإن أُضيف واحد وجب توسيع النسخ قبل الاعتماد عليها',
           'جدول بلا مفتاح أساسي تُحسب بصمته بترتيب ctid — تحقق الاستعادة قد يختلف ترتيبه؛ كل جداول التطبيق الحالية بمفاتيح أساسية',
-          'أداة الاستعادة تقرأ الملف كله في الذاكرة، وفشل منتصف الاستعادة يترك جداول جزئية ترفض إعادة التشغيل حتى تنظيف يدوي للقاعدة الهدف الفارغة',
+          'أداة الاستعادة تقرأ الملف كله في الذاكرة؛ الاستعادة معاملة واحدة فأي فشل يتراجع بكل شيء وتبقى القاعدة الهدف فارغة قابلة لإعادة المحاولة',
         ],
       };
       const header = {
@@ -539,7 +541,7 @@ export class BackupService {
 
   private async scanTable(
     runner: QueryRunner, table: Record<string, unknown>, collect: boolean,
-    cancel?: BackupCancel,
+    cancel?: BackupCancel, media?: ExternalMediaCollector,
   ): Promise<{ count: number; hash: string; rows: unknown[] | null }> {
     const hash = createHash('sha256');
     let count = 0;
@@ -547,6 +549,7 @@ export class BackupService {
     await this.eachBatch(runner, table, async (rows) => {
       for (const row of rows) {
         hash.update(`${canonicalRow(row)}\n`);
+        media?.addValue(row);
         count++;
         if (collect) collected.push(normalizedRow(row));
       }

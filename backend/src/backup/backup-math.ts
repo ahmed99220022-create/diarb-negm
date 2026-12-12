@@ -386,3 +386,85 @@ export async function streamGzipToChunks(opts: {
   }
   return { sizeBytes, sha256: fileHash.digest('hex') };
 }
+
+// ---------- Final-security: external media reference inventory ----------
+// The backup contains DB rows only. Uploaded photos/receipts live in
+// Supabase Storage buckets (photos / photos-private); rows carry
+// their URLs. A restore that forgets the buckets yields a database
+// full of broken image references, so every backup manifest now
+// inventories the external references it depends on: distinct
+// bucket/object paths, per-bucket counts, and a sha256 over the
+// sorted path list. The recovery checklist compares that inventory
+// against the restored buckets BEFORE traffic opens. Data-URL
+// images stored in columns are inside the backup and are counted
+// separately (they need no bucket restore).
+export interface ExternalMediaInventory {
+  storage_refs_total: number;
+  storage_refs_distinct: number;
+  by_bucket: Record<string, number>;
+  /** sha256 of the sorted distinct "bucket/path" list, one per line. */
+  paths_sha256: string;
+  data_url_images: number;
+  note: string;
+}
+
+const STORAGE_REF_RE =
+  /\/storage\/v1\/object\/(?:public\/|sign\/)?([A-Za-z0-9._-]+)\/([^\s"'<>?#\\]+)/g;
+
+export class ExternalMediaCollector {
+  private paths = new Set<string>();
+  private total = 0;
+  private dataUrls = 0;
+
+  /** Feed every scanned row (any nested strings are inspected). */
+  addValue(value: unknown, seen: WeakSet<object> = new WeakSet()): void {
+    if (typeof value === 'string') {
+      if (value.startsWith('data:image/')) { this.dataUrls++; return; }
+      if (!value.includes('/storage/v1/object/')) return;
+      STORAGE_REF_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = STORAGE_REF_RE.exec(value)) !== null) {
+        this.total++;
+        let path = m[2];
+        try { path = decodeURIComponent(path); } catch { /* keep raw */ }
+        this.paths.add(`${m[1]}/${path}`);
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      if (seen.has(value)) return;
+      seen.add(value);
+      for (const v of value) this.addValue(v, seen);
+      return;
+    }
+    if (value && typeof value === 'object' && !(value instanceof Date)
+      && !Buffer.isBuffer(value)) {
+      if (seen.has(value)) return;
+      seen.add(value);
+      for (const v of Object.values(value as Record<string, unknown>)) {
+        this.addValue(v, seen);
+      }
+    }
+  }
+
+  inventory(): ExternalMediaInventory {
+    const sorted = [...this.paths].sort();
+    const byBucket: Record<string, number> = {};
+    for (const p of sorted) {
+      const bucket = p.slice(0, p.indexOf('/'));
+      byBucket[bucket] = (byBucket[bucket] ?? 0) + 1;
+    }
+    return {
+      storage_refs_total: this.total,
+      storage_refs_distinct: sorted.length,
+      by_bucket: byBucket,
+      paths_sha256: createHash('sha256')
+        .update(sorted.join('\n')).digest('hex'),
+      data_url_images: this.dataUrls,
+      note: 'ملفات Storage (photos/photos-private) ليست داخل النسخة — '
+        + 'الروابط فقط. لازم استعادة الدلاء بنفس الأسماء والمسارات '
+        + 'والتحقق من هذا الجرد قبل فتح حركة المستخدمين، وإلا الصور '
+        + 'والإيصالات هتظهر مكسورة.',
+    };
+  }
+}
