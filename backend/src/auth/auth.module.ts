@@ -592,6 +592,16 @@ export class AuthService {
     hits.push(now);
     this.inboxCodeSends.set(key, hits);
   }
+  /** Successful verification proves inbox ownership, so the 1-minute
+   *  recency gate (not the 5/hour cap) is lifted for that inbox:
+   *  without this, owner-deleting an account (which removes its OTP
+   *  rows) still left the in-memory flood map blocking the freed
+   *  email from re-registering for a minute. An attacker flooding a
+   *  victim inbox cannot verify, so the anti-flood gate is intact. */
+  private clearInboxRecencyGate(email: string) {
+    const hits = this.inboxCodeSends.get(this.canonicalInbox(email));
+    if (hits?.length) hits[hits.length - 1] -= AuthService.RESEND_COOLDOWN_MS;
+  }
 
   private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
     return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
@@ -757,6 +767,7 @@ export class AuthService {
     // recorded (e.g. an earlier owner vouch).
     if (!u.activationMethod) u.activationMethod = 'code';
     await this.users.save(u);
+    this.clearInboxRecencyGate(em);
     return this.authPayload(u, 'verify-email');
   }
 
