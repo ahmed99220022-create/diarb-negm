@@ -529,10 +529,10 @@ describe('R4-D439-6 — data tables captioned, column headers scoped', () => {
 describe('R4-D439-7 — standalone perm checkboxes enlarged, label-wrapped untouched', () => {
   it('table-cell checkboxes 22px + cell padding; wrapped ones keep 17px', () => {
     expect(
-      (html.match(/width:22px;height:22px;accent-color:var\(--green-700\);min-height:0;cursor:pointer/g) || []).length,
+      (html.match(/width:22px;height:22px;accent-color:var\(--link\);min-height:0;cursor:pointer/g) || []).length,
     ).toBe(2);
     expect((html.match(/<td style="padding:10px"><input type="checkbox"/g) || []).length).toBe(2);
-    expect(html).toContain('style="width:17px;height:17px;accent-color:var(--green-700)"');
+    expect(html).toContain('style="width:17px;height:17px;accent-color:var(--link)"');
   });
 });
 

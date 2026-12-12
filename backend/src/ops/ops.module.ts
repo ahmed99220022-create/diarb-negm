@@ -2217,7 +2217,7 @@ export class OpsService {
     hits.push(now);
     this.adBumpHits.set(key, hits);
     const r = await this.ads.increment({ id }, field, 1);
-    if (!r.affected) throw new NotFoundException('الإعلان غير موجود');
+    if (r && !r.affected) throw new NotFoundException('الإعلان غير موجود');
     const fresh = await this.ads.findOne({ where: { id }, select: { id: true, impressions: true, clicks: true } });
     return { id, [field]: fresh ? fresh[field] : a[field] + 1 };
   }

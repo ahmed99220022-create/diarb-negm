@@ -22,6 +22,7 @@ function recurringSlice(): string {
 function runRecurring(canManage: boolean) {
   const sandbox: any = {
     console,
+    escJs: (s: any) => String(s ?? '').replace(/\\/g,'\\\\').replace(/'/g,"\\'"),
     esc: (s: any) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
     egp: (n: any) => `${Number(n || 0)} ج.م`,
     fmt: (n: any) => String(Number(n || 0)),
