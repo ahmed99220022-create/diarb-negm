@@ -206,18 +206,18 @@ export class CreateAdDto {
    *  trusted — the server re-prices from its own package store and
    *  rejects a mismatch (400). Kept in the DTO so older callers'
    *  payloads still validate; the value is checked, never used. */
-  @IsNumber() @Max(99999999.99) price!: number;
+  @IsNumber() @Min(0) @Max(99999999.99) price!: number;
   /** Amount the customer paid while creating the ad (the app's single
    *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
    *  with the payment time; the ad still stays hidden until the owner
    *  approves it. */
-  @IsOptional() @IsNumber() @Max(99999999.99) paidAmount?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
   /** R35 F-Ads (D2-D5, D15): 'listing' = a market listing (free,
    *  item price in itemPrice); 'campaign' = a sponsored campaign. */
   @IsOptional() @IsIn(['campaign', 'listing']) kind?: 'campaign' | 'listing';
-  @IsOptional() @IsNumber() @Max(99999999.99) itemPrice?: number;
+  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) itemPrice?: number;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(32) contactPhone?: string;
   @IsOptional() @IsInt() @Min(1) @Max(1000000) sizeSqm?: number;
@@ -1660,12 +1660,16 @@ export class OpsService {
       sizeSqm: dto.sizeSqm != null ? Number(dto.sizeSqm) : null,
       features: dto.features?.trim() || null,
       createdById: user.id,
-      receiptNumber: dto.receiptNumber?.trim() || null,
-      paymentMethod: dto.paymentMethod?.trim() || null,
+      // Ultimate-business audit: a FREE listing's client-sent
+      // paidAmount/receipt are ignored (paid=0 above) and must not be
+      // stored either — adReport backfills a ledger row from any
+      // paidAmount>0, so a stored claim invented ad revenue.
+      receiptNumber: paid > 0 ? (dto.receiptNumber?.trim() || null) : null,
+      paymentMethod: paid > 0 ? (dto.paymentMethod?.trim() || null) : null,
       paymentStatus: paid > 0 ? 'receipt_submitted' : 'unpaid',
       idempotencyKey: dto.idempotencyKey?.trim() || null,
       // Paid at creation (the customer pays while creating the ad).
-      paidAmount: dto.paidAmount ?? null, paidAt: dto.paidAmount ? new Date() : null,
+      paidAmount: paid > 0 ? paid : null, paidAt: paid > 0 ? new Date() : null,
       })).catch(async (e: any) => {
         // Unique-key race: two concurrent posts with the same key —
         // return the winner instead of a 500.
@@ -1988,6 +1992,14 @@ export class OpsService {
     };
   }
   async reviewAd(id: string, user: AuthedUser, status: 'approved' | 'rejected' | 'stopped' | 'banned', note?: string, banOwner = false) {
+    // Ultimate-business audit: the route body is an inline type (no
+    // DTO pipe), so an arbitrary status string was stored verbatim.
+    if (!['approved', 'rejected', 'stopped', 'banned'].includes(status)) {
+      throw new BadRequestException('حالة مراجعة الإعلان لازم تكون: موافقة أو رفض أو إيقاف أو حظر');
+    }
+    if (note !== undefined && note !== null && typeof note !== 'string') {
+      throw new BadRequestException('ملاحظة المراجعة لازم تكون نصًا');
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
     const a = await this.ads.findOne({ where: { id } });
@@ -2186,6 +2198,14 @@ export class OpsService {
   async bumpAd(id: string, field: 'impressions' | 'clicks', ip = 'unknown') {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
+    const a = await this.ads.findOne({ where: { id } });
+    if (!a) throw new NotFoundException('الإعلان غير موجود');
+    const today = dayStr(new Date())!;
+    const start = a.startsAt ? dayStr(a.startsAt as unknown as string) : null;
+    const end = a.endsAt ? dayStr(a.endsAt as unknown as string) : null;
+    if (a.status !== 'approved' || (start && start > today) || (end && end < today)) {
+      throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
+    }
     const now = Date.now();
     this.adBumpHits ??= new Map();
     pruneRateLimitMap(this.adBumpHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
@@ -2198,8 +2218,8 @@ export class OpsService {
     this.adBumpHits.set(key, hits);
     const r = await this.ads.increment({ id }, field, 1);
     if (!r.affected) throw new NotFoundException('الإعلان غير موجود');
-    const a = await this.ads.findOne({ where: { id }, select: { id: true, impressions: true, clicks: true } });
-    return { id, [field]: a ? a[field] : hits.length };
+    const fresh = await this.ads.findOne({ where: { id }, select: { id: true, impressions: true, clicks: true } });
+    return { id, [field]: fresh ? fresh[field] : a[field] + 1 };
   }
   /** Fix round 9, N7 — one-time ad-ledger heal. The round-8 live
    *  re-check found the ledger at 300 / 2 (two 150 EGP rows) because
@@ -3221,12 +3241,16 @@ export class OpsService {
   async markEmployeeCommissionPaid(employeeId: string, from: string, to: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) {
-      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
+    if (!isRealDateStr(from) || !isRealDateStr(to)) {
+      throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا تاريخين حقيقيين بصيغة YYYY-MM-DD');
     }
     if (from > to) throw new BadRequestException('تاريخ البدء لازم يكون قبل تاريخ النهاية أو يساويها');
-    const existing = await this.empCommPayments.findOne({ where: { employeeId: emp.id, fromDate: from, toDate: to } });
-    if (existing) throw new ConflictException('الفترة دي متعلمة مدفوعة للموظف ده أصلًا');
+    // Ultimate-business audit: an OVERLAPPING paid period double-marks
+    // the same days as paid (exact-duplicate was already 409).
+    const prior = await this.empCommPayments.find({ where: { employeeId: emp.id } });
+    if (prior.some((p) => from <= p.toDate && to >= p.fromDate)) {
+      throw new ConflictException('الفترة دي متداخلة مع فترة متعلمة مدفوعة للموظف ده أصلًا');
+    }
     const row = await this.empCommPayments.save(this.empCommPayments.create({
       employeeId: emp.id, fromDate: from, toDate: to, paidAt: new Date(), paidById: admin.id,
     }));
