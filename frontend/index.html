@@ -27729,7 +27729,7 @@ function w3HasReceipt(ent){ return !!(ent && (ent.receiptNumber || ent.receiptPh
    الطلب — طلب أولًا (private-image) ثم حجز (قراءته المفردة). */
 function dnLoadReceiptPhoto(serverId, btn){
   if(!serverId) return;
-  if(btn){ btn.disabled = true; btn.textContent = 'جارٍ جلب الصورة…'; }
+  if(btn){ btn.disabled = true; btn.textContent = 'بيجيب الصورة…'; }
   apiGet('/orders/' + encodeURIComponent(serverId) + '/private-image?kind=receipt').then(function(r){
     if(r && r.image) return r.image;
     return apiGet('/bookings/' + encodeURIComponent(serverId)).then(function(b){ return b && b.receiptPhotoUrl; });
@@ -27737,14 +27737,14 @@ function dnLoadReceiptPhoto(serverId, btn){
     return apiGet('/bookings/' + encodeURIComponent(serverId)).then(function(b){ return b && b.receiptPhotoUrl; });
   }).then(function(img){
     if(img && safeUrl(img,{image:true})){
-      openModal('<h3>صورة الإيصال</h3><img src="'+safeHref(img,{img:true})+'" alt="صورة الإيصال" style="max-width:100%;border-radius:10px" /><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+      openModal('<h3>صورة الإيصال</h3><img src="'+safeHref(img,{img:true})+'" alt="صورة الإيصال" onerror="window.__imgFallback(this)" style="max-width:100%;border-radius:10px" /><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
     } else toast('ماقدرناش نجلب صورة الإيصال — حاول مرة أخرى.', true);
   }).catch(function(){ toast('ماقدرناش نجلب صورة الإيصال — حاول مرة أخرى.', true); })
   .then(function(){ if(btn){ btn.disabled = false; btn.textContent = 'عرض صورة الإيصال'; } });
 }
 function dnLoadRxImage(serverId, btn){
   if(!serverId) return;
-  if(btn){ btn.disabled = true; btn.textContent = 'جارٍ جلب الروشتة…'; }
+  if(btn){ btn.disabled = true; btn.textContent = 'بيجيب الروشتة…'; }
   apiGet('/orders/' + encodeURIComponent(serverId) + '/private-image?kind=rx').then(function(r){
     if(r && r.image){
       (S.rxOrders||[]).forEach(function(x){ if(x.serverId===serverId) x.rxImage = r.image; });

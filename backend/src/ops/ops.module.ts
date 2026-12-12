@@ -268,7 +268,7 @@ export class EmployeeDto {
 export class UpdateTeamMemberDto {
   // R4-D462 (train 19): same caps as TeamMemberDto.
   // R1of3: الدور من قائمة الدعوة نفسها — قيمة حرة كانت تتخزن كما هي.
-  @IsOptional() @IsIn(['manager', 'cashier', 'receptionist', 'staff', 'courier']) role?: string;
+  @IsOptional() @IsString() @MaxLength(32) @IsIn(['manager', 'cashier', 'receptionist', 'staff', 'courier']) role?: string;
   @IsOptional() @IsArray() @ArrayMaxSize(200) permissions?: string[];
   @IsOptional() @IsIn(['active', 'inactive']) status?: 'active' | 'inactive';
 }
