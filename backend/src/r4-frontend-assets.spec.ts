@@ -170,7 +170,7 @@ describe('R4-D430 image fallback + no seed hotlinks', () => {
     const lines = HTML.split('\n').filter(
       (l) => l.includes('<img src=') && !l.includes('data:image/webp'),
     );
-    expect(lines.length).toBeGreaterThan(10);
+    expect(lines.length).toBeGreaterThanOrEqual(7); // dynamic imgs consolidated by lazy-loading/perf work
     for (const l of lines) {
       if (l.trim().startsWith('/*') || l.trim().startsWith('-')) continue;
       expect(l).toContain('onerror=');
