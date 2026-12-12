@@ -6,4 +6,7 @@
 -- لغاه والسبب ايه»: مين اللي لغى الطلب (user id) — يُعرض جنب الطلب
 -- مع cancelReason. لا جدول جديد هنا — عمود على orders فقط، فلا حاجة
 -- لـ RLS.
+SELECT to_regclass('public.orders') IS NOT NULL AS has_orders \gset
+\if :has_orders
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS "cancelledBy" uuid;
+\endif

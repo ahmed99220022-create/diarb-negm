@@ -38,7 +38,10 @@ ALTER TABLE bookings
 UPDATE bookings b
 SET "resourceType" = r.type
 FROM bookable_resources r
-WHERE b."resourceId" = r.id
+-- DB hardening: resourceId is varchar in entities.ts, id is uuid —
+-- cast both sides (varchar = uuid has no operator; this file failed
+-- on a synchronize-created schema before the cast).
+WHERE b."resourceId"::text = r.id::text
   AND b."resourceType" IS NULL;
 
 -- احذف القيد القديم العام (نفس الأعمدة، بلا شرط resourceType) مهما

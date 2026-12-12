@@ -1,10 +1,13 @@
 // Diarb Negm backend — AppModule.
 // ORM choice: TypeORM (documented in README § "Tech decisions").
-// synchronize: true is DEV ONLY — in production use migrations.
+// synchronize is DEV ONLY — production schema is owned by
+// backend/migrations/run-all.sh (see src/db-config.ts: production-like
+// envs default synchronize OFF and need a double opt-in to re-enable).
 import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
+import { resolveSynchronize } from './db-config';
 import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { CommerceModule } from './commerce/commerce.module';
@@ -114,7 +117,7 @@ export class HealthController {
             database: process.env.DB_NAME ?? 'diarbnegm',
           }),
       entities: ALL_ENTITIES,
-      synchronize: process.env.DB_SYNCHRONIZE !== 'false', // dev only; production: migrations
+      synchronize: resolveSynchronize(), // db-config.ts — prod defaults OFF, migrations own schema
       // Fix round 6, I8 — the Supabase pooler round-trip dominates every
       // heavy read, so the API keeps a larger pool (default pg max is 10:
       // parallel boot fetches queued behind one 25 s subscribers call).

@@ -8,5 +8,8 @@
 --
 -- لا جدول جديد هنا — عمودان على orders فقط، فلا حاجة لـ RLS
 -- (قاعدة ~/AGENTS.md تخص الجداول الجديدة).
+SELECT to_regclass('public.orders') IS NOT NULL AS has_orders \gset
+\if :has_orders
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS "staleRemindedAt" timestamptz;
 ALTER TABLE orders ADD COLUMN IF NOT EXISTS "staleReminderCount" integer NOT NULL DEFAULT 0;
+\endif

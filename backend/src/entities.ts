@@ -477,6 +477,7 @@ export function validateVendorPaymentSave(
 // BEFORE synchronize creates this index, so the deploy cannot fail
 // on a duplicate left behind by the race.
 @Index(['email'], { unique: true })
+@Index('IDX_dbh_users_scope_vendor', ['scopeVendorId'])
 export class User {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** Phone is the login identity for the phone path. NULL for email-only
@@ -1077,6 +1078,7 @@ export class Order {
 // by orderId (GET /orders relations, GET /finance/report) and the table
 // had no index on it — a sequential scan per read.
 @Index('IDX_perf_order_items_order', ['orderId'])
+@Index('IDX_dbh_order_items_product', ['productId'])
 export class OrderItem {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => Order, (o) => o.items) @JoinColumn({ name: 'orderId' }) order!: Order;
@@ -1897,6 +1899,7 @@ export class PushSubscription {
 @Entity('favorites')
 @Index(['userId', 'targetType', 'targetId'], { unique: true })
 @Index(['userId'])
+@Index('IDX_dbh_favorites_target', ['targetType', 'targetId'])
 export class Favorite {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -2080,6 +2083,7 @@ export class VendorViolation {
 @Index('IDX_arch_tickets_status_created', ['status', 'createdAt'])
 @Index('IDX_arch_tickets_assignee_status', ['assigneeId', 'status'])
 @Index('IDX_arch_tickets_order', ['orderId'])
+@Index('IDX_dbh_tickets_booking', ['bookingId'])
 export class SupportTicket {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() ticketNumber!: string;
@@ -3006,6 +3010,7 @@ export const SERVICE_REQUEST_TRANSITIONS: Record<ServiceRequestStatus, ServiceRe
 };
 
 @Entity('service_requests')
+@Index('IDX_dbh_service_requests_vendor', ['vendorId'])
 @Index(['requestNumber'], { unique: true })
 @Index(['userId'])
 @Index(['type'])
@@ -3364,6 +3369,7 @@ export class RecurringExpenseRule {
  *  تنتهي (status='expired') ولا يتنفذ أي حاجة. التأكيد ينشئ طلبًا
  *  عاديًا (confirmedOrderId)؛ الإلغاء يلغي مسودات الاشتراك المعلقة. */
 @Entity('recurring_order_drafts')
+@Index('IDX_dbh_drafts_vendor', ['vendorId'])
 @Index(['recurringOrderId'])
 @Index(['userId'])
 @Index(['status'])
@@ -3425,6 +3431,7 @@ export class ReceivableAlert {
  *  فيتخطى القاعدة. costId هو المصروف الفعلي المولَّد (يبقى
  *  مصروفًا عاديًا في PlatformCost حتى لو مُسحت القاعدة). */
 @Entity('recurring_expense_generations')
+@Index('IDX_dbh_generations_cost', ['costId'])
 @Unique(['ruleId', 'month'])
 export class RecurringExpenseGeneration {
   @PrimaryGeneratedColumn('uuid') id!: string;

@@ -1,11 +1,20 @@
 # Database migrations — Diarb Negm
 
-The app's primary schema path is TypeORM `synchronize: true` (the
-default boot; `DB_SYNCHRONIZE=false` only on a VPS-style deploy).
-The SQL files in this directory are the **backstop / runbook** for a
-synchronize-off deploy and for one-off live cleanups. They must
-converge with `src/entities.ts`: same columns, same index names, so a
-synchronize boot after the SQL ran alters nothing.
+**Production schema is owned by these migrations, not by TypeORM
+synchronize** (ultimate-db-hardening, 2026-12-12). `src/db-config.ts`
+defaults synchronize OFF in production-like environments (Railway
+markers or `NODE_ENV=production`); re-enabling it there needs the
+double opt-in `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true`.
+Local dev/CI still default synchronize ON. The SQL files must
+converge with `src/entities.ts`: same columns, same index names.
+
+> Verified 2026-12-12 on throwaway PG: a synchronize boot **drops**
+> any FK, CHECK constraint or index that is not declared in entity
+> metadata. That is why `ultimate-db-hardening.sql` (FK/CHECK) is
+> *convergent* — `run-all.sh` re-runs it on every invocation instead
+> of trusting `schema_migrations` — and why it only sticks once
+> synchronize is off. Indexes that must survive synchronize are
+> declared with explicit names in `src/entities.ts`.
 
 ## Canonical order
 
@@ -37,6 +46,16 @@ later file before an earlier one.
 | 20 | `commission-late-freeze.sql` | `vendors.activityFrozen/frozenAt/frozenById/freezeReason` + `commission_statements.extendedUntil/extendedById` + RLS re-assert | 2026-12-11 |
 | 21 | `fix-money-vendor-terms-history-rls.sql` | RLS على `vendor_terms_history` | 2026-12-11 |
 | 22 | `audit-arch-indexes.sql` | Hot-path indexes (OTP/order-history/courier-pool/notifications/audit/tickets/tasks/settlements…), CONCURRENTLY, names match `src/entities.ts` | Audit-arch (2026-12-12) |
+| 23 | `idea2-delivery-company-couriers.sql` | `delivery_companies.vendorId/ownerUserId` + unique vendor index, `couriers.affiliationSource`, `vendor_team_invitations` table + RLS | Idea 2; chained db-hardening |
+| 24 | `phasea-product-quantity-type.sql` | `products/order_items.quantityType` + check constraints | Phase A; chained db-hardening |
+| 25 | `f32-discovery-favorites-stockwatch-rls.sql` | RLS on `favorites`/`stock_watchers`, `products.lastStockoutAt` | F32 discovery; chained db-hardening |
+| 26 | `f32-delivery-review-prompt.sql` | `orders.reviewSubmittedAt` | F32 delivery; chained db-hardening |
+| 27 | `stale-order-cancelled-by.sql` | `orders.cancelledBy` | Stale orders; chained db-hardening |
+| 28 | `stale-order-reminder-columns.sql` | `orders.staleRemindedAt/staleReminderCount` | Stale orders; chained db-hardening |
+| 29 | `recurring-orders.sql` | `recurring_orders` + `recurring_order_drafts` tables, indexes, RLS | Recurring orders; chained db-hardening |
+| 30 | `platform-backup.sql` | `platform_backups` + `platform_backup_chunks` tables, unique guards, RLS | Platform backup; chained db-hardening |
+| 31 | `ultimate-db-hardening-indexes.sql` | FK-lookup indexes (users.scopeVendorId, order_items.productId, favorites target, tickets.bookingId, service_requests.vendorId, drafts.vendorId, generations.costId), CONCURRENTLY, names match `src/entities.ts` | DB hardening (2026-12-12) |
+| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 55 domain CHECKs, all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).
@@ -138,3 +157,32 @@ live data):
 3. Live-chain mode (`--db <name>`): runs the chain against an
    existing seeded DB and asserts row counts are unchanged
    before/after.
+
+## Synchronize-off workflow (release gate)
+
+1. Write the migration file (idempotent, empty-DB safe, RLS in-file
+   for any new table) and add it to `run-all.sh` + this table.
+   Applied files are immutable — the runner stores a sha256 checksum
+   and fails if an applied file changed.
+2. Test on a throwaway PG: `verify-chain.sh`, then boot the app with
+   `NODE_ENV=production` (synchronize off) against the migrated DB.
+3. Before deploying: verified backup → `run-all.sh "$DATABASE_URL"`
+   → `node tools/schema-drift.js` must exit 0 (it lists what
+   synchronize *would* change; expected hardening drops are reported
+   separately) → deploy.
+4. After deploy: `/health` + `/health/ready`, then
+   `validation/orphan-scan.sql` (read-only) and, once clean,
+   `validation/validate-constraints.sql` to VALIDATE the NOT VALID
+   FK/CHECK constraints.
+5. Rollback: code rollback is a redeploy of the previous build (it
+   boots synchronize-off against the migrated schema as long as the
+   migration was additive); constraint rollback is
+   `ultimate-db-hardening-rollback.sql`; synchronize escape hatch is
+   `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true` (temporary
+   only — it drops FK/CHECK hardening on boot).
+
+`fk-classification.json` classifies all 172 relationship columns
+(5 existing FK / 17 uuid-ready / 101 varchar-convert-first /
+12 non-FK polymorphic-or-enum / 37 actor-history) with a delete
+policy each; `src/fk-classification.spec.ts` fails if a new
+relationship column is not classified.

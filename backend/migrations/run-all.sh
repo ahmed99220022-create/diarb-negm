@@ -4,10 +4,19 @@
 # or, with discrete parts:
 #   PGHOST=127.0.0.1 PGPORT=5473 PGUSER=diarbnegm PGDATABASE=mydb backend/migrations/run-all.sh
 # Safe to re-run: each file is idempotent, and applied files are recorded
-# in schema_migrations and skipped. Exits non-zero on the first failure
-# (ON_ERROR_STOP=1) — fix the cause and re-run.
-# Never touches live data beyond the migrations themselves; creates only
-# the schema_migrations tracking table.
+# in schema_migrations (with a sha256 checksum) and skipped. If an
+# already-applied file's content changed, the runner FAILS instead of
+# silently skipping — applied migrations are immutable; write a new
+# file. Exits non-zero on the first failure (ON_ERROR_STOP=1).
+#
+# CONVERGENT files (below) run on EVERY invocation regardless of the
+# tracking table: ultimate-db-hardening.sql adds FK/CHECK constraints
+# that a synchronize boot drops (they are not in entity metadata —
+# verified 2026-12-12), so "applied once" is not proof they exist.
+# The file is idempotent and cheap when everything is present.
+#
+# Release workflow (synchronize-off): run this BEFORE deploying code
+# that needs the new schema, then gate on tools/schema-drift.js.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 DB_URL="${1:-${DATABASE_URL:-}}"
@@ -23,6 +32,7 @@ q() { psql "$DB_URL" -v ON_ERROR_STOP=1 -q -t -A -c "$1"; }
 # CONCURRENTLY, which cannot run inside a transaction block, so there
 # is no -1 anywhere here.
 run_file() { psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$1"; }
+checksum() { sha256sum "$1" | cut -d' ' -f1; }
 
 FILES=(
   r2-forms-coupons.sql
@@ -47,22 +57,56 @@ FILES=(
   commission-late-freeze.sql
   fix-money-vendor-terms-history-rls.sql
   audit-arch-indexes.sql
+  idea2-delivery-company-couriers.sql
+  phasea-product-quantity-type.sql
+  f32-discovery-favorites-stockwatch-rls.sql
+  f32-delivery-review-prompt.sql
+  stale-order-cancelled-by.sql
+  stale-order-reminder-columns.sql
+  recurring-orders.sql
+  platform-backup.sql
+  ultimate-db-hardening-indexes.sql
+)
+
+CONVERGENT=(
+  ultimate-db-hardening.sql
 )
 
 # RLS in the same breath as creation (AGENTS.md rule: every new
 # table enables RLS in its own migration) — schema_migrations is
 # not an entity table, so rls.ts at boot never covers it.
-q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;" || exit 1
+q "CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum text; ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;" || exit 1
 
 for f in "${FILES[@]}"; do
+  sum="$(checksum "$DIR/$f")"
+  recorded="$(q "SELECT COALESCE(checksum, '') FROM schema_migrations WHERE name = '$f';")"
+  if [ -n "$recorded" ]; then
+    if [ "$recorded" != "$sum" ]; then
+      echo "FAILED $f — file changed after it was applied (checksum mismatch). Applied migrations are immutable; write a new migration file instead." >&2
+      exit 1
+    fi
+    echo "SKIP $f (already applied)"
+    continue
+  fi
   applied="$(q "SELECT count(*) FROM schema_migrations WHERE name = '$f';")"
   if [ "$applied" != "0" ]; then
-    echo "SKIP $f (already applied)"
+    # Applied before checksums existed: record current content as the
+    # baseline (first sight) and skip — the file already ran.
+    q "UPDATE schema_migrations SET checksum = '$sum' WHERE name = '$f';" || exit 1
+    echo "SKIP $f (already applied; checksum baselined)"
     continue
   fi
   echo "APPLY $f"
   run_file "$DIR/$f" || { echo "FAILED $f — fix the cause and re-run run-all.sh" >&2; exit 1; }
-  q "INSERT INTO schema_migrations (name) VALUES ('$f');" || exit 1
+  q "INSERT INTO schema_migrations (name, checksum) VALUES ('$f', '$sum') ON CONFLICT (name) DO UPDATE SET checksum = EXCLUDED.checksum;" || exit 1
   echo "OK $f"
 done
-echo "MIGRATIONS DONE: ${#FILES[@]} files in chain, all applied or already applied."
+
+for f in "${CONVERGENT[@]}"; do
+  echo "CONVERGE $f"
+  run_file "$DIR/$f" || { echo "FAILED $f — fix the cause and re-run run-all.sh" >&2; exit 1; }
+  sum="$(checksum "$DIR/$f")"
+  q "INSERT INTO schema_migrations (name, checksum) VALUES ('$f', '$sum') ON CONFLICT (name) DO UPDATE SET checksum = EXCLUDED.checksum, applied_at = now();" || exit 1
+  echo "OK $f (convergent)"
+done
+echo "MIGRATIONS DONE: ${#FILES[@]} files in chain + ${#CONVERGENT[@]} convergent, all applied or already applied."

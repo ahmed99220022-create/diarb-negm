@@ -7,8 +7,11 @@
 ALTER TABLE IF EXISTS delivery_companies
   ADD COLUMN IF NOT EXISTS "vendorId" uuid,
   ADD COLUMN IF NOT EXISTS "ownerUserId" uuid;
+SELECT to_regclass('public.delivery_companies') IS NOT NULL AS has_dc \gset
+\if :has_dc
 CREATE UNIQUE INDEX IF NOT EXISTS "IDX_delivery_companies_vendorId"
   ON delivery_companies ("vendorId");
+\endif
 ALTER TABLE IF EXISTS couriers
   ADD COLUMN IF NOT EXISTS "affiliationSource" varchar;
 

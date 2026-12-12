@@ -7,7 +7,8 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 22 files and skips them on the second run.
+#     run-all.sh records all 31 chain files + 1 convergent and skips
+#     the chain on the second run (convergent re-runs by design).
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
 #     (incl. degenerate ' - . ' / '   ' -> NULL, Arabic-Indic digits,
@@ -69,6 +70,16 @@ FILES=(
   commission-late-freeze.sql
   fix-money-vendor-terms-history-rls.sql
   audit-arch-indexes.sql
+  idea2-delivery-company-couriers.sql
+  phasea-product-quantity-type.sql
+  f32-discovery-favorites-stockwatch-rls.sql
+  f32-delivery-review-prompt.sql
+  stale-order-cancelled-by.sql
+  stale-order-reminder-columns.sql
+  recurring-orders.sql
+  platform-backup.sql
+  ultimate-db-hardening-indexes.sql
+  ultimate-db-hardening.sql
 )
 
 # ---------------------------------------------------------------- test 1: empty DB
@@ -79,11 +90,12 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records all 22, then skips all 22.
+# run-all.sh on the empty DB records 31 chain + 1 convergent = 32,
+# then skips the 31 chain files (convergent re-runs).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 22 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 32 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 22 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 31 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 
 # ---------------------------------------------------------------- test 2: fixture DB

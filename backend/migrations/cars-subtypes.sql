@@ -36,7 +36,7 @@ SET "carsKind" = CASE
   ELSE 'used'
 END
 FROM categories c
-WHERE v."categoryId" = c.id
+WHERE v."categoryId"::text = c.id::text -- DB hardening: varchar vs uuid cast
   AND c.slug = 'cars'
   AND v."carsKind" IS NULL;
 \endif
