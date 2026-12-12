@@ -149,4 +149,12 @@ describe('StockWatchService (F32 discovery)', () => {
     const r = await svc.noteStockChange('p-in', 5, false);
     expect(r.notified).toBe(1);
   });
+
+  it('ultimate-db: concurrent watch losing the unique-index race (23505) is already:true, never 500', async () => {
+    watchers.save.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }));
+    const r = await svc.watch('cust-1', 'p-out', CALLER);
+    expect(r).toEqual({ watching: true, already: true, productId: 'p-out' });
+    watchers.save.mockRejectedValueOnce(Object.assign(new Error('boom'), { code: 'XX000' }));
+    await expect(svc.watch('cust-1', 'p-out', CALLER)).rejects.toThrow('boom');
+  });
 });

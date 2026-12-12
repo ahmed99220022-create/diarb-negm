@@ -77,7 +77,17 @@ export class StockWatchService {
     }
     const existing = await this.watchers.findOne({ where: { userId, productId } });
     if (existing) return { watching: true, already: true, productId };
-    await this.watchers.save(this.watchers.create({ userId, productId }));
+    try {
+      await this.watchers.save(this.watchers.create({ userId, productId }));
+    } catch (e) {
+      // ultimate-db: نفس سباق favorites — 23505 من الفهرس الفريد
+      // (userId, productId) يعني طلبًا متزامنًا سبق، والوعد
+      // idempotent فالرد already:true لا 500.
+      if ((e as { code?: string })?.code === '23505') {
+        return { watching: true, already: true, productId };
+      }
+      throw e;
+    }
     return { watching: true, already: false, productId };
   }
 
