@@ -4,6 +4,7 @@ import * as dns from 'dns';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
+import { isUndeliverableEmailDomain } from '../common';
 
 /**
  * R35 — real email for activation codes (Ahmed 2026-12-02: «عاوز كل
@@ -364,6 +365,10 @@ export class MailerService {
     code: string,
     fullName: string,
   ): Promise<{ sent: boolean; transport: 'smtp' | 'file' | 'gmail-api' }> {
+    if (process.env.NODE_ENV === 'production' && isUndeliverableEmailDomain(email)) {
+      this.log.warn(`activation email suppressed for undeliverable domain: ${email}`);
+      throw new ServiceUnavailableException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
+    }
     const subject = 'كود تفعيل حسابك في منصة ديرب نجم';
     const text =
       `أهلًا ${fullName || 'بك'}،\n\n` +

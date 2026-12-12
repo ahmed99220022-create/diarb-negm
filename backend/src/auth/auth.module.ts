@@ -23,7 +23,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
  *  commerce (see common.ts). */
-import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone } from '../common';
+import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, isUndeliverableEmailDomain } from '../common';
 import { effectivePermissions } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
@@ -579,6 +579,9 @@ export class AuthService {
       throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
     }
     const email = dto.email.trim().toLowerCase();
+    if (process.env.NODE_ENV === 'production' && isUndeliverableEmailDomain(email)) {
+      throw new BadRequestException('البريد الإلكتروني غير صالح — أدخل بريدًا حقيقيًا يقدر يستقبل كود التفعيل');
+    }
     const existing = await this.users.findOne({ where: { email } });
     if (existing) {
       // R61 — the supplied phone must not belong to a DIFFERENT

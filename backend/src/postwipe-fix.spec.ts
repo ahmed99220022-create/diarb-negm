@@ -9,6 +9,7 @@ jest.mock('./rbac', () => ({ BASE_ROLE_PERMISSIONS: {}, ADMIN_PERMISSIONS: [] })
 jest.mock('./role-permissions', () => ({ STAFF_ROLE_DEFS: [], VENDOR_RECEPTIONIST_PERMISSIONS: [] }));
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from './seed';
 import { Category, Vendor, User, Subscription, SubscriptionPayment } from './entities';
+import { isUndeliverableEmailDomain } from './common';
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
 
@@ -145,5 +146,14 @@ describe('post-wipe duplicate merged classifieds activities', () => {
     expect(r.keptId).toBe('v-1');
     expect(r.removed).toBe(1);
     expect(deleted).toContainEqual(['Vendor', { id: 'v-2' }]);
+  });
+});
+
+describe('undeliverable email domains', () => {
+  it('suppresses example/test domains, allows real mail', () => {
+    expect(isUndeliverableEmailDomain('r6live@example.com')).toBe(true);
+    expect(isUndeliverableEmailDomain('a@x.test')).toBe(true);
+    expect(isUndeliverableEmailDomain('a@localhost')).toBe(true);
+    expect(isUndeliverableEmailDomain('ahmed99220022+r6@gmail.com')).toBe(false);
   });
 });
