@@ -91,11 +91,25 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
   }
 
   async function makeProduct(ownerToken: string, vendorId: string, price: number) {
-    // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): التاجر الجديد لا ينشر
-    // منتجًا قبل تأكيد دفع أول اشتراك — المالك يسمح بالنشر الأول هنا عشان
-    // الاختبار يختبر العمولة مش البوابة (السماح idempotent).
-    const allow = await req('POST', `/subscriptions/vendor/${vendorId}/grant-trial`, admin, { days: 365 });
-    expect([200, 201]).toContain(allow.status);
+    // تفعيل حقيقي بدل فترة التجربة: أيام التجربة بلا رسوم (اشتراك
+    // وعمولة صفر)، فكانت هتصفّر الاستحقاقات اللي الاختبار بيقيسها.
+    // موافقة التاجر على الشروط، ودفع أول اشتراك إن وُجد، وتأكيد المالك.
+    const act = await req('GET', `/subscriptions/vendor/${vendorId}/activation`, ownerToken);
+    if (act.body?.needsAgreement) {
+      const agreed = await req('POST', `/subscriptions/vendor/${vendorId}/agree-terms`, ownerToken, {});
+      expect([200, 201]).toContain(agreed.status);
+    }
+    const act2 = await req('GET', `/subscriptions/vendor/${vendorId}/activation`, ownerToken);
+    if (act2.body?.needsPayment) {
+      const amount = Number(act2.body.pendingTerms?.amountMonthly ?? 0);
+      expect(amount).toBeGreaterThan(0);
+      const submitted = await req('POST', `/subscriptions/vendor/${vendorId}/submit-receipt`, ownerToken, {
+        method: 'cash', amount,
+      });
+      expect([200, 201]).toContain(submitted.status);
+      const confirmed = await req('POST', `/subscriptions/receipts/${submitted.body.id}/confirm`, admin, {});
+      expect([200, 201]).toContain(confirmed.status);
+    }
     const { status, body } = await req('POST', `/vendors/${vendorId}/products`, ownerToken, { description: 'وصف منتج اختبار',
       nameAr: uniqName('منتج اختبار'), categoryId: restCat.id, price, stock: 100000,
     });
@@ -310,14 +324,15 @@ describe('Revenue-followup-1 W2 — commission receipt queue + finance ledger', 
     const srow = (subs.body.subscribers as any[]).find((r) => r.vendorId === both.id);
     expect(srow).toBeTruthy();
     // The commission payment rides in commissionInRange (the array the
-    // frontend detail view now merges into «عرض الدفعات»); the
-    // subscription-only `payments`/`totalPaidInRange` are untouched.
+    // frontend detail view now merges into «عرض الدفعات»).
+    // totalPaidInRange is the first subscription month (500) paid
+    // during real activation in makeProduct — not the commission.
     expect(Number(srow.totalCommissionLifetime)).toBeCloseTo(owed, 2);
     expect((srow.commissionInRange as any[]).some((p) => p.kind === 'commission' && Number(p.amount) === owed)).toBe(true);
-    expect(Number(srow.totalPaidInRange)).toBe(0);
+    expect(Number(srow.totalPaidInRange)).toBe(500);
     const rows = await ledgerRowsFor(both.id);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].kind).toBe('commission');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.kind).sort()).toEqual(['commission', 'subscription']);
   });
 
   it('reports still agree: per-vendor revenueModel + byModel, subscription bucket commissions 0', async () => {

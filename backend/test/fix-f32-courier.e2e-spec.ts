@@ -201,7 +201,7 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
       vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'],
     });
     expect(status).toBe(400);
-    expect(JSON.stringify(body)).toMatch(/«gpsAcknowledged» يجب أن يكون صح أو خطأ/);
+    expect(JSON.stringify(body)).toMatch(/«gpsAcknowledged» مطلوب/);
     const me = await req('GET', '/couriers/me', customer.token);
     expect(me.status).toBe(200);
     // No courier row exists yet: the server returns null, which the
@@ -216,7 +216,7 @@ describe('F32 courier-deep — self-register + admin approve (GPS gate)', () => 
       vehicleType: 'motorcycle', coverageAreas: ['ديرب نجم'], detail: 'عايز أوصل',
     });
     expect(status).toBe(400);
-    expect(JSON.stringify(body)).toMatch(/«gpsAcknowledged» يجب أن يكون صح أو خطأ/);
+    expect(JSON.stringify(body)).toMatch(/«gpsAcknowledged» مطلوب/);
   }, 30000);
 
   it('register with GPS ack creates pending_approval + owner bell, approve promotes the role', async () => {

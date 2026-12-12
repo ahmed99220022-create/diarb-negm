@@ -207,9 +207,9 @@ describe('budget-pl — قائمة الدخل (إيرادات مقابل مصر�
     const t = d.totals as Record<string, number>;
     // عمولة التجار دخل مضمّن في المدفوع: الربح لا يطرحها ولا يضيفها؛
     // المصروف الوحيد من العمولات هو عمولة الموظفين (قرار 2026-12-08).
-    expect(r2(t.paid + t.subscription + t.adRevenue - t.refunded - t.costs - t.employeeCommission))
+    expect(r2(t.commission + t.subscription + t.adRevenue - t.costs - t.employeeCommission))
       .toBe(r2(t.profit));
-    expect(t.profitFormula).toBe('paid + subscription + adRevenue - refunded - costs - employeeCommission');
+    expect(t.profitFormula).toBe('commission + subscription + adRevenue - costs - employeeCommission');
     // الإيرادات غير صفرية بفضل الطلب المدفوع في beforeAll.
     expect(Number(t.paid)).toBeGreaterThanOrEqual(240);
     const line = (d.lines as any[]).find((l) => l.no === orderNo);
