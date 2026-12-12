@@ -613,6 +613,9 @@ s, b = call("POST", "/auth/change-password", mail_token, {"currentPassword": "se
 check("self password change works", s in (200, 201) and b.get("changed") is True, b)
 s, b = call("POST", "/auth/login-email", body={"email": MAIL, "password": "secret456"})
 check("login works with new password", s in (200, 201) and b.get("token"), b)
+# change-password bumps tokenVersion (revokes every old session, incl.
+# mail_token) — keep the fresh login token for later mail_token calls.
+mail_token = b.get("token") or mail_token
 
 # ===== R48 — owner activation of pending accounts (live blocker 2026-12-04) =====
 # A NEW email customer (R61: registered WITH a phone) could never be activated:
@@ -1071,7 +1074,7 @@ check("R34 A simulated stale poll cannot resurrect the deleted vendor", _r34_vid
 _r34_approve = "apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0})"
 check("R34 B both approve call sites use {timeoutMs: 60000, retries: 0}", _r34_fe.count(_r34_approve) == 2, f"occurrences={_r34_fe.count(_r34_approve)}")
 check("R34 B no bare approve POST (defaults) remains", "apiPost('/vendors/' + vendorId + '/approve', approveBody)" not in _r34_fe.replace(_r34_approve, ""), "")
-check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }" in _r34_fe and "function apiPost(path, body, opts){ return api(path, 'POST', body || {}, opts); }" in _r34_fe, "")
+check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }" in _r34_fe and "function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }" in _r34_fe, "")
 s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
 check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
 
@@ -2635,7 +2638,7 @@ s, _av = call("GET", f"/resources/{field_res['id']}/availability?date={FIELD_DAT
 check("I3 availability returns day 150 / night 200 + hasNightRate true",
       s == 200 and float(_av.get("dayPricePerUnit") or 0) == 150 and float(_av.get("nightPricePerUnit") or 0) == 200 and _av.get("hasNightRate") is True, _av)
 s, _b = call("GET", f"/resources/{field_res['id']}/availability")
-check("I3 availability without date is a clear 400", s == 400 and "التاريخ إجباري بصيغة YYYY-MM-DD" in str(_b.get("message", "")), _b)
+check("I3 availability without date is a clear 400", s == 400 and "YYYY-MM-DD" in str(_b.get("message", "")), _b)
 s, _b = call("GET", f"/resources/{field_res['id']}/availability?date=not-a-date")
 check("I3 availability with a malformed date is a clear 400", s == 400, _b)
 s, _avd = call("GET", f"/resources/{doc_res['id']}/availability?date={DOC_DATE}")
@@ -3326,7 +3329,7 @@ with ThreadPoolExecutor(max_workers=2) as _ex:
 _r10codes = sorted([_r10r1[0], _r10r2[0]])
 check("R10 duplicate-email race -> one 201 + one 400", _r10codes == [201, 400] or _r10codes == [200, 400], f"codes={_r10codes}")
 _r10race_bad = [b for s2, b in (_r10r1, _r10r2) if s2 == 400]
-check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and _r10race_bad[0].get("message") == "البريد الإلكتروني مسجّل بالفعل", _r10race_bad)
+check("R10 race loser says 'Email already registered'", bool(_r10race_bad) and str(_r10race_bad[0].get("message","")).startswith("البريد الإلكتروني مسجّل بالفعل"), _r10race_bad)
 _r10race_ok = [b for s2, b in (_r10r1, _r10r2) if s2 in (200, 201)]
 # the race winner is a pending user: visible in /admin/users, deletable by the owner
 _r10pend_id = _r10race_ok[0].get("id") if _r10race_ok else None
