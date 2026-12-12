@@ -4206,10 +4206,15 @@ export class PeopleService {
    *  vendorId -> the same ledger-derived fields listSubscribers
    *  returns. The catalog module attaches these to GET /vendors rows
    *  so business management agrees with the subscribers tab. */
-  async subscriptionSummariesFor(vendorIds: string[]) {
+  async subscriptionSummariesFor(vendorIds: string[], preloaded?: Vendor[]) {
     const out: Record<string, any> = {};
     if (!vendorIds.length) return out;
-    const vendors = await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    // AUDIT-PERF: اللي محمّل الصفوف أصلًا (قائمة الأنشطة) بيمرّرها —
+    // إعادة تحميل نفس الصفوف round-trip وegress على الفاضي.
+    const vendors = preloaded && preloaded.length === vendorIds.length
+      && preloaded.every((v, i) => v.id === vendorIds[i])
+      ? preloaded
+      : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
     // Fix round 6, I8 — batched (was one subscriptionSummary call =
     // ~5 queries PER vendor in the list).
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);

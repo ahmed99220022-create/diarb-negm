@@ -309,14 +309,18 @@ async function healMergedAdsActivityInner(ds: DataSource) {
   const cls = await cats.findOne({ where: { slug: 'classifieds' } });
   if (!cls) return { healed: false, reason: 'no classifieds category' };
   const vendors = ds.getRepository(Vendor);
-  const legacy = await vendors.find({
-    where: { categoryId: cls.id, nameAr: In(LEGACY_ADS_ACTIVITY_NAMES) },
-    order: { createdAt: 'ASC' },
-  });
-  const mergedRows = await vendors.find({
-    where: { categoryId: cls.id, nameAr: MERGED_ADS_ACTIVITY_NAME },
-    order: { createdAt: 'ASC' },
-  });
+  // AUDIT-PERF: الاستعلامين مستقلين — بالتوازي (ده بيحصل على كل
+  // GET /vendors، فكل round-trip تسلسلي بيبان في زمن القائمة).
+  const [legacy, mergedRows] = await Promise.all([
+    vendors.find({
+      where: { categoryId: cls.id, nameAr: In(LEGACY_ADS_ACTIVITY_NAMES) },
+      order: { createdAt: 'ASC' },
+    }),
+    vendors.find({
+      where: { categoryId: cls.id, nameAr: MERGED_ADS_ACTIVITY_NAME },
+      order: { createdAt: 'ASC' },
+    }),
+  ]);
   let target = mergedRows[0] ?? null;
   const duplicateMerged = mergedRows.slice(1);
   let renamed = false;

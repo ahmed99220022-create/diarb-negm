@@ -209,6 +209,13 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     const path: string = req.path ?? String(req.url ?? '').split('?')[0];
     const isGetLike = method === 'GET' || method === 'HEAD';
     const hasCredentials = Boolean(req.headers?.authorization || req.headers?.cookie);
+    // AUDIT-PERF: SSE لازم يعدّي streaming زي ما هو — تجميع الرد هنا كان
+    // بيحبس أحداث /push/events في الذاكرة لحد ما الاتصال يقفل (أو 4MB)،
+    // فالتحديث اللحظي مبيوصلش أبدًا رغم إن الاتصال مفتوح.
+    if (String(req.headers?.accept ?? '').includes('text/event-stream')) {
+      next();
+      return;
+    }
     const rule = isGetLike && !hasCredentials ? publicCacheRule(path) : undefined;
     const cacheKey = rule ? `${path}?${String(req.url ?? '').split('?')[1] ?? ''}` : undefined;
     const wantGzip = acceptsGzip(req.headers?.['accept-encoding']);
@@ -268,6 +275,12 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
 
     const flushPassthrough = () => {
       passthrough = true;
+      // AUDIT-PERF: رجّع الدوال الأصلية — وإلا origWrite هينده
+      // _implicitHeader اللي بينده writeHead المغلفة فتتحبس الهيدرز
+      // والجسم يطلع خام من غير سطر حالة (Parse Error عند العميل).
+      res.write = origWrite;
+      res.end = origEnd;
+      res.writeHead = origWriteHead;
       if (headArgs && !res.headersSent) origWriteHead(...headArgs);
       for (const c of chunks) origWrite(c);
       chunks.length = 0;
@@ -281,6 +294,12 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     };
     res.write = (chunk: any, ...rest: any[]) => {
       if (passthrough) return origWrite(chunk, ...rest);
+      // شبكة أمان: معالج ضبط Content-Type: text/event-stream من غير
+      // Accept مطابق — فرّغ وعدّي streaming من أول chunk.
+      if (String(res.getHeader?.('Content-Type') ?? '').includes('text/event-stream')) {
+        flushPassthrough();
+        return origWrite(chunk, ...rest);
+      }
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, (typeof rest[0] === 'string' ? rest[0] : undefined) as BufferEncoding | undefined);
       chunks.push(buf);
       buffered += buf.length;

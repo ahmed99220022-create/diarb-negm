@@ -727,16 +727,20 @@ async function enrichVendors(
   // the whole list (was 3 queries per vendor: subscription, plan,
   // owner). The ledger summaries arrive preloaded via `summaries`.
   const ids = list.map((v) => v.id);
-  const allSubs = await subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } });
+  const ownerIdsEarly = [...new Set(list.map((v) => v.ownerId))];
+  // AUDIT-PERF: الاشتراكات والملّاك مستقلين — بالتوازي.
+  const [allSubs, allUsersEarly] = await Promise.all([
+    subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
+    users && ownerIdsEarly.length
+      ? users.find({ where: ownerIdsEarly.map((id) => ({ id })) })
+      : Promise.resolve([] as User[]),
+  ]);
   const latestByVendor = new Map<string, Subscription>();
   for (const s of allSubs) latestByVendor.set(s.vendorId, s);
   const planIds = [...new Set(allSubs.map((s) => s.planId))];
   const allPlans = planIds.length ? await plans.find({ where: planIds.map((id) => ({ id })) }) : [];
   const planById = new Map<string, SubscriptionPlan>(allPlans.map((p) => [p.id, p]));
-  const ownerIds = [...new Set(list.map((v) => v.ownerId))];
-  const allUsers = users && ownerIds.length
-    ? await users.find({ where: ownerIds.map((id) => ({ id })) })
-    : [];
+  const allUsers = allUsersEarly;
   const userById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
   return Promise.all(list.map((v) => {
     const sub = latestByVendor.get(v.id) ?? null;
@@ -899,13 +903,13 @@ export class CatalogService {
    *  longer gates the standing, because a summary-less vendor object
    *  fell back to the raw row status as `subscriptionStatus` and the
    *  business list flapped «مدفوع»/«متأخر» between renders. */
-  private async summariesFor(ids: string[], withSubs: boolean) {
+  private async summariesFor(ids: string[], withSubs: boolean, preloaded?: Vendor[]) {
     if (!ids.length) return undefined;
     // Fix round 7, N1 — always load: the batched summary is ~6 extra
     // queries for the whole list (round 6, I8), and it is the only way
     // every vendor object carries the ONE ledger-derived standing.
     void withSubs;
-    return this.people.subscriptionSummariesFor(ids);
+    return this.people.subscriptionSummariesFor(ids, preloaded);
   }
   private async summaryFor(id: string) {
     return (await this.people.subscriptionSummariesFor([id]))[id];
@@ -1466,9 +1470,16 @@ export class CatalogService {
     // الإثراء — ملخصات الاشتراكات والإثراء لصفحة واحدة بس، لا
     // للكتالوج كله في كل طلب. الافتراضي 100 (سقف 500).
     out = paginateArray(out, parsePagination(opts));
-    const fullIds = await this.fullVendorIdsFor(requester);
+    // AUDIT-PERF: التلاتة مستقلين وكانوا تسلسليين (كل واحد round-trips
+    // للـpooler) — بالتوازي، وبنمرّر صفوف الأنشطة المحمّلة أصلًا عشان
+    // الملخصات متعيدش تحميلها من القاعدة.
+    const [fullIds, summaries, slugMap] = await Promise.all([
+      this.fullVendorIdsFor(requester),
+      this.summariesFor(out.map((v) => v.id), withSubs, out),
+      this.categorySlugMap(out.map((v) => v.categoryId)),
+    ]);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
-    const rows = await enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds, !!requester);
+    const rows = await enrichVendors(this.subs, this.plans, out, summaries, this.users, fullIds, slugMap, privateIds, !!requester);
     return rows.map((r: any) => ({
       ...r,
       isFavorite: requester ? favVendorIds.has(r.id) : false,
