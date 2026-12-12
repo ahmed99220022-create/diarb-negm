@@ -6543,7 +6543,7 @@ function vendorBookings(b, isField){
         + w47BookingContactHTML(bk)
         + w3VendorBookingBalanceHTML(bk)
         + '<br /><span class="small muted">الدفع: '+(bk.paid? 'مدفوع — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من صاحب النشاط — الفترة غير محجوبة حتى التأكيد' : (bk.paymentStatus==='pending_cod' ? 'كاش بالكامل عند الحضور — '+egp(bk.total)+' — بانتظار تأكيدك استلام الكاش من زر «تم استلام الكاش»' : (bk.status==='pending_payment' ? 'بانتظار الدفع المسبق — الفترة غير محجوبة حتى الدفع' : 'غير مدفوع بعد'))))+' — اتعمل: '+esc(bk.created)+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (_cfB ? ((w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button>') : '') + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (_cfB ? ((w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl, bk) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button>') : '') + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -6568,7 +6568,7 @@ function vendorBookings(b, isField){
         + w47BookingContactHTML(bk)
         + '<br /><span class="small muted">العربون: '+egp(bk.deposit||0)+' — المدفوع منه: '+egp(bk.depositPaid||0)+' — المتبقي من الإجمالي: '+egp(bal)+'</span>'
         + '<br /><span class="small muted">الدفع: '+(bk.paid ? 'مدفوع بالكامل — '+(bk.payMethod?methodLabel(bk.payMethod):'')+' (مباشر لصاحب النشاط)' : (bk.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفعة الحالية من صاحب النشاط' : (bk.paymentStatus==='partially_paid' ? 'العربون مدفوع — الباقي '+egp(bal)+' '+(bk.balanceMethod==='cash_on_delivery' ? 'كاش عند الحضور — أكّد استلامه من زر «تم استلام باقي الكاش»' : 'بانتظار تحويل العميل') : (bk.paymentStatus==='pending_cod' ? 'كاش بالكامل عند الحضور — '+egp(bk.total)+' — بانتظار تأكيدك استلام الكاش' : 'غير مدفوع بعد'))))+'</span></div>'
-        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (_cfB ? ((w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button>') : '') + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : ''))
+        + (bk.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (_cfB ? ((w3HasReceipt(bk) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'booking\',\''+bk.id+'\')">تم استلام المبلغ — '+esc(bk.no||'')+' — '+egp(bk.amountDueOnline != null ? bk.amountDueOnline : bk.total)+'</button>' + w3ReceiptPhotoThumb(bk.receiptPhotoUrl, bk) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'booking\',\''+bk.id+'\')">لم يصلني الدفع</button>') : '') + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : (bk.status!=='cancelled' ? '<div class="row-actions">' + w3ConfirmCashBtnHTML(bk) + vendorReschedBtnHTML(bk) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="vendorCancelHallBooking(\''+bk.id+'\')">إلغاء الحجز وتحرير الفترة</button>' : '') + '</div>' : ''))
         + '</div>';
     });
     return h + '</div>';
@@ -6583,7 +6583,7 @@ function vendorBookings(b, isField){
       + '<span>'+esc(tb.date)+' — '+fmtHour(tb.time)+' — '+tb.guests+' أشخاص — العربون: </span><b class="price">'+egp(tb.deposit)+'</b>'
       + w47BookingContactHTML(tb)
       + '</div>'
-      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (_cfB ? ((w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button>') : '') + vendorReschedBtnHTML(tb) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '') + '</div>' : (tb.status==='confirmed' ? '<div class="row-actions">' + (_cfB ? '<button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button>' : '') + vendorReschedBtnHTML(tb) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '') + '</div>' : ''))
+      + (tb.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (_cfB ? ((w3HasReceipt(tb) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'table\',\''+tb.id+'\')">تم استلام المبلغ — '+esc(tb.no||'')+' — '+egp(tb.deposit)+'</button>' + w3ReceiptPhotoThumb(tb.receiptPhotoUrl, tb) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'table\',\''+tb.id+'\')">لم يصلني الدفع</button>') : '') + vendorReschedBtnHTML(tb) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '') + '</div>' : (tb.status==='confirmed' ? '<div class="row-actions">' + (_cfB ? '<button class="btn btn-green btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'attended\')">تأكيد حضور المستخدم</button>' : '') + vendorReschedBtnHTML(tb) + (_cxB ? '<button class="btn btn-danger btn-sm" onclick="setTableStatus(\''+tb.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '') + '</div>' : ''))
       + '</div>';
   });
   return h + '</div>';
@@ -7290,7 +7290,7 @@ function vendorOrders(myOrders){
       + '<span>'+esc(o.items)+'</span><br />'
       + (o.flow==='v2' ? '<span class="muted small">العنوان: '+esc(o.address||'—')+'</span><br />' : '')
       + '<span class="muted small">حالة الدفع: </span>'+(o.paid? '<span class="pill pill-paid">مدفوع — '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+'</span>' : (o.status==='awaiting_payment_confirmation' ? '<span class="pill pill-conf">بانتظار تأكيد استلام الدفع</span>' : '<span class="pill pill-conf">غير مدفوع بعد</span>'))+'<br />'
-      + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + (o.receiptPhotoUrl ? w3ReceiptPhotoThumb(o.receiptPhotoUrl) : '') + '<br />' : '')
+      + (o.status==='awaiting_payment_confirmation' && w3HasReceipt(o) ? '<span class="small">'+(o.receiptNumber ? 'إيصال صاحب الطلب رقم <b dir="ltr">'+esc(o.receiptNumber)+'</b> — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — طابق هذا الرقم مع تحويلك قبل التأكيد.' : 'أرسل صاحب الطلب صورة الإيصال — عبر '+(o.payMethod?esc(methodLabel(o.payMethod)):'')+' — افتحها وطابقها مع تحويلك قبل التأكيد.')+'</span>' + ((o.receiptPhotoUrl || o.hasReceiptPhoto) ? w3ReceiptPhotoThumb(o.receiptPhotoUrl, o) : '') + '<br />' : '')
       + (o.status==='awaiting_payment_confirmation' && !w3HasReceipt(o) ? '<span class="small muted">لم يرسل صاحب الطلب رقم الإيصال أو صورة الإيصال بعد — اطلب منه إرساله من «طلباتي وحجوزاتي» قبل تأكيد الاستلام.</span><br />' : '')
       + '<span class="muted small">'+esc(o.time)+' — الإجمالي المستحق: </span><b class="price">'+egp(orderPayable(o))+'</b>'+(o.discount? ' <span class="muted small">(بعد خصم '+egp(o.discount)+')</span>':'')
       /* Ahmed 2026-12-09 — «مين اللي لغاه والسبب ايه»: لو الطلب ملغي
@@ -9457,7 +9457,7 @@ function receiptRow(p, actions){
   var h = '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.label||('عملية دفع '+p.txn))+'</b> '+payStatusPill(p.status)+'<br /><span class="muted small">رقم العملية: <b dir="ltr">'+esc(p.txn)+'</b></span><br />'
     + '<span>'+esc(p.label)+'</span><br />'
     + '<span class="muted small">'+(b? esc(b.name)+' — ' : '')+'طريقة الدفع: '+esc((typeof w3MethodLabelAr==='function') ? w3MethodLabelAr(p.method) : methodLabel(p.method))+' — المستخدم: '+esc(p.customer||((S.account&&S.account.name)||'أنت'))+' — '+esc(p.time)+'</span><br />'
-    + '<span class="muted small">المبلغ: </span><b class="price">'+egp(p.amount)+'</b>' + (p.status==='awaiting_confirmation' ? '<br /><span class="small">بانتظار تأكيد صاحب النشاط لاستلام هذا التحويل — يُؤكد الطلب فور تأكيده من لوحته.</span>' : '') + (w3HasReceipt(p) ? ((p.receiptNumber ? '<br /><span class="small">رقم الإيصال: <b dir="ltr">'+esc(p.receiptNumber)+'</b></span>' : '') + (p.receiptPhotoUrl ? w3ReceiptPhotoThumb(p.receiptPhotoUrl) : '')) : '') + '</div>';
+    + '<span class="muted small">المبلغ: </span><b class="price">'+egp(p.amount)+'</b>' + (p.status==='awaiting_confirmation' ? '<br /><span class="small">بانتظار تأكيد صاحب النشاط لاستلام هذا التحويل — يُؤكد الطلب فور تأكيده من لوحته.</span>' : '') + (w3HasReceipt(p) ? ((p.receiptNumber ? '<br /><span class="small">رقم الإيصال: <b dir="ltr">'+esc(p.receiptNumber)+'</b></span>' : '') + ((p.receiptPhotoUrl || p.hasReceiptPhoto) ? w3ReceiptPhotoThumb(p.receiptPhotoUrl, p) : '')) : '') + '</div>';
   if(actions){
     var btns = '';
     /* R14: زر إدخال رقم الإيصال لصفوف الحجوزات بانتظار الدفع — بس إن حُلّ الصف إلى مرآة خادمية بانتظار الدفع (لا زر ميت أبدًا) */
@@ -10037,7 +10037,7 @@ function adminPendingReceipts(){
       var srvId = (r.kind==='order' ? r.orderId : r.bookingId) || '';
       h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
         + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-        + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+        + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + ((r.receiptPhotoUrl || r.hasReceiptPhoto) ? w3ReceiptPhotoThumb(r.receiptPhotoUrl, r) : '') + '</div>'
         /* R64: مسح الإيصال — التبويب payments لا __owner__، فالزر خلف
            بوابة مالك inline والمعالج يفحص المالك الأول. معرّف الإيصال
            r.id (صف GET /payments/pending-receipts) لا معرّف الطلب. */
@@ -10846,7 +10846,7 @@ function vendorPaymentsTab(b){
     var label = (r.kind==='order' ? 'طلب ' : 'حجز ') + (r.orderNumber||r.bookingNumber||'');
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(label)+' — '+esc(w4TitledCustomerName(r)||'مستخدم')+'</b> '+payStatusPill('awaiting_confirmation')+w3ReceiptRowBadges(r)+'<br />'
       + '<span>'+esc(label)+' — '+esc(r.vendorName||'')+'</span><br />'
-      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + (r.receiptPhotoUrl ? w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '') + '</div>'
+      + '<span class="muted small">المبلغ: </span><b class="price">'+egp(r.amount)+'</b><span class="muted small"> — عبر '+esc(methodLabel(r.method))+' — المستخدم: '+esc(w4TitledCustomerName(r)||'مستخدم')+(r.customerPhone ? ' — هاتف: <b dir="ltr">'+esc(r.customerPhone)+'</b>' : '')+(r.receiptNumber ? ' — إيصال رقم <b dir="ltr">'+esc(r.receiptNumber)+'</b>' : '')+(safeUrl(r.receiptPhotoUrl,{image:true}) ? ' — <a href="'+safeHref(r.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">صورة الإيصال</a>' : '')+' — اتبعت: '+esc(w3FmtCairo(r.submittedAt))+'</span>' + ((r.receiptPhotoUrl || r.hasReceiptPhoto) ? w3ReceiptPhotoThumb(r.receiptPhotoUrl, r) : '') + '</div>'
       + ((mir && teamCan(r.kind==='order' ? 'confirmOrderReceipts' : 'confirmBookingReceipts')) ? '<div class="row-actions"><button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">تم استلام المبلغ</button><button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\''+(r.kind==='order'?'order':'booking')+'\',\''+mir.id+'\')">لم يصلني الدفع</button></div>'
              : (mir ? '' : '<div class="row-actions"><span class="small muted">جاري تحميل بيانات الطلب/الحجز…</span></div>'))
       + '</div>';
@@ -13233,7 +13233,7 @@ function pharmacyExtraHTML(){
   else{
     h += '<div class="grid" style="gap:10px">';
     mine.forEach(function(r){
-      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br /><span class="demo-badge">'+esc(r.no||'…')+'</span><br /><span class="small muted">'+esc(bizOf(r.biz)?bizOf(r.biz).name:'')+(r.price? ' — '+egp(r.price) : '')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+(r.rxImage? ' — <span class="pill pill-new">صورة الروشتة مرفقة</span>' : '')+'</span>'+rxStepsHTML(r.status)+payLineRx(r)+'</div>'+rxPill(r.status)+'</div>';
+      h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="small"><b>صاحب الطلب:</b> '+esc((S.account && S.account.name) || '—')+'</span><br /><span class="demo-badge">'+esc(r.no||'…')+'</span><br /><span class="small muted">'+esc(bizOf(r.biz)?bizOf(r.biz).name:'')+(r.price? ' — '+egp(r.price) : '')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+((r.rxImage||r.hasRxImage)? ' — <span class="pill pill-new">صورة الروشتة مرفقة</span>' : '')+'</span>'+rxStepsHTML(r.status)+payLineRx(r)+'</div>'+rxPill(r.status)+'</div>';
     });
     h += '</div>';
   }
@@ -14520,7 +14520,7 @@ function vendorDoctorTab(b){
           + '<span class="small muted">' + esc(a.date) + ' — ' + fmtHour(a.time) + ' — ' + (a.visitReason==='followup' ? 'سعر الإعادة' : 'الكشف') + ': ' + egp(a.fee) + ' — الدفع: ' + (a.paid?'مدفوع ('+(a.payMethod?methodLabel(a.payMethod):'')+')':(a.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من الطبيب':'غير مدفوع بعد')) + '</span>'
           + w47BookingContactHTML(a)
           + '</div>'
-          + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (teamCan('confirmBookingReceipts') ? ((w3HasReceipt(a) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تم استلام المبلغ — '+esc(a.no||'')+' — '+egp(a.fee)+'</button>' + w3ReceiptPhotoThumb(a.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button>') : '') + (teamCan('cancelBookings') ? '<button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button>' : '') + '</div>' : ((a.status!=='cancelled' && teamCan('cancelBookings')) ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
+          + (a.status==='awaiting_payment_confirmation' ? '<div class="row-actions">' + (teamCan('confirmBookingReceipts') ? ((w3HasReceipt(a) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'med\',\''+a.id+'\')">تم استلام المبلغ — '+esc(a.no||'')+' — '+egp(a.fee)+'</button>' + w3ReceiptPhotoThumb(a.receiptPhotoUrl, a) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'med\',\''+a.id+'\')">لم يصلني الدفع</button>') : '') + (teamCan('cancelBookings') ? '<button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button>' : '') + '</div>' : ((a.status!=='cancelled' && teamCan('cancelBookings')) ? '<div class="row-actions"><button class="btn btn-danger btn-sm" onclick="doctorCancelAppt(\''+a.id+'\')">إلغاء الموعد وتحرير الفترة</button></div>' : ''))
           + '</div>';
       });
       h += '</div>';
@@ -14751,14 +14751,14 @@ function vendorRxTab(b){
     if(!t && r.serverId && typeof W3!=='undefined' && W3){ (W3.vendorDeliveries||[]).forEach(function(x){ if(x.orderId===r.serverId) sd=x; }); }
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(r.label)+'</b> <span class="demo-badge">'+ltr(r.no)+'</span> '+rxPill(r.status)+'<br />'
       + '<span class="small"><b>صاحب الطلب:</b> '+esc(w4TitledCustomerName(r) || '—')+w3OrderPhonesInline(r)+'</span><br />'
-      + (r.rxImage ? (safeUrl(r.rxImage,{image:true}) ? '<a href="'+safeHref(r.rxImage,{image:true})+'" target="_blank" rel="noopener noreferrer"><img src="'+safeHref(r.rxImage,{img:true})+'" alt="صورة الروشتة" style="max-width:150px;max-height:150px;border-radius:8px;margin-top:6px" onerror="window.__imgFallback(this)" /></a><br />' : '') : '')
+      + (r.rxImage ? (safeUrl(r.rxImage,{image:true}) ? '<a href="'+safeHref(r.rxImage,{image:true})+'" target="_blank" rel="noopener noreferrer"><img src="'+safeHref(r.rxImage,{img:true})+'" alt="صورة الروشتة" style="max-width:150px;max-height:150px;border-radius:8px;margin-top:6px" onerror="window.__imgFallback(this)" /></a><br />' : '') : (r.hasRxImage && r.serverId ? '<button class="btn btn-soft btn-sm" style="margin-top:6px" onclick="dnLoadRxImage(\''+r.serverId+'\', this)">عرض صورة الروشتة</button><br />' : ''))
       + '<span class="small muted">'+(r.kind==='rx' ? 'طلب روشتة — راجع الأدوية وحدّد السعر مع المستخدم قبل الصرف (لا تُصرف أدوية الروشتات المقيدة إلا بوصفة سارية)' : 'طلب دواء مباشر')+(r.price? ' — '+egp(r.price) : ' — السعر لم يُحدد بعد')+(r.fee? ' + توصيل '+egp(r.fee) : '')+(r.address? ' — العنوان: '+esc(r.address) : '')+(r.note? ' — '+esc(r.note) : '')+' — '+esc(r.time)+'</span><br />'
       + '<span class="small muted">الدفع: '+(r.paid ? 'مدفوع ('+(r.payMethod?methodLabel(r.payMethod):'')+')' : (r.status==='awaiting_payment_confirmation' ? 'بانتظار تأكيد استلام الدفع من الصيدلي' : (r.price>0 ? 'غير مدفوع بعد — بانتظار دفع المستخدم المسبق' : 'بانتظار تحديد السعر')))+' — مسؤول التوصيل: '+(t ? (t.courier ? esc(courierName(t.courier))+' ('+taskPill(t.status).replace(/<[^>]+>/g,'')+')' : 'في المجمّع بانتظار قبول مسؤول توصيل') : (sd ? ('مهمة التوصيل في المجمّع ('+(({pending:'بانتظار قبول مسؤول توصيل', accepted:'قبلها مسؤول توصيل', picked_up:'استلمها مسؤول التوصيل', on_way:'في الطريق', delivered:'تم التوصيل', cancelled:'ملغاة'})[sd.status]||statusLabelAr(sd.status))+')') : 'لا مهمة بعد — تُنشأ عند الدفع'))+'</span>'
       + rxStepsHTML(r.status)+'</div>'
       + '<div class="row-actions">'
       + ((r.kind==='rx' && teamCan('updateOrderStatus')) ? '<label class="small muted">سعر الروشتة (ج.م) <input id="rxp-'+r.id+'" type="number" min="1" step="any" value="'+(r.price||'')+'" placeholder="حدّد السعر" style="width:96px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label><button class="btn btn-gold btn-sm" onclick="setRxPrice(\''+r.id+'\')">حفظ السعر وإشعار المستخدم</button>' : '')
       + vendorRxCourierBox(r)
-      + (r.status==='awaiting_payment_confirmation' ? (teamCan('confirmOrderReceipts') ? ((w3HasReceipt(r) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'rx\',\''+r.id+'\')">تم استلام المبلغ — '+esc(r.no||'')+' — '+egp(r.price||0)+'</button>' + w3ReceiptPhotoThumb(r.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'rx\',\''+r.id+'\')">لم يصلني الدفع</button>') : '') : (r.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع المستخدم المسبق</span>' : (next ? (teamCan('updateOrderStatus') ? '<button class="btn btn-green btn-sm" onclick="setRxStatus(\''+r.id+'\',\''+next[0]+'\')">'+next[1]+'</button>' : '') : '<span class="pill pill-done">مكتمل</span>')))
+      + (r.status==='awaiting_payment_confirmation' ? (teamCan('confirmOrderReceipts') ? ((w3HasReceipt(r) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'rx\',\''+r.id+'\')">تم استلام المبلغ — '+esc(r.no||'')+' — '+egp(r.price||0)+'</button>' + w3ReceiptPhotoThumb(r.receiptPhotoUrl, r) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'rx\',\''+r.id+'\')">لم يصلني الدفع</button>') : '') : (r.status==='pending_payment' ? '<span class="pill pill-conf">بانتظار دفع المستخدم المسبق</span>' : (next ? (teamCan('updateOrderStatus') ? '<button class="btn btn-green btn-sm" onclick="setRxStatus(\''+r.id+'\',\''+next[0]+'\')">'+next[1]+'</button>' : '') : '<span class="pill pill-done">مكتمل</span>')))
       + '</div></div>';
   });
   return h + '</div>';
@@ -14988,7 +14988,7 @@ function vendorSvcTab(b){
       + w47BookingContactHTML(sv)
       + '<span class="small muted"> — الدفع: '+(sv.paid?'مدفوع ('+(sv.payMethod?methodLabel(sv.payMethod):'')+')':(sv.status==='awaiting_payment_confirmation'?'بانتظار تأكيد استلام الدفع من النشاط':'غير مدفوع بعد'))+(sv.note?' — '+esc(sv.note):'')+'</span></div>'
       + '<div class="row-actions">'
-      + (sv.status==='awaiting_payment_confirmation' ? (teamCan('confirmBookingReceipts') ? ((w3HasReceipt(sv) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تم استلام المبلغ — '+esc(sv.no||'')+' — '+egp(sv.price)+'</button>' + w3ReceiptPhotoThumb(sv.receiptPhotoUrl) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>') : '') : ((sv.status==='confirmed' && teamCan('confirmBookingReceipts')) ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
+      + (sv.status==='awaiting_payment_confirmation' ? (teamCan('confirmBookingReceipts') ? ((w3HasReceipt(sv) ? '<button class="btn btn-green btn-sm" onclick="confirmPaymentReceived(\'svc\',\''+sv.id+'\')">تم استلام المبلغ — '+esc(sv.no||'')+' — '+egp(sv.price)+'</button>' + w3ReceiptPhotoThumb(sv.receiptPhotoUrl, sv) : '<span class="small muted">بانتظار رقم الإيصال أو صورة الإيصال من صاحب الطلب — هيظهر زر التأكيد فور إرساله.</span>') + '<button class="btn btn-ghost btn-sm" onclick="markPaymentNotReceived(\'svc\',\''+sv.id+'\')">لم يصلني الدفع</button>') : '') : ((sv.status==='confirmed' && teamCan('confirmBookingReceipts')) ? '<button class="btn btn-green btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'done\')">تم التنفيذ</button>' : ''))
       + ((teamCan('cancelBookings') && (sv.status==='confirmed' || sv.status==='pending_payment' || sv.status==='awaiting_payment_confirmation')) ? '<button class="btn btn-danger btn-sm" onclick="setSvcStatus(\''+sv.id+'\',\'cancelled\')">إلغاء الحجز</button>' : '')
       + '</div></div>';
   });
@@ -24370,7 +24370,13 @@ var W8_VENDOR_APPS = null; var W8_VENDOR_APPS_AT = 0;
 var W8_CV_DATA = {};
 function w8OpenCv(id){
   var data = W8_CV_DATA[id];
-  if(!data){ toast('لا يوجد ملف سيرة ذاتية مرفق بهذا التقديم.', true); return; }
+  if(!data){
+    apiGet('/jobs/applications/' + encodeURIComponent(id) + '/cv').then(function(r){
+      if(r && r.cvData){ W8_CV_DATA[id] = r.cvData; w8OpenCv(id); }
+      else toast('لا يوجد ملف سيرة ذاتية مرفق بهذا التقديم.', true);
+    }).catch(function(){ toast('ماقدرناش نجلب ملف السيرة الذاتية — حاول مرة أخرى.', true); });
+    return;
+  }
   /* R4-D428: CV data URLs are a documented contract (PDF/image upload,
      w8ReadCvFile) but the server stores the string unvalidated — only
      pdf/image data URLs may open; anything else (html/svg/script) is
@@ -24391,7 +24397,7 @@ function w8LoadVendorApplications(){
       if(a.cvData) W8_CV_DATA[a.id] = a.cvData;
       return {id: a.id || '', jobId: a.jobId || '', title: a.jobTitle || '', name: a.name || '', phone: a.phone || '',
         cv: (a.cv ? ('ملف: '+a.cv) : (a.summary ? ('ملخص: '+String(a.summary).slice(0,60)+'…') : '')),
-        hasCvFile: !!a.cvData,
+        hasCvFile: !!(a.hasCvFile || a.cvData),
         summary: a.summary || '', status: (a.status==='accepted') ? 'accepted' : ((a.status==='rejected') ? 'rejected' : 'review'),
         no: 'APP-'+String(a.id||'').slice(0,8), mine: false, time: w3FmtCairo(a.createdAt || '')};
     });
@@ -25330,6 +25336,25 @@ function upsertBizFromServer(v){
   }
   return b;
 }
+/* ترقيم صفحات الكتالوج (perf-pagination-dto): القوائم العامة ترجع
+   100 صف/طلب (سقف الخادم 500) — نجلب الصفحات تباعًا ونحدّث المرآة
+   مع كل صفحة، والتقليم بعد اكتمال الكل بس حتى لا يختفي صف من
+   صفحة لاحقة. سقف أمان 100 صفحة. */
+function dnPagedGet(path, onPage){
+  var all = [], offset = 0, LIMIT = 100;
+  function step(){
+    var sep = path.indexOf('?') > -1 ? '&' : '?';
+    return apiGet(path + sep + 'limit=' + LIMIT + '&offset=' + offset).then(function(list){
+      if(!Array.isArray(list)) return all;
+      all = all.concat(list);
+      if(onPage) onPage(list);
+      if(list.length < LIMIT || offset >= LIMIT * 100) return all;
+      offset += LIMIT;
+      return step();
+    });
+  }
+  return step();
+}
 function refreshServerVendors(){
   /* F32 DISCOVERY — when a near-sort is active, the refresh re-fetches
      with the same sort so distanceKm / inMyZone annotations arrive on
@@ -25342,27 +25367,27 @@ function refreshServerVendors(){
       qs += '&sort=nearest&area='+encodeURIComponent(NEAR_SORT.area);
     }
   }catch(e){}
-  return apiGet(qs).then(function(list){
-    /* تقليم المرآة: احذف من S.businesses كل نشاط ليس في القائمة المُعادة من الخادم،
-       وبعدين أضف/حدّث الباقي — حتى لا يعود صف محذوف من تحديث لاحق */
+  return dnPagedGet(qs, function(page){
+    page.forEach(function(v){ if(v && v.id && !w9IsDeleted('vendor', v.id)) upsertBizFromServer(v); });
+  }).then(function(list){
     if(Array.isArray(list)){
       var keep = {};
       list.forEach(function(v){ if(v && v.id) keep[v.id] = 1; });
       S.businesses = (S.businesses || []).filter(function(b){ return keep[b.id]; });
     }
-    (list || []).forEach(function(v){ if(v && v.id && !w9IsDeleted('vendor', v.id)) upsertBizFromServer(v); });
     return list;
   });
 }
 function refreshServerProducts(vendorId){
   var path = vendorId ? ('/vendors/' + vendorId + '/products') : '/products';
-  return apiGet(path).then(function(list){
-    (list || []).forEach(function(p){
+  return dnPagedGet(path, function(page){
+    page.forEach(function(p){
       var lp = srvProductToLocal(p);
       var ex = prodOf(lp.id);
       if(ex){ for(var k in lp){ if(k === 'sizes') continue; ex[k] = lp[k]; } if(lp.sizes && lp.sizes.length) ex.sizes = lp.sizes.slice(); }
       else S.products.unshift(lp);
     });
+  }).then(function(list){
     /* R23 (X5): دمج إعادة الجلب لا يُعيد منتجات نشاط حُذف في هذه الجلسة
        (قبر w9) — وإلا عادت إلى «الأكثر طلب» بعد مسح ناجح. */
     try{ if(Array.isArray(S.products) && typeof w9IsDeleted === 'function') S.products = S.products.filter(function(p){ return !p || !w9IsDeleted('vendor', p.biz); }); }catch(e){}
@@ -26851,7 +26876,7 @@ function w3MirrorOrder(o){
     customerName:(o.customerName||null), customerTitle:(o.customerTitle||null), merchantTitle:(o.merchantTitle||null), customerPhone:(o.customerPhone||null),
     /* R35 (D-13) — the prescription photo itself (resized data URL),
        so the pharmacist's tab can show the real image. */
-    rxImage:(o.rxImageDataUrl||null),
+    rxImage:(o.rxImageDataUrl||null), hasRxImage:!!(o.hasRxImage||o.rxImageDataUrl), hasReceiptPhoto:!!(o.hasReceiptPhoto||o.receiptPhotoUrl),
     receiptNumber:(o.receiptNumber||null),
     receiptPhotoUrl:(o.receiptPhotoUrl||null),
     receiptStatus:(o.receiptStatus||null),
@@ -26903,7 +26928,7 @@ function w3MirrorOrder(o){
   var ex = null;
   S.orders.forEach(function(x){ if(x.serverId===o.id) ex=x; });
   if(ex && !local.sizeText && ex.sizeText) local.sizeText = ex.sizeText;
-  if(ex){ var keepId = ex.id; for(var k in local) ex[k]=local[k]; ex.id=keepId; return ex; }
+  if(ex){ var keepId = ex.id; var keepRx = ex.rxImage; for(var k in local) ex[k]=local[k]; ex.id=keepId; if(!ex.rxImage && keepRx) ex.rxImage = keepRx; return ex; }
   S.orders.unshift(local);
   return local;
 }
@@ -26951,7 +26976,7 @@ function w3MirrorRxOrder(o){
     customerName:(o.customerName||null), customerTitle:(o.customerTitle||null), merchantTitle:(o.merchantTitle||null), customerPhone:(o.customerPhone||null),
     /* R35 (D-13) — the prescription photo itself (resized data URL),
        so the pharmacist's tab can show the real image. */
-    rxImage:(o.rxImageDataUrl||null),
+    rxImage:(o.rxImageDataUrl||null), hasRxImage:!!(o.hasRxImage||o.rxImageDataUrl), hasReceiptPhoto:!!(o.hasReceiptPhoto||o.receiptPhotoUrl),
     receiptNumber:(o.receiptNumber||null),
     receiptPhotoUrl:(o.receiptPhotoUrl||null),
     receiptStatus:(o.receiptStatus||null),
@@ -26971,7 +26996,7 @@ function w3MirrorRxOrder(o){
     /* الخادم بلا notes (طلب قديم) — لا تمسح label/note المحليين. */
     if(!o.notes && ex.label) local.label = ex.label;
     if(!o.notes && ex.note) local.note = ex.note;
-    for(var k in local) ex[k]=local[k]; ex.id=keepId; return ex;
+    var keepRx2 = ex.rxImage; for(var k in local) ex[k]=local[k]; ex.id=keepId; if(!ex.rxImage && keepRx2) ex.rxImage = keepRx2; return ex;
   }
   S.rxOrders.unshift(local);
   return local;
@@ -27020,7 +27045,7 @@ function w3MirrorOrphanBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
     customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+    receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
   var ex=null; (S.orphanBookings||[]).forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in ob) ex[k]=ob[k]; ex.id=id; return ex; }
   if(!S.orphanBookings) S.orphanBookings=[];
@@ -27079,7 +27104,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
     if(ex){ var id=ex.id; for(var k in bk) ex[k]=bk[k]; ex.id=id; return ex; }
     S.bookings.unshift(bk); return bk;
@@ -27098,7 +27123,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex2=null; S.tableBookings.forEach(function(x){ if(x.serverId===b.id) ex2=x; });
     if(ex2){ var id2=ex2.id; for(var k2 in tb) ex2[k2]=tb[k2]; ex2.id=id2; return ex2; }
     S.tableBookings.unshift(tb); return tb;
@@ -27115,7 +27140,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var ex3=null; S.medAppts.forEach(function(x){ if(x.serverId===b.id) ex3=x; });
     if(ex3){ var id3=ex3.id; for(var k3 in a) ex3[k3]=a[k3]; ex3.id=id3; return ex3; }
     S.medAppts.unshift(a); return a;
@@ -27143,7 +27168,7 @@ function w3MirrorBooking(b){
       time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var exH=null; S.bookings.forEach(function(x){ if(x.serverId===b.id) exH=x; });
     if(exH){ var idH=exH.id; for(var kH in hal) exH[kH]=hal[kH]; exH.id=idH; return exH; }
     S.bookings.unshift(hal); return hal;
@@ -27170,7 +27195,7 @@ function w3MirrorBooking(b){
       ts:b.createdAt||new Date().toISOString(),
       vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
     var exL=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) exL=x; });
     if(exL){ var idL=exL.id; for(var kL in les) exL[kL]=les[kL]; exL.id=idL; return exL; }
     S.svcBookings.unshift(les); return les;
@@ -27198,7 +27223,7 @@ function w3MirrorServiceBooking(b){
     time:w3FmtCairo(b.createdAt), ts:b.createdAt||new Date().toISOString(),
     vendorPaymentDetail:b.vendorPaymentDetail||null, serverStatus:b.status,
       customerName:(b.customerName||null), customerTitle:(b.customerTitle||null), merchantTitle:(b.merchantTitle||null), customerPhone:(b.customerPhone||null), customerAddress:(b.customerAddress||null),
-      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
+      receiptNumber:(b.receiptNumber||null), receiptPhotoUrl:(b.receiptPhotoUrl||null), hasReceiptPhoto:!!(b.hasReceiptPhoto||b.receiptPhotoUrl), receiptStatus:(b.receiptStatus||null), payDetailsSnapshot:(b.payDetailsSnapshot||null), payDetailsChanged:!!b.payDetailsChanged, receiptDeadlineAt:(b.receiptDeadlineAt||null), receiptEscalated:!!b.receiptEscalated, receiptSubmittedAt:(b.receiptSubmittedAt||null), senderMismatch:!!b.senderMismatch, senderMismatchDetail:(b.senderMismatchDetail||null), payeeMismatch:!!b.payeeMismatch, payeeMismatchDetail:(b.payeeMismatchDetail||null)};
   var ex=null; S.svcBookings.forEach(function(x){ if(x.serverId===b.id) ex=x; });
   if(ex){ var id=ex.id; for(var k in sv) ex[k]=sv[k]; ex.id=id; return ex; }
   S.svcBookings.unshift(sv); return sv;
@@ -27679,9 +27704,41 @@ function w3AskRejectReason(refType, refId){
   window.__w3DoReject = doReject;
 }
 /* R60: رقم الإيصال أو صورة الإيصال — أيٌّ منهما دليل دفع كافٍ. */
-function w3HasReceipt(ent){ return !!(ent && (ent.receiptNumber || ent.receiptPhotoUrl)); }
-function w3ReceiptPhotoThumb(url){
-  if(!safeUrl(url,{image:true})) return '';
+function w3HasReceipt(ent){ return !!(ent && (ent.receiptNumber || ent.receiptPhotoUrl || ent.hasReceiptPhoto)); }
+/* صورة إيصال خاصة خرجت من القوائم (DTO نحيف): تُجلب مفردة عند
+   الطلب — طلب أولًا (private-image) ثم حجز (قراءته المفردة). */
+function dnLoadReceiptPhoto(serverId, btn){
+  if(!serverId) return;
+  if(btn){ btn.disabled = true; btn.textContent = 'جارٍ جلب الصورة…'; }
+  apiGet('/orders/' + encodeURIComponent(serverId) + '/private-image?kind=receipt').then(function(r){
+    if(r && r.image) return r.image;
+    return apiGet('/bookings/' + encodeURIComponent(serverId)).then(function(b){ return b && b.receiptPhotoUrl; });
+  }).catch(function(){
+    return apiGet('/bookings/' + encodeURIComponent(serverId)).then(function(b){ return b && b.receiptPhotoUrl; });
+  }).then(function(img){
+    if(img && safeUrl(img,{image:true})){
+      openModal('<h3>صورة الإيصال</h3><img src="'+safeHref(img,{img:true})+'" alt="صورة الإيصال" style="max-width:100%;border-radius:10px" /><div class="form-actions"><button class="btn btn-ghost" onclick="closeModal()">إغلاق</button></div>');
+    } else toast('ماقدرناش نجلب صورة الإيصال — حاول مرة أخرى.', true);
+  }).catch(function(){ toast('ماقدرناش نجلب صورة الإيصال — حاول مرة أخرى.', true); })
+  .then(function(){ if(btn){ btn.disabled = false; btn.textContent = 'عرض صورة الإيصال'; } });
+}
+function dnLoadRxImage(serverId, btn){
+  if(!serverId) return;
+  if(btn){ btn.disabled = true; btn.textContent = 'جارٍ جلب الروشتة…'; }
+  apiGet('/orders/' + encodeURIComponent(serverId) + '/private-image?kind=rx').then(function(r){
+    if(r && r.image){
+      (S.rxOrders||[]).forEach(function(x){ if(x.serverId===serverId) x.rxImage = r.image; });
+      (S.orders||[]).forEach(function(x){ if(x.serverId===serverId) x.rxImage = r.image; });
+      render();
+    } else toast('مفيش صورة روشتة مرفقة بالطلب ده.', true);
+  }).catch(function(){ toast('ماقدرناش نجلب صورة الروشتة — حاول مرة أخرى.', true); })
+  .then(function(){ if(btn){ btn.disabled = false; btn.textContent = 'عرض صورة الروشتة'; } });
+}
+function w3ReceiptPhotoThumb(url, ent){
+  if(!safeUrl(url,{image:true})){
+    if(ent && ent.hasReceiptPhoto && ent.serverId) return '<button class="btn btn-soft btn-sm" style="display:block;margin-top:6px" onclick="dnLoadReceiptPhoto(\''+ent.serverId+'\', this)">عرض صورة الإيصال</button>';
+    return '';
+  }
   return '<a href="'+safeHref(url,{image:true})+'" target="_blank" rel="noopener noreferrer"><img src="'+safeHref(url,{img:true})+'" alt="صورة الإيصال" style="max-width:120px;max-height:120px;border-radius:8px;border:1px solid var(--line);display:block;margin-top:6px" onerror="window.__imgFallback(this)" /></a>';
 }
 /* R60: نص «الإيصال المُرسل» لشاشات التفاصيل — الرقم و/أو الصورة. */
@@ -27689,7 +27746,7 @@ function w3SentReceiptKV(ent){
   if(!w3HasReceipt(ent)) return '';
   var h = '';
   if(ent.receiptNumber) h += '<div class="kv"><span>رقم الإيصال المُرسل</span><b dir="ltr">'+esc(ent.receiptNumber)+'</b></div>';
-  if(safeUrl(ent.receiptPhotoUrl,{image:true})) h += '<div class="kv"><span>صورة الإيصال المُرسل</span><span><a href="'+safeHref(ent.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">عرض الصورة</a></span></div>' + w3ReceiptPhotoThumb(ent.receiptPhotoUrl);
+  if(safeUrl(ent.receiptPhotoUrl,{image:true})) h += '<div class="kv"><span>صورة الإيصال المُرسل</span><span><a href="'+safeHref(ent.receiptPhotoUrl, {image:true})+'" target="_blank" rel="noopener noreferrer">عرض الصورة</a></span></div>' + w3ReceiptPhotoThumb(ent.receiptPhotoUrl, ent);
   return h;
 }
 function w3ReceiptHasPhoto(){ try{ return !!imgVal('w3-receipt-photo', ''); }catch(e){ return false; } }
@@ -27887,7 +27944,7 @@ function w3ReceiptFormHTML(ent){
     var _sent = ent.receiptNumber ? 'اتبعت إيصالك رقم <b dir="ltr">'+esc(ent.receiptNumber)+'</b>' : 'أرسلت صورة الإيصال';
     if(ent.receiptNumber && ent.receiptPhotoUrl) _sent += ' وصورة الإيصال';
     return '<div class="notice notice-green">'+icon('check')+'<span>'+_sent+' — بانتظار تأكيد صاحب النشاط لاستلام الدفع.</span></div>'
-      + (ent.receiptPhotoUrl ? w3ReceiptPhotoThumb(ent.receiptPhotoUrl) : '')
+      + ((ent.receiptPhotoUrl || ent.hasReceiptPhoto) ? w3ReceiptPhotoThumb(ent.receiptPhotoUrl, ent) : '')
       /* S4b — زر النزاع: شكوى عند المالك بكل الأدلة (الإيصال، الرقم، المبلغ، التواريخ). */
       + '<div class="form-actions" style="margin-top:8px"><button class="btn btn-ghost btn-sm" onclick="w3OpenReceiptDispute(\''+esc(ent.serverId)+'\',\''+w3KindOf(ent)+'\')">فتح نزاع على تأكيد الدفع</button></div>';
   }
