@@ -192,7 +192,10 @@ describe('تعديل — لا تفريغ، وقديم ناقص يلزم إكما
     const { svc, product } = makeService({ product: { ...legacy } });
     const listed: any[] = await svc.listVendorProducts(VENDOR_ID);
     expect(listed).toHaveLength(1);
-    expect(isDefaultProductImage(listed[0].imageUrl)).toBe(true);
+    // perf-pagination-dto: الافتراضي لا يسافر في القائمة —
+    // imageUrl=null + imageIsDefault والواجهة تبني افتراضيها المحلي.
+    expect(listed[0].imageUrl).toBeNull();
+    expect(listed[0].imageIsDefault).toBe(true);
     // تعديل جزئي لا يكمل الناقص (إيقاف فقط) مرفوض عربيًا
     await expect(svc.updateProduct(PRODUCT_ID, 'owner-1',
       { isAvailable: false } as any)).rejects.toThrow(/أكبر من صفر|وصف المنتج إجباري/);
@@ -314,7 +317,10 @@ describe('R3-D302 — http مرفوض في كل مسارات الصورة، وا
     };
     const { svc } = makeService({ product: { ...legacy } });
     const listed: any[] = await svc.listVendorProducts(VENDOR_ID);
-    expect(isDefaultProductImage(listed[0].imageUrl)).toBe(true);
+    // perf-pagination-dto: الافتراضي لا يسافر في القائمة —
+    // imageUrl=null + imageIsDefault والواجهة تبني افتراضيها المحلي.
+    expect(listed[0].imageUrl).toBeNull();
+    expect(listed[0].imageIsDefault).toBe(true);
     const done: any = await svc.updateProduct(PRODUCT_ID, 'owner-1',
       { price: 110 } as any);
     expect(Number(done.price)).toBe(110);

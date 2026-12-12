@@ -64,12 +64,13 @@ export class BannersService {
     return this.banners.find({
       where: { active: true },
       order: { sortOrder: 'ASC', createdAt: 'ASC' },
+      take: 50, // سقف أمان: بانرات الرئيسية قائمة صغيرة بطبيعتها
     }).then((rows) => rows.map(presentBanner));
   }
 
   /** Owner admin list: everything, including hidden banners. */
   listAll() {
-    return this.banners.find({ order: { sortOrder: 'ASC', createdAt: 'ASC' } })
+    return this.banners.find({ order: { sortOrder: 'ASC', createdAt: 'ASC' }, take: 200 })
       .then((rows) => rows.map(presentBanner));
   }
 

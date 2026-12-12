@@ -57,6 +57,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerNameStandalone, titledCu
 // بتوقيت القاهرة + تحقق مدخلات مواعيد العمل والإجازة.
 import { vendorClosedStatus, validateVendorClosedInput, assertWholeVacationRange } from '../open-now';
 import { assertMoneyCap } from '../input-limits';
+import { parsePagination, paginateArray, slimProductForList } from '../pagination';
 import { vendorLocationComplete, vendorDirectionsUrl } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 // R64 Path A (D19) — حذف صورة المنتج من الدلو مع حذف المنتج.
@@ -1336,6 +1337,7 @@ export class CatalogService {
    *  without a second call. */
   async listVendors(categoryId?: string, status?: string, ownerId?: string, withSubs = false, q?: string, from?: string, to?: string, requester?: AuthedUser, openNow = false, opts?: {
     sort?: string; lat?: string; lng?: string; area?: string; favoritesFirst?: boolean;
+    limit?: unknown; offset?: unknown; page?: unknown;
   }) {
     // Validate the GPS point BEFORE any DB work (fail fast, honest 400).
     let gps: { lat: number; lng: number } | null = null;
@@ -1454,6 +1456,10 @@ export class CatalogService {
     // (fullIds === null) sees names + money on every row; anyone else
     // only on the rows he OWNS. A live customer is full on his rows
     // but never private.
+    // ترقيم صفحات حقيقي: القصّ بعد كل المرشحات والترتيب وقبل
+    // الإثراء — ملخصات الاشتراكات والإثراء لصفحة واحدة بس، لا
+    // للكتالوج كله في كل طلب. الافتراضي 100 (سقف 500).
+    out = paginateArray(out, parsePagination(opts));
     const fullIds = await this.fullVendorIdsFor(requester);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
     const rows = await enrichVendors(this.subs, this.plans, out, await this.summariesFor(out.map((v) => v.id), withSubs), this.users, fullIds, await this.categorySlugMap(out.map((v) => v.categoryId)), privateIds, !!requester);
@@ -3168,18 +3174,22 @@ export class CatalogService {
   /** عرض المنتجات (F1): منتج قديم بلا صورة (أو بصورة غير آمنة
    *  مخزنة قبل R1-D402) يظهر بصورة افتراضية مناسبة عند القراءة —
    *  بلا حذف ولا إيقاف ولا تعديل للصف؛ صاحب الصورة يحتفظ بها. */
-  private async presentProductRows<T extends Product>(rows: T[]): Promise<T[]> {
-    if (!rows.length) return rows;
-    const cats = await this.cats.find();
+  private async presentProductRows<T extends Product>(rows: T[]): Promise<Array<T & { imageIsDefault: boolean }>> {
+    if (!rows.length) return rows as Array<T & { imageIsDefault: boolean }>;
+    // DTO نحيف: أعمدة الأقسام اللازمة للصورة الافتراضية بس.
+    const cats = await this.cats.find({ select: { id: true, slug: true, nameAr: true } });
     const byId = new Map(cats.map((c) => [c.id, c]));
     return rows.map((p) => {
       const cat = byId.get(p.categoryId);
-      return {
+      // الصورة الافتراضية المضمّنة (SVG ~1.3KB/صف) لا تسافر في
+      // القوائم: imageUrl=null + imageIsDefault والواجهة تبني
+      // افتراضيها المحلي. صورة صاحبها https تبقى كما هي.
+      return slimProductForList({
         ...p,
         imageUrl: presentProductImage({
           ...p, categorySlug: cat?.slug ?? null, categoryName: cat?.nameAr ?? null,
         }),
-      };
+      });
     });
   }
 
@@ -3202,7 +3212,7 @@ export class CatalogService {
    *  unfiltered (the vendor owner must see his own pending products
    *  in his panel; R22 W1 relies on this); everyone else gets
    *  approved-only — the same ownVendor rule as listProducts. */
-  async listVendorProducts(vendorId: string, caller?: AuthedUser) {
+  async listVendorProducts(vendorId: string, caller?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
     // R55: a non-UUID vendorId can match no vendor (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) return [];
@@ -3210,7 +3220,8 @@ export class CatalogService {
     if (!v) return [];
     const privileged = !!caller && (caller.id === v.ownerId || caller.role === 'admin');
     if (!privileged && v.status !== 'approved') return [];
-    const rows = await this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
+    const pg = parsePagination(page);
+    const rows = await this.products.find({ where: { vendorId }, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
     return this.attachProductFlags(await this.presentProductRows(rows), caller);
   }
   /** Public product catalog (optional vendor filter) — the app boots its
@@ -3233,7 +3244,7 @@ export class CatalogService {
    *  holds 0 products, so the gap hid 0 rows — but the query
    *  definitions still diverged; getProduct/listVendorProducts
    *  already treat admin as privileged, this list was the outlier). */
-  async listProducts(vendorId?: string, caller?: AuthedUser, opts?: { favoritesFirst?: boolean }) {
+  async listProducts(vendorId?: string, caller?: AuthedUser, opts?: { favoritesFirst?: boolean; limit?: unknown; offset?: unknown; page?: unknown }) {
     // R55: a non-UUID vendorId can match no product (unknown UUIDs return
     // [] here) — never let it reach Postgres as a uuid cast and 500.
     if (vendorId && !UUID_RE.test(vendorId)) return [];
@@ -3258,13 +3269,16 @@ export class CatalogService {
         rows = rows.filter((r) => !inactive.has(catByVendor.get(r.vendorId) ?? ''));
       }
     }
-    const flagged = await this.attachProductFlags(await this.presentProductRows(rows), caller);
-    // F32 DISCOVERY — favorites-first: a signed-in caller who asks
-    // for it gets pinned products first (stable within each group).
+    // ترقيم صفحات: القصّ بعد بوابة الأقسام وقبل الإثراء/الأعلام.
+    // favoritesFirst يرتّب أولًا ثم يقصّ (يحتاج الأعلام)، وغيره
+    // يقصّ مباشرة فلا تُثرى إلا صفحة واحدة.
+    const pg = parsePagination(opts);
     if (opts?.favoritesFirst && caller) {
-      return [...flagged.filter((r) => r.isFavorite), ...flagged.filter((r) => !r.isFavorite)];
+      const flagged = await this.attachProductFlags(await this.presentProductRows(rows), caller);
+      return paginateArray(
+        [...flagged.filter((r) => r.isFavorite), ...flagged.filter((r) => !r.isFavorite)], pg);
     }
-    return flagged;
+    return this.attachProductFlags(await this.presentProductRows(paginateArray(rows, pg)), caller);
   }
   /** Fix round 23 (X3): a pending vendor's product was fetchable by
    *  id by anyone. A product whose vendor is not approved is a 404
@@ -3939,7 +3953,7 @@ export class VendorsController {
     return this.svc.createVendorByOwner(u, dto);
   }
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('openNow') openNow?: string, @Query('sort') sort?: string, @Query('lat') lat?: string, @Query('lng') lng?: string, @Query('area') area?: string, @Query('favoritesFirst') favoritesFirst?: string, @CurrentUser() u?: AuthedUser) {
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('openNow') openNow?: string, @Query('sort') sort?: string, @Query('lat') lat?: string, @Query('lng') lng?: string, @Query('area') area?: string, @Query('favoritesFirst') favoritesFirst?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
     // R35 — the requester (when signed in) decides which rows come back
     // in full; guests get method names only on every row.
     // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب.
@@ -3948,6 +3962,7 @@ export class VendorsController {
     return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u, openNow === '1' || openNow === 'true', {
       sort, lat, lng, area,
       favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
+      limit, offset, page,
     });
   }
   @UseGuards(OptionalJwtGuard)
@@ -4061,8 +4076,8 @@ export class VendorsController {
   // a pending vendor's own products stays unfiltered while the
   // public sees approved-only (listVendorProducts).
   @UseGuards(OptionalJwtGuard)
-  @Get(':id/products') listProducts(@Param('id') id: string, @CurrentUser() u?: AuthedUser) {
-    return this.svc.listVendorProducts(id, u);
+  @Get(':id/products') listProducts(@Param('id') id: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
+    return this.svc.listVendorProducts(id, u, { limit, offset, page });
   }
   /** Phase A-1 — قالب Excel للتنزيل (نفس حارس إنشاء المنتج). */
   @UseGuards(JwtAuthGuard, CreateProductGuard)
@@ -4110,7 +4125,7 @@ export class ProductsController {
   // the approved-only filter for the vendor's owner); guests and other
   // users still get the approved-only public list.
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('vendorId') vendorId?: string, @Query('favoritesFirst') favoritesFirst?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u, { favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true' }); }
+  @Get() list(@Query('vendorId') vendorId?: string, @Query('favoritesFirst') favoritesFirst?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) { return this.svc.listProducts(vendorId, u, { favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true', limit, offset, page }); }
   @Get('compare') compare(@Query('nameAr') nameAr: string) { return this.svc.comparePrices(nameAr ?? ''); }
   // Fix round 23 (X3): OptionalJwtGuard so the owner/admin still
   // read a pending vendor's product by id; the public gets a 404.

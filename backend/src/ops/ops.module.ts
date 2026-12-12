@@ -43,6 +43,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
 import { assertMoneyCap, assertNumericCap, assertPasswordByteCap, isRealDateStr } from '../input-limits';
+import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
 import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
 import {
   FREE_LISTINGS_LIMIT, FREE_LISTINGS_LIMIT_MESSAGE_AR, FREE_LISTINGS_LIMIT_STEPS_AR,
@@ -1760,9 +1761,10 @@ export class OpsService {
     return ad;
   }
 
-  async listAds(user: AuthedUser) {
+  async listAds(user: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+    const pg = parsePagination(page, 200);
     if (user.role === 'admin' || (await this.hasPerm(user, 'ads.manage'))) {
-      return this.ads.find({ order: { createdAt: 'DESC' } });
+      return this.ads.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     const ids = mine.map((v) => v.id);
@@ -1771,7 +1773,7 @@ export class OpsService {
     // shared merged-ads activity, so vendor ownership alone would
     // hide them from him — include ads he submitted himself.
     where.push({ createdById: user.id });
-    return this.ads.find({ where, order: { createdAt: 'DESC' } });
+    return this.ads.find({ where, order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
   }
 
   // ---------------- NEWS (§18) — R35 F-Ads (D1) ----------------
@@ -1782,17 +1784,19 @@ export class OpsService {
    *  section was hidden, so a guest could read hidden-section
    *  content straight from the API). Managers keep the full list
    *  through GET /news/admin below. */
-  async listNews() {
+  async listNews(page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
     const row = await this.config.findOne({ where: { key: 'news_visible' } });
     const visible = (row?.value as { visible?: unknown } | undefined)?.visible === true;
     if (!visible) return [];
-    return this.news.find({ order: { createdAt: 'DESC' } });
+    const pg = parsePagination(page);
+    return this.news.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
   }
   /** Manager read (GET /news/admin, categories.manage): the full list
    *  regardless of the visibility toggle, so the owner can manage
    *  news while the section is hidden. */
-  async listNewsAdmin() {
-    return this.news.find({ order: { createdAt: 'DESC' } });
+  async listNewsAdmin(page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+    const pg = parsePagination(page, 200);
+    return this.news.find({ order: { createdAt: 'DESC' }, take: pg.take, skip: pg.skip });
   }
   async createNews(user: AuthedUser, dto: NewsDto) {
     if (!dto.title?.trim() || !dto.body?.trim()) throw new BadRequestException('العنوان والنص إجباريين');
@@ -1840,7 +1844,7 @@ export class OpsService {
    *  false) — which used to hide every approved ad that had dates
    *  set. Dates are normalised to 'YYYY-MM-DD' strings before
    *  comparing. */
-  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string, requester?: AuthedUser) {
+  async activeAds(sectionId?: string, zone?: string, type?: string, area?: string, requester?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
     const today = dayStr(new Date())!;
     const toDay = (v: unknown): string | null => dayStr(v as Date | string | null);
     const all = await this.ads.find({ where: { status: 'approved' } });
@@ -1881,7 +1885,8 @@ export class OpsService {
         || (carsCat != null && a.targetSectionId === carsCat.id);
     };
     const paidOnly = all.filter((a) => isFreeAd(a) || (a.paidAmount != null && Number(a.paidAmount) > 0 && a.paymentStatus !== 'unpaid'));
-    return paidOnly.filter((a) => {
+    // ترقيم صفحات بعد كل المرشحات (مدفوع/تاريخ/نوع/منطقة).
+    return paginateArray(paidOnly.filter((a) => {
       const start = toDay(a.startsAt);
       const storedEnd = toDay(a.endsAt);
       const capEnd = start && isRealDateStr(start) ? addCalendarDays(start, pkgDays) : null;
@@ -1911,8 +1916,9 @@ export class OpsService {
       // F32 api-contract (F3): the public list never carries receipt
       // evidence or internal fields — see publicAd(). أحمد 2026-12-09
       // (أرقام للمسجلين بس): رقم التواصل للمسجَّل بس (!!requester).
-      return { ...publicAd(a, !!requester), sponsored: !isFree, isFree };
-    });
+      return slimHeavyFields({ ...publicAd(a, !!requester), sponsored: !isFree, isFree },
+        { imageUrl: 'hasImage' });
+    }), parsePagination(page));
   }
   // ---------------- ADS MERGE (fix round 14, B4 — notes 36 + 12) ----------------
   /** The «النوع» list for the ONE merged ads section (AD_TYPES in
@@ -1970,8 +1976,8 @@ export class OpsService {
    *  section is unified. The frontend renders ONE section from this
    *  endpoint (or GET /ads/active with the same filters) instead of
    *  two. */
-  async unifiedAds(type?: string, area?: string, requester?: AuthedUser) {
-    const ads = await this.activeAds(undefined, undefined, type, area, requester);
+  async unifiedAds(type?: string, area?: string, requester?: AuthedUser, page?: { limit?: unknown; offset?: unknown; page?: unknown }) {
+    const ads = await this.activeAds(undefined, undefined, type, area, requester, page);
     return {
       section: 'unified',
       sectionNameAr: 'الإعلانات المبوبة',
@@ -3448,7 +3454,7 @@ export class AdsController {
     return this.svc.createAd(u, dto);
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.view')
-  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.listAds(u); }
+  @Get() list(@CurrentUser() u: AuthedUser, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) { return this.svc.listAds(u, { limit, offset, page }); }
   /** Fix round 14 (B4 — note 36): the «النوع» list for the ONE merged
    *  ads section (~26 general types). Public: the ad form reads it. */
   @Get('types') types() { return this.svc.adTypes(); }
@@ -3462,12 +3468,12 @@ export class AdsController {
    *  OptionalJwtGuard يمرّر المسجَّل عشان رقم التواصل يظهر له،
    *  والضيف ياخد الإعلانات بلا رقم. */
   @UseGuards(OptionalJwtGuard)
-  @Get('unified') unified(@CurrentUser() u: AuthedUser, @Query('type') type?: string, @Query('area') area?: string) {
-    return this.svc.unifiedAds(type, area, u);
+  @Get('unified') unified(@CurrentUser() u: AuthedUser, @Query('type') type?: string, @Query('area') area?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) {
+    return this.svc.unifiedAds(type, area, u, { limit, offset, page });
   }
   @UseGuards(OptionalJwtGuard)
-  @Get('active') active(@CurrentUser() u: AuthedUser, @Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string) {
-    return this.svc.activeAds(sectionId, zone, type, area, u);
+  @Get('active') active(@CurrentUser() u: AuthedUser, @Query('sectionId') sectionId?: string, @Query('zone') zone?: string, @Query('type') type?: string, @Query('area') area?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) {
+    return this.svc.activeAds(sectionId, zone, type, area, u, { limit, offset, page });
   }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('ads.manage')
   @Get('report') report() { return this.svc.adReport(); }  /** R35 F-Ads (D9): the server package store — public read, owner
@@ -3506,9 +3512,9 @@ export class AdsController {
 @Controller('news')
 export class NewsController {
   constructor(private svc: OpsService) {}
-  @Get() list() { return this.svc.listNews(); }
+  @Get() list(@Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) { return this.svc.listNews({ limit, offset, page }); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
-  @Get('admin') listAdmin() { return this.svc.listNewsAdmin(); }
+  @Get('admin') listAdmin(@Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string) { return this.svc.listNewsAdmin({ limit, offset, page }); }
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('categories.manage')
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: NewsDto) {
     return this.svc.createNews(u, dto);
