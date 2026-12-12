@@ -26,7 +26,7 @@ import {
   ViewingRequest, ViewingHours, HallPricing, VendorTeamMember,
   VendorVerification, VerificationDocument, VendorViolation, Employee,
   EmployeeActivity, Address, OtpCode, AuditLog, Category, NewsItem,
-  Banner, Settlement,
+  Banner, Settlement, DeliveryFee,
 } from '../entities';
 import type { AuthedUser } from '../common';
 import { assertOwnerOrGranted } from '../rbac';
@@ -1007,6 +1007,11 @@ export class ResetService {
         const extraCats = (await tx.getRepository(Category).find())
           .filter((c) => !coreSlugs.has(c.slug) && !remainingVendorCatIds.has(c.id));
         for (const c of extraCats) await tx.getRepository(Category).delete({ id: c.id });
+        // Leftover test delivery zones («اختبار منطقة جديدة» live
+        // 2026-12-12) are not core structure either.
+        const testZones = (await tx.getRepository(DeliveryFee).find())
+          .filter((z) => (z.placeName ?? '').trim().startsWith('اختبار'));
+        for (const z of testZones) await tx.getRepository(DeliveryFee).delete({ id: z.id });
       }
       // تقييمات الأنشطة المستثناة: إن حُذف تقييم لمستخدم محذوف على
       // نشاط مستثنًى، أعد حساب المتوسط من الباقي فقط (إن وُجد باقٍ؛

@@ -1376,8 +1376,14 @@ export class CatalogService {
       // (case-insensitive substring on the name fields, plain substring
       // on phones); % and _ in the query are escaped so they match
       // literally.
-      const needle = q.trim().slice(0, 200).toLowerCase(); // R4-D463 search ceiling
+      // Arabic search normalization: users type «اعلانات» for
+      // «الإعلانات» — fold hamza/alef/ة/ى variants on BOTH sides
+      // (SQL translate mirrors the JS fold below).
+      const foldAr = (t: string) => t.replace(/[إأآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي');
+      const needle = foldAr(q.trim().slice(0, 200).toLowerCase()); // R4-D463 search ceiling
       const like = `%${needle.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      const nameArFold = `translate(v."nameAr", 'إأآٱةىؤئ', 'ااااهيوي')`;
+      const ownerNameFold = `translate(u."fullName", 'إأآٱةىؤئ', 'ااااهيوي')`;
       const qb = this.vendors.createQueryBuilder('v');
       if (categoryId) qb.andWhere('v."categoryId" = :cat', { cat: categoryId });
       if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
@@ -1388,12 +1394,12 @@ export class CatalogService {
       // يبحث بالرقم زي قبل كده.
       qb.andWhere(
         requester
-          ? `(v."nameAr" ILIKE :like OR v.phone LIKE :like OR EXISTS (
+          ? `(${nameArFold} ILIKE :like OR v.phone LIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
-             AND (u."fullName" ILIKE :like OR u.phone LIKE :like)))`
-          : `(v."nameAr" ILIKE :like OR EXISTS (
+             AND (${ownerNameFold} ILIKE :like OR u.phone LIKE :like)))`
+          : `(${nameArFold} ILIKE :like OR EXISTS (
            SELECT 1 FROM users u WHERE u.id = v."ownerId"
-             AND u."fullName" ILIKE :like))`,
+             AND ${ownerNameFold} ILIKE :like))`,
         { like },
       );
       out = await qb.orderBy('v."createdAt"', 'DESC').getMany();
@@ -3953,13 +3959,13 @@ export class VendorsController {
     return this.svc.createVendorByOwner(u, dto);
   }
   @UseGuards(OptionalJwtGuard)
-  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('openNow') openNow?: string, @Query('sort') sort?: string, @Query('lat') lat?: string, @Query('lng') lng?: string, @Query('area') area?: string, @Query('favoritesFirst') favoritesFirst?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
+  @Get() list(@Query('categoryId') categoryId?: string, @Query('status') status?: string, @Query('ownerId') ownerId?: string, @Query('withSubs') withSubs?: string, @Query('q') q?: string, @Query('search') search?: string, @Query('from') from?: string, @Query('to') to?: string, @Query('openNow') openNow?: string, @Query('sort') sort?: string, @Query('lat') lat?: string, @Query('lng') lng?: string, @Query('area') area?: string, @Query('favoritesFirst') favoritesFirst?: string, @Query('limit') limit?: string, @Query('offset') offset?: string, @Query('page') page?: string, @CurrentUser() u?: AuthedUser) {
     // R35 — the requester (when signed in) decides which rows come back
     // in full; guests get method names only on every row.
     // «فاتح دلوقتي» — ?openNow=1 بيرجع الفاتحين بس في لحظة الطلب.
     // F32 DISCOVERY — sort=nearest (+lat/lng, else +area zone
     // fallback) and favoritesFirst=1 are opt-in; default order kept.
-    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q, from, to, u, openNow === '1' || openNow === 'true', {
+    return this.svc.listVendors(categoryId, status, ownerId, withSubs === '1' || withSubs === 'true', q ?? search, from, to, u, openNow === '1' || openNow === 'true', {
       sort, lat, lng, area,
       favoritesFirst: favoritesFirst === '1' || favoritesFirst === 'true',
       limit, offset, page,
