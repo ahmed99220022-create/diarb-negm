@@ -721,10 +721,12 @@ export class AuthService {
     // be brute-forced through this path (the /auth flood guard
     // deliberately excludes it as a token-gated endpoint). Same
     // 5-in-15-minutes budget as login, keyed by user id, cleared on
-    // success. Deliberately NO tokenVersion bump here: the frontend
-    // keeps using this same token after the change (submitChangePass /
-    // __r40AfterChangePanel), so a bump would log the user out right
-    // after a legitimate change.
+    // success. Team14 r1 (security): a password change MUST revoke
+    // every other session — a stolen token stayed valid after the
+    // owner changed his password. Bump tokenVersion (kills all old
+    // tokens, like logout / admin reset) and return a FRESH token so
+    // this session continues without a forced re-login; the frontend
+    // submitChangePass stores res.token when present.
     const key = `changepw:${userId}`;
     this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { id: userId } });
@@ -734,9 +736,10 @@ export class AuthService {
     }
     u.passwordHash = await bcrypt.hash(dto.newPassword, 10);
     u.mustChangePassword = false;
+    u.tokenVersion = (u.tokenVersion ?? 0) + 1;
     await this.users.save(u);
     this.clearLoginFailures(key);
-    return { changed: true };
+    return { changed: true, token: await this.token(u) };
   }
 
   /** R56 (NEW-3) — server-side logout: bump the user's token version

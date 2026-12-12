@@ -21286,7 +21286,7 @@ function submitChangePass(){
   if(nw.length<6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
   if(nw!==nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
   /* التغيير على الخادم — لا تُحفظ أي كلمة مرور في الواجهة إطلاقًا */
-  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(){
+  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(res){ if(res && res.token) setToken(res.token);
     addLog('غيّر «'+cu.name+'» رقمه السري من داخل حسابه.');
     closeModal();
     toast('تم تغيير الرقم السري بنجاح — استخدمه في تسجيل الدخول القادم.');
@@ -36140,7 +36140,7 @@ submitChangePass = function(){
   if(!old){ dnFieldError('cp-old','أدخل الرقم السري الحالي.'); return; }
   if(nw.length < 6){ dnFieldError('cp-new','الرقم السري الجديد قصير — 6 أحرف أو أرقام على الأقل.'); return; }
   if(nw !== nw2){ dnFieldError('cp-new2','تأكيد الرقم السري غير مطابق للجديد.'); return; }
-  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(){
+  apiPost('/auth/change-password', {currentPassword: old, newPassword: nw}).then(function(res){ if(res && res.token) setToken(res.token);
     addLog('غيّر «' + cu.name + '» رقمه السري من داخل حسابه.');
     closeModal();
     toast('تم تغيير الرقم السري بنجاح — استخدمه في تسجيل الدخول القادم.');
