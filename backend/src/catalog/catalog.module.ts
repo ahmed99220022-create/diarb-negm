@@ -2760,6 +2760,20 @@ export class CatalogService {
         baselineFrom: prevSubRow?.startsAt ?? v.createdAt,
       });
     }
+    // تاجر لسه ما فعّلش (pendingTerms أولية/تجربة): تعديل الشروط
+    // الفوري لازم يزامن الشروط المعلّقة، وإلا الموافقة/الدفع
+    // بيطبّقوا نسخة الاعتماد القديمة فوق تعديل المالك (عمولة 10
+    // اتكتبت ثم رجعت 0 عند التفعيل).
+    const pending = (v as Vendor).pendingTerms as Record<string, unknown> | null;
+    if (pending && (pending.kind === 'initial' || pending.kind === 'trial')) {
+      (v as Vendor).pendingTerms = {
+        ...pending,
+        amountMonthly: plan ? Number(plan.priceMonthly) : Number(pending.amountMonthly ?? 0),
+        commissionPercent: Number(v.commissionPercent ?? 0),
+        revenueModel: effectiveModel,
+      };
+      await this.vendors.save(v);
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'vendor.terms_set', resourceType: 'vendor',
       resourceId: id, details: {

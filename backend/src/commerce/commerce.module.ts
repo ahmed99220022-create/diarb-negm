@@ -7845,10 +7845,19 @@ export class CommerceService {
       where: { orderId: string } | { bookingId: string },
       comp: RefundComputation, labelAr: string,
     ) => {
-      if (comp.amount <= 0) return;
+      // بلا إرجاع مبكر عند صفر: طلب حي قائم (معتمد/معلّق) على طلب
+      // ملغي/مسلّم يعيد حساب المستحق صفرًا (المال اتحسم خلاص)،
+      // فكان الطلب المكرر يرجع القديم بصمت بدل 409 المعلن.
+      // supplementary(0)=0 فينطبق نفس شرط التعارض؛ الرفض الصفري
+      // وحده مش حي فلا يمنع طلبًا جديدًا (استبدال معيب بعد رفض).
       const rows = await this.refunds.find({ where });
-      const live = rows.some((r) =>
+      const liveRows = rows.filter((r) =>
         ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(r.status));
+      // استبدال معيب (صفر) حق مختلف عن استرداد مالي سابق: لا يمنعه
+      // إلا طلب استبدال حي بنفس القاعدة.
+      const live = comp.amount <= 0 && comp.rule === 'defective_replacement'
+        ? liveRows.some((r) => r.rule === 'defective_replacement')
+        : liveRows.length > 0;
       if (live && supplementaryRefundAmount(comp.amount, rows) <= 0) {
         throw new ConflictException(`فيه طلب استرداد قائم على ${labelAr} ده بالفعل — استنى حسمه قبل ما تطلب استرداد تاني.`);
       }

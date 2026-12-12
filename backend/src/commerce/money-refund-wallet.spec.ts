@@ -346,3 +346,45 @@ describe('5) دفعة الباقي split_online: التاريخ والطريقة
     expect(b.balancePaidMethod ?? null).toBeNull();
   });
 });
+
+describe('6) طلب استرداد مكرر بعد حسم المال = 409 لا إرجاع صامت', () => {
+  function orderSvc(order: any, rows: any[]) {
+    const svc = makeSvc();
+    svc.orders = { findOne: async () => order };
+    svc.refunds = { find: async () => rows };
+    svc.orderWasDispatched = async () => order.status === 'delivered';
+    svc.feePaidOnline = () => 0;
+    svc.createRefundRequest = async () => { throw new Error('must not create a duplicate'); };
+    return svc;
+  }
+  const user = { id: UUID, role: 'customer' };
+
+  it('طلب ملغي استُرد واعتُمد: إعادة الطلب 409 (المستحق يعاد حسابه صفرًا)', async () => {
+    const svc = orderSvc(
+      { id: UUID, userId: UUID, vendorId: UUID2, status: 'cancelled', paymentStatus: 'refunded', total: 120 },
+      [{ id: 'old', amount: 120, status: 'approved', rule: 'order_preparing_full' }],
+    );
+    await expect(svc.requestRefund(user, { orderId: UUID }))
+      .rejects.toMatchObject({ status: 409 });
+  });
+
+  it('استبدال معيب مكرر بعد اعتماد الأول: 409', async () => {
+    const svc = orderSvc(
+      { id: UUID, userId: UUID, vendorId: UUID2, status: 'delivered', paymentStatus: 'paid', total: 120 },
+      [{ id: 'old', amount: 0, status: 'approved', rule: 'defective_replacement' }],
+    );
+    await expect(svc.requestRefund(user, { orderId: UUID, defective: true }))
+      .rejects.toMatchObject({ status: 409 });
+  });
+
+  it('استبدال معيب بعد استرداد مالي معتمد: حق مختلف، لا يُمنع', async () => {
+    const svc = orderSvc(
+      { id: UUID, userId: UUID, vendorId: UUID2, status: 'delivered', paymentStatus: 'paid', total: 120 },
+      [{ id: 'old', amount: 30, status: 'approved', rule: 'order_preparing_full' }],
+    );
+    svc.createRefundRequest = async () => ({ request: { id: 'new', amount: 0, status: 'pending' }, created: true });
+    svc.presentRefund = async (r: any) => r;
+    const out = await svc.requestRefund(user, { orderId: UUID, defective: true });
+    expect(out.id).toBe('new');
+  });
+});
