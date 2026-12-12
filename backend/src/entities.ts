@@ -606,6 +606,12 @@ export class Category {
 @Entity('vendors')
 @Index(['ownerId'])
 @Index(['categoryId'])
+// ULTIMATE-PERF (2026-12-12): list/search order by createdAt DESC
+// under status (+category) filters with SQL LIMIT — without these
+// the page query sorts the whole table. Migration:
+// migrations/ultimate-perf-indexes.sql (same names).
+@Index('IDX_uperf_vendors_status_created', ['status', 'createdAt'])
+@Index('IDX_uperf_vendors_cat_status_created', ['categoryId', 'status', 'createdAt'])
 export class Vendor {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => User, (u) => u.vendors) @JoinColumn({ name: 'ownerId' }) owner!: User;
@@ -781,6 +787,10 @@ export class Vendor {
 @Entity('products')
 @Index(['vendorId'])
 @Index('IDX_arch_products_category_available', ['categoryId', 'isAvailable'])
+// ULTIMATE-PERF (2026-12-12): catalog list orders by createdAt DESC
+// with SQL LIMIT; vendor page lists by (vendorId, createdAt).
+@Index('IDX_uperf_products_created', ['createdAt'])
+@Index('IDX_uperf_products_vendor_created', ['vendorId', 'createdAt'])
 export class Product {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @ManyToOne(() => Vendor, (v) => v.products) @JoinColumn({ name: 'vendorId' }) vendor!: Vendor;
