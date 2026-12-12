@@ -4,7 +4,8 @@ import * as dns from 'dns';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
-import { isUndeliverableEmailDomain } from '../common';
+import { } from '../common';
+import { isUndeliverableEmailDomain } from '../email-domain';
 
 /**
  * R35 — real email for activation codes (Ahmed 2026-12-02: «عاوز كل

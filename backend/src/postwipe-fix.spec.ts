@@ -9,7 +9,7 @@ jest.mock('./rbac', () => ({ BASE_ROLE_PERMISSIONS: {}, ADMIN_PERMISSIONS: [] })
 jest.mock('./role-permissions', () => ({ STAFF_ROLE_DEFS: [], VENDOR_RECEPTIONIST_PERMISSIONS: [] }));
 import { healMergedAdsActivity, MERGED_ADS_ACTIVITY_NAME } from './seed';
 import { Category, Vendor, User, Subscription, SubscriptionPayment } from './entities';
-import { isUndeliverableEmailDomain } from './common';
+import { isUndeliverableEmailDomain } from './email-domain';
 
 const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index.html'), 'utf-8');
 

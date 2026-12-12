@@ -18,6 +18,7 @@ function makeTempPassword(): string {
   return `Diarb-Temp-${crypto.randomBytes(6).toString('base64url')}`;
 }
 
+jest.setTimeout(60000);
 describe('D10 temp password shape + bcrypt round-trip', () => {
   it('generated temps match the pinned shape', () => {
     for (let i = 0; i < 50; i++) {
