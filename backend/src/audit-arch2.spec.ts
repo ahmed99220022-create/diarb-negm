@@ -99,7 +99,10 @@ describe('arch2 FK-lookup indexes', () => {
 });
 
 describe('migration chain completeness', () => {
-  const sqlFiles = readdirSync(MIGRATIONS).filter((f) => f.endsWith('.sql')).sort();
+  // ultimate-db-hardening-rollback.sql is an operator-only rollback, never
+  // chained (chaining it would drop the hardening constraints it undoes).
+  const sqlFiles = readdirSync(MIGRATIONS)
+    .filter((f) => f.endsWith('.sql') && f !== 'ultimate-db-hardening-rollback.sql').sort();
   const chainOf = (script: string) => [...readFileSync(join(MIGRATIONS, script), 'utf8')
     .matchAll(/^\s{2}([a-z0-9-]+\.sql)$/gm)].map((m) => m[1]);
   it('every .sql file is chained in run-all.sh and verify-chain.sh, same order', () => {
@@ -107,11 +110,12 @@ describe('migration chain completeness', () => {
     const verify = chainOf('verify-chain.sh');
     expect([...runAll].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(33);
+    expect(runAll.length).toBe(35); // 34 chain + 1 convergent
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');
     for (const f of sqlFiles) expect(readme).toContain(f);
+    expect(readme).toContain('ultimate-db-hardening-rollback.sql');
   });
   it('new tables in chained files enable RLS in the same file', () => {
     for (const f of ['idea2-delivery-company-couriers.sql', 'recurring-orders.sql', 'platform-backup.sql']) {

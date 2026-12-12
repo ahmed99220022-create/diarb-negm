@@ -1,0 +1,1739 @@
+{
+ "_about": "FK classification for every relationship column (*Id + *By actor columns) in src/entities.ts. Generated 2026-12-12 (ultimate-db-hardening) and guarded by src/fk-classification.spec.ts: a new relationship column must be classified here before it ships.",
+ "_classes": {
+  "A-existing-fk": "FK already created by TypeORM relation metadata (5).",
+  "B-uuid-ready": "uuid-typed, single target: add NOT VALID FK after orphan scan, VALIDATE after cleanup (17).",
+  "C-varchar-convert-first": "varchar holding a uuid string: cannot FK to a uuid PK. Validate values are uuid-shaped, convert column type, then FK (101).",
+  "D-non-fk": "Polymorphic / enum / grouping key / legacy mixed values: no FK ever, integrity stays in app + orphan scan (12).",
+  "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (37)."
+ },
+ "_counts": {
+  "D-non-fk": 12,
+  "C-varchar-convert-first": 101,
+  "A-existing-fk": 5,
+  "E-actor": 37,
+  "B-uuid-ready": 17
+ },
+ "columns": [
+  {
+   "table": "users",
+   "column": "customRoleId",
+   "target": "roles",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none until legacy role-name values purged",
+   "note": "may hold role NAME (legacy) or roles.id",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "users",
+   "column": "scopeVendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "categories",
+   "column": "parentId",
+   "target": "categories",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendors",
+   "column": "ownerId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO ACTION (TypeORM default)",
+   "note": "relation declared in entities.ts; column is uuid in DB (TypeORM infers from relation) despite bare @Column()",
+   "class": "A-existing-fk"
+  },
+  {
+   "table": "vendors",
+   "column": "categoryId",
+   "target": "categories",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendors",
+   "column": "frozenById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "vendors",
+   "column": "recruitedByEmployeeId",
+   "target": "employees",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "products",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO ACTION (TypeORM default)",
+   "note": "relation declared in entities.ts; column is uuid in DB (TypeORM infers from relation) despite bare @Column()",
+   "class": "A-existing-fk"
+  },
+  {
+   "table": "products",
+   "column": "categoryId",
+   "target": "categories",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "addresses",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO ACTION (TypeORM default)",
+   "note": "relation declared in entities.ts; column is uuid in DB (TypeORM infers from relation) despite bare @Column()",
+   "class": "A-existing-fk"
+  },
+  {
+   "table": "addresses",
+   "column": "zoneId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "zone enum z-*",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "orders",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "orders",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "orders",
+   "column": "addressId",
+   "target": "addresses",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "orders",
+   "column": "deliveryGroupId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "grouping key, no parent table",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "order_items",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO ACTION (TypeORM default)",
+   "note": "relation declared in entities.ts; column is uuid in DB (TypeORM infers from relation) despite bare @Column()",
+   "class": "A-existing-fk"
+  },
+  {
+   "table": "order_items",
+   "column": "productId",
+   "target": "products",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "order_status_history",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "NO ACTION (TypeORM default)",
+   "note": "relation declared in entities.ts; column is uuid in DB (TypeORM infers from relation) despite bare @Column()",
+   "class": "A-existing-fk"
+  },
+  {
+   "table": "order_status_history",
+   "column": "changedBy",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "order_messages",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "order_messages",
+   "column": "senderId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "bookable_resources",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "bookable_resources",
+   "column": "categoryId",
+   "target": "categories",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "bookings",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "bookings",
+   "column": "resourceId",
+   "target": "bookable_resources",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "bookings",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "bookings",
+   "column": "productId",
+   "target": "products",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "couriers",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "couriers",
+   "column": "companyId",
+   "target": "delivery_companies",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "delivery_companies",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "delivery_companies",
+   "column": "ownerUserId",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "delivery_company_rate_history",
+   "column": "companyId",
+   "target": "delivery_companies",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "delivery_company_payments",
+   "column": "companyId",
+   "target": "delivery_companies",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "deliveries",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "deliveries",
+   "column": "courierId",
+   "target": "couriers",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "subscription_plans",
+   "column": "categoryId",
+   "target": "categories",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "subscriptions",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "subscriptions",
+   "column": "planId",
+   "target": "subscription_plans",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "subscription_payments",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "subscription_payments",
+   "column": "subscriptionId",
+   "target": "subscriptions",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "plan_price_history",
+   "column": "planId",
+   "target": "subscription_plans",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_terms_history",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "subscription_payment_receipts",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "subscription_payment_receipts",
+   "column": "subscriptionId",
+   "target": "subscriptions",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "delivery_fees",
+   "column": "zoneId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "zone enum z-*",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "delivery_fee_matrix",
+   "column": "originZoneId",
+   "target": null,
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "zone enum z-*",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "delivery_fee_matrix",
+   "column": "destinationZoneId",
+   "target": null,
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "zone enum z-*",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "notifications",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "push_subscriptions",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "favorites",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "favorites",
+   "column": "targetId",
+   "target": null,
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "vendor|product polymorphic",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "stock_watchers",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "stock_watchers",
+   "column": "productId",
+   "target": "products",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "audit_log",
+   "column": "actorId",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "audit_log",
+   "column": "resourceId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic (resourceType)",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "reviews",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "reviews",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "reviews",
+   "column": "courierId",
+   "target": "couriers",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "reviews",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "vendor_verifications",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "verification_documents",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_violations",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_violations",
+   "column": "ticketId",
+   "target": "support_tickets",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "support_tickets",
+   "column": "createdById",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "support_tickets",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "support_tickets",
+   "column": "bookingId",
+   "target": "bookings",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "support_tickets",
+   "column": "assigneeId",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "ticket_replies",
+   "column": "ticketId",
+   "target": "support_tickets",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "ticket_replies",
+   "column": "authorId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "ticket_internal_notes",
+   "column": "ticketId",
+   "target": "support_tickets",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "ticket_internal_notes",
+   "column": "authorId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "vendor_team_members",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_team_members",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_team_invitations",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "vendor_team_invitations",
+   "column": "inviteeUserId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "company_tasks",
+   "column": "sourceId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic (sourceType)",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "company_tasks",
+   "column": "assigneeId",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "company_tasks",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "user_reports",
+   "column": "targetId",
+   "target": null,
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic report target",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "user_reports",
+   "column": "reporterId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "ad_campaigns",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "ad_campaigns",
+   "column": "targetSectionId",
+   "target": "categories",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "ad_campaigns",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "ad_payments",
+   "column": "adId",
+   "target": "ad_campaigns",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "ad_payments",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employees",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employees",
+   "column": "departmentId",
+   "target": "departments",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employees",
+   "column": "managerId",
+   "target": "employees",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employee_activity",
+   "column": "employeeId",
+   "target": "employees",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employee_commission_rates",
+   "column": "employeeId",
+   "target": "employees",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employee_commission_rates",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "employee_commission_payments",
+   "column": "employeeId",
+   "target": "employees",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "employee_commission_payments",
+   "column": "paidById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "payment_confirmations",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_confirmations",
+   "column": "actorId",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "jobs",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "coupons",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "job_applications",
+   "column": "jobId",
+   "target": "jobs",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "job_applications",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "seeker_profiles",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_receipts",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_receipts",
+   "column": "bookingId",
+   "target": "bookings",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_receipts",
+   "column": "adId",
+   "target": "ad_campaigns",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_receipts",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_receipts",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_reference_claims",
+   "column": "ownerId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "payment_reference_claims",
+   "column": "recordId",
+   "target": null,
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "polymorphic (kind)",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "hall_pricing",
+   "column": "resourceId",
+   "target": "bookable_resources",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "refund_requests",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "refund_requests",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "refund_requests",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "refund_requests",
+   "column": "bookingId",
+   "target": "bookings",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "refund_requests",
+   "column": "disputeTicketId",
+   "target": "support_tickets",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "refund_requests",
+   "column": "partialOfferId",
+   "target": "partial_offers",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "viewing_hours",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "viewing_requests",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "viewing_requests",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "viewing_requests",
+   "column": "resourceId",
+   "target": "bookable_resources",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "service_requests",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "service_requests",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "service_requests",
+   "column": "bookingId",
+   "target": "bookings",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "service_request_quotes",
+   "column": "requestId",
+   "target": "service_requests",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "service_request_quotes",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "service_request_quotes",
+   "column": "productId",
+   "target": "products",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "partial_offers",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "partial_offers",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "partial_offers",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "wallet_ledger",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "wallet_ledger",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "wallet_ledger",
+   "column": "refundRequestId",
+   "target": "refund_requests",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "wallet_ledger",
+   "column": "orderId",
+   "target": "orders",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "commission_statements",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "commission_statements",
+   "column": "extendedById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "settlements",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "settlements",
+   "column": "createdBy",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "platform_costs",
+   "column": "categoryId",
+   "target": "expense_categories",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "platform_costs",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "expense_categories",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "recurring_orders",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "recurring_orders",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "RESTRICT",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "recurring_orders",
+   "column": "addressId",
+   "target": "addresses",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "recurring_expense_rules",
+   "column": "categoryId",
+   "target": "expense_categories",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "RESTRICT",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "recurring_expense_rules",
+   "column": "createdById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "recurring_order_drafts",
+   "column": "recurringOrderId",
+   "target": "recurring_orders",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "recurring_order_drafts",
+   "column": "userId",
+   "target": "users",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "recurring_order_drafts",
+   "column": "vendorId",
+   "target": "vendors",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "CASCADE",
+   "note": "varchar holding uuid string; convert type after non-uuid/orphan cleanup",
+   "class": "C-varchar-convert-first"
+  },
+  {
+   "table": "recurring_order_drafts",
+   "column": "confirmedOrderId",
+   "target": "orders",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "receivable_alerts",
+   "column": "receivableId",
+   "target": null,
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "none",
+   "note": "composite string key e.g. sub:<vendor>:<period>",
+   "class": "D-non-fk"
+  },
+  {
+   "table": "recurring_expense_generations",
+   "column": "ruleId",
+   "target": "recurring_expense_rules",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan; link row only — generated cost/rule survive (matches deleteRecurringRule)",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "recurring_expense_generations",
+   "column": "costId",
+   "target": "platform_costs",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan; link row only — generated cost/rule survive (matches deleteRecurringRule)",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "recurring_expense_generations",
+   "column": "generatedById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "recurring_reminder_alerts",
+   "column": "ruleId",
+   "target": "recurring_expense_rules",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "recurring_reminder_alerts",
+   "column": "categoryId",
+   "target": "expense_categories",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "budgets",
+   "column": "categoryId",
+   "target": "expense_categories",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "RESTRICT",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "budgets",
+   "column": "setById",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "budget_alerts",
+   "column": "categoryId",
+   "target": "expense_categories",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "uuid type matches PK; NOT VALID FK after orphan scan",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "platform_backups",
+   "column": "createdBy",
+   "target": "users",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion",
+   "class": "E-actor"
+  },
+  {
+   "table": "platform_backup_chunks",
+   "column": "backupId",
+   "target": "platform_backups",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "FK exists in platform-backup.sql but synchronize drops it (not in entity metadata)",
+   "class": "B-uuid-ready"
+  },
+  {
+   "table": "orders",
+   "column": "cancelledBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "subscription_payment_receipts",
+   "column": "submittedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "subscription_payment_receipts",
+   "column": "confirmedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "vendor_verifications",
+   "column": "grantedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "verification_documents",
+   "column": "reviewedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "vendor_violations",
+   "column": "reportedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "vendor_team_members",
+   "column": "addedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "vendor_team_invitations",
+   "column": "invitedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": false,
+   "uuidTyped": false,
+   "deletePolicy": "NO FK (history) / SET NULL after making nullable",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "user_reports",
+   "column": "actionBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "news_items",
+   "column": "publishedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "ad_campaigns",
+   "column": "reviewedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "payment_receipts",
+   "column": "confirmedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "refund_requests",
+   "column": "reviewedBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "settlements",
+   "column": "paidBy",
+   "target": "users",
+   "class": "E-actor",
+   "nullable": true,
+   "uuidTyped": false,
+   "deletePolicy": "SET NULL",
+   "note": "actor/history ref; must survive user deletion"
+  }
+ ]
+}
