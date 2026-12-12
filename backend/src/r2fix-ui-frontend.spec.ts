@@ -62,15 +62,20 @@ describe('R2-F3 frontend (D501/D502/D503)', () => {
   it('R2-D502: حقول سعر المنتج بلا min=1 وتقبل الكسري، والحارس العربي > 0 قائم', () => {
     for (const id of ['pf-price', 'obp-price']) {
       const tag = inputTag(id);
-      expect(tag).not.toContain('min=');
+      // audit-ui: min="0" (price never negative) — but never min="1",
+      // which blocked fractional/sub-1 prices (R2-D502 intent).
+      expect(tag).toContain('min="0"');
+      expect(tag).not.toContain('min="1"');
       expect(tag).toContain('step="any"');
     }
     // سعر المالك السريع ap-<id> وسعر تعديل المالك الكامل
     const ap = HTML.match(/<input id="ap-'\+p\.id\+'"[^>]*>/);
     expect(ap).not.toBeNull();
-    expect(ap![0]).not.toContain('min=');
+    expect(ap![0]).toContain('min="0"');
+    expect(ap![0]).not.toContain('min="1"');
     expect(ap![0]).toContain('step="any"');
-    expect(inputTag('w45-p-price')).not.toContain('min=');
+    expect(inputTag('w45-p-price')).toContain('min="0"');
+    expect(inputTag('w45-p-price')).not.toContain('min="1"');
     // الرفض العربي للصفر/السالب في المسارات الثلاثة
     expect(HTML).toContain(
       "if(!(price > 0)){ toast('اكتب سعرًا صحيحًا أكبر من صفر (بالجنيه).', true); document.getElementById('pf-price').focus(); return; }",

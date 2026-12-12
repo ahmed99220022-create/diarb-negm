@@ -390,7 +390,8 @@ describe('R4-D439-3 — tabs carry aria-current + focus key (mini form)', () => 
 
 describe('R4-D439-4 — render focus: aria-live off #app, staged restore', () => {
   it('#app no longer announces whole re-renders; toast live region stays', () => {
-    expect(html).toContain('<main class="wrap" id="app"></main>');
+    // audit-ui: tabindex=-1 + aria-label (skip-link target); still NO aria-live on #app.
+    expect(html).toContain('<main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>');
     expect(html).not.toContain('id="app" aria-live');
     expect(html).toContain('id="toastZone" aria-live="polite"');
   });
