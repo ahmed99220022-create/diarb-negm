@@ -38,7 +38,9 @@
          Relative href so it resolves under /diarb-negm/ on Pages. -->
     <link rel="manifest" href="./manifest.webmanifest" />
     <meta name="description" content="ديرب نجم.. كل احتياجاتك في مكان واحد: متاجر وصيدليات وأطباء وملاعب وخدمات مدينتك." />
-    <meta name="theme-color" content="#0b3d2a" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#0b3d2a" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c130f" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="ديرب نجم" />
     <title>المنصة الخدمية - ديرب نجم</title>
@@ -493,9 +495,22 @@
       html[data-theme="dark"] .receipt h4{color:#e9d9ae}
       html[data-theme="dark"] .bucket h4{color:#cfe6d6}
       html[data-theme="dark"] .bucket .amt{color:#8fd3a8}
+      html[data-theme="dark"] .good{color:#86efac}
+      html[data-theme="dark"] .bad{color:#fca5a5}
+      /* AUDIT-UI: مناطق الأمان (نوتش/شريط إيماءات) في وضع PWA المثبّت */
+      .toast-zone{bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+      .asst-fab{bottom:calc(18px + env(safe-area-inset-bottom,0px))}
+      @media (max-width:480px){ .asst-fab{bottom:calc(84px + env(safe-area-inset-bottom,0px))} }
+      footer.site{padding-bottom:calc(30px + env(safe-area-inset-bottom,0px))}
+      .sheet{padding-bottom:calc(40px + env(safe-area-inset-bottom,0px))}
+      #splash{padding-top:calc(24px + env(safe-area-inset-top,0px));padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+      body{overflow-wrap:break-word}
+      .skip-link{position:fixed;top:-60px;inset-inline-start:12px;z-index:100001;background:var(--green-800);color:#fff;border:0;border-radius:10px;padding:10px 18px;font-weight:800;transition:top .15s}
+      .skip-link:focus{top:calc(10px + env(safe-area-inset-top,0px))}
     </style>
   </head>
   <body>
+    <button type="button" class="skip-link" onclick="var m=document.getElementById('app');if(m){m.focus({preventScroll:true});window.scrollTo(0,m.offsetTop-70);}">تخطَّ إلى المحتوى</button>
     <!-- Splash -->
     <div id="splash" role="dialog" aria-modal="true" aria-label="شاشة افتتاحية">
       <div class="splash-card">
@@ -521,7 +536,7 @@
 (function(){
   function splashBgInert(on){
     try{
-      var els = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab');
+      var els = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link');
       for(var i=0;i<els.length;i++){ if(on) els[i].setAttribute('inert',''); else els[i].removeAttribute('inert'); }
     }catch(e){}
   }
@@ -662,7 +677,7 @@
           <button class="cart-btn" id="bellBtn" onclick="openNotifications()" aria-label="مركز الإشعارات" style="display:none"></button>
           <button class="cart-btn" id="soundBtn" onclick="toggleSounds()" aria-label="تشغيل/كتم الأصوات">♪</button>
           <button class="cart-btn" id="themeBtn" onclick="cycleTheme()" aria-label="تبديل المظهر (تلقائي/داكن/فاتح)">◐ تلقائي</button>
-          <button class="cart-btn" id="cartBtn" onclick="openCart()"></button>
+          <button class="cart-btn" id="cartBtn" onclick="openCart()" aria-label="سلة الطلبات"></button>
           <button class="reg-btn" id="regBtn" onclick="openRegister()">تسجيل حساب جديد</button>
           <button class="reset-btn" id="loginBtn" onclick="openLogin()">تسجيل الدخول</button>
           <button class="reset-btn" id="mineBtn" onclick="goMine()" style="display:none">حسابي</button>
@@ -675,7 +690,7 @@
          no auth check. Panel switching now goes only through the signed-in
          session (w15OpenPanel / the W5 setRole guard / render() gating). -->
 
-    <main class="wrap" id="app"></main>
+    <main class="wrap" id="app" tabindex="-1" aria-label="محتوى المنصة"></main>
 
     <footer class="site">
       <div class="wrap foot-in">
@@ -2764,7 +2779,7 @@ function toast(msg, err){
   d.innerHTML = icon(err?'x':'check') + '<span>'+esc(isolateLtr(msg))+'</span>';
   d.querySelector('svg').style.cssText = 'width:19px;height:19px;flex:none;margin-top:2px';
   z.appendChild(d);
-  setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, 3400);
+  setTimeout(function(){ d.style.opacity='0'; d.style.transition='opacity .4s'; setTimeout(function(){ d.remove(); },420); }, err ? 6500 : 3400);
 }
 /* R28 (F2): رسالة رفض ثابتة — لا تختفي لوحده. سببها: رفض مسحٍ
    (409) كان يُعرض toast عابرًا 3.4 ثوانٍ بس، فيفوت المستخدم إن كان
@@ -2882,6 +2897,8 @@ function dnHideStaleBanner(){
     if(/ResizeObserver loop/.test(msg)) return; /* ضجيج متصفح حميد */
     report('error', (ev && ev.error) || msg);
   });
+  window.addEventListener('offline', function(){ try{ if(typeof toast==='function') toast('انقطع الاتصال بالإنترنت — البيانات المعروضة قد لا تكون محدّثة.', true); }catch(e){} });
+  window.addEventListener('online', function(){ try{ if(typeof toast==='function') toast('رجع الاتصال بالإنترنت.'); }catch(e){} });
   window.addEventListener('unhandledrejection', function(ev){
     report('unhandledrejection', ev && ev.reason);
   });
@@ -2930,7 +2947,7 @@ try{ setTimeout(function(){ try{ checkAppVersion(); }catch(e){} }, 15000); setIn
    dnFieldError: خطأ ثابت تحت الحقل مربوط بـaria-describedby +
    aria-invalid + نقل التركيز، ويُمسح عند أول إدخال صحيح الاتجاه. */
 function dnBackgroundEls(){
-  return document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab');
+  return document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link');
 }
 function dnSetBackgroundInert(on){
   try{
@@ -3116,7 +3133,7 @@ function enterApp(){
   /* فك inert عن الخلفية: الدخول التلقائي بعد الريفريش لا يمر بنقرة
      «ابدأ» التي كانت تفكه، وبدون الفك تبقى الصفحة كلها غير قابلة
      للنقر رغم اختفاء شاشة البداية. */
-  try{ var __bg = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab'); for(var __bi = 0; __bi < __bg.length; __bi++) __bg[__bi].removeAttribute('inert'); }catch(e){}
+  try{ var __bg = document.querySelectorAll('header.topbar, main#app, footer.site, .demo-ribbon, #asstFab, .skip-link'); for(var __bi = 0; __bi < __bg.length; __bi++) __bg[__bi].removeAttribute('inert'); }catch(e){}
   window.scrollTo(0,0);
   /* استعادة الشاشة: رابط عميق متشارك (#cat/cars) أو شاشة الريفريش
      (#vendor/orders/…، #admin/finance، #courier، #mine/wallet) —
@@ -3261,6 +3278,7 @@ function renderCartBtn(){
      «تسجيل الدخول» و«تسجيل جديد» رغم أنها لا تعمل له إلا برسالة. */
   document.getElementById('mineBtn').style.display = (role==='customer' && typeof accountActive==='function' && accountActive()) ? '' : 'none';
   btn.innerHTML = icon('cart') + ' سلة الطلبات <span class="cart-count">'+n+'</span>';
+  btn.setAttribute('aria-label', 'سلة الطلبات — ' + n + ' منتج');
   btn.querySelector('svg').style.cssText='width:19px;height:19px';
 }
 function goHome(){ try{ closeModal(); }catch(e){} try{ var mz = document.getElementById('modalZone'); if(mz) mz.innerHTML = ''; document.body.classList.remove('page-open'); }catch(e){} try{ document.getElementById('splash').classList.add('hide'); }catch(e){} view = {page:'home', cat:null, biz:null, q:''}; render(); pushNavState(); window.scrollTo(0,0); }
@@ -4395,7 +4413,7 @@ function confirmBooking(){
   /* STRICT RULE: re-check overlap at confirm time */
   if(bookingConflict(b.id, BK.date, BK.start, BK.hours, null)){
     toast('هذه الفترة محجوزة بالفعل، اختر وقت آخر', true);
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>ماقدرناش نإتمام الحجز</h3><div class="notice notice-red">'+icon('x')+'<span><b>هذه الفترة محجوزة بالفعل، اختر وقتًا آخر.</b><br />الفترة المطلوبة: '+esc(BK.date)+' من '+fmtHour(BK.start)+' لمدة '+BK.hours+' ساعة في «'+esc(b.name)+'» تتداخل مع حجز مؤكد موجود لنفس الملعب ونفس اليوم.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">اختيار وقت آخر</button></div>');
+    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>ماقدرناش نتمّم الحجز</h3><div class="notice notice-red">'+icon('x')+'<span><b>هذه الفترة محجوزة بالفعل، اختر وقتًا آخر.</b><br />الفترة المطلوبة: '+esc(BK.date)+' من '+fmtHour(BK.start)+' لمدة '+BK.hours+' ساعة في «'+esc(b.name)+'» تتداخل مع حجز مؤكد موجود لنفس الملعب ونفس اليوم.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">اختيار وقت آخر</button></div>');
     refreshBkZone();
     return;
   }
@@ -7190,7 +7208,7 @@ function vendorProducts(b){
     + '<form onsubmit="saveProduct(event)">'
     + '<div class="form-grid">'
     + '<div class="field"><label for="pf-name">اسم المنتج / الخدمة *</label><input id="pf-name" required value="'+esc(ep?ep.name:'')+'" placeholder="مثال: كفتة مشوية" /></div>'
-    + '<div class="field"><label for="pf-price">السعر (ج.م) *</label><input id="pf-price" required type="number" step="any" inputmode="decimal" value="'+(ep?ep.price:'')+'" placeholder="100" /></div>'
+    + '<div class="field"><label for="pf-price">السعر (ج.م) *</label><input id="pf-price" required type="number" min="0" step="any" inputmode="decimal" value="'+(ep?ep.price:'')+'" placeholder="100" /></div>'
     + '<div class="field" id="pf-old-wrap"><label for="pf-old">السعر قبل الخصم (اختياري — لعروض اليوم)</label><input id="pf-old" type="number" min="0" step="any" value="'+(ep&&ep.oldPrice?ep.oldPrice:'')+'" placeholder="بدون خصم" /></div>'
     + '<div class="field" id="pf-qty-wrap"><label for="pf-quantity-type">نوع الكمية *</label><select id="pf-quantity-type" onchange="pfQtyTypeToggle()"><option value="limited"'+((!ep || ep.quantityType!=='open')?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع ويقف عند الصفر</option><option value="open"'+((ep && ep.quantityType==='open')?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
     + '<div class="field" id="pf-stock-wrap"><label for="pf-stock">المخزون المتاح *</label><input id="pf-stock" required type="number" min="0" step="1" inputmode="numeric" value="'+(ep?ep.stock:'10')+'" /><span class="small muted" id="pf-stock-hint"></span></div>'
@@ -7539,9 +7557,7 @@ function renderCourier(){
   var othersCount = S.tasks.filter(function(t){ return t.courier && t.courier!==COURIER_ID && ['pending','accepted','picked','onway'].indexOf(t.status)>-1; }).length;
   var h = '<div class="panel-head"><h1>مهام التوصيل</h1></div>'
     + '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 6px">حساب التوصيل الحالي</h3>'
-    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><label class="small" style="font-weight:800;flex:1 1 210px;min-width:0;display:block">مسؤول التوصيل <select id="courier-switch" onchange="switchCourier(this.value)" style="border:1.5px solid var(--line);border-radius:9px;padding:6px 9px;background:var(--surface);width:100%;max-width:100%">'
-    + approved.map(function(c){ return '<option value="'+c.id+'"'+(COURIER_ID===c.id?' selected':'')+'>'+esc(c.name)+' — '+esc(zoneName(c.zone))+'</option>'; }).join('')
-    + '</select></label>'
+    + '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="small" style="font-weight:800;flex:1 1 210px;min-width:0;display:block">مسؤول التوصيل: '+esc(me.name)+' — '+esc(zoneName(me.zone))+'</span>'
     + '<button class="btn '+(me.available===false?'btn-danger':'btn-green')+' btn-sm" onclick="toggleCourierAvail()">'+(me.available===false?'أنا مشغول الآن — اضغط لتصبح متاحًا':'أنا متاح — اضغط لتصبح مشغولًا')+'</button>'
     + '<span class="small muted">منطقة تغطيتك: <b>'+esc(zoneName(me.zone))+'</b> — وسيلة النقل: <b>'+esc(me.vehicle||'—')+'</b> — أجرك حسب منطقة كل مشوار (من رسوم التوصيل المعتمدة).</span></div>'
     + '<p class="small muted" style="margin:8px 0 0">مجمّع مهام موحّد من كل الأقسام (مطاعم، صيدليات، متاجر، سوبر ماركت): المهام غير المسندة تظهر لكل المتاحين، وأول من يقبل يأخذها — ولا تقدر تقبل مهمة جديدة أثناء مهمة نشطة.</p></section>'
@@ -11268,7 +11284,7 @@ function adminOffers(){
   h += '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 10px">إنشاء كوبون جديد</h3><div class="form-grid">'
     + '<div class="field"><label for="cp-code">كود الكوبون *</label><input id="cp-code" placeholder="مثال: DIARB15" dir="ltr" /></div>'
     + '<div class="field"><label for="cp-type">نوع الخصم</label><select id="cp-type"><option value="pct">نسبة مئوية %</option><option value="fixed">مبلغ ثابت (ج.م)</option></select></div>'
-    + '<div class="field"><label for="cp-value">القيمة *</label><input id="cp-value" type="number" step="any" inputmode="decimal" placeholder="10" /></div>'
+    + '<div class="field"><label for="cp-value">القيمة *</label><input id="cp-value" type="number" min="0" step="any" inputmode="decimal" placeholder="10" /></div>'
     + '<div class="field"><label for="cp-desc">وصف الكوبون</label><input id="cp-desc" placeholder="مثال: خصم ترحيبي" /></div>'
     + '<div class="field"><label for="cp-vendor">يسري على (اختياري)</label><select id="cp-vendor"><option value="">كل أنشطة المنصة</option>'
     + (S.businesses || []).filter(function(b){ return b.status ? b.status === 'approved' : b.active !== false; }).map(function(b){ return '<option value="'+esc(b.id)+'">'+esc(b.name)+'</option>'; }).join('') + '</select></div>'
@@ -11278,7 +11294,7 @@ function adminOffers(){
   S.coupons.forEach(function(c){
     h += '<div class="card row-card"><div class="grow"><b class="t" dir="ltr">'+esc(c.code)+'</b> '+(c.active?'<span class="pill pill-paid">مفعّل</span>':'<span class="pill pill-off">معطّل</span>')+'<br />'
       + '<span class="small muted">'+esc(c.desc)+' — نوع الخصم: '+(c.type==='pct'?'نسبة مئوية':'مبلغ ثابت')+(c.vendorId ? ' — يسري على: '+esc((bizOf(c.vendorId)||{}).name || c.vendorId) : ' — يسري على كل الأنشطة')+(c.expiresAt ? ' — ينتهي: '+esc(String(c.expiresAt).slice(0,10)) : '')+'</span></div>'
-      + '<div class="row-actions"><label class="small muted">القيمة <input id="cpv-'+c.id+'" type="number" step="any" inputmode="decimal" value="'+c.value+'" style="width:80px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+      + '<div class="row-actions"><label class="small muted">القيمة <input id="cpv-'+c.id+'" type="number" min="0" step="any" inputmode="decimal" value="'+c.value+'" style="width:80px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveCouponValue(\''+c.id+'\')">حفظ القيمة</button>'
       + '<button class="btn btn-soft btn-sm" onclick="toggleCoupon(\''+c.id+'\')">'+(c.active?'تعطيل':'تفعيل')+'</button>'
       + '<button class="btn btn-danger btn-sm" onclick="deleteCoupon(\''+c.id+'\')">مسح</button></div></div>';
@@ -11292,7 +11308,7 @@ function adminOffers(){
   S.products.forEach(function(p){
     var b = bizOf(p.biz);
     h += '<div class="card row-card"><div class="grow"><b class="t">'+esc(p.name)+'</b><br /><span class="small muted">'+esc(b?b.name:'')+' — السعر الحالي: <b class="price">'+egp(p.price)+'</b>'+(p.oldPrice?' — قبل الخصم: '+egp(p.oldPrice):' — لا يوجد عرض دلوقتي')+'</span></div>'
-      + '<div class="row-actions"><label class="small muted">السعر (ج.م) <input id="ap-'+p.id+'" type="number" step="any" inputmode="decimal" value="'+p.price+'" style="width:88px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
+      + '<div class="row-actions"><label class="small muted">السعر (ج.م) <input id="ap-'+p.id+'" type="number" min="0" step="any" inputmode="decimal" value="'+p.price+'" style="width:88px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<label class="small muted">قبل الخصم (اختياري) <input id="ao-'+p.id+'" type="number" min="0" step="any" value="'+(p.oldPrice||'')+'" placeholder="بدون عرض" style="width:88px;border:1.5px solid var(--line);border-radius:9px;padding:5px 8px;background:var(--surface)" /></label>'
       + '<button class="btn btn-green btn-sm" onclick="saveAdminPrice(\''+p.id+'\')">حفظ السعر</button>'
       + '<button class="btn btn-soft btn-sm" onclick="toggleProductActive(\''+p.id+'\')">'+(p.active===false?'إعادة نشر':'إيقاف المنتج')+'</button>'
@@ -20077,7 +20093,7 @@ function renderOnboarding(){
       + '<p class="small muted" style="margin:0 0 12px">أضف منتجًا تلو الآخر — تضيف أكثر من منتج في نفس الخطوة، وتعديلها أو إضافة المزيد بعدين من «إدارة نشاطي». وتقدر كمان تكمل دلوقتي وتضيف المنتجات بعدين.</p>'
       + '<div class="form-grid">'
       + '<div class="field"><label for="obp-name">اسم المنتج *</label><input id="obp-name" value="'+esc(OB.draftProd.name)+'" placeholder="مثال: كفتة مشوية" /></div>'
-      + '<div class="field"><label for="obp-price">السعر (ج.م) *</label><input id="obp-price" type="number" step="any" inputmode="decimal" value="'+esc(OB.draftProd.price)+'" placeholder="100" /></div>'
+      + '<div class="field"><label for="obp-price">السعر (ج.م) *</label><input id="obp-price" type="number" min="0" step="any" inputmode="decimal" value="'+esc(OB.draftProd.price)+'" placeholder="100" /></div>'
       + '<div class="field"><label for="obp-quantity-type">نوع الكمية</label><select id="obp-quantity-type"><option value="limited"'+(OB.draftProd.quantityType!=='open'?' selected':'')+'>كمية محدودة — مخزون ينقص مع البيع</option><option value="open"'+(OB.draftProd.quantityType==='open'?' selected':'')+'>كمية مفتوحة — بلا حد (يُجهَّز عند الطلب)</option></select></div>'
       + '<div class="field"><label for="obp-stock">المخزون (للكمية المحدودة بس)</label><input id="obp-stock" type="number" min="0" step="1" value="'+esc(OB.draftProd.stock || '10')+'" /></div>'
       + '<div class="field"><label for="obp-kind">نوع العنصر</label><select id="obp-kind"><option value="product"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='product' ? ' selected' : '')+'>منتج للبيع</option><option value="service"'+(((OB.draftProd.kind || ((OB.d && ['edu','homesvc','cars'].indexOf(OB.d.cat) > -1) ? 'service' : 'product')))==='service' ? ' selected' : '')+'>خدمة قابلة للحجز</option></select></div>'
@@ -44714,7 +44730,7 @@ function w45EditProduct(pid){
   openModal('<div class="modal-head"><h3>تعديل المنتج «' + esc(p.name || '') + '»</h3></div>'
     + '<div class="field"><label for="w45-p-name">اسم المنتج</label><input id="w45-p-name" value="' + esc(p.name || '') + '" /></div>'
     + '<div class="field"><label for="w45-p-desc">الوصف *</label><textarea id="w45-p-desc" required rows="2">' + esc(p.desc || '') + '</textarea></div>'
-    + '<div class="field"><label for="w45-p-price">السعر (ج.م) *</label><input id="w45-p-price" type="number" step="any" inputmode="decimal" value="' + (p.price != null ? p.price : '') + '" /></div>'
+    + '<div class="field"><label for="w45-p-price">السعر (ج.م) *</label><input id="w45-p-price" type="number" min="0" step="any" inputmode="decimal" value="' + (p.price != null ? p.price : '') + '" /></div>'
     + '<div class="field"><label for="w45-p-quantity-type">نوع الكمية</label><select id="w45-p-quantity-type"><option value="limited"' + (p.quantityType==='open' ? '' : ' selected') + '>كمية محدودة — مخزون ينقص مع البيع</option><option value="open"' + (p.quantityType==='open' ? ' selected' : '') + '>كمية مفتوحة — بلا حد</option></select></div>'
     + '<div class="field"><label for="w45-p-stock">المخزون (للكمية المحدودة بس)</label><input id="w45-p-stock" type="number" min="0" step="1" value="' + (p.stock != null ? p.stock : '') + '" /></div>'
     + '<div class="field"><label for="w45-p-sizes">المقاسات المتاحة' + (sizesReq ? ' *' : '') + ' (للملابس والعبايات — افصل بفاصلة)</label><input id="w45-p-sizes"' + (sizesReq ? ' required' : '') + ' value="' + esc(Array.isArray(p.sizes) ? p.sizes.join('، ') : (p.sizes || '')) + '" placeholder="مثال: S، M، L، XL — أو للعباية: 52، 54، 56، 58، 60" /></div>'
