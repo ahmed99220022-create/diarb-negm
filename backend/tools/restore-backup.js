@@ -58,6 +58,40 @@ function denormalize(value, column) {
   return value;
 }
 
+
+/** Internal-consistency preflight (pure; unit-tested). Duplicate
+ *  table entries and row payloads for tables absent from the
+ *  manifest are tamper/truncation signals — refuse before any DDL,
+ *  not halfway through the single restore transaction. */
+function manifestProblems(doc) {
+  const problems = [];
+  const tables = (doc && doc.manifest && doc.manifest.tables) || [];
+  const rowsByTable = (doc && doc.tables) || {};
+  if (tables.length !== doc.manifest.tables_count) {
+    problems.push(`tables_count ${doc.manifest.tables_count} != manifest tables ${tables.length}`);
+  }
+  const rowSum = tables.reduce((n, t) => n + Number(t.row_count || 0), 0);
+  if (rowSum !== Number(doc.manifest.rows_total)) {
+    problems.push(`rows_total ${doc.manifest.rows_total} != sum(row_count) ${rowSum}`);
+  }
+  const seen = new Set();
+  for (const t of tables) {
+    if (seen.has(t.name)) problems.push(`duplicate manifest table ${t.name}`);
+    seen.add(t.name);
+    if (!Array.isArray(rowsByTable[t.name])) problems.push(`missing rows for table ${t.name}`);
+    else if (rowsByTable[t.name].length !== Number(t.row_count)) {
+      problems.push(`table ${t.name}: ${rowsByTable[t.name].length} rows in file vs row_count ${t.row_count}`);
+    }
+    if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
+      problems.push(`table ${t.name}: content_sha256 missing/malformed`);
+    }
+  }
+  for (const name of Object.keys(rowsByTable)) {
+    if (!seen.has(name)) problems.push(`rows present for table ${name} absent from manifest`);
+  }
+  return problems;
+}
+
 async function main() {
   const file = process.argv[2];
   const shaIdx = process.argv.indexOf('--sha256');
@@ -70,6 +104,9 @@ async function main() {
   const gz = fs.readFileSync(file);
   const sha = crypto.createHash('sha256').update(gz).digest('hex');
   console.log(`file sha256=${sha} size=${gz.length}`);
+  if (!expectedSha) {
+    console.warn('تحذير: لا --sha256 — فحص سلامة الملف ضد البصمة المحفوظة متخطّى؛ مرّر البصمة من سجل النسخة كلما أمكن.');
+  }
   if (expectedSha && expectedSha !== sha) {
     console.error('SHA MISMATCH — توقف، الملف مش مطابق للبصمة المحفوظة');
     process.exit(1);
@@ -84,24 +121,7 @@ async function main() {
   // consistent before anything touches the target DB — a truncated
   // or tampered file fails here, not halfway through the restore.
   {
-    const tables = doc.manifest.tables || [];
-    const problems = [];
-    if (tables.length !== doc.manifest.tables_count) {
-      problems.push(`tables_count ${doc.manifest.tables_count} != manifest tables ${tables.length}`);
-    }
-    const rowSum = tables.reduce((n, t) => n + Number(t.row_count || 0), 0);
-    if (rowSum !== Number(doc.manifest.rows_total)) {
-      problems.push(`rows_total ${doc.manifest.rows_total} != sum(row_count) ${rowSum}`);
-    }
-    for (const t of tables) {
-      if (!Array.isArray(doc.tables[t.name])) problems.push(`missing rows for table ${t.name}`);
-      else if (doc.tables[t.name].length !== Number(t.row_count)) {
-        problems.push(`table ${t.name}: ${doc.tables[t.name].length} rows in file vs row_count ${t.row_count}`);
-      }
-      if (!/^[0-9a-f]{64}$/.test(String(t.content_sha256 || ''))) {
-        problems.push(`table ${t.name}: content_sha256 missing/malformed`);
-      }
-    }
+    const problems = manifestProblems(doc);
     if (problems.length) {
       console.error('MANIFEST INCONSISTENT — توقف قبل أي كتابة:\n - ' + problems.join('\n - '));
       process.exit(1);
@@ -342,4 +362,4 @@ async function main() {
 if (require.main === module) {
   main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
 }
-module.exports = { denormalize, canonicalRow, normalizeValue };
+module.exports = { denormalize, canonicalRow, normalizeValue, manifestProblems };

@@ -75,6 +75,10 @@ export interface RedisClientOptions {
   url: string;
   commandTimeoutMs?: number;
   connectTimeoutMs?: number;
+  /** Fired when an established socket closes unexpectedly (not via
+   *  close()) — pub/sub uses it to resubscribe after a Redis restart
+   *  instead of going silently deaf for the life of the process. */
+  onUnexpectedClose?: () => void;
 }
 
 export class RedisRespClient {
@@ -83,6 +87,7 @@ export class RedisRespClient {
   private pending: Array<{ resolve: (v: RespValue) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }> = [];
   private connecting: Promise<void> | null = null;
   private closed = false;
+  private established = false;
   private onMessage: ((channel: string, message: string) => void) | null = null;
   private readonly commandTimeoutMs: number;
   private readonly connectTimeoutMs: number;
@@ -112,14 +117,28 @@ export class RedisRespClient {
       this.parser = new RespParser();
       socket.on('data', (chunk: Buffer) => this.onData(chunk));
       socket.on('error', (e) => this.failAll(e));
-      socket.on('close', () => this.failAll(new Error('redis connection closed')));
-      const password = u.password ? decodeURIComponent(u.password) : '';
-      const username = u.username ? decodeURIComponent(u.username) : '';
-      if (password) {
-        await this.rawCommand(username ? ['AUTH', username, password] : ['AUTH', password]);
+      socket.on('close', () => {
+        const wasEstablished = this.established;
+        this.established = false;
+        this.failAll(new Error('redis connection closed'));
+        if (wasEstablished && !this.closed) this.opts.onUnexpectedClose?.();
+      });
+      try {
+        const password = u.password ? decodeURIComponent(u.password) : '';
+        const username = u.username ? decodeURIComponent(u.username) : '';
+        if (password) {
+          await this.rawCommand(username ? ['AUTH', username, password] : ['AUTH', password]);
+        }
+        const db = u.pathname.replace('/', '');
+        if (db && db !== '0') await this.rawCommand(['SELECT', db]);
+      } catch (e) {
+        // AUTH/SELECT failed: destroy the socket. Leaving it assigned
+        // made every later command reuse an unauthenticated / wrong-DB
+        // connection (connect() early-returns on a live socket).
+        this.failAll(e as Error);
+        throw e;
       }
-      const db = u.pathname.replace('/', '');
-      if (db && db !== '0') await this.rawCommand(['SELECT', db]);
+      this.established = true;
     })().finally(() => { this.connecting = null; });
     return this.connecting;
   }

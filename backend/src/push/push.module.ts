@@ -433,7 +433,16 @@ export class PushService {
       const idempotencyKey = payload.tag
         ? `push:${userId}:${payload.tag}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`
         : undefined;
-      await this.queue.enqueue('push.send', { userId, payload }, { idempotencyKey });
+      try {
+        await this.queue.enqueue('push.send', { userId, payload }, { idempotencyKey });
+      } catch (e) {
+        // Queue/Redis down or queue full must degrade to the direct
+        // send, never fail the order/booking transition that awaited
+        // this (the bell row is already the durable record).
+        this.logger.error(
+          `Push queue enqueue failed, falling back to direct send: ${e instanceof Error ? e.message : String(e)}`);
+        return this.sendToUserDirect(userId, payload, { skipRealtime: true });
+      }
       return { subscriptions: 0, sent: 0, failed: 0, results: [], queued: true };
     }
     return this.sendToUserDirect(userId, payload);

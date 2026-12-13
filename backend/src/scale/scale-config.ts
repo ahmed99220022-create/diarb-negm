@@ -15,8 +15,13 @@ function flag(env: ScaleEnv, name: string): boolean {
   return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
 function intIn(env: ScaleEnv, name: string, dflt: number, min: number, max: number): number {
-  const n = Number(env[name]);
-  if (!Number.isFinite(n) || n <= 0) return dflt;
+  const raw = (env[name] ?? '').trim();
+  if (!raw) return dflt;
+  const n = Number(raw);
+  // 0 is a real setting where min allows it (DB_STATEMENT_TIMEOUT_MS=0
+  // disables the startup parameter for old PgBouncer, CDN s-maxage=0,
+  // idle/maxUses/ceiling=0) — it must not silently become the default.
+  if (!Number.isFinite(n) || n < 0 || (n === 0 && min > 0)) return dflt;
   return Math.min(max, Math.max(min, Math.floor(n)));
 }
 
