@@ -595,7 +595,8 @@ export class AuthService {
       && !(await this.hasActiveEmployee(u.id))) throw dead();
     const fp = deviceFingerprint(ctx);
     const risky = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
-    // Absolute cap (admin default 90d; customers continuous): sliding
+    // Absolute cap (opt-in via env only; unset = disabled for every
+    // role incl. admin, continuous login): when configured, sliding
     // idle renewal stops at session creation + cap.
     const createdMs = sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime();
     const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());

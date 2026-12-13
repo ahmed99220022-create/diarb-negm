@@ -84,7 +84,7 @@ CSRF/mobile contract, legacy + impersonation rejection.
 
 ## Phase2 track B hardening (local branch `phase2/track-b-auth`, on 71f56c8)
 
-Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 18 tests):
+Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 21 tests):
 
 - **Mobile-header HttpOnly bypass (fixed):** delivery keyed off the
   client-supplied `x-dn-client` header, so flipping it to `mobile` on
@@ -116,13 +116,14 @@ Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 18 t
   as the session; new indexes `IDX_auth_sessions_expires/revoked`,
   `IDX_auth_refresh_expires`; `graceRedemptions` column (migration
   idempotent `ADD COLUMN IF NOT EXISTS`).
-- **Absolute session cap:** customers continuous by default (no cap,
-  Ahmed's rule); owner/admin default **90-day absolute** on top of
-  30-day idle. Env: `AUTH_ABSOLUTE_SESSION_DAYS_ADMIN/CUSTOMER`
-  (0 = off). Options for ChatGPT/Ahmed: admin 30 (monthly password,
-  strongest) / 90 (default, quarterly) / 0 (continuous + step-up
-  only); customers 0 (current rule) / 365; vendor/employee 180 needs
-  a binding-aware cap (role alone cannot see those links) — follow-up.
+- **Absolute session cap:** **unset/disabled by default for every
+  role, including owner/admin** (Ahmed's rule: continuous login, no
+  periodic password) — no hard-coded default; only the sliding idle
+  window (admin 30d, others 180d) applies. A cap exists only when
+  explicitly configured via env `AUTH_ABSOLUTE_SESSION_DAYS_ADMIN` /
+  `AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER` (days; unset/empty/0 = off),
+  measured from session creation. Rotation, reuse detection,
+  revocation and step-up are unaffected either way.
 - **Multi-instance revocation:** guard + refresh check the DB on
   every request (no in-process session cache), so revocation is
   instance-independent; proven locally by two service/guard instances

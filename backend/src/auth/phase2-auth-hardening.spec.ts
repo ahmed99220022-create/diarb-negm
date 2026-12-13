@@ -8,7 +8,7 @@ import * as bcrypt from 'bcrypt';
 import { AuthService, AuthController } from './auth.module';
 import { JwtAuthGuard } from '../common';
 import { User, AuthSession } from '../entities';
-import { stepUpSatisfied, absoluteSessionCapMs } from './session-policy';
+import { stepUpSatisfied, absoluteSessionCapMs, sessionExpiry, refreshIdleMs } from './session-policy';
 import { assertStepUpFor } from './session-revoke';
 
 const PW = 'Pass2026!x';
@@ -256,30 +256,109 @@ describe('B4 retention pruning', () => {
   });
 });
 
-describe('B5 absolute session cap', () => {
-  it('policy: customer continuous by default, admin capped, env overrides incl. 0=off', () => {
-    expect(absoluteSessionCapMs('customer', {} as NodeJS.ProcessEnv)).toBe(0);
-    expect(absoluteSessionCapMs('admin', {} as NodeJS.ProcessEnv)).toBe(90 * 24 * 3600 * 1000);
-    expect(absoluteSessionCapMs('admin', { AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '0' } as never)).toBe(0);
+describe('B5 absolute session cap (unset by default, env opt-in only)', () => {
+  const DAY = 24 * 3600 * 1000;
+  const CAP_KEYS = ['AUTH_ABSOLUTE_SESSION_DAYS_ADMIN', 'AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER'] as const;
+  /** Run with exactly these cap env vars (absent key = unset), restoring
+   *  the process env afterwards so tests are hermetic. */
+  async function withCapEnv<T>(vars: Partial<Record<(typeof CAP_KEYS)[number], string>>, fn: () => Promise<T>): Promise<T> {
+    const saved = CAP_KEYS.map((k) => process.env[k]);
+    try {
+      for (const k of CAP_KEYS) {
+        if (vars[k] === undefined) delete process.env[k];
+        else process.env[k] = vars[k];
+      }
+      return await fn();
+    } finally {
+      CAP_KEYS.forEach((k, i) => {
+        if (saved[i] === undefined) delete process.env[k];
+        else process.env[k] = saved[i];
+      });
+    }
+  }
+
+  it('policy: unset/empty/0 = no cap for ALL roles incl. admin (no hard-coded 90d)', () => {
+    for (const role of ['admin', 'customer', 'vendor', 'employee', 'courier', null, undefined]) {
+      expect(absoluteSessionCapMs(role, {} as NodeJS.ProcessEnv)).toBe(0);
+      expect(absoluteSessionCapMs(role, {
+        AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '', AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER: '  ',
+      } as never)).toBe(0);
+      expect(absoluteSessionCapMs(role, {
+        AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '0', AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER: '0',
+      } as never)).toBe(0);
+    }
+  });
+
+  it('policy: cap exists only when configured via env, per role bucket', () => {
+    expect(absoluteSessionCapMs('admin', { AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '90' } as never))
+      .toBe(90 * DAY);
     expect(absoluteSessionCapMs('customer', { AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER: '365' } as never))
-      .toBe(365 * 24 * 3600 * 1000);
+      .toBe(365 * DAY);
+    // Admin var does not cap customers and vice versa.
+    expect(absoluteSessionCapMs('customer', { AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '90' } as never)).toBe(0);
+    expect(absoluteSessionCapMs('admin', { AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER: '365' } as never)).toBe(0);
   });
 
-  it('admin session older than absolute cap cannot refresh despite sliding idle', async () => {
-    const w = await makeWorld('admin');
-    const r = await w.login();
-    w.sessions.rows[0].createdAt = new Date(Date.now() - 91 * 24 * 3600 * 1000);
-    w.sessions.rows[0].expiresAt = new Date(Date.now() + 10 * 24 * 3600 * 1000);
-    w.refreshTokens.rows[0].expiresAt = new Date(Date.now() + 10 * 24 * 3600 * 1000);
-    await expect(w.svc.refresh(r.refreshToken, w.web)).rejects.toThrow('انتهت جلستك');
+  it('sessionExpiry: unset cap = sliding idle only even for ancient admin session; configured cap clamps then expires', () => {
+    const now = Date.now();
+    const created = now - 400 * DAY;
+    // Unset: admin expiry is purely the 30d idle window, never null.
+    expect(sessionExpiry('admin', created, now, {} as NodeJS.ProcessEnv)?.getTime())
+      .toBe(now + refreshIdleMs('admin'));
+    expect(sessionExpiry('customer', created, now, {} as NodeJS.ProcessEnv)?.getTime())
+      .toBe(now + refreshIdleMs('customer'));
+    // Configured 90d admin cap: clamps inside the window, null past it.
+    const env90 = { AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '90' } as never;
+    expect(sessionExpiry('admin', now - 80 * DAY, now, env90)?.getTime())
+      .toBe(now - 80 * DAY + 90 * DAY);
+    expect(sessionExpiry('admin', now - 91 * DAY, now, env90)).toBeNull();
   });
 
-  it('customer session stays continuous (400d old, idle-fresh refresh works)', async () => {
-    const w = await makeWorld('customer');
-    const r = await w.login();
-    w.sessions.rows[0].createdAt = new Date(Date.now() - 400 * 24 * 3600 * 1000);
-    const r2: any = await w.svc.refresh(r.refreshToken, w.web);
-    expect(r2.token).toBeTruthy();
+  it('admin session stays continuous when cap unset (400d old, rotation + reuse detection unaffected)', async () => {
+    await withCapEnv({}, async () => {
+      const w = await makeWorld('admin');
+      const r = await w.login();
+      w.sessions.rows[0].createdAt = new Date(Date.now() - 400 * DAY);
+      const r2: any = await w.svc.refresh(r.refreshToken, w.web);
+      expect(r2.token).toBeTruthy();
+      expect(r2.refreshToken).not.toBe(r.refreshToken); // rotation still happens
+      const r3: any = await w.svc.refresh(r2.refreshToken, w.web);
+      expect(r3.token).toBeTruthy();
+      // Reuse of the long-rotated original token still centrally revokes.
+      const used = w.refreshTokens.rows.find((x) => x.usedAt);
+      used!.usedAt = new Date(Date.now() - 60_000);
+      await expect(w.svc.refresh(r.refreshToken, w.web)).rejects.toThrow('انتهت جلستك');
+      expect(w.sessions.rows[0].revokedAt).toBeTruthy();
+    });
+  });
+
+  it('configured admin cap: session older than cap cannot refresh despite sliding idle', async () => {
+    await withCapEnv({ AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '90' }, async () => {
+      const w = await makeWorld('admin');
+      const r = await w.login();
+      w.sessions.rows[0].createdAt = new Date(Date.now() - 91 * DAY);
+      w.sessions.rows[0].expiresAt = new Date(Date.now() + 10 * DAY);
+      w.refreshTokens.rows[0].expiresAt = new Date(Date.now() + 10 * DAY);
+      await expect(w.svc.refresh(r.refreshToken, w.web)).rejects.toThrow('انتهت جلستك');
+    });
+  });
+
+  it('configured customer cap: session older than cap cannot refresh; unset stays continuous (400d)', async () => {
+    await withCapEnv({ AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER: '30' }, async () => {
+      const w = await makeWorld('customer');
+      const r = await w.login();
+      w.sessions.rows[0].createdAt = new Date(Date.now() - 31 * DAY);
+      w.sessions.rows[0].expiresAt = new Date(Date.now() + 10 * DAY);
+      w.refreshTokens.rows[0].expiresAt = new Date(Date.now() + 10 * DAY);
+      await expect(w.svc.refresh(r.refreshToken, w.web)).rejects.toThrow('انتهت جلستك');
+    });
+    await withCapEnv({}, async () => {
+      const w = await makeWorld('customer');
+      const r = await w.login();
+      w.sessions.rows[0].createdAt = new Date(Date.now() - 400 * DAY);
+      const r2: any = await w.svc.refresh(r.refreshToken, w.web);
+      expect(r2.token).toBeTruthy();
+    });
   });
 });
 

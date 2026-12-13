@@ -35,18 +35,17 @@ export function refreshIdleMs(role: string | null | undefined): number {
   return days * 24 * 60 * 60 * 1000;
 }
 
-/** Absolute session cap (Phase2 track B): sliding idle expiry alone
- *  means a stolen refresh token used regularly lives forever.
- *  Customers stay CONTINUOUS by default (Ahmed's rule: no periodic
- *  password) — cap 0 = no absolute cap. The owner (admin) gets a
- *  90-day absolute cap by default on top of the 30-day idle window:
- *  one password re-entry per quarter for the highest-value account.
- *  Env overrides (days, 0 disables): AUTH_ABSOLUTE_SESSION_DAYS_ADMIN,
- *  AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER. Recommended if ChatGPT/Ahmed
- *  want tighter: admin 30–90, vendor/employee-bearing accounts 180
- *  (needs a binding-aware cap — role alone cannot see vendor/employee
- *  links), customers 0 or 365 with step-up-only renewal. */
-export const ABSOLUTE_SESSION_DAYS_ADMIN_DEFAULT = 90;
+/** Absolute session cap (opt-in only): sliding idle expiry alone
+ *  means a stolen refresh token used regularly lives forever, but
+ *  Ahmed's rule is continuous login for EVERY role — including the
+ *  owner (admin) — with no periodic password re-entry. So there is
+ *  NO hard-coded default cap for any role: unset env = disabled
+ *  (cap 0), and only the sliding idle window applies. A cap exists
+ *  only when explicitly configured via env (days, 0/unset/empty =
+ *  off): AUTH_ABSOLUTE_SESSION_DAYS_ADMIN for admin,
+ *  AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER for every other role.
+ *  Rotation, reuse detection, revocation and step-up are unaffected
+ *  either way. */
 export function absoluteSessionCapMs(
   role: string | null | undefined,
   env: NodeJS.ProcessEnv = process.env,
@@ -58,8 +57,7 @@ export function absoluteSessionCapMs(
     const n = Number(raw);
     if (Number.isFinite(n) && n >= 0) return n * 24 * 60 * 60 * 1000;
   }
-  return role === 'admin'
-    ? ABSOLUTE_SESSION_DAYS_ADMIN_DEFAULT * 24 * 60 * 60 * 1000 : 0;
+  return 0;
 }
 /** Effective session expiry: idle window, clamped by absolute cap
  *  measured from session creation. Returns null when already past cap. */
