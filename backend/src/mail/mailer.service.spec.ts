@@ -3,7 +3,7 @@
  *
  * The live failure (2026-12-05): POST /auth/register-email -> 500
  * «Connection timeout» on Gmail SMTP (587 and 465), no email arrived.
- * nodemailer 6.10.1 has no `lookup` transport option and resolves the
+ * nodemailer 6.10.1 (then) had no `lookup` transport option and resolved the
  * host itself with raw DNS queries, connecting to the FIRST address
  * its container DNS returns — which in a sandboxed container can be
  * an IPv6 address with no route or a gateway/proxy IP that drops raw
@@ -432,7 +432,8 @@ describe('MailerService (R50 Gmail API)', () => {
 
   it('BASE behaviour fails under the same blocked-DNS condition', async () => {
     // The old code: plain nodemailer transport with the hostname.
-    // With the Resolver blocked, nodemailer 6.10.1 falls back to
+    // With the Resolver blocked, nodemailer (6.10.1 then; re-verified
+    // on 10.6.6 in slice C) falls back to
     // dns.lookup(host, { all: true }), drops address families the
     // machine has no external interface for, and connects to the
     // FIRST remaining address. That made this test environment-

@@ -28,9 +28,14 @@ import { isProductionLike, testAffordancesAllowed } from '../prod-env';
  * (Railway, and this VM's egress proxy too) that address can be an
  * IPv6 address with no route, or a gateway/proxy IP that drops raw
  * TCP, so the connect times out even though the host HAS a working
- * IPv4 address. Passing a `lookup` option does NOT help:
- * nodemailer 6.10.1 has no such transport option (it builds its own
- * connect opts and resolves the host before net.connect). So we
+ * IPv4 address. Passing a `lookup` option did NOT help then:
+ * nodemailer 6.10.1 had no such transport option (it built its own
+ * connect opts and resolved the host before net.connect).
+ * nodemailer 10.6.6 (dependency remediation, slice C) does expose
+ * `lookup`/`servername` in its bundled types, but the literal-IPv4
+ * path below is retained unchanged and re-verified against 10.6.6
+ * (mailer.service.spec.ts) rather than switching transport
+ * strategy inside a dependency bump. So we
  * resolve the host to IPv4 OURSELVES with getaddrinfo
  * (dns.lookup family 4 — the same resolver the DB driver uses, and
  * the one that honours /etc/hosts) and hand nodemailer a literal
@@ -368,9 +373,9 @@ export class MailerService {
       // must use the real hostname. nodemailer copies options.tls
       // into the TLS socket opts on BOTH the secure (465) and the
       // STARTTLS-upgrade (587) paths, so tls.servername covers both.
-      // (A top-level `servername` option works at runtime too, but it
-      // is missing from @types/nodemailer 6.4.17, so tls.servername
-      // is the type-clean way to pass it.)
+      // (nodemailer 10.6.6 bundles its own types — @types/nodemailer
+      // was dropped — and also accepts a top-level `servername`;
+      // tls.servername is kept as the proven R49 form.)
       tls: { servername: host },
       ...SMTP_TIMEOUTS,
     });
