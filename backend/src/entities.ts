@@ -3666,6 +3666,31 @@ export class PlatformBackupChunk {
   @Column({ type: 'bytea' }) data!: Buffer;
 }
 
+/** OFF-02 (2026-12-14) — per-session logout-nonce registry: ONE row
+ *  per token mint (hash only), so a second device's sign-in can no
+ *  longer overwrite the first device's revocation nonce (the single
+ *  users.logoutNonceHash slot did exactly that, and an offline
+ *  logout from device-1 could never complete). POST
+ *  /auth/logout-pending stamps revokedAt on exactly this row; the
+ *  guards reject a token whose `lo` row is revoked/missing, so
+ *  revocation is per-device and tokenVersion stays the all-device
+ *  kill switch. No FK (mirrors auth_sessions on the auth branch);
+ *  at the auth merge the session registry absorbs/drops this table.
+ *  Retention/pruning of active rows is deliberately NOT decided
+ *  here (session cap UNSET — pruning would be a cap by stealth).
+ *  Migration: offline-logout-nonce-registry.sql (RLS enabled in
+ *  that same migration, no policies). */
+@Entity('logout_nonces')
+@Index('IDX_logout_nonces_user', ['userId', 'revokedAt'])
+export class LogoutNonce {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) userId!: string;
+  @Column({ type: 'varchar', length: 64, unique: true }) nonceHash!: string;
+  @Column({ type: 'int', default: 0 }) tokenVersion!: number;
+  @Column({ type: 'timestamptz', nullable: true }) revokedAt?: Date | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -3688,4 +3713,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk,];
+  PlatformBackup, PlatformBackupChunk, LogoutNonce,];

@@ -1,9 +1,22 @@
 # Offline per-session nonce / session-policy design (OFF-02, OFF-03, OFF-18)
 
-Status: DESIGN ONLY (2026-12-14). Not implemented on
-`fix/offline-blockers-20261214`: implementing it without the auth
-session-policy decision would create a second, competing session
-mechanism. Session cap remains UNSET.
+Status: PARTIALLY IMPLEMENTED (2026-12-14) on
+`fix/offline-off02-off03-20261214` (off `199aa5e`), red-first.
+OFF-02 is closed pre-auth by a per-session nonce registry
+(`logout_nonces`, one hash-only row per mint, RLS in its migration;
+guards reject an `lo` token whose row is revoked/missing;
+`logout-pending` stamps exactly that row — no tokenVersion bump,
+other devices stay signed in). OFF-03's frontend half is closed:
+queue replay goes through `api()` (the refresh/step-up gate after
+the auth merge), STEP_UP_REQUIRED holds the entry pending, only a
+post-gate 401 purges. What remains for the auth merge: one session
+mechanism (auth_sessions absorbs/drops `logout_nonces` + the
+legacy `users.logoutNonceHash` slot, globals/storage merge,
+in-memory vs localStorage token, `__dnQueueReplay` must suppress
+the step-up prompt in auth's api()), OFF-18 rollout tail (legacy
+no-`lo` tokens), OFF-19 renumber (combined chain now 44 rows).
+Session cap remains UNSET — no pruning of active registry rows
+was decided here.
 
 ## Problem
 

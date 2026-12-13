@@ -1758,8 +1758,21 @@ function dnOfflineQueueSync(force){
         if(__dnQueueCancelledIds[entry.id]) return;
         if(!dnOfflineQueueLoad().some(function(e){ return e.id === entry.id; })) return;
         entry.attempts = (entry.attempts || 0) + 1;
-        return apiAttempt(entry.path, 'POST', entry.body, 0,
-          {retries: 0, timeoutMs: 60000, __dnQueueReplay: true}).then(function(){
+        /* OFF-03: replay through api(), never apiAttempt directly.
+           api() is the session gate: after the auth merge it
+           refreshes a 10-min access token on 401 and retries once
+           (opts, incl. __dnQueueReplay, are copied through both
+           retry paths, so a replay can never re-queue itself), and
+           it is where step-up is decided. __dnQueueReplay tells
+           that gate this is a BACKGROUND replay: it must not pop a
+           step-up password prompt — a STEP_UP_REQUIRED answer
+           holds the entry below instead. apiAttempt fallback only
+           for vm harnesses that stub transport without api(). */
+        var __replayOpts = {retries: 0, timeoutMs: 60000, __dnQueueReplay: true};
+        var __send = (typeof api === 'function')
+          ? api(entry.path, 'POST', entry.body, __replayOpts)
+          : apiAttempt(entry.path, 'POST', entry.body, 0, __replayOpts);
+        return __send.then(function(){
           var q = dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; });
           dnOfflineQueueSave(q);
           dnIdemClearByKey(entry.body.idempotencyKey);
@@ -1772,12 +1785,28 @@ function dnOfflineQueueSync(force){
           try{ if(typeof render === 'function') render(); }catch(e2){}
         }, function(err){
           if(err && err.status === 401){
-            /* Revoked/suspended (0168760 tokens do not expire: 401 is
-               tokenVersion/status). Purge so it cannot execute stale
-               after a later re-login. AUTH-MERGE NOTE: with short-
-               lived access tokens, replay must refresh first and only
-               a post-refresh 401 is terminal. */
+            /* Terminal 401 only: replay went through api(), so with
+               short-lived access tokens the refresh+retry already
+               happened inside the gate and this 401 means revoked/
+               suspended (pre-auth: tokenVersion/status). Purge so
+               it cannot execute stale after a later re-login. */
             dnOfflineQueueSave(dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; }));
+            return;
+          }
+          if(err && err.status === 403 && /STEP_UP_REQUIRED/.test(String(err.message || ''))){
+            /* OFF-03 step-up hold: the op needs a fresh password
+               proof the background queue must never collect or
+               auto-satisfy. Keep it PENDING (not failed) with
+               backoff; it replays after the user next satisfies
+               step-up in the foreground. */
+            var qs = dnOfflineQueueLoad();
+            qs.forEach(function(e){
+              if(e.id !== entry.id) return;
+              e.attempts = entry.attempts;
+              e.lastError = 'step-up-required';
+              e.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
+            });
+            dnOfflineQueueSave(qs);
             return;
           }
           var q = dnOfflineQueueLoad();

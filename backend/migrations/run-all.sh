@@ -86,6 +86,7 @@ FILES=(
   audit-auth-pending-credential.sql
   phase2-track-c-data-finance.sql
   offline-logout-nonce.sql
+  offline-logout-nonce-registry.sql
 )
 
 CONVERGENT=(

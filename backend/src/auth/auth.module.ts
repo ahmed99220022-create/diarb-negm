@@ -17,7 +17,7 @@ import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } 
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
-import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, LogoutNonce } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -217,6 +217,10 @@ export class AuthService {
     private mailer: MailerService,
     // فكرة 1: في الآخر عشان mocks الاختبارات الموضعية ما تتكسرش.
     @Optional() @InjectRepository(VendorTeamMember) private teamMembers?: Repository<VendorTeamMember>,
+    // OFF-02 registry, last + optional for the same mock reason.
+    // Absent (old unit mocks) = pre-registry behaviour: mint writes
+    // only the legacy users.logoutNonceHash slot.
+    @Optional() @InjectRepository(LogoutNonce) private logoutNonces?: Repository<LogoutNonce>,
   ) {}
 
   /** Resolve the session binding for a user: employee record, owned
@@ -328,10 +332,28 @@ export class AuthService {
       // unverifiable nonce, log loudly with a greppable tag, and the
       // client warns at logout that offline revocation may not
       // complete (dnBeginPendingLogout returns false).
+      // OFF-02: the registry row is authoritative — one row per
+      // mint, so a second device's sign-in cannot invalidate this
+      // session's offline logout (the single users slot did). The
+      // legacy slot is still written best-effort for the
+      // pre-registry fallback in logoutPending. `lo` is issued only
+      // when the registry row landed: the guard rejects an lo token
+      // with no live row, so issuing one anyway would 401 the fresh
+      // session. No registry repo (old mocks) = legacy slot decides.
       let persisted = false;
       for (let attempt = 0; attempt < 2 && !persisted; attempt++) {
         try {
-          await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
+          if (this.logoutNonces) {
+            await this.logoutNonces.save(this.logoutNonces.create({
+              userId: u.id,
+              nonceHash: hashLogoutNonce(lo),
+              tokenVersion: u.tokenVersion ?? 0,
+              revokedAt: null,
+            }));
+          }
+          try {
+            await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
+          } catch { if (this.logoutNonces) { /* registry landed; slot is legacy-only */ } else throw new Error('legacy slot persist failed'); }
           persisted = true;
         } catch (e) {
           if (attempt === 1) {
@@ -1104,16 +1126,25 @@ export class AuthService {
       // Pre-migration DB (column missing): revocation must still land.
       await this.users.increment({ id: userId }, 'tokenVersion', 1);
     }
+    // OFF-02: online logout stays all-device (tokenVersion bump
+    // above); stamp every live registry row too so no row outlives
+    // the sessions it could revoke. Best-effort — the tv bump alone
+    // already rejects every outstanding token.
+    try {
+      await this.logoutNonces?.update(
+        { userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+    } catch { /* pre-migration DB: tv bump already landed */ }
     return { loggedOut: true };
   }
 
   /** Team B (offline logout) — complete a logout that happened
    *  offline. Unauthenticated by design: the nonce is the proof, and
-   *  it authorises ONLY revocation. Wrong/expired/superseded nonce
-   *  (a newer sign-in overwrote the hash) is a silent
-   *  {loggedOut:false} — no account-existence oracle, no error the
-   *  client would retry forever. Replay after success is a no-op
-   *  because logout() cleared the hash. */
+   *  it authorises ONLY revocation. Wrong/replayed nonce is a
+   *  silent {loggedOut:false} — no account-existence oracle, no
+   *  error the client would retry forever. OFF-02: completion
+   *  revokes exactly that session's registry row; a newer sign-in
+   *  on another device neither invalidates it nor is revoked by
+   *  it. */
   async logoutPending(userId: unknown, nonce: unknown) {
     if (typeof userId !== 'string' || !UUID_RE.test(userId)) {
       return { loggedOut: false };
@@ -1121,13 +1152,27 @@ export class AuthService {
     if (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 256) {
       return { loggedOut: false };
     }
-    // Conditional atomic update: verify-and-revoke in one statement.
-    // The previous findOne-verify-then-logout sequence raced a
-    // concurrent sign-in: verify against the old hash, then bump
-    // tokenVersion AFTER the new token was minted, revoking the
-    // fresh session (and clearing its nonce). Here a sign-in that
-    // overwrote the hash makes affected=0 and nothing is revoked;
-    // concurrent replays likewise affect at most one row once.
+    // OFF-02 registry first: conditionally stamp exactly this
+    // session's row (one atomic UPDATE … WHERE userId AND nonceHash
+    // AND revokedAt IS NULL). No tokenVersion bump — the user's
+    // other devices stay signed in, and a second device's sign-in
+    // cannot invalidate this completion. Replay/wrong nonce affect
+    // 0 rows. The guard's lo-row check is what then rejects the
+    // copied token.
+    if (this.logoutNonces) {
+      try {
+        const res = await this.logoutNonces.update(
+          { userId, nonceHash: hashLogoutNonce(nonce), revokedAt: IsNull() },
+          { revokedAt: new Date() });
+        if ((res.affected ?? 0) > 0) return { loggedOut: true };
+      } catch { /* pre-migration DB: fall through to the legacy slot */ }
+    }
+    // Legacy fallback (pre-registry token): conditional atomic
+    // update on the single users slot. Verify-and-revoke in one
+    // statement — the previous findOne-verify-then-logout sequence
+    // raced a concurrent sign-in and could revoke the fresh
+    // session. This path still bumps tokenVersion (all devices):
+    // a legacy nonce has no per-session row to stamp.
     try {
       const res = await this.users.createQueryBuilder().update(User)
         .set({ tokenVersion: () => '"tokenVersion" + 1', logoutNonceHash: null })
@@ -1526,7 +1571,7 @@ export class AuthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, LogoutNonce]),
     MailModule,
     PushModule,
     JwtModule.registerAsync({      global: true,

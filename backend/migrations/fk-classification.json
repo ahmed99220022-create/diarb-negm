@@ -12,7 +12,7 @@
   "C-varchar-convert-first": 101,
   "A-existing-fk": 5,
   "E-actor": 37,
-  "B-uuid-ready": 17
+  "B-uuid-ready": 18
  },
  "columns": [
   {
@@ -1734,6 +1734,16 @@
    "uuidTyped": false,
    "deletePolicy": "SET NULL",
    "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "logout_nonces",
+   "column": "userId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "OFF-02 per-session revocation registry; row is meaningless once the user is gone (guard user lookup fails first); NOT VALID FK after orphan scan"
   }
  ]
 }

@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (489 routes; +1 finance-audit reject-cash, −2 Team L dead login-OTP pair)', () => {
-    expect(inv.summary.total).toBe(489);
+  it('pins the total surface (490 routes; +1 finance-audit reject-cash, −2 Team L dead login-OTP pair, +1 offline POST /auth/logout-pending)', () => {
+    expect(inv.summary.total).toBe(490);
     expect(inv.summary.byMethod).toEqual({
-      POST: 191, GET: 190, PATCH: 57, DELETE: 50, PUT: 1,
+      POST: 192, GET: 190, PATCH: 57, DELETE: 50, PUT: 1,
     });
     expect(inv.summary.controllers).toBe(62);
     expect(inv.summary.duplicates).toEqual([]);
@@ -38,7 +38,7 @@ describe('api-governance: route inventory', () => {
   });
 
   it('auth classification: no permissions-only or custom-guard surprises', () => {
-    expect(inv.summary.byAuth).toEqual({ required: 439, public: 36, optional: 14 });
+    expect(inv.summary.byAuth).toEqual({ required: 439, public: 37, optional: 14 });
     expect(inv.summary.withPermissions).toBe(330);
   });
 
@@ -46,14 +46,18 @@ describe('api-governance: route inventory', () => {
     const list = (auth: string) =>
       inv.routes.filter((r) => r.auth === auth)
         .map((r) => `${r.method} ${r.path}`).sort();
-    // NOTE: /auth/_test/last-code, /uploads/private/… and the WhatsApp
+    // NOTE: POST /auth/logout-pending is public by design (offline
+    // logout completion: the 256-bit nonce is the proof, it
+    // authorises ONLY revocation, and it sits in the auth-sensitive
+    // rate-limit set — OFF-12). /auth/_test/last-code,
+    // /uploads/private/… and the WhatsApp
     // webhook are public at the guard layer and gate inside the service
     // (env flag / signed path / verify token) — allowlisted as-is; any
     // change to that gating must update this list deliberately.
     expect(list('public')).toEqual([
       'GET /', 'POST /ads/:id/click', 'POST /ads/:id/impression',
       'GET /ads/areas', 'GET /ads/packages', 'GET /ads/types',
-      'GET /auth/_test/last-code', 'POST /auth/login', 'POST /auth/login-email',
+      'GET /auth/_test/last-code', 'POST /auth/login', 'POST /auth/login-email', 'POST /auth/logout-pending',
       'POST /auth/register',
       'POST /auth/register-email', 'POST /auth/resend-code',
       'POST /auth/resend-phone-code', 'POST /auth/verify-email',
@@ -82,7 +86,7 @@ describe('api-governance: route inventory', () => {
     // 137 since audit-api-edge: WhatsApp webhook POST declares
     // @Req (raw body + signature header) beside its @Body.
     expect(inv.summary.withBodyDto).toBe(136);
-    expect(inv.summary.withInlineBody).toBe(53);
+    expect(inv.summary.withInlineBody).toBe(54); // +1 logout-pending inline body
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
@@ -90,7 +94,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(489);
+    expect(ops).toBe(490);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

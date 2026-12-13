@@ -8,15 +8,20 @@
 // stayed valid until expiry.
 //
 // Fix: every non-impersonation JWT carries a random `lo` claim; the
-// server stores only sha256(lo) on the user row (logoutNonceHash).
-// At logout the client persists {sub, lo} — a value that authorises
-// ONLY revocation, never API access — and retries
+// server stores only sha256(lo). OFF-02: storage is a per-session
+// registry (logout_nonces, one row per mint) — the original single
+// users.logoutNonceHash slot let a second device's sign-in
+// overwrite the first device's hash, so its offline logout could
+// never complete. At logout the client persists {sub, lo} — a value
+// that authorises ONLY revocation, never API access — and retries
 // POST /auth/logout-pending {userId, nonce} on reconnect/boot. The
-// server verifies the hash (timing-safe), bumps tokenVersion and
-// clears the hash, so replay is a no-op. A newer sign-in overwrites
-// the hash, which supersedes any stale pending logout. Impersonation
-// tokens never carry `lo` (ending impersonation must not revoke the
-// employee's real session; the guard already blocks imp logout).
+// server conditionally stamps revokedAt on exactly that session's
+// row (no tokenVersion bump: other devices stay signed in); the
+// guards reject a token whose lo row is revoked/missing, and
+// replay is a no-op. The legacy users slot remains as a fallback
+// for pre-registry tokens. Impersonation tokens never carry `lo`
+// (ending impersonation must not revoke the employee's real
+// session; the guard already blocks imp logout).
 import * as crypto from 'crypto';
 
 export function makeLogoutNonce(): string {

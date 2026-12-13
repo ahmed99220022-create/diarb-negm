@@ -11,7 +11,8 @@ import { JwtService } from '@nestjs/jwt';
 import { createParamDecorator } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { Role } from './entities';
-import { User, Employee } from './entities';
+import { User, Employee, LogoutNonce } from './entities';
+import { hashLogoutNonce } from './auth/logout-nonce';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -30,6 +31,13 @@ export interface JwtPayload {
    *  موسومة وقصيرة العمر (30 دقيقة)، والحارس يمنعها من إجراءات
    *  الحساب الحساسة. impBy = معرّف المالك المنتحِل. */
   imp?: boolean; impBy?: string;
+  /** OFF-02 — per-session revocation nonce. When present, the guard
+   *  requires a live logout_nonces row for its hash (one row per
+   *  mint); a revoked/missing row is a 401, so completing an offline
+   *  logout kills exactly that device's token. Absent on legacy and
+   *  impersonation tokens, which keep the pre-registry behaviour
+   *  (OFF-18 rollout tail). */
+  lo?: string;
 }
 export interface AuthedUser extends JwtPayload { id: string }
 
@@ -64,6 +72,17 @@ const AUTH_ALLOWLIST = [
   { method: 'GET', path: '/auth/me' },
   { method: 'GET', path: '/auth/permissions' },
 ];
+
+/** OFF-02 — is this token's per-session nonce row still live?
+ *  Shared by the strict and optional guards so a revoked session
+ *  cannot read member data through a public/optional endpoint. */
+async function loSessionLive(ds: DataSource, payload: JwtPayload): Promise<boolean> {
+  const row = await ds.getRepository(LogoutNonce).findOne({
+    where: { nonceHash: hashLogoutNonce(String(payload.lo)) },
+    select: { id: true, userId: true, revokedAt: true },
+  });
+  return !!row && row.userId === payload.sub && !row.revokedAt;
+}
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -120,6 +139,16 @@ export class JwtAuthGuard implements CanActivate {
     // their next logout (0 != 1 after the bump). This is the same DB
     // lookup the guard already does on every request — no extra query.
     if ((payload.tv ?? 0) !== (u.tokenVersion ?? 0)) {
+      throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    }
+    // OFF-02 — per-session revocation: an `lo` token is only as live
+    // as its registry row. Completing an offline logout stamps
+    // revokedAt on that row alone (no tokenVersion bump), so this
+    // check is what rejects the copied token after reconnect while
+    // the user's other devices stay signed in. One indexed lookup
+    // by unique hash, only for lo tokens. A missing table/row fails
+    // closed (migration-before-code is the documented rollout).
+    if (payload.lo && !(await loSessionLive(ds, payload))) {
       throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     }
     // Unified login: the employees row NO LONGER gates the session.
@@ -200,6 +229,7 @@ export class OptionalJwtGuard implements CanActivate {
         });
         if (u && u.status === 'active'
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
+          && (!payload.lo || (await loSessionLive(ds, payload)))
           && !u.mustChangePassword) {
           let vouched = u.role === 'admin' || u.emailVerified || u.phoneVerified;
           if (!vouched) {
