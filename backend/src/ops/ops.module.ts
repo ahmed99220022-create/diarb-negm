@@ -29,7 +29,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
-import { normalizeReceiptRef } from '../receipt-antifraud';
+import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import type { EntityManager } from 'typeorm';
@@ -1599,6 +1599,9 @@ export class OpsService {
       }
       if (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim()) {
         throw new BadRequestException('الإعلان المدفوع محتاج رقم إيصال وطريقة دفع');
+      }
+      if (!isValidReceiptRef(dto.receiptNumber)) {
+        throw new BadRequestException(RECEIPT_REF_INVALID_AR);
       }
       {
         const allowed = ['cash', 'wallet', 'instapay', 'bank', 'bank_transfer', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'cash_on_site'];

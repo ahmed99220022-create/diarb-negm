@@ -29,7 +29,7 @@ import {
 } from '../commission-freeze';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
-import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
+import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
@@ -6620,7 +6620,7 @@ export class PeopleService {
    *  https? ≤ 2048 حرف، بصمة SHA-256، والصورة الحية لا تثبت دفعتين
    *  (داخل المستحقات أو عبر جدول إيصالات العملاء). إخفاق الجلب
    *  fail-open (null + audit) حتى لا يمنع دفعًا حقيقيًا. */
-  private async checkDuesReceiptPhotoHash(photoUrl: string, vendorId: string, submittedBy: string): Promise<string | null> {
+  private async checkDuesReceiptPhotoHash(photoUrl: string, vendorId: string, submittedBy: string, hasValidNumber = false): Promise<string | null> {
     if (!photoUrl) return null;
     if (!/^https?:\/\/.+/i.test(photoUrl) || photoUrl.length > 2048) {
       throw new BadRequestException('رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل');
@@ -6637,7 +6637,20 @@ export class PeopleService {
       })).catch(() => undefined);
       return null;
     }
-    if (!bytes) return null;
+    if (!bytes) {
+      // Finance audit #3: this branch was silent (fetch returns null,
+      // never throws). Audit it, and fail closed when the photo is
+      // the ONLY evidence (no valid receipt number).
+      const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
+      await this.audit.save(this.audit.create({
+        actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
+        resourceId: vendorId, details: { photoHost: host },
+      })).catch(() => undefined);
+      if (!hasValidNumber) {
+        throw new BadRequestException('صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل');
+      }
+      return null;
+    }
     const hash = sha256Hex(bytes);
     const liveSame = await this.subReceipts.find({ where: { receiptPhotoHash: hash } });
     if (liveSame.some((r) => r.status !== 'rejected')) {
@@ -6754,6 +6767,9 @@ export class PeopleService {
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
     if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptPending);
     // النموذج المتدحرج (أحمد 2026-12-09): لا حارس «الشهر الحالي
@@ -6767,7 +6783,7 @@ export class PeopleService {
     // (same method, normalised; rejected frees it for the same
     // submitter only; cross-table check against customer receipts).
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
-    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
+    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id, !!receiptNumber) : null;
     const subRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
           method, receiptNumber, ownerId: user.id, kind: 'subscription', recordId: vendorId,
@@ -6840,11 +6856,14 @@ export class PeopleService {
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
     if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.commissionReceiptPending);
     // S4 — same uniqueness rule as the subscription path.
     if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
-    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
+    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id, !!receiptNumber) : null;
     const commRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
           method, receiptNumber, ownerId: user.id, kind: 'commission', recordId: vendorId,

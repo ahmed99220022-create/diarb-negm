@@ -38,7 +38,7 @@ import {
   normalizeOutingsSubtype, OUTINGS_SUBTYPE_MAX_LEN,
 } from '../entities';
 import {
-  normalizeReceiptRef, extractReceiptPayee, checkReceiptSenderName, namesMatch, sha256Hex,
+  normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, extractReceiptPayee, checkReceiptSenderName, namesMatch, sha256Hex,
   fetchReceiptPhotoBytes, escalationDeadline, isReceiptEscalated,
   RECEIPT_ESCALATION_HOURS, FAKE_RECEIPT_FLAG_STRIKES, FAKE_RECEIPT_LOCK_STRIKES,
   VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
@@ -3851,6 +3851,12 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
+    // Finance audit #8: nobody confirms their OWN receipt (a team
+    // member ordering from his vendor and confirming his fake
+    // receipt). Platform admin deciding is the dispute path, exempt.
+    if (actorKind !== 'admin' && o.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
+    }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
     if (actorKind !== 'admin') await this.people.assertVendorActivated(v.id);
@@ -5136,6 +5142,11 @@ export class CommerceService {
     if (receiptNumber && receiptNumber.length > 64) {
       throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا)');
     }
+    // Finance audit #2: '---' / short refs normalised to null and
+    // skipped all dedup — a supplied number must be a real reference.
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     // S4b — client-side OCR text (tesseract.js in the pay modal):
     // the raw text the browser read off the receipt photo (capped at
     // 4 KB — it is evidence for the payee check only, never trusted
@@ -5290,6 +5301,7 @@ export class CommerceService {
     recordId: string,
     photoUrl: string | null,
     customerId: string,
+    hasValidNumber = false,
   ): Promise<string | null> {
     if (!photoUrl) return null;
     const bytes = await fetchReceiptPhotoBytes(photoUrl);
@@ -5301,6 +5313,13 @@ export class CommerceService {
         actorId: customerId, action: 'receipt.photo_unfetchable', resourceType: 'payment_receipt',
         resourceId: recordId, details: { kind, host },
       })).catch(() => undefined);
+      // Finance audit #3 fail-closed: a dead photo URL with NO valid
+      // receipt number is no evidence at all (one 404 link proved
+      // every order). With a valid number the number dedup applies
+      // and the vendor still reviews manually.
+      if (!hasValidNumber) {
+        throw new BadRequestException('صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل');
+      }
       return null;
     }
     const hash = sha256Hex(bytes);
@@ -5572,7 +5591,7 @@ export class CommerceService {
     // S4 — the receipt IMAGE must not already prove another live
     // payment (any method). Fail-open: a NULL hash (photo unfetchable)
     // skips the check, never blocks the customer.
-    const receiptPhotoHash = await this.checkReceiptPhotoHashFree('order', o.id, input.receiptPhotoUrl, user.id);
+    const receiptPhotoHash = await this.checkReceiptPhotoHashFree('order', o.id, input.receiptPhotoUrl, user.id, !!input.receiptNumber);
     // S4b — payee check (warning only): OCR recipient name/number
     // vs the vendor's registered details for this method.
     const payee = orderVendor
@@ -5902,7 +5921,7 @@ export class CommerceService {
     if (input.receiptNumber) {
       ({ crossMethod: bkCrossMethodDuplicate } = await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber, input.method, user.id));
     }
-    const bkReceiptPhotoHash = await this.checkReceiptPhotoHashFree('booking', bk.id, input.receiptPhotoUrl, user.id);
+    const bkReceiptPhotoHash = await this.checkReceiptPhotoHashFree('booking', bk.id, input.receiptPhotoUrl, user.id, !!input.receiptNumber);
     const bkPayee = bkVendor
       ? await this.checkReceiptPayee(bkVendor, input.method, input)
       : { mismatch: false, detail: null, nameMissing: false };
@@ -6014,6 +6033,9 @@ export class CommerceService {
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
+    }
+    if (actorKind !== 'admin' && o.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
     }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
@@ -6254,6 +6276,9 @@ export class CommerceService {
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
+    }
+    if (actorKind !== 'admin' && b.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
     }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
@@ -6848,6 +6873,13 @@ export class CommerceService {
    *  dispute with the receipt as the vendor left it. Either way the
    *  ticket closes and an audit row records the verdict. */
   async resolveReceiptDispute(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
+    // Finance audit #6: serialise per ticket (+record below via CAS
+    // ticket claim) — two concurrent 'upheld' resolutions each added
+    // the receipt amount to the booking's paid total.
+    return runReceiptSerialized([`receipt-dispute:${ticketId}`],
+      () => this.resolveReceiptDisputeLocked(ticketId, user, upheld, note));
+  }
+  private async resolveReceiptDisputeLocked(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
     // Owner-only: a vendor must never resolve a dispute about his
     // own receipts.
     const caller = await this.users.findOne({ where: { id: user.id } });
@@ -6864,6 +6896,13 @@ export class CommerceService {
         : { kind: 'booking' as const, bookingId: ticket.bookingId },
       order: { createdAt: 'DESC' },
     });
+    // CAS claim: exactly one resolver flips the ticket out of its
+    // open status; a concurrent loser 409s BEFORE any money moves.
+    const ticketClaim = await this.tickets.update(
+      { id: ticket.id, status: ticket.status },
+      { status: 'resolved', resolvedAt: new Date() } as never);
+    if (!ticketClaim.affected) throw new ConflictException('الاعتراض ده اتقفل قبل كده.');
+    try {
     if (upheld && receipt) {
       // The customer was right: confirm the payment. When the vendor
       // had rejected this receipt, the rejection was wrongful.
@@ -6904,7 +6943,12 @@ export class CommerceService {
       }
       if (wasRejected) await this.recordWrongfulRejectStrike(receipt.vendorId, receipt, user.id);
     }
-    await this.tickets.update({ id: ticket.id }, { status: 'resolved', resolvedAt: new Date() } as never);
+    } catch (e) {
+      // Money step failed after the claim: reopen so the owner can retry.
+      await this.tickets.update({ id: ticket.id, status: 'resolved' as never },
+        { status: ticket.status, resolvedAt: null } as never).catch(() => undefined);
+      throw e;
+    }
     await this.audit.save(this.audit.create({
       actorId: user.id, action: upheld ? 'receipt.dispute_upheld' : 'receipt.dispute_rejected', resourceType: 'payment_receipt',
       resourceId: receipt?.id ?? ticket.id, details: { ticketId: ticket.id, ticketNumber: ticket.ticketNumber, upheld, note: note ?? null },
@@ -8373,6 +8417,9 @@ export class CommerceService {
     if (!receiptNumber && !proofImageUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإثبات إجباري — أرفق واحدًا على الأقل');
     }
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     // S4 — نفس الوسيلة الأصلية: لو الاسترداد مثبّت على وسيلة دفع
     // أصلية، التاجر يدفع عليها هي؛ بلا وسيلة أصلية (كاش أصلًا) أي
     // وسيلة من الأربع مقبولة.
@@ -8393,6 +8440,9 @@ export class CommerceService {
     }
     // S4 — صورة الإثبات لا تتكرر (SHA-256)؛ الجلب يفشل مفتوحًا.
     const photoSha = proofImageUrl ? await this.payoutProofPhotoHash(proofImageUrl, user.id, r) : null;
+    if (proofImageUrl && !photoSha && !receiptNumber) {
+      throw new BadRequestException('صورة الإثبات مش بتفتح — ارفعها تاني أو اكتب رقم التحويل');
+    }
     if (photoSha) {
       const others = await this.refunds.find({ where: { proofImageSha: photoSha } });
       if (others.some((x) => x.id !== r.id)) {
@@ -11830,8 +11880,8 @@ export class CommerceService {
       throw new BadRequestException('الحجز ده مش بانتظار الدفع دلوقتي — راجع حالة الحجز.');
     }
     const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
-    if (!receiptNumber || receiptNumber.length > 64) {
-      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا) — اكتب رقم إيصال التحويل.');
+    if (!receiptNumber || receiptNumber.length > 64 || !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
     }
     const mpExpected = mpStaged.expected;
     let declaredAmount = mpExpected;
@@ -11920,6 +11970,9 @@ export class CommerceService {
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
+    }
+    if (actorKind !== 'admin' && b.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
     }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
