@@ -7,7 +7,7 @@ import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException 
 import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
-import { resolveSynchronize } from './db-config';
+import { resolveSynchronize, resolveDbSsl } from './db-config';
 import { isProductionLike } from './prod-env';
 import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
@@ -115,10 +115,7 @@ export class HealthController {
       // Hosted Postgres (e.g. Supabase): set DATABASE_URL (full URI, SSL on).
       // Local dev: DB_HOST/DB_PORT/DB_USER/DB_PASSWORD/DB_NAME as before.
       ...(process.env.DATABASE_URL
-        ? {
-            url: process.env.DATABASE_URL,
-            ssl: { rejectUnauthorized: false },
-          }
+        ? { url: process.env.DATABASE_URL }
         : {
             host: process.env.DB_HOST ?? 'localhost',
             port: Number(process.env.DB_PORT ?? 5432),
@@ -126,6 +123,9 @@ export class HealthController {
             password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
             database: process.env.DB_NAME ?? 'diarbnegm',
           }),
+      // TLS verification is never disabled for a remote DB
+      // (resolveDbSsl, db-config.ts); localhost stays plain.
+      ...(resolveDbSsl() ? { ssl: resolveDbSsl() } : {}),
       entities: ALL_ENTITIES,
       synchronize: resolveSynchronize(), // db-config.ts — prod defaults OFF, migrations own schema
       // Fix round 6, I8 — the Supabase pooler round-trip dominates every

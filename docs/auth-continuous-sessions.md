@@ -135,3 +135,30 @@ Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 18 t
   rotate via A, replay after leeway via B, assert central revoke;
   measure guard DB cost. Shared lockout counter (DB/Redis) is a
   pre-multi-instance follow-up.
+
+## Session proof + TLS verification (auth remediation team 3, local)
+
+`backend/src/auth/session-proof.spec.ts` (11 tests) proves over two
+separate service/guard instances sharing repositories: 10-min access,
+rotation + reuse-after-leeway central revoke, concurrent cross-instance
+refresh race (1 rotation + capped grace, no central revoke), revoke-one
+and revoke-all killing **unexpired** access on the other instance,
+password-change invalidation, real `AdminService.setUserStatus`
+disable invalidation (re-activation does not resurrect), mobile channel
+binding, secure-storage contract (web persists no token in JS storage;
+mobile = Keychain/Keystore), and retention pruning incl. refresh rows
+of pruned sessions.
+
+TLS defect fixed: DB connections previously disabled certificate
+verification (`ssl` with verification off in the TypeORM pool, three
+pre-boot raw pg clients, and `tools/schema-drift.js`; the scheduler
+leader-lock had no ssl option at all). `resolveDbSsl`
+(`backend/src/db-config.ts`) now always verifies for a remote DB host
+(localhost stays plain for dev/throwaway PG), and production boot
+refuses `NODE_TLS_REJECT_UNAUTHORIZED=0` / weak `sslmode` in DB URLs.
+**Deploy note:** if the provider's DB certificate is not publicly
+chained (Supabase offers a downloadable CA cert), set
+`DATABASE_SSL_CA` to that CA PEM before deploying or the verified
+connection will fail closed. Live TLS handshake against the real
+pooler is NOT TESTED locally. No absolute-cap duration was set or
+changed by this team.

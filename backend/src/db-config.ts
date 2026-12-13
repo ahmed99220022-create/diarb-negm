@@ -39,6 +39,48 @@ export interface SynchronizeEnv {
 export { isProductionLike } from './prod-env';
 import { isProductionLike } from './prod-env';
 
+export interface DbSslEnv {
+  DATABASE_URL?: string;
+  DB_HOST?: string;
+  DATABASE_SSL_CA?: string;
+  [key: string]: string | undefined;
+}
+
+const LOCAL_DB_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/** DB TLS (auth remediation team 3): certificate verification is
+ *  NEVER disabled. Every remote-Postgres connection (TypeORM pool,
+ *  pre-boot raw pg clients, scheduler leader-lock) used to pass
+ *  ssl with certificate verification off — encrypted but
+ *  unauthenticated, so a MITM on the Railway->pooler path could
+ *  impersonate the database and harvest credentials/session hashes.
+ *  Now: a remote host always gets `rejectUnauthorized: true`
+ *  (explicit ssl object also overrides any weaker sslmode in the
+ *  URL — verified against pg/pg-connection-string). Providers with
+ *  a private CA (e.g. Supabase's downloadable CA cert) are supported
+ *  via DATABASE_SSL_CA (PEM; literal \n escapes accepted) — set it
+ *  before deploying if the provider cert is not publicly chained.
+ *  Localhost stays plain (local dev / throwaway PG has no TLS).
+ *  `urlOverride` lets the leader-lock resolve TLS for its own
+ *  SCHEDULER_LOCK_DATABASE_URL instead of DATABASE_URL. */
+export function resolveDbSsl(
+  env: DbSslEnv = process.env,
+  urlOverride?: string,
+): { rejectUnauthorized: true; ca?: string } | undefined {
+  let host = '';
+  const url = (urlOverride ?? env.DATABASE_URL ?? '').trim();
+  if (url) {
+    try { host = new URL(url).hostname.toLowerCase(); } catch { host = ''; }
+  } else if (!urlOverride) {
+    host = (env.DB_HOST ?? '').trim().toLowerCase();
+  }
+  if (!host || LOCAL_DB_HOSTS.has(host)) return undefined;
+  const ca = (env.DATABASE_SSL_CA ?? '').trim();
+  return ca
+    ? { rejectUnauthorized: true, ca: ca.replace(/\\n/g, '\n') }
+    : { rejectUnauthorized: true };
+}
+
 export function resolveSynchronize(env: SynchronizeEnv = process.env): boolean {
   const raw = env.DB_SYNCHRONIZE?.trim().toLowerCase();
   if (raw === 'false') return false;

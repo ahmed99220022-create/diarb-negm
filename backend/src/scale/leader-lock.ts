@@ -13,6 +13,7 @@
 // then takes the same advisory lock on its own pg Client for the
 // run's duration. Unset = today's behaviour, byte for byte.
 import { Client } from 'pg';
+import { resolveDbSsl } from '../db-config';
 
 export interface LeaderLockResult<T> {
   acquired: boolean;
@@ -28,8 +29,14 @@ export interface LockClient {
 
 export type LockClientFactory = (url: string) => LockClient;
 
-const defaultFactory: LockClientFactory = (url) =>
-  new Client({ connectionString: url, statement_timeout: 10000 }) as unknown as LockClient;
+const defaultFactory: LockClientFactory = (url) => {
+  // TLS verification never disabled for a remote DB (db-config.ts);
+  // this dedicated connection previously had no ssl option at all.
+  const ssl = resolveDbSsl(process.env, url);
+  return new Client({
+    connectionString: url, statement_timeout: 10000, ...(ssl ? { ssl } : {}),
+  }) as unknown as LockClient;
+};
 
 /** Run fn iff this process wins the named advisory lock on the
  *  dedicated connection. Fail-closed: any lock error means fn
