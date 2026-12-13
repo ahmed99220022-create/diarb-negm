@@ -1,0 +1,88 @@
+{
+ "generatedBy": "backend/migrations/evidence/run-evidence.sh",
+ "baseCommit": "40d30f2a2618a623a2598ca939510f5615c70a4d",
+ "postgres": "PostgreSQL 16.4 on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, 64-bit",
+ "A_fresh_empty_chain_drift": {
+  "runAllExit": 0,
+  "driftExit": 0,
+  "rerunExit": 0,
+  "driftAfterRerunExit": 0,
+  "driftLog": [
+   "[schema-drift] 78 expected hardening object(s) present (synchronize would drop them; migrations own them)",
+   "[schema-drift] OK: database schema matches entity metadata (0 drift statements)"
+  ]
+ },
+ "B_production_shaped_restore_chain_drift": {
+  "restoreExit": 0,
+  "driftPreChainExit": 1,
+  "runAllExit": 0,
+  "driftExit": 0,
+  "rerunExit": 0,
+  "driftAfterRerunExit": 0,
+  "representativeRowsCouponsCommissionVendorRecurringBackups": "1|1|11111111-1111-4111-8111-111111111111|1|1",
+  "driftLog": [
+   "[schema-drift] 78 expected hardening object(s) present (synchronize would drop them; migrations own them)",
+   "[schema-drift] OK: database schema matches entity metadata (0 drift statements)"
+  ]
+ },
+ "C_sql_created_tables_with_rows": {
+  "setupExit": 0,
+  "migrationExit": 0,
+  "hardeningExit": 0,
+  "driftExit": 0,
+  "preservedValuesCommissionVendorRecurringUserDraftOrderDiarb10": "11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222|33333333-3333-4333-8333-333333333333|1",
+  "convertedColumnTypes": "commission_statements.vendorId=varchar,recurring_orders.userId=varchar,recurring_orders.vendorId=varchar,recurring_order_drafts.recurringOrderId=varchar,recurring_order_drafts.userId=varchar,recurring_order_drafts.vendorId=varchar"
+ },
+ "comparison_A_vs_B": {
+  "indexes": {
+   "onlyA": [],
+   "onlyB": []
+  },
+  "constraints": {
+   "onlyA": [],
+   "onlyB": []
+  },
+  "columns": {
+   "onlyA": [],
+   "onlyB": []
+  },
+  "rls": {
+   "onlyA": [],
+   "onlyB": []
+  },
+  "grants": {
+   "onlyA": [],
+   "onlyB": []
+  },
+  "policies": {
+   "onlyA": [],
+   "onlyB": []
+  }
+ },
+ "counts": {
+  "indexes": {
+   "A": 278,
+   "B": 278
+  },
+  "constraints": {
+   "A": 166,
+   "B": 166
+  },
+  "columns": {
+   "A": 1006,
+   "B": 1006
+  },
+  "rls": {
+   "A": 82,
+   "B": 82
+  },
+  "grants": {
+   "A": 574,
+   "B": 574
+  },
+  "policies": {
+   "A": 0,
+   "B": 0
+  }
+ }
+}

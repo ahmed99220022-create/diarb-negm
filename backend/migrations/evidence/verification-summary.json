@@ -1,0 +1,21 @@
+{
+  "verifyChain": {
+    "command": "PGHOST=127.0.0.1 PGPORT=5511 PGUSER=diarbnegm bash backend/migrations/verify-chain.sh",
+    "exit": 0,
+    "passCount": 143,
+    "result": "ALL PASS"
+  },
+  "unitTests": {
+    "command": "npx jest src/audit-arch2.spec.ts src/audit-arch.spec.ts src/fk-classification.spec.ts src/rls.spec.ts src/booking-capacity.spec.ts src/coupons/coupons.spec.ts src/commission-freeze.spec.ts src/recurring/recurring.service.spec.ts src/backup/backup-math.spec.ts src/db-config.spec.ts",
+    "exit": 0,
+    "suitesPassed": 10,
+    "testsPassed": 118
+  },
+  "build": { "command": "npm run build", "exit": 0 },
+  "preFixReproduction": {
+    "emptyDbChainOnlyDriftStatements": 282,
+    "sqlCreatedTableDriftStatements": 29,
+    "groups": 8
+  },
+  "notes": "Throwaway PostgreSQL 16.4 on port 5511 (/var/tmp/pg16-drift), own data dir; no production/staging DB contacted. Production-shaped dump was synchronize-created locally from pre-fix entity metadata with representative rows + RLS."
+}

@@ -110,7 +110,7 @@ describe('migration chain completeness', () => {
     const verify = chainOf('verify-chain.sh');
     expect([...runAll].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(36); // 35 chain + 1 convergent (final-prod-gate-rls)
+    expect(runAll.length).toBe(37); // 36 chain + 1 convergent (fresh-schema-convergence)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

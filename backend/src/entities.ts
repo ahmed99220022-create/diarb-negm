@@ -4,7 +4,7 @@
 // EGP with 2 decimals (type 'decimal'), matching the spec currency EGP.
 import {
   Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn,
-  Index, Unique, ManyToOne, OneToMany, JoinColumn,
+  Index, Unique, Check, ManyToOne, OneToMany, JoinColumn,
 } from 'typeorm';
 
 /** TIMESTAMP RULE (fix round 15, R-17, 2026-11-30) — every column that
@@ -1246,7 +1246,9 @@ export class BookableResource {
 // same date at different startTimes inside one period are a conflict too —
 // that period guard lives in createBooking() (app-level, in-transaction);
 // a period cannot be expressed in this index without a generated column.
-@Index(['resourceId', 'date', 'startTime'], {
+// Named (blocker-drift): three-changes-booking-capacity.sql created
+// this same partial unique under a stale auto name; one name only now.
+@Index('IDX_bookings_field_double_booking', ['resourceId', 'date', 'startTime'], {
   unique: true,
   where: `"status" IN ('confirmed','awaiting_payment_confirmation') AND "resourceType" = 'field'`,
 })
@@ -1457,7 +1459,8 @@ export class Courier {
 @Index(['name'], { unique: true })
 // فكرة 2 (أحمد 2026-12-10): شركة واحدة لكل نشاط تاجر (NULLs متميزة
 // في Postgres فشركات المالك القديمة بلا نشاط ما تتعارضش).
-@Index(['vendorId'], { unique: true })
+// Name matches idea2-delivery-company-couriers.sql (blocker-drift).
+@Index('IDX_delivery_companies_vendorId', ['vendorId'], { unique: true })
 export class DeliveryCompany {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** فكرة 2 (أحمد 2026-12-10) — الشركة تسجّل كعميل وتطلب تكون تاجر:
@@ -2173,8 +2176,11 @@ export class VendorTeamMember {
  *  الهجرة (idea2-delivery-company-couriers.sql) وعلى الإقلاع
  *  (enforceRlsOnAllTables) زي كل الجداول. */
 @Entity('vendor_team_invitations')
-@Index(['vendorId', 'inviteeUserId', 'status'])
-@Index(['inviteeUserId', 'status'])
+// Explicit names MUST match idea2-delivery-company-couriers.sql, which
+// creates this table on a fresh DB before synchronize ever runs —
+// unnamed indexes made the SQL-created table drift (blocker-drift).
+@Index('IDX_vendor_team_invitations_vendor_invitee_status', ['vendorId', 'inviteeUserId', 'status'])
+@Index('IDX_vendor_team_invitations_invitee_status', ['inviteeUserId', 'status'])
 export class VendorTeamInvitation {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -2510,6 +2516,11 @@ export class Job {
 // backend/migrations/README.md §3.
 @Index('IDX_coupons_code_unique', ['code'], { unique: true })
 @Index('IDX_coupons_vendorId', ['vendorId'])
+// The type domain check r2-forms-coupons.sql creates on a fresh DB is
+// authoritative, not drift: declared here so synchronize keeps it
+// instead of dropping it (blocker-drift). CouponsService only ever
+// writes 'pct' | 'fixed'.
+@Check('coupons_type_check', `"type" IN ('pct', 'fixed')`)
 export class Coupon {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() code!: string;
@@ -3213,8 +3224,12 @@ export type SettlementStatus = 'review' | 'paid';
  *  بشري — بلا إيقاف تلقائي أبدًا). يُنشئه synchronize؛ وهجرة SQL
  *  هنا للتشغيل الحي (مع RLS). */
 @Entity('commission_statements')
-@Index(['vendorId'])
-@Index(['vendorId', 'period'], { unique: true })
+// Names/types MUST match commission-statements.sql (fresh-DB creator):
+// a named unique CONSTRAINT + named vendor index, vendorId varchar
+// like every other vendorId column (the SQL file's uuid was the drift;
+// fresh-schema-convergence.sql converts it, preserving values).
+@Index('idx_commission_statements_vendor', ['vendorId'])
+@Unique('uq_commission_statement_vendor_period', ['vendorId', 'period'])
 export class CommissionStatement {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -3323,10 +3338,11 @@ export class ExpenseCategory {
  *  الإلغاء يوقف المسودات الجاية فورًا (status='cancelled' يخرج
  *  الاشتراك من استعلام التوليد). */
 @Entity('recurring_orders')
-@Index(['userId'])
-@Index(['vendorId'])
-@Index(['status'])
-@Index(['nextRunAt'])
+// Explicit names MUST match recurring-orders.sql (fresh-DB creator).
+@Index('IDX_recurring_orders_userId', ['userId'])
+@Index('IDX_recurring_orders_vendorId', ['vendorId'])
+@Index('IDX_recurring_orders_status', ['status'])
+@Index('IDX_recurring_orders_nextRunAt', ['nextRunAt'])
 export class RecurringOrder {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -3386,10 +3402,11 @@ export class RecurringExpenseRule {
  *  عاديًا (confirmedOrderId)؛ الإلغاء يلغي مسودات الاشتراك المعلقة. */
 @Entity('recurring_order_drafts')
 @Index('IDX_dbh_drafts_vendor', ['vendorId'])
-@Index(['recurringOrderId'])
-@Index(['userId'])
-@Index(['status'])
-@Index(['expiresAt'])
+// Explicit names MUST match recurring-orders.sql (fresh-DB creator).
+@Index('IDX_recurring_drafts_order', ['recurringOrderId'])
+@Index('IDX_recurring_drafts_user', ['userId'])
+@Index('IDX_recurring_drafts_status', ['status'])
+@Index('IDX_recurring_drafts_expires', ['expiresAt'])
 export class RecurringOrderDraft {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() recurringOrderId!: string;
@@ -3558,8 +3575,11 @@ export class BudgetAlert {
  *  مشغّل هجرات في مسار الإقلاع). RLS تُفعَّل في الهجرة نفسها وعند
  *  الإقلاع عبر enforceRlsOnAllTables (بلا policies، بلا FORCE). */
 @Entity('platform_backups')
-@Index(['status', 'createdAt'])
-@Index(['kind', 'nightlyDateCairo'])
+// status/created name MUST match platform-backup.sql (fresh-DB
+// creator); kind/nightly is the non-unique lookup index the SQL file
+// lacked (its partial uniques UQ_platform_backups_* stay SQL-owned).
+@Index('IDX_platform_backups_status_created', ['status', 'createdAt'])
+@Index('IDX_platform_backups_kind_nightly', ['kind', 'nightlyDateCairo'])
 export class PlatformBackup {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** 'manual' | 'nightly' */

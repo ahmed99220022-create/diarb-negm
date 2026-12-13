@@ -70,6 +70,7 @@ FILES=(
   ultimate-db-courier-unique.sql
   ultimate-db-hardening-indexes.sql
   final-prod-gate-rls.sql
+  fresh-schema-convergence.sql
 )
 
 CONVERGENT=(
