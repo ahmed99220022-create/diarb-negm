@@ -161,13 +161,20 @@ describe('B2 step-up tiers — bypass negatives', () => {
       .rejects.toThrow('STEP_UP_REQUIRED');
   });
 
-  it('expired session cannot step up or satisfy step-up; no-sid step-up refused', async () => {
+  it('policy-expired session (opt-in idle) cannot step up; no-sid step-up refused', async () => {
     const w = await makeWorld();
     const r = await w.login();
-    w.sessions.rows[0].expiresAt = new Date(Date.now() - 1000);
-    await expect(w.svc.assertStepUp(w.user.id, r.sessionId)).rejects.toThrow('STEP_UP_REQUIRED');
-    await expect(w.svc.stepUp(w.user.id, r.sessionId, PW)).rejects.toThrow();
-    await expect(w.svc.stepUp(w.user.id, null, PW)).rejects.toThrow();
+    // Idle expiry exists only when explicitly configured; with it
+    // unset a past stored expiry alone must not block step-up
+    // (covered in idle-fix.spec.ts).
+    process.env.AUTH_IDLE_SESSION_DAYS_CUSTOMER = '30';
+    try {
+      w.sessions.rows[0].lastUsedAt = new Date(Date.now() - 31 * 24 * 3600 * 1000);
+      w.sessions.rows[0].expiresAt = new Date(Date.now() - 1000);
+      await expect(w.svc.assertStepUp(w.user.id, r.sessionId)).rejects.toThrow('STEP_UP_REQUIRED');
+      await expect(w.svc.stepUp(w.user.id, r.sessionId, PW)).rejects.toThrow();
+      await expect(w.svc.stepUp(w.user.id, null, PW)).rejects.toThrow();
+    } finally { delete process.env.AUTH_IDLE_SESSION_DAYS_CUSTOMER; }
   });
 
   it('future authTime does not satisfy step-up forever', () => {
@@ -249,7 +256,12 @@ describe('B4 retention pruning', () => {
       { id: 't-live', sessionId: 's-live', expiresAt: new Date(now + 30 * day) },
       { id: 't-old', sessionId: 's-expired-old', expiresAt: new Date(now - 8 * day) },
     );
-    const r = await w.svc.pruneExpiredSessions(new Date(now));
+    // Expiry pruning applies only with an opt-in idle/cap for the
+    // bucket; unset keeps idle sessions (idle-fix.spec.ts).
+    process.env.AUTH_IDLE_SESSION_DAYS_CUSTOMER = '180';
+    let r;
+    try { r = await w.svc.pruneExpiredSessions(new Date(now)); }
+    finally { delete process.env.AUTH_IDLE_SESSION_DAYS_CUSTOMER; }
     expect(r.deleted).toBe(3);
     expect(w.sessions.rows.map((s) => s.id).sort()).toEqual(['s-live', 's-revoked-recent']);
     expect(w.refreshTokens.rows.map((t) => t.id)).toEqual(['t-live']);
@@ -299,14 +311,16 @@ describe('B5 absolute session cap (unset by default, env opt-in only)', () => {
     expect(absoluteSessionCapMs('admin', { AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER: '365' } as never)).toBe(0);
   });
 
-  it('sessionExpiry: unset cap = sliding idle only even for ancient admin session; configured cap clamps then expires', () => {
+  it('sessionExpiry: unset cap+idle = no deadline even for ancient admin session; configured cap clamps then expires', () => {
     const now = Date.now();
     const created = now - 400 * DAY;
-    // Unset: admin expiry is purely the 30d idle window, never null.
+    // Unset: no 30d/180d idle, no cap — far-future sentinel.
+    expect(refreshIdleMs('admin', {} as NodeJS.ProcessEnv)).toBe(0);
+    expect(refreshIdleMs('customer', {} as NodeJS.ProcessEnv)).toBe(0);
     expect(sessionExpiry('admin', created, now, {} as NodeJS.ProcessEnv)?.getTime())
-      .toBe(now + refreshIdleMs('admin'));
+      .toBeGreaterThan(now + 3650 * DAY);
     expect(sessionExpiry('customer', created, now, {} as NodeJS.ProcessEnv)?.getTime())
-      .toBe(now + refreshIdleMs('customer'));
+      .toBeGreaterThan(now + 3650 * DAY);
     // Configured 90d admin cap: clamps inside the window, null past it.
     const env90 = { AUTH_ABSOLUTE_SESSION_DAYS_ADMIN: '90' } as never;
     expect(sessionExpiry('admin', now - 80 * DAY, now, env90)?.getTime())

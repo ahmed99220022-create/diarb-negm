@@ -9,7 +9,7 @@ kept in `localStorage`.
 | Piece | Policy |
 |---|---|
 | Access token | JWT, **10 minutes**, `typ=access`, `sid` = registry session, `tv`, `auth_time`. Web: memory only. Auto-renewed ~1 min before expiry, on visibility return, and once on a 401. |
-| Refresh token | Opaque `dnr.<sid>.<256-bit secret>`, **single-use rotation**, SHA-256 **hash-only** in `auth_refresh_tokens` (one row per generation). Sliding idle expiry: **180 days** (30 for admin), extended on every rotation — active users never re-enter a password. |
+| Refresh token | Opaque `dnr.<sid>.<256-bit secret>`, **single-use rotation**, SHA-256 **hash-only** in `auth_refresh_tokens` (one row per generation). **No idle/inactivity expiry by default for any role, admin included** (2026-12-14 decision; the former 180d/30d sliding windows are retired). Idle window and absolute cap are both opt-in env only (below); unset = session refreshes however long the device was idle. |
 | Reuse detection | Presenting an already-rotated token after a **15 s concurrent-tab leeway** = theft signal: central revoke (all sessions + `tokenVersion` bump) + security notification. Within leeway it rotates again (tab race). |
 | Device registry | `auth_sessions`: one row per device (label, client, fingerprint/IP hashes — never raw UA/IP), created/last-used/expires, risk flag. Guard checks the row **every request**, so revoke is immediate. |
 | User controls | `GET /auth/sessions`, `DELETE /auth/sessions/:id`, `POST /auth/sessions/revoke-all` (`exceptCurrent` supported, step-up required). Logout = this device; `all=true` = everywhere. |
@@ -59,7 +59,10 @@ kept in `localStorage`.
   calls `POST /auth/step-up`, and retries once. «أجهزتي المسجّلة»
   in the account screen lists/revokes devices.
 - **Session table growth** → `pruneExpiredSessions` on the 6 h
-  scheduler deletes rows expired >7 days.
+  scheduler deletes revoked rows >7 days (and expired rows only
+  for buckets with an opt-in idle/cap). With no expiry configured,
+  live sessions and their refresh generations (reuse detection)
+  are retained until revoked — growth is one row per rotation.
 
 ## Rollout (not done here — local only)
 
@@ -92,7 +95,7 @@ Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 21 t
   JS-readable body (XSS exfiltration). Channel is now bound to the
   session's client kind fixed at sign-in: web sessions only ever
   redeem/re-issue via cookie, mobile only via body; mismatch = 401.
-  Cookie `Max-Age` now matches actual session expiry (admin 30d, not 180d).
+  Cookie `Max-Age` matches actual session expiry, capped at 400 days (browser cookie-lifetime cap; re-issued on every login/refresh, so it slides).
 - **Step-up tiers:** Tier 0 ordinary; Tier 1 = password proof ≤15 min
   (`STEP_UP_TIER1_ACTIONS` in session-policy): impersonate (sid-less
   call previously SKIPPED the gate), sessions/revoke-all,
@@ -125,20 +128,35 @@ Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 21 t
   with Web Locks. Refresh rate-limit is failure-only (reserving every
   refresh 429'd concurrent tabs). Revoke landing mid-refresh wins
   (conditional session update; minted token burned).
-- **Retention/indexes:** prune deletes revoked>7d (was: lingered to
-  sliding expiry, ≤180d) + expired>7d in bounded 1000-row batches;
+- **Retention/indexes:** prune deletes revoked>7d + expired>7d in
+  bounded 1000-row batches — but expiry-based pruning applies only
+  to a role bucket with an opt-in idle/cap configured; with both
+  unset (default) idle sessions are never pruned by age;
   rotation extends used-row expiry so reuse detection lives as long
   as the session; new indexes `IDX_auth_sessions_expires/revoked`,
   `IDX_auth_refresh_expires`; `graceRedemptions` column (migration
   idempotent `ADD COLUMN IF NOT EXISTS`).
-- **Absolute session cap:** **unset/disabled by default for every
-  role, including owner/admin** (Ahmed's rule: continuous login, no
-  periodic password) — no hard-coded default; only the sliding idle
-  window (admin 30d, others 180d) applies. A cap exists only when
-  explicitly configured via env `AUTH_ABSOLUTE_SESSION_DAYS_ADMIN` /
-  `AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER` (days; unset/empty/0 = off),
-  measured from session creation. Rotation, reuse detection,
-  revocation and step-up are unaffected either way.
+- **Absolute session cap + idle window:** **both unset/disabled by
+  default for every role, including owner/admin** (Ahmed/ChatGPT
+  2026-12-14: continuous login, no periodic password, **no
+  weekly/monthly inactivity logout**) — no hard-coded default for
+  either, no 90d cap, no 30d/180d idle. Each exists only when
+  explicitly configured via env (days; unset/empty/0 = off):
+  `AUTH_ABSOLUTE_SESSION_DAYS_ADMIN` /
+  `AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER` (from session creation) and
+  `AUTH_IDLE_SESSION_DAYS_ADMIN` / `AUTH_IDLE_SESSION_DAYS_CUSTOMER`
+  (from last use, sliding on rotation). Enforcement is by policy
+  (`sessionPolicyExpired`), not the stored `expiresAt` column alone:
+  with both unset the stored value is a far-future sentinel and a
+  legacy row stored under the retired idle windows still refreshes,
+  passes the guard, lists, and is not pruned by age. Burned refresh
+  generations (password change/logout: `expiresAt <= usedAt`) stay
+  dead with no grace redemption. Rotation, reuse detection,
+  revocation, suspension and step-up are unaffected either way.
+  Browser limit: web cookie lifetime is capped by browsers
+  (~400 days, Chrome) and re-issued on every refresh, so a web
+  device idle longer than the browser cap may lose the cookie and
+  need one sign-in — server-side the session itself never expires.
 - **Multi-instance revocation:** guard + refresh check the DB on
   every request (no in-process session cache), so revocation is
   instance-independent; proven locally by two service/guard instances

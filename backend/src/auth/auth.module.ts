@@ -37,8 +37,9 @@ import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 import {
   ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, REFRESH_GRACE_MAX_REDEMPTIONS,
-  mintRefreshToken, sessionExpiry,
-  hashRefreshToken, parseRefreshToken, refreshIdleMs, deviceFingerprint,
+  mintRefreshToken, sessionExpiry, sessionPolicyExpired,
+  absoluteSessionCapMs, refreshIdleMs, SESSION_NO_EXPIRY_AT,
+  hashRefreshToken, parseRefreshToken, deviceFingerprint,
   ipHash, deviceLabel, isMobileClient, serializeRefreshCookie,
   clearRefreshCookie, readRefreshCookie, stepUpSatisfied,
 } from './session-policy';
@@ -275,12 +276,19 @@ export class AuthService {
   }
 
   /** Prune dead session rows (Phase2 track B retention): sessions
-   *  expired >7d OR revoked >7d (revoked rows used to linger until
-   *  their sliding expiry — up to 180d — bloating the registry), and
-   *  refresh generations expired >7d (rotation extends a used row's
-   *  expiry to the session's, so reuse detection lives exactly as
-   *  long as the session + 7d forensic grace). Bulk criteria deletes
-   *  on the expiresAt/revokedAt indexes — never load-all + N deletes.
+   *  expired >7d OR revoked >7d, and refresh generations expired
+   *  >7d (rotation extends a used row's expiry to the session's, so
+   *  reuse detection lives exactly as long as the session + 7d
+   *  forensic grace). Idle-fix (2026-12-14): with idle+cap unset
+   *  (the default, every role) a session NEVER expires by
+   *  inactivity, so expiry-based pruning must not delete it — a
+   *  legacy row stored under the retired 30d/180d windows would
+   *  otherwise be pruned a week after its stored expiry and the
+   *  returning user logged out by the janitor. Expiry pruning
+   *  therefore applies only to a role bucket that actually has an
+   *  opt-in idle window or absolute cap configured; revoked-row
+   *  pruning is unchanged. Bulk criteria deletes on the
+   *  expiresAt/revokedAt indexes — never load-all + N deletes.
    *  On a real DB the deletes run in bounded 1000-row batches so a
    *  backlog cannot take one giant lock; every instance may run this
    *  (exclusive:false) — deletes are idempotent. Rides the 6h
@@ -288,45 +296,72 @@ export class AuthService {
   async pruneExpiredSessions(now = new Date()): Promise<{ deleted: number }> {
     if (!this.sessions || !this.refreshTokens) return { deleted: 0 };
     const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    const expiryPrunable = (role: string | null | undefined) =>
+      absoluteSessionCapMs(role) > 0 || refreshIdleMs(role) > 0;
+    const adminPrunable = expiryPrunable('admin');
+    const customerPrunable = expiryPrunable('customer');
     let deleted = 0;
     try {
       const mgr = (this.sessions as unknown as { manager?: { query?: unknown } }).manager;
       if (mgr && typeof mgr.query === 'function') {
         const q = mgr.query.bind(mgr) as (sql: string, p: unknown[]) => Promise<unknown>;
-        const batch = async (sql: string) => {
+        const batch = async (sql: string, params: unknown[] = [cutoff]) => {
           for (let i = 0; i < 20; i++) {
-            const rows = await q(sql, [cutoff]) as unknown[];
+            const rows = await q(sql, params) as unknown[];
             const n = Array.isArray(rows) ? rows.length : 0;
             deleted += n;
             if (n < 1000) break;
           }
         };
-        await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
-          (SELECT id FROM auth_refresh_tokens WHERE "expiresAt" < $1 LIMIT 1000) RETURNING id`);
+        if (adminPrunable || customerPrunable) {
+          await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
+            (SELECT t.id FROM auth_refresh_tokens t
+               LEFT JOIN users u ON u.id = t."userId"
+              WHERE t."expiresAt" < $1
+                AND ((u.role = 'admin' AND $2) OR (COALESCE(u.role, '') <> 'admin' AND $3))
+              LIMIT 1000) RETURNING id`, [cutoff, adminPrunable, customerPrunable]);
+        }
         await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
           (SELECT t.id FROM auth_refresh_tokens t JOIN auth_sessions s ON s.id = t."sessionId"
             WHERE s."revokedAt" < $1 LIMIT 1000) RETURNING id`);
         await batch(`DELETE FROM auth_sessions WHERE id IN
-          (SELECT id FROM auth_sessions WHERE "expiresAt" < $1 OR "revokedAt" < $1 LIMIT 1000) RETURNING id`);
+          (SELECT s.id FROM auth_sessions s
+             LEFT JOIN users u ON u.id = s."userId"
+            WHERE s."revokedAt" < $1
+               OR (s."expiresAt" < $1
+                   AND ((u.role = 'admin' AND $2) OR (COALESCE(u.role, '') <> 'admin' AND $3)))
+            LIMIT 1000) RETURNING id`, [cutoff, adminPrunable, customerPrunable]);
       } else {
-        const t = await this.refreshTokens.delete({ expiresAt: LessThan(cutoff) });
-        deleted += t.affected ?? 0;
+        const roleOf = async (userId: string) =>
+          (await this.users.findOne({ where: { id: userId } }).catch(() => null))?.role ?? null;
+        const expiredSessions = await this.sessions.find({ where: { expiresAt: LessThan(cutoff) } });
+        const doomed: AuthSession[] = [];
+        for (const s of expiredSessions) {
+          if (expiryPrunable(await roleOf(s.userId))) doomed.push(s);
+        }
+        if (adminPrunable || customerPrunable) {
+          const staleTokens = await this.refreshTokens.find({ where: { expiresAt: LessThan(cutoff) } });
+          for (const t of staleTokens) {
+            if (expiryPrunable(await roleOf(t.userId))) {
+              const d = await this.refreshTokens.delete({ id: t.id });
+              deleted += d.affected ?? 0;
+            }
+          }
+        }
         // Session-proof fix: the fallback used to delete doomed
-        // sessions but leave their refresh rows (future sliding
-        // expiry, up to 180d) orphaned — the real-DB path above
-        // deletes them via the revokedAt join. Mirror it here.
-        const doomed = [
-          ...(await this.sessions.find({ where: { expiresAt: LessThan(cutoff) } })),
-          ...(await this.sessions.find({ where: { revokedAt: LessThan(cutoff) } })),
-        ];
+        // sessions but leave their refresh rows orphaned — the
+        // real-DB path above deletes them via the revokedAt join.
+        // Mirror it here.
+        doomed.push(...(await this.sessions.find({ where: { revokedAt: LessThan(cutoff) } })));
+        const seen = new Set<string>();
         for (const s of doomed) {
+          if (seen.has(s.id)) continue;
+          seen.add(s.id);
           const orphan = await this.refreshTokens.delete({ sessionId: s.id });
           deleted += orphan.affected ?? 0;
+          const e = await this.sessions.delete({ id: s.id });
+          deleted += e.affected ?? 0;
         }
-        const e = await this.sessions.delete({ expiresAt: LessThan(cutoff) });
-        deleted += e.affected ?? 0;
-        const r = await this.sessions.delete({ revokedAt: LessThan(cutoff) });
-        deleted += r.affected ?? 0;
       }
     } catch (e) {
       console.error('[auth] session prune failed:', (e as Error).message);
@@ -412,7 +447,7 @@ export class AuthService {
   private async createSession(u: User, ctx: RequestContext) {
     const now = new Date();
     const expiresAt = sessionExpiry(u.role, now.getTime(), now.getTime())
-      ?? new Date(now.getTime() + refreshIdleMs(u.role));
+      ?? new Date(SESSION_NO_EXPIRY_AT.getTime());
     const client = isMobileClient(ctx) ? 'mobile' : 'web';
     const fingerprint = deviceFingerprint(ctx);
     if (!this.sessions || !this.refreshTokens) {
@@ -484,9 +519,10 @@ export class AuthService {
       where: { userId, revokedAt: IsNull() }, order: { lastUsedAt: 'DESC' },
     });
     const now = Date.now();
+    const role = (await this.users.findOne({ where: { id: userId } }).catch(() => null))?.role ?? null;
     return {
       sessions: rows
-        .filter((r) => new Date(r.expiresAt).getTime() > now)
+        .filter((r) => !sessionPolicyExpired(role, r, now))
         .map((r) => this.sessionView(r, currentSid)),
     };
   }
@@ -507,7 +543,8 @@ export class AuthService {
     }
     const sess = await this.sessions.findOne({ where: { id: sid, userId } });
     const authTime = sess?.authTimeAt ? new Date(sess.authTimeAt).getTime() : null;
-    if (!sess || sess.revokedAt || new Date(sess.expiresAt).getTime() <= Date.now()
+    const role = (await this.users.findOne({ where: { id: userId } }).catch(() => null))?.role ?? null;
+    if (!sess || sess.revokedAt || sessionPolicyExpired(role, sess)
       || !stepUpSatisfied({ authTime, stepUpRequired: sess.stepUpRequired })) {
       throw new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
     }
@@ -527,7 +564,7 @@ export class AuthService {
     // defense in depth at the service boundary.
     if (!sid || !this.sessions) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     const sess = await this.sessions.findOne({ where: { id: sid, userId } });
-    if (!sess || sess.revokedAt || new Date(sess.expiresAt).getTime() <= now.getTime()) {
+    if (!sess || sess.revokedAt || sessionPolicyExpired(u.role, sess, now.getTime())) {
       throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     }
     const fam = sess.familyId;
@@ -541,8 +578,9 @@ export class AuthService {
     };
   }
 
-  /** Rotate a refresh token: single-use, hash-only, sliding expiry
-   *  (continuous login — no periodic password). Reuse after the
+  /** Rotate a refresh token: single-use, hash-only (continuous
+   *  login — no periodic password, no inactivity logout while the
+   *  opt-in idle/cap env vars are unset). Reuse after the
    *  concurrent-tab leeway revokes the family centrally.
    *  Phase2 track B channel binding: `channel` is where the token
    *  ARRIVED ('cookie' web / 'body' mobile) and must match the
@@ -574,8 +612,16 @@ export class AuthService {
     const sessChannel = sess.client === 'mobile' ? 'body' : 'cookie';
     if (wantChannel !== sessChannel) throw fail();
     const now = new Date();
-    if (new Date(row.expiresAt).getTime() <= now.getTime()
-      || new Date(sess.expiresAt).getTime() <= now.getTime()) throw fail();
+    // Burned generation (password change / logout-device stamp
+    // usedAt AND expiresAt = burn instant): dead immediately, no
+    // grace redemption. A merely ROTATED row keeps expiresAt =
+    // session expiry, strictly after usedAt, so grace/reuse logic
+    // below still applies. This distinction is what lets the
+    // policy check below ignore a legacy stored expiry without
+    // resurrecting burned tokens inside the leeway.
+    if (row.usedAt && new Date(row.expiresAt).getTime() <= new Date(row.usedAt).getTime()) {
+      throw fail();
+    }
     // Grace claim: a presentation of an already-rotated token inside
     // the leeway is a tab race, but each such redemption forks a new
     // live branch — cap them atomically so one token cannot branch
@@ -592,9 +638,13 @@ export class AuthService {
     if (!u || u.status !== 'active') throw fail();
     if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
       && !(await this.hasActiveEmployee(u.id))) throw dead();
-    // Absolute cap (opt-in via env only; unset = disabled for every
-    // role incl. admin, continuous login): when configured, sliding
-    // idle renewal stops at session creation + cap.
+    // Idle window + absolute cap (both opt-in via env only; unset =
+    // disabled for every role incl. admin): with neither configured
+    // the session never expires by inactivity/age, however old
+    // createdAt/lastUsedAt/stored expiresAt are — the stored column
+    // alone no longer kills a refresh. Checked BEFORE claiming the
+    // generation, so a policy-expired presentation burns nothing.
+    if (sessionPolicyExpired(u.role, sess, now.getTime())) throw fail();
     const createdMs = sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime();
     const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());
     if (!expiresAt) throw fail();
@@ -1450,11 +1500,19 @@ export class AuthService {
     let refreshExpiresAt: Date | undefined;
     if (sid && this.sessions && this.refreshTokens) {
       const sess = await this.sessions.findOne({ where: { id: sid, userId } });
-      if (sess && !sess.revokedAt) {
+      const now = new Date();
+      // Recompute the stored expiry under current policy: a legacy
+      // row's stored expiry may already be past (retired idle
+      // windows) and re-issuing it would zero the cookie Max-Age.
+      const recomputed = sess && !sess.revokedAt
+        ? sessionExpiry(u.role,
+            sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime(),
+            now.getTime())
+        : null;
+      if (sess && !sess.revokedAt && recomputed) {
         fam = sess.familyId;
         sessionClient = sess.client === 'mobile' ? 'mobile' : 'web';
-        refreshExpiresAt = sess.expiresAt;
-        const now = new Date();
+        refreshExpiresAt = recomputed;
         const live = await this.refreshTokens.find({ where: { sessionId: sid, usedAt: IsNull() } });
         for (const t of live) await this.refreshTokens.update({ id: t.id }, { usedAt: now, expiresAt: now }); // burned: expiry kills leeway too
         refreshToken = mintRefreshToken(sid);
@@ -1462,11 +1520,20 @@ export class AuthService {
           sessionId: sid, familyId: sess.familyId, userId,
           tokenHash: hashRefreshToken(refreshToken),
           generation: Math.max(0, ...live.map((t) => (t.generation ?? 0) + 1)),
-          expiresAt: sess.expiresAt, usedAt: null, replacedById: null,
+          expiresAt: recomputed, usedAt: null, replacedById: null,
         }));
         await this.sessions.update({ id: sid },
-          { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now });
-      } else sessionId = null;
+          { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now, expiresAt: recomputed });
+      } else {
+        // No live session, or a configured cap already passed:
+        // password proof is present, so mint a fresh session below
+        // (and revoke the capped one so it cannot linger).
+        if (sess && !sess.revokedAt) {
+          await this.sessions.update({ id: sid, revokedAt: IsNull() },
+            { revokedAt: now, revokeReason: 'password-change' });
+        }
+        sessionId = null;
+      }
     }
     if (!sessionId) {
       // No live registry session (unit construction): mint one so the

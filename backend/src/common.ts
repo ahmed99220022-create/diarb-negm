@@ -12,6 +12,7 @@ import { createParamDecorator } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { Role } from './entities';
 import { User, Employee, AuthSession } from './entities';
+import { sessionPolicyExpired } from './auth/session-policy';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -145,10 +146,13 @@ export class JwtAuthGuard implements CanActivate {
       }
       const sess = await ds.getRepository(AuthSession).findOne({
         where: { id: payload.sid },
-        select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true },
+        select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true, createdAt: true, lastUsedAt: true },
       });
+      // Policy expiry, not the stored column alone: idle+cap unset
+      // (default, every role) = no inactivity/age logout, even for
+      // a legacy row stored under the retired 30d/180d windows.
       if (!sess || sess.userId !== u.id || sess.revokedAt
-        || new Date(sess.expiresAt).getTime() <= Date.now()) {
+        || sessionPolicyExpired(u.role, sess)) {
         throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
       }
       req.__dnSession = sess;
@@ -233,10 +237,10 @@ export class OptionalJwtGuard implements CanActivate {
         if (!payload.imp && payload.typ === 'access' && payload.sid) {
           const sess = await ds.getRepository(AuthSession).findOne({
             where: { id: payload.sid },
-            select: { id: true, userId: true, revokedAt: true, expiresAt: true },
+            select: { id: true, userId: true, revokedAt: true, expiresAt: true, createdAt: true, lastUsedAt: true },
           });
           sessionOk = !!sess && sess.userId === payload.sub && !sess.revokedAt
-            && new Date(sess.expiresAt).getTime() > Date.now();
+            && !sessionPolicyExpired(u?.role, sess);
         }
         if (u && u.status === 'active' && sessionOk
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)

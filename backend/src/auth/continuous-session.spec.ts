@@ -148,19 +148,24 @@ describe('continuous sessions — 14 acceptance tests', () => {
     expect(w.sessions.rows[0].revokedAt).toBeFalsy();
   });
 
-  it('6. sliding expiry: active use extends the session (no periodic password); idle-expired dies', async () => {
+  it('6. no inactivity expiry by default: idle far past the retired 180d window still refreshes', async () => {
     const w = await makeWorld();
     const r = await w.login();
-    const before = new Date(w.sessions.rows[0].expiresAt as Date).getTime();
-    w.sessions.rows[0].expiresAt = new Date(Date.now() + 1000);
-    w.refreshTokens.rows[0].expiresAt = new Date(Date.now() + 1000);
+    const DAY = 24 * 3600 * 1000;
+    // Simulate a device idle 400 days, stored under the retired
+    // idle policy (stored expiry already past).
+    w.sessions.rows[0].createdAt = new Date(Date.now() - 400 * DAY);
+    w.sessions.rows[0].lastUsedAt = new Date(Date.now() - 400 * DAY);
+    w.sessions.rows[0].expiresAt = new Date(Date.now() - 220 * DAY);
+    w.refreshTokens.rows[0].expiresAt = new Date(Date.now() - 220 * DAY);
     const r2: any = await w.svc.refresh(r.refreshToken, w.web);
-    const after = new Date(w.sessions.rows[0].expiresAt as Date).getTime();
-    expect(after).toBeGreaterThan(before - 1000);
-    expect(after - Date.now()).toBeGreaterThan(170 * 24 * 3600 * 1000);
-    // Idle past expiry: dead.
-    w.sessions.rows[0].expiresAt = new Date(Date.now() - 1000);
-    await expect(w.svc.refresh(r2.refreshToken, w.web)).rejects.toThrow('انتهت جلستك');
+    expect(r2.token).toBeTruthy();
+    expect(r2.refreshToken).not.toBe(r.refreshToken);
+    // Stored expiry is now the no-expiry sentinel, not a deadline.
+    expect(new Date(w.sessions.rows[0].expiresAt as Date).getTime() - Date.now())
+      .toBeGreaterThan(3650 * DAY);
+    const r3: any = await w.svc.refresh(r2.refreshToken, w.web);
+    expect(r3.token).toBeTruthy();
   });
 
   it('7. logout revokes this device only; the other device stays signed in', async () => {

@@ -16,12 +16,13 @@
 import * as crypto from 'crypto';
 
 export const ACCESS_TOKEN_TTL_SECONDS = 10 * 60;
-/** Sliding idle lifetime of a refresh session: every successful
- *  rotation extends it, so an active user is never asked for a
- *  password again. Only a device idle this long must sign in again.
- *  Admin (owner) sessions get the shorter window. */
-export const REFRESH_IDLE_DAYS = 180;
-export const REFRESH_IDLE_DAYS_ADMIN = 30;
+/** Stored `expiresAt` when neither an idle window nor an absolute
+ *  cap is configured: the column is NOT NULL, so "no expiry" is a
+ *  far-future sentinel, never a real deadline. Enforcement is by
+ *  policy (sessionPolicyExpired), not by this column alone — a
+ *  legacy row whose stored expiry passed under the retired
+ *  30d/180d idle windows is still live while idle+cap are unset. */
+export const SESSION_NO_EXPIRY_AT = new Date(Date.UTC(9999, 11, 31, 23, 59, 59));
 /** Concurrent-tab leeway: two tabs refreshing with the same token
  *  within this window is a race, not theft. After it, presenting an
  *  already-rotated token is reuse and revokes the family. */
@@ -30,17 +31,37 @@ export const REFRESH_REUSE_LEEWAY_MS = 15_000;
 export const STEP_UP_FRESH_MS = 15 * 60 * 1000;
 export const REFRESH_COOKIE_NAME = 'dn_refresh';
 
-export function refreshIdleMs(role: string | null | undefined): number {
-  const days = role === 'admin' ? REFRESH_IDLE_DAYS_ADMIN : REFRESH_IDLE_DAYS;
-  return days * 24 * 60 * 60 * 1000;
+/** Idle (inactivity) lifetime — OPT-IN ONLY, same pattern as the
+ *  absolute cap below. Ahmed/ChatGPT decision (2026-12-14): no
+ *  weekly/monthly inactivity logout for ANY role, admin included,
+ *  so there is NO hard-coded default idle window (the former
+ *  admin-30d / others-180d sliding expiry is retired). Unset /
+ *  empty / 0 / invalid env = disabled (0): a session idle for any
+ *  length of time still refreshes. An idle window exists only
+ *  when explicitly configured via env (days):
+ *  AUTH_IDLE_SESSION_DAYS_ADMIN for admin,
+ *  AUTH_IDLE_SESSION_DAYS_CUSTOMER for every other role. When
+ *  configured it slides: measured from lastUsedAt, extended by
+ *  every successful rotation. */
+export function refreshIdleMs(
+  role: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const key = role === 'admin'
+    ? 'AUTH_IDLE_SESSION_DAYS_ADMIN' : 'AUTH_IDLE_SESSION_DAYS_CUSTOMER';
+  const raw = env[key]?.trim();
+  if (raw !== undefined && raw !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n > 0) return n * 24 * 60 * 60 * 1000;
+  }
+  return 0;
 }
 
-/** Absolute session cap (opt-in only): sliding idle expiry alone
- *  means a stolen refresh token used regularly lives forever, but
- *  Ahmed's rule is continuous login for EVERY role — including the
- *  owner (admin) — with no periodic password re-entry. So there is
- *  NO hard-coded default cap for any role: unset env = disabled
- *  (cap 0), and only the sliding idle window applies. A cap exists
+/** Absolute session cap (opt-in only): Ahmed's rule is continuous
+ *  login for EVERY role — including the owner (admin) — with no
+ *  periodic password re-entry and no inactivity logout. So there
+ *  is NO hard-coded default cap for any role: unset env = disabled
+ *  (cap 0), exactly like the idle window above. A cap exists
  *  only when explicitly configured via env (days, 0/unset/empty =
  *  off): AUTH_ABSOLUTE_SESSION_DAYS_ADMIN for admin,
  *  AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER for every other role.
@@ -59,18 +80,68 @@ export function absoluteSessionCapMs(
   }
   return 0;
 }
-/** Effective session expiry: idle window, clamped by absolute cap
- *  measured from session creation. Returns null when already past cap. */
+/** Effective session expiry to STORE at sign-in/rotation: the
+ *  earlier of the opt-in idle window (from now) and the opt-in
+ *  absolute cap (from session creation); the no-expiry sentinel
+ *  when neither is configured. Returns null when already past a
+ *  configured cap. */
 export function sessionExpiry(
   role: string | null | undefined, createdAtMs: number, nowMs: number,
   env: NodeJS.ProcessEnv = process.env,
 ): Date | null {
   const cap = absoluteSessionCapMs(role, env);
-  const idle = nowMs + refreshIdleMs(role);
-  if (!cap) return new Date(idle);
-  const hard = createdAtMs + cap;
-  if (nowMs >= hard) return null;
-  return new Date(Math.min(idle, hard));
+  const idle = refreshIdleMs(role, env);
+  const deadlines: number[] = [];
+  if (cap) {
+    const hard = createdAtMs + cap;
+    if (nowMs >= hard) return null;
+    deadlines.push(hard);
+  }
+  if (idle) deadlines.push(nowMs + idle);
+  if (!deadlines.length) return new Date(SESSION_NO_EXPIRY_AT.getTime());
+  return new Date(Math.min(...deadlines));
+}
+
+/** Is this session expired BY POLICY at nowMs? This — not the
+ *  stored expiresAt column alone — is the enforcement rule, so
+ *  retiring the idle windows also revives rows stored under them:
+ *  with idle and cap both unset (the default for every role) a
+ *  session NEVER expires by age/inactivity, however old its
+ *  createdAt/lastUsedAt/stored expiresAt are. Revocation,
+ *  suspension, password change and reuse detection are separate
+ *  checks and are unaffected. With an opt-in configured: cap is
+ *  measured from createdAt, idle from lastUsedAt (falling back to
+ *  createdAt, then to the stored expiry when neither is known). */
+export function sessionPolicyExpired(
+  role: string | null | undefined,
+  sess: {
+    createdAt?: Date | string | null;
+    lastUsedAt?: Date | string | null;
+    expiresAt?: Date | string | null;
+  },
+  nowMs: number = Date.now(),
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const cap = absoluteSessionCapMs(role, env);
+  const idle = refreshIdleMs(role, env);
+  if (!cap && !idle) return false;
+  const ms = (v: Date | string | null | undefined) => {
+    if (v == null) return null;
+    const t = new Date(v).getTime();
+    return Number.isFinite(t) ? t : null;
+  };
+  const created = ms(sess.createdAt);
+  const lastUsed = ms(sess.lastUsedAt);
+  if (cap && created !== null && nowMs >= created + cap) return true;
+  if (idle) {
+    const base = lastUsed ?? created;
+    if (base !== null) return nowMs >= base + idle;
+  }
+  if (cap && created === null) {
+    const stored = ms(sess.expiresAt);
+    if (stored !== null) return nowMs >= stored;
+  }
+  return false;
 }
 
 /** Grace redemptions per rotated token inside the leeway window.
@@ -200,9 +271,15 @@ export function deviceLabel(ctx?: RequestContext | null): string {
  *  endpoints (see AuthController.assertCookieRequest). Same-site
  *  deployments can set AUTH_COOKIE_SAMESITE=lax. Local http dev gets
  *  a non-Secure Lax cookie so localhost works. */
+/** Browsers cap cookie lifetime (Chrome: 400 days from set), so a
+ *  no-expiry session still gets at most this Max-Age; every
+ *  login/refresh re-issues the cookie, sliding that browser cap.
+ *  Sending the raw sentinel distance (~8000 years) would overflow
+ *  some cookie parsers instead of being clamped. */
+export const REFRESH_COOKIE_MAX_AGE_MS = 400 * 24 * 60 * 60 * 1000;
 export function refreshCookieOptions(
   env: NodeJS.ProcessEnv = process.env,
-  maxAgeMs: number = REFRESH_IDLE_DAYS * 24 * 60 * 60 * 1000,
+  maxAgeMs: number = REFRESH_COOKIE_MAX_AGE_MS,
 ): { httpOnly: true; secure: boolean; sameSite: 'none' | 'lax' | 'strict'; partitioned: boolean; path: string; maxAge: number } {
   const raw = String(env.AUTH_COOKIE_SAMESITE ?? '').trim().toLowerCase();
   const local = env.NODE_ENV === 'development' || env.NODE_ENV === 'test' || env.LOCAL_DEV === 'true';
@@ -217,7 +294,7 @@ export function refreshCookieOptions(
     // Only ever sent to /auth/* (refresh, logout) — never attached to
     // ordinary API calls, which use the Bearer access token.
     path: '/auth',
-    maxAge: maxAgeMs,
+    maxAge: Math.max(0, Math.min(maxAgeMs, REFRESH_COOKIE_MAX_AGE_MS)),
   };
 }
 export function serializeRefreshCookie(

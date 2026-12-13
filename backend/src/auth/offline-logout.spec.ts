@@ -278,12 +278,14 @@ describe('absolute session cap: UNSET by default for every role', () => {
       } as NodeJS.ProcessEnv)).toBe(0);
     }
   });
-  it('ancient sessions still get the full sliding idle window when cap is unset', () => {
+  it('ancient sessions get NO expiry deadline when cap and idle are unset (every role)', () => {
     const now = Date.now();
     const ancient = now - 5 * 365 * 24 * 3600 * 1000;
     for (const role of roles) {
+      expect(refreshIdleMs(role as never, {} as NodeJS.ProcessEnv)).toBe(0);
+      // Far-future sentinel, never now+30d/180d.
       expect(sessionExpiry(role as never, ancient, now, {} as NodeJS.ProcessEnv)?.getTime())
-        .toBe(now + refreshIdleMs(role as never));
+        .toBeGreaterThan(now + 3650 * 24 * 3600 * 1000);
     }
   });
   it('opt-in cap still works and stays scoped (admin env does not cap others)', () => {

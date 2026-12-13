@@ -6,7 +6,7 @@
 // status / mustChangePassword / tokenVersion gates still apply.
 import type { DataSource } from 'typeorm';
 import { ForbiddenException } from '@nestjs/common';
-import { stepUpSatisfied } from './session-policy';
+import { stepUpSatisfied, sessionPolicyExpired } from './session-policy';
 
 /** Tier-1 step-up gate for modules that only hold a DataSource
  *  (admin/ops) — same rule as AuthService.assertStepUp, fail-closed:
@@ -21,12 +21,14 @@ export async function assertStepUpFor(
   const deny = () => new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
   if (!sid) throw deny();
   const rows = await ds.query(
-    `SELECT "authTimeAt", "stepUpRequired", "revokedAt", "expiresAt"
-       FROM auth_sessions WHERE id = $1 AND "userId" = $2`,
+    `SELECT s."authTimeAt", s."stepUpRequired", s."revokedAt", s."expiresAt",
+            s."createdAt", s."lastUsedAt", u.role AS "userRole"
+       FROM auth_sessions s LEFT JOIN users u ON u.id = s."userId"
+      WHERE s.id = $1 AND s."userId" = $2`,
     [sid, userId],
   );
   const s = Array.isArray(rows) ? rows[0] : null;
-  if (!s || s.revokedAt || new Date(s.expiresAt).getTime() <= Date.now()) throw deny();
+  if (!s || s.revokedAt || sessionPolicyExpired(s.userRole ?? null, s)) throw deny();
   const authTime = s.authTimeAt ? new Date(s.authTimeAt).getTime() : null;
   if (!stepUpSatisfied({ authTime, stepUpRequired: s.stepUpRequired })) throw deny();
 }

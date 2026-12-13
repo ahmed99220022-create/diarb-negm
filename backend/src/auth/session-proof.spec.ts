@@ -283,7 +283,10 @@ describe('session proof — two instances, shared repos', () => {
       { id: 't-revoked-recent', sessionId: 's-revoked-recent', expiresAt: new Date(now + 170 * day) },
       { id: 't-expired', sessionId: 's-live', expiresAt: new Date(now - 8 * day) },
     );
-    await w.A.svc.pruneExpiredSessions(new Date(now));
+    // Expiry pruning only with an opt-in idle/cap for the bucket.
+    process.env.AUTH_IDLE_SESSION_DAYS_CUSTOMER = '180';
+    try { await w.A.svc.pruneExpiredSessions(new Date(now)); }
+    finally { delete process.env.AUTH_IDLE_SESSION_DAYS_CUSTOMER; }
     expect(w.sessions.rows.map((s) => s.id).sort()).toEqual(['s-live', 's-revoked-recent']);
     expect(w.refreshTokens.rows.map((t) => t.id).sort()).toEqual(['t-live', 't-revoked-recent']);
   });

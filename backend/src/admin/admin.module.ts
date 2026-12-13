@@ -17,6 +17,7 @@ import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsN
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
 import { suspensionNoticeFor } from '../account-suspension';
 import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
+import { sessionPolicyExpired } from '../auth/session-policy';
 import { assertMoneyCap, assertNumericCap, clampOffset, isRealDateStr } from '../input-limits';
 import {
   RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
@@ -2333,9 +2334,13 @@ export class AdminService {
     const rows = await this.ds.query(
       `SELECT id, client, "deviceLabel", "createdAt", "lastUsedAt", "expiresAt", "stepUpRequired"
          FROM auth_sessions
-        WHERE "userId" = $1 AND "revokedAt" IS NULL AND "expiresAt" > now()
+        WHERE "userId" = $1 AND "revokedAt" IS NULL
         ORDER BY "lastUsedAt" DESC NULLS LAST`, [id]).catch(() => []);
-    return { userId: id, sessions: rows };
+    // Policy expiry (idle+cap unset = never expires by inactivity),
+    // not the stored column alone — legacy rows stay listed/live.
+    const sessions = (Array.isArray(rows) ? rows : [])
+      .filter((r: any) => !sessionPolicyExpired(u.role, r));
+    return { userId: id, sessions };
   }
   async revokeUserSessions(id: string, admin: AuthedUser, sessionId?: string | null) {
     await this.assertOwner(admin, 'admin.users');
