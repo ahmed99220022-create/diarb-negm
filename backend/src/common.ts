@@ -156,6 +156,13 @@ export class JwtAuthGuard implements CanActivate {
     // old claim would retain service-layer admin checks forever; the
     // OptionalJwtGuard already re-reads role — mirror it here.
     req.user = { ...payload, id: payload.sub, role: u.role, phone: u.phone ?? null };
+    // Audit-frontend-deep: mark STRICT-authenticated requests so the
+    // private-photo signer (uploads) can tell a guarded, scoped read
+    // apart from a public/optional read that merely carries an
+    // Authorization header (valid or not). OptionalJwtGuard must
+    // never set this — public reads never legitimately carry
+    // rx/receipt photos, so they must never get signed URLs.
+    req.__dnStrictAuth = true;
     return true;
   }
 }

@@ -159,10 +159,26 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
     if (String(req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
       return next.handle();
     }
-    const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim();
-    const host = String(req?.headers?.host ?? '').trim();
-    const baseUrl = host ? `${proto}://${host}` : '';
-    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl, new WeakSet(), Boolean(req?.headers?.authorization))));
+    // Audit-frontend-deep: the signed URL's base comes from request
+    // headers — validate both halves, or a spoofed Host /
+    // X-Forwarded-Proto mints signed private-photo URLs on an
+    // attacker host (cacheable/shareable for the TTL). An invalid
+    // host yields no base URL, and rewriteSensitivePhotoUrls then
+    // strips instead of signing (fail closed).
+    const protoRaw = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim().toLowerCase();
+    const proto = protoRaw === 'http' || protoRaw === 'https' ? protoRaw : '';
+    const host = String(req?.headers?.host ?? '').trim().toLowerCase();
+    const hostOk = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host) && !host.includes('..');
+    const baseUrl = proto && hostOk ? `${proto}://${host}` : '';
+    // Audit-frontend-deep (HIGH): signing used to key off the mere
+    // PRESENCE of an Authorization header — any bogus header on a
+    // public read (or any logged-in user reading a public field
+    // where a sensitive storage URL was planted as text) received a
+    // signed rx/receipt URL. Sign only on STRICT-guarded reads
+    // (JwtAuthGuard sets __dnStrictAuth + req.user after DB checks);
+    // public/optional reads strip, exactly like guests.
+    const strictAuthed = req?.__dnStrictAuth === true && Boolean(req?.user);
+    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl, new WeakSet(), strictAuthed)));
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -379,7 +395,30 @@ export class UploadsService {
     const get = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       headers: this.storageHeaders(cfg),
     });
-    if (get.ok) return;
+    if (get.ok) {
+      // Audit-frontend-deep: an EXISTING bucket was trusted blindly.
+      // If photos-private was ever created public (dashboard click,
+      // older script), every rx/receipt upload would land in a
+      // world-readable bucket while the app believes it is private.
+      // Verify the privacy flag Supabase reports and fail closed on
+      // a known mismatch (never auto-flip: that is an operator
+      // decision, and flipping photos->private would break public
+      // image URLs). A body without a boolean `public` (test fakes)
+      // keeps the old behaviour.
+      const bodyText = await this.readBodyText(get);
+      let reported: unknown;
+      try { reported = (JSON.parse(bodyText) as { public?: unknown })?.public; } catch { reported = undefined; }
+      if (typeof reported === 'boolean' && reported !== isPublic) {
+        this.logger.error(
+          `Photo storage bucket ${bucket} exists with public=${reported}, expected public=${isPublic} — refusing to upload`,
+        );
+        throw new BadGatewayException({
+          statusCode: 502, code: 'photo-storage-error',
+          message: 'إعدادات مخزن الصور غير صحيحة — كلّم إدارة المنصة',
+        });
+      }
+      return;
+    }
     const bodyText = await this.readBodyText(get);
     if (get.status !== 404 && !isBucketNotFoundBody(bodyText)) {
       this.logStorageErrorText('bucket check', get.status, bodyText);

@@ -7,4 +7,10 @@ mail-outbox
 test-results
 coverage
 .env
+# Audit-frontend-deep: env variants + key material must never enter
+# the build context (only .env itself was excluded before).
+.env.*
+!.env.example
+*.pem
+*.key
 .git
