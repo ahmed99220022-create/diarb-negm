@@ -3445,11 +3445,12 @@ export class PeopleService {
       // FINAL-GATE-PERF + global-scale narrowing (union of both):
       // only fields the commission/pending-refund math below reads
       // cross the wire (Order 53 cols -> 12, Booking 40 -> 15).
-      // Wallet keeps id/vendorId (scale) + refundRequestId/amount
-      // (perf grouping). Adding a read below without adding the
-      // column here breaks the math.
+      // Wallet is refundRequestId/amount only (perf grouping; the
+      // scale branch's extra id/vendorId are never read downstream,
+      // so the narrower perf set wins). Adding a read below
+      // without adding the column here breaks the math.
       () => repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, kind: true, orderId: true, bookingId: true, amount: true, originalTotal: true } }),
-      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, refundRequestId: true, amount: true } }),
+      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { refundRequestId: true, amount: true } }),
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       // Price history likewise scoped to referenced plans below.
