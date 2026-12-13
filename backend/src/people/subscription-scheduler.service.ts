@@ -153,6 +153,34 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     @Optional() @Inject(DataSource) private ds?: DataSource,
   ) {}
 
+  /** Final gate (monitoring): scheduler failures used to exist only
+   *  as console.error lines in short-lived Railway logs — the owner
+   *  learned nothing until vendors complained. Mirror the backup
+   *  service: one deduped in-app notification per owner per dedupe
+   *  key. Best-effort: a notify failure is logged, never thrown into
+   *  the job. No error text/PII in the notification body. */
+  private async notifyOwnersFailure(dedupeKey: string, bodyAr: string): Promise<void> {
+    if (!this.ds) return;
+    try {
+      const owners = await this.ds.query(
+        `SELECT id FROM users WHERE role = 'admin' AND status = 'active'`);
+      for (const o of owners) {
+        const dup = await this.ds.query(
+          `SELECT 1 FROM notifications
+            WHERE "userId" = $1 AND type = 'scheduler_failure' AND data->>'dedupeKey' = $2 LIMIT 1`,
+          [o.id, dedupeKey]);
+        if (dup.length) continue;
+        await this.ds.query(
+          `INSERT INTO notifications ("userId", type, "titleAr", "bodyAr", data)
+           VALUES ($1, 'scheduler_failure', $2, $3, $4::jsonb)`,
+          [o.id, 'مهمة مجدولة فشلت — محتاجة متابعة', bodyAr,
+           JSON.stringify({ dedupeKey })]);
+      }
+    } catch (e) {
+      console.error('[scheduler] owner failure-notify failed:', (e as Error).message);
+    }
+  }
+
   /** Distributed single-runner lock (session-level pg advisory lock
    *  held on one pooled connection for the run's duration; requires
    *  SESSION-mode pooling — a transaction-mode pooler would hand the
@@ -266,6 +294,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         })
         .catch((e: unknown) => {
           console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
+          void this.notifyOwnersFailure(
+            `interval-${name}-${dayStr(new Date())}`,
+            'مهمة دورية فشلت أثناء التشغيل — راجع سجلات الخادم أو شغّل المهمة اليومية يدويًا من لوحتك.');
         })
         .finally(() => { this.intervalRunning.delete(name); });
     };
@@ -547,6 +578,11 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // suspended when it started.
       report.suspendedTotal = report.suspended.length + report.alreadySuspended.length;
       this.lastRun = report;
+      if (report.errors.length) {
+        void this.notifyOwnersFailure(
+          `daily-job-${report.date}`,
+          'المهمة اليومية خلصت بأخطاء — افتح تقرير المهمة اليومية في لوحتك وشوف التفاصيل.');
+      }
       if (report.suspended.length || report.suspensionSkipped.length || report.graceExpired.length || report.remindersSent) {
         console.log('[daily-job]', JSON.stringify({
           date: report.date, suspended: report.suspended.length,
