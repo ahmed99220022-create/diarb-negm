@@ -32,6 +32,8 @@ import { resolveScaleConfig } from './scale/scale-config';
 import { rateLimitStoreFromEnv, distributedGlobalRateLimitMiddleware } from './scale/rate-limit-store';
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig, isProductionLike } from './prod-env';
+import { acquireBootLeaderLock } from './boot-leader';
+import { resolveSynchronize } from './db-config';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -169,7 +171,9 @@ async function convertLegacyTimestamps() {
  *  photo-only receipt (local R60 runs hit exactly this: 9 NULL rows).
  *  The partial unique index itself is unaffected — Postgres treats NULLs
  *  as distinct in unique indexes. */
-async function assertNoDuplicateLiveReceipts() {
+async function assertNoDuplicateLiveReceipts(healNorms = true) {
+  // D1+D2 merge: D2 leader-gated healNorms flag with D1's shared
+  // newBootClient (same config + 5s connect timeout + boot app name).
   const client = newBootClient();
   try {
     await client.connect();
@@ -181,7 +185,12 @@ async function assertNoDuplicateLiveReceipts() {
     // detector runs. A row whose healed norm would collide with an
     // existing live row is left untouched and logged — that duplicate
     // is a human decision, never a boot failure or silent rewrite.
-    for (const table of ['payment_receipts', 'subscription_payment_receipts', 'payment_reference_claims']) {
+    // D2 boot leader gate: the norm heal below MUTATES, so only the
+    // boot leader runs it; the read-only duplicate detector after it
+    // runs on every replica (fail-fast alarm). A non-leader may miss
+    // a duplicate hidden by an unhealed legacy norm — the leader's
+    // heal+detect catches it; it can never false-positive.
+    for (const table of healNorms ? ['payment_receipts', 'subscription_payment_receipts', 'payment_reference_claims'] : []) {
       const legacy = await client.query(
         table === 'payment_reference_claims'
           ? `SELECT id, NULL AS "receiptNumber", "receiptNumberNorm" FROM ${table}
@@ -256,16 +265,34 @@ async function bootstrap() {
   // with missing/unsafe required config or test-only switches
   // (prod-env.ts). Local dev/test is unaffected.
   assertProductionConfig();
-  // Duplicate-email dedupe BEFORE the ORM boots (see above).
-  await dedupeDuplicateEmails();
-  // Fix round 15, R-17 — convert pre-existing naive timestamps with the
-  // correct USING clause BEFORE synchronize sees the new timestamptz
-  // metadata (see convertLegacyTimestamps above).
-  await convertLegacyTimestamps();
+  // D2 — boot leader gate (src/boot-leader.ts): seed, RLS and every
+  // heal/backfill below run on ONE replica per boot wave instead of
+  // every replica. Bypassed when synchronize will run (local dev /
+  // deliberate prod escape hatch — the pre-ORM steps protect its
+  // DDL); resolveSynchronize throws on a typo exactly as it would
+  // inside NestFactory.create. Lock-infra failure fails OPEN to the
+  // historical ungated boot (see boot-leader.ts triage).
+  const bootGate = resolveSynchronize()
+    ? { runBootWork: true, reason: 'synchronize-on', release: async () => undefined }
+    : await acquireBootLeaderLock();
+  const runBootWork = bootGate.runBootWork;
+  console.log('[boot-leader]', JSON.stringify({ runBootWork, reason: bootGate.reason }));
+  if (!runBootWork) {
+    console.log('[boot-leader] another replica holds the boot lock — skipping seed/RLS/heals/backfills on this replica');
+  }
+  if (runBootWork) {
+    // Duplicate-email dedupe BEFORE the ORM boots (see above).
+    await dedupeDuplicateEmails();
+    // Fix round 15, R-17 — convert pre-existing naive timestamps with the
+    // correct USING clause BEFORE synchronize sees the new timestamptz
+    // metadata (see convertLegacyTimestamps above).
+    await convertLegacyTimestamps();
+  }
   // Fix round 35 (R15 duplicate pair) — fail fast if a duplicate live
   // receipt number is still in the table, BEFORE synchronize tries to
-  // build the partial unique index over it (see above).
-  await assertNoDuplicateLiveReceipts();
+  // build the partial unique index over it (see above). Detector on
+  // every replica; its norm-heal mutation is leader-only.
+  await assertNoDuplicateLiveReceipts(runBootWork);
   const app = await NestFactory.create(AppModule);
   // Audit-arch: SIGTERM (every deploy) drains HTTP + runs module
   // destroy hooks (scheduler timers, TypeORM pool) instead of
@@ -437,8 +464,11 @@ async function bootstrap() {
   });
   const port = Number(process.env.PORT ?? 3000);
 
-  // Demo seed on first boot (empty users table only). Disable with SEED=false.
-  if (process.env.SEED !== 'false') {
+  // Demo seed on first boot (empty users table only). Disable with
+  // SEED=false. D2: boot leader only — a non-leader replica serves
+  // while the leader seeds; a leader seed failure is still fatal to
+  // the leader and its restart retries.
+  if (runBootWork && process.env.SEED !== 'false') {
     try {
       const ds = app.get(DataSource);
       const result = await seed(ds);
@@ -458,11 +488,13 @@ async function bootstrap() {
   // is plain `node dist/main.js`, the image has no migrations/ or psql).
   // The backend now enforces RLS itself on every boot, for every entity
   // table (see src/rls.ts — idempotent, per-table failures collected).
-  // Runs even when SEED=false, and after synchronize has created the
-  // tables. Launch-gate audit: a failure here is FATAL in
+  // D2: on the boot leader (one replica per boot wave — see
+  // boot-leader.ts for why a non-leader serving meanwhile does not
+  // worsen the exposure). Runs even when SEED=false, and after
+  // synchronize has created the tables. Launch-gate audit: a failure here is FATAL in
   // production-like envs (fail closed, before listen — never serve
   // with a table missing RLS); local dev logs and continues.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const rls = await enforceRlsOnAllTables(ds);
     console.log('[rls]', JSON.stringify(rls));
@@ -474,8 +506,10 @@ async function bootstrap() {
 
   // Owner password upsert (Ahmed 2026-11-27): applies OWNER_PASSWORD to the
   // existing owner account on every boot when the env var is set — no DB
-  // reset needed. Runs even when SEED=false. No-op when unset.
-  try {
+  // reset needed. Runs even when SEED=false (boot leader only, D2 —
+  // a lone restart is always the leader, so rotation still applies
+  // on the next boot). No-op when unset.
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const r = await applyOwnerPassword(ds);
     if (r.applied) console.log('[owner-password] applied to owner account');
@@ -490,7 +524,7 @@ async function bootstrap() {
   // before this round gets them on its next boot. Idempotent — a
   // non-empty table is never touched. A failure here must never fail
   // the boot.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const r16deps = await seedDefaultDepartments(ds);
     console.log('[departments]', JSON.stringify(r16deps));
@@ -505,7 +539,7 @@ async function bootstrap() {
   // so no terms are ever created for a row about to be merged away.
   // Idempotent; also runs lazily at the top of GET /vendors. A failure
   // here must never fail the boot.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const r15ads = await healMergedAdsActivity(ds, { force: true }); // ULTIMATE-PERF: boot always converges, never TTL-cached
     console.log('[ads-merge-heal]', JSON.stringify(r15ads));
@@ -518,7 +552,7 @@ async function bootstrap() {
   // بوت بعد التحديث (idempotent؛ الفئات الموجودة مبتتلمسش). لازم ييجي
   // قبل subscription-terms heal عشان باقة الخروجات تكون موجودة لما
   // الـ terms تتبنى لتجار القسم. الفشل هنا مبيفشلش البوت أبدًا.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const rCats = await healCategories(ds);
     console.log('[categories-heal]', JSON.stringify(rCats));
@@ -531,7 +565,7 @@ async function bootstrap() {
   // 'both'; everything else stays 'subscription'. Guarded to run once
   // ever (see backfillRevenueModels). A failure here must never fail
   // the boot.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const r65 = await backfillRevenueModels(ds);
     console.log('[revenue-model-backfill]', JSON.stringify(r65));
@@ -542,7 +576,7 @@ async function bootstrap() {
   // قاعات بعربون ولسه مظبطوش سياستهم بيبقوا 'split_online' عشان
   // العربون ميتتجاوزش بالافتراضي. Idempotent؛ الأوضاع الصريحة
   // مبتتلمسش. الفشل هنا مبيفشلش البوت أبدًا.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const vpm = await healVendorPaymentModes(ds);
     console.log('[vendor-payment-modes-heal]', JSON.stringify(vpm));
@@ -554,7 +588,7 @@ async function bootstrap() {
   // owner keeps every price he already set. Guarded to run once ever
   // (see backfillDeliveryFeeMatrix); a failure here must never fail
   // the boot.
-  try {
+  if (runBootWork) try {
     const ds = app.get(DataSource);
     const z2z = await backfillDeliveryFeeMatrix(ds);
     console.log('[delivery-fee-matrix-backfill]', JSON.stringify(z2z));
@@ -568,7 +602,7 @@ async function bootstrap() {
   // history. Both are idempotent and also run lazily on every
   // subscribers/dues read — boot is the first line, not the only one.
   // A failure here must never fail the boot.
-  try {
+  if (runBootWork) try {
     const people = app.get(PeopleService);
     const terms = await people.ensureSubscriptionTerms();
     const backfill = await people.backfillSubscriptionPayments();
@@ -587,7 +621,7 @@ async function bootstrap() {
   // dues/subscribers reads. Only startsAt moves: statuses, grace,
   // endsAt, plans and the ledger are untouched. A failure here must
   // never fail the boot.
-  try {
+  if (runBootWork) try {
     const people = app.get(PeopleService);
     const r44 = await people.resetSeedVendorArrears();
     console.log('[seed-arrears-reset]', JSON.stringify(r44));
@@ -607,7 +641,7 @@ async function bootstrap() {
   // dues/subscribers reads. Only graceUntil moves — the R43
   // grace-holds-across-restarts semantics are preserved. A failure
   // here must never fail the boot.
-  try {
+  if (runBootWork) try {
     const people = app.get(PeopleService);
     const r46 = await people.healGraceUntilKuwaitMidnight();
     console.log('[grace-until-heal]', JSON.stringify(r46));
@@ -620,7 +654,7 @@ async function bootstrap() {
   // re-runs on a non-empty DB — so the live roles table has no such
   // row. The heal creates it (only when missing); it also runs lazily
   // on every GET /admin/roles. A failure here must never fail the boot.
-  try {
+  if (runBootWork) try {
     const admin = app.get(AdminService);
     const r = await admin.ensureVendorReceptionistRole();
     console.log('[roles]', JSON.stringify(r));
@@ -634,7 +668,7 @@ async function bootstrap() {
   // deletes before this round never cascaded ledger payments at all.
   // Idempotent; also runs lazily on every subscribers/dues read.
   // A failure here must never fail the boot.
-  try {
+  if (runBootWork) try {
     const people = app.get(PeopleService);
     const cleaned = await people.cleanupOrphanSubscriptions();
     console.log('[orphan-subscriptions]', JSON.stringify(cleaned));
@@ -648,7 +682,7 @@ async function bootstrap() {
   // (directory, delete dialogs). Idempotent (second run changes 0);
   // also runs lazily on every subscribers/dues read. A failure here
   // must never fail the boot.
-  try {
+  if (runBootWork) try {
     const people = app.get(PeopleService);
     const r8c = await people.cleanTrialUserNames();
     console.log('[round8c-user-names]', JSON.stringify(r8c));
@@ -663,7 +697,7 @@ async function bootstrap() {
   // guarded (only applies when the old value is still present); also
   // runs lazily via GET /jobs (jobs) — the product insert has no lazy
   // path, boot is its line. A failure here must never fail the boot.
-  try {
+  if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const r8 = await catalog.healRound8Catalog();
     console.log('[round8-catalog]', JSON.stringify(r8));
@@ -677,7 +711,7 @@ async function bootstrap() {
   // 0); also runs first inside healRound8Catalog so the product-insert
   // loop never duplicates a renamed row. A failure here must never
   // fail the boot.
-  try {
+  if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const r8b = await catalog.cleanTrialWording();
     console.log('[round8b-trial-wording]', JSON.stringify(r8b));
@@ -687,7 +721,7 @@ async function bootstrap() {
 
   // Round-8 jobs heal: seed the 4 frontend JOBS_SEED jobs when the jobs
   // table is empty. Idempotent; also runs lazily on every GET /jobs.
-  try {
+  if (runBootWork) try {
     const jobs = app.get(JobsService);
     const r8j = await jobs.healJobsSeed();
     console.log('[round8-jobs]', JSON.stringify(r8j));
@@ -698,7 +732,7 @@ async function bootstrap() {
   // Fix round 2 (D7) — coupon seed heal: DIARB10 (10% off) must keep
   // working — it was the local demo coupon customers already know.
   // Idempotent; also runs lazily on every GET /coupons.
-  try {
+  if (runBootWork) try {
     const coupons = app.get(CouponsService);
     const r2c = await coupons.healCouponsSeed();
     console.log('[r2-coupons]', JSON.stringify(r2c));
@@ -713,7 +747,7 @@ async function bootstrap() {
   // 150 / 1. Idempotent (later runs delete nothing); also runs lazily
   // at the top of GET /ads/report. A failure here must never fail the
   // boot.
-  try {
+  if (runBootWork) try {
     const ops = app.get(OpsService);
     const r9 = await ops.healAdLedger();
     console.log('[ad-ledger-heal]', JSON.stringify(r9));
@@ -727,7 +761,7 @@ async function bootstrap() {
   // never fail the boot. (The phone-derived Vodafone Cash default
   // that used to run beside it was REMOVED in R35, D-48 — see
   // catalog.module.ts — a phone number is not proof of a wallet.)
-  try {
+  if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const doc = await catalog.healDoctorSlotMinutes();
     console.log('[round10-heals]', JSON.stringify({ ...doc }));
@@ -740,7 +774,7 @@ async function bootstrap() {
   // carry followUpCount/followUpPrices NULL; the heal fills 2 / [0, 50]
   // and never touches a doctor-set value. Idempotent; a failure here
   // must never fail the boot (the read/pricing paths default in memory).
-  try {
+  if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const r14 = await catalog.healDoctorFollowUpDefaults();
     console.log('[round14-heals]', JSON.stringify(r14));
@@ -748,6 +782,11 @@ async function bootstrap() {
     console.error('[round14-heals] heal failed:', (e as Error).message);
   }
 
+  // D2 — boot work done (or skipped as non-leader): free the leader
+  // lock before serving so the next boot wave can elect immediately.
+  // A fatal seed/RLS throw above exits the process, which frees the
+  // session lock with it; the platform restart retries as leader.
+  await bootGate.release();
   const server = await app.listen(port);
   // Audit-api-edge (LOW): explicit server timeouts instead of
   // Node defaults (slow-loris header trickle). requestTimeout

@@ -49,3 +49,75 @@ describe('scheduler distributed lock', () => {
     expect(r).toEqual({ acquired: true, reason: 'unlocked-non-production', result: 3 });
   });
 });
+
+describe('D2 scheduler lock — fail closed beyond raw NODE_ENV', () => {
+  const KEYS = [
+    'NODE_ENV', 'LOCAL_DEV', 'SCHEDULER_LOCK', 'SCHEDULER_LOCK_DATABASE_URL',
+    'RAILWAY_DEPLOYMENT_ID', 'RAILWAY_ENVIRONMENT_NAME', 'RAILWAY_ENVIRONMENT_ID',
+    'RAILWAY_ENVIRONMENT', 'RAILWAY_PROJECT_ID', 'RAILWAY_SERVICE_ID',
+    'RAILWAY_GIT_COMMIT_SHA',
+  ];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; }
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+    jest.restoreAllMocks();
+  });
+
+  it('Railway marker with NODE_ENV unset: no DataSource fails closed', async () => {
+    process.env.RAILWAY_DEPLOYMENT_ID = 'dep-1';
+    const svc = new SubscriptionSchedulerService(null as any);
+    let ran = 0;
+    const r = await svc.withDistributedLock('x', async () => { ran++; });
+    expect(r).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
+    expect(ran).toBe(0);
+  });
+
+  it('bare NODE_ENV-unset boot: no DataSource fails closed', async () => {
+    const svc = new SubscriptionSchedulerService(null as any);
+    let ran = 0;
+    const r = await svc.withDistributedLock('x', async () => { ran++; });
+    expect(r).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
+    expect(ran).toBe(0);
+  });
+
+  it('Railway marker: SCHEDULER_LOCK=off is ignored, pooled lock still taken', async () => {
+    process.env.RAILWAY_SERVICE_ID = 'svc-1';
+    process.env.SCHEDULER_LOCK = 'off';
+    const ds = fakeDs(true);
+    const svc = new SubscriptionSchedulerService(null as any, ds as any);
+    const r = await svc.withDistributedLock('x', async () => 1);
+    expect(r).toMatchObject({ acquired: true, result: 1 });
+    expect(ds.queries.some((q) => q.includes('pg_try_advisory_lock')))
+      .toBe(true);
+  });
+
+  it('explicit local dev/test still runs unlocked without a DataSource', async () => {
+    for (const env of [
+      { NODE_ENV: 'test' }, { NODE_ENV: 'development' }, { LOCAL_DEV: 'true' },
+    ]) {
+      for (const k of KEYS) delete process.env[k];
+      Object.assign(process.env, env);
+      const svc = new SubscriptionSchedulerService(null as any);
+      const r = await svc.withDistributedLock('x', async () => 3);
+      expect(r).toEqual({
+        acquired: true, reason: 'unlocked-non-production', result: 3,
+      });
+    }
+  });
+
+  it('LOCAL_DEV=true does not unlock a production-like env', async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.LOCAL_DEV = 'true';
+    process.env.RAILWAY_PROJECT_ID = 'proj-1';
+    const svc = new SubscriptionSchedulerService(null as any);
+    const r = await svc.withDistributedLock('x', async () => 3);
+    expect(r).toMatchObject({ acquired: false, reason: 'lock-unavailable' });
+  });
+});

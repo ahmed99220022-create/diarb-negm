@@ -39,6 +39,7 @@ import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth
 import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
 import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
+import { isLocalDevEnv } from '../prod-env';
 
 export type DailyTask = () => Promise<unknown>;
 /** Final-security task classification. `exclusive` tasks contain
@@ -189,30 +190,39 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
    *
    *  Final-security — FAIL CLOSED for exclusive tasks (the default):
    *  lock held by another instance, lock query/connect error, a
-   *  malformed lock answer, no DataSource in production, or
-   *  SCHEDULER_LOCK=off in production all mean the task does NOT run
+   *  malformed lock answer, no DataSource outside local dev/test, or
+   *  SCHEDULER_LOCK=off there all mean the task does NOT run
    *  this tick; the next tick retries. The previous fail-open
    *  behaviour let N replicas suspend/remind/notify concurrently
    *  exactly when lock infra was unhealthy. Concurrent-safe tasks
    *  (atomic per-row claims, see main.ts registrations) may run
    *  unlocked on lock-infra failure — never on a held lock, so load
    *  still collapses to one runner in the normal case.
-   *  SCHEDULER_LOCK=off / missing DataSource are honoured only
-   *  outside production (unit tests / local single instance). */
+   *  SCHEDULER_LOCK=off / missing DataSource are honoured only in
+   *  explicit local dev/test (prod-env.ts isLocalDevEnv: NODE_ENV
+   *  development/test or LOCAL_DEV=true, never production-like).
+   *  D2: this used to key off raw NODE_ENV === 'production', so a
+   *  Railway deploy that forgot NODE_ENV — or a bare NODE_ENV-unset
+   *  boot — ran exclusive tasks UNLOCKED on every replica and
+   *  honoured SCHEDULER_LOCK=off there. Production-like (Railway
+   *  markers included) and bare boots now fail closed, matching
+   *  every other gate in prod-env.ts. */
   async withDistributedLock<T>(
     name: string, fn: () => Promise<T>, opts: SchedulerTaskOptions = {},
   ): Promise<DistributedLockResult<T>> {
     const exclusive = opts.exclusive !== false;
-    const production = process.env.NODE_ENV === 'production';
+    // D2: fail closed unless explicit local dev/test (see above) —
+    // never raw NODE_ENV, which misses Railway-marker and bare boots.
+    const lockRequired = !isLocalDevEnv();
     const lockOff = (process.env.SCHEDULER_LOCK ?? '').trim().toLowerCase() === 'off';
-    if (lockOff && production) {
-      console.error(`[scheduler-lock ${name}] SCHEDULER_LOCK=off ignored in production`);
+    if (lockOff && lockRequired) {
+      console.error(`[scheduler-lock ${name}] SCHEDULER_LOCK=off ignored outside local dev/test`);
     }
     // Global-scale: PgBouncer transaction pooling makes the pooled
     // session lock below unsafe; when a dedicated direct lock
     // connection is configured, leader election rides it instead
     // (same fail-closed rules). Unset = pooled lock, as before.
-    if (leaderLockConfigured() && !(lockOff && !production)) {
+    if (leaderLockConfigured() && !(lockOff && !lockRequired)) {
       const r = await withLeaderLock(name, fn);
       if (r.acquired) return { acquired: true, result: r.result };
       if (r.reason === 'lock-held') return { acquired: false, reason: 'lock-held' };
@@ -220,9 +230,9 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       console.error(`[scheduler-lock ${name}] concurrent-safe task running unlocked`);
       return { acquired: true, reason: 'unlocked-concurrent-safe', result: await fn() };
     }
-    if (!this.ds || (lockOff && !production)) {
-      if (exclusive && production) {
-        console.error(`[scheduler-lock ${name}] no lock available in production — exclusive task skipped (fail closed)`);
+    if (!this.ds || (lockOff && !lockRequired)) {
+      if (exclusive && lockRequired) {
+        console.error(`[scheduler-lock ${name}] no lock available outside local dev/test — exclusive task skipped (fail closed)`);
         return { acquired: false, reason: 'lock-unavailable' };
       }
       return { acquired: true, reason: 'unlocked-non-production', result: await fn() };
