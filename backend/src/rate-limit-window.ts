@@ -155,10 +155,12 @@ export const GLOBAL_RATE_LIMIT_USER_DEFAULT = 600;
 export const GLOBAL_RATE_LIMIT_IP_MAX = 12_000;
 export const GLOBAL_RATE_LIMIT_USER_MAX = 6_000;
 
-/** One limit value -> a safe effective limit: unset/invalid/
+/** One limit value -> a safe effective limit (exported so the
+ *  distributed limiter in scale/rate-limit-store.ts applies the
+ *  exact same clamp — integration fix, final consolidation): unset/invalid/
  *  non-positive falls back to the default (never to "unlimited"),
  *  anything above the ceiling — Infinity included — clamps to it. */
-function sanitizeGlobalLimit(
+export function sanitizeGlobalLimit(
   value: number | undefined,
   fallback: number,
   max: number,

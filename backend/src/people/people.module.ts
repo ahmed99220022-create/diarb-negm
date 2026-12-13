@@ -4,7 +4,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Patch, Delete, Param, Body, Query,
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
-  ConflictException, ValidationPipe, Optional, Inject,
+  ConflictException, ValidationPipe, Optional, Inject, Res,
 } from '@nestjs/common';
 import { prepareNotification, paymentMethodAr, roleAr, permissionsAr, walletProviderAr, nameOrAr, suspensionReasonAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -4274,6 +4274,19 @@ export class PeopleService {
    *  exists (confirmSubscriptionReceipt commission branch +
    *  markCommissionCashPaid both call recordPayment). */
   async listLedgerPayments(opts: { limit?: string; offset?: string } = {}) {
+    return (await this.listLedgerPaymentsPage(opts)).items;
+  }
+
+  /** Paged ledger with explicit page metadata (integration fix,
+   *  final consolidation). The global-scale 1000-row cap must
+   *  never truncate SILENTLY: callers always learn totalRows /
+   *  truncated / hasMore / nextOffset (controller mirrors them in
+   *  X-Total-Count / X-Ledger-* headers and ?meta=1 body), so a
+   *  >1000-row ledger is visibly paged, not quietly incomplete.
+   *  The array-shaped listLedgerPayments above stays for existing
+   *  consumers; the owner UI reads /finance/ledger (which already
+   *  carries {items,total,truncated}), not this endpoint. */
+  async listLedgerPaymentsPage(opts: { limit?: string; offset?: string } = {}) {
     // Global-scale cap: newest 1000 by default, ?limit= up to
     // 1000/page with ?offset= — was the whole ledger + whole
     // users table on every owner-panel load.
@@ -4282,8 +4295,16 @@ export class PeopleService {
       ? Math.min(1000, Math.floor(rawLimit)) : 1000;
     const rawOffset = Number(opts.offset);
     const skip = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
-    const rows = await this.payments.find({ order: { paidAt: 'DESC' }, take, skip });
-    if (!rows.length) return [];
+    const [rows, totalRows] = await this.payments.findAndCount({
+      order: { paidAt: 'DESC' }, take, skip,
+    });
+    const page = {
+      limit: take, offset: skip, totalRows,
+      truncated: skip + rows.length < totalRows,
+      hasMore: skip + rows.length < totalRows,
+      nextOffset: skip + rows.length < totalRows ? skip + rows.length : null,
+    };
+    if (!rows.length) return { items: [] as any[], page };
     const vendorIds = [...new Set(rows.map((r) => r.vendorId))];
     const vendors = await this.vendors.find({
       where: vendorIds.map((id) => ({ id })), select: { id: true, nameAr: true, ownerId: true },
@@ -4294,7 +4315,7 @@ export class PeopleService {
       ? await this.users.find({ where: ownerIds.map((id) => ({ id })), select: { id: true, fullName: true } })
       : [];
     const userById = new Map(users.map((u) => [u.id, u]));
-    return rows.map((r) => ({
+    const items = rows.map((r) => ({
       id: r.id, vendorId: r.vendorId,
       vendorName: venById.get(r.vendorId)?.nameAr ?? null,
       ownerName: userById.get(venById.get(r.vendorId)?.ownerId ?? '')?.fullName ?? null,
@@ -4302,6 +4323,7 @@ export class PeopleService {
       paidAt: r.paidAt, periodStart: r.periodStart ?? null, periodEnd: r.periodEnd ?? null,
       source: r.source,
     }));
+    return { items, page };
   }
   /** Dashboard dues alert (fix round 4, G1/F10): the SAME summary
    *  rows as listSubscribers, aggregated. totalOwed is the sum of
@@ -8666,9 +8688,23 @@ export class SubscriptionsController {
    *  hold subscriptions.view for their own vendor/:id view, so .view
    *  here would leak the whole platform's payment ledger. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/payments') ledgerPayments(
+  @Get('admin/payments') async ledgerPayments(
     @Query('limit') limit?: string, @Query('offset') offset?: string,
-  ) { return this.svc.listLedgerPayments({ limit, offset }); }
+    @Query('meta') meta?: string, @Res({ passthrough: true }) res?: any,
+  ) {
+    // Page metadata ALWAYS in headers (array body unchanged for
+    // existing consumers); ?meta=1 returns {items,page} in body.
+    // The 1000-row cap is therefore never a silent truncation.
+    const { items, page } = await this.svc.listLedgerPaymentsPage({ limit, offset });
+    res?.setHeader?.('X-Total-Count', String(page.totalRows));
+    res?.setHeader?.('X-Ledger-Limit', String(page.limit));
+    res?.setHeader?.('X-Ledger-Offset', String(page.offset));
+    res?.setHeader?.('X-Ledger-Truncated', String(page.truncated));
+    if (page.nextOffset !== null) {
+      res?.setHeader?.('X-Ledger-Next-Offset', String(page.nextOffset));
+    }
+    return meta === '1' || meta === 'true' ? { items, page } : items;
+  }
   /** G1/F10 — dashboard dues alert: the SAME summary rows as the
    *  subscribers list, aggregated (totalOwed, overdue list,
    *  allSettled). The frontend alert must read this, not local data.

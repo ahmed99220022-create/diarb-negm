@@ -8,6 +8,10 @@ import * as path from 'path';
 import { resolveScaleConfig, resolveDbPoolConfig } from './scale-config';
 import { InProcessCache } from './cache';
 import { InProcessRateLimitStore, distributedGlobalRateLimitMiddleware } from './rate-limit-store';
+import {
+  GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
+  GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_USER_DEFAULT,
+} from '../rate-limit-window';
 import { InProcessEventBus } from './pubsub';
 import { InProcessQueue } from './queue';
 import { withLeaderLock } from './leader-lock';
@@ -94,6 +98,31 @@ describe('rate limit store + middleware', () => {
     expect((await run('/vendors')).next).toBe(true);
     expect((await run('/vendors')).status).toBe(429);
     expect((await run('/health')).next).toBe(true);
+  });
+  it('Infinity/huge limits clamp to the hard ceilings; bad values fall back to defaults', async () => {
+    const seen: Array<{ key: string; limit: number }> = [];
+    const recordingStore = {
+      hit: async (key: string, limit: number) => { seen.push({ key, limit }); return true; },
+    };
+    const run = (opts: any) => new Promise<void>((resolve) => {
+      const mw = distributedGlobalRateLimitMiddleware(recordingStore as any, opts);
+      // Authenticated request so both ip and user limits are checked.
+      const jwt = `x.${Buffer.from(JSON.stringify({ sub: 'u1' })).toString('base64url')}.y`;
+      mw({ path: '/vendors', method: 'GET', ip: '1.2.3.4', headers: { authorization: `Bearer ${jwt}` } },
+        { set: () => undefined, status: () => ({ json: () => resolve() }) },
+        () => resolve());
+    });
+    await run({ ipLimit: Number.POSITIVE_INFINITY, userLimit: 999_999_999 });
+    expect(seen).toEqual([
+      { key: 'ip:1.2.3.4', limit: GLOBAL_RATE_LIMIT_IP_MAX },
+      { key: 'u:1.2.3.4:u1', limit: GLOBAL_RATE_LIMIT_USER_MAX },
+    ]);
+    seen.length = 0;
+    await run({ ipLimit: 0, userLimit: NaN });
+    expect(seen).toEqual([
+      { key: 'ip:1.2.3.4', limit: GLOBAL_RATE_LIMIT_IP_DEFAULT },
+      { key: 'u:1.2.3.4:u1', limit: GLOBAL_RATE_LIMIT_USER_DEFAULT },
+    ]);
   });
 });
 

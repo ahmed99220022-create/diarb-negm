@@ -6,7 +6,11 @@
 // Redis failure falls back to the in-process limiter — limits get
 // looser per-replica during an outage, never absent, and the
 // precise per-surface auth limiters still apply on top.
-import { FixedWindowLimiter, normalizePathForRateLimit } from '../rate-limit-window';
+import {
+  FixedWindowLimiter, normalizePathForRateLimit, sanitizeGlobalLimit,
+  GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_USER_DEFAULT,
+  GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
+} from '../rate-limit-window';
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 
@@ -57,8 +61,14 @@ export function distributedGlobalRateLimitMiddleware(
   store: RateLimitStore,
   opts: { ipLimit?: number; userLimit?: number; windowMs?: number } = {},
 ) {
-  const ipLimit = opts.ipLimit ?? 1200;
-  const userLimit = opts.userLimit ?? 600;
+  // Same sanitisation as the in-process middleware (integration
+  // fix): Infinity/huge clamps to the hard ceiling, zero/NaN/
+  // negative falls back to the default — never unlimited, whichever
+  // limiter main.ts selects.
+  const ipLimit = sanitizeGlobalLimit(
+    opts.ipLimit, GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_IP_MAX);
+  const userLimit = sanitizeGlobalLimit(
+    opts.userLimit, GLOBAL_RATE_LIMIT_USER_DEFAULT, GLOBAL_RATE_LIMIT_USER_MAX);
   const windowMs = opts.windowMs ?? 60_000;
   return function distributedGlobalRateLimit(req: any, res: any, next: () => void): void {
     const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
