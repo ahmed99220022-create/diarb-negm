@@ -200,8 +200,21 @@ export function shouldSuspendVendorDaily(args: {
   lastPaidDay: string | null;
   graceDays?: number;
   owedAmount?: number;
+  /** Finance audit #26: obligation start day (YYYY-MM-DD). A vendor
+   *  who started Jan 20 was suspended Jan 21 by the day-of-month
+   *  rule; grace runs from his start, not the calendar. */
+  startsAt?: string | null;
 }): boolean {
   if (!shouldSuspendVendor(args)) return false;
+  if (args.owedMonths === 1 && args.startsAt) {
+    const start = new Date(args.startsAt.slice(0, 10) + 'T00:00:00');
+    if (!isNaN(start.getTime())) {
+      start.setDate(start.getDate() + (args.graceDays ?? DEFAULT_SUBSCRIPTION_GRACE_DAYS));
+      const p = (n: number) => String(n).padStart(2, '0');
+      const graceEnd = `${start.getFullYear()}-${p(start.getMonth() + 1)}-${p(start.getDate())}`;
+      if (args.today <= graceEnd) return false;
+    }
+  }
   if (args.owedMonths >= 2
     && !oldestUnpaidMonthEndedOverWeekAgo(args.oldestUnpaidMonth, args.today)) return false;
   if (paidWithinDays(args.lastPaidDay, args.today, 7)) return false;

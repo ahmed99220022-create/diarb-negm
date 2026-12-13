@@ -1353,6 +1353,14 @@ function apiAttempt(path, method, body, attempt, opts){
 function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }
 function apiGet(path, opts){ return api(path, 'GET', undefined, opts); }
 function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }
+/* Finance audit #21: one idempotency key per payment intent —
+   reused on retry/double-click until success clears it. */
+var dnIdemKeys = {};
+function dnIdemKey(scope){
+  if(!dnIdemKeys[scope]) dnIdemKeys[scope] = scope + '-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2,10);
+  return dnIdemKeys[scope];
+}
+function dnIdemDone(scope){ delete dnIdemKeys[scope]; }
 function apiPatch(path, body, opts){ return dnBumpGetGen(api(path, 'PATCH', body || {}, opts)); }
 function apiPut(path, body, opts){ return dnBumpGetGen(api(path, 'PUT', body || {}, opts)); }
 /* R22 (W2): a DELETE is never retried blindly and gets 120 s — long
@@ -8874,7 +8882,7 @@ function sendReminder(id){
      على طول — التغيير المحلي وحده كان يتبخر عند إعادة التحميل ولا يرفع حظر الطلب */
   var srvSub = (typeof W4 !== 'undefined' && W4.subsByVendor) ? W4.subsByVendor[id] : null;
   if(b && b.uuid && srvSub && srvSub.id && typeof getToken === 'function' && getToken()){
-    apiPost('/subscriptions/' + srvSub.id + '/mark-cash-paid', {}).then(function(){
+    apiPost('/subscriptions/' + srvSub.id + '/mark-cash-paid', {idempotencyKey: dnIdemKey('cashpaid-' + srvSub.id)}).then(function(){ dnIdemDone('cashpaid-' + srvSub.id);
       return refreshServerVendors();
     }).then(function(){ return (typeof w4SyncSubs === 'function') ? w4SyncSubs() : null; }).then(function(){
       /* R33 (U1): تأكيد الدفع الكاش يخفض المستحق — أبطل المستحقات وأعد جلبها قبل الرسم. */
@@ -33104,9 +33112,9 @@ function w4SubCashPaid(subId, months){
   /* R35 (S-D6): months = عدد الأشهر المُسدَّدة دفعة واحدة (الافتراضي
      شهر واحد) — الخادم يسدّد أقدم الشهور المستحقة الأول، ويرفض
      تكرار تسديد الشهر نفسه (409). */
-  var body = {};
+  var body = {idempotencyKey: dnIdemKey('cashpaid-' + subId)};
   if(months && !isNaN(months) && Number(months) >= 1) body.months = Math.min(24, Math.floor(Number(months)));
-  apiPost('/subscriptions/' + subId + '/mark-cash-paid', body).then(function(res){
+  apiPost('/subscriptions/' + subId + '/mark-cash-paid', body).then(function(res){ dnIdemDone('cashpaid-' + subId);
     toast('تم تأكيد الدفع كاش' + ((res && res.settled && res.settled.length > 1) ? ' — ' + res.settled.length + ' شهر (' + res.settled.map(function(x){ return x.month; }).join('، ') + ')' : '') + ' — الاشتراك نشط.');
     /* إعادة تحميل حالة النشاط من الخادم على طول حتى يزول حظر الطلب في الحال */
     return refreshServerVendors();
@@ -33327,7 +33335,7 @@ function w4SaveOwnerPayDetails(){
 function w4SubRecordPayment(subId, bizId){
   if(guardOwnerOnly('تسجيل دفعة اشتراك')) return;
   var method = (document.getElementById('w4-rec-method-' + bizId) || {}).value || 'cash';
-  apiPost('/subscriptions/' + subId + '/record-payment', {method: method}).then(function(){
+  apiPost('/subscriptions/' + subId + '/record-payment', {method: method, idempotencyKey: dnIdemKey('recpay-' + subId)}).then(function(){ dnIdemDone('recpay-' + subId);
     try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     toast('تم تسجيل الدفعة — الاشتراك نشط.');
     return refreshServerVendors();
@@ -33342,7 +33350,7 @@ function w4SubCommissionCash(vendorId){
   var amount = parseFloat((document.getElementById('w4-comm-amt-' + vendorId) || {}).value);
   var method = (document.getElementById('w4-comm-method-' + vendorId) || {}).value || 'cash';
   if(isNaN(amount) || amount < 0){ toast('أدخل مبلغ عمولة صحيحًا.', true); return; }
-  apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method}).then(function(){
+  apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method, idempotencyKey: dnIdemKey('comm-' + vendorId)}).then(function(){ dnIdemDone('comm-' + vendorId);
     try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     toast('تم تعليم عمولة ' + egp(amount) + ' مدفوعة (' + ({cash:'نقدي', wallet:'محفظة', instapay:'إنستاباي', bank_transfer:'تحويل بنكي'})[method] + ') لهذا النشاط.');
     /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
@@ -40772,12 +40780,12 @@ function w8RecordCompanyPayment(id){
   if(!isFinite(amount) || amount <= 0){ toast('اكتب مبلغًا صحيحًا أكبر من صفر.', true); return; }
   var method = ((document.getElementById('w8-dcp-method') || {}).value || 'cash');
   var month = ((document.getElementById('w8-dcp-month') || {}).value || '');
-  var body = {kind: kind, amount: amount, method: method};
+  var body = {kind: kind, amount: amount, method: method, idempotencyKey: dnIdemKey('dcp-' + id)};
   if(kind === 'subscription'){
     if(!month){ toast('حدّد شهر الاشتراك المدفوع.', true); return; }
     body.periodStart = month + '-01';
   }
-  dnCreatePost('/admin/delivery-companies/' + id + '/payments', body).then(function(){
+  dnCreatePost('/admin/delivery-companies/' + id + '/payments', body).then(function(){ dnIdemDone('dcp-' + id);
     toast('تم تسجيل الدفعة — ظهرت في التقارير المالية.');
     w3RefreshAll().then(function(){ render(); w8OpenCompanyBilling(id); });
   }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نتسجيل الدفعة.', true); });
