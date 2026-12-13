@@ -18,7 +18,7 @@ import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken } from '../entities';
-import { PushModule, PushService } from '../push/push.module';
+import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
@@ -251,7 +251,16 @@ export class AuthService {
     @Optional() @InjectRepository(AuthSession) private sessions?: Repository<AuthSession>,
     @Optional() @InjectRepository(AuthRefreshToken) private refreshTokens?: Repository<AuthRefreshToken>,
     @Optional() @InjectRepository(Notification) private notifications?: Repository<Notification>,
+    // Revoke-closes-open-stream: last + optional, same reason.
+    @Optional() private realtime?: RealtimeService,
   ) {}
+
+  /** Best-effort immediate SSE close after a DB invalidation
+   *  (logout / password change). Never fails the auth action;
+   *  the periodic revalidation in RealtimeService is the backstop. */
+  private closeRealtime(userId: string, reason: string): void {
+    try { this.realtime?.closeUser(userId, reason); } catch { /* */ }
+  }
 
   /** Resolve the session binding for a user: employee record, owned
    *  vendors, courier record. A user with no linked records gets nulls
@@ -1511,6 +1520,9 @@ export class AuthService {
     u.mustChangePassword = false;
     u.tokenVersion = (u.tokenVersion ?? 0) + 1;
     await this.users.save(u);
+    // Old-token streams die now; this session reconnects with the
+    // fresh token returned below (token change re-arms dnRtConnect).
+    this.closeRealtime(userId, 'password-change');
     this.clearLoginFailures(key);
     // Continuous sessions: every OTHER device dies now; this device
     // continues with a rotated refresh token (old ones burned).

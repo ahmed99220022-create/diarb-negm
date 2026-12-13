@@ -153,7 +153,9 @@ describe('realtime gateway gaps — NOT implemented yet', () => {
   it.todo('client reconnect backoff uses full jitter (today: deterministic 2s→30s, storm-synchronised)');
   it.todo('reconnect triggers immediate resync refresh (today: missed signal waits for 2-4min poll)');
   it.todo('Redis subscriber resubscribes after socket drop (today: sub client dies silently, publish recovers)');
-  it.todo('logout / password change / revoke closes open streams (today: auth checked at connect only)');
+  // DONE 2026-12-14 (realtime-revoke.spec.ts): logout / password
+  // change / suspend close open streams — immediate closeUser
+  // triggers + 15s batched DB revalidation + bus '__revoke'.
   it.todo('global + per-class admission cap answers 503 + Retry-After (today: per-user cap of 5 only)');
   it.todo('slow consumer byte cap with coalesce/drop (today: unbounded socket buffering)');
   it.todo('server honours Retry-After / admission token during reconnect storm');

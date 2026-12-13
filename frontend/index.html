@@ -47353,7 +47353,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'' };
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -47407,7 +47407,8 @@ function dnRtConnect(){
           var idx;
           while((idx = buf.indexOf('\n\n')) >= 0){
             var block = buf.slice(0, idx); buf = buf.slice(idx + 2);
-            if(block.indexOf('event: evicted') >= 0) __dnRt.evicted = true;
+            if(block.indexOf('event: revoked') >= 0){ if(block.indexOf('revalidate-failed') >= 0) __dnRt.revokedRetry = true; else __dnRt.revoked = true; }
+            else if(block.indexOf('event: evicted') >= 0) __dnRt.evicted = true;
             else if(block.indexOf('event: dn') >= 0 || block.indexOf('"kind":"notification"') >= 0) dnRtRefresh();
           }
           return pump();
@@ -47417,6 +47418,8 @@ function dnRtConnect(){
     }).catch(function(){
       if(__dnRt.ctrl === ctrl) __dnRt.ctrl = null;
       if(__dnRt.deadToken === tok) return; /* auth rejected: no reconnect loop */
+      if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; } /* revoked server-side: no reconnect with this token */
+      if(__dnRt.revokedRetry) __dnRt.revokedRetry = false; /* revalidate-failed: fall through to backoff reconnect, guard decides */
       if(__dnRt.evicted){ __dnRt.evicted = false; __dnRt.evictedToken = tok; __dnRt.evictedUntil = Date.now() + 300000; return; }
       /* إعادة اتصال بتراجع 2ث→30ث؛ polling البطيء بيغطي الفجوة */
       var wait = __dnRt.backoff;

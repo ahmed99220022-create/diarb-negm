@@ -30,6 +30,10 @@ describe('realtime SSE frontend', () => {
     expect(html).toContain('__dnRt.evictedUntil = Date.now() + 300000');
     expect(html).toContain('if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return;');
   });
+  it('revoked من الخادم يوقف إعادة الاتصال بنفس التوكن', () => {
+    expect(html).toContain("block.indexOf('event: revoked')");
+    expect(html).toContain('if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; }');
+  });
   it('polling البطيء لسه موجود احتياطيًا', () => {
     expect(html).toContain('dnPollIntervalMs');
     expect(html).toContain('120000');

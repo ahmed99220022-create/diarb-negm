@@ -1085,8 +1085,14 @@ export class AdminService {
     // every device session at once (guard + refresh both die now,
     // not at some token expiry). Re-activation does not resurrect
     // old sessions — the user signs in fresh.
-    if (status !== 'active' && from !== status) {
-      await revokeAllUserSessions(this.ds, u.id, `admin-${status}`);
+    // Realtime: close open SSE streams now too (before the bell
+    // notice below can emit a signal to them); reactivation does
+    // not reopen anything — the next connect re-runs the guard.
+    if (status !== 'active') {
+      if (from !== status) {
+        await revokeAllUserSessions(this.ds, u.id, `admin-${status}`);
+      }
+      try { this.realtime?.closeUser(id, status); } catch { /* */ }
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
@@ -2301,7 +2307,9 @@ export class AdminService {
     // mustChangePassword gate alone still left /auth/me, /auth/permissions
     // and /auth/change-password reachable on a stolen token. (The owner
     // resetting his own password logs himself out; that is intended.)
+    // revokeAllUserSessions also bumps tokenVersion (no double bump).
     await revokeAllUserSessions(this.ds, u.id, 'admin-password-reset');
+    try { this.realtime?.closeUser(u.id, 'password-reset'); } catch { /* */ }
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,
