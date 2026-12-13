@@ -1266,8 +1266,65 @@ window.__API_BOOT = true;
 var __dnAccessToken = '';
 var __dnRefreshPromise = null;
 var __dnRefreshTimer = null;
+/* Offline logout (auth/offline-logout): a logout whose server revoke
+   never lands (offline) must not resurrect at the next boot refresh
+   via the HttpOnly cookie JS cannot clear. The intent is persisted
+   BEFORE the revoke attempt, bound to the session id being left;
+   dnRefreshSession() refuses to refresh while it stands and instead
+   retries the cookie-authenticated POST /auth/logout-device. The
+   flag holds no credential — just {sid, at}. */
+var DN_PENDING_LOGOUT_KEY = 'dnPendingLogout_v1';
+var __dnPendingLogoutPromise = null;
 try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
 function getToken(){ return __dnAccessToken || ''; }
+function dnTokenClaims(t){
+  try{
+    var part = String(t || '').split('.')[1];
+    if(!part) return null;
+    return JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+  }catch(e){ return null; }
+}
+function dnPendingLogout(){
+  try{
+    var raw = localStorage.getItem(DN_PENDING_LOGOUT_KEY);
+    if(!raw) return null;
+    var p = JSON.parse(raw);
+    return (p && typeof p === 'object') ? p : null;
+  }catch(e){ return null; }
+}
+function dnSetPendingLogout(sid){
+  try{ localStorage.setItem(DN_PENDING_LOGOUT_KEY, JSON.stringify({sid: sid || null, at: Date.now()})); }catch(e){}
+}
+function dnClearPendingLogout(){
+  try{ localStorage.removeItem(DN_PENDING_LOGOUT_KEY); }catch(e){}
+}
+/* Retry completing a pending logout via the refresh cookie alone
+   (the access token is gone after reload). Resolves true when the
+   flag is settled (revoked, already dead, or superseded by a newer
+   explicit sign-in whose cookie must stay), false while it must
+   keep standing (still offline / server error). */
+function dnAttemptPendingLogout(){
+  var pending = dnPendingLogout();
+  if(!pending) return Promise.resolve(true);
+  if(__dnPendingLogoutPromise) return __dnPendingLogoutPromise;
+  var claims = dnTokenClaims(getToken());
+  if(claims && claims.sid && pending.sid && claims.sid !== pending.sid){
+    /* This tab already holds a newer explicit session; the cookie
+       is that session's now and cannot revoke the old one. */
+    dnClearPendingLogout();
+    return Promise.resolve(true);
+  }
+  __dnPendingLogoutPromise = fetch(API_BASE + '/auth/logout-device', {
+    method: 'POST', credentials: 'include',
+    headers: {'Content-Type':'application/json', 'X-DN-Client':'web'},
+    body: JSON.stringify({sessionId: pending.sid || undefined})
+  }).then(function(res){
+    if(res.ok){ dnClearPendingLogout(); return true; }
+    return false;
+  }).catch(function(){ return false; })
+  .finally(function(){ __dnPendingLogoutPromise = null; });
+  return __dnPendingLogoutPromise;
+}
 function dnScheduleRefresh(t){
   try{
     if(__dnRefreshTimer) clearTimeout(__dnRefreshTimer);
@@ -1281,7 +1338,23 @@ function dnScheduleRefresh(t){
 }
 function setToken(t, keepCache){
   __dnAccessToken = t || '';
-  if(t){ window.__dnHadSession = true; dnScheduleRefresh(t); }
+  if(t){
+    window.__dnHadSession = true;
+    var claims = dnTokenClaims(t);
+    /* Impersonation tokens have no refresh and must never schedule
+       one: the cookie in this browser is the OWNER's, so a refresh
+       would silently swap the employee token for the owner's. */
+    if(claims && claims.imp){
+      if(__dnRefreshTimer){ clearTimeout(__dnRefreshTimer); __dnRefreshTimer = null; }
+    } else {
+      dnScheduleRefresh(t);
+      /* A token for a different session while a pending logout
+         stands can only be an explicit new sign-in (refresh is
+         gated by the flag): it supersedes the pending logout. */
+      var pending = dnPendingLogout();
+      if(pending && claims && claims.sid && claims.sid !== pending.sid) dnClearPendingLogout();
+    }
+  }
   if(!keepCache){ try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
 }
 function clearToken(){
@@ -1291,6 +1364,23 @@ function clearToken(){
   try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){}
 }
 function dnRefreshSession(){
+  /* Impersonation never refreshes (see setToken): fail closed so a
+     401/scheduled renewal cannot mint the owner's token mid-act-as. */
+  var cur = dnTokenClaims(getToken());
+  if(cur && cur.imp){
+    var impErr = new Error('انتهت جلسة الموظف');
+    impErr.status = 401;
+    return Promise.reject(impErr);
+  }
+  /* Pending offline logout: never resurrect via the cookie. Retry
+     completing the logout instead, then fail as signed-out. */
+  if(dnPendingLogout()){
+    return dnAttemptPendingLogout().then(function(){
+      var err = new Error('تم تسجيل الخروج');
+      err.status = 401;
+      throw err;
+    });
+  }
   if(__dnRefreshPromise) return __dnRefreshPromise;
   /* Phase2 track B: serialize refresh ACROSS tabs (Web Locks) so two
      tabs never race the same rotating cookie token; the server grace
@@ -1349,7 +1439,18 @@ function dnRevokeOtherSessions(){
 }
 try{
   document.addEventListener('visibilitychange', function(){
-    if(!document.hidden && window.__dnHadSession && !getToken()) dnRefreshSession().catch(function(){});
+    if(document.hidden) return;
+    if(dnPendingLogout()){ dnAttemptPendingLogout(); return; }
+    if(window.__dnHadSession && !getToken()) dnRefreshSession().catch(function(){});
+  });
+  /* Back online: complete a pending offline logout promptly. */
+  window.addEventListener('online', function(){
+    if(dnPendingLogout()) dnAttemptPendingLogout();
+  });
+  /* Logout in another tab: drop this tab's access token too, so its
+     scheduled refresh / 401-retry cannot resurrect the session. */
+  window.addEventListener('storage', function(e){
+    if(e && e.key === DN_PENDING_LOGOUT_KEY && e.newValue) clearToken();
   });
 }catch(e){}
 /* Team L (offline logout): الخروج لازم يمسح محليًا كل أثر للحساب حتى
@@ -22496,16 +22597,30 @@ function empLogout(){
   setRole('customer');
   toast('تم تسجيل خروج الموظف — أنت الآن تتصفح كزائر، وتقدر تدخل بحسابك العادي أو كموظف من «تسجيل الدخول».');
 }
-/* R56 (NEW-3): إبطال التوكن على الخادم عند الخروج — POST /auth/logout
-   يرفع نسخة التوكن (tokenVersion) فيمنع التوكن القديم من العمل حتى لو
-   اتنسخ قبل الخروج. fire-and-forget: الخروج المحلي يتم دائمًا حتى لو فشل
-   الطلب (أوفلاين)؛ retries: 0 لأن الإبطال فعّال من أول مرة ولا داعي
-   لإعادة المحاولة. تُستدعى قبل clearToken() حتى يصل التوكن في الترويسة. */
+/* R56 (NEW-3) + offline logout (auth/offline-logout): إبطال جلسة
+   الجهاز على الخادم عند الخروج. نية الخروج تُحفظ أولًا
+   (dnSetPendingLogout مربوطة بـ sid الجلسة) قبل أي طلب، فلو الخروج
+   حصل أوفلاين أو الصفحة اتقفلت قبل ما الطلب يوصل، الإقلاع اللي بعده
+   ما يعملش refresh من الكوكي ويرجع الجلسة — بيحاول يكمل الخروج
+   (POST /auth/logout-device بالكوكي بس، من غير توكن وصول) لحد ما
+   ينجح. الإبطال بالكوكي هو الطريق الأساسي؛ ولو فشل والتوكن لسه
+   موجود بنجرب POST /auth/logout بالتوكن. الخروج المحلي يتم دائمًا
+   فورًا مهما حصل. تُستدعى قبل clearToken(). */
 function revokeServerSession(){
-  if(!getToken()) return;
-  try{
-    apiPost('/auth/logout', {}, {retries: 0, timeoutMs: 5000}).catch(function(){});
-  }catch(e){}
+  var tok = getToken();
+  if(!tok && !dnPendingLogout()) return;
+  var claims = dnTokenClaims(tok);
+  dnSetPendingLogout(claims && claims.sid ? claims.sid : null);
+  dnAttemptPendingLogout().then(function(settled){
+    if(settled || !tok) return;
+    /* Cookie path failed (e.g. cookie blocked): bearer fallback. */
+    fetch(API_BASE + '/auth/logout', {
+      method: 'POST', credentials: 'include',
+      headers: {'Content-Type':'application/json', 'X-DN-Client':'web', 'Authorization':'Bearer ' + tok},
+      body: '{}'
+    }).then(function(res){ if(res.ok) dnClearPendingLogout(); })
+      .catch(function(){ /* flag stands; retried at boot/online */ });
+  }).catch(function(){});
 }
 /* تسجيل الخروج: يمسح جلسة الحساب الحالي بس ويعيد المستخدم ضيفًا —
    بيانات التطبيق المحفوظة (الحسابات والطلبات وكل شيء) تبقى كما هي. */

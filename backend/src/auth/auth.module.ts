@@ -209,6 +209,16 @@ export class LogoutDto {
   /** true = sign out everywhere (central revoke); default = this device. */
   @IsOptional() @IsBoolean() all?: boolean;
 }
+export class LogoutDeviceDto {
+  /** Mobile only: refresh token from platform secure storage.
+   *  Web sends it as the HttpOnly cookie and no body field. */
+  @IsOptional() @IsString() @MaxLength(512) refreshToken?: string;
+  /** The session the client meant to log out (its persisted
+   *  pending-logout flag). If the presented cookie/token now belongs
+   *  to a DIFFERENT (newer, explicit) sign-in, that session must not
+   *  be revoked by the stale pending logout — superseded instead. */
+  @IsOptional() @IsString() @MaxLength(64) sessionId?: string;
+}
 
 @Injectable()
 export class AuthService {
@@ -1488,6 +1498,61 @@ export class AuthService {
     return { loggedOut: true, scope: 'device' as const };
   }
 
+  /** Offline-logout completion (auth/offline-logout): revoke THIS
+   *  device's session authenticated by the refresh credential alone
+   *  (HttpOnly cookie on web, body token on mobile) — no access
+   *  token needed, because after an offline logout + reload the
+   *  in-memory access token is gone and the guarded POST /auth/logout
+   *  can never be retried, while the cookie would resurrect the
+   *  session at the next boot refresh. Possessing the 256-bit
+   *  refresh secret (hash match) is the proof; a bare session id
+   *  revokes nothing. Idempotent and oracle-free: unknown / already
+   *  revoked / absent credentials all return loggedOut:true with
+   *  revoked:false, so the client can clear its persisted
+   *  pending-logout flag. Channel binding matches refresh(): a web
+   *  session's token is only honoured via cookie, mobile via body.
+   *  `expectedSessionId` (the pending flag's sid) protects a newer
+   *  explicit sign-in on the same browser: if the presented
+   *  credential now belongs to a different session, nothing is
+   *  revoked and the caller must NOT clear the (new) cookie. */
+  async logoutDevice(
+    presented: string | null | undefined,
+    channel: 'cookie' | 'body',
+    expectedSessionId?: string | null,
+  ): Promise<{ loggedOut: true; revoked: boolean; superseded?: boolean }> {
+    const parsed = parseRefreshToken(presented);
+    if (!parsed || !presented || !this.sessions || !this.refreshTokens) {
+      return { loggedOut: true, revoked: false };
+    }
+    if (expectedSessionId && parsed.sessionId !== expectedSessionId) {
+      return { loggedOut: true, revoked: false, superseded: true };
+    }
+    const row = await this.refreshTokens.findOne({
+      where: { tokenHash: hashRefreshToken(presented) },
+    });
+    if (!row || row.sessionId !== parsed.sessionId) {
+      return { loggedOut: true, revoked: false };
+    }
+    const sess = await this.sessions.findOne({ where: { id: row.sessionId } });
+    if (!sess || sess.userId !== row.userId) {
+      return { loggedOut: true, revoked: false };
+    }
+    const sessChannel = sess.client === 'mobile' ? 'body' : 'cookie';
+    if (channel !== sessChannel) return { loggedOut: true, revoked: false };
+    if (sess.revokedAt) return { loggedOut: true, revoked: false };
+    const now = new Date();
+    const upd = await this.sessions.update(
+      { id: sess.id, revokedAt: IsNull() },
+      { revokedAt: now, revokeReason: 'logout' });
+    // Burn any live refresh generations too (guard/refresh already
+    // check revokedAt; this is defence in depth, and expiry kills
+    // the grace leeway for the burned rows).
+    await this.refreshTokens.update(
+      { sessionId: sess.id, usedAt: IsNull() },
+      { usedAt: now, expiresAt: now });
+    return { loggedOut: true, revoked: (upd.affected ?? 0) === 1 };
+  }
+
   async me(userId: string) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('المستخدم غير موجود');
@@ -1912,6 +1977,25 @@ export class AuthController {
   async logout(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDto, @Res({ passthrough: true }) res: any) {
     const r = await this.svc.logout(u.id, u.sid ?? null, !!dto?.all);
     try { res?.setHeader?.('Set-Cookie', clearRefreshCookie()); } catch { /* ignore */ }
+    return r;
+  }
+
+  /** Complete a (possibly offline) device logout with the refresh
+   *  credential alone — see AuthService.logoutDevice. No access
+   *  token: it lives in memory and is gone after reload. Cookie
+   *  calls get the same CSRF gate as refresh; the cookie is cleared
+   *  unless the pending logout was superseded by a newer sign-in
+   *  (whose cookie this now is). */
+  @Post('logout-device')
+  async logoutDevice(@Body(new ValidationPipe({ whitelist: true })) dto: LogoutDeviceDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    const cookieToken = readRefreshCookie(req?.headers?.cookie);
+    const presented = dto?.refreshToken ?? cookieToken;
+    if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
+    const channel = dto?.refreshToken ? 'body' : 'cookie';
+    const r = await this.svc.logoutDevice(presented, channel, dto?.sessionId ?? null);
+    if (!r.superseded) {
+      try { res?.setHeader?.('Set-Cookie', clearRefreshCookie()); } catch { /* ignore */ }
+    }
     return r;
   }
 

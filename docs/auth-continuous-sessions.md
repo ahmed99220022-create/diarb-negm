@@ -191,16 +191,28 @@ Verified locally: `tsc -p tsconfig.build.json` clean; targeted jest
 reset-atomicity) 14 suites / 197 tests pass. Not pushed/deployed.
 
 Remaining auth gaps (not fixed here):
-- **Offline logout:** local state clears, but server revoke is
-  fire-and-forget (`retries: 0`, no persisted pending-revoke queue)
-  and JS cannot clear the HttpOnly refresh cookie — if the logout
-  POST never lands, the next boot's unconditional refresh can
-  resurrect the session. Fix needs a persisted pending-logout flag
-  checked before boot refresh + retry of the revoke.
+- **Offline logout:** fixed on isolated branch `auth/offline-logout`
+  (off 791b218, not merged): the frontend persists a sid-bound
+  pending-logout flag (`dnPendingLogout_v1`, no credential) BEFORE
+  the revoke attempt; `dnRefreshSession()` refuses to refresh while
+  it stands (boot cannot resurrect via the HttpOnly cookie) and
+  instead retries `POST /auth/logout-device`, which revokes this
+  device authenticated by the refresh credential alone (cookie web /
+  body mobile, channel-bound, hash-matched, idempotent, CSRF-gated;
+  a newer explicit sign-in supersedes and is never revoked by the
+  stale flag). Retries also fire on `online`/visibility; other tabs
+  drop their access token via the `storage` event. Tests:
+  `backend/src/auth/offline-logout.spec.ts` (15) incl. multi-device
+  and two-instance revocation through this path. Real two-process/PG
+  and real-browser offline proof remain NOT TESTED.
 - **Impersonation refresh:** by design none — sid-less 10-min access
   only, tier-1 fail-closed, audited; owner must re-impersonate after
   expiry, and a leaked impersonation token cannot be individually
   revoked before expiry (only employee tokenVersion bump kills it).
+  Frontend defect fixed on `auth/offline-logout`: imp tokens no
+  longer schedule a refresh and `dnRefreshSession()` fails closed
+  while impersonating (the browser cookie is the owner's, so a
+  refresh would have silently swapped in the owner's token).
 - **Device/session cap:** none — `createSession` imposes no per-user
   active-session limit or oldest-session eviction (new-device
   notification + manual revoke only); needs a product decision on
