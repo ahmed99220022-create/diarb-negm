@@ -65,6 +65,12 @@ describe('final-gate-perf: subscription summary context', () => {
       'amount', 'bookingId', 'id', 'kind', 'orderId', 'originalTotal', 'status', 'vendorId',
     ]);
     expect(Object.keys(captured.wallet.select).sort()).toEqual(['amount', 'refundRequestId']);
+    // Object select syntax only — TypeORM v1 removed string-array
+    // select (scale branch shipped it for users/cats; boot daily-job
+    // snapshot failed on a real DB while repo mocks passed).
+    expect(Object.keys(captured.users.select).sort()).toEqual(
+      ['email', 'fullName', 'gender', 'id', 'phone']);
+    expect(Object.keys(captured.cats.select).sort()).toEqual(['id', 'nameAr', 'slug']);
   });
 
   it('global-scale scoped plan load: only referenced planIds, skipped when no subs', async () => {

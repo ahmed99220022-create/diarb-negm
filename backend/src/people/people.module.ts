@@ -3426,11 +3426,11 @@ export class PeopleService {
       // that never belong in a list-load anyway.
       () => ownerIds.length ? repo(User, () => this.users).find({
         where: ownerIds.map((id) => ({ id })),
-        select: ['id', 'fullName', 'email', 'phone', 'gender'],
+        select: { id: true, fullName: true, email: true, phone: true, gender: true },
       }) : Promise.resolve([] as User[]),
       () => catIds.length
         ? repo(Category, () => this.vendors.manager.getRepository(Category)).find({
-          where: catIds.map((id) => ({ id })), select: ['id', 'nameAr', 'slug'],
+          where: catIds.map((id) => ({ id })), select: { id: true, nameAr: true, slug: true },
         })
         : Promise.resolve([] as Category[]),
       () => repo(Subscription, () => this.subs).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
