@@ -21,6 +21,10 @@ describe('realtime SSE frontend', () => {
     expect(html).toContain('Math.min(30000, __dnRt.backoff * 2)');
     expect(html).toContain('if(!tok){ dnRtStop(); return; }');
   });
+  it('401/403 يوقف إعادة الاتصال لحد ما التوكن يتغير', () => {
+    expect(html).toContain('__dnRt.deadToken = tok');
+    expect(html).toContain('if(__dnRt.deadToken && __dnRt.deadToken === tok) return;');
+  });
   it('polling البطيء لسه موجود احتياطيًا', () => {
     expect(html).toContain('dnPollIntervalMs');
     expect(html).toContain('120000');

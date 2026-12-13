@@ -18,7 +18,7 @@
 import {
   Module, Injectable, Controller, Get, Post, Delete, Param, Body, Query,
   UseGuards, HttpCode, NotFoundException, ForbiddenException,
-  BadRequestException, ValidationPipe,
+  BadRequestException, ValidationPipe, HttpException,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -33,6 +33,7 @@ import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
 import { isOrderReviewComplete, isReviewPromptEligible } from '../review-prompt';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
+import { FixedWindowLimiter } from '../rate-limit-window';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -321,7 +322,13 @@ export class ReviewsService {
     };
   }
 
+  private reviewLimiter = new FixedWindowLimiter();
   async submitReview(userId: string, dto: CreateReviewDto) {
+    // Team Q: per-user review cap (create+edit; rating-spam guard).
+    this.reviewLimiter ??= new FixedWindowLimiter();
+    if (!this.reviewLimiter.hit(`review:${userId}`, 30, 60 * 60 * 1000)) {
+      throw new HttpException('تقييمات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
+    }
     const user = await this.users.findOne({ where: { id: userId } });
     if (!user) throw new ForbiddenException('المستخدم غير موجود');
     if (user.canReview === false) {

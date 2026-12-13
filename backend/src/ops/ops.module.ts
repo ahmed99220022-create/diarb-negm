@@ -42,7 +42,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
-import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import { pruneRateLimitMap, rateLimitMapAdmits, FixedWindowLimiter } from '../rate-limit-window';
 import {
   isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
   isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
@@ -1456,7 +1456,13 @@ export class OpsService {
     else await this.config.save(this.config.create({ key: 'ad_packages', value: { packages: clean } }));
     return { packages: clean };
   }
+  private adCreateLimiter = new FixedWindowLimiter();
   async createAd(user: AuthedUser, dto: CreateAdDto) {
+    // Team Q: per-user ad-creation cap (spam guard; bump cap exists).
+    this.adCreateLimiter ??= new FixedWindowLimiter();
+    if (!this.adCreateLimiter.hit(`ad-create:${user.id}`, 30, 60 * 60 * 1000)) {
+      throw new HttpException('إعلانات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
+    }
     // Audit-api-edge H1: ad imageUrl was arbitrary text (signer
     // oracle planting vector) — same public-image rule as products.
     if (!isSafePublicImageUrl(dto.imageUrl)) {

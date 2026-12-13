@@ -46998,7 +46998,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null };
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'' };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -47028,6 +47028,7 @@ function dnRtConnect(){
   try{
     var tok = (typeof getToken === 'function') ? getToken() : '';
     if(!tok){ dnRtStop(); return; }
+    if(__dnRt.deadToken && __dnRt.deadToken === tok) return; /* 401: stop until token changes */
     if(__dnRt.ctrl && __dnRt.token === tok) return;
     dnRtStop();
     __dnRt.token = tok;
@@ -47037,6 +47038,7 @@ function dnRtConnect(){
       headers: { 'Authorization': 'Bearer ' + tok, 'Accept': 'text/event-stream' },
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(res){
+      if(res.status === 401 || res.status === 403){ __dnRt.deadToken = tok; throw new Error('sse auth ' + res.status); }
       if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
       __dnRt.backoff = 2000;
       var reader = res.body.getReader();
@@ -47057,6 +47059,7 @@ function dnRtConnect(){
       return pump();
     }).catch(function(){
       if(__dnRt.ctrl === ctrl) __dnRt.ctrl = null;
+      if(__dnRt.deadToken === tok) return; /* auth rejected: no reconnect loop */
       /* إعادة اتصال بتراجع 2ث→30ث؛ polling البطيء بيغطي الفجوة */
       var wait = __dnRt.backoff;
       __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);

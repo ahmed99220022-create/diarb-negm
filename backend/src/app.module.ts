@@ -64,7 +64,9 @@ export class HealthController {
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {}
   @Get('health')
   health() {
-    return { status: 'ok', app: 'diarb-negm-backend', version: '0.1.0', db: 'postgresql', ...healthBuildInfo(), ...observabilitySnapshot() };
+    // Team Q: minimal public disclosure — liveness + short commit
+    // only (no version/db/branch/deployment/uptime/memory/counters).
+    return { status: 'ok', commit: healthBuildInfo().commit };
   }
   /** Audit-arch: readiness probe. /health is liveness only — it
    *  answered ok even with the DB unreachable, so no probe could
@@ -88,7 +90,7 @@ export class HealthController {
     } finally {
       if (timer) clearTimeout(timer);
     }
-    return { status: 'ready', db: 'ok', ...healthBuildInfo(), uptimeSec: observabilitySnapshot().uptimeSec };
+    return { status: 'ready', db: 'ok', commit: healthBuildInfo().commit };
   }
   @Get()
   root() {
