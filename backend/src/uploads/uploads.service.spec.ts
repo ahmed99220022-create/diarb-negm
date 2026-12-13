@@ -11,7 +11,8 @@
 // shape, not the host.
 import * as http from 'http';
 import { Logger } from '@nestjs/common';
-import { UploadsService, PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath, parseVerificationDocumentRef, rewriteSensitivePhotoUrls, isSensitivePhotoKind } from './uploads.module';
+import { validate } from 'class-validator';
+import { UploadsService, UploadPhotoDto, PHOTO_KINDS, STORAGE_KIND_PREFIXES, PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath, parseVerificationDocumentRef, rewriteSensitivePhotoUrls, isSensitivePhotoKind } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -131,11 +132,15 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   it('uploadPhoto() maps png/webp to the right extension', async () => {
     const { svc } = serviceWithFakeStorage(true);
     const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-    const png = await svc.uploadPhoto('u1', { ...file, buffer: pngBuf, size: pngBuf.length, mimetype: 'image/png' }, 'avatar');
+    // Blocker-avatar-rx: png/webp extension mapping is exercised on
+    // ACCEPTED kinds — 'avatar'/'rx' uploads are now rejected (matrix
+    // in the blocker-avatar-rx describe below).
+    const png = await svc.uploadPhoto('u1', { ...file, buffer: pngBuf, size: pngBuf.length, mimetype: 'image/png' }, 'product');
+    expect(png.path).toMatch(/^product\/u1\//);
     expect(png.path).toMatch(/\.png$/);
     const webpBuf = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x10, 0, 0, 0]), Buffer.from('WEBP')]);
-    const webp = await svc.uploadPhoto('u1', { ...file, buffer: webpBuf, size: webpBuf.length, mimetype: 'image/webp' }, 'rx');
-    expect(webp.path).toMatch(/^rx\/u1\//);
+    const webp = await svc.uploadPhoto('u1', { ...file, buffer: webpBuf, size: webpBuf.length, mimetype: 'image/webp' }, 'receipt');
+    expect(webp.path).toMatch(/^receipt\/u1\//);
     expect(webp.path).toMatch(/\.webp$/);
   });
 
@@ -636,5 +641,146 @@ describe('Blocker-documents — verification document refs', () => {
     const { svc, calls } = bucketFlagService({ id: PHOTO_BUCKET, public: false });
     await expect(svc.ensureBucket(PHOTO_BUCKET, true)).resolves.toBeUndefined();
     expect(JSON.parse(calls[1].init?.body as string)).toMatchObject({ public: true });
+  });
+});
+
+// ---- Blocker-avatar-rx: 'avatar'/'rx' are orphan upload kinds ----
+// Neither has a DB column or a caller (no user/vendor avatar column;
+// prescriptions ride inline as orders.rxImageDataUrl), so new uploads
+// of those kinds are rejected, while legacy rx/ objects stay
+// sensitive (signed/stripped/proxied) and legacy rx/ + avatar/
+// objects stay deletable for reset cleanup.
+
+describe('Blocker-avatar-rx — orphan kinds rejected, legacy rx stays sensitive', () => {
+  const OLD_ENV = { ...process.env };
+  const OWNER = '11111111-1111-4111-8111-111111111111';
+  const FILE = '33333333-3333-4333-8333-333333333333';
+  const file = { buffer: JPEG, mimetype: 'image/jpeg', size: JPEG.length, originalname: 'x.jpg' };
+
+  beforeEach(() => {
+    process.env.SUPABASE_URL = SUPABASE_URL;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+    process.env.JWT_SECRET = 'test-signing-secret';
+  });
+  afterEach(() => { process.env = { ...OLD_ENV }; });
+
+  function recordingService() {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.includes('/storage/v1/bucket/') && !init?.method) {
+        return okResponse(200, { id: 'b', public: !url.endsWith(`/${PRIVATE_PHOTO_BUCKET}`) });
+      }
+      if (url.includes('/storage/v1/object/list/')) {
+        const prefix = JSON.parse(String(init?.body)).prefix as string;
+        const rows: Record<string, { name: string; id: string | null }[]> = {
+          'rx/': [{ name: OWNER, id: null }],
+          [`rx/${OWNER}/`]: [{ name: `${FILE}.jpg`, id: 'o1' }],
+        };
+        return okResponse(200, rows[prefix] ?? []);
+      }
+      if (init?.method === 'DELETE') return okResponse(200, {});
+      if (url.includes('/storage/v1/object/')) {
+        return { ...okResponse(200, { Key: 'x' }), arrayBuffer: async () => JPEG.buffer.slice(JPEG.byteOffset, JPEG.byteOffset + JPEG.length) } as Response;
+      }
+      return okResponse(404, {});
+    });
+    return { svc: new UploadsService(fetchFn as any), calls };
+  }
+
+  it('PHOTO_KINDS is exactly the kinds with a column + caller (no avatar, no rx)', () => {
+    expect([...PHOTO_KINDS]).toEqual(['product', 'vendor', 'ad', 'receipt', 'document']);
+    // Legacy cleanup prefixes remain a superset.
+    expect(STORAGE_KIND_PREFIXES).toContain('rx/');
+    expect(STORAGE_KIND_PREFIXES).toContain('avatar/');
+    // rx remains sensitive for legacy reads; avatar never was.
+    expect(isSensitivePhotoKind('rx')).toBe(true);
+    expect(isSensitivePhotoKind('avatar')).toBe(false);
+  });
+
+  it('accept matrix: every PHOTO_KINDS kind uploads to its bucket/prefix', async () => {
+    for (const kind of PHOTO_KINDS) {
+      const { svc } = recordingService();
+      const res = await svc.uploadPhoto(OWNER, file, kind);
+      const sensitive = isSensitivePhotoKind(kind);
+      expect(res.bucket).toBe(sensitive ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET);
+      expect(res.private).toBe(sensitive);
+      expect(res.path).toMatch(new RegExp(`^${kind}/${OWNER}/[0-9a-f-]+\\.jpg$`));
+      if (sensitive) expect(res.url).not.toContain('/object/public/');
+      else expect(res.url).toContain(`/object/public/${PHOTO_BUCKET}/${kind}/`);
+    }
+  });
+
+  it('reject matrix: avatar/rx/unknown kinds 400 photo-bad-kind before any storage call', async () => {
+    for (const kind of ['avatar', 'rx', 'nope', '', 'RX', 'Avatar']) {
+      const { svc, calls } = recordingService();
+      await expect(svc.uploadPhoto(OWNER, file, kind as any))
+        .rejects.toMatchObject({ status: 400, response: { code: 'photo-bad-kind' } });
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it('rejects avatar/rx even when storage is unconfigured (400, not 503 — nothing stored)', async () => {
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const { svc, calls } = recordingService();
+    await expect(svc.uploadPhoto(OWNER, file, 'avatar' as any)).rejects.toMatchObject({ status: 400 });
+    await expect(svc.uploadPhoto(OWNER, file, 'rx' as any)).rejects.toMatchObject({ status: 400 });
+    expect(calls).toHaveLength(0);
+  });
+
+  it('DTO validation rejects avatar/rx and accepts every PHOTO_KINDS kind', async () => {
+    for (const kind of ['avatar', 'rx', 'nope']) {
+      const dto = Object.assign(new UploadPhotoDto(), { kind });
+      const errors = await validate(dto);
+      expect(errors.some((e) => e.property === 'kind')).toBe(true);
+    }
+    for (const kind of PHOTO_KINDS) {
+      const dto = Object.assign(new UploadPhotoDto(), { kind });
+      expect(await validate(dto)).toEqual([]);
+    }
+  });
+
+  it('legacy rx URLs (private + old public bucket) sign for authed reads, strip for guests', () => {
+    const priv = `${SUPABASE_URL}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/rx/${OWNER}/${FILE}.jpg`;
+    const legacyPub = `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/rx/${OWNER}/${FILE}.jpg`;
+    for (const stored of [priv, legacyPub]) {
+      const authed = rewriteSensitivePhotoUrls({ rxImage: stored }, 'https://api.example.com', new WeakSet(), true) as any;
+      expect(authed.rxImage).toMatch(new RegExp(`^https://api\\.example\\.com/uploads/private/rx/${OWNER}/${FILE}\\.jpg\\?b=(photos-private|photos)&exp=\\d+&sig=[0-9a-f]{64}$`));
+      expect(authed.rxImage).not.toContain('/object/public/');
+      const guest = rewriteSensitivePhotoUrls({ rxImage: stored }, 'https://api.example.com', new WeakSet(), false) as any;
+      expect(guest.rxImage).toBe('');
+    }
+    // Embedded in free text / nested structures too (notification data).
+    const nested = rewriteSensitivePhotoUrls({ data: { note: `see ${legacyPub} end` } }, 'https://api.example.com', new WeakSet(), false) as any;
+    expect(nested.data.note).not.toContain('rx/');
+    // A legacy avatar URL is a plain public object: untouched.
+    const avatar = `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/avatar/${OWNER}/${FILE}.jpg`;
+    expect(rewriteSensitivePhotoUrls({ imageUrl: avatar }, 'https://api.example.com', new WeakSet(), false))
+      .toEqual({ imageUrl: avatar });
+  });
+
+  it('signed-proxy download still serves legacy rx, refuses avatar/non-sensitive kinds', async () => {
+    const { svc } = recordingService();
+    const got = await svc.downloadPrivate(PRIVATE_PHOTO_BUCKET, `rx/${OWNER}/${FILE}.jpg`);
+    expect(got.contentType).toBe('image/jpeg');
+    expect(got.body.equals(JPEG)).toBe(true);
+    await expect(svc.downloadPrivate(PHOTO_BUCKET, `avatar/${OWNER}/${FILE}.jpg`))
+      .rejects.toMatchObject({ status: 404 });
+    await expect(svc.downloadPrivate(PRIVATE_PHOTO_BUCKET, `rx/../${FILE}.jpg`))
+      .rejects.toMatchObject({ status: 404 });
+  });
+
+  it('legacy rx/ and avatar/ objects stay deletable + listable for reset cleanup', async () => {
+    const { svc, calls } = recordingService();
+    await expect(svc.removeObject(`avatar/${OWNER}/${FILE}.jpg`))
+      .resolves.toEqual({ deleted: true, path: `avatar/${OWNER}/${FILE}.jpg` });
+    await expect(svc.removeObject(`rx/${OWNER}/${FILE}.jpg`))
+      .resolves.toEqual({ deleted: true, path: `rx/${OWNER}/${FILE}.jpg` });
+    // avatar deletes from the public bucket only; rx tries private first.
+    const deletes = calls.filter((c) => c.init?.method === 'DELETE').map((c) => c.url);
+    expect(deletes[0]).toContain(`/object/${PHOTO_BUCKET}/avatar/`);
+    expect(deletes[1]).toContain(`/object/${PRIVATE_PHOTO_BUCKET}/rx/`);
+    await expect(svc.listObjects('rx/')).resolves.toEqual([`rx/${OWNER}/${FILE}.jpg`]);
   });
 });

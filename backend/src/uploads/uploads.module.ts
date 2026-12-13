@@ -64,6 +64,11 @@ export const PHOTO_BUCKET = 'photos';
 export const PRIVATE_PHOTO_BUCKET = 'photos-private';
 // Blocker-documents: 'document' = verification documents (ID / trade
 // licence / tax card / shop photo) — same private treatment as rx/receipt.
+// Blocker-avatar-rx: 'rx' stays in the SENSITIVE set for LEGACY objects
+// only (see PHOTO_KINDS below): any rx/ URL already stored anywhere
+// must keep being signed for authenticated reads / stripped for guests
+// and served only via the signed proxy — never raw. Removing rx here
+// would re-publicise legacy prescription objects.
 export const SENSITIVE_PHOTO_KINDS = ['rx', 'receipt', 'document'] as const;
 export function isSensitivePhotoKind(kind: string): boolean {
   return (SENSITIVE_PHOTO_KINDS as readonly string[]).includes(kind);
@@ -168,7 +173,24 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'rx', 'avatar', 'receipt', 'document'] as const;
+/** Kinds accepted for NEW uploads — each has a real DB column and a
+ *  real caller that stores the returned URL:
+ *  product → products.imageUrl, vendor → vendors.imageUrl,
+ *  ad → listings/ads imageUrl, receipt → receiptPhotoUrl columns,
+ *  document → verification_documents.fileUrl.
+ *  Blocker-avatar-rx: 'avatar' and 'rx' were accepted here but have
+ *  NO column and NO caller (the frontend never sends them; there is
+ *  no user/vendor avatar column), so every such upload was an orphan
+ *  object nobody could reference or clean up by row. Prescriptions
+ *  do not use this endpoint at all: the rx order flow carries the
+ *  photo inline as orders.rxImageDataUrl (data:image/…, commerce
+ *  module), which is unchanged. Both kinds are therefore rejected
+ *  for new uploads (DTO @IsIn + service check, 400 photo-bad-kind,
+ *  before any storage call). Legacy rx/ objects stay sensitive
+ *  (SENSITIVE_PHOTO_KINDS / SENSITIVE_URL_RE / downloadPrivate) and
+ *  legacy rx/ + avatar/ objects stay deletable/listable for reset
+ *  cleanup (STORAGE_KIND_PREFIXES) — only new uploads stop. */
+export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'receipt', 'document'] as const;
 export type PhotoKind = (typeof PHOTO_KINDS)[number];
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -340,7 +362,11 @@ export function extractStoragePath(url: string | null | undefined): string | nul
   return path;
 }
 
-/** R64 Path A (D19) — بادئات الأنواع المسموح حذفها من الدلو. */
+/** R64 Path A (D19) — بادئات الأنواع المسموح حذفها من الدلو.
+ *  Deliberately a SUPERSET of PHOTO_KINDS: 'rx/' and 'avatar/' are no
+ *  longer uploadable (blocker-avatar-rx) but legacy objects under
+ *  those prefixes must remain removable/listable so reset cleanup
+ *  can still purge them. Do not trim this list to PHOTO_KINDS. */
 export const STORAGE_KIND_PREFIXES = ['receipt/', 'product/', 'rx/', 'vendor/', 'ad/', 'avatar/', 'document/'] as const;
 
 @Injectable()
