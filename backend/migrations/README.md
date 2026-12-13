@@ -92,6 +92,18 @@ later file before an earlier one.
   `IDX_coupons_vendorId` sat beside synchronize's auto-named
   `IDX_f204fd3f2e1f0ea4772d613877` on `vendorId`).
 
+- **OFF-19 offline/auth slot collision (2026-12-14).** This branch
+  inserts `offline-logout-nonce.sql` as chain file 41 (41 chain + 1
+  convergent = 42 `schema_migrations` rows). The auth branch inserts
+  `auth-continuous-sessions.sql` at the same slot on its base. Do
+  NOT renumber either branch in isolation: at the auth+offline merge,
+  order the two files once (auth sessions first, then offline nonce,
+  or drop the nonce column if the session registry supersedes it),
+  update this table, `run-all.sh`, and `verify-chain.sh` FILES +
+  expected row count to 43 total, and run verify-chain on empty and
+  fixture DBs before any deploy. Both files are idempotent and
+  empty-DB safe; neither deletes data.
+
 ## Running
 
 ```sh

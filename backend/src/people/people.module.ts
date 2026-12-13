@@ -1250,7 +1250,9 @@ export class PeopleService {
         throw new BadRequestException(`المبلغ ${amount} أكبر من عمولة الشركة المستحقة (${due})`);
       }
     }
-    const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey);
+    const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey, {
+      companyId, amount, method: dto.method, kind: dto.kind, periodStart: period?.first ?? null,
+    });
     if (priorDcp && (priorDcp.details as any)?.companyId === companyId) {
       const pid = (priorDcp.details as any)?.paymentId;
       const existing = pid ? await this.companyPayments.findOne({ where: { id: pid } }) : null;
@@ -3272,14 +3274,41 @@ export class PeopleService {
   /** Finance audit #21: owner-payment idempotency. The key rides in
    *  the audit details of the original recording; a retry with the
    *  same key replays instead of recording a second month/payment. */
-  private async priorIdempotentAudit(action: string, key?: string | null) {
+  /** OFF-13/14: replay is scoped to resource + intent, not
+   *  action+key alone. `expect` fields must match the prior audit's
+   *  details (amount compares numerically against amount/totalAmount);
+   *  a reused key for a different legitimate payment returns null so
+   *  the payment proceeds instead of being silently suppressed behind
+   *  a success response. Same intent + same key still replays. */
+  private async priorIdempotentAudit(
+    action: string,
+    key?: string | null,
+    expect?: Record<string, unknown>,
+  ) {
     const k = String(key ?? '').trim();
     if (!k) return null;
-    return this.audit.createQueryBuilder('a')
+    const rows = await this.audit.createQueryBuilder('a')
       .where('a.action = :action', { action })
       .andWhere(`a.details ->> 'idempotencyKey' = :k`, { k })
       .orderBy('a."createdAt"', 'ASC')
-      .getOne();
+      .getMany();
+    if (!expect || !Object.keys(expect).length) return rows[0] ?? null;
+    const matches = (row: any) => {
+      const d = (row?.details ?? {}) as Record<string, unknown>;
+      return Object.entries(expect).every(([field, want]) => {
+        if (want === undefined) return true;
+        if (field === 'amount') {
+          const got = d.amount ?? d.totalAmount;
+          return got != null && Math.abs(Number(got) - Number(want)) < 0.005;
+        }
+        if (field === 'periodsCount') {
+          return Array.isArray(d.periods) && d.periods.length === Number(want);
+        }
+        if (want === null) return d[field] == null;
+        return String(d[field] ?? '') === String(want);
+      });
+    };
+    return rows.find(matches) ?? null;
   }
 
   /** One-time reconstruction of payments made BEFORE the ledger table
@@ -5696,7 +5725,10 @@ export class PeopleService {
     }
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    const priorCash = await this.priorIdempotentAudit('subscription.cash_paid', opts.idempotencyKey);
+    const priorCash = await this.priorIdempotentAudit('subscription.cash_paid', opts.idempotencyKey, {
+      vendorId: s.vendorId, method,
+      ...(opts.periods?.length ? { periodsCount: new Set(opts.periods).size } : {}),
+    });
     if (priorCash && (priorCash.details as any)?.vendorId === s.vendorId) {
       return { ...s, settled: [], totalAmount: 0, idempotentReplay: true };
     }
@@ -5981,7 +6013,9 @@ export class PeopleService {
     // Ultimate-business audit: cancelled is terminal (markCashPaid /
     // extendGrace already 409) — this door revived it to active.
     if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
-    const priorRec = await this.priorIdempotentAudit('subscription.paid', dto?.idempotencyKey);
+    const priorRec = await this.priorIdempotentAudit('subscription.paid', dto?.idempotencyKey, {
+      vendorId: s.vendorId, method,
+    });
     if (priorRec && (priorRec.details as any)?.vendorId === s.vendorId) return s;
     const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
     if (vElig && (vElig as Vendor).revenueModel === 'commission') {
@@ -6034,7 +6068,9 @@ export class PeopleService {
     // would vanish from every view). A subscription-only vendor owes
     // 0 commission, so any amount 400s here. All four methods share
     // this cap — the method only names how the money arrived.
-    const priorComm = await this.priorIdempotentAudit('commission.cash_paid', idempotencyKey);
+    const priorComm = await this.priorIdempotentAudit('commission.cash_paid', idempotencyKey, {
+      vendorId, amount, method,
+    });
     if (priorComm && (priorComm.details as any)?.vendorId === vendorId) {
       return { vendorId, amount: Number((priorComm.details as any)?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription', idempotentReplay: true };
     }

@@ -19,7 +19,7 @@ describe('R2-OBS-DOUBLE-SUBMIT — frontend idempotency pins', () => {
     expect(HTML).toContain('function dnIdemKey(scope, fingerprint)');
     // Team B: keys persist across reload (localStorage, hashed
     // fingerprint) — see offline-queue.spec.ts for executed behaviour.
-    expect(HTML).toContain('if(cur && cur.h === h) return cur.key;');
+    expect(HTML).toContain('cur.h === h || cur.h === dnIdemHashLegacy(fingerprint)');
     expect(HTML).toContain("var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1';");
     expect(HTML).toContain('function dnIdemClear(scope)');
   });

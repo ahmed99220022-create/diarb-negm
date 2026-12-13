@@ -1258,7 +1258,12 @@ window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
-function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){}
+function setToken(t){ var __prevTok = ''; try{ __prevTok = getToken(); }catch(e){}
+  /* OFF-09: account switch on a shared device purges the PREVIOUS
+     account's queued bodies (plaintext) — held-for-return is traded
+     for no cross-account leakage; same-account re-login keeps them. */
+  try{ if(t && __prevTok && typeof dnOfflineQueuePurgeOnSwitch === 'function') dnOfflineQueuePurgeOnSwitch(__prevTok, t); }catch(e){}
+  try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){}
   /* Team B: queued ops bound to this account resync now that it is
      back. A pending offline logout is NOT superseded by sign-in
      (re-login does not revoke the old token); api() completes it
@@ -1381,10 +1386,12 @@ function apiAttempt(path, method, body, attempt, opts){
        (!e || !e.status || e.status >= 500) && typeof dnOfflineQueueEnqueue === 'function'){
       try{ __queued = dnOfflineQueueEnqueue(path, body); }catch(e2){ __queued = false; }
     }
-    if(e && e.status){ e.queued = __queued; throw e; }
+    var __refusal = (!__queued && typeof dnOfflineQueueLastRefusal === 'function') ? dnOfflineQueueLastRefusal() : null;
+    if(e && e.status){ e.queued = __queued; if(__refusal) e.queueRefusal = __refusal.reason; throw e; }
     var nerr = new Error('ماقدرناش نتصل بالمنصة');
     nerr.isNetwork = true;
     nerr.queued = __queued;
+    if(__refusal) nerr.queueRefusal = __refusal.reason;
     throw nerr;
   });
 }
@@ -1523,10 +1530,26 @@ var DN_PENDING_LOGOUT_KEY = 'dn-pending-logout-v1';
 var DN_QUEUE_MAX = 20;
 var DN_QUEUE_MAX_BODY = 262144;
 var DN_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-function dnIdemHash(s){
+function dnIdemHashLegacy(s){
   var h = 0x811c9dc5, str = String(s == null ? '' : s);
   for(var i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
   return h.toString(16) + ':' + str.length;
+}
+/* OFF-17: cyrb53 pair (~106-bit) instead of FNV-1a 32-bit — a hash
+   collision made a different intent reuse a key and silently vanish
+   behind the server replay. Legacy hashes still resolve (below) so
+   upgrading never mints a duplicate key for a landed op. */
+function dnIdemHash(s){
+  var str = String(s == null ? '' : s);
+  var h1 = 0xdeadbeef, h2 = 0x41c6ce57;
+  for(var i = 0; i < str.length; i++){
+    var ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0') + ':' + str.length;
 }
 function dnIdemLoad(){
   try{
@@ -1541,8 +1564,11 @@ function dnIdemLoad(){
     return obj;
   }catch(e){ return {}; }
 }
+var __dnIdemPersistFailed = false;
+function dnIdemPersistFailed(){ return __dnIdemPersistFailed; }
 function dnIdemSave(obj){
-  try{ localStorage.setItem(DN_IDEM_KEYS_KEY, JSON.stringify(obj)); }catch(e){}
+  try{ localStorage.setItem(DN_IDEM_KEYS_KEY, JSON.stringify(obj)); __dnIdemPersistFailed = false; return true; }
+  catch(e){ __dnIdemPersistFailed = true; return false; }
 }
 function dnNewIdemKey(){
   try{
@@ -1559,7 +1585,10 @@ function dnIdemKey(scope, fingerprint){
   var keys = dnIdemLoad();
   var h = dnIdemHash(fingerprint);
   var cur = keys[scope];
-  if(cur && cur.h === h) return cur.key;
+  if(cur && (cur.h === h || cur.h === dnIdemHashLegacy(fingerprint))){
+    if(cur.h !== h){ cur.h = h; dnIdemSave(keys); } /* upgrade in place, same key */
+    return cur.key;
+  }
   var key = dnNewIdemKey();
   keys[scope] = {h: h, key: key, at: Date.now()};
   var scopes = Object.keys(keys);
@@ -1628,12 +1657,28 @@ function dnOfflineQueueSave(arr){
   return ok;
 }
 function dnOfflineQueuePending(){ return dnOfflineQueueLoad(); }
+var __dnQueueRefusal = null;
+function dnOfflineQueueLastRefusal(){ return __dnQueueRefusal; }
+function dnQueueRefuse(reason, msg){
+  __dnQueueRefusal = {reason: reason, at: Date.now()};
+  if(typeof toast === 'function') toast(msg, true);
+  return false;
+}
+function dnUtf8Bytes(str){
+  try{ if(typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length; }catch(e){}
+  try{ return unescape(encodeURIComponent(str)).length; }catch(e){ return str.length; }
+}
 function dnOfflineQueueEnqueue(path, body){
   try{
+    __dnQueueRefusal = null;
     if(!dnQueueAllowlisted(path)) return false;
     if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey) return false;
     var serialized = JSON.stringify(body);
-    if(serialized.length > DN_QUEUE_MAX_BODY) return false; /* e.g. Rx image: persisted idem key still protects manual retry */
+    /* OFF-15: byte-accurate (Arabic ~2-3 bytes/char) + explicit
+       not-saved UX — never let the user believe it queued. The
+       persisted idem key still protects a manual retry. */
+    if(dnUtf8Bytes(serialized) > DN_QUEUE_MAX_BODY) return dnQueueRefuse('too-large',
+      'العملية كبيرة وماتحفظتش للارسال التلقائي — الاتصال مقطوع، جرّب تاني بنفسك أول ما الاتصال يرجع.');
     var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
     var sub = claims && claims.sub ? String(claims.sub) : null;
     if(!sub) return false; /* guest op: could replay unauthenticated / be held forever */
@@ -1642,21 +1687,52 @@ function dnOfflineQueueEnqueue(path, body){
       return e.sub === sub && e.path === path && e.body && e.body.idempotencyKey === body.idempotencyKey;
     });
     if(dupe) return true; /* already pending: manual retry must not double-queue */
-    if(queue.length >= DN_QUEUE_MAX) return false;
+    if(queue.filter(function(e){ return e.sub === sub; }).length >= DN_QUEUE_MAX)
+      return dnQueueRefuse('full',
+        'عندك عمليات معلّقة كتير وماتحفظتش العملية دي للارسال التلقائي — استنى الاتصال يرجع أو ألغي المعلّق وجرّب تاني.');
     queue.push({
       id: 'q-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36),
       path: path, body: JSON.parse(serialized),
       sub: sub,
       state: 'pending', attempts: 0, createdAt: Date.now(), nextRetryAt: 0, lastError: null
     });
-    if(!dnOfflineQueueSave(queue)) return false; /* quota: never claim queued when not persisted */
+    if(!dnOfflineQueueSave(queue)) return dnQueueRefuse('quota',
+      'ماقدرناش نحفظ العملية على الجهاز وماتحفظتش للارسال التلقائي — جرّب تاني بنفسك أول ما الاتصال يرجع.');
     if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
     return true;
   }catch(e){ return false; }
 }
+/* OFF-09 decision (2026-12-14): purge, do not encrypt/obfuscate.
+   Queue bodies are plaintext; on logout or account switch the
+   outgoing account's entries (pending AND failed) are removed from
+   storage. Trade-off, stated plainly: a queued op that never synced
+   is discarded by logging out / switching — it is NOT held for a
+   later return on a shared device. Idem keys (hash + key only, no
+   body) are kept so a manual retry after re-login cannot duplicate
+   an op that had in fact landed. */
+function dnOfflineQueuePurgeAccount(sub){
+  if(!sub) return 0;
+  var queue = dnOfflineQueueLoad();
+  var kept = queue.filter(function(e){ return e.sub !== String(sub); });
+  var removed = queue.length - kept.length;
+  if(removed) dnOfflineQueueSave(kept);
+  return removed;
+}
+function dnOfflineQueuePurgeOnSwitch(prevTok, newTok){
+  var prev = dnTokenClaims(prevTok), next = dnTokenClaims(newTok);
+  if(!prev || !prev.sub || !next || !next.sub) return 0;
+  if(String(prev.sub) === String(next.sub)) return 0;
+  return dnOfflineQueuePurgeAccount(String(prev.sub));
+}
+var __dnQueueCancelledIds = {};
 function dnOfflineQueueDiscardAll(){
   var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
   var sub = claims && claims.sub ? String(claims.sub) : null;
+  /* OFF-20: remember cancelled ids so sync stops dispatching the
+     rest and reports an already in-flight send honestly. */
+  dnOfflineQueueLoad().forEach(function(e){
+    if(e.sub === sub) __dnQueueCancelledIds[e.id] = true;
+  });
   /* Shared device: cancel only the current account's entries. */
   dnOfflineQueueSave(dnOfflineQueueLoad().filter(function(e){ return e.sub !== sub; }));
   if(typeof toast === 'function') toast('اتلغت العمليات المعلّقة ومش هتتبعت.');
@@ -1678,13 +1754,22 @@ function dnOfflineQueueSync(force){
         var pendingLo = dnPendingLogout();
         if(pendingLo && pendingLo.sub === entry.sub) return; /* logout first */
         if(!force && entry.nextRetryAt && entry.nextRetryAt > Date.now()) return;
+        /* OFF-20: cancelled/purged after the snapshot — never dispatch. */
+        if(__dnQueueCancelledIds[entry.id]) return;
+        if(!dnOfflineQueueLoad().some(function(e){ return e.id === entry.id; })) return;
         entry.attempts = (entry.attempts || 0) + 1;
         return apiAttempt(entry.path, 'POST', entry.body, 0,
           {retries: 0, timeoutMs: 60000, __dnQueueReplay: true}).then(function(){
           var q = dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; });
           dnOfflineQueueSave(q);
           dnIdemClearByKey(entry.body.idempotencyKey);
-          if(typeof toast === 'function') toast('رجع الاتصال — العملية المعلّقة اتبعتت واتأكدت.');
+          if(__dnQueueCancelledIds[entry.id]){
+            delete __dnQueueCancelledIds[entry.id];
+            if(typeof toast === 'function') toast('عملية معلّقة كانت اتبعتت فعلًا قبل الإلغاء واتأكدت من المنصة.', true);
+          } else if(typeof toast === 'function') toast('رجع الاتصال — العملية المعلّقة اتبعتت واتأكدت.');
+          /* OFF-16: refresh mirrors/UI so the confirmed op is visible,
+             not just a generic toast. */
+          try{ if(typeof render === 'function') render(); }catch(e2){}
         }, function(err){
           if(err && err.status === 401){
             /* Revoked/suspended (0168760 tokens do not expire: 401 is
@@ -9289,7 +9374,7 @@ function sendReminder(id){
      على طول — التغيير المحلي وحده كان يتبخر عند إعادة التحميل ولا يرفع حظر الطلب */
   var srvSub = (typeof W4 !== 'undefined' && W4.subsByVendor) ? W4.subsByVendor[id] : null;
   if(b && b.uuid && srvSub && srvSub.id && typeof getToken === 'function' && getToken()){
-    apiPost('/subscriptions/' + srvSub.id + '/mark-cash-paid', {idempotencyKey: dnIdemKey('cashpaid-' + srvSub.id, 'cashpaid-' + srvSub.id)}).then(function(){ dnIdemClear('cashpaid-' + srvSub.id);
+    apiPost('/subscriptions/' + srvSub.id + '/mark-cash-paid', {idempotencyKey: dnIdemKey('cashpaid-' + srvSub.id, [srvSub.id, 1, new Date().toISOString().slice(0, 7)].join('|'))}).then(function(){ dnIdemClear('cashpaid-' + srvSub.id);
       return refreshServerVendors();
     }).then(function(){ return (typeof w4SyncSubs === 'function') ? w4SyncSubs() : null; }).then(function(){
       /* R33 (U1): تأكيد الدفع الكاش يخفض المستحق — أبطل المستحقات وأعد جلبها قبل الرسم. */
@@ -22776,7 +22861,22 @@ function revokeServerSession(){
      an offline logout completes on reconnect/boot via
      POST /auth/logout-pending, even though clearToken() destroys
      the bearer token locally right after this returns. */
-  try{ dnBeginPendingLogout(tok); }catch(e){}
+  var pendingOk = false;
+  try{ pendingOk = dnBeginPendingLogout(tok); }catch(e){}
+  /* OFF-09: purge this account's queued bodies on logout (see
+     dnOfflineQueuePurgeAccount) and say so if anything was dropped. */
+  try{
+    var __claims = (typeof dnTokenClaims === 'function') ? dnTokenClaims(tok) : null;
+    var __purged = (__claims && typeof dnOfflineQueuePurgeAccount === 'function')
+      ? dnOfflineQueuePurgeAccount(String(__claims.sub)) : 0;
+    if(__purged && typeof toast === 'function')
+      toast('اتلغت ' + __purged + ' عملية معلّقة كانت مستنية الاتصال ومش هتتبعت بعد الخروج.', true);
+  }catch(e){}
+  /* OFF-10/18: no completable nonce persisted (legacy/no-lo token or
+     storage failure) — warn instead of silently implying the server
+     session is revoked; the online attempt below may still land. */
+  if(!pendingOk && typeof toast === 'function')
+    toast('تنبيه: لو الاتصال مقطوع، إبطال الجلسة على الخادم ممكن مايكملش لوحده — ادخل تاني واخرج وانت متصل عشان تتأكد.', true);
   try{
     apiPost('/auth/logout', {}, {retries: 0, timeoutMs: 5000, __dnNoQueue: true}).then(function(){
       try{ dnClearPendingLogout(); }catch(e){}
@@ -33612,8 +33712,9 @@ function w4SubCashPaid(subId, months){
   /* R35 (S-D6): months = عدد الأشهر المُسدَّدة دفعة واحدة (الافتراضي
      شهر واحد) — الخادم يسدّد أقدم الشهور المستحقة الأول، ويرفض
      تكرار تسديد الشهر نفسه (409). */
-  var body = {idempotencyKey: dnIdemKey('cashpaid-' + subId, 'cashpaid-' + subId)};
-  if(months && !isNaN(months) && Number(months) >= 1) body.months = Math.min(24, Math.floor(Number(months)));
+  var __cashMonths = (months && !isNaN(months) && Number(months) >= 1) ? Math.min(24, Math.floor(Number(months))) : 1;
+  var body = {idempotencyKey: dnIdemKey('cashpaid-' + subId, [subId, __cashMonths, new Date().toISOString().slice(0, 7)].join('|'))};
+  if(months && !isNaN(months) && Number(months) >= 1) body.months = __cashMonths;
   apiPost('/subscriptions/' + subId + '/mark-cash-paid', body).then(function(res){ dnIdemClear('cashpaid-' + subId);
     toast('تم تأكيد الدفع كاش' + ((res && res.settled && res.settled.length > 1) ? ' — ' + res.settled.length + ' شهر (' + res.settled.map(function(x){ return x.month; }).join('، ') + ')' : '') + ' — الاشتراك نشط.');
     /* إعادة تحميل حالة النشاط من الخادم على طول حتى يزول حظر الطلب في الحال */
@@ -33835,7 +33936,7 @@ function w4SaveOwnerPayDetails(){
 function w4SubRecordPayment(subId, bizId){
   if(guardOwnerOnly('تسجيل دفعة اشتراك')) return;
   var method = (document.getElementById('w4-rec-method-' + bizId) || {}).value || 'cash';
-  apiPost('/subscriptions/' + subId + '/record-payment', {method: method, idempotencyKey: dnIdemKey('recpay-' + subId, 'recpay-' + subId)}).then(function(){ dnIdemClear('recpay-' + subId);
+  apiPost('/subscriptions/' + subId + '/record-payment', {method: method, idempotencyKey: dnIdemKey('recpay-' + subId, [subId, method, new Date().toISOString().slice(0, 7)].join('|'))}).then(function(){ dnIdemClear('recpay-' + subId);
     try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     toast('تم تسجيل الدفعة — الاشتراك نشط.');
     return refreshServerVendors();
@@ -33850,7 +33951,7 @@ function w4SubCommissionCash(vendorId){
   var amount = parseFloat((document.getElementById('w4-comm-amt-' + vendorId) || {}).value);
   var method = (document.getElementById('w4-comm-method-' + vendorId) || {}).value || 'cash';
   if(isNaN(amount) || amount < 0){ toast('أدخل مبلغ عمولة صحيحًا.', true); return; }
-  apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method, idempotencyKey: dnIdemKey('comm-' + vendorId, 'comm-' + vendorId)}).then(function(){ dnIdemClear('comm-' + vendorId);
+  apiPost('/subscriptions/vendor/' + vendorId + '/commission-cash-paid', {amount: amount, method: method, idempotencyKey: dnIdemKey('comm-' + vendorId, [vendorId, amount, method].join('|'))}).then(function(){ dnIdemClear('comm-' + vendorId);
     try{ if(typeof W4_FIN_LEDGER !== 'undefined') W4_FIN_LEDGER = undefined; }catch(e){}
     toast('تم تعليم عمولة ' + egp(amount) + ' مدفوعة (' + ({cash:'نقدي', wallet:'محفظة', instapay:'إنستاباي', bank_transfer:'تحويل بنكي'})[method] + ') لهذا النشاط.');
     /* R31 (U1): الرسم ينتظر جلب المستحقات الجديدة أيضًا */
@@ -41300,7 +41401,7 @@ function w8RecordCompanyPayment(id){
   if(!isFinite(amount) || amount <= 0){ toast('اكتب مبلغًا صحيحًا أكبر من صفر.', true); return; }
   var method = ((document.getElementById('w8-dcp-method') || {}).value || 'cash');
   var month = ((document.getElementById('w8-dcp-month') || {}).value || '');
-  var body = {kind: kind, amount: amount, method: method, idempotencyKey: dnIdemKey('dcp-' + id, 'dcp-' + id)};
+  var body = {kind: kind, amount: amount, method: method, idempotencyKey: dnIdemKey('dcp-' + id, [id, kind, amount, method, month].join('|'))};
   if(kind === 'subscription'){
     if(!month){ toast('حدّد شهر الاشتراك المدفوع.', true); return; }
     body.periodStart = month + '-01';

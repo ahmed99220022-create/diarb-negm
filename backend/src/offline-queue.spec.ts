@@ -381,3 +381,126 @@ describe('wiring pins', () => {
     expect(auth).toContain('logoutNonceHash');
   });
 });
+
+describe('offline blockers closure 2026-12-14 (OFF-09/10/13/15/16/17/20)', () => {
+  it('OFF-09: logout purge removes that account queue bodies (incl. failed) from storage, keeps other account', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'secret-u1' });
+    tok = jwt({ sub: 'u2' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2', notes: 'keep-u2' });
+    expect(typeof ctx.dnOfflineQueuePurgeAccount).toBe('function');
+    expect(ctx.dnOfflineQueuePurgeAccount('u1')).toBe(1);
+    const raw = storage.getItem('dn-offline-queue-v1') || '';
+    expect(raw).not.toContain('secret-u1');
+    expect(raw).toContain('keep-u2');
+  });
+
+  it('OFF-09: account switch purges previous account queue; same-account re-login does not', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'secret-u1' });
+    expect(ctx.dnOfflineQueuePurgeOnSwitch(jwt({ sub: 'u1' }), jwt({ sub: 'u1', tv: 2 }))).toBe(0);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+    expect(ctx.dnOfflineQueuePurgeOnSwitch(jwt({ sub: 'u1' }), jwt({ sub: 'u2' }))).toBe(1);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect(storage.getItem('dn-offline-queue-v1') || '').not.toContain('secret-u1');
+    // wiring: setToken + revokeServerSession actually call the purge
+    expect(HTML).toContain('dnOfflineQueuePurgeOnSwitch');
+    const i = HTML.indexOf('function revokeServerSession(){');
+    expect(HTML.slice(i, i + 1400)).toContain('dnOfflineQueuePurgeAccount');
+  });
+
+  it('OFF-15: >256KB by BYTES (Arabic) is refused with a distinct not-saved reason + toast, never claimed queued', () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    const body = { idempotencyKey: 'k-big', notes: 'ع'.repeat(140000) }; // 140k chars < 262144, ~280KB bytes
+    expect(JSON.stringify(body).length).toBeLessThan(262144);
+    expect(ctx.dnOfflineQueueEnqueue('/orders', body)).toBe(false);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({ reason: 'too-large' });
+    const toasts = (ctx.toast as jest.Mock).mock.calls.map((c: any[]) => String(c[0])).join(' ');
+    expect(toasts).toContain('ماتحفظتش');
+    expect(HTML).toContain('queueRefusal');
+  });
+
+  it('OFF-15: 21st entry refused with reason full + distinct toast', () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    for (let i = 0; i < 20; i++) {
+      expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k' + i })).toBe(true);
+    }
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k21' })).toBe(false);
+    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({ reason: 'full' });
+  });
+
+  it('OFF-17: fingerprint hash is wider than 32-bit and legacy persisted keys still resolve (no duplicate on upgrade)', () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    const h = a.dnIdemHash('some-intent');
+    expect(h.split(':')[0].length).toBeGreaterThan(8); // > FNV-1a 32-bit hex
+    // legacy entry written by the old FNV hash
+    let lh = 0x811c9dc5; const s = 'legacy-intent';
+    for (let i = 0; i < s.length; i++) { lh ^= s.charCodeAt(i); lh = (lh * 0x01000193) >>> 0; }
+    storage.setItem('dn-idem-keys-v1', JSON.stringify({
+      'u1|checkout:v1': { h: lh.toString(16) + ':' + s.length, key: 'idem-legacy', at: Date.now() },
+    }));
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(b.dnIdemKey('checkout:v1', 'legacy-intent')).toBe('idem-legacy');
+  });
+
+  it('OFF-10: idem save failure is signalled, not swallowed', () => {
+    const storage = makeStorage();
+    const orig = storage.setItem;
+    storage.setItem = (k: string, v: string) => {
+      if (k === 'dn-idem-keys-v1') throw new Error('QuotaExceeded');
+      return orig(k, v);
+    };
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnIdemSave({})).toBe(false);
+    const k = ctx.dnIdemKey('checkout:v1', 'fp-1');
+    expect(k).toBeTruthy();
+    expect(ctx.dnIdemPersistFailed()).toBe(true);
+    // revoke path warns when pending-logout persist fails
+    const i = HTML.indexOf('function revokeServerSession(){');
+    expect(HTML.slice(i, i + 1600)).toContain('dnBeginPendingLogout(tok)');
+    expect(HTML.slice(i, i + 1600)).toMatch(/pendingOk|persisted/);
+  });
+
+  it('OFF-20: cancel during sync stops not-yet-dispatched entries; in-flight success is reported honestly', async () => {
+    const storage = makeStorage();
+    let ctx: any;
+    ctx = boot(storage, {
+      token: jwt({ sub: 'u1' }),
+      transport: () => { ctx.dnOfflineQueueDiscardAll(); return Promise.resolve({ ok: true }); },
+    });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    (ctx.toast as jest.Mock).mockClear();
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(1); // k2 never dispatched after cancel
+    const toasts = (ctx.toast as jest.Mock).mock.calls.map((c: any[]) => String(c[0])).join(' ');
+    expect(toasts).toContain('اتبعتت فعلًا'); // in-flight one: honest, not "cancelled"
+  });
+
+  it('OFF-16: successful resync refreshes the UI instead of only a generic toast', async () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    ctx.render = jest.fn();
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.render).toHaveBeenCalled();
+  });
+
+  it('OFF-13: finance idem fingerprints include amount/method/period intent, not just resource id', () => {
+    // commission: amount + method
+    expect(HTML).toMatch(/dnIdemKey\('comm-' \+ vendorId, \[vendorId, amount, method\]/);
+    // delivery-company payment: kind + amount + method + month
+    expect(HTML).toMatch(/dnIdemKey\('dcp-' \+ id, \[id, kind, amount, method, month\]/);
+    // record-payment: method + calendar month
+    expect(HTML).toMatch(/dnIdemKey\('recpay-' \+ subId, \[subId, method,/);
+    // cash-paid: months + calendar month
+    expect(HTML).toMatch(/dnIdemKey\('cashpaid-' \+ subId, \[subId,/);
+    expect(HTML).not.toContain("dnIdemKey('comm-' + vendorId, 'comm-' + vendorId)");
+    expect(HTML).not.toContain("dnIdemKey('dcp-' + id, 'dcp-' + id)");
+  });
+});

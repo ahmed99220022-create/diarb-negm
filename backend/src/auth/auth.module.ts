@@ -323,12 +323,23 @@ export class AuthService {
     let lo: string | undefined;
     if (!imp) {
       lo = makeLogoutNonce();
-      try {
-        await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
-      } catch (e) {
-        console.error('[logout-nonce] persist failed:', (e as Error).message);
-        lo = undefined;
+      // OFF-18: retry once on transient failure; if it still fails
+      // (e.g. pre-migration DB) issue WITHOUT lo rather than an
+      // unverifiable nonce, log loudly with a greppable tag, and the
+      // client warns at logout that offline revocation may not
+      // complete (dnBeginPendingLogout returns false).
+      let persisted = false;
+      for (let attempt = 0; attempt < 2 && !persisted; attempt++) {
+        try {
+          await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
+          persisted = true;
+        } catch (e) {
+          if (attempt === 1) {
+            console.error('[logout-nonce] OFF-18 persist failed after retry, token issued without lo:', (e as Error).message);
+          }
+        }
       }
+      if (!persisted) lo = undefined;
     }
     // تدقيق أمني 2026-12-12 — توكن الانتحال كان توكن جلسة كامل بلا
     // انتهاء: لو اتسرّب يفضل حساب الموظف مفتوحًا للأبد. دلوقتي

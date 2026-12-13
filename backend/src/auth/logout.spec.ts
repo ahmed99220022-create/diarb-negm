@@ -183,3 +183,30 @@ describe('R56 NEW-3 logout revocation', () => {
     await expect(guard.canActivate(ctxFor(dead, '/auth/logout', 'POST'))).rejects.toThrow('انتهت جلستك');
   });
 });
+
+describe('OFF-18 nonce persist failure is retried and never silently embeds an unverifiable lo', () => {
+  it('transient persist failure retries once and token carries lo', async () => {
+    const users = stubRepo();
+    users.update = jest.fn()
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockResolvedValue({ affected: 1 });
+    const { svc, jwt } = makeService(users);
+    const token = await (svc as unknown as { token(u: unknown): Promise<string> })
+      .token({ id: 'u1', phone: '01000000001', role: 'vendor', tokenVersion: 1 });
+    expect(users.update).toHaveBeenCalledTimes(2);
+    expect((jwt.decode(token) as any).lo).toBeTruthy();
+  });
+
+  it('persistent persist failure issues token WITHOUT lo (client warns at logout, OFF-10)', async () => {
+    const users = stubRepo();
+    users.update = jest.fn().mockRejectedValue(new Error('column missing'));
+    const err = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const { svc, jwt } = makeService(users);
+    const token = await (svc as unknown as { token(u: unknown): Promise<string> })
+      .token({ id: 'u1', phone: '01000000001', role: 'vendor', tokenVersion: 1 });
+    expect(users.update).toHaveBeenCalledTimes(2);
+    expect((jwt.decode(token) as any).lo).toBeUndefined();
+    expect(err.mock.calls.flat().join(' ')).toContain('OFF-18');
+    err.mockRestore();
+  });
+});
