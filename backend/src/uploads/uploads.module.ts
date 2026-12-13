@@ -166,10 +166,26 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
     if (String(req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
       return next.handle();
     }
-    const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim();
-    const host = String(req?.headers?.host ?? '').trim();
-    const baseUrl = host ? `${proto}://${host}` : '';
-    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl, new WeakSet(), Boolean(req?.headers?.authorization))));
+    // Audit-frontend-deep: the signed URL's base comes from request
+    // headers — validate both halves, or a spoofed Host /
+    // X-Forwarded-Proto mints signed private-photo URLs on an
+    // attacker host (cacheable/shareable for the TTL). An invalid
+    // host yields no base URL, and rewriteSensitivePhotoUrls then
+    // strips instead of signing (fail closed).
+    const protoRaw = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim().toLowerCase();
+    const proto = protoRaw === 'http' || protoRaw === 'https' ? protoRaw : '';
+    const host = String(req?.headers?.host ?? '').trim().toLowerCase();
+    const hostOk = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host) && !host.includes('..');
+    const baseUrl = proto && hostOk ? `${proto}://${host}` : '';
+    // Audit-frontend-deep (HIGH): signing used to key off the mere
+    // PRESENCE of an Authorization header — any bogus header on a
+    // public read (or any logged-in user reading a public field
+    // where a sensitive storage URL was planted as text) received a
+    // signed rx/receipt URL. Sign only on STRICT-guarded reads
+    // (JwtAuthGuard sets __dnStrictAuth + req.user after DB checks);
+    // public/optional reads strip, exactly like guests.
+    const strictAuthed = req?.__dnStrictAuth === true && Boolean(req?.user);
+    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl, new WeakSet(), strictAuthed)));
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;

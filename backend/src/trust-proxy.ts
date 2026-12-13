@@ -27,8 +27,13 @@ export function resolveTrustProxy(
     if (raw === '0' || raw === 'false' || raw === 'no') return false;
     if (raw === 'true' || raw === 'yes') return 1;
     const n = Number(raw);
-    if (Number.isInteger(n) && n > 0) return n;
-    return false; // unparseable: fail closed, never trust-all
+    // Audit-frontend-deep: cap the hop count. TRUST_PROXY=999 was
+    // accepted verbatim — Express then trusts a client-supplied
+    // X-Forwarded-For chain of any length, i.e. trust-all, and the
+    // per-IP auth flood guards become spoofable. Real chains here
+    // are 1 (Railway) or 2 (CDN + Railway); 5 is generous headroom.
+    if (Number.isInteger(n) && n > 0 && n <= 5) return n;
+    return false; // unparseable/excessive: fail closed, never trust-all
   }
   if (RAILWAY_MARKERS.some((k) => (env[k] ?? '').trim() !== '')) return 1;
   return false;

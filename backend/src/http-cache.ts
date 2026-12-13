@@ -26,7 +26,7 @@
 //   الكاش العام (ردود التاجر/المسجل بتختلف عن الضيف — أرقام التليفون
 //   مثلًا بتظهر للمسجل بس)، وبياخد private, no-cache + ETag: إعادة
 //   تحقق رخيصة (304) من غير ما أي كاش مشترك يخزّن رد خاص.
-// - Vary: Accept-Encoding, Authorization على القوائم العامة عشان
+// - Vary: Accept-Encoding, Authorization, Cookie على القوائم العامة عشان
 //   الكاشات المشتركة متخلطش نسخة الضيف بنسخة المسجل ولا المضغوط
 //   بغير المضغوط.
 // - أي mutation ناجحة (غير مسارات مستثناة زي /auth و/notifications)
@@ -237,7 +237,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
           contentType: hit.contentType,
           status: 200,
           cacheControl: publicCacheControl(rule.maxAgeSec),
-          vary: ['Accept-Encoding', 'Authorization'],
+          vary: ['Accept-Encoding', 'Authorization', 'Cookie'],
           wantGzip,
           isGetLike,
           extraHeaders: { 'X-Cache': 'HIT', Age: String(hit.ageSec) },
@@ -257,7 +257,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         if (!res.getHeader?.('Cache-Control')) {
           res.setHeader('Cache-Control', res.statusCode >= 400 ? 'no-store' : rule ? publicCacheControl(rule.maxAgeSec) : 'private, no-cache');
         }
-        appendVary(res, rule ? ['Accept-Encoding', 'Authorization'] : ['Accept-Encoding']);
+        appendVary(res, rule ? ['Accept-Encoding', 'Authorization', 'Cookie'] : ['Accept-Encoding']);
         return origEndHead(chunk, ...rest);
       };
       next();
@@ -356,7 +356,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         contentType,
         status,
         cacheControl,
-        vary: rule ? ['Accept-Encoding', 'Authorization'] : ['Accept-Encoding'],
+        vary: rule ? ['Accept-Encoding', 'Authorization', 'Cookie'] : ['Accept-Encoding'],
         wantGzip,
         isGetLike,
         extraHeaders: rule && method === 'GET' && status === 200 ? { 'X-Cache': 'MISS' } : undefined,
