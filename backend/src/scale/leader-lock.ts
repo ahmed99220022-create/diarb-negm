@@ -28,8 +28,19 @@ export interface LockClient {
 
 export type LockClientFactory = (url: string) => LockClient;
 
+// D1 pool budget: this dedicated client lives OUTSIDE the TypeORM
+// pool and draws on the same ceiling — resolveDbPoolConfig reserves
+// 1 for it when SCHEDULER_LOCK_DATABASE_URL is set. It also had no
+// connect timeout (a hung endpoint hung the exclusive task instead
+// of failing closed) and no application_name to identify it
+// pooler-side; both fixed here, matching the boot clients.
 const defaultFactory: LockClientFactory = (url) =>
-  new Client({ connectionString: url, statement_timeout: 10000 }) as unknown as LockClient;
+  new Client({
+    connectionString: url,
+    statement_timeout: 10000,
+    connectionTimeoutMillis: 5000,
+    application_name: 'diarb-negm-scheduler-lock',
+  }) as unknown as LockClient;
 
 /** Run fn iff this process wins the named advisory lock on the
  *  dedicated connection. Fail-closed: any lock error means fn
