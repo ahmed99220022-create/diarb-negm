@@ -290,7 +290,12 @@ async function bootstrap() {
   // the whole API surface (public lists, compare, reports,
   // import, SSE reconnects had none). Generous limits; the
   // precise per-surface limiters below/inside services remain.
-  app.use(globalRateLimitMiddleware());
+  app.use(globalRateLimitMiddleware({
+    // Test harnesses (Python FULL) burst >1200 req/min from one IP;
+    // limits are env-tunable, production defaults unchanged.
+    ipLimit: Number(process.env.GLOBAL_RATE_LIMIT_IP) > 0 ? Number(process.env.GLOBAL_RATE_LIMIT_IP) : undefined,
+    userLimit: Number(process.env.GLOBAL_RATE_LIMIT_USER) > 0 ? Number(process.env.GLOBAL_RATE_LIMIT_USER) : undefined,
+  }));
   // Ultimate-infra: X-Request-Id + slow-request JSON log + counters
   // for /health (src/observability.ts). Before body parsing/routes so
   // even a 413/500 carries an id the user can quote to support.
