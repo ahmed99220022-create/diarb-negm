@@ -42,7 +42,11 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
-import { pruneRateLimitMap } from '../rate-limit-window';
+import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import {
+  isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
+  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+} from '../product-contract';
 import { assertMoneyCap, assertNumericCap, assertPasswordByteCap, isRealDateStr } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
 import { activationPowersOn, normalizePendingTerms } from '../vendor-activation';
@@ -506,6 +510,13 @@ export class OpsService {
     if (docVendor.ownerId === user.id
       || await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } })) {
       assertActivityNotFrozen(docVendor, user.role === 'admin');
+    }
+    // H1: a document fileUrl pointing at someone else's sensitive
+    // photo must not sign on read-back (admin submitting on the
+    // vendor's behalf is already fully privileged).
+    if (dto.fileUrl && user.role !== 'admin'
+      && !isOwnSensitivePhotoUrl(dto.fileUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
     const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl: dto.fileUrl, status: 'pending' }));
     const v = await this.verificationFor(vendorId);
@@ -1429,6 +1440,11 @@ export class OpsService {
     return { packages: clean };
   }
   async createAd(user: AuthedUser, dto: CreateAdDto) {
+    // Audit-api-edge H1: ad imageUrl was arbitrary text (signer
+    // oracle planting vector) — same public-image rule as products.
+    if (!isSafePublicImageUrl(dto.imageUrl)) {
+      throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
+    }
     // R35 F-Ads (canAds): the owner's per-user ads toggle is enforced
     // HERE, server-side, on every create — the frontend's local
     // `cu.canAds` mirror alone could never stop another device.
@@ -2124,7 +2140,13 @@ export class OpsService {
     if (dto.adType !== undefined) a.adType = asText('adType', dto.adType);
     if (dto.contactPhone !== undefined) a.contactPhone = asText('contactPhone', dto.contactPhone);
     if (dto.features !== undefined) a.features = asText('features', dto.features);
-    if (dto.imageUrl !== undefined) a.imageUrl = asText('imageUrl', dto.imageUrl) ?? undefined;
+    if (dto.imageUrl !== undefined) {
+      const img = asText('imageUrl', dto.imageUrl);
+      if (!isSafePublicImageUrl(img)) {
+        throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
+      }
+      a.imageUrl = img ?? undefined;
+    }
     if (dto.itemPrice !== undefined) {
       if (dto.itemPrice !== null && (typeof dto.itemPrice !== 'number' || !Number.isFinite(dto.itemPrice) || dto.itemPrice < 0))
         throw new BadRequestException('سعر السلعة لازم يكون صفر أو أكتر');
@@ -2208,10 +2230,14 @@ export class OpsService {
     }
     const now = Date.now();
     this.adBumpHits ??= new Map();
-    pruneRateLimitMap(this.adBumpHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
+    const expiredBump = (hits: number[]) => hits.every((t) => now - t >= 60 * 1000);
+    pruneRateLimitMap(this.adBumpHits, expiredBump);
     const key = `${ip}:${id}:${field}`;
+    if (!rateLimitMapAdmits(this.adBumpHits, key, expiredBump)) {
+      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
+    }
     const hits = (this.adBumpHits.get(key) ?? []).filter((t) => now - t < 60 * 1000);
-    if (hits.length >= 60) {
+    if (hits.length >= 30) {
       throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
     }
     hits.push(now);

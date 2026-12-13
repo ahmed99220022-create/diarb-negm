@@ -13,8 +13,23 @@ const PROD_ORIGINS = [
 ];
 
 export function allowedCorsOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
+  // Audit-api-edge (LOW): validate extras as bare origins — a
+  // stray '*' or a URL with a path used to be safe only by
+  // accident of exact comparison. https anywhere; http only for
+  // localhost in explicit local dev.
   const extra = (env.CORS_ORIGINS ?? '')
-    .split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean);
+    .split(',').map((s) => s.trim().replace(/\/$/, '')).filter(Boolean)
+    .filter((origin) => {
+      try {
+        const u = new URL(origin);
+        if (u.origin !== origin) return false;
+        if (u.protocol === 'https:') return true;
+        return u.protocol === 'http:' && isLocalDevEnv(env)
+          && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+      } catch {
+        return false;
+      }
+    });
   const origins = [...PROD_ORIGINS, ...extra];
   // Localhost origins only in explicit local dev/test — never on a
   // Railway deploy that merely forgot NODE_ENV (prod-env.ts).
@@ -40,5 +55,6 @@ export function corsOptions(env: NodeJS.ProcessEnv = process.env) {
     // Ultimate-infra: let the frontend read the trace id on errors
     // so a user report can quote it (value is an opaque UUID).
     exposedHeaders: ['X-Request-Id'],
+    maxAge: 86400,
   };
 }

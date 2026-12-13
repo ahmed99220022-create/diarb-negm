@@ -33,7 +33,7 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
-import { pruneRateLimitMap } from '../rate-limit-window';
+import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -354,8 +354,16 @@ export class AuthService {
   private reserveLoginAttempt(key: string) {
     const now = Date.now();
     // Audit-arch: bound the map (rotating identifiers leaked memory).
-    pruneRateLimitMap(this.loginFailures,
-      (rec) => now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS);
+    const expiredRec = (rec: { firstAt: number }) =>
+      now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS;
+    pruneRateLimitMap(this.loginFailures, expiredRec);
+    // Audit-api-edge M4: rotating identifiers must not evict an
+    // active lockout. A NEW identifier at cap is refused (429)
+    // rather than recorded by evicting someone else's lockout;
+    // the per-IP auth flood guard bounds the rotation itself.
+    if (!rateLimitMapAdmits(this.loginFailures, key, expiredRec)) {
+      throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
+    }
     const rec = this.loginFailures.get(key);
     if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
       this.loginFailures.set(key, { count: 1, firstAt: now });
@@ -571,6 +579,12 @@ export class AuthService {
   private emailCodeLocks = new Map<string, Promise<void>>();
 
   private async withEmailCodeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    // Audit-api-edge M4: concurrent distinct keys were unbounded.
+    // At cap, refuse new keys (429) instead of growing the map;
+    // in-flight locks always complete and delete themselves.
+    if (!this.emailCodeLocks.has(key) && this.emailCodeLocks.size >= 5000) {
+      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', HttpStatus.TOO_MANY_REQUESTS);
+    }
     const prev = this.emailCodeLocks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -603,6 +617,12 @@ export class AuthService {
   private assertInboxFloodCap(email: string) {
     const key = this.canonicalInbox(email);
     const now = Date.now();
+    // Audit-api-edge M4: rotating emails grew this map forever.
+    const expiredHits = (hits: number[]) => hits.every((t) => now - t >= 60 * 60 * 1000);
+    pruneRateLimitMap(this.inboxCodeSends, expiredHits);
+    if (!rateLimitMapAdmits(this.inboxCodeSends, key, expiredHits)) {
+      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', HttpStatus.TOO_MANY_REQUESTS);
+    }
     const hits = (this.inboxCodeSends.get(key) ?? []).filter((t) => now - t < 60 * 60 * 1000);
     // كود واحد في الدقيقة و5 في الساعة لنفس الصندوق مهما اختلفت الصيغة.
     if (hits.length && now - hits[hits.length - 1] < AuthService.RESEND_COOLDOWN_MS) {

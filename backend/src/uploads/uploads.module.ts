@@ -36,7 +36,7 @@ import {
   BadGatewayException, Inject, Optional, Catch, ArgumentsHost,
   ExceptionFilter, HttpException, UseFilters, Logger, Param, Query, Res,
   ForbiddenException, NotFoundException, NestInterceptor, ExecutionContext,
-  CallHandler,
+  CallHandler, CanActivate,
 } from '@nestjs/common';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Observable, map } from 'rxjs';
@@ -47,7 +47,8 @@ import { randomUUID } from 'crypto';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { arabicDiagnosticError } from '../http-exception-filter';
-import { pruneRateLimitMap } from '../rate-limit-window';
+import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import { readResponseBodyCapped } from '../ssrf-guard';
 
 /** DI token for the HTTP client so unit tests can substitute a fake
  *  Supabase Storage server without touching the network. */
@@ -80,6 +81,68 @@ export function sniffImageType(buf: Buffer): string | null {
   return null;
 }
 
+/** Audit-api-edge M3 — أبعاد الصورة من الترويسة (بلا فك ترميز):
+ *  صورة 5MB ممكن تعلن أبعادًا عملاقة (decompression bomb) تنفجر
+ *  في متصفح كل من يفتحها. PNG من IHDR، JPEG من SOF، WebP من
+ *  VP8/VP8L/VP8X. null = أبعاد غير مقروءة (تُرفض عند الرفع). */
+export const MAX_PHOTO_DIMENSION = 8000;
+export const MAX_PHOTO_PIXELS = 40_000_000;
+export function sniffImageDimensions(buf: Buffer): { width: number; height: number } | null {
+  if (!buf || buf.length < 12) return null;
+  const type = sniffImageType(buf);
+  if (type === 'image/png') {
+    if (buf.length < 24 || buf.toString('ascii', 12, 16) !== 'IHDR') return null;
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (type === 'image/jpeg') {
+    let p = 2;
+    while (p + 9 < buf.length) {
+      if (buf[p] !== 0xff) { p++; continue; }
+      const marker = buf[p + 1];
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { p += 2; continue; }
+      const len = buf.readUInt16BE(p + 2);
+      if (len < 2) return null;
+      // SOF0/SOF1/SOF2 carry the frame size.
+      if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+        return { height: buf.readUInt16BE(p + 5), width: buf.readUInt16BE(p + 7) };
+      }
+      if (marker === 0xda) return null; // SOS before any SOF
+      p += 2 + len;
+    }
+    return null;
+  }
+  if (type === 'image/webp') {
+    const chunk = buf.toString('ascii', 12, 16);
+    if (chunk === 'VP8X' && buf.length >= 30) {
+      const w = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+      const h = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+      return { width: w, height: h };
+    }
+    if (chunk === 'VP8L' && buf.length >= 25) {
+      const b = buf.readUInt32LE(21);
+      return { width: 1 + (b & 0x3fff), height: 1 + ((b >> 14) & 0x3fff) };
+    }
+    if (chunk === 'VP8 ' && buf.length >= 30) {
+      return {
+        width: buf.readUInt16LE(26) & 0x3fff,
+        height: buf.readUInt16LE(28) & 0x3fff,
+      };
+    }
+    return null;
+  }
+  return null;
+}
+export function imageDimensionsSafe(buf: Buffer): boolean {
+  const d = sniffImageDimensions(buf);
+  // Unreadable dimensions = no decodable frame header, so no
+  // decompression bomb either; the magic-byte + mime pin already
+  // applied. A PARSED size over the caps is the bomb — reject it.
+  if (!d) return true;
+  return d.width >= 1 && d.height >= 1
+    && d.width <= MAX_PHOTO_DIMENSION && d.height <= MAX_PHOTO_DIMENSION
+    && d.width * d.height <= MAX_PHOTO_PIXELS;
+}
+
 const SIGNED_TTL_MS = 60 * 60 * 1000;
 function signingSecret(): string | null {
   return process.env.JWT_SECRET?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || null;
@@ -96,23 +159,55 @@ export function verifyPrivatePhoto(bucket: string, path: string, exp: number, si
   return timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
 }
 /** رابط حسّاس مخزّن (دلو خاص جديد، أو دلو عام قديم قبل الإصلاح)
- *  → رابط بروكسي موقّع قصير العمر. غير الحساس يفضل زي ما هو. */
+ *  → رابط بروكسي موقّع قصير العمر. غير الحساس يفضل زي ما هو.
+ *
+ *  Audit-api-edge H1 (signer oracle): the rewriter used to sign
+ *  EVERY sensitive storage URL found in ANY response string for
+ *  anyone presenting any Authorization header — plant a victim's
+ *  rx/receipt URL in your vendor imageUrl/description, read the
+ *  public vendor list with a fake Bearer, get a fresh signed URL.
+ *  Signing is now scoped two ways, and everything else is
+ *  STRIPPED (never left as the raw stored URL):
+ *   1. the requester must be guard-VERIFIED (req.user set by
+ *      JwtAuthGuard/OptionalJwtGuard after signature + DB checks —
+ *      header presence alone never counts), and
+ *   2. the URL must sit in a field that legitimately carries a
+ *      sensitive photo on an authorized record read
+ *      (SENSITIVE_PHOTO_FIELDS — the receipt/rx DTO fields,
+ *      including nested in notification `data` / audit `details`),
+ *      OR belong to the verified requester himself
+ *      (path `<kind>/<userId>/…` — his own upload echoed anywhere).
+ *  A planted URL in imageUrl/description/name/body of someone
+ *  else's photo therefore never signs, whoever asks. The owning
+ *  services already authorize the record read itself (order /
+ *  booking / dues / notification recipient), so a receipt field
+ *  reaching this interceptor was authorized upstream. */
 const SENSITIVE_URL_RE = /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt)\/[^\s"'<>?#]+)/g;
+export const SENSITIVE_PHOTO_FIELDS = new Set([
+  'receiptPhotoUrl', 'purchaseReceiptPhotoUrl', 'rxImageDataUrl', 'receiptUrl',
+  'proofImageUrl', 'fileUrl',
+]);
+export interface SensitivePhotoScope {
+  /** Guard-verified user id (req.user.id) — null/undefined = guest. */
+  userId?: string | null;
+  /** Field the string sits in (internal recursion). */
+  fieldKey?: string;
+}
 export function rewriteSensitivePhotoUrls(
   value: unknown,
   baseUrl: string,
   seen: WeakSet<object> = new WeakSet(),
   authenticated = true,
+  scope: SensitivePhotoScope = {},
 ): unknown {
   if (typeof value === 'string') {
     if (!value.includes('/storage/v1/object/')) return value;
     return value.replace(SENSITIVE_URL_RE, (_m, bucket: string, path: string) => {
-      // Ultimate-security: never SIGN a sensitive photo into an
-      // unauthenticated/public response (e.g. a product/vendor image
-      // field pointing at someone's rx/receipt object would otherwise
-      // be re-publicised, signed, to every guest and shared cache).
-      // Guests get the URL stripped; scoped authenticated reads sign.
       if (!authenticated) return '';
+      const ownerId = path.split('/')[1];
+      const inSensitiveField = !!scope.fieldKey && SENSITIVE_PHOTO_FIELDS.has(scope.fieldKey);
+      const ownPhoto = !!scope.userId && ownerId === scope.userId;
+      if (!inSensitiveField && !ownPhoto) return '';
       const exp = Date.now() + SIGNED_TTL_MS;
       const sig = signPrivatePhoto(bucket, path, exp);
       if (!sig || !baseUrl) return '';
@@ -122,7 +217,8 @@ export function rewriteSensitivePhotoUrls(
   if (Array.isArray(value)) {
     if (seen.has(value)) return value;
     seen.add(value);
-    return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated));
+    // Array elements inherit the field they sit under.
+    return value.map((v) => rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, scope));
   }
   if (value && typeof value === 'object' && !(value instanceof Date) && !Buffer.isBuffer(value)) {
     if (seen.has(value)) return value;
@@ -134,17 +230,41 @@ export function rewriteSensitivePhotoUrls(
       // the raw public receipt/rx URL inside notification data.
       const rec = value as Record<string, unknown>;
       for (const [k, v] of Object.entries(rec)) {
-        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated);
+        rec[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, { ...scope, fieldKey: k });
       }
       return value;
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated);
+      out[k] = rewriteSensitivePhotoUrls(v, baseUrl, seen, authenticated, { ...scope, fieldKey: k });
     }
     return out;
   }
   return value;
+}
+
+/** Base URL for signed private-photo links. Audit-api-edge H1:
+ *  built from unvalidated Host + X-Forwarded-Proto, a spoofed
+ *  Host poisoned signed URLs (and any cache storing them). Now:
+ *  PUBLIC_API_URL env wins, then the platform-injected
+ *  RAILWAY_PUBLIC_DOMAIN, then a strictly validated Host header
+ *  (hostname[:port] only, proto http/https only) for local dev. */
+export function signedPhotoBaseUrl(req: any, env: NodeJS.ProcessEnv = process.env): string {
+  const configured = (env.PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
+  if (configured) {
+    try {
+      const u = new URL(configured);
+      if (u.protocol === 'https:' || u.protocol === 'http:') return `${u.protocol}//${u.host}`;
+    } catch { /* fall through */ }
+  }
+  const railwayDomain = (env.RAILWAY_PUBLIC_DOMAIN ?? '').trim();
+  if (/^[a-z0-9.-]+$/i.test(railwayDomain)) return `https://${railwayDomain}`;
+  const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https')
+    .split(',')[0].trim().toLowerCase();
+  const host = String(req?.headers?.host ?? '').trim().toLowerCase();
+  if ((proto !== 'https' && proto !== 'http')
+    || !/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/.test(host)) return '';
+  return `${proto}://${host}`;
 }
 
 /** يوقّع روابط الصور الحساسة في كل رد JSON لحظة القراءة — القيمة
@@ -159,10 +279,15 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
     if (String(req?.method ?? '').toUpperCase() === 'POST' && path.endsWith('/uploads/photo')) {
       return next.handle();
     }
-    const proto = String(req?.headers?.['x-forwarded-proto'] ?? req?.protocol ?? 'https').split(',')[0].trim();
-    const host = String(req?.headers?.host ?? '').trim();
-    const baseUrl = host ? `${proto}://${host}` : '';
-    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(data, baseUrl, new WeakSet(), Boolean(req?.headers?.authorization))));
+    const baseUrl = signedPhotoBaseUrl(req);
+    // H1: verified user only — req.user is set by JwtAuthGuard /
+    // OptionalJwtGuard AFTER signature + DB session checks. A
+    // fake/expired Bearer on a public route leaves req.user unset
+    // and signs nothing.
+    const userId = typeof req?.user?.id === 'string' ? req.user.id : null;
+    return next.handle().pipe(map((data) => rewriteSensitivePhotoUrls(
+      data, baseUrl, new WeakSet(), !!userId, { userId },
+    )));
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
@@ -274,10 +399,11 @@ export class MulterErrorFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse();
     const code = (exception as { code?: string })?.code;
-    if (code === 'LIMIT_FILE_SIZE') {
+    if (code === 'LIMIT_FILE_SIZE' || code === 'LIMIT_FILE_COUNT'
+      || code === 'LIMIT_FIELD_COUNT' || code === 'LIMIT_PART_COUNT') {
       res.status(400).json({
         statusCode: 400, code: 'photo-too-large',
-        message: 'الصورة كبيرة أوي — أقصاها 10 ميجا',
+        message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
       return;
     }
@@ -321,7 +447,15 @@ export class UploadsService {
   }
 
   private fetchImpl(): StorageFetchFn {
-    return this.fetchFn ?? fetch;
+    const raw = this.fetchFn ?? fetch;
+    // Audit-api-edge M3: storage calls had NO timeout — a slow
+    // Supabase hung the request (and its socket) indefinitely.
+    // Every storage call now aborts at 15 s unless the caller
+    // supplied its own signal.
+    return (url, init) => raw(url, {
+      ...init,
+      signal: init?.signal ?? AbortSignal.timeout(15_000),
+    });
   }
 
   /** R56-F2b: read a storage response body exactly once as text — a
@@ -373,13 +507,74 @@ export class UploadsService {
    *  the branch MUST be decided on the body, or the first upload of a
    *  fresh project 502s with a valid key. A literal HTTP 404 is still
    *  accepted as "missing" (defence for any future renderer change). */
+  /** Audit-api-edge M3: a pre-existing bucket was trusted blindly —
+   *  if `photos-private` was ever created public (or its limits
+   *  loosened), sensitive uploads silently landed in a public
+   *  bucket. Verify the live config on every ensure; repair via
+   *  PUT and re-verify; fail CLOSED (502, no upload) when the
+   *  config cannot be confirmed — above all a private bucket
+   *  that reports public. */
+  private bucketConfigOk(body: any, isPublic: boolean): boolean {
+    if (!body || typeof body !== 'object') return false;
+    if (typeof body.public !== 'boolean' || body.public !== isPublic) return false;
+    const limit = body.file_size_limit;
+    if (limit != null && (typeof limit !== 'number' || limit > MAX_PHOTO_BYTES)) return false;
+    const mimes = body.allowed_mime_types;
+    if (mimes != null) {
+      if (!Array.isArray(mimes)) return false;
+      const allowed = new Set(Object.keys(MIME_TO_EXT));
+      if (mimes.some((m: unknown) => typeof m !== 'string' || !allowed.has(m))) return false;
+    }
+    return true;
+  }
+
+  private async verifyOrRepairBucket(
+    cfg: { url: string; key: string }, bucket: string, isPublic: boolean, bodyText: string,
+  ): Promise<void> {
+    let body: any = null;
+    try { body = JSON.parse(bodyText); } catch { /* handled below */ }
+    if (this.bucketConfigOk(body, isPublic)) return;
+    const fetchFn = this.fetchImpl();
+    const put = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+      method: 'PUT',
+      headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        public: isPublic,
+        file_size_limit: MAX_PHOTO_BYTES,
+        allowed_mime_types: Object.keys(MIME_TO_EXT),
+      }),
+    });
+    if (put.ok) {
+      const recheck = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+        headers: this.storageHeaders(cfg),
+      });
+      if (recheck.ok) {
+        let reBody: any = null;
+        try { reBody = JSON.parse(await this.readBodyText(recheck)); } catch { /* below */ }
+        if (this.bucketConfigOk(reBody, isPublic)) return;
+      }
+    } else {
+      await this.logStorageError('bucket config repair', put);
+    }
+    this.logger.error(
+      `Photo bucket ${bucket} config is not ${isPublic ? 'public' : 'PRIVATE'} as required and repair failed — refusing upload`,
+    );
+    throw new BadGatewayException({
+      statusCode: 502, code: 'photo-storage-error',
+      message: 'إعدادات تخزين الصور مش سليمة — كلّم إدارة المنصة',
+    });
+  }
+
   async ensureBucket(bucket: string = PHOTO_BUCKET, isPublic: boolean = true): Promise<void> {
     const cfg = this.requireConfigured();
     const fetchFn = this.fetchImpl();
     const get = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       headers: this.storageHeaders(cfg),
     });
-    if (get.ok) return;
+    if (get.ok) {
+      await this.verifyOrRepairBucket(cfg, bucket, isPublic, await this.readBodyText(get));
+      return;
+    }
     const bodyText = await this.readBodyText(get);
     if (get.status !== 404 && !isBucketNotFoundBody(bodyText)) {
       this.logStorageErrorText('bucket check', get.status, bodyText);
@@ -401,7 +596,21 @@ export class UploadsService {
     const createBody = await this.readBodyText(created);
     // R56-F2b: a racing boot may have created the bucket first — that
     // arrives as HTTP 409, or as HTTP 400 + BucketAlreadyExists body.
-    if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) return;
+    if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) {
+      // M3: the racing creator's config is unverified — check it
+      // like any pre-existing bucket before trusting it.
+      const recheck = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+        headers: this.storageHeaders(cfg),
+      });
+      if (!recheck.ok) {
+        throw new BadGatewayException({
+          statusCode: 502, code: 'photo-storage-error',
+          message: 'إعدادات تخزين الصور مش سليمة — كلّم إدارة المنصة',
+        });
+      }
+      await this.verifyOrRepairBucket(cfg, bucket, isPublic, await this.readBodyText(recheck));
+      return;
+    }
     this.logStorageErrorText('bucket creation', created.status, createBody);
     throw new BadGatewayException({
       statusCode: 502, code: 'photo-storage-error',
@@ -414,10 +623,21 @@ export class UploadsService {
   // photos. Generous cap (120/hour/user) far above real vendor
   // product-photo work; process-local like the other limiters.
   private uploadHits = new Map<string, number[]>();
-  private assertUploadRate(userId: string) {
+  /** Public: UploadRateGuard counts BEFORE multipart parsing
+   *  (M3 — the cap used to be checked only after multer had
+   *  buffered the file). Direct service callers still count here
+   *  via uploadPhoto's default. */
+  assertUploadRate(userId: string) {
     const now = Date.now();
     this.uploadHits ??= new Map();
-    pruneRateLimitMap(this.uploadHits, (hits) => hits.every((t) => now - t >= 60 * 60 * 1000));
+    const expired = (hits: number[]) => hits.every((t) => now - t >= 60 * 60 * 1000);
+    pruneRateLimitMap(this.uploadHits, expired);
+    if (!rateLimitMapAdmits(this.uploadHits, userId, expired)) {
+      throw new BadRequestException({
+        statusCode: 429, code: 'photo-rate-limited',
+        message: 'رفعت صور كتير في وقت قصير — استنى شوية وحاول تاني',
+      });
+    }
     const hits = (this.uploadHits.get(userId) ?? []).filter((t) => now - t < 60 * 60 * 1000);
     if (hits.length >= 120) {
       throw new BadRequestException({
@@ -429,7 +649,10 @@ export class UploadsService {
     this.uploadHits.set(userId, hits);
   }
 
-  async uploadPhoto(userId: string, file: UploadedPhotoFile, kind: PhotoKind) {
+  async uploadPhoto(
+    userId: string, file: UploadedPhotoFile, kind: PhotoKind,
+    opts: { rateAlreadyCounted?: boolean } = {},
+  ) {
     // التحقق من النوع والمحتوى قبل فحص التهيئة: ملف متنكّر يُرفض
     // 400 دايمًا، حتى لو التخزين مش مهيأ.
     if (!PHOTO_KINDS.includes(kind)) {
@@ -459,7 +682,14 @@ export class UploadsService {
         message: 'الصورة كبيرة أوي — أقصاها 5 ميجا',
       });
     }
-    this.assertUploadRate(userId);
+    // M3: declared dimensions over the caps = decompression bomb.
+    if (!imageDimensionsSafe(file.buffer)) {
+      throw new BadRequestException({
+        statusCode: 400, code: 'photo-dimensions-too-large',
+        message: 'أبعاد الصورة كبيرة أوي — صغّرها وحاول تاني',
+      });
+    }
+    if (!opts.rateAlreadyCounted) this.assertUploadRate(userId);
     const cfg = this.requireConfigured();
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
     const sensitive = isSensitivePhotoKind(kind);
@@ -643,10 +873,27 @@ export class UploadsService {
       );
     }
     if (!res.ok) throw new NotFoundException('الصورة غير موجودة');
-    const buf = Buffer.from(await res.arrayBuffer());
+    // M3: stream with a hard cap — a rogue/oversized object must
+    // not buffer unbounded into memory on the proxy path.
+    const buf = await readResponseBodyCapped(res, MAX_PHOTO_BYTES);
+    if (!buf) throw new NotFoundException('الصورة غير موجودة');
     const ext = path.split('.').pop()?.toLowerCase();
     const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
     return { body: buf, contentType };
+  }
+}
+
+/** M3: count the upload against the per-user cap BEFORE multer
+ *  parses/buffers the multipart body (guards run before
+ *  interceptors). Runs after JwtAuthGuard, so req.user is the
+ *  verified user. */
+@Injectable()
+export class UploadRateGuard implements CanActivate {
+  constructor(private uploads: UploadsService) {}
+  canActivate(ctx: ExecutionContext): boolean {
+    const req = ctx.switchToHttp().getRequest();
+    if (req?.user?.id) this.uploads.assertUploadRate(req.user.id);
+    return true;
   }
 }
 
@@ -655,8 +902,13 @@ export class UploadsService {
 export class UploadsController {
   constructor(private uploads: UploadsService) {}
 
-  @UseGuards(JwtAuthGuard)
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 10 * 1024 * 1024 } }))
+  @UseGuards(JwtAuthGuard, UploadRateGuard)
+  // M3: multer cap now matches the 5 MB service cap (was 10 MB of
+  // memory buffering per request) and parts/fields/files are
+  // bounded like the import endpoint.
+  @UseInterceptors(FileInterceptor('file', {
+    limits: { fileSize: MAX_PHOTO_BYTES, files: 1, fields: 5, parts: 6 },
+  }))
   @Post('photo')
   uploadPhoto(
     @CurrentUser() user: AuthedUser,
@@ -669,7 +921,7 @@ export class UploadsController {
         message: 'ارفق ملف صورة في حقل «file»',
       });
     }
-    return this.uploads.uploadPhoto(user.id, file, dto.kind);
+    return this.uploads.uploadPhoto(user.id, file, dto.kind, { rateAlreadyCounted: true });
   }
 
   /** بروكسي الصور الحساسة: رابط موقّع قصير العمر (HMAC + انتهاء)

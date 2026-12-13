@@ -87,7 +87,14 @@ describe('2+3) Upload content check + sensitive private bucket', () => {
         json: async () => body, text: async () => JSON.stringify(body),
         arrayBuffer: async () => JPEG.buffer.slice(JPEG.byteOffset, JPEG.byteOffset + JPEG.byteLength),
       });
-      if (url.includes('/storage/v1/bucket/') && !init?.method) return ok({ id: 'x' });
+      if (url.includes('/storage/v1/bucket/') && !init?.method) {
+        // M3: ensureBucket verifies the live bucket config.
+        return ok({
+          id: 'x', public: !url.includes(PRIVATE_PHOTO_BUCKET),
+          file_size_limit: 5 * 1024 * 1024,
+          allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+        });
+      }
       return ok({ Key: 'x' });
     });
     return { svc: new UploadsService(fetchFn as never), calls };
@@ -120,16 +127,18 @@ describe('2+3) Upload content check + sensitive private bucket', () => {
     expect(pub.url).toContain('/object/public/photos/product/u1/');
   });
   it('read-time rewrite signs sensitive URLs (new + legacy) and leaves public ones', () => {
+    // Audit-api-edge H1: signing is field-scoped — only the
+    // legitimate receipt/rx DTO fields sign.
     const stored = {
-      receipt: 'https://example-ref.supabase.co/storage/v1/object/photos-private/receipt/u1/a.jpg',
-      legacy: 'https://example-ref.supabase.co/storage/v1/object/public/photos/rx/u1/b.jpg',
+      receiptPhotoUrl: 'https://example-ref.supabase.co/storage/v1/object/photos-private/receipt/u1/a.jpg',
+      rxImageDataUrl: 'https://example-ref.supabase.co/storage/v1/object/public/photos/rx/u1/b.jpg',
       product: 'https://example-ref.supabase.co/storage/v1/object/public/photos/product/u1/c.jpg',
     };
     const out = rewriteSensitivePhotoUrls(stored, 'https://api.example.com') as typeof stored;
-    expect(out.receipt).toMatch(/^https:\/\/api\.example\.com\/uploads\/private\/receipt\/u1\/a\.jpg\?b=photos-private&exp=\d+&sig=[0-9a-f]{64}$/);
-    expect(out.legacy).toContain('/uploads/private/rx/u1/b.jpg?b=photos&');
+    expect(out.receiptPhotoUrl).toMatch(/^https:\/\/api\.example\.com\/uploads\/private\/receipt\/u1\/a\.jpg\?b=photos-private&exp=\d+&sig=[0-9a-f]{64}$/);
+    expect(out.rxImageDataUrl).toContain('/uploads/private/rx/u1/b.jpg?b=photos&');
     expect(out.product).toBe(stored.product);
-    const u = new URL(out.receipt);
+    const u = new URL(out.receiptPhotoUrl);
     expect(verifyPrivatePhoto('photos-private', 'receipt/u1/a.jpg',
       Number(u.searchParams.get('exp')), u.searchParams.get('sig')!)).toBe(true);
     expect(verifyPrivatePhoto('photos-private', 'receipt/u1/other.jpg',

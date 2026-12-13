@@ -26,8 +26,9 @@
 //    customer's account name, the vendor (and owner) get a warning and
 //    the order is NEVER rejected for the name alone.
 import { createHash } from 'crypto';
-import { lookup as dnsLookup } from 'dns';
-import { isIP } from 'net';
+import {
+  fetchPinnedPublicUrl, readResponseBodyCapped, resolvePublicHost,
+} from './ssrf-guard';
 import { isLocalDevEnv } from './prod-env';
 
 /** S4b (Ahmed, 2026-12-07 21:23 — «ساعة مش ٢٤»): vendor reply deadline
@@ -312,70 +313,26 @@ export function sha256Hex(buffer: Buffer): string {
 
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
-const PRIVATE_RANGES: Array<{ net: string; bits: number }> = [
-  { net: '10.0.0.0', bits: 8 },
-  { net: '172.16.0.0', bits: 12 },
-  { net: '192.168.0.0', bits: 16 },
-  { net: '127.0.0.0', bits: 8 },
-  { net: '169.254.0.0', bits: 16 },
-  { net: '::1', bits: 128 },
-  { net: 'fc00::', bits: 7 },
-  { net: 'fe80::', bits: 10 },
-];
-
-function ipInRange(ip: string, net: string, bits: number): boolean {
-  const v4 = (s: string) => s.split('.').map(Number);
-  if (ip.includes(':') || net.includes(':')) {
-    // IPv6: compare the first `bits` bits.
-    const expand = (s: string) => {
-      const [l, r = ''] = s.split('::');
-      const left = l ? l.split(':') : [];
-      const right = r ? r.split(':') : [];
-      const missing = 8 - left.length - right.length;
-      return [...left, ...Array(Math.max(0, missing)).fill('0'), ...right]
-        .map((x) => parseInt(x || '0', 16));
-    };
-    const a = expand(ip);
-    const b = expand(net);
-    let remaining = bits;
-    for (let i = 0; i < 8 && remaining > 0; i++) {
-      const take = Math.min(16, remaining);
-      const mask = take === 16 ? 0xffff : (0xffff << (16 - take)) & 0xffff;
-      if ((a[i] & mask) !== (b[i] & mask)) return false;
-      remaining -= take;
-    }
-    return true;
-  }
-  const a = v4(ip);
-  const b = v4(net);
-  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-  const toNum = (p: number[]) => ((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0;
-  return (toNum(a) & mask) === (toNum(b) & mask);
-}
-
-function isPrivateOrReservedIp(ip: string): boolean {
-  return PRIVATE_RANGES.some(({ net, bits }) => ipInRange(ip, net, bits));
-}
-
-function dnsLookupAsync(host: string): Promise<string[]> {
-  return new Promise((resolve) => {
-    dnsLookup(host, { all: true }, (err, addrs) => {
-      if (err || !addrs) return resolve([]);
-      resolve(addrs.map((a) => a.address));
-    });
-  });
-}
-
-/** Fetch a receipt photo's bytes for hashing, with SSRF guards:
- *  http(s) only, no redirects, 5 s timeout, 5 MB cap, and the host must
- *  resolve to a public IP — loopback/private ranges are refused except
- *  in tests (NODE_ENV=test) or with ALLOW_LOOPBACK_RECEIPT_PHOTOS=1,
- *  where the local fake-storage/image servers live. Returns null on ANY
- *  failure (fail-open: the number check + vendor visual review still
- *  apply; an un-fetchable photo simply gets no hash). */
+/** Fetch a receipt photo's bytes for hashing, with SSRF guards
+ *  (audit-api-edge M1, shared guard in ssrf-guard.ts): http(s)
+ *  only, default ports only, no URL credentials, no redirects,
+ *  5 s timeout, 5 MB streamed cap, and the host must resolve
+ *  ONLY to public addresses — the production path connects to
+ *  the validated IP itself (DNS pinning), so a rebinding host
+ *  cannot answer public first and private on the fetch.
+ *  Loopback/private targets are refused except in explicit
+ *  local dev/test (NODE_ENV=test or ALLOW_LOOPBACK_RECEIPT_PHOTOS=1
+ *  on a non-production-like env), where the local fake-storage /
+ *  image servers live. Returns null on ANY failure (fail-open:
+ *  the number check + vendor visual review still apply; an
+ *  un-fetchable photo simply gets no hash).
+ *  `fetchFn` is a test seam only — when injected, the same
+ *  resolve-and-check runs first and the body is still streamed
+ *  with the cap; production callers pass nothing and get the
+ *  pinned fetch. */
 export async function fetchReceiptPhotoBytes(
   url: string,
-  fetchFn: FetchFn = fetch,
+  fetchFn?: FetchFn,
 ): Promise<Buffer | null> {
   let parsed: URL;
   try {
@@ -384,32 +341,32 @@ export async function fetchReceiptPhotoBytes(
     return null;
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  // Loopback photo hosts only in explicit local dev/test; a stray
-  // ALLOW_LOOPBACK_RECEIPT_PHOTOS=1 or NODE_ENV=test on a
-  // production-like (Railway) deploy must not open the SSRF hole.
+  if (parsed.username || parsed.password) return null;
   const allowLoopback = isLocalDevEnv() &&
     (process.env.NODE_ENV === 'test' || process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1');
-  const host = parsed.hostname;
-  if (isIP(host)) {
-    if (isPrivateOrReservedIp(host) && !allowLoopback) return null;
-  } else {
-    const addrs = await dnsLookupAsync(host);
-    if (!addrs.length) return null;
-    if (!allowLoopback && addrs.some(isPrivateOrReservedIp)) return null;
-  }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), RECEIPT_PHOTO_FETCH_TIMEOUT_MS);
   try {
-    const res = await fetchFn(url, { signal: ctrl.signal, redirect: 'manual' });
-    if (!res.ok) return null;
-    const len = res.headers?.get?.('content-length');
-    if (len && Number(len) > RECEIPT_PHOTO_MAX_BYTES) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length === 0 || buf.length > RECEIPT_PHOTO_MAX_BYTES) return null;
-    return buf;
+    if (!fetchFn) {
+      const res = await fetchPinnedPublicUrl(url, {
+        timeoutMs: RECEIPT_PHOTO_FETCH_TIMEOUT_MS,
+        maxBytes: RECEIPT_PHOTO_MAX_BYTES,
+        allowLoopback,
+      });
+      if (!res.ok || res.body.length === 0) return null;
+      return res.body;
+    }
+    await resolvePublicHost(parsed.hostname, { allowLoopback });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), RECEIPT_PHOTO_FETCH_TIMEOUT_MS);
+    try {
+      const res = await fetchFn(url, { signal: ctrl.signal, redirect: 'manual' });
+      if (!res.ok) return null;
+      const buf = await readResponseBodyCapped(res, RECEIPT_PHOTO_MAX_BYTES);
+      if (!buf || buf.length === 0) return null;
+      return buf;
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }

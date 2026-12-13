@@ -79,7 +79,9 @@ describe('api-governance: route inventory', () => {
   });
 
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
-    expect(inv.summary.withBodyDto).toBe(136);
+    // 137 since audit-api-edge: WhatsApp webhook POST declares
+    // @Req (raw body + signature header) beside its @Body.
+    expect(inv.summary.withBodyDto).toBe(137);
     expect(inv.summary.withInlineBody).toBe(53);
   });
 

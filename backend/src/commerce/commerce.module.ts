@@ -44,6 +44,9 @@ import {
   VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
 } from '../receipt-antifraud';
 import {
+  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+} from '../product-contract';
+import {
   computeBookingRefund, computeOrderRefund, round2, REFUND_POLICY, REFUND_RULE_LABELS, hoursUntil,
   cairoAppointmentInstant, orderMoneyCollected,
   DEFAULT_REFUND_BANDS, parseHallDepositBands,} from '../refund-rules';
@@ -3510,6 +3513,9 @@ export class CommerceService {
     const receiptPhotoUrl = typeof dto?.receiptPhotoUrl === 'string' && dto.receiptPhotoUrl.trim()
       ? dto.receiptPhotoUrl.trim()
       : null;
+    if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     const c = await this.couriers.findOne({ where: { userId: user.id } });
     const d = await this.deliveries.findOne({ where: { id: deliveryId } });
     if (!d) throw new NotFoundException('مهمة التوصيل غير موجودة');
@@ -5127,7 +5133,7 @@ export class CommerceService {
   // least one of the two is required or 400. A photo URL must be
   // URL-shaped and length-capped (a Supabase public URL is short;
   // 2048 leaves ample room and keeps the column out of abuse).
-  private validateReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown; ocrText?: unknown; ocrPayeeName?: unknown; ocrPayeeNumber?: unknown }) {
+  private validateReceiptInput(b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown; ocrText?: unknown; ocrPayeeName?: unknown; ocrPayeeNumber?: unknown }, userId?: string) {
     if (!b || typeof b.method !== 'string' || !SUPPORTED_PAYMENT_METHODS.includes(b.method as PaymentMethod)) {
       throw new BadRequestException('طريقة الدفع غير مدعومة — اختر طريقة دفع صحيحة');
     }
@@ -5153,6 +5159,10 @@ export class CommerceService {
         throw new BadRequestException('رابط صورة الإيصال يجب أن يكون رابطًا صحيحًا (بحد أقصى 2048 حرفًا)');
       }
       receiptPhotoUrl = b.receiptPhotoUrl.trim();
+      // H1: a planted victim receipt URL must not sign on read-back.
+      if (userId && !isOwnSensitivePhotoUrl(receiptPhotoUrl, userId)) {
+        throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+      }
     }
     if (!receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال مطلوبة — أرسل رقم التحويل أو صورة الإيصال أو الاثنين معًا');
@@ -5500,7 +5510,7 @@ export class CommerceService {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(orderId)) throw new NotFoundException('الطلب غير موجود');
 
-    const input = this.validateReceiptInput(b);
+    const input = this.validateReceiptInput(b, user.id);
     assertSupportedMethod(input.method);
     const o = await this.orders.findOne({ where: { id: orderId } });
     if (!o) throw new NotFoundException('الطلب غير موجود');
@@ -5837,7 +5847,7 @@ export class CommerceService {
   private async submitBookingReceiptLocked(contended: boolean, bookingId: string, user: AuthedUser, b: { method?: unknown; receiptNumber?: unknown; amount?: unknown; receiptPhotoUrl?: unknown }) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(bookingId)) throw new NotFoundException('الحجز غير موجود');
-    const input = this.validateReceiptInput(b);
+    const input = this.validateReceiptInput(b, user.id);
     assertSupportedMethod(input.method);
     const bk = await this.bookings.findOne({ where: { id: bookingId } });
     if (!bk) throw new NotFoundException('الحجز غير موجود');
@@ -6824,7 +6834,7 @@ export class CommerceService {
       description: [
         reason ? `سبب النزاع: ${reason}` : null,
         `المبلغ: ${Number(receipt.amount)} جنيه — وسيلة الدفع: ${receipt.method}`,
-        `رقم الإيصال/المرجع: ${receipt.receiptNumber ?? 'بدون رقم'} — صورة الإيصال: ${receipt.receiptPhotoUrl ?? 'بدون صورة'}`,
+        `رقم الإيصال/المرجع: ${receipt.receiptNumber ?? 'بدون رقم'} — صورة الإيصال: ${receipt.receiptPhotoUrl ? 'مرفقة بسجل تأكيد الدفع (تتفتح منه)' : 'بدون صورة'}`,
         `حالة التأكيد: ${receipt.status} — بُعت في: ${receipt.createdAt.toISOString()}`,
         `النشاط: ${vendor?.nameAr ?? receipt.vendorId} — العميل: ${customerLabel}`,
       ].filter(Boolean).join('\n'),
@@ -8163,6 +8173,9 @@ export class CommerceService {
     if (typeof dto.proofImageUrl !== 'string' || !dto.proofImageUrl.trim()) {
       throw new BadRequestException('صورة إثبات الدفع النقدي إجبارية — ارفق صورة التسليم النقدي.');
     }
+    if (!isOwnSensitivePhotoUrl(dto.proofImageUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     if (Number(r.amount) <= 0) {
       throw new BadRequestException('طلب الاسترداد ده مفيهوش مبلغ يتدفع كاش.');
     }
@@ -8370,6 +8383,9 @@ export class CommerceService {
     }
     const receiptNumber = (dto.receiptNumber ?? '').trim() || null;
     const proofImageUrl = (dto.proofImageUrl ?? '').trim() || null;
+    if (proofImageUrl && !isOwnSensitivePhotoUrl(proofImageUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     if (!receiptNumber && !proofImageUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإثبات إجباري — أرفق واحدًا على الأقل');
     }
@@ -13612,6 +13628,9 @@ export class CommerceService {
   }
 
   async setDeliveryStatus(deliveryId: string, user: AuthedUser, status: string, proofImageUrl?: string) {
+    if (proofImageUrl && !isOwnSensitivePhotoUrl(proofImageUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(deliveryId)) throw new NotFoundException('مهمة التوصيل غير موجودة');
 

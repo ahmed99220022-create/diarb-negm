@@ -2,13 +2,21 @@
 # (https://diarb-negm.pages.dev). GitHub Pages ignores this file, so
 # the primary is unaffected; the publish step must copy _headers next
 # to index.html for the mirror to pick it up (see docs/ops-runbook.md).
-# No CSP here on purpose: the app is one inline-script file, and a
-# wrong CSP would break it — CSP needs its own tested change.
+# Audit-api-edge M5: HSTS + CSP added. The app is one inline-script
+# file, so script/style keep 'unsafe-inline' (a nonce/hash CSP needs
+# a build step); everything else is locked down — no objects, no
+# foreign framing, scripts only from self + the OCR CDN. Images and
+# API connects stay https:-wide (vendor photos live on Supabase /
+# Unsplash / Wikimedia; the API host changes with the provider).
+# NOTE: GitHub Pages (the primary) serves none of this — platform
+# limitation, tracked in the audit report.
 /*
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=()
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https: data: blob:; media-src 'self' https: data: blob:; connect-src 'self' https: wss:; worker-src 'self' blob: https://cdn.jsdelivr.net; frame-src https://www.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
 /index.html
   Cache-Control: no-cache
 /sw.js

@@ -14,6 +14,8 @@
 // وDISK_USAGE_GB دقائق جيجا.
 
 import { isLocalDevEnv } from '../prod-env';
+import { isPrivateOrReservedIp } from '../ssrf-guard';
+import { isIP } from 'net';
 
 /** الرصيد المجاني الشهري لحساب ديرب نجم على Railway (دولار). */
 export const HOSTING_CREDIT_LIMIT_USD = 5;
@@ -204,31 +206,10 @@ export function railwayUsageToUsd(input: unknown): {
  *  المحلي (LOCAL_DEV=true — الاختبارات فقط). */
 export function isPrivateOrReservedIpLiteral(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (v4) {
-    const [a, b] = [Number(v4[1]), Number(v4[2])];
-    if ([a, b, Number(v4[3]), Number(v4[4])].some((n) => n > 255)) return true;
-    return a === 0 || a === 10 || a === 127
-      || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
-      || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19 || b === 51))
-      || (a === 203 && b === 0) || a >= 224;
-  }
-  if (h.includes(':')) {
-    if (h === '::' || h === '::1') return true;
-    const mapped = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
-    if (mapped) return isPrivateOrReservedIpLiteral(mapped[1]);
-    // URL parsers normalise ::ffff:127.0.0.1 to ::ffff:7f00:1.
-    const mappedHex = h.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-    if (mappedHex) {
-      const hi = parseInt(mappedHex[1], 16); const lo = parseInt(mappedHex[2], 16);
-      return isPrivateOrReservedIpLiteral(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
-    }
-    const first = h.split(':')[0];
-    const n = first ? parseInt(first, 16) : 0;
-    return (n >= 0xfc00 && n <= 0xfdff) || (n >= 0xfe80 && n <= 0xfebf)
-      || (n >= 0xff00) || n === 0x2001 && h.startsWith('2001:db8');
-  }
+  // Audit-api-edge M1/M2: one shared reserved-range table
+  // (ssrf-guard.ts) — this copy and receipt-antifraud's had
+  // already drifted apart.
+  if (isIP(h)) return isPrivateOrReservedIp(h);
   // Decimal/octal/hex single-number IP forms (2130706433 = 127.0.0.1).
   if (/^\d+$/.test(h) || /^0x[0-9a-f]+$/.test(h)) return true;
   return false;
@@ -254,8 +235,10 @@ export function normalizeBackendBaseUrl(input: unknown): string | null {
   // 169.254.169.254, RFC1918, loopback, CGNAT, documentation,
   // multicast, IPv6 ULA/link-local/loopback and v4-mapped forms)
   // must never be probed, whatever scheme/port was supplied.
-  // NOTE: a public hostname resolving to a private address (DNS
-  // rebinding) is not caught here — see audit report residual.
+  // A public hostname resolving to a private address (DNS
+  // rebinding) is caught at probe time: checkHealth fetches via
+  // the pinned SSRF guard (resolve once, connect to the
+  // validated IP), so this literal check is only the first gate.
   if (isPrivateOrReservedIpLiteral(host) && !(isLocalDevEnv() && process.env.LOCAL_DEV === 'true')) return null;
   if (u.pathname !== '/' && u.pathname !== '') return null;
   if (u.search || u.hash) return null;

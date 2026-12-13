@@ -82,8 +82,9 @@ import {
 // صورة https آمنة أو افتراضي داخلي — انظر product-contract.ts.
 import {
   productContractError, resolveProductImageForWrite, presentProductImage,
-  roundPrice,
+  roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
 } from '../product-contract';
+import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -1119,6 +1120,11 @@ export class CatalogService {
   }
 
   async createVendor(ownerId: string, dto: VendorDto) {
+    // Audit-api-edge H1: vendor imageUrl was arbitrary text — a
+    // planted sensitive-photo URL fed the signer oracle.
+    if (!isSafePublicImageUrl(dto.imageUrl)) {
+      throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
+    }
     // Ultimate-business audit: whitespace-only name passed the DTO and
     // dedup/twin checks compared raw strings — trim once, require real.
     dto.nameAr = (dto.nameAr ?? '').trim();
@@ -1240,6 +1246,9 @@ export class CatalogService {
    *  «مدفوع»). 404 when the owner user or the category does not exist;
    *  403 for anyone but the owner (DB role check, not just the JWT). */
   async createVendorByOwner(admin: AuthedUser, dto: OwnerVendorDto) {
+    if (!isSafePublicImageUrl(dto.imageUrl)) {
+      throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
+    }
     dto.nameAr = (dto.nameAr ?? '').trim();
     if (!dto.nameAr) throw new BadRequestException('اسم النشاط مطلوب');
     await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
@@ -1757,8 +1766,16 @@ export class CatalogService {
       }
       v.nameAr = name;
     }
-    for (const key of ['description', 'hours', 'area', 'city', 'imageUrl'] as const) {
+    for (const key of ['description', 'hours', 'area', 'city'] as const) {
       if (b[key] !== undefined) (v as unknown as Record<string, unknown>)[key] = asText(key, b[key]);
+    }
+    if (b.imageUrl !== undefined) {
+      const img = asText('imageUrl', b.imageUrl);
+      // Audit-api-edge H1: same public-image rule as products.
+      if (!isSafePublicImageUrl(img)) {
+        throw new BadRequestException(PUBLIC_IMAGE_URL_ERROR_AR);
+      }
+      (v as unknown as Record<string, unknown>).imageUrl = img;
     }
     if (b.phone !== undefined) {
       const phone = asText('phone', b.phone);
@@ -3176,6 +3193,25 @@ export class CatalogService {
    *  أحمد 2026-12-10): الاسم المكرر يُرفض داخل نفس الملف بس، لا
    *  مقابل منتجات التاجر الموجودة ولا بين دفعة ودفعة — فمعامل
    *  allowDuplicates القديم يُقبل ويُتجاهل توافقًا مع عملاء قدامى. */
+  // Audit-api-edge H2: per-user import cap (parsing a 2 MB
+  // workbook is the expensive part; batches stay generous).
+  private importHits = new Map<string, number[]>();
+  private assertImportRate(ownerId: string) {
+    const now = Date.now();
+    this.importHits ??= new Map();
+    const expired = (hits: number[]) => hits.every((t) => now - t >= 60 * 60 * 1000);
+    pruneRateLimitMap(this.importHits, expired);
+    if (!rateLimitMapAdmits(this.importHits, ownerId, expired)) {
+      throw new BadRequestException('استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني');
+    }
+    const hits = (this.importHits.get(ownerId) ?? []).filter((t) => now - t < 60 * 60 * 1000);
+    if (hits.length >= 20) {
+      throw new BadRequestException('استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني');
+    }
+    hits.push(now);
+    this.importHits.set(ownerId, hits);
+  }
+
   async importProducts(
     vendorId: string, ownerId: string,
     file: { buffer: Buffer; originalname: string; size: number } | undefined,
@@ -3200,6 +3236,7 @@ export class CatalogService {
     if (!file || !file.buffer?.length) {
       throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.');
     }
+    this.assertImportRate(ownerId);
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
       throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
     }
@@ -4197,7 +4234,7 @@ export class VendorsController {
   @UseGuards(JwtAuthGuard, CreateProductGuard)
   @UseFilters(ProductImportMulterFilter)
   @UseInterceptors(FileInterceptor('file', {
-    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1 },
+    limits: { fileSize: PRODUCT_IMPORT_MAX_FILE_BYTES, files: 1, fields: 5, parts: 6 },
   }))
   @Post(':id/products/import')
   importProducts(@Param('id') id: string, @CurrentUser() u: AuthedUser,

@@ -30,11 +30,13 @@ describe('pruneRateLimitMap (bounded auth maps)', () => {
     pruneRateLimitMap(m, () => true, 2);
     expect(m.size).toBe(2);
   });
-  it('drops expired first, then evicts oldest down to cap', () => {
+  it('drops expired only — never evicts an unexpired entry (M4)', () => {
     const m = new Map<string, number>();
     for (let i = 0; i < 10; i++) m.set(`k${i}`, i);
-    pruneRateLimitMap(m, (v) => v < 3, 5);
-    expect([...m.keys()]).toEqual(['k5', 'k6', 'k7', 'k8', 'k9']);
+    pruneRateLimitMap(m, (v) => v < 3, 5, true);
+    // Old behaviour evicted k3/k4 too (oldest-inserted), which let
+    // identifier rotation reset active login lockouts.
+    expect([...m.keys()]).toEqual(['k3', 'k4', 'k5', 'k6', 'k7', 'k8', 'k9']);
   });
 });
 
