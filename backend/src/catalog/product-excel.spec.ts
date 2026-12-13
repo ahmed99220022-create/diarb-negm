@@ -14,6 +14,7 @@ import {
 } from './product-excel';
 import { CatalogService, ProductImportMulterFilter } from './catalog.module';
 import { PayloadTooLargeException } from '@nestjs/common';
+import { User, Vendor, VendorTeamMember } from '../entities';
 
 const CTX = { categoryName: 'مطاعم', categorySlug: 'restaurants' };
 const HEADER = PRODUCT_IMPORT_HEADERS.join(',');
@@ -186,12 +187,50 @@ function makeService(opts: {
   const vendor = opts.vendor ?? {
     id: VENDOR_ID, ownerId: 'owner-1', categoryId: 'cat-1', status: 'approved',
   };
+  // Phase1A.2: teamHasProductPerm falls through to
+  // scopedStaffMayAccessVendor -> effectivePermissions(ds, emp) when the
+  // team row lacks the perm, so the fake ds answers per entity like the
+  // real DataSource. emp-1 is an active plain customer: no custom role,
+  // no scopeVendorId, no Employee row, owns no vendor, not a courier —
+  // so no scoped grant exists and the 403 stands. owner-1 owns the
+  // fixture vendor (count below is computed from that row, not fixed).
+  const usersById: Record<string, any> = {
+    'emp-1': { id: 'emp-1', role: 'customer', status: 'active', customRoleId: null, scopeVendorId: null },
+    'owner-1': { id: 'owner-1', role: 'vendor', status: 'active', customRoleId: null, scopeVendorId: null },
+    'admin-1': { id: 'admin-1', role: 'admin', status: 'active', customRoleId: null, scopeVendorId: null },
+  };
   const ds: any = {
-    getRepository: () => ({
-      findOne: async () => (opts.teamPerms
-        ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }
-        : null),
-    }),
+    getRepository: (entity: any) => {
+      if (entity === VendorTeamMember) return {
+        findOne: async ({ where }: any) => (opts.teamPerms
+          && where.userId === 'emp-1' && where.vendorId === VENDOR_ID
+          && where.status === 'active'
+          ? { userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }
+          : null),
+        find: async () => (opts.teamPerms
+          ? [{ userId: 'emp-1', vendorId: VENDOR_ID, status: 'active', permissions: opts.teamPerms }]
+          : []),
+        count: async () => (opts.teamPerms ? 1 : 0),
+      };
+      if (entity === User) return {
+        findOne: async ({ where }: any) => usersById[where.id] ?? null,
+        find: async () => Object.values(usersById),
+        count: async () => Object.keys(usersById).length,
+      };
+      if (entity === Vendor) return {
+        findOne: async ({ where }: any) => (where.id === vendor.id ? vendor : null),
+        find: async () => [vendor],
+        count: async ({ where }: any = {}) => (
+          (!where.ownerId || where.ownerId === vendor.ownerId)
+          && (!where.status || where.status === vendor.status) ? 1 : 0),
+      };
+      // Employee / Courier / RoleEntity / anything else: no rows here.
+      return {
+        findOne: async () => null,
+        find: async () => [],
+        count: async () => 0,
+      };
+    },
     transaction: async (cb: any) => cb({
       getRepository: () => ({
         create: (x: any) => x,
