@@ -311,6 +311,8 @@ export class FinanceService {
     if (!dbUser) return false;
     if (dbUser.role === 'admin') return true;
     const eff = await effectivePermissions(this.ds, user);
+    // Finance audit #28: vendor-scoped employee gets no platform budget.
+    if (eff.scopeVendorId) return false;
     if (eff.permissions.includes('*')) return true;
     if (eff.permissions.includes(`budget.${action}`)) return true;
     // manage يضمّ view لغرض القراءة (نفس قاعدة الواجهة).
@@ -427,6 +429,15 @@ export class FinanceService {
     // budget.manage يرى النطاق الكامل نفسه — المقارنة تُبنى من هذا
     // التقرير، فبلا النطاق الكامل لا يرى إلا طلباته هو.
     const eff = await effectivePermissions(this.ds, user);
+    // Finance audit #28: a vendor-scoped employee (scopeVendorId)
+    // must NEVER get platform-wide finance via admin.reports /
+    // budget.* — his scope is that one vendor, full stop.
+    if (eff.scopeVendorId) {
+      return {
+        kind: 'vendor', vendorIds: [eff.scopeVendorId],
+        customerId: null, courierId: null, isOwnerLike: false,
+      };
+    }
     if (eff.permissions.includes('*')
       || eff.permissions.includes('admin.reports')
       || eff.permissions.includes('budget.view')
@@ -719,7 +730,7 @@ export class FinanceService {
     // نطاق الشركات/المناديب حسب الطالب: المالك الكل، التاجر شركات
     // أنشطته بس، المندوب نفسه بس.
     let companies = await this.companies.find();
-    if (scope.kind === 'vendor') {
+    if (scope.vendorIds) {
       companies = companies.filter((c) => c.vendorId && (scope.vendorIds ?? []).includes(c.vendorId));
     }
     const companyIds = new Set(companies.map((c) => c.id));
@@ -736,7 +747,7 @@ export class FinanceService {
       (c.companyId && companyIds.has(c.companyId) ? c.companyId : null)
       ?? (normCompany(c.company) ? companyByName.get(normCompany(c.company))?.id ?? null : null);
     let courierRows = await this.couriers.find();
-    if (scope.kind === 'vendor') {
+    if (scope.vendorIds) {
       courierRows = courierRows.filter((c) => effectiveCompanyId(c));
     } else if (scope.kind === 'courier') {
       courierRows = courierRows.filter((c) => c.id === scope.courierId);
@@ -942,6 +953,7 @@ export class FinanceService {
   // التقرير المالي الشامل (S1): سطور مباعة/معلّقة/مستردة بتفصيل كل سطر + إجماليات الفترة + الربح؛ النطاق يُفرض من الخادم (المالك الكل، والتاجر/العميل/المندوب بياناته فقط).
   async report(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string }) {
     const scope = await this.resolveScope(user);
+    const realCustomerScope = scope.kind === 'customer' || scope.kind === 'courier';
     const range = this.parseRange(q);
     const between = this.between(range.start, range.end);
 
@@ -1386,8 +1398,8 @@ export class FinanceService {
         const cpCompanies = await this.companies.find({ where: cpCompanyIds.map((id) => ({ id })) });
         const cpById = new Map(cpCompanies.map((c) => [c.id, c]));
         const cpNameById = new Map(cpCompanies.map((c) => [c.id, c.name]));
-        if (scope.kind === 'vendor') {
-          const mine = new Set(scope.vendorIds ?? []);
+        if (scope.vendorIds) {
+          const mine = new Set(scope.vendorIds);
           cpList = cpList.filter((cp) => {
             const vid = cpById.get(cp.companyId)?.vendorId;
             return !!vid && mine.has(vid);
@@ -1445,8 +1457,12 @@ export class FinanceService {
         : [];
       const campById = new Map(camps.map((c) => [c.id, c]));
       for (const ap of adList) {
-        adRevenueTotal = round2(adRevenueTotal + Number(ap.amount));
         const camp = ap.adId ? campById.get(ap.adId) : undefined;
+        // Finance audit #4: only verified (approved/stopped)
+        // campaigns are revenue — pending/rejected/orphan ledger
+        // rows never count.
+        if (!camp || !['approved', 'stopped'].includes(camp.status)) continue;
+        adRevenueTotal = round2(adRevenueTotal + Number(ap.amount));
         lines.push({
           paid: 0, supplied: 0, hold: 0, refunded: 0, commission: 0, netSales: 0,
           gross: round2(Number(ap.amount)),
@@ -1569,10 +1585,18 @@ export class FinanceService {
     // فلتر عميل واحد: عمولة الموظفين المحسوبة من كل التجار
     // المجالَبين لا تُنسب لعميل — صفر في فلتره (فلتر التاجر يبقيها
     // لأنها منسوبة لتجاره هو أصلًا عبر vendorRows المصفّاة).
-    const employeeCommission = person?.type === 'customer'
+    const employeeCommission = (person?.type === 'customer'
+      || scope.kind === 'customer' || scope.kind === 'courier')
       ? 0
       : await this.accruedEmployeeCommission(vendorRows, orderList, range);
 
+    // Finance audit #29: a real customer/courier never sees vendor
+    // commission amounts/rates/models in his own report lines.
+    if (realCustomerScope) {
+      for (const l of lines) {
+        l.commission = 0; l.commissionRate = 0; l.commissionModel = null;
+      }
+    }
     // ترتيب السطور: الأحدث أولًا (بالتاريخ ثم الوقت).
     lines.sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
 
@@ -1859,6 +1883,13 @@ export class FinanceService {
       byVendorSubscription: round2(byVendor.reduce((s, r) => s + r.subscription, 0)),
       byVendorCommissionPaid: round2(byVendor.reduce((s, r) => s + r.commissionPaid, 0)),
     };
+    if (realCustomerScope) {
+      for (const r of byVendor) {
+        r.commission = 0; r.commissionRate = 0;
+        r.commissionModel = 'subscription'; r.commissionReason = '';
+        r.commissionPaid = 0; r.subscription = 0; r.adRevenue = 0;
+      }
+    }
     return {
       from: range.from, to: range.to,
       scope: scope.kind === 'all' ? 'all' : scope.kind,
@@ -1888,9 +1919,9 @@ export class FinanceService {
     let allowed = dbUser.role === 'admin';
     if (!allowed) {
       const eff = await effectivePermissions(this.ds, user);
-      allowed = eff.permissions.includes('*')
+      allowed = !eff.scopeVendorId && (eff.permissions.includes('*')
         || eff.permissions.includes('budget.view')
-        || eff.permissions.includes('budget.manage');
+        || eff.permissions.includes('budget.manage'));
     }
     if (!allowed) {
       throw new ForbiddenException('مقارنة الفترات للمالك أو صاحب صلاحية عرض الميزانية بس');
@@ -2209,6 +2240,7 @@ export class FinanceService {
     if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (dbUser.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
+    if (eff.scopeVendorId) throw new ForbiddenException('عرض تكاليف المنصة للمالك أو صاحب صلاحية الميزانية/المصروفات بس');
     const p = eff.permissions;
     if (p.includes('*') || p.includes('budget.view') || p.includes('budget.manage')
       || p.includes('expenses.view') || p.includes('expenses.manage')) return;
@@ -2223,7 +2255,7 @@ export class FinanceService {
     if (!dbUser) throw new ForbiddenException('المستخدم غير معروف — سجّل دخولك مرة أخرى');
     if (dbUser.role === 'admin') return;
     const eff = await effectivePermissions(this.ds, user);
-    if (eff.permissions.includes('*') || eff.permissions.includes('budget.manage')) return;
+    if (!eff.scopeVendorId && (eff.permissions.includes('*') || eff.permissions.includes('budget.manage'))) return;
     throw new ForbiddenException('تسجيل تكاليف المنصة للمالك أو مدير الميزانية بس');
   }
 
