@@ -12,6 +12,7 @@
 // non-urgent mail only (see docs/global-scale-ready.md).
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
+import { arabicDiagnosticError } from '../http-exception-filter';
 
 export interface Job<T = unknown> {
   id: string;
@@ -91,7 +92,7 @@ export class InProcessQueue implements JobQueue {
   private async run(job: Job): Promise<void> {
     const handler = this.handlers.get(job.type);
     if (!handler) {
-      this.dead.push({ job, error: `no handler for ${job.type}` });
+      this.dead.push({ job, error: arabicDiagnosticError(`مهمة ${job.type}`) });
       return;
     }
     try {
@@ -110,7 +111,8 @@ export class InProcessQueue implements JobQueue {
           }
         }, delay + 1).unref?.();
       } else {
-        this.dead.push({ job, error: e instanceof Error ? e.message : String(e) });
+        console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
+        this.dead.push({ job, error: arabicDiagnosticError(`مهمة ${job.type}`) });
         if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
       }
     }
@@ -196,7 +198,8 @@ export class RedisQueue implements JobQueue {
         await new Promise((r) => setTimeout(r, 1000 * 2 ** (job.attempts - 1)));
         try { await this.producer.command('LPUSH', this.listKey, JSON.stringify(job)); } catch { /* next enqueue reconnects */ }
       } else {
-        this.dead.push({ job, error: e instanceof Error ? e.message : String(e) });
+        console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
+        this.dead.push({ job, error: arabicDiagnosticError(`مهمة ${job.type}`) });
         try { await this.producer.command('LPUSH', `${this.listKey}:dlq`, JSON.stringify(job)); } catch { /* in-memory copy kept */ }
       }
     }

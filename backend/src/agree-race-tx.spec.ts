@@ -123,7 +123,13 @@ describe('R4-D452 agree x grant/change cross-process serialisation', () => {
     expect(out.activationState).toBe('trial');
     expect(vendor.pendingTerms.kind).toBe('trial');
     // The summary context really loaded through the tx manager.
-    for (const e of ['Subscription', 'SubscriptionPlan', 'Order', 'Booking', 'AppConfig']) {
+    // SubscriptionPlan is absent on purpose (global-scale scoped
+    // load): this vendor has no subscriptions, so no planId is
+    // referenced and the plan/price-history loads are skipped
+    // entirely instead of scanning whole tables. When subs do
+    // reference a plan, the scoped load still rides mgr (repo()
+    // helper) — covered in final-gate-perf.spec.
+    for (const e of ['Subscription', 'Order', 'Booking', 'AppConfig']) {
       expect(used).toContain(`repo:${e}`);
     }
     expect(bells.map((b) => b.type)).toEqual(['vendor_trial_started']);

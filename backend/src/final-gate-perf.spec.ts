@@ -7,7 +7,7 @@
 import { PeopleService } from './people/people.module';
 import { Order, Booking, Category } from './entities';
 
-function makeService(captured: Record<string, any>) {
+function makeService(captured: Record<string, any>, subsRows: any[] = []) {
   const svc: any = Object.create(PeopleService.prototype);
   const repo = (name: string, rows: any[]) => ({
     find: async (q: any) => { captured[name] = q; return rows; },
@@ -18,8 +18,8 @@ function makeService(captured: Record<string, any>) {
     revenueModel: 'commission', commissionPercent: 10, commissionExplicit: true,
   };
   svc.users = repo('users', [{ id: 'u-1', fullName: 'Owner' }]);
-  svc.subs = repo('subs', []);
-  svc.plans = repo('plans', []);
+  svc.subs = repo('subs', subsRows);
+  svc.plans = repo('plans', [{ id: 'plan-1', nameAr: 'خطة', priceMonthly: 100 }]);
   svc.payments = repo('payments', []);
   svc.priceHistory = repo('priceHistory', []);
   svc.appConfig = repo('appConfig', []);
@@ -65,6 +65,23 @@ describe('final-gate-perf: subscription summary context', () => {
       'amount', 'bookingId', 'id', 'kind', 'orderId', 'originalTotal', 'status', 'vendorId',
     ]);
     expect(Object.keys(captured.wallet.select).sort()).toEqual(['amount', 'refundRequestId']);
+  });
+
+  it('global-scale scoped plan load: only referenced planIds, skipped when no subs', async () => {
+    const captured: Record<string, any> = {};
+    const { svc, vendor } = makeService(captured, [{
+      id: 's-1', vendorId: 'v-1', planId: 'plan-1', status: 'active',
+      startDate: '2026-12-01', endDate: '2027-01-01', createdAt: new Date(),
+    }]);
+    await svc.subscriptionSummariesBatch([vendor], null, null);
+    expect(captured.plans.where).toEqual([{ id: 'plan-1' }]);
+    expect(captured.priceHistory.where).toEqual([{ planId: 'plan-1' }]);
+
+    const captured2: Record<string, any> = {};
+    const noSubs = makeService(captured2, []);
+    await noSubs.svc.subscriptionSummariesBatch([noSubs.vendor], null, null);
+    expect(captured2.plans).toBeUndefined();
+    expect(captured2.priceHistory).toBeUndefined();
   });
 
   it('pending-refund remaining = old per-refund filter result', async () => {
