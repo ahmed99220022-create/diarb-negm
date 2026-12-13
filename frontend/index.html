@@ -1755,8 +1755,14 @@ function applyMe(me){
   try{
     var prevCid = (S.account && S.account.customerId) || S.currentCustomerId || '';
     if(prevCid !== me.id){
-      if(typeof jrResetInMemory === 'function') jrResetInMemory();
-      if(typeof advResetInMemory === 'function') advResetInMemory();
+      /* Blocker-privacy: تبديل الحساب يمسح مسودات الحساب السابق كلها
+         (ذاكرة R15 + مسودات الانضمام/الإعلان/الإعداد المخزنة) — لا يظهر
+         أي نص كتبه حساب لحساب آخر أو لضيف على نفس الجهاز. */
+      if(typeof dnClearAccountDrafts === 'function') dnClearAccountDrafts(prevCid);
+      else {
+        if(typeof jrResetInMemory === 'function') jrResetInMemory();
+        if(typeof advResetInMemory === 'function') advResetInMemory();
+      }
     }
   }catch(e){}
   S.meRole = me.role || null;
@@ -18917,6 +18923,30 @@ function jrResetInMemory(){
    تبقى كما هي أثناء الجلسة). الأقسام المختارة تُحفظ كقائمة كاملة لا أولها
    بس؛ ونبذة التوصيل (jrd-detail) لها حقل deliver لأنها بلا معالج إدخال
    أصلًا. لا تُحفظ هنا أي أسرار — الحقول هي نفسها التي يرسلها الطلب. */
+/* Blocker-privacy: مسودات localStorage تنتهي بعد 7 أيام — مسودة بلا
+   طابع زمني (من إصدار أقدم، عمرها مجهول) تُحذف ولا تُستعاد. */
+var DN_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+function dnDraftFresh(dd, key){
+  try{
+    var now = Date.now();
+    if(dd && typeof dd.savedAt === 'number' && dd.savedAt > 0 && dd.savedAt <= now + 5 * 60 * 1000 && (now - dd.savedAt) <= DN_DRAFT_TTL_MS) return true;
+    if(key) localStorage.removeItem(key);
+  }catch(e){}
+  return false;
+}
+/* مسح كل مسودات حساب خارج/متبدّل: ذاكرة R15 (W6_DRAFTS) + مفاتيح
+   الانضمام/الإعلان/ورقة الإعداد لذلك الحساب. cid فارغ = ضيف: الذاكرة بس. */
+function dnClearAccountDrafts(cid){
+  try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
+  try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
+  try{ if(typeof w6ClearAllDrafts === 'function') w6ClearAllDrafts(); }catch(e){}
+  if(!cid) return;
+  try{
+    ['diarb-join-draft-', 'diarb-adv-draft-', 'diarb-wizard-draft-'].forEach(function(pre){
+      try{ localStorage.removeItem(pre + cid); }catch(e){}
+    });
+  }catch(e){}
+}
 var JR_DRAFT_KEY = 'diarb-join-draft-';
 function jrDraftKey(){
   var cid = jrCurrentCid();
@@ -18926,7 +18956,7 @@ function jrSaveDraft(){
   var key = jrDraftKey(); if(!key) return;
   try{
     JRS_CID = jrCurrentCid();
-    var snap = {biz: JRS.biz || '', phone: JRS.phone || '', detail: JRS.detail || '', cat: JRS.cat || '', cats: (JRS.cats || []).slice(), deliver: JRS.deliver || '', area: JRS.area || '', lat: JRS.lat || '', lng: JRS.lng || ''};
+    var snap = {savedAt: Date.now(), biz: JRS.biz || '', phone: JRS.phone || '', detail: JRS.detail || '', cat: JRS.cat || '', cats: (JRS.cats || []).slice(), deliver: JRS.deliver || '', area: JRS.area || '', lat: JRS.lat || '', lng: JRS.lng || ''};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
 }
@@ -18936,6 +18966,7 @@ function jrLoadDraft(){
     var raw = localStorage.getItem(key); if(!raw) return null;
     var dd = JSON.parse(raw);
     if(!dd || typeof dd !== 'object') return null;
+    if(!dnDraftFresh(dd, key)) return null;
     return dd;
   }catch(e){ return null; }
 }
@@ -19002,7 +19033,7 @@ function advSaveDraft(){
   var key = advDraftKey(); if(!key) return;
   try{
     ADV_CID = advCurrentCid();
-    var snap = {biz: ADV.biz || '', phone: ADV.phone || '', msg: ADV.msg || '', cats: (ADV.cats || []).slice(), area: ADV.area || '', lat: ADV.lat || '', lng: ADV.lng || ''};
+    var snap = {savedAt: Date.now(), biz: ADV.biz || '', phone: ADV.phone || '', msg: ADV.msg || '', cats: (ADV.cats || []).slice(), area: ADV.area || '', lat: ADV.lat || '', lng: ADV.lng || ''};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
 }
@@ -19012,6 +19043,7 @@ function advLoadDraft(){
     var raw = localStorage.getItem(key); if(!raw) return null;
     var dd = JSON.parse(raw);
     if(!dd || typeof dd !== 'object') return null;
+    if(!dnDraftFresh(dd, key)) return null;
     return dd;
   }catch(e){ return null; }
 }
@@ -19780,7 +19812,10 @@ function obSaveDraft(){
       prods.push({name: p.name, price: p.price, stock: p.stock, quantityType: (p.quantityType==='open'?'open':'limited'), desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: obStripImg(p.img)});
     });
     var dp = OB.draftProd || {};
-    var snap = {step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: (d.img || ''), bank: d.bank || '', wType: d.wType || 'vodafone', wallet: d.wallet || '', insta: d.insta || '', lat: (typeof d.lat === 'number' ? d.lat : null), lng: (typeof d.lng === 'number' ? d.lng : null)}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
+    /* Blocker-privacy: بيانات الدفع (bank/wallet/insta) لا تُحفظ في
+       localStorage أبدًا — المحفوظ على الخادم يملأها عند الفتح، وغير
+       المحفوظ يُعاد كتابته. نوع المحفظة وحده غير حسّاس فيبقى. */
+    var snap = {savedAt: Date.now(), step: OB.step, d: {name: d.name || '', cat: d.cat || '', phone: d.phone || '', area: d.area || '', hours: d.hours || '', desc: d.desc || '', img: (d.img || ''), wType: d.wType || 'vodafone', lat: (typeof d.lat === 'number' ? d.lat : null), lng: (typeof d.lng === 'number' ? d.lng : null)}, products: prods, draftProd: {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''}, _pending: !!OB._pending, _removedSaved: (OB._removedSaved || []).slice()};
     localStorage.setItem(key, JSON.stringify(snap));
   }catch(e){}
 }
@@ -19790,6 +19825,7 @@ function obLoadDraft(){
     var raw = localStorage.getItem(key); if(!raw) return null;
     var dd = JSON.parse(raw);
     if(!dd || typeof dd !== 'object' || !dd.d || typeof dd.d !== 'object') return null;
+    if(!dnDraftFresh(dd, key)) return null;
     return dd;
   }catch(e){ return null; }
 }
@@ -19810,9 +19846,10 @@ function obApplyDraft(ob){
     (draft.products || []).forEach(function(p){ if(p && p.name) ob.products.push({name: p.name, price: p.price, stock: (p.stock == null ? 0 : p.stock), quantityType: (p.quantityType==='open'?'open':'limited'), desc: p.desc || '', sizes: (Array.isArray(p.sizes) ? p.sizes.slice() : []), img: p.img || ''}); });
     var dp = draft.draftProd || {};
     if(dp.name || dp.price || dp.desc || dp.sizes) ob.draftProd = {name: dp.name || '', price: dp.price || '', stock: dp.stock || '10', desc: dp.desc || '', sizes: dp.sizes || ''};
-    /* خطوة 3: طرق الدفع تملأ الفراغات بس — كخطوة 1 (المحفظة مع نوعها). */
-    if(draft.d.wallet && !ob.d.wallet){ ob.d.wallet = draft.d.wallet; ob.d.wType = draft.d.wType || ob.d.wType; }
-    ['bank', 'insta'].forEach(function(k){ if(!ob.d[k] && draft.d[k]) ob.d[k] = draft.d[k]; });
+    /* خطوة 3: بيانات الدفع لا تُستعاد من مسودة أبدًا (حتى مسودة قديمة
+       فيها bank/wallet/insta تُتجاهل) — مصدرها الخادم بس. نوع المحفظة
+       غير الحسّاس وحده يعود. */
+    if(draft.d.wType) ob.d.wType = draft.d.wType;
     /* المحذوفات المحفوظة تبقى مسجلة لتُمسح عند الإنهاء. */
     if(Array.isArray(draft._removedSaved) && draft._removedSaved.length) ob._removedSaved = draft._removedSaved.slice();
     /* العودة إلى الخطوة التي كان فيها المستخدم. */
@@ -22268,6 +22305,7 @@ var EMP_SESSION = false;
 /* تسجيل خروج الموظف: ينهي جلسته وصلاحيات دوره، ويعيده للتصفح العادي —
    لا يمس حساب أي مستخدم مسجّل ولا بيانات التطبيق. */
 function empLogout(){
+  try{ if(typeof dnClearAccountDrafts === 'function') dnClearAccountDrafts((S.account && S.account.customerId) || S.currentCustomerId || ''); }catch(e){}
   var e = actingEmployee();
   addLog('سجّل الموظف '+(e ? e.name : '')+' الخروج من جلسة الموظف بنفسه.');
   actingAs = null;
@@ -22309,6 +22347,9 @@ function doLogout(){
   /* R56 (NEW-3): أبطل التوكن على الخادم الأول — قبل مسحه محلي — حتى
      لا يبقى صالحًا 30 يومًا بعد الخروج. */
   try{ revokeServerSession(); }catch(e){}
+  /* Blocker-privacy: الخروج يمسح مسودات الحساب الخارج كلها (ذاكرة R15
+     + مخزنة) قبل تصفير الحساب — جهاز مشترك لا يورّث نصوصه لغيره. */
+  try{ if(typeof dnClearAccountDrafts === 'function') dnClearAccountDrafts((S.account && S.account.customerId) || S.currentCustomerId || ''); }catch(e){}
   var nm = (S.account && S.account.name) || '';
   addLog('سجّل «'+nm+'» الخروج من حسابه وعاد للتصفح كضيف.');
   S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
@@ -27608,10 +27649,12 @@ function w3ValidReceiptNo(v){
    والـ worker والـ core WASM. بيانات اللغة ara+eng تأتي من حزم
    ‎@tesseract.js-data/<lang>‎ المنفصلة لكل لغة، وlangPath الواحد لا
    يخدم لغتين من مجلدين مختلفين، فتُترك على افتراضي المكتبة المثبّتة.
-   لا SRI: حساب hash موثوق يحتاج جلب بايتات الملف من مصدر موثوق وقت
-   التطوير، وهو غير متاح في بيئة الإصلاح دي — لا نخترع hash؛ التثبيت
-   الكامل + fallback اليدوي هو التقوية الحالية، وSRI بند متابعة عند
-   أول فرصة تحقق شبكي موثوق. فشل أي جزء صامت والإدخال اليدوي بديل كامل.
+   SRI: بصمتا sha384 للسكريبت والـ worker حُسبتا من بايتات 5.1.1
+   نفسها وتطابقتا بين مصدرين مستقلين (jsDelivr وunpkg، 2026-12-13)؛
+   السكربت يُحمَّل بـ integrity والـ worker يُجلب بـ fetch integrity
+   ثم يُشغَّل من Blob — أي عبث في CDN يوقف OCR ويبقى الإدخال اليدوي.
+   ملفات core WASM وبيانات اللغة ما زالت من CDN المثبّت بلا SRI لأن
+   المكتبة لا تعرض تحققًا لها (قيد موثق، لا ادعاء عكسه).
    حقل رقم الإيصال لوحده بأفضل تطابق — والحقل يبقى قابلًا للتعديل،
    ولو لم يجد OCR رقم يُترك فارغ للإدخال اليدوي. الـ OCR راحة بس:
    قاعدتا الأمان (تفرّد الرقم + بصمة الصورة) تُفرضان في الخادم ولا
@@ -27619,17 +27662,34 @@ function w3ValidReceiptNo(v){
    مع الإيصال ليقارن الخادم اسم المستلم بالاسم المسجّل عند التاجر. */
 var W3_OCR = {text: null, ref: null, payeeName: null, payeeNumber: null};
 var __w3TessLoading = null;
+var W3_TESS_SRI = 'sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F';
+var W3_TESS_WORKER_SRI = 'sha384-zxn+VqofFzXpH99dUb3fa4ywoSBQJPy6/6oEaJHPlblZXr53a0g1Jl6720vgSzB7';
 function w3LoadTesseract(){
   if(window.Tesseract) return Promise.resolve(window.Tesseract);
   if(__w3TessLoading) return __w3TessLoading;
   __w3TessLoading = new Promise(function(resolve, reject){
     var s = document.createElement('script');
     s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+    s.integrity = W3_TESS_SRI;
+    s.crossOrigin = 'anonymous';
+    s.referrerPolicy = 'no-referrer';
     s.onload = function(){ resolve(window.Tesseract || null); };
     s.onerror = function(){ __w3TessLoading = null; reject(new Error('ماقدرناش نحمّل مكتبة قراءة الإيصالات')); };
     document.head.appendChild(s);
   });
   return __w3TessLoading;
+}
+var __w3TessWorkerUrl = null;
+function w3TesseractWorkerUrl(){
+  if(__w3TessWorkerUrl) return __w3TessWorkerUrl;
+  __w3TessWorkerUrl = fetch('https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js', {
+    integrity: W3_TESS_WORKER_SRI, credentials: 'omit', referrerPolicy: 'no-referrer'
+  }).then(function(r){
+    if(!r.ok) throw new Error('worker fetch ' + r.status);
+    return r.blob();
+  }).then(function(b){ return URL.createObjectURL(b); })
+  .catch(function(e){ __w3TessWorkerUrl = null; throw e; });
+  return __w3TessWorkerUrl;
 }
 /* S4 — نفس تطبيع الخادم (normalizeReceiptRef): مسافات/شرطات/نقط تُمسح،
    أرقام عربية ← غربية، وأحرف كبيرة — «123 456» و«123-456» رقم واحد. */
@@ -27688,10 +27748,12 @@ function w3OcrReceiptPhoto(file){
   if(!file) return;
   var note = document.getElementById('w3-ocr-note');
   if(note) note.textContent = 'جاري قراءة رقم الإيصال من الصورة…';
-  w3LoadTesseract().then(function(T){
+  Promise.all([w3LoadTesseract(), w3TesseractWorkerUrl()]).then(function(pair){
+    var T = pair[0];
     if(!T) throw new Error('no tesseract');
     return T.createWorker('ara+eng', undefined, {
-      workerPath: 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js',
+      workerPath: pair[1],
+      workerBlobURL: false,
       corePath: 'https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1'
     }).then(function(worker){
       return worker.recognize(file).then(function(res){
@@ -37591,10 +37653,28 @@ function w6PruneDrafts(){
    بعد كل رسم دون تحديث المتغيرين — فيعرض الفلتر «المواعيد الطبية/نشطة»
    بينما القائمة غير مفلترة أصلًا. */
 var W6_DRAFT_EXCLUDE = {'mine-f-type': true, 'mine-f-status': true};
+/* Blocker-privacy: حقول الأكواد والبيانات المالية والهوية لا تُحفظ
+   كمسودة أبدًا — كود تفعيل/تسليم أو حساب بنكي/محفظة أو رقم إيصال أو
+   رخصة لا يبقى في الذاكرة ليظهر بعد خروج أو تبديل حساب. */
+var W6_DRAFT_SENSITIVE_RE = /(code|otp|pin|pass|bank|wallet|insta|iban|receipt|licen[cs]e|card|national|secret|token|payee)/i;
+function w6DraftIdSensitive(id){ return W6_DRAFT_SENSITIVE_RE.test(String(id || '')); }
+function w6DraftSensitive(el){
+  if(!el) return false;
+  if(w6DraftIdSensitive(el.id) || w6DraftIdSensitive(el.name)) return true;
+  var ac = '';
+  try{ ac = (el.getAttribute && el.getAttribute('autocomplete')) || ''; }catch(e){}
+  if(/one-time-code|password|^cc-/i.test(ac)) return true;
+  try{ if(el.dataset && el.dataset.sensitive != null) return true; }catch(e){}
+  return false;
+}
+function w6ClearAllDrafts(){
+  try{ Object.keys(W6_DRAFTS).forEach(function(id){ delete W6_DRAFTS[id]; }); }catch(e){}
+}
 function w6DraftSave(ev){
   var el = ev && ev.target;
   if(!el || !el.id || !('value' in el)) return;
   if(W6_DRAFT_EXCLUDE[el.id]) return;
+  if(w6DraftSensitive(el)){ delete W6_DRAFTS[el.id]; return; }
   var t = (el.type || '').toLowerCase();
   if(t === 'password' || t === 'file' || t === 'checkbox' || t === 'radio' || t === 'hidden') return;
   if(el.id in W6_DRAFTS) delete W6_DRAFTS[el.id]; /* تجديد ترتيب الأقدمية */
@@ -37615,8 +37695,10 @@ function w6AfterRender(background){
      was actually typing/selecting. Drafts are now deleted only by explicit
      form actions (see Fix 2b), never by a render. */
   Object.keys(W6_DRAFTS).forEach(function(id){
+    if(w6DraftIdSensitive(id)){ delete W6_DRAFTS[id]; return; }
     var el = document.getElementById(id);
     if(!el) return;
+    if(w6DraftSensitive(el)){ delete W6_DRAFTS[id]; return; }
     if(el.value !== W6_DRAFTS[id]){
       if(el.tagName === 'SELECT'){
         var ok = false;
@@ -41195,6 +41277,7 @@ if(__w9orig_startActAs){
       /* توكن المالك الأصلي يُحفظ في الذاكرة بس، ويُستعاد عند إنهاء التقمّص */
       W9.ownerToken = ownerTok;
       W9.impersonating = true;
+      try{ if(typeof w6ClearAllDrafts === 'function') w6ClearAllDrafts(); }catch(e){}
       setToken(res.token);
       /* جلسة الموظف من الخادم نفسه: سجله ومسماه الوظيفي وصلاحياته */
       var emp = res.employee || null;
@@ -41227,6 +41310,7 @@ if(__w9orig_exitActAs){
     var lbl = '';
     try{ lbl = actorLabel(); }catch(e){}
     W9.impersonating = false;
+    try{ if(typeof w6ClearAllDrafts === 'function') w6ClearAllDrafts(); }catch(e){}
     actingAs = null;
     window.__actingAsSanctioned = null;
     /* استعادة توكن المالك الأصلي كما كان قبل التقمّص بالضبط */

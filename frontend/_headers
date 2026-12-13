@@ -4,11 +4,18 @@
 # to index.html for the mirror to pick it up (see docs/ops-runbook.md).
 # No CSP here on purpose: the app is one inline-script file, and a
 # wrong CSP would break it — CSP needs its own tested change.
+# Blocker-privacy: HSTS + COOP/CORP + no-referrer on the mirror;
+# microphone=(self) because voice search/assistant needs it (the old
+# microphone=() silently broke it on the mirror). The GitHub Pages
+# primary cannot set headers at all — documented limitation.
 /*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
-  Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: geolocation=(self), camera=(), microphone=(), payment=()
+  Referrer-Policy: no-referrer
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Permissions-Policy: geolocation=(self), camera=(self), microphone=(self), payment=()
 /index.html
   Cache-Control: no-cache
 /sw.js
