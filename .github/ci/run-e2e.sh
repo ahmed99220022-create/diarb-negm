@@ -28,11 +28,25 @@ LOG_DIR="${CI_LOG_DIR:-/tmp/dn-ci-logs}"
 mkdir -p "$LOG_DIR"
 API_PORT="${API_PORT:-3000}"
 export API_BASE="http://127.0.0.1:$API_PORT"
+# Second seeded API for suite=app only: its R64 owner-delete/reset/
+# bucket-failure tests run against $API_BASE_FAIL (own DB) and skip
+# silently when it is unset (21 tests). run-e2e.sh therefore boots a
+# second stack.sh instance (own CI_RUN_DIR/API_PORT/database, same
+# FAKE_STORAGE_PORT so both APIs point SUPABASE_URL at the fake storage
+# app.e2e-spec.ts itself starts) and passes API_BASE_FAIL to that one
+# jest process. Boot/health failure, or any skipped test in the app
+# suite, fails the run — never a silent skip. Other suites get an
+# empty API_BASE_FAIL (fix-subscription-grace falls back to API_BASE).
+API_PORT_FAIL="${API_PORT_FAIL:-$((API_PORT + 1))}"
+export API_BASE_FAIL="http://127.0.0.1:$API_PORT_FAIL"
+MAIN_RUN_DIR="${CI_RUN_DIR:-/tmp/dn-ci-run}"
+FAIL_RUN_DIR="${CI_RUN_DIR_FAIL:-$MAIN_RUN_DIR-fail}"
 export FAKE_STORAGE_PORT="${FAKE_STORAGE_PORT:-3865}"
 export E2E_DB_HOST="${DB_HOST:-127.0.0.1}"
 export E2E_DB_PORT="${DB_PORT:-5432}"
 export E2E_DB_USER="${DB_USER:-diarbnegm}"
 export E2E_DB_NAME="diarbnegm_ci_e2e"
+E2E_DB_NAME_FAIL="${E2E_DB_NAME}_fail"
 export PGPASSWORD="${PGPASSWORD:-${DB_PASSWORD:-ci-fake-pg-password}}"
 export IDEA1FIN_DB_URL="postgres://$E2E_DB_USER:$PGPASSWORD@$E2E_DB_HOST:$E2E_DB_PORT/$E2E_DB_NAME"
 # Cross-process e2e cases (payment-terms/agree-race) open their own PG
@@ -55,6 +69,9 @@ case "$SHARD" in ''|*[!0-9]*) echo "bad shard index: $SHARD" >&2; exit 1;; esac
 case "$SHARDS" in ''|*[!0-9]*|0) echo "bad shard count: $SHARDS" >&2; exit 1;; esac
 if [ "$SHARD" -ge "$SHARDS" ]; then
   echo "shard index $SHARD >= shard count $SHARDS" >&2; exit 1
+fi
+if [ "$API_PORT_FAIL" = "$API_PORT" ]; then
+  echo "API_PORT_FAIL ($API_PORT_FAIL) must differ from API_PORT" >&2; exit 1
 fi
 
 cd "$BACKEND_DIR" || exit 1
@@ -161,15 +178,44 @@ for s in $SUITES; do
   fi
   $PSQL -d "$E2E_DB_NAME" -q -c "INSERT INTO users (id, phone, \"passwordHash\", \"fullName\", role, status, email, \"emailVerified\", \"phoneVerified\") VALUES (gen_random_uuid(), NULL, '$HASH', 'Legacy CI User Test', 'customer', 'active', '$LEGACY_EMAIL', true, false) ON CONFLICT DO NOTHING"
   # app.e2e-spec starts its own fake storage on FAKE_STORAGE_PORT.
-  if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" stop-storage; fi
+  fail_base=""
+  if [ "$s" = "app" ]; then
+    "$SCRIPT_DIR/stack.sh" stop-storage
+    # Second seeded API ($API_BASE_FAIL, own DB/run dir) for the R64
+    # tests. If this wiring fails the suite must NOT run (its 21 R64
+    # tests would skip silently): record a boot failure and fail the
+    # whole run instead.
+    if ! CI_RUN_DIR="$FAIL_RUN_DIR" API_PORT="$API_PORT_FAIL" \
+        "$SCRIPT_DIR/stack.sh" fresh "$E2E_DB_NAME_FAIL" \
+        > "$LOG_DIR/$s-fail.boot.log" 2>&1 \
+        || ! curl -sf -m 3 "$API_BASE_FAIL/health" >/dev/null 2>&1; then
+      echo "$s FAIL-API-BOOT-FAIL (second API $API_BASE_FAIL db=$E2E_DB_NAME_FAIL) — refusing to run app suite with R64 tests skipping" | tee -a "$SUMMARY"
+      printf '%s\t1\t0\t0\t0\t%s\n' "$s" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
+      tail -n 20 "$LOG_DIR/$s-fail.boot.log"
+      FAILED="$FAILED $s(fail-api-boot)"
+      CI_RUN_DIR="$FAIL_RUN_DIR" API_PORT="$API_PORT_FAIL" \
+        "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME_FAIL" >/dev/null 2>&1 || true
+      "$SCRIPT_DIR/stack.sh" start-storage
+      "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME" >/dev/null 2>&1 || true
+      continue
+    fi
+    fail_base="$API_BASE_FAIL"
+    echo "app: second API up at $API_BASE_FAIL (db=$E2E_DB_NAME_FAIL) — R64 tests execute, not skip"
+  fi
   # DATABASE_URL/E2E_DB_URL only on this jest process (see JEST_DB_URL
   # above) — cross-process cases read them here; backend never sees them.
+  # API_BASE_FAIL likewise: set only for suite=app, empty otherwise.
+  API_BASE_FAIL="$fail_base" \
   DATABASE_URL="$JEST_DB_URL" E2E_DB_URL="$JEST_DB_URL" \
   NODE_OPTIONS='--experimental-vm-modules --max-old-space-size=2048' \
     npx jest --config ./test/jest-e2e.json --maxWorkers=1 --runTestsByPath "test/$s.e2e-spec.ts" \
     > "$LOG_DIR/$s.log" 2>&1
   code=$?
-  if [ "$s" = "app" ]; then "$SCRIPT_DIR/stack.sh" start-storage; fi
+  if [ "$s" = "app" ]; then
+    CI_RUN_DIR="$FAIL_RUN_DIR" API_PORT="$API_PORT_FAIL" \
+      "$SCRIPT_DIR/stack.sh" dropdb "$E2E_DB_NAME_FAIL" >/dev/null 2>&1 || true
+    "$SCRIPT_DIR/stack.sh" start-storage
+  fi
   line="$(grep -E '^Tests:' "$LOG_DIR/$s.log" | tail -1)"
   echo "$s exit=$code $line" | tee -a "$SUMMARY"
   t_passed="$(printf '%s' "$line" | grep -oE '[0-9]+ passed' | grep -oE '^[0-9]+' || true)"
@@ -180,6 +226,16 @@ for s in $SUITES; do
   # A zero-count row is only sound as a failure (verify_shards.py rejects
   # exit=0/total=0): Jest crashed without a Tests: line, or ran nothing.
   if [ "$t_total" -eq 0 ] && [ "$row_exit" -eq 0 ]; then row_exit=1; fi
+  # With the second API wired in, the app suite must execute every test:
+  # any skip means the API_BASE_FAIL wiring regressed — fail, don't pass
+  # with silently skipped R64 tests.
+  if [ "$s" = "app" ]; then
+    t_skipped="$(printf '%s' "$line" | grep -oE '[0-9]+ skipped' | grep -oE '^[0-9]+' || true)"
+    if [ "${t_skipped:-0}" -ne 0 ]; then
+      echo "app: $t_skipped skipped test(s) despite API_BASE_FAIL wiring — failing run" | tee -a "$SUMMARY"
+      row_exit=1
+    fi
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$s" "$row_exit" "$t_passed" "$t_failed" \
     "$t_total" "$(elapsed "$t0" "$(date +%s.%N)")" >> "$RESULTS"
   if [ $code -ne 0 ] || [ "$row_exit" -ne 0 ]; then
