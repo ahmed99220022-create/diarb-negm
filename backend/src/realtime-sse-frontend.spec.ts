@@ -25,6 +25,11 @@ describe('realtime SSE frontend', () => {
     expect(html).toContain('__dnRt.deadToken = tok');
     expect(html).toContain('if(__dnRt.deadToken && __dnRt.deadToken === tok) return;');
   });
+  it('التبويب المطرود (evicted) يقف 5 دقائق بلا دوران طرد', () => {
+    expect(html).toContain("block.indexOf('event: evicted')");
+    expect(html).toContain('__dnRt.evictedUntil = Date.now() + 300000');
+    expect(html).toContain('if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return;');
+  });
   it('polling البطيء لسه موجود احتياطيًا', () => {
     expect(html).toContain('dnPollIntervalMs');
     expect(html).toContain('120000');
