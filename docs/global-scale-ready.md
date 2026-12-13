@@ -20,7 +20,7 @@ provisioning + flipping flags (see
 | Scheduler leader lock on direct conn | `scale/leader-lock.ts`, wired in scheduler | `SCHEDULER_LOCK_DATABASE_URL` | pooled advisory lock (existing) |
 | CDN cache headers | `http-cache.ts` (`s-maxage`, `CDN-Cache-Control`, `Surrogate-Control`) | `SCALE_CDN_ENABLED` (+ `SCALE_CDN_S_MAXAGE_SEC`, `SCALE_CDN_SWR_SEC`) | today's headers exactly |
 | Vendor-summary narrowing | `people.module.ts` `loadSubscriptionContext` | always on (safe) | — |
-| Pagination caps | subscribers `?limit/offset` (≤500 rows/page, totals over full set); ledger payments capped 1000/page, scoped users/vendors | always on | no-param = full subscribers list; ledger newest 1000 |
+| Pagination caps | subscribers `?limit/offset` (≤500 rows/page, totals over full set); ledger payments capped 1000/page, scoped users/vendors | always on | no-param = full subscribers list; ledger newest 1000 **with page metadata** (`X-Total-Count`/`X-Ledger-*` headers, `?meta=1` body — never silent truncation) |
 | Search trigram indexes | `backend/migrations/manual/scale-search-trigram.sql` | manual at activation | **not** in `run-all.sh`, not run |
 | IaC templates | `infra/terraform/` (placeholders), `infra/compose/` staging stack | — | — |
 | Load suite | `load/k6/` 1k–100k + `load/README.md` 250k/500k/1M plan | — | refuses prod hosts |
@@ -80,3 +80,34 @@ deployments, object storage for images, search cluster,
 observability stack, SQL-aggregation summary, read-replica
 routing, partitioning. All are checklist items with the code
 seams above ready to receive them.
+
+## Expansion-ready tuning (final consolidation, Ahmed: tune
+## everything assuming future expansion someday)
+
+All defaults below are the flag-off / free-tier-safe values that
+ship in the consolidation candidate. Nothing here is enabled,
+provisioned, or purchased; each knob is flipped only at its
+trigger, under separate approval, per the activation checklist.
+
+| Surface | Tuned default now (flags off) | Expansion knob | Flip trigger / metric |
+|---|---|---|---|
+| DB pool | session mode, max 10, 5s checkout, 30s idle, 30s statement timeout (= candidate) | `DB_POOL_MODE=transaction` (PgBouncer), `DB_POOL_MAX`, `DB_POOL_CEILING`+`DB_REPLICAS` boot warning, `DB_POOL_MAX_USES` | pool wait / checkout timeouts at stage load test; replicas x max must stay under pooler ceiling |
+| Scheduler | pooled advisory lock, fail-closed exclusive tasks | `SCHEDULER_LOCK_DATABASE_URL` direct/session conn for leader election under transaction pooling | before PgBouncer transaction mode; boot warns if missing |
+| Global rate limit | 1200/min/IP, 600/min/IP+user; env-raisable only to hard ceilings 12000/6000, prod refuses above-ceiling | `SCALE_RATE_LIMIT_REDIS` shared counting across replicas (same sanitised limits) | >1 replica (per-replica budgets would multiply); CGNAT crowd metrics |
+| Cache | in-process bounded LRU (5000 entries) + single-flight seam; **not yet wired to a caller** — seam only | `SCALE_CACHE_ENABLED` Redis cache-aside | measured hot-read DB load; wire caller-by-caller with invalidation proof |
+| SSE realtime | local streams only | `SCALE_SSE_REDIS` fan-out bus (origin-echo dropped) | >1 replica; reconnect-storm stage gate |
+| Push queue | direct awaited sends | `SCALE_QUEUE_ENABLED` (concurrency 8 default, `SCALE_QUEUE_CONCURRENCY` 1-128, 3 attempts, DLQ, 10k pending shed) | push fan-out latency; queue depth-as-time alert. OTP/activation never queued |
+| CDN headers | today's headers exactly; private = `private, no-cache`/`no-store` | `SCALE_CDN_ENABLED`, `SCALE_CDN_S_MAXAGE_SEC` (60), `SCALE_CDN_SWR_SEC` (300) | CDN provisioned + cache-poisoning proof (two users, Vary honoured) |
+| Vendor summary | narrow selects + scoped plan/price-history loads, linear wallet grouping (always on, money-identical) | SQL aggregation only as separately-audited project with differential test | summary p95 / row counts at stage gate |
+| Pagination | subscribers page cap 500 (totals full-set), ledger 1000/page + metadata headers/`?meta=1` | UI paging for subscribers when row count grows (no-param full list is the known ceiling) | owner-panel payload / subscriber count |
+| Search | ILIKE + Arabic fold, seq-scan acceptable at town scale | manual `scale-search-trigram.sql` CONCURRENTLY indexes (not in run-all) | search p95 / table size; EXPLAIN proof on staging |
+| Backup / media | platform backup as before; offsite export + media manifest tooling disabled | `BACKUP_OFFSITE_ENABLED` + endpoint/bucket/keys, then `BACKUP_OFFSITE_REQUIRED=true` fail-closed once proven | offsite account approved; restore rehearsal on staging first |
+| Observability | owner-visible counters (hosting.view) + scheduler-failure owner notifications, public /health minimal | metrics/traces/log aggregation, SLO + cost alerts | staging stage; error-rate/p95 dashboards before prod replicas |
+| Frontend boot | guest catalog guaranteed on enter, deferred first render, dues fetch permission-gated | CDN static hosting + image variants at edge stage | guest LCP / catalog payload |
+| Load evidence | k6 suite 1k-100k executable, refuses prod hosts | 250k/500k/1M planned stages, distributed generators, costed windows | never claim a stage without its evidence; budget per stage approved first |
+
+Guardrails that stay at every stage: flags off = candidate
+behaviour (fastest rollback), expand->backfill->contract schema
+changes, no destructive migration in a general run, money math
+never rewritten without a differential proof, and each stage
+gated by backup + rollback readiness.
