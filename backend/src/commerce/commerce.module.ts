@@ -23,14 +23,14 @@ import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between } from 'typeorm';
+import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize, ArrayMaxSize, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
   Delivery, Courier, DeliveryCompany, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
-  User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
+  User, PaymentReceipt, SubscriptionPaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer, RoleEntity,
   VendorTeamMember,
@@ -6613,11 +6613,15 @@ export class CommerceService {
       if (!caller || caller.role !== 'admin') throw new ForbiddenException('تشغيل تصعيد العمولات المتأخرة لمالك المنصة بس');
     }
     const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
-    const stale = await this.receipts.find({ where: { status: 'pending' } });
+    // Finance audit #10: bounded, oldest-first batch — never load
+    // every pending receipt into memory.
+    const stale = await this.receipts.find({
+      where: { status: 'pending', escalationNotifiedAt: IsNull(), createdAt: LessThan(cutoff) },
+      order: { createdAt: 'ASC' }, take: 200,
+    });
     let escalated = 0;
+    let errors = 0;
     for (const r of stale) {
-      if (r.createdAt > cutoff) continue;
-      if (r.escalationNotifiedAt) continue;
       // R1-team15 — مطالبة ذرّية قبل أي إشعار: كان الإشعار يسبق ختم
       // escalationNotifiedAt (تحديث غير مشروط بالمعرّف فقط)، فـ8
       // تشغيلات متزامنة (مؤقّت 15 دقيقة + زر المالك، أو نسختان)
@@ -6652,13 +6656,56 @@ export class CommerceService {
       }));
       escalated++;
       } catch (e) {
+        // Finance audit #10: one poison receipt must not stop the
+        // sweep for everyone behind it.
+        errors++;
+        console.error(`[receipt-escalation] receipt ${r.id} failed:`, e instanceof Error ? e.message : String(e));
         await this.receipts.update(
           { id: r.id, escalationNotifiedAt: claimAt },
           { escalationNotifiedAt: null }).catch(() => undefined);
-        throw e;
       }
     }
-    return { escalated };
+    // Finance audit #10: subscription/commission dues receipts and
+    // paid-ad receipts escalate too (audit row = once-guard, as
+    // those tables carry no escalation stamp).
+    try {
+      const dues = await this.ds.getRepository(SubscriptionPaymentReceipt).find({
+        where: { status: 'pending', createdAt: LessThan(cutoff) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      const ads = await this.ds.getRepository(AdCampaign).find({
+        where: { status: 'pending', createdAt: LessThan(cutoff) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      const candidates = [
+        ...dues.map((d) => ({ id: d.id, kind: d.kind === 'commission' ? 'إيصال عمولة' : 'إيصال اشتراك', amount: Number(d.amount), vendorId: d.vendorId })),
+        ...ads.filter((a) => Number(a.paidAmount ?? 0) > 0 && a.receiptNumber)
+          .map((a) => ({ id: a.id, kind: 'إيصال إعلان مدفوع', amount: Number(a.paidAmount), vendorId: a.vendorId ?? null })),
+      ];
+      for (const c of candidates) {
+        try {
+          const already = await this.audit.findOne({
+            where: { action: 'receipt.escalated', resourceId: c.id },
+          });
+          if (already) continue;
+          await this.notifyAdmins('payment', 'تأكيد دفع متأخر — تصعيد',
+            `${c.kind} بقيمة ${c.amount} جنيه بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجعه`,
+            { receiptId: c.id, vendorId: c.vendorId, amount: c.amount, actionKind: 'receipt_escalated' });
+          await this.audit.save(this.audit.create({
+            action: 'receipt.escalated', resourceType: 'dues_or_ad_receipt',
+            resourceId: c.id, details: { kind: c.kind, vendorId: c.vendorId, amount: c.amount, olderThanHours },
+          }));
+          escalated++;
+        } catch (e) {
+          errors++;
+          console.error(`[receipt-escalation] ${c.id} failed:`, e instanceof Error ? e.message : String(e));
+        }
+      }
+    } catch (e) {
+      errors++;
+      console.error('[receipt-escalation] dues/ad sweep failed:', e instanceof Error ? e.message : String(e));
+    }
+    return { escalated, errors } as { escalated: number };
   }
 
   // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09 09:58) — فحص دوري

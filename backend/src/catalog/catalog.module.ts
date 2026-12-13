@@ -873,7 +873,13 @@ export class CatalogService {
   private async liveVendorIdsFor(userId: string): Promise<Set<string>> {
     const out = new Set<string>();
     const orders = await this.ds.getRepository(Order).find({ where: { userId } });
-    for (const o of orders) if (o.status !== 'cancelled' && o.vendorId) out.add(o.vendorId);
+    // Finance audit #9: "live" = an order still in flight / awaiting
+    // payment — a delivered order from a year ago no longer unlocks
+    // every payment number forever.
+    const LIVE_ORDER = ['awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way'];
+    for (const o of orders) {
+      if (o.vendorId && (LIVE_ORDER.includes(o.status) || (o as any).receiptStatus === 'pending')) out.add(o.vendorId);
+    }
     const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
     const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
     const resById = new Map<string, string>();
@@ -882,7 +888,8 @@ export class CatalogService {
       for (const r of rows) resById.set(r.id, r.vendorId);
     }
     for (const b of bookings) {
-      if (b.status === 'cancelled') continue;
+      if (!['awaiting_payment_confirmation', 'confirmed'].includes(b.status)
+        && (b as any).receiptStatus !== 'pending') continue;
       if (b.vendorId) out.add(b.vendorId);
       else if (b.resourceId && resById.get(b.resourceId)) out.add(resById.get(b.resourceId)!);
     }
@@ -1648,6 +1655,11 @@ export class CatalogService {
     } catch (e) {
       throw new BadRequestException((e as Error).message);
     }
+    const maskDetail = (x: unknown) => {
+      const str = String(x ?? '').trim();
+      return str ? `***${str.slice(-4)}` : null;
+    };
+    const oldDetails = v.paymentDetails ?? {};
     v.paymentDetails = details;
     if (dto.enabledPaymentMethods !== undefined) {
       v.enabledPaymentMethods = dto.enabledPaymentMethods;
@@ -1672,6 +1684,22 @@ export class CatalogService {
       details: {
         enabled: offered,
         hasNumber,
+        // Finance audit #9: masked old->new so a number swap is
+        // visible in audit without leaking full values.
+        maskedOld: {
+          bank: maskDetail((oldDetails as any).bankAccount?.accountNumber ?? oldDetails.bankAccount),
+          instapay: maskDetail(oldDetails.instapay),
+          vodafone: maskDetail(oldDetails.wallets?.vodafone),
+          etisalat: maskDetail(oldDetails.wallets?.etisalat),
+          orange: maskDetail(oldDetails.wallets?.orange),
+        },
+        maskedNew: {
+          bank: maskDetail((details as any)?.bankAccount?.accountNumber ?? details?.bankAccount),
+          instapay: maskDetail(details?.instapay),
+          vodafone: maskDetail(details?.wallets?.vodafone),
+          etisalat: maskDetail(details?.wallets?.etisalat),
+          orange: maskDetail(details?.wallets?.orange),
+        },
         editedBy: isAdmin ? 'owner' : 'vendor',
         paymentMode: saved.paymentMode ?? null,
         depositAmount: saved.depositAmount != null ? Number(saved.depositAmount) : null,
@@ -2019,7 +2047,21 @@ export class CatalogService {
     // canSeeVendorFull is true for him, so strip the private name
     // fields from his copy of the details.
     const namesVisible = await this.seesVendorPrivate(v, requester, fullIds);
-    const visible: PaymentDetails = namesVisible ? d : stripPaymentDetailNames(d);
+    let visible: PaymentDetails = namesVisible ? d : stripPaymentDetailNames(d);
+    if (!namesVisible && v.enabledPaymentMethods) {
+      // Finance audit #9: disabled methods' stored numbers never
+      // leave in the raw paymentDetails object either.
+      const en = new Set(v.enabledPaymentMethods);
+      visible = {
+        ...(en.has('bank_transfer') ? { bankAccount: visible.bankAccount, bankName: visible.bankName, bankAccountName: visible.bankAccountName } : {}),
+        ...(en.has('instapay') ? { instapay: visible.instapay } : {}),
+        wallets: {
+          ...(en.has('vodafone_cash') ? { vodafone: visible.wallets?.vodafone } : {}),
+          ...(en.has('etisalat_cash') ? { etisalat: visible.wallets?.etisalat } : {}),
+          ...(en.has('orange_cash') ? { orange: visible.wallets?.orange } : {}),
+        },
+      };
+    }
     return {
       vendorId: v.id,
       vendorName: v.nameAr,

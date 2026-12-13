@@ -34,7 +34,7 @@ import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity'
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -351,6 +351,7 @@ export class RecordSubscriptionPaymentDto {
 export class OwnerPaymentDetailsDto {
   @IsOptional() @IsString() @MaxLength(64) bankAccount?: string;
   @IsOptional() @IsString() @MaxLength(255) bankName?: string;
+  @IsOptional() @IsString() @MaxLength(255) bankAccountName?: string;
   @IsOptional() @IsString() @MaxLength(128) instapay?: string;
   @IsOptional() wallets?: { vodafone?: string; etisalat?: string; orange?: string };
 }
@@ -6616,6 +6617,7 @@ export class PeopleService {
     return {
       bankAccount: String(v?.bankAccount ?? '').trim() || null,
       bankName: String(v?.bankName ?? '').trim() || null,
+      bankAccountName: String(v?.bankAccountName ?? '').trim() || null,
       instapay: String(v?.instapay ?? '').trim() || null,
       wallets,
       configured: !!(String(v?.bankAccount ?? '').trim() || String(v?.instapay ?? '').trim() || Object.keys(wallets).length),
@@ -6624,7 +6626,10 @@ export class PeopleService {
   /** Owner-only: register / replace Ahmed's payment details. Blanks
    *  are dropped (never stored); unknown keys are ignored. */
   async setOwnerPaymentDetails(admin: AuthedUser, dto: OwnerPaymentDetailsDto) {
-    await this.assertOwner(admin, 'subscriptions.manage');
+    // Finance audit #9: replacing where ALL future dues land is
+    // platform-owner-only — a subscriptions.manage delegate must
+    // not redirect transfers.
+    await assertPlatformOwnerOnly(this.ds, admin);
     const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
@@ -6634,9 +6639,11 @@ export class PeopleService {
     const value: Record<string, unknown> = {};
     const bankAccount = clean(dto?.bankAccount);
     const bankName = clean(dto?.bankName);
+    const bankAccountName = clean(dto?.bankAccountName);
     const instapay = clean(dto?.instapay);
     if (bankAccount) value.bankAccount = bankAccount;
     if (bankName) value.bankName = bankName;
+    if (bankAccountName) value.bankAccountName = bankAccountName;
     if (instapay) value.instapay = instapay;
     if (Object.keys(wallets).length) value.wallets = wallets;
     const existing = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
@@ -6645,9 +6652,18 @@ export class PeopleService {
       key: 'owner_payment_details', value,
       description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
     }));
+    const mask = (x: unknown) => { const str = String(x ?? '').trim(); return str ? `***${str.slice(-4)}` : null; };
+    const oldV = (existing?.value ?? {}) as Record<string, any>;
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
-      resourceId: 'owner_payment_details', details: { configured: Object.keys(value).length > 0 },
+      resourceId: 'owner_payment_details',
+      details: {
+        configured: Object.keys(value).length > 0,
+        maskedOld: { bank: mask(oldV.bankAccount), instapay: mask(oldV.instapay),
+          vodafone: mask(oldV.wallets?.vodafone), etisalat: mask(oldV.wallets?.etisalat), orange: mask(oldV.wallets?.orange) },
+        maskedNew: { bank: mask(value.bankAccount), instapay: mask(value.instapay),
+          vodafone: mask((value.wallets as any)?.vodafone), etisalat: mask((value.wallets as any)?.etisalat), orange: mask((value.wallets as any)?.orange) },
+      },
     }));
     return this.getOwnerPaymentDetails();
   }
