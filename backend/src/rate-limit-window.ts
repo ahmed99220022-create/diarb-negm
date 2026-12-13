@@ -139,6 +139,55 @@ export interface GlobalRateLimitOptions {
   windowMs?: number;
 }
 
+/** Global flood-cap defaults and HARD ceilings (launch-gate audit).
+ *  GLOBAL_RATE_LIMIT_IP / GLOBAL_RATE_LIMIT_USER exist so local test
+ *  harnesses (Python FULL bursts past 1200/min from one IP) can raise
+ *  the cap — but an uncapped env value (999999999, Infinity, 1e999)
+ *  silently DISABLES the limiter, and nothing forbade carrying that
+ *  value into production. The ceilings are 10x the defaults: far
+ *  above any legitimate CGNAT crowd or harness burst for this app,
+ *  still a real flood cap. assertProductionConfig (prod-env.ts)
+ *  additionally REFUSES to boot production-like with a value above
+ *  the ceiling or otherwise invalid, so the misconfiguration is
+ *  visible instead of silently clamped there. */
+export const GLOBAL_RATE_LIMIT_IP_DEFAULT = 1200;
+export const GLOBAL_RATE_LIMIT_USER_DEFAULT = 600;
+export const GLOBAL_RATE_LIMIT_IP_MAX = 12_000;
+export const GLOBAL_RATE_LIMIT_USER_MAX = 6_000;
+
+/** One limit value -> a safe effective limit: unset/invalid/
+ *  non-positive falls back to the default (never to "unlimited"),
+ *  anything above the ceiling — Infinity included — clamps to it. */
+function sanitizeGlobalLimit(
+  value: number | undefined,
+  fallback: number,
+  max: number,
+): number {
+  if (value === undefined || Number.isNaN(value) || value <= 0) return fallback;
+  return Math.min(max, Math.max(1, Math.floor(value)));
+}
+
+/** Resolve GLOBAL_RATE_LIMIT_IP / GLOBAL_RATE_LIMIT_USER from env
+ *  into effective limits, always within [1, ceiling]. */
+export function resolveGlobalRateLimits(
+  env: Record<string, string | undefined> = process.env,
+): { ipLimit: number; userLimit: number } {
+  const parse = (raw: string | undefined): number | undefined =>
+    raw === undefined || raw.trim() === '' ? undefined : Number(raw);
+  return {
+    ipLimit: sanitizeGlobalLimit(
+      parse(env.GLOBAL_RATE_LIMIT_IP),
+      GLOBAL_RATE_LIMIT_IP_DEFAULT,
+      GLOBAL_RATE_LIMIT_IP_MAX,
+    ),
+    userLimit: sanitizeGlobalLimit(
+      parse(env.GLOBAL_RATE_LIMIT_USER),
+      GLOBAL_RATE_LIMIT_USER_DEFAULT,
+      GLOBAL_RATE_LIMIT_USER_MAX,
+    ),
+  };
+}
+
 /** Coarse flood cap over the whole API (M4). Generous by design —
  *  the app polls and whole neighbourhoods share CGNAT IPs — it
  *  exists to stop one source saturating the single instance/DB
@@ -146,8 +195,12 @@ export interface GlobalRateLimitOptions {
  *  probes). The precise per-surface limiters (auth, uploads,
  *  import, ad bump, inbox) still apply on top. */
 export function globalRateLimitMiddleware(opts: GlobalRateLimitOptions = {}) {
-  const ipLimit = opts.ipLimit ?? 1200;
-  const userLimit = opts.userLimit ?? 600;
+  // Sanitised here too, not only in the env resolver: no caller can
+  // hand this middleware an effectively-unlimited (or zero) cap.
+  const ipLimit = sanitizeGlobalLimit(
+    opts.ipLimit, GLOBAL_RATE_LIMIT_IP_DEFAULT, GLOBAL_RATE_LIMIT_IP_MAX);
+  const userLimit = sanitizeGlobalLimit(
+    opts.userLimit, GLOBAL_RATE_LIMIT_USER_DEFAULT, GLOBAL_RATE_LIMIT_USER_MAX);
   const windowMs = opts.windowMs ?? 60_000;
   const limiter = new FixedWindowLimiter();
   return function globalRateLimit(req: any, res: any, next: () => void): void {

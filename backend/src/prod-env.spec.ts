@@ -12,6 +12,9 @@ import {
   RAILWAY_MARKERS, isProductionLike, isLocalDevEnv,
   testAffordancesAllowed, assertProductionConfig,
 } from './prod-env';
+import {
+  GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
+} from './rate-limit-window';
 import { resolveSynchronize } from './db-config';
 import { allowedCorsOrigins } from './cors';
 import { resolveTrustProxy } from './trust-proxy';
@@ -121,6 +124,47 @@ describe('assertProductionConfig (fail closed on missing required config)', () =
   it('Railway markers alone trigger the gate (NODE_ENV forgotten)', () => {
     expect(() => assertProductionConfig({ RAILWAY_DEPLOYMENT_ID: 'd' }))
       .toThrow(/JWT_SECRET is not set/);
+  });
+  // Launch-gate audit: GLOBAL_RATE_LIMIT_IP/USER were uncapped and
+  // not prod-forbidden — a test-harness value could disable the
+  // global flood cap in production.
+  it('accepts rate limits at/below the ceiling (and blank = defaults)', () => {
+    expect(() => assertProductionConfig({
+      ...valid,
+      GLOBAL_RATE_LIMIT_IP: String(GLOBAL_RATE_LIMIT_IP_MAX),
+      GLOBAL_RATE_LIMIT_USER: '600',
+    })).not.toThrow();
+    expect(() => assertProductionConfig({
+      ...valid, GLOBAL_RATE_LIMIT_IP: ' ', GLOBAL_RATE_LIMIT_USER: '',
+    })).not.toThrow();
+  });
+  it.each([
+    ['GLOBAL_RATE_LIMIT_IP', String(GLOBAL_RATE_LIMIT_IP_MAX + 1)],
+    ['GLOBAL_RATE_LIMIT_IP', '999999999'],
+    ['GLOBAL_RATE_LIMIT_IP', 'Infinity'],
+    ['GLOBAL_RATE_LIMIT_IP', '1e999'],
+    ['GLOBAL_RATE_LIMIT_IP', '0'],
+    ['GLOBAL_RATE_LIMIT_IP', '-1'],
+    ['GLOBAL_RATE_LIMIT_IP', '12.5'],
+    ['GLOBAL_RATE_LIMIT_IP', 'abc'],
+    ['GLOBAL_RATE_LIMIT_USER', String(GLOBAL_RATE_LIMIT_USER_MAX + 1)],
+    ['GLOBAL_RATE_LIMIT_USER', '999999999'],
+    ['GLOBAL_RATE_LIMIT_USER', '0'],
+    ['GLOBAL_RATE_LIMIT_USER', 'off'],
+  ])('refuses boot: %s=%s disables/invalidates the rate limit', (k, v) => {
+    expect(() => assertProductionConfig({ ...valid, [k]: v }))
+      .toThrow(new RegExp(k));
+  });
+  it('rate-limit refusal also fires on Railway markers alone', () => {
+    const { NODE_ENV: _n, ...rest } = valid;
+    expect(() => assertProductionConfig({
+      ...rest, RAILWAY_DEPLOYMENT_ID: 'd', GLOBAL_RATE_LIMIT_IP: '999999999',
+    })).toThrow(/GLOBAL_RATE_LIMIT_IP/);
+  });
+  it('huge rate limits stay legal outside production-like (harnesses)', () => {
+    expect(() => assertProductionConfig({
+      NODE_ENV: 'test', GLOBAL_RATE_LIMIT_IP: '999999999',
+    })).not.toThrow();
   });
   it('never echoes secret values in the error', () => {
     try {
