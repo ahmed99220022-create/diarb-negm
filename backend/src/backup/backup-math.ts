@@ -447,8 +447,18 @@ export class ExternalMediaCollector {
     }
   }
 
+  /** Distinct "bucket/path" refs, sorted — the exact object list a
+   *  media backup (tools/media-backup.js) must cover for this DB
+   *  backup. Deliberately NOT embedded in the manifest: at scale
+   *  the path list would bloat every backup header + manifest row;
+   *  the offsite media-manifest.json carries per-object
+   *  path/size/sha256 instead, and paths_sha256 ties the two. */
+  sortedPaths(): string[] {
+    return [...this.paths].sort();
+  }
+
   inventory(): ExternalMediaInventory {
-    const sorted = [...this.paths].sort();
+    const sorted = this.sortedPaths();
     const byBucket: Record<string, number> = {};
     for (const p of sorted) {
       const bucket = p.slice(0, p.indexOf('/'));
