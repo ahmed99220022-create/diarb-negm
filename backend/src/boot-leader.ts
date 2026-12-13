@@ -1,0 +1,192 @@
+// D2 — boot leader gate: the ~25 boot mutations in main.ts (pre-ORM
+// dedupe/timestamp conversion, seed, RLS enforcement, owner-password
+// upsert, and every heal/backfill) used to run on EVERY replica at
+// EVERY boot. They are all idempotent, so that was correct but
+// wasteful (DB egress/CPU per replica) and racy in the check-then-
+// insert heals. Now one replica per boot wave wins a session-level
+// pg advisory lock and runs them; the others skip straight to
+// serving. The lock is held only across the boot sequence and
+// released before listen, so it is contended only by replicas that
+// boot simultaneously — a lone restart always wins it and converges
+// exactly as before.
+//
+// Triage / safety rules (deliberately different from the scheduler
+// lock, which fails CLOSED for exclusive tasks):
+//  - Lock held by another replica -> skip. The holder is running
+//    the same steps; if it dies mid-boot the session lock dies with
+//    it, its platform restart retries as leader, and most heals
+//    also converge lazily on reads. Serving before the leader
+//    finishes does not worsen the pre-boot state (e.g. a table
+//    missing RLS was already exposed via the Supabase REST API;
+//    this replica's own queries bypass RLS as table owner either
+//    way) — it only removes redundant retries.
+//  - Lock infra error / malformed answer -> FAIL OPEN (run the
+//    steps unlocked, the historical behaviour). These steps are
+//    idempotent convergence, not exclusive money/notify work; a
+//    broken lock must never mean heals silently never run again.
+//  - DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL:
+//    a session advisory lock is unsafe through a transaction
+//    pooler (scale/leader-lock.ts), so fail open the same way.
+//    With the dedicated direct lock URL set, the gate rides it.
+//  - BOOT_LEADER_GATE=off (also false/0/no, any case) restores the
+//    ungated historical boot. Any other value keeps the gate on.
+//  - The duplicate-receipt DETECTOR in main.ts is not gated (only
+//    its norm-heal mutation is): it is read-only fail-fast and
+//    every replica keeps that alarm.
+//  - main.ts also bypasses the gate when TypeORM synchronize will
+//    run (local dev / the deliberate prod escape hatch): the
+//    pre-ORM steps exist to protect synchronize's DDL, and that
+//    shape is single-instance by construction.
+import { Client, type ClientConfig } from 'pg';
+import type { LockClient } from './scale/leader-lock';
+
+export const BOOT_LEADER_LOCK_NAME = 'dn-boot:heals';
+
+export type BootLeaderReason =
+  | 'acquired'
+  | 'held-by-other'
+  | 'gate-off'
+  | 'lock-error'
+  | 'transaction-pooler-no-dedicated-lock';
+
+export interface BootLeaderGate {
+  /** True when this replica runs the seed/RLS/heal/backfill steps. */
+  runBootWork: boolean;
+  reason: BootLeaderReason;
+  /** Unlock + close the lock connection. Idempotent, never throws. */
+  release(): Promise<void>;
+}
+
+export type BootLockClientFactory = (config: ClientConfig) => LockClient;
+
+const defaultFactory: BootLockClientFactory = (config) =>
+  new Client(config) as unknown as LockClient;
+
+const noopRelease = async (): Promise<void> => undefined;
+
+/** Only an explicit off-ish value disables the gate. */
+export function bootLeaderGateEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const v = (env.BOOT_LEADER_GATE ?? '').trim().toLowerCase();
+  return !(v === 'off' || v === 'false' || v === '0' || v === 'no');
+}
+
+/** SSL for a lock connection string: on (unverified, the existing
+ *  pre-ORM posture in main.ts) for remote hosts, off for loopback
+ *  or an explicit sslmode=disable. */
+function sslFor(url: string): { rejectUnauthorized: false } | undefined {
+  try {
+    const u = new URL(url);
+    if (u.searchParams.get('sslmode') === 'disable') return undefined;
+    const host = u.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+      return undefined;
+    }
+  } catch {
+    // Unparseable URL: let pg surface the error on connect; the
+    // caller fails open.
+  }
+  return { rejectUnauthorized: false };
+}
+
+/** Lock connection config, mirroring main.ts's pre-ORM raw-pg
+ *  config, except the dedicated scheduler lock URL wins when set
+ *  (it is the direct/session connection built for advisory locks). */
+export function bootLockClientConfig(
+  env: Record<string, string | undefined> = process.env,
+): ClientConfig {
+  const dedicated = (env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+  if (dedicated) {
+    return {
+      connectionString: dedicated,
+      ssl: sslFor(dedicated),
+      connectionTimeoutMillis: 5000,
+    };
+  }
+  if (env.DATABASE_URL) {
+    return {
+      connectionString: env.DATABASE_URL,
+      ssl: sslFor(env.DATABASE_URL),
+      connectionTimeoutMillis: 5000,
+    };
+  }
+  return {
+    host: env.DB_HOST ?? 'localhost',
+    port: Number(env.DB_PORT ?? 5432),
+    user: env.DB_USER ?? 'diarbnegm',
+    password: env.DB_PASSWORD ?? 'diarbnegm_dev',
+    database: env.DB_NAME ?? 'diarbnegm',
+    connectionTimeoutMillis: 5000,
+  };
+}
+
+export async function acquireBootLeaderLock(
+  opts: {
+    env?: Record<string, string | undefined>;
+    factory?: BootLockClientFactory;
+  } = {},
+): Promise<BootLeaderGate> {
+  const env = opts.env ?? process.env;
+  if (!bootLeaderGateEnabled(env)) {
+    return { runBootWork: true, reason: 'gate-off', release: noopRelease };
+  }
+  const dedicated = (env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+  if (!dedicated
+    && (env.DB_POOL_MODE ?? '').trim().toLowerCase() === 'transaction') {
+    console.error(
+      '[boot-leader] DB_POOL_MODE=transaction without '
+      + 'SCHEDULER_LOCK_DATABASE_URL — session lock unsafe, '
+      + 'running boot work ungated');
+    return {
+      runBootWork: true,
+      reason: 'transaction-pooler-no-dedicated-lock',
+      release: noopRelease,
+    };
+  }
+  const client = (opts.factory ?? defaultFactory)(bootLockClientConfig(env));
+  try {
+    await client.connect();
+    const { rows } = await client.query(
+      'SELECT pg_try_advisory_lock(hashtext($1)) AS locked',
+      [BOOT_LEADER_LOCK_NAME]);
+    if (typeof rows?.[0]?.locked !== 'boolean') {
+      throw new Error('malformed advisory-lock answer');
+    }
+    if (!rows[0].locked) {
+      await client.end().catch(() => undefined);
+      return { runBootWork: false, reason: 'held-by-other', release: noopRelease };
+    }
+  } catch (e) {
+    console.error(
+      '[boot-leader] lock check failed — running boot work ungated:',
+      e instanceof Error ? e.message : e);
+    await client.end().catch(() => undefined);
+    return { runBootWork: true, reason: 'lock-error', release: noopRelease };
+  }
+  let released = false;
+  return {
+    runBootWork: true,
+    reason: 'acquired',
+    release: async () => {
+      if (released) return;
+      released = true;
+      let unlocked = false;
+      try {
+        const { rows } = await client.query(
+          'SELECT pg_advisory_unlock(hashtext($1)) AS unlocked',
+          [BOOT_LEADER_LOCK_NAME]);
+        unlocked = rows?.[0]?.unlocked === true;
+      } catch { unlocked = false; }
+      if (!unlocked) {
+        // A session lock left on a pooled connection would block
+        // every later boot wave until that connection dies (same
+        // rule as the scheduler lock). Kill the session instead.
+        console.error('[boot-leader] unlock failed — terminating lock session');
+        await client.query('SELECT pg_terminate_backend(pg_backend_pid())')
+          .catch(() => undefined);
+      }
+      await client.end().catch(() => undefined);
+    },
+  };
+}

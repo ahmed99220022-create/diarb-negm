@@ -40,11 +40,15 @@ a scheduler task: it only refreshes the running row's
   session-mode pooling** (current Supabase 5432 session pooler). A
   transaction-mode pooler would break exclusivity — do not switch
   pooler mode without replacing this lock.
-- Lock held / lock error / malformed answer / no DataSource in
-  production ⇒ exclusive task does not run; reason is logged and, for
-  the daily job, reported as `skippedLocked` + `skippedReason`.
-- `SCHEDULER_LOCK=off` is honoured only outside production; in
-  production it is ignored (logged) and the lock is still taken.
+- Lock held / lock error / malformed answer / no DataSource outside
+  explicit local dev/test ⇒ exclusive task does not run; reason is
+  logged and, for the daily job, reported as `skippedLocked` +
+  `skippedReason`. (D2: "outside local dev/test" is prod-env.ts
+  `isLocalDevEnv` — production-like incl. Railway markers with
+  NODE_ENV forgotten, and bare NODE_ENV-unset boots, fail closed;
+  the old raw `NODE_ENV === 'production'` check missed both.)
+- `SCHEDULER_LOCK=off` is honoured only in explicit local dev/test;
+  elsewhere it is ignored (logged) and the lock is still taken.
 - Failed unlock terminates the lock session instead of returning a
   lock-holding connection to the pool.
 - Residual risk: if the lock connection dies mid-run, the task
@@ -58,6 +62,17 @@ a scheduler task: it only refreshes the running row's
 - Exactly one instance runs the scheduler. Every additional replica
   sets `SCHEDULER_ENABLED=false` (also `0`/`no`/`off`, any case):
   no timers are created at all, the API serves normally.
+- Boot work is leader-gated separately (D2, `backend/src/boot-leader.ts`):
+  seed, RLS enforcement, owner-password upsert and all boot
+  heals/backfills run on one replica per boot wave
+  (`pg_try_advisory_lock(hashtext('dn-boot:heals'))`, released before
+  listen; log `[boot-leader]`). Non-leaders skip to serving; the
+  read-only duplicate-receipt detector still runs everywhere. Lock
+  infra failure fails OPEN to the historical ungated boot (the steps
+  are idempotent), as does `DB_POOL_MODE=transaction` without
+  `SCHEDULER_LOCK_DATABASE_URL`. `BOOT_LEADER_GATE=off` restores the
+  ungated boot. Synchronize-on boots (local dev / prod escape hatch)
+  are ungated by design.
 - An unrecognised `SCHEDULER_ENABLED` value (typo) also starts **no**
   scheduler — fail closed instead of silently timing on a replica
   meant to be API-only. Unset/`true` = scheduler on (single-instance
