@@ -20,6 +20,12 @@
  *  checks, the platform-backup chunk FK from platform-backup.sql /
  *  BackupService.ensureSchema, named SQL-only indexes) are reported
  *  as EXPECTED, not drift — they are the proof hardening is present.
+ *  The same applies to the 6 deprecated estate-listing-fee columns
+ *  kept on ad_campaigns by archive-estate-listing-fee.sql: their
+ *  physical drop is gated behind separate explicit approval
+ *  (migrations/manual/run-gated-estate-drop.sh), so synchronize
+ *  wanting to drop exactly those named columns is expected
+ *  deprecation, not drift. Any other column drop still fails.
  *  Anything else
  *  (missing table/column/index, type change, unknown drop) fails. */
 'use strict';
@@ -55,8 +61,12 @@ async function main() {
     const queries = sql.upQueries.map((q) => q.query);
     const EXPECTED_DROP =
       /DROP CONSTRAINT "(FK_dbh_|CK_dbh_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP CONSTRAINT "FK_platform_backup_chunks_backup"|DROP INDEX "public"\."(IDX_4735c8dbeb58f57f2331a2011e|IDX_delivery_companies_vendorId|IDX_vendor_team_invitations_|idx_commission_statements_vendor|UQ_settlements_vendor_period|UQ_couriers_user_id|IDX_recurring_orders_|IDX_recurring_drafts_|UQ_platform_backups_|IDX_platform_backups_)/;
-    const expected = queries.filter((q) => EXPECTED_DROP.test(q));
-    const drift = queries.filter((q) => !EXPECTED_DROP.test(q));
+    // Gated estate-fee deprecation: exactly these 6 kept columns on
+    // ad_campaigns, one DROP COLUMN statement each, nothing else.
+    const EXPECTED_ESTATE_DROP =
+      /^ALTER TABLE "ad_campaigns" DROP COLUMN "(listingFee|receiptMethod|receiptAmount|receiptStatus|receiptSubmittedAt|receiptConfirmedAt)"$/;
+    const expected = queries.filter((q) => EXPECTED_DROP.test(q) || EXPECTED_ESTATE_DROP.test(q.trim()));
+    const drift = queries.filter((q) => !EXPECTED_DROP.test(q) && !EXPECTED_ESTATE_DROP.test(q.trim()));
     if (expected.length) {
       console.log(`[schema-drift] ${expected.length} expected hardening object(s) present (synchronize would drop them; migrations own them)`);
     }

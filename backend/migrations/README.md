@@ -34,7 +34,7 @@ later file before an earlier one.
 | 8 | `r3-new-tables-rls.sql` | RLS على الجداول الـ 16 الجديدة في الجولة (بلا سياسات، بلا FORCE) — يُنفذ بعد أول بوت ينشئ الجداول | Round 3 (2026-12-09) |
 | 9 | `r4-delivery-fee-matrix-rls.sql` | RLS على جدول `delivery_fee_matrix` الجديد (مصفوفة رسوم المناطق) — سجل/backstop فقط؛ البوت نفسه يفرض الـ RLS على كل الجداول من `src/rls.ts` | Round 4 (2026-12-09) |
 | 10 | `three-changes-booking-capacity.sql` | `bookable_resources.maxBookingsPerHalfHour/PerHour` + `bookings.resourceType` (+backfill) + partial unique double-booking index for fields only | 2026-12-09 |
-| 11 | `remove-estate-listing-fee.sql` | Drops the removed estate listing-fee columns + its two `app_config` keys | 2026-12-09 |
+| 11 | `archive-estate-listing-fee.sql` | **Archive-first, drops nothing:** copies estate-fee rows + both config keys into RLS archive tables with counts/sha256 manifest; source columns/keys kept-but-ignored. The physical drop is gated outside the chain (see below) | 2026-12-13 (replaces `remove-estate-listing-fee.sql`, 2026-12-09) |
 | 12 | `cars-subtypes.sql` | `vendors.carsKind` (+seed backfill) + booking commission snapshot columns | 2026-12-09 |
 | 13 | `pay-first-first-listing-allowed.sql` | `vendors.firstListingAllowed` | 2026-12-09 |
 | 14 | `commission-statements.sql` | `commission_statements` table (unique vendor+period) + RLS in the same file | 2026-12-09 |
@@ -103,6 +103,107 @@ The runner records each applied file in the `schema_migrations`
 table (`name` = filename, `applied_at`). It never re-applies a
 recorded file. If a file fails mid-run, fix the cause and re-run —
 every file is idempotent (see below).
+
+## Gated irreversible migration (estate listing fee)
+
+`manual/remove-estate-listing-fee.sql` physically DROPs 6
+`ad_campaigns` columns (`listingFee`, `receiptMethod`,
+`receiptAmount`, `receiptStatus`, `receiptSubmittedAt`,
+`receiptConfirmedAt`) and DELETEs the `estate_listing_fee` +
+`owner_payee_details` `app_config` keys. That is irreversible on a
+database holding historical fee/receipt data, and it has **no
+separate explicit approval** — so it is **not in the default
+chain** and a general "run migrations / deploy" approval can never
+execute it. The file was moved to `manual/` **byte-identical**
+(sha256 `459c0da5d2f46002a62d257e78bc873c1c7fb5226f669482d436daf9bc9c1c91`,
+unchanged), so any checksum recorded by an earlier era still
+matches; no applied migration file was edited.
+
+Chain step 11 is now `archive-estate-listing-fee.sql`: it creates
+`ad_campaigns_estate_fee_archive`, `app_config_archive` and
+`estate_fee_archive_manifest` (RLS enabled in-file, PUBLIC +
+anon/authenticated revoked, explicit deny policy — the archived
+`owner_payee_details` is sensitive, owner/backend-role only),
+copies every fee-bearing row and both config rows (first snapshot
+wins), records counts + sha256 of the archive contents, and leaves
+the source columns/keys in place, ignored by the app.
+`tools/schema-drift.js` allowlists exactly those 6 kept columns as
+expected deprecation, so the drift gate still exits 0.
+
+Registry handling of the excluded step: `run-all.sh` never runs the
+gated file; after the chain it prints a `GATED ... NOT applied`
+line, or — if a previous era already applied and recorded it —
+checksum-verifies the recorded value against `manual/` and fails
+on mismatch. Chain counts are unchanged: **35 chain files + 1
+convergent = 36 registry rows**, second run skips 35
+(`verify-chain.sh` TEST 1 + TEST 5 assert all of this, including
+columns/keys/data surviving the full chain on a data-bearing
+fixture).
+
+The physical drop runs only via
+`manual/run-gated-estate-drop.sh`, which refuses unless
+`ESTATE_DROP_APPROVED_BY` names Ahmed's separate explicit approval
+for this deletion, re-verifies archive coverage against the source
+counts, and records the file in `schema_migrations` under its
+original name + checksum on success. Prerequisites before that
+approval is even requested: restore-tested backup, archive
+verified, `checksum-precheck.sh` clean. Recovery after the drop =
+backup/archive restore only; there is no down-migration.
+
+## Checksum precheck (before any production migration run)
+
+```sh
+backend/migrations/checksum-precheck.sh "$DATABASE_URL"   # read-only, writes nothing
+```
+
+Run it first and **stop on non-zero exit**. It compares every
+recorded `schema_migrations` checksum against the file on disk
+(chain parsed from `run-all.sh`, plus the gated manual file) and
+prints the estate-gate state (counts only). `MISMATCH` = an applied
+file was edited — never edit applied files, write a new one.
+`APPLIED-NO-CHECKSUM` = applied by the pre-checksum runner (the
+`ee73f38`-era `run-all.sh` recorded names only); `run-all.sh` would
+baseline the *current* file content on first sight, which is safe
+only after a human confirms that file's effect is already in the
+DB — so the precheck treats it as STOP. `NOT-APPLIED` is the normal
+pre-first-run state. No `schema_migrations` table at all means the
+tracked chain was never recorded on that DB (individual files may
+still have been applied by hand — use the estate state + a
+schema-drift run to tell).
+
+### The 6 migration files modified between live `ee73f38` and `40d30f2`
+
+`git diff ee73f38 40d30f2 -- backend/migrations/` shows exactly 6
+pre-existing SQL files changed (the rest are additions). All 6
+changes are empty-DB guards / type casts — none changes the effect
+on a database where the tables already exist:
+
+| File | Change | sha256 `ee73f38` → `40d30f2` (first 16) |
+|---|---|---|
+| `cars-subtypes.sql` | `v."categoryId"::text = c.id::text` cast in backfill | `dd0ac8727423758d` → `e2fa06138fedc102` |
+| `idea2-delivery-company-couriers.sql` | unique-index creation guarded on table existing | `3a23733fac4356c7` → `7c10bf89886ac63b` |
+| `phasea-product-quantity-type.sql` | `ALTER TABLE IF EXISTS` + constraint guards | `5ef36c942a1f8a05` → `e8451aaefdbc0c19` |
+| `stale-order-cancelled-by.sql` | `ALTER TABLE IF EXISTS` | `79415500817a5ffa` → `1175ce1d0c8e199d` |
+| `stale-order-reminder-columns.sql` | `ALTER TABLE IF EXISTS` (×2) | `8176d26ce5b44584` → `e787f31bd7e40ce3` |
+| `three-changes-booking-capacity.sql` | `b."resourceId"::text = r.id::text` cast in backfill | `64634f0d6050a057` → `1bca5618d16569a9` |
+
+Could any have been applied in production? The deployment-rehearsal
+and final-acceptance reports state production was never connected
+to or migrated during the ultimate-integration work (live baseline
+`ee73f38` preserved; "Backup → run-all.sh on prod" is listed as a
+*future* step), so the checksum-era chain has not run on prod.
+What cannot be proven from here is whether individual files were
+applied by hand in an earlier era, or whether the `ee73f38`-era
+name-only runner ever ran against prod — in either case there
+would be **no recorded checksum to mismatch** (that runner had no
+checksum column), only possible name-only registry rows. That is
+exactly what the precheck detects: any `APPLIED-NO-CHECKSUM` row
+(including for these 6, or for `remove-estate-listing-fee.sql`,
+which would mean the drop already happened in that era) stops the
+run for human confirmation that the file's effect is present
+before `run-all.sh` baselines current content. If the precheck
+shows no registry / all `NOT-APPLIED`, the 6 edits are inert: the
+current files simply apply once, with checksums recorded.
 
 ## Empty database
 
