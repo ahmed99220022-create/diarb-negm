@@ -50,9 +50,12 @@ describe('2) hosting health-check SSRF guard', () => {
     expect(normalizeBackendBaseUrl('https://myapp.up.railway.app/')).toBe('https://myapp.up.railway.app');
     expect(normalizeBackendBaseUrl('http://api.example.com')).toBe('http://api.example.com');
   });
-  it('health fetch does not follow redirects into internal addresses', () => {
+  it('health fetch is DNS-pinned and does not follow redirects (M2)', () => {
     const src = fs.readFileSync(path.join(__dirname, 'hosting', 'hosting.module.ts'), 'utf8');
-    expect(src).toContain("redirect: 'manual'");
+    // Audit-api-edge M2 superseded redirect:'manual' fetch with
+    // the pinned SSRF guard (resolve once, connect to the
+    // validated IP, redirects returned not followed).
+    expect(src).toContain('fetchPinnedPublicUrl(healthCheckUrl(baseUrl)');
   });
 });
 
@@ -84,12 +87,22 @@ describe('4) private photos are never signed into guest responses', () => {
   const stored = 'https://ref.supabase.co/storage/v1/object/photos-private/rx/u1/a.jpg';
   it('authenticated response signs; guest response strips', () => {
     process.env.JWT_SECRET = 'ultimate-test-secret';
-    const authed = rewriteSensitivePhotoUrls({ img: stored }, 'https://api.example.com') as { img: string };
-    expect(authed.img).toContain('/uploads/private/rx/u1/a.jpg?b=photos-private&exp=');
+    const authed = rewriteSensitivePhotoUrls(
+      { rxImageDataUrl: stored }, 'https://api.example.com',
+    ) as { rxImageDataUrl: string };
+    expect(authed.rxImageDataUrl).toContain('/uploads/private/rx/u1/a.jpg?b=photos-private&exp=');
     const guest = rewriteSensitivePhotoUrls(
-      { img: stored }, 'https://api.example.com', new WeakSet(), false,
-    ) as { img: string };
-    expect(guest.img).toBe('');
+      { rxImageDataUrl: stored }, 'https://api.example.com', new WeakSet(), false,
+    ) as { rxImageDataUrl: string };
+    expect(guest.rxImageDataUrl).toBe('');
+    // H1: a planted URL in a non-sensitive field never signs,
+    // even for an authenticated requester.
+    const planted = rewriteSensitivePhotoUrls(
+      { imageUrl: stored, description: `شوف ${stored}` },
+      'https://api.example.com', new WeakSet(), true, { userId: 'attacker' },
+    ) as { imageUrl: string; description: string };
+    expect(planted.imageUrl).toBe('');
+    expect(planted.description).not.toContain('sig=');
   });
   it('product image cannot point at a sensitive storage object', () => {
     expect(isSafeProductImageUrl(stored)).toBe(false);
@@ -130,7 +143,7 @@ describe('6) security headers + trust proxy', () => {
 });
 
 describe('7) ad impression/click cap + atomic increment', () => {
-  it('61st bump from one IP in a minute is 429; increment is atomic', async () => {
+  it('31st bump from one IP in a minute is 429; increment is atomic', async () => {
     const svc = Object.create(OpsService.prototype) as OpsService;
     const row = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', impressions: 0, clicks: 0, status: 'approved', startsAt: null, endsAt: null };
     (svc as any).ads = {
@@ -139,9 +152,10 @@ describe('7) ad impression/click cap + atomic increment', () => {
       }),
       findOne: jest.fn(async () => row),
     };
-    for (let i = 0; i < 60; i++) await svc.bumpAd(row.id, 'clicks', '1.2.3.4');
+    // Audit-api-edge (LOW): cap lowered 60 -> 30/min/IP+ad+field.
+    for (let i = 0; i < 30; i++) await svc.bumpAd(row.id, 'clicks', '1.2.3.4');
     await expect(svc.bumpAd(row.id, 'clicks', '1.2.3.4')).rejects.toMatchObject({ status: 429 });
-    await expect(svc.bumpAd(row.id, 'clicks', '5.6.7.8')).resolves.toMatchObject({ clicks: 61 });
+    await expect(svc.bumpAd(row.id, 'clicks', '5.6.7.8')).resolves.toMatchObject({ clicks: 31 });
   });
 });
 

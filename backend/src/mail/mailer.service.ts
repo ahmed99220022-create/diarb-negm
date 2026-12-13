@@ -4,6 +4,7 @@ import * as dns from 'dns';
 import * as net from 'net';
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomBytes } from 'crypto';
 import { } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
 import { isProductionLike, testAffordancesAllowed } from '../prod-env';
@@ -264,7 +265,7 @@ export class MailerService {
     text: string,
     html: string,
   ): string {
-    const boundary = 'diarb-negm-' + Math.random().toString(36).slice(2);
+    const boundary = 'diarb-negm-' + randomBytes(16).toString('hex');
     const encodedSubject = `=?UTF-8?B?${Buffer.from(subject, 'utf8').toString('base64')}?=`;
     const parts = [
       `From: ${this.from}`,

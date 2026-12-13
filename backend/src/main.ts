@@ -21,7 +21,10 @@ import { httpPerfMiddleware } from './http-cache';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES, normalizeReceiptRef } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
-import { pruneRateLimitMap } from './rate-limit-window';
+import {
+  pruneRateLimitMap, rateLimitMapAdmits, normalizePathForRateLimit,
+  globalRateLimitMiddleware,
+} from './rate-limit-window';
 import { securityHeadersMiddleware } from './security-headers';
 import { observabilityMiddleware } from './observability';
 import { resolveTrustProxy } from './trust-proxy';
@@ -275,7 +278,14 @@ async function bootstrap() {
   // override that resolution — TRUST_PROXY=0 was silently ignored
   // and a directly-exposed instance trusted spoofed
   // X-Forwarded-For, evading the per-IP auth flood guards.
+  // Audit-api-edge M5: don't advertise the framework.
+  app.getHttpAdapter().getInstance().disable('x-powered-by');
   app.use(securityHeadersMiddleware());
+  // Audit-api-edge M4: coarse per-IP / per-IP+user flood cap over
+  // the whole API surface (public lists, compare, reports,
+  // import, SSE reconnects had none). Generous limits; the
+  // precise per-surface limiters below/inside services remain.
+  app.use(globalRateLimitMiddleware());
   // Ultimate-infra: X-Request-Id + slow-request JSON log + counters
   // for /health (src/observability.ts). Before body parsing/routes so
   // even a 413/500 carries an id the user can quote to support.
@@ -289,7 +299,12 @@ async function bootstrap() {
   // D-13: vendor-uploaded product photos persist as resized data URLs
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
-  app.use(json({ limit: '2mb' }));
+  app.use(json({
+    limit: '2mb',
+    // Audit-api-edge (LOW): retain the raw body so the WhatsApp
+    // webhook can verify Meta's X-Hub-Signature-256 HMAC.
+    verify: (req: any, _res: any, buf: Buffer) => { req.rawBody = buf; },
+  }));
   // AUDIT-PERF: لا تركّب middleware ضغط تاني هنا. كان فيه httpCompression
   // (Team16) بعد httpPerf: بيضغط gzipSync وبيحط private,no-cache +
   // Content-Encoding قبل ما httpPerf يشوف الرد، فـhttpPerf يعمل bypass
@@ -333,16 +348,31 @@ async function bootstrap() {
   const authHits = new Map<string, number[]>();
   const codeHits = new Map<string, number[]>();
   app.use('/auth', (req: any, res: any, next: () => void) => {
-    if (!AUTH_SENSITIVE.has(req.path)) return next();
+    // Audit-api-edge M4: Express routes trailing-slash / case /
+    // encoded variants to the same handler — match them too.
+    const authPath = normalizePathForRateLimit(req.path ?? '');
+    if (!AUTH_SENSITIVE.has(authPath)) return next();
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
     const now = Date.now();
     // Audit-arch: bound the per-IP map (rotating IPs leaked memory —
     // entries were only filtered when the same IP returned).
-    pruneRateLimitMap(authHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
-    pruneRateLimitMap(codeHits, (hits) => hits.every((t) => now - t >= 60 * 1000));
-    if (CODE_SENDING.has(req.path)) {
+    // M4: expired-only throttled sweeps; a NEW ip at cap fails
+    // closed instead of evicting an active bucket.
+    const expired = (hits: number[]) => hits.every((t) => now - t >= 60 * 1000);
+    pruneRateLimitMap(authHits, expired);
+    pruneRateLimitMap(codeHits, expired);
+    if (!rateLimitMapAdmits(authHits, ip, expired)
+      || (CODE_SENDING.has(authPath) && !rateLimitMapAdmits(codeHits, ip, expired))) {
+      res.set('Retry-After', '60');
+      res.status(429).json({ statusCode: 429, message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة' });
+      return;
+    }
+    if (CODE_SENDING.has(authPath)) {
       const ch = (codeHits.get(ip) ?? []).filter((t) => now - t < 60 * 1000);
-      if (ch.length >= 120) {
+      // M4: 120 code-sending requests/min/IP was 120 registrations
+      // or emails a minute from one source; 60 is still far above
+      // any legitimate NAT crowd for a town-sized app.
+      if (ch.length >= 60) {
         res.set('Retry-After', '60');
         res.status(429).json({ statusCode: 429, message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة' });
         return;
@@ -688,7 +718,15 @@ async function bootstrap() {
     console.error('[round14-heals] heal failed:', (e as Error).message);
   }
 
-  await app.listen(port);
+  const server = await app.listen(port);
+  // Audit-api-edge (LOW): explicit server timeouts instead of
+  // Node defaults (slow-loris header trickle). requestTimeout
+  // stays generous for slow mobile uploads on Egyptian networks.
+  if (server) {
+    server.headersTimeout = 30_000;
+    server.requestTimeout = 120_000;
+    server.keepAliveTimeout = 30_000;
+  }
   console.log(`Diarb Negm API listening on http://localhost:${port}`);
 
   // R35 (P1-4/P1-5/S-D7/D-19) — the daily subscription job: grace

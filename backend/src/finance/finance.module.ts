@@ -10,6 +10,9 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
+import {
+  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+} from '../product-contract';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, Between, In, IsNull, QueryFailedError } from 'typeorm';
@@ -2303,6 +2306,9 @@ export class FinanceService {
   async createCost(user: AuthedUser, dto: CreateCostDto) {
     assertRealDateStr(dto.date, 'تاريخ التكلفة'); // R4-D464: regex-only DTO let 2026-02-30 500 at the date column
     await this.assertCanManageCosts(user);
+    if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     const label = dto.label.trim();
     if (!label) throw new BadRequestException('الاسم إجباري');
     if (dto.categoryId) {
@@ -2469,6 +2475,9 @@ export class FinanceService {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
+    if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     const actor = await this.users.findOne({ where: { id: user.id } });
     const row = await this.costs.save(this.costs.create({
       date: dto.date, label, amount: round2(Number(dto.amount)),
@@ -2502,7 +2511,12 @@ export class FinanceService {
     }
     if (dto.amount !== undefined) row.amount = round2(Number(dto.amount));
     if (dto.categoryId !== undefined) row.categoryId = dto.categoryId;
-    if (dto.receiptUrl !== undefined) row.receiptUrl = dto.receiptUrl?.trim() || null;
+    if (dto.receiptUrl !== undefined) {
+      if (dto.receiptUrl && !isOwnSensitivePhotoUrl(dto.receiptUrl, user.id)) {
+        throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+      }
+      row.receiptUrl = dto.receiptUrl?.trim() || null;
+    }
     await this.costs.save(row);
     await this.logExpense(user, 'expense.updated', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
     const cats = await this.categoryMap();

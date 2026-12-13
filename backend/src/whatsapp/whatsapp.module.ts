@@ -22,15 +22,15 @@
 //    (~0.19 ج)؛ أول 1,000 رسالة خدمة شهريًا مجانًا. فوق الحد Meta
 //    يطلب وسيلة دفع في حسابه — قرار المالك وقتها، مش قرارنا.
 import {
-  Module, Injectable, Controller, Get, Post, Body, Query, Res,
+  Module, Injectable, Controller, Get, Post, Body, Query, Res, Req,
   UseGuards, ForbiddenException, BadRequestException, Optional, Inject,
   HttpCode,
 } from '@nestjs/common';
 import { TypeOrmModule, InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { IsString, MaxLength } from 'class-validator';
-import { randomBytes } from 'crypto';
-import type { Response } from 'express';
+import { randomBytes, createHmac, timingSafeEqual } from 'crypto';
+import type { Request, Response } from 'express';
 import { AppConfig, AuditLog, User } from '../entities';
 import { maskPhonesForPush } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
@@ -204,8 +204,33 @@ export class WhatsappService {
   async verifyWebhook(mode: string | undefined, token: string | undefined, challenge: string | undefined): Promise<string | null> {
     if (mode !== 'subscribe' || !challenge) return null;
     const s = await this.readSettings();
-    if (!s.verifyToken || token !== s.verifyToken) return null;
+    if (!s.verifyToken || !token) return null;
+    // Audit-api-edge (LOW): timing-safe compare.
+    const a = Buffer.from(token);
+    const b = Buffer.from(s.verifyToken);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
     return challenge;
+  }
+
+  /** Audit-api-edge (LOW): Meta signs webhook POSTs with
+   *  X-Hub-Signature-256 (HMAC-SHA256 of the raw body, app
+   *  secret). When WHATSAPP_APP_SECRET is configured the
+   *  signature MUST verify. When WhatsApp is enabled without
+   *  the secret, fail closed — an enabled webhook must never
+   *  accept unsigned posts. Disabled + unconfigured keeps the
+   *  current no-op 200 so Meta's setup probes still pass. */
+  async verifyWebhookSignature(rawBody: Buffer | undefined, header: string | undefined): Promise<boolean> {
+    const secret = (process.env.WHATSAPP_APP_SECRET ?? '').trim();
+    if (!secret) {
+      const s = await this.readSettings();
+      return !s.enabled;
+    }
+    if (!rawBody || !header?.startsWith('sha256=')) return false;
+    const expected = createHmac('sha256', secret).update(rawBody).digest('hex');
+    const given = header.slice('sha256='.length).trim().toLowerCase();
+    const a = Buffer.from(given);
+    const b = Buffer.from(expected);
+    return a.length === b.length && timingSafeEqual(a, b);
   }
 
   /** صفحة عودة الـ Embedded Signup — عامة بلا حراس (Meta يعيد توجيه
@@ -348,9 +373,15 @@ export class WhatsappWebhookController {
   }
 
   @Post()
-  @HttpCode(200)
-  receive(@Body() _body: unknown) {
-    return { received: true };
+  async receive(@Body() _body: unknown, @Req() req: Request & { rawBody?: Buffer }, @Res() res: Response) {
+    const ok = await this.svc.verifyWebhookSignature(
+      req?.rawBody,
+      Array.isArray(req?.headers?.['x-hub-signature-256'])
+        ? req.headers['x-hub-signature-256'][0]
+        : req?.headers?.['x-hub-signature-256'],
+    );
+    if (!ok) return res.status(403).json({ received: false });
+    return res.status(200).json({ received: true });
   }
 }
 

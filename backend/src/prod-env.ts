@@ -107,6 +107,18 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   if (supaSet.length === 1) {
     problems.push(`partial Supabase config (set: ${supaSet.join(', ')}; need both or neither)`);
   }
+  // Audit-api-edge (LOW): the service-role key is sent to whatever
+  // SUPABASE_URL names — in production it must be an https origin
+  // with no credentials/path, never plain http or an internal host.
+  if (present(env.SUPABASE_URL)) {
+    let ok = false;
+    try {
+      const u = new URL(env.SUPABASE_URL!.trim());
+      ok = u.protocol === 'https:' && !!u.hostname && !u.username && !u.password
+        && (u.pathname === '/' || u.pathname === '');
+    } catch { ok = false; }
+    if (!ok) problems.push('SUPABASE_URL must be an https:// origin (no credentials, no path) in production');
+  }
 
   for (const origin of (env.CORS_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean)) {
     let ok = false;

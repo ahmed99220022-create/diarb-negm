@@ -95,11 +95,15 @@ describe('audit-frontend-deep: ensureBucket privacy verification', () => {
   });
   afterEach(() => { process.env = { ...OLD }; });
 
-  function svcWithBucketBody(body: unknown) {
-    const fetchFn = jest.fn(async () => ({
-      ok: true, status: 200,
-      json: async () => body, text: async () => JSON.stringify(body),
-    }) as Response);
+  function svcWithBucketBody(body: any) {
+    let current = body;
+    const fetchFn = jest.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') current = { ...current, ...JSON.parse(String(init.body)) };
+      return {
+        ok: true, status: 200,
+        json: async () => current, text: async () => JSON.stringify(current),
+      } as Response;
+    });
     return new UploadsService(fetchFn as never);
   }
 

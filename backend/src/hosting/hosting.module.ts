@@ -38,6 +38,8 @@ import {
   railwayUsageToUsd, normalizeBackendBaseUrl, healthCheckUrl,
   isKnownHostingProvider,
 } from './hosting-metrics';
+import { fetchPinnedPublicUrl } from '../ssrf-guard';
+import { isLocalDevEnv } from '../prod-env';
 
 // مفاتيح AppConfig التي تحفظ طلبات الاستضافة (بلا جدول جديد).
 export const HOSTING_SWITCH_REQUEST_KEY = 'hosting.switch_request';
@@ -308,28 +310,30 @@ export class HostingService {
     return { pending: pending && typeof pending === 'object' ? pending : null };
   }
 
-  /** فحص GET /health على رابط باكند — مهلة قصيرة، ولا يرمي أبدًا. */
+  /** فحص GET /health على رابط باكند — مهلة قصيرة، ولا يرمي أبدًا.
+   *  Audit-api-edge M2: the probe used plain fetch, so a public
+   *  hostname resolving to a private address (DNS rebinding) was
+   *  probed and its JSON body stored/returned — a delegated
+   *  hosting.pay employee could read internal /health-shaped
+   *  endpoints. Now pinned: resolve once, every answer must be
+   *  public, connect to that exact IP, no redirects, 64 KB cap. */
   private async checkHealth(baseUrl: string): Promise<{ ok: boolean; reason: string; body?: unknown }> {
     try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), HEALTH_CHECK_TIMEOUT_MS);
-      let res: Response;
-      try {
-        // redirect:'manual' — a public URL must not bounce the
-        // server-side probe into an internal address (SSRF).
-        res = await fetch(healthCheckUrl(baseUrl), { signal: ctrl.signal, redirect: 'manual' });
-      } finally {
-        clearTimeout(timer);
-      }
+      const res = await fetchPinnedPublicUrl(healthCheckUrl(baseUrl), {
+        timeoutMs: HEALTH_CHECK_TIMEOUT_MS,
+        maxBytes: 64 * 1024,
+        allowLoopback: isLocalDevEnv() && process.env.LOCAL_DEV === 'true',
+      });
       if (!res.ok) return { ok: false, reason: `HTTP ${res.status}` };
-      const body = await res.json().catch(() => null) as { status?: unknown } | null;
+      let body: { status?: unknown } | null = null;
+      try { body = JSON.parse(res.body.toString('utf8')); } catch { body = null; }
       if (!body || body.status !== 'ok') {
         return { ok: false, reason: 'health body has no status ok' };
       }
       return { ok: true, reason: 'ok', body };
     } catch (e) {
-      const name = (e as Error)?.name ?? '';
-      return { ok: false, reason: name === 'AbortError' ? 'timeout' : 'unreachable' };
+      const msg = (e as Error)?.message ?? '';
+      return { ok: false, reason: msg.includes('timeout') ? 'timeout' : 'unreachable' };
     }
   }
 }

@@ -1,4 +1,5 @@
-// Audit-arch (2026-12-12) — bounded in-process rate-limit maps.
+// Audit-arch (2026-12-12) + audit-api-edge M4 — bounded in-process
+// rate-limit maps and the global flood limiter.
 //
 // The auth flood guard (main.ts, per-IP) and the login-failure
 // counter (auth.module.ts, per-identifier) kept one Map entry per
@@ -7,26 +8,164 @@
 // without bound until the single Railway instance OOMs — a memory
 // leak on the exact surface meant to absorb abuse.
 //
-// pruneRateLimitMap: drop expired entries first; if the map is
-// still above the cap, evict oldest-inserted entries (Map preserves
-// insertion order) down to the cap. Eviction can only weaken a
-// limit for keys idle longest — bounded memory wins, and the cap
-// (10k keys) is far above legitimate concurrent identifiers.
+// M4 hardening of the first cut:
+//  - pruneRateLimitMap NEVER evicts an unexpired entry. The old
+//    oldest-inserted eviction let an attacker rotating 10k
+//    identifiers evict active login lockouts (lockout reset), and
+//    once the map sat above cap every auth request rescanned the
+//    whole 10k map (twice in main.ts) — CPU amplification on the
+//    auth surface. Sweeps are now expired-only and throttled to
+//    once a second per map; callers gate NEW keys with
+//    rateLimitMapAdmits(), which fails closed (the new key is
+//    refused / not recorded) instead of evicting someone else's
+//    active limit. Memory stays bounded by cap + one window of
+//    already-admitted keys.
+//  - FixedWindowLimiter + globalRateLimitMiddleware: the coarse
+//    per-IP (and per-IP+user) cap over the WHOLE API surface that
+//    M4 found missing — public search/compare/vendor lists,
+//    reports/exports, push test, import, SSE reconnects had no
+//    cap at all, so one IP could saturate the single instance.
+//
+// Residual (documented, not fixable in-process): limiters are
+// process-local — a restart resets them and N replicas multiply
+// limits by N. A shared store (DB/Redis) is the multi-instance
+// answer; the deployment is a single free instance today.
 
 export const RATE_LIMIT_MAP_CAP = 10_000;
 
+const lastSweepAt = new WeakMap<Map<string, unknown>, number>();
+const SWEEP_INTERVAL_MS = 1000;
+
+/** Drop expired entries (only when above cap, at most once a
+ *  second per map unless forced). Unexpired entries are never
+ *  evicted — see the module header. */
 export function pruneRateLimitMap<V>(
   map: Map<string, V>,
   isExpired: (value: V) => boolean,
   cap: number = RATE_LIMIT_MAP_CAP,
+  force = false,
 ): void {
   if (map.size <= cap) return;
-  for (const [key, value] of map) {
-    if (isExpired(value)) map.delete(key);
+  const now = Date.now();
+  const key = map as Map<string, unknown>;
+  if (!force && now - (lastSweepAt.get(key) ?? 0) < SWEEP_INTERVAL_MS) return;
+  lastSweepAt.set(key, now);
+  for (const [k, value] of map) {
+    if (isExpired(value)) map.delete(k);
   }
-  while (map.size > cap) {
-    const oldest = map.keys().next().value as string | undefined;
-    if (oldest === undefined) break;
-    map.delete(oldest);
+}
+
+/** May `key` be recorded in `map`? Existing keys always may.
+ *  A new key is admitted only below cap (after a forced expired
+ *  sweep) — at cap the caller fails closed for the NEW key
+ *  instead of evicting an active limit. */
+export function rateLimitMapAdmits<V>(
+  map: Map<string, V>,
+  key: string,
+  isExpired: (value: V) => boolean,
+  cap: number = RATE_LIMIT_MAP_CAP,
+): boolean {
+  if (map.has(key) || map.size < cap) return true;
+  pruneRateLimitMap(map, isExpired, cap, true);
+  return map.size < cap;
+}
+
+/** Fixed-window counter with a bounded key map. hit() returns
+ *  false when the key is over `limit` in the current window —
+ *  or when the map is full of unexpired keys and this is a new
+ *  key (fail closed under a key-rotation flood). */
+export class FixedWindowLimiter {
+  private buckets = new Map<string, { count: number; resetAt: number }>();
+
+  constructor(private cap: number = 50_000) {}
+
+  hit(key: string, limit: number, windowMs: number, now: number = Date.now()): boolean {
+    const existing = this.buckets.get(key);
+    if (existing && now < existing.resetAt) {
+      existing.count += 1;
+      return existing.count <= limit;
+    }
+    if (!existing && this.buckets.size >= this.cap) {
+      // Sweep expired windows; if still full of live keys, refuse
+      // the new key rather than evicting an active bucket.
+      for (const [k, v] of this.buckets) {
+        if (now >= v.resetAt) this.buckets.delete(k);
+      }
+      if (this.buckets.size >= this.cap) return false;
+    }
+    this.buckets.set(key, { count: 1, resetAt: now + windowMs });
+    return limit >= 1;
   }
+
+  get size(): number {
+    return this.buckets.size;
+  }
+}
+
+/** Path normalisation for rate-limit matching: Express/Nest route
+ *  `/auth/login/`, `//auth/login` and case/encoded variants to the
+ *  same handler, so the guard must match them too (M4). */
+export function normalizePathForRateLimit(rawPath: string): string {
+  let p = String(rawPath ?? '').split('?')[0];
+  try {
+    p = decodeURIComponent(p);
+  } catch { /* malformed escapes stay as-is */ }
+  p = p.replace(/\/{2,}/g, '/').toLowerCase();
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  return p || '/';
+}
+
+/** Decode (NOT verify) the JWT subject for rate-limit bucketing
+ *  only. The bucket key also includes the IP, so a forged sub can
+ *  only burn its own IP's budget — it cannot frame a victim on
+ *  another IP, and rotating subs still hits the per-IP cap. */
+function unverifiedJwtSubject(authHeader: unknown): string | null {
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return null;
+  const parts = authHeader.slice(7).split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return typeof payload?.sub === 'string' && payload.sub ? payload.sub : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface GlobalRateLimitOptions {
+  /** Requests per window per IP (all callers behind it combined). */
+  ipLimit?: number;
+  /** Requests per window per IP+authenticated-user. */
+  userLimit?: number;
+  windowMs?: number;
+}
+
+/** Coarse flood cap over the whole API (M4). Generous by design —
+ *  the app polls and whole neighbourhoods share CGNAT IPs — it
+ *  exists to stop one source saturating the single instance/DB
+ *  pool, not to shape legitimate use. /health is exempt (platform
+ *  probes). The precise per-surface limiters (auth, uploads,
+ *  import, ad bump, inbox) still apply on top. */
+export function globalRateLimitMiddleware(opts: GlobalRateLimitOptions = {}) {
+  const ipLimit = opts.ipLimit ?? 1200;
+  const userLimit = opts.userLimit ?? 600;
+  const windowMs = opts.windowMs ?? 60_000;
+  const limiter = new FixedWindowLimiter();
+  return function globalRateLimit(req: any, res: any, next: () => void): void {
+    const path = normalizePathForRateLimit(req?.path ?? req?.url ?? '');
+    if (path === '/health') return next();
+    if (String(req?.method ?? '').toUpperCase() === 'OPTIONS') return next();
+    const ip = String(req?.ip ?? req?.socket?.remoteAddress ?? 'unknown');
+    const sub = unverifiedJwtSubject(req?.headers?.authorization);
+    const ipOk = limiter.hit(`ip:${ip}`, ipLimit, windowMs);
+    const userOk = !sub || limiter.hit(`u:${ip}:${sub}`, userLimit, windowMs);
+    if (!ipOk || !userOk) {
+      res.set?.('Retry-After', String(Math.ceil(windowMs / 1000)));
+      res.status(429).json({
+        statusCode: 429,
+        message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة',
+      });
+      return;
+    }
+    next();
+  };
 }

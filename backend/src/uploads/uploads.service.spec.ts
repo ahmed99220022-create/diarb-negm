@@ -42,8 +42,15 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
       calls.push({ url, init });
       if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
         || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
+        // M3: real Supabase returns the bucket config; ensureBucket
+        // verifies public/limits/mimes against it.
+        const isPrivate = url.endsWith(PRIVATE_PHOTO_BUCKET);
         return bucketExists
-          ? okResponse(200, { id: PHOTO_BUCKET, public: !url.endsWith(`/${PRIVATE_PHOTO_BUCKET}`) })
+          ? okResponse(200, {
+              id: isPrivate ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET,
+              public: !isPrivate, file_size_limit: 5 * 1024 * 1024,
+              allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+            })
           : okResponse(404, { message: 'Bucket not found' });
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
@@ -154,10 +161,13 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
       calls.push({ url, init });
       if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
         || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
-        // Blocker-documents: after a create/race the bucket exists;
-        // ensureBucket re-fetches to verify the public flag.
+        // After a create (or a 409 race) the bucket exists with the
+        // config we asked for — M3 re-verifies it.
         if (created) {
-          return okResponse(200, { id: PHOTO_BUCKET, public: !url.endsWith(`/${PRIVATE_PHOTO_BUCKET}`) });
+          return okResponse(200, {
+            id: PHOTO_BUCKET, public: true, file_size_limit: 5 * 1024 * 1024,
+            allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+          });
         }
         return okResponse(bucketStatus, bucketBody);
       }
@@ -171,7 +181,10 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   }
 
   it('ensureBucket() resolves with no create call when the bucket exists (200)', async () => {
-    const { svc, calls } = serviceWithBucketStatus(200, 200, { id: PHOTO_BUCKET });
+    const { svc, calls } = serviceWithBucketStatus(200, 200, {
+      id: PHOTO_BUCKET, public: true, file_size_limit: 5 * 1024 * 1024,
+      allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+    });
     await expect(svc.ensureBucket()).resolves.toBeUndefined();
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`${SUPABASE_URL}/storage/v1/bucket/${PHOTO_BUCKET}`);
@@ -187,7 +200,7 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   it('ensureBucket() tolerates a 409 from bucket creation (race with another boot)', async () => {
     const { svc, calls } = serviceWithBucketStatus(404, 409);
     await expect(svc.ensureBucket()).resolves.toBeUndefined();
-    // GET (missing) -> POST (409 race) -> GET (flag verify).
+    // GET (404) + POST create (409) + GET re-verify config (M3).
     expect(calls).toHaveLength(3);
   });
 
@@ -300,25 +313,27 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   });
 
   it('ensureBucket() tolerates HTTP 400 + BucketAlreadyExists body from bucket creation (boot race)', async () => {
-    // Blocker-documents: after the race the bucket is re-fetched and
-    // its public flag verified (the racer may have used the wrong
-    // flag) — GET (missing) -> POST (already exists) -> GET (verify).
-    let created = false;
+    let raceCreated = false;
     const raceFetch = jest.fn(async (url: string, init?: RequestInit) => {
       if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
         || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
-        return created
-          ? okResponse(200, { id: PHOTO_BUCKET, public: true })
-          : okResponse(400, NO_SUCH_BUCKET_BODY);
+        if (raceCreated) {
+          return okResponse(200, {
+            id: PHOTO_BUCKET, public: true, file_size_limit: 5 * 1024 * 1024,
+            allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp'],
+          });
+        }
+        return okResponse(400, NO_SUCH_BUCKET_BODY);
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
-        created = true;
+        raceCreated = true;
         return okResponse(400, { statusCode: '409', error: 'Bucket already exists', message: 'Bucket already exists', code: 'BucketAlreadyExists' });
       }
       return okResponse(404, {});
     });
     const svc = new UploadsService(raceFetch as any);
     await expect(svc.ensureBucket()).resolves.toBeUndefined();
+    // GET + POST (already-exists) + GET re-verify config (M3).
     expect(raceFetch).toHaveBeenCalledTimes(3);
   });
 
@@ -599,10 +614,12 @@ describe('Blocker-documents — verification document refs', () => {
 
   function bucketFlagService(getBody: any, putStatus = 200) {
     const calls: { url: string; init?: RequestInit }[] = [];
+    let current = getBody;
     const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      if (url.includes('/storage/v1/bucket/') && !init?.method) return okResponse(200, getBody);
+      if (url.includes('/storage/v1/bucket/') && !init?.method) return okResponse(200, current);
       if (url.includes('/storage/v1/bucket/') && init?.method === 'PUT') {
+        if (putStatus === 200) current = { ...current, ...JSON.parse(String(init.body)) };
         return okResponse(putStatus, putStatus === 200 ? {} : { message: 'boom' });
       }
       return okResponse(404, {});

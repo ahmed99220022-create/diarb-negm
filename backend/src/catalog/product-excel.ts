@@ -181,7 +181,19 @@ const ZIP_MAX_ENTRIES = 100;
 const ZIP_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
 const ZIP_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
-/** فك ZIP مع حدود ضد zip-bomb: عدد ملفات وحجم مفكوك إجمالي ولكل ملف. */
+/** Entries the importer actually reads. Anything else in the zip
+ *  (media, embeddings, calcChain…) is never inflated or retained. */
+const XLSX_NEEDED_ENTRY = /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/;
+
+/** فك ZIP مع حدود ضد zip-bomb: عدد ملفات وحجم مفكوك إجمالي ولكل ملف.
+ *  Audit-api-edge H2: the old cap trusted the central directory's
+ *  DECLARED rawSize while inflating each entry to 8 MB and
+ *  retaining all of them — 100 entries declaring tiny sizes could
+ *  expand to ~800 MB retained. Now: only needed entries are
+ *  inflated, the cap counts ACTUAL inflated bytes cumulatively
+ *  (maxOutputLength shrinks with the remaining budget), and a
+ *  declared size that disagrees with the actual output rejects
+ *  the file. */
 function unzipEntries(buf: Buffer): Map<string, Buffer> {
   const bad = () => new ProductImportFileError(
     'الملف مش ملف Excel سليم (.xlsx) — نزّل القالب من هنا واملاه، أو احفظ ملفك بصيغة Excel ‏(.xlsx) وحاول تاني.');
@@ -204,27 +216,39 @@ function unzipEntries(buf: Buffer): Map<string, Buffer> {
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const localOffset = buf.readUInt32LE(p + 42);
-    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8');
+    const name = buf.subarray(p + 46, p + 46 + nameLen).toString('utf8')
+      .replace(/^\//, '');
+    p += 46 + nameLen + extraLen + commentLen;
+    if (nameLen > 512) throw bad();
+    // H2: skip (never inflate/retain) entries the importer does
+    // not read, and reject duplicate names outright.
+    if (!XLSX_NEEDED_ENTRY.test(name)) continue;
+    if (out.has(name)) throw bad();
     if (rawSize > ZIP_MAX_ENTRY_BYTES) throw bad();
-    total += rawSize;
-    if (total > ZIP_MAX_TOTAL_BYTES) throw bad();
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) throw bad();
     const lNameLen = buf.readUInt16LE(localOffset + 26);
     const lExtraLen = buf.readUInt16LE(localOffset + 28);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
     const comp = buf.subarray(dataStart, dataStart + compSize);
     if (comp.length !== compSize) throw bad();
+    // Actual-bytes budget: this entry may inflate to at most the
+    // per-entry cap AND whatever total budget remains.
+    const budget = Math.min(ZIP_MAX_ENTRY_BYTES, ZIP_MAX_TOTAL_BYTES - total);
+    if (budget <= 0) throw bad();
     let data: Buffer;
     try {
       data = method === 0 ? Buffer.from(comp)
-        : method === 8 ? inflateRawSync(comp, { maxOutputLength: ZIP_MAX_ENTRY_BYTES })
+        : method === 8 ? inflateRawSync(comp, { maxOutputLength: budget })
         : (() => { throw bad(); })();
     } catch (e) {
       if (e instanceof ProductImportFileError) throw e;
       throw bad();
     }
-    out.set(name.replace(/^\//, ''), data);
-    p += 46 + nameLen + extraLen + commentLen;
+    // Declared-vs-actual mismatch = lying central directory.
+    if (data.length !== rawSize) throw bad();
+    total += data.length;
+    if (total > ZIP_MAX_TOTAL_BYTES) throw bad();
+    out.set(name, data);
   }
   return out;
 }
@@ -293,21 +317,43 @@ export function parseXlsx(buf: Buffer): string[][] {
   const shared: string[] = [];
   const sharedXml = files.get('xl/sharedStrings.xml')?.toString('utf8');
   if (sharedXml) {
-    for (const m of sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(tTexts(m[1]));
+    for (const m of sharedXml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
+      // H2: bound retained shared strings (500 rows × 12 cols of
+      // real data needs nowhere near this).
+      if (shared.length >= 20_000) throw new ProductImportFileError(
+        'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.');
+      shared.push(tTexts(m[1]));
+    }
   }
 
+  // H2: row/column indexes are attacker-controlled — cap them
+  // BEFORE allocating the grid (r="999999999" used to push a
+  // billion empty rows). Legit files: ≤500 products + header.
+  const MAX_GRID_ROW = 2000;
+  const MAX_GRID_COL = 32;
   const grid: string[][] = [];
+  let cellCount = 0;
   for (const rowMatch of sheetXml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g)) {
     const rowAttrs = rowMatch[1] ?? rowMatch[3] ?? '';
     const rAttr = attr(rowAttrs, 'r');
     const rowIdx = rAttr ? parseInt(rAttr, 10) - 1 : grid.length;
+    if (!Number.isInteger(rowIdx) || rowIdx < 0 || rowIdx > MAX_GRID_ROW) {
+      throw new ProductImportFileError(
+        'الملف فيه صفوف كتير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.');
+    }
     const cells: string[] = [];
     let nextCol = 0;
     const body = rowMatch[2] ?? '';
     for (const c of body.matchAll(/<c\b([^>]*)>([\s\S]*?)<\/c>|<c\b([^>]*)\/>/g)) {
+      if (++cellCount > 100_000) throw new ProductImportFileError(
+        'الملف كبير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.');
       const cAttrs = c[1] ?? c[3] ?? '';
       const ref = attr(cAttrs, 'r');
       const col = ref ? colIndex(ref) : nextCol;
+      if (!Number.isInteger(col) || col < 0 || col > MAX_GRID_COL) {
+        throw new ProductImportFileError(
+          'الملف فيه أعمدة كتير أوي — نزّل القالب من هنا واملا أعمدته بس وحاول تاني.');
+      }
       nextCol = col + 1;
       const type = attr(cAttrs, 't');
       const inner = c[2] ?? '';
@@ -338,6 +384,15 @@ export function parseCsv(text: string): string[][] {
   const delim = [',', ';', '\t'][counts.indexOf(Math.max(...counts))];
   const rows: string[][] = [];
   let row: string[] = []; let cell = ''; let quoted = false;
+  // H2: a 2 MB CSV of bare newlines/commas must not materialise a
+  // million-row grid before validation counts it.
+  const pushRow = () => {
+    if (rows.length > 2000 || row.length > 64) {
+      throw new ProductImportFileError(
+        'الملف فيه صفوف كتير أوي — الحد الأقصى 500 منتج في المرة الواحدة. قسّم المنتجات على ملفات أصغر وحاول تاني.');
+    }
+    rows.push(row);
+  };
   for (let i = 0; i < src.length; i++) {
     const ch = src[i];
     if (quoted) {
@@ -348,10 +403,10 @@ export function parseCsv(text: string): string[][] {
     else if (ch === delim) { row.push(cell); cell = ''; }
     else if (ch === '\n' || ch === '\r') {
       if (ch === '\r' && src[i + 1] === '\n') i++;
-      row.push(cell); cell = ''; rows.push(row); row = [];
+      row.push(cell); cell = ''; pushRow(); row = [];
     } else cell += ch;
   }
-  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
+  if (cell !== '' || row.length) { row.push(cell); pushRow(); }
   return rows;
 }
 

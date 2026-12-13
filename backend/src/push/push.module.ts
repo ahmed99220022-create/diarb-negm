@@ -394,7 +394,9 @@ export class PushService {
         continue;
       }
       try {
-        const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal' };
+        // Audit-api-edge (LOW): socket timeout so a hung push service
+        // cannot stall notify paths that await the send.
+        const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal', timeout: 10_000 };
         const topic = fcmTopic(tag);
         if (topic) options.topic = topic;
         const res = await sender(

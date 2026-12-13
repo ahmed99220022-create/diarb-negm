@@ -30,6 +30,9 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
+import {
+  isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
+} from '../product-contract';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
@@ -6888,6 +6891,9 @@ export class PeopleService {
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
     // من الاتنين يكفي لغير الكاش.
     const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
+    if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
@@ -6977,6 +6983,9 @@ export class PeopleService {
     // دفع المستحقات (أحمد 2026-12-08): رقم الإيصال أو صورته — واحد
     // من الاتنين يكفي لغير الكاش.
     const receiptPhotoUrl = String(dto?.receiptPhotoUrl ?? '').trim();
+    if (receiptPhotoUrl && !isOwnSensitivePhotoUrl(receiptPhotoUrl, user.id)) {
+      throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
+    }
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }

@@ -72,6 +72,45 @@ export function isSafeProductImageUrl(v: unknown): boolean {
   }
 }
 
+/** Audit-api-edge H1 — public image fields beyond products
+ *  (vendor profile, ads): same rule as products (https only,
+ *  never a sensitive rx/receipt storage object), plus the
+ *  downscaled data-URL fallback the frontend stores when photo
+ *  storage is unconfigured. Empty/null is the caller's "no
+ *  image" and passes here. */
+export function isSafePublicImageUrl(v: unknown): boolean {
+  if (v === undefined || v === null || v === '') return true;
+  if (typeof v !== 'string') return false;
+  const s = v.trim();
+  if (!s) return true;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) {
+    return s.length <= 2_000_000;
+  }
+  return isSafeProductImageUrl(s);
+}
+/** Audit-api-edge H1 — a sensitive-photo field (receipt/proof/
+ *  document) is user-writable text, so field-scoped signing alone
+ *  would still let a planter store a VICTIM's rx/receipt storage
+ *  URL in his own record and read it back signed. When the value
+ *  IS a sensitive storage URL, its owner segment
+ *  (`<kind>/<uploaderId>/…`) must be the writer himself — the
+ *  legitimate flow always uploads as the same user who submits.
+ *  Non-storage values (data URLs, external https) pass: they were
+ *  never private-bucket objects. */
+export function sensitivePhotoOwnerId(v: unknown): string | null {
+  if (typeof v !== 'string') return null;
+  const m = v.match(/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt)\/([^/\s"'<>?#]+)\//);
+  return m ? m[1] : null;
+}
+export function isOwnSensitivePhotoUrl(v: unknown, userId: string): boolean {
+  const owner = sensitivePhotoOwnerId(v);
+  return owner === null || owner === userId;
+}
+export const SENSITIVE_PHOTO_NOT_OWN_ERROR_AR =
+  'رابط صورة الإيصال ده مش بتاعك — ارفع الصورة من حسابك وحاول تاني.';
+export const PUBLIC_IMAGE_URL_ERROR_AR =
+  'رابط الصورة لازم يكون رابط إنترنت كامل يبدأ بـ https:// — أو سيبه فاضي.';
+
 /**
  * فحص العقد على القيم النهائية (إنشاء: المُدخلة؛ تعديل: المدمجة مع
  * الحالي — فتعديل منتج قديم ناقص يلزم إكمال الوصف والسعر، والتعديل
