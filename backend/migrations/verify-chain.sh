@@ -19,7 +19,14 @@
 #     make the S4 index build FAIL loudly (exit != 0); after the pair
 #     is resolved by hand (one row rejected) the file succeeds.
 #  4. STATIC: no duplicate index name across the chain files; the
-#     Coupon entity index name matches the SQL file.
+#     Coupon entity index name matches the SQL file; the gated
+#     irreversible drop is absent from run-all.sh's chain.
+#  5. ESTATE GATE: a DB carrying estate-fee columns+data and both
+#     config keys survives the full default chain with columns/keys
+#     intact and archived (counts+hash, RLS on archive tables);
+#     checksum-precheck passes, then fails on a tampered checksum;
+#     the gated drop wrapper refuses without approval and dry-runs
+#     clean. The physical drop itself is never executed here.
 set -u
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PGHOST="${PGHOST:-127.0.0.1}"
@@ -58,7 +65,7 @@ FILES=(
   r3-new-tables-rls.sql
   r4-delivery-fee-matrix-rls.sql
   three-changes-booking-capacity.sql
-  remove-estate-listing-fee.sql
+  archive-estate-listing-fee.sql
   cars-subtypes.sql
   pay-first-first-listing-allowed.sql
   commission-statements.sql
@@ -247,8 +254,66 @@ DUPES="$(grep -h 'CREATE .*INDEX.*IDX_' $(ls "$DIR"/*.sql | grep -v fresh-schema
 check "duplicate index names across chain (expect empty)" "" "$DUPES"
 if grep -q "IDX_coupons_code_unique" "$DIR/../src/entities.ts" && grep -q "IDX_coupons_vendorId" "$DIR/../src/entities.ts"; then ok "Coupon entity carries IDX_coupons_code_unique + IDX_coupons_vendorId"; else bad "Coupon entity missing SQL-matching index name(s)"; fi
 
+# Static gate check: the irreversible drop must not be in the chain.
+if sed -n '/^FILES=(/,/^)/p; /^CONVERGENT=(/,/^)/p' "$DIR/run-all.sh" | grep -q 'remove-estate-listing-fee'; then
+  bad "gated remove-estate-listing-fee.sql is IN the default chain"
+else
+  ok "gated remove-estate-listing-fee.sql absent from default chain"
+fi
+check "archive step in chain (expect 1)" 1 "$(sed -n '/^FILES=(/,/^)/p' "$DIR/run-all.sh" | grep -c 'archive-estate-listing-fee.sql')"
+
+# ---------------------------------------------------------------- test 5: estate gate
+say "TEST 5 — estate-fee gate: default chain archives, never drops"
+mkdb mig_verify_estate
+psql -d mig_verify_estate -v ON_ERROR_STOP=1 -q <<'SQL'
+CREATE TABLE ad_campaigns (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  "listingFee" numeric(10,2), "receiptMethod" varchar,
+  "receiptAmount" numeric(10,2), "receiptStatus" varchar,
+  "receiptSubmittedAt" timestamptz, "receiptConfirmedAt" timestamptz);
+CREATE TABLE app_config (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(), key varchar,
+  value jsonb, description varchar, "updatedAt" timestamptz DEFAULT now());
+INSERT INTO ad_campaigns ("listingFee","receiptMethod","receiptAmount","receiptStatus","receiptSubmittedAt","receiptConfirmedAt") VALUES
+  (150.00,'instapay',150.00,'confirmed',now(),now()),
+  (NULL,NULL,NULL,'pending',now(),NULL),
+  (NULL,NULL,NULL,NULL,NULL,NULL);
+INSERT INTO app_config (key, value) VALUES
+  ('estate_listing_fee','150'::jsonb),
+  ('owner_payee_details','{"synthetic":true}'::jsonb),
+  ('unrelated_key','1'::jsonb);
+SQL
+ESTATE_URL="postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_estate"
+if "$DIR/run-all.sh" "$ESTATE_URL" > /tmp/mig-verify-estate.log 2>&1; then ok "run-all.sh on estate fixture"; else bad "run-all.sh on estate fixture"; cat /tmp/mig-verify-estate.log; fi
+check "gated line printed (expect 1)" 1 "$(grep -c '^GATED remove-estate-listing-fee.sql NOT applied' /tmp/mig-verify-estate.log)"
+check "6 fee columns SURVIVE default chain" 6 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='ad_campaigns' AND column_name IN ('listingFee','receiptMethod','receiptAmount','receiptStatus','receiptSubmittedAt','receiptConfirmedAt');")"
+check "fee data intact (sum listingFee)" "150.00" "$(psql -d mig_verify_estate -t -A -c 'SELECT sum("listingFee") FROM ad_campaigns;')"
+check "both config keys SURVIVE" 2 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM app_config WHERE key IN ('estate_listing_fee','owner_payee_details');")"
+check "archive ad rows (2 with data, all-null excluded)" 2 "$(psql -d mig_verify_estate -t -A -c 'SELECT count(*) FROM ad_campaigns_estate_fee_archive;')"
+check "archive config rows" 2 "$(psql -d mig_verify_estate -t -A -c 'SELECT count(*) FROM app_config_archive;')"
+check "manifest counts match archive" "2|2|true" "$(psql -d mig_verify_estate -t -A -c "SELECT ad_rows||'|'||config_rows||'|'||source_columns_present FROM estate_fee_archive_manifest WHERE id=1;")"
+check "manifest hashes are sha256 hex (expect 2)" 2 "$(psql -d mig_verify_estate -t -A -c "SELECT (ad_sha256 ~ '^[0-9a-f]{64}$')::int + (config_sha256 ~ '^[0-9a-f]{64}$')::int FROM estate_fee_archive_manifest WHERE id=1;")"
+check "archive tables RLS enabled (expect 3)" 3 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM pg_class WHERE relname IN ('ad_campaigns_estate_fee_archive','app_config_archive','estate_fee_archive_manifest') AND relrowsecurity;")"
+check "archive tables PUBLIC privileges revoked (expect 0)" 0 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.role_table_grants WHERE table_name IN ('ad_campaigns_estate_fee_archive','app_config_archive','estate_fee_archive_manifest') AND grantee='PUBLIC';")"
+check "registry has archive step, NOT gated drop" "1|0" "$(psql -d mig_verify_estate -t -A -c "SELECT (SELECT count(*) FROM schema_migrations WHERE name='archive-estate-listing-fee.sql')||'|'||(SELECT count(*) FROM schema_migrations WHERE name='remove-estate-listing-fee.sql');")"
+# Re-run: idempotent, archive unchanged, still nothing dropped.
+"$DIR/run-all.sh" "$ESTATE_URL" >/tmp/mig-verify-estate2.log 2>&1 || bad "estate re-run run-all.sh"
+check "archive rows unchanged after re-run" 2 "$(psql -d mig_verify_estate -t -A -c 'SELECT count(*) FROM ad_campaigns_estate_fee_archive;')"
+check "columns still present after re-run" 6 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='ad_campaigns' AND column_name IN ('listingFee','receiptMethod','receiptAmount','receiptStatus','receiptSubmittedAt','receiptConfirmedAt');")"
+# Checksum precheck: clean now, must STOP after tampering.
+if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >/tmp/mig-verify-precheck.log 2>&1; then ok "checksum-precheck clean after chain"; else bad "checksum-precheck clean after chain"; cat /tmp/mig-verify-precheck.log; fi
+psql -d mig_verify_estate -q -c "UPDATE schema_migrations SET checksum='tampered' WHERE name='cars-subtypes.sql';"
+if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >/tmp/mig-verify-precheck2.log 2>&1; then bad "checksum-precheck accepted tampered checksum"; else ok "checksum-precheck STOPs on tampered checksum"; fi
+psql -d mig_verify_estate -q -c "UPDATE schema_migrations SET checksum=NULL WHERE name='cars-subtypes.sql';"
+if "$DIR/checksum-precheck.sh" "$ESTATE_URL" >/dev/null 2>&1; then bad "checksum-precheck accepted no-checksum row"; else ok "checksum-precheck STOPs on APPLIED-NO-CHECKSUM row"; fi
+# Gated wrapper: refuses without approval; dry-run executes nothing.
+if "$DIR/manual/run-gated-estate-drop.sh" "$ESTATE_URL" >/tmp/mig-verify-gated.log 2>&1; then bad "gated drop ran WITHOUT approval"; else ok "gated drop refused without approval (exit $?)"; fi
+if ESTATE_DROP_DRY_RUN=1 "$DIR/manual/run-gated-estate-drop.sh" "$ESTATE_URL" >/tmp/mig-verify-gated2.log 2>&1; then ok "gated drop dry-run (archive coverage verified)"; else bad "gated drop dry-run"; cat /tmp/mig-verify-gated2.log; fi
+check "columns intact after gated refusal+dry-run" 6 "$(psql -d mig_verify_estate -t -A -c "SELECT count(*) FROM information_schema.columns WHERE table_name='ad_campaigns' AND column_name IN ('listingFee','receiptMethod','receiptAmount','receiptStatus','receiptSubmittedAt','receiptConfirmedAt');")"
+
 dropdb --if-exists mig_verify_empty >/dev/null 2>&1
 dropdb --if-exists mig_verify_fixture >/dev/null 2>&1
 dropdb --if-exists mig_verify_dup >/dev/null 2>&1
+dropdb --if-exists mig_verify_estate >/dev/null 2>&1
 echo "=== VERIFY-CHAIN: $([ "$FAIL" = 0 ] && echo ALL PASS || echo FAILURES PRESENT) ==="
 exit "$FAIL"
