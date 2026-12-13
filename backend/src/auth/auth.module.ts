@@ -4,7 +4,7 @@
 // explicit local dev/test; in production it is withheld (issuePhoneCode).
 // Team L removed the dead login-OTP pair (/auth/otp/*).
 import {
-  Module, Injectable, Controller, Post, Patch, Get, Body, Query, BadRequestException,
+  Module, Injectable, Controller, Post, Patch, Get, Delete, Param, Res, Body, Query, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
   UseGuards, ValidationPipe, HttpException, HttpStatus, Optional, Req,} from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -17,7 +17,7 @@ import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } 
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
-import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken } from '../entities';
 import { PushModule, PushService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -35,6 +35,14 @@ import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
+import {
+  ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, mintRefreshToken,
+  hashRefreshToken, parseRefreshToken, refreshIdleMs, deviceFingerprint,
+  ipHash, deviceLabel, isMobileClient, serializeRefreshCookie,
+  clearRefreshCookie, readRefreshCookie, stepUpSatisfied,
+} from './session-policy';
+import type { RequestContext } from './session-policy';
+import { allowedCorsOrigins } from '../cors';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -42,21 +50,19 @@ import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Team L (JWT no-exp) — DECISION POINT for Ahmed: R59 (2026-12-06)
- *  said a session stays open until the user taps logout (no expiry),
- *  with tokenVersion revocation (R56) as the kill switch. A leaked
- *  no-exp token is nevertheless valid forever unless the user logs
- *  out / changes password. Secure default now: 30-day expiry,
- *  env-configurable via JWT_EXPIRES_IN_SECONDS; setting it to 0 is
- *  the explicit opt-in back to Ahmed's no-expiry decision. Existing
- *  no-exp tokens stay valid until logout/password change (killing
- *  them at deploy would log everyone out — separate decision). */
+/** Continuous sessions (2026-12-13) — access JWT is 10 minutes,
+ *  auto-renewed by the rotating refresh token, so the user is never
+ *  asked for a password periodically while a leaked access token is
+ *  worth at most 10 minutes (and dies instantly on session revoke).
+ *  JWT_EXPIRES_IN_SECONDS may only SHORTEN it; 0 / no-expiry and
+ *  values above the cap are refused (the old 30-day/no-exp opt-in is
+ *  retired — legacy tokens without sid are rejected by the guard). */
 export function jwtExpiresInSeconds(env: NodeJS.ProcessEnv = process.env): number {
   const raw = env.JWT_EXPIRES_IN_SECONDS?.trim();
-  if (!raw) return 30 * 24 * 60 * 60;
+  if (!raw) return ACCESS_TOKEN_TTL_SECONDS;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 0) {
-    throw new Error('JWT_EXPIRES_IN_SECONDS must be a non-negative integer (0 = no expiry, explicit opt-in)');
+  if (!Number.isInteger(n) || n <= 0 || n > ACCESS_TOKEN_TTL_SECONDS) {
+    throw new Error(`JWT_EXPIRES_IN_SECONDS must be an integer in 1..${ACCESS_TOKEN_TTL_SECONDS} (access tokens are short-lived; refresh renews them)`);
   }
   return n;
 }
@@ -190,6 +196,18 @@ export class UpdateMeDto {
 export class ImpersonateDto {
   @IsString() @MaxLength(128) employeeId!: string;
 }
+export class RefreshDto {
+  /** Mobile only: the refresh token from platform secure storage.
+   *  Web sends it as the HttpOnly cookie and no body field. */
+  @IsOptional() @IsString() @MaxLength(512) refreshToken?: string;
+}
+export class StepUpDto {
+  @IsString() password!: string;
+}
+export class LogoutDto {
+  /** true = sign out everywhere (central revoke); default = this device. */
+  @IsOptional() @IsBoolean() all?: boolean;
+}
 
 @Injectable()
 export class AuthService {
@@ -207,6 +225,11 @@ export class AuthService {
     private mailer: MailerService,
     // فكرة 1: في الآخر عشان mocks الاختبارات الموضعية ما تتكسرش.
     @Optional() @InjectRepository(VendorTeamMember) private teamMembers?: Repository<VendorTeamMember>,
+    // Continuous sessions — optional ONLY so positional unit-test
+    // construction keeps working; AuthModule always provides them.
+    @Optional() @InjectRepository(AuthSession) private sessions?: Repository<AuthSession>,
+    @Optional() @InjectRepository(AuthRefreshToken) private refreshTokens?: Repository<AuthRefreshToken>,
+    @Optional() @InjectRepository(Notification) private notifications?: Repository<Notification>,
   ) {}
 
   /** Resolve the session binding for a user: employee record, owned
@@ -238,6 +261,27 @@ export class AuthService {
     const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const r = await this.otps.delete({ expiresAt: LessThan(cutoff) });
     return { deleted: r.affected ?? 0 };
+  }
+
+  /** Prune dead session rows: revoked/expired sessions and refresh
+   *  generations past expiry (reuse detection only needs live-window
+   *  rows). Rides the 6h scheduler next to pruneExpiredOtps. */
+  async pruneExpiredSessions(now = new Date()): Promise<{ deleted: number }> {
+    if (!this.sessions || !this.refreshTokens) return { deleted: 0 };
+    const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+    let deleted = 0;
+    try {
+      const t = await this.refreshTokens.delete({ expiresAt: LessThan(cutoff) });
+      deleted += t.affected ?? 0;
+      const rows = await this.sessions.find({ where: { expiresAt: LessThan(cutoff) } });
+      for (const r of rows) {
+        const d = await this.sessions.delete({ id: r.id });
+        deleted += d.affected ?? 0;
+      }
+    } catch (e) {
+      console.error('[auth] session prune failed:', (e as Error).message);
+    }
+    return { deleted };
   }
 
   async sessionBinding(userId: string): Promise<SessionBinding> {
@@ -288,37 +332,258 @@ export class AuthService {
     };
   }
 
-  private async token(u: User, imp?: { impersonatedBy: string }) {
+  private async token(
+    u: User,
+    opts: { imp?: { impersonatedBy: string }; sid?: string; fam?: string; authTime?: number } = {},
+  ) {
     const b = await this.sessionBinding(u.id);
-    // تدقيق أمني 2026-12-12 — توكن الانتحال كان توكن جلسة كامل بلا
-    // انتهاء: لو اتسرّب يفضل حساب الموظف مفتوحًا للأبد. دلوقتي
-    // موسوم imp + من انتحل، وينتهي بعد 30 دقيقة، والحارس يمنعه من
-    // إجراءات الحساب الحساسة (تغيير كلمة المرور/الخروج/تعديل
-    // البيانات/ربط أجهزة إشعارات/انتحال آخر) — شغل الموظف نفسه بس.
+    // Continuous sessions: 10-minute access token bound to a registry
+    // session (sid). Impersonation stays session-less (no refresh —
+    // it can never renew itself) and is also capped at 10 minutes.
     return this.jwt.sign({
       sub: u.id, phone: u.phone ?? null, role: u.role,
-      // R56 (NEW-3): token version — the guard rejects this token once
-      // POST /auth/logout bumps the user's live version.
       tv: u.tokenVersion ?? 0,
+      typ: 'access',
+      ...(opts.sid ? { sid: opts.sid, fam: opts.fam ?? null } : {}),
+      auth_time: opts.authTime ?? Date.now(),
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
-      ...(imp ? { imp: true, impBy: imp.impersonatedBy } : {}),
-    }, imp ? { expiresIn: 30 * 60 }
-      : (jwtExpiresInSeconds() > 0 ? { expiresIn: jwtExpiresInSeconds() } : {}));
+      ...(opts.imp ? { imp: true, impBy: opts.imp.impersonatedBy } : {}),
+    }, { expiresIn: jwtExpiresInSeconds() });
   }
+
+  private normCtx(ctx?: string | RequestContext | null): RequestContext {
+    if (!ctx) return {};
+    return typeof ctx === 'string' ? { ip: ctx } : ctx;
+  }
+
+  /** Mint a registry session + first refresh token (hash-only at
+   *  rest). Returns the plaintext refresh token ONCE for delivery
+   *  (cookie on web, secure storage on mobile). */
+  private async createSession(u: User, ctx: RequestContext) {
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + refreshIdleMs(u.role));
+    const fingerprint = deviceFingerprint(ctx);
+    if (!this.sessions || !this.refreshTokens) {
+      const sid = crypto.randomUUID();
+      return { sessionId: sid, familyId: sid, refreshToken: mintRefreshToken(sid), expiresAt };
+    }
+    const prior = await this.sessions.find({
+      where: { userId: u.id, revokedAt: IsNull() },
+      select: { id: true, fingerprintHash: true },
+    }).catch(() => [] as AuthSession[]);
+    const sess = await this.sessions.save(this.sessions.create({
+      userId: u.id, familyId: crypto.randomUUID(),
+      client: isMobileClient(ctx) ? 'mobile' : 'web',
+      deviceLabel: deviceLabel(ctx), fingerprintHash: fingerprint,
+      ipHash: ipHash(ctx.ip), authTimeAt: now, stepUpRequired: false,
+      riskReason: null, expiresAt, lastUsedAt: now,
+      revokedAt: null, revokeReason: null,
+    }));
+    const refreshToken = mintRefreshToken(sess.id);
+    await this.refreshTokens.save(this.refreshTokens.create({
+      sessionId: sess.id, familyId: sess.familyId, userId: u.id,
+      tokenHash: hashRefreshToken(refreshToken), generation: 0,
+      expiresAt, usedAt: null, replacedById: null,
+    }));
+    if (prior.length && !prior.some((x) => x.fingerprintHash === fingerprint)) {
+      await this.notifySecurity(u.id, 'تسجيل دخول من جهاز جديد',
+        `تم تسجيل الدخول إلى حسابك من جهاز جديد (${deviceLabel(ctx)}). لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.`);
+    }
+    return { sessionId: sess.id, familyId: sess.familyId, refreshToken, expiresAt };
+  }
+
+  private async notifySecurity(userId: string, titleAr: string, bodyAr: string) {
+    try {
+      if (!this.notifications) return;
+      const prep = prepareNotification(userId, 'account', titleAr, bodyAr, {});
+      await this.notifications.save(this.notifications.create({
+        userId, type: 'account', titleAr: prep.titleAr, bodyAr: prep.bodyAr, data: prep.data,
+      }));
+    } catch { /* best effort — never block auth */ }
+  }
+
+  async revokeSessions(userId: string, reason: string, exceptSessionId?: string | null) {
+    if (this.sessions) {
+      const rows = await this.sessions.find({ where: { userId, revokedAt: IsNull() } });
+      const now = new Date();
+      for (const r of rows) {
+        if (exceptSessionId && r.id === exceptSessionId) continue;
+        await this.sessions.update({ id: r.id, revokedAt: IsNull() },
+          { revokedAt: now, revokeReason: reason });
+      }
+    }
+  }
+  async centralRevoke(userId: string, reason: string) {
+    await this.revokeSessions(userId, reason);
+    await this.users.increment({ id: userId }, 'tokenVersion', 1);
+  }
+
+  private sessionView(r: AuthSession, currentSid?: string | null) {
+    return {
+      id: r.id, client: r.client, deviceLabel: r.deviceLabel ?? null,
+      createdAt: r.createdAt, lastUsedAt: r.lastUsedAt ?? null,
+      expiresAt: r.expiresAt, current: !!currentSid && r.id === currentSid,
+      stepUpRequired: !!r.stepUpRequired,
+    };
+  }
+  async listSessions(userId: string, currentSid?: string | null) {
+    if (!this.sessions) return { sessions: [] as ReturnType<AuthService['sessionView']>[] };
+    const rows = await this.sessions.find({
+      where: { userId, revokedAt: IsNull() }, order: { lastUsedAt: 'DESC' },
+    });
+    const now = Date.now();
+    return {
+      sessions: rows
+        .filter((r) => new Date(r.expiresAt).getTime() > now)
+        .map((r) => this.sessionView(r, currentSid)),
+    };
+  }
+  async revokeOwnSession(userId: string, sessionId: string) {
+    if (!UUID_RE.test(sessionId) || !this.sessions) throw new NotFoundException('الجلسة غير موجودة');
+    const r = await this.sessions.findOne({ where: { id: sessionId, userId } });
+    if (!r) throw new NotFoundException('الجلسة غير موجودة');
+    if (!r.revokedAt) {
+      await this.sessions.update({ id: r.id, revokedAt: IsNull() },
+        { revokedAt: new Date(), revokeReason: 'user-revoke' });
+    }
+    return { revoked: true, id: r.id };
+  }
+
+  async assertStepUp(userId: string, sid?: string | null) {
+    if (!sid || !this.sessions) {
+      throw new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
+    }
+    const sess = await this.sessions.findOne({ where: { id: sid, userId } });
+    const authTime = sess?.authTimeAt ? new Date(sess.authTimeAt).getTime() : null;
+    if (!sess || sess.revokedAt || !stepUpSatisfied({ authTime, stepUpRequired: sess.stepUpRequired })) {
+      throw new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
+    }
+  }
+  async stepUp(userId: string, sid: string | null | undefined, password: string) {
+    const key = `stepup:${userId}`;
+    this.reserveLoginAttempt(key);
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u || !(await bcrypt.compare(password ?? '', u.passwordHash))) {
+      throw new UnauthorizedException('كلمة المرور غير صحيحة');
+    }
+    this.clearLoginFailures(key);
+    const now = new Date();
+    let fam: string | undefined;
+    if (sid && this.sessions) {
+      const sess = await this.sessions.findOne({ where: { id: sid, userId } });
+      if (!sess || sess.revokedAt) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+      fam = sess.familyId;
+      await this.sessions.update({ id: sess.id },
+        { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now });
+    }
+    return {
+      steppedUp: true, sessionId: sid ?? null,
+      token: await this.token(u, { sid: sid ?? undefined, fam, authTime: now.getTime() }),
+      accessExpiresIn: jwtExpiresInSeconds(),
+    };
+  }
+
+  /** Rotate a refresh token: single-use, hash-only, sliding expiry
+   *  (continuous login — no periodic password). Reuse after the
+   *  concurrent-tab leeway revokes the family centrally. */
+  async refresh(presented: string | null | undefined, ctxIn?: string | RequestContext | null) {
+    const ctx = this.normCtx(ctxIn);
+    const parsed = parseRefreshToken(presented);
+    const dead = () => new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    // No token at all = guest boot probe, not a failure to budget.
+    if (!parsed || !presented || !this.sessions || !this.refreshTokens) throw dead();
+    const failKey = `refresh:${ctx.ip ?? 'unknown'}:${parsed.sessionId}`;
+    this.reserveLoginAttempt(failKey);
+    const row = await this.refreshTokens.findOne({
+      where: { tokenHash: hashRefreshToken(presented) },
+    });
+    if (!row || row.sessionId !== parsed.sessionId) throw dead();
+    const sess = await this.sessions.findOne({ where: { id: row.sessionId } });
+    if (!sess || sess.revokedAt || sess.userId !== row.userId) throw dead();
+    const now = new Date();
+    if (new Date(row.expiresAt).getTime() <= now.getTime()
+      || new Date(sess.expiresAt).getTime() <= now.getTime()) throw dead();
+    if (row.usedAt) {
+      const age = now.getTime() - new Date(row.usedAt).getTime();
+      if (age > REFRESH_REUSE_LEEWAY_MS) {
+        await this.centralRevoke(row.userId, 'refresh-reuse');
+        await this.notifySecurity(row.userId, 'تم إيقاف جلسات حسابك لحمايته',
+          'رصدنا إعادة استخدام رمز جلسة قديم، فأوقفنا كل الجلسات. سجّل دخولك من جديد، ولو ده مش أنت غيّر كلمة المرور فورًا.');
+        throw dead();
+      }
+    } else {
+      const claimed = await this.refreshTokens.update(
+        { id: row.id, usedAt: IsNull() }, { usedAt: now });
+      if ((claimed.affected ?? 0) !== 1) {
+        const again = await this.refreshTokens.findOne({ where: { id: row.id } });
+        if (!again?.usedAt
+          || now.getTime() - new Date(again.usedAt).getTime() > REFRESH_REUSE_LEEWAY_MS) {
+          throw dead();
+        }
+      }
+    }
+    const u = await this.users.findOne({ where: { id: row.userId } });
+    if (!u || u.status !== 'active') throw dead();
+    if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
+      && !(await this.hasActiveEmployee(u.id))) throw dead();
+    const fp = deviceFingerprint(ctx);
+    const risky = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
+    const expiresAt = new Date(now.getTime() + refreshIdleMs(u.role));
+    const nextToken = mintRefreshToken(sess.id);
+    const next = await this.refreshTokens.save(this.refreshTokens.create({
+      sessionId: sess.id, familyId: sess.familyId, userId: u.id,
+      tokenHash: hashRefreshToken(nextToken), generation: (row.generation ?? 0) + 1,
+      expiresAt, usedAt: null, replacedById: null,
+    }));
+    if (!row.usedAt) {
+      await this.refreshTokens.update({ id: row.id }, { replacedById: next.id });
+    }
+    await this.sessions.update({ id: sess.id }, {
+      expiresAt, lastUsedAt: now, ipHash: ipHash(ctx.ip) ?? sess.ipHash,
+      ...(risky ? { stepUpRequired: true, riskReason: 'fingerprint-change' } : {}),
+    });
+    this.clearLoginFailures(failKey);
+    const b = await this.sessionBinding(u.id);
+    return {
+      id: u.id, phone: u.phone ?? null, email: u.email ?? null,
+      fullName: u.fullName, role: u.role, gender: u.gender ?? null,
+      mustChangePassword: u.mustChangePassword ?? false,
+      token: await this.token(u, {
+        sid: sess.id, fam: sess.familyId,
+        authTime: sess.authTimeAt ? new Date(sess.authTimeAt).getTime() : undefined,
+      }),
+      refreshToken: nextToken, sessionId: sess.id,
+      accessExpiresIn: jwtExpiresInSeconds(),
+      stepUpRequired: risky || !!sess.stepUpRequired,
+      ...b,
+    };
+  }
+
   private async authPayload(
     u: User,
     method: LoginAuditMethod = 'phone',
-    extra: { impersonatedBy?: string; impersonatedByName?: string } = {},
+    extra: { impersonatedBy?: string; impersonatedByName?: string; ctx?: RequestContext } = {},
   ) {
     const b = await this.sessionBinding(u.id);
-    // F12a — كل إصدار توكن ناجح هو دخول ناجح يُسجَّل في سجل
-    // التدقيق (user.login) بالاسم والدور والوقت. كل مسارات الدخول
-    // تمر من هنا (هاتف/إيميل/تفعيل برمز/انتحال)، فلا مسار يفلت.
     await this.logLogin(u, b, method, extra);
+    if (extra.impersonatedBy) {
+      return {
+        id: u.id, phone: u.phone ?? null, email: u.email ?? null,
+        fullName: u.fullName, role: u.role,
+        token: await this.token(u, { imp: { impersonatedBy: extra.impersonatedBy } }),
+        accessExpiresIn: jwtExpiresInSeconds(),
+        gender: u.gender ?? null,
+        mustChangePassword: u.mustChangePassword ?? false,
+        ...b,
+      };
+    }
+    const sess = await this.createSession(u, extra.ctx ?? {});
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role,
-      token: await this.token(u, extra.impersonatedBy ? { impersonatedBy: extra.impersonatedBy } : undefined),
+      token: await this.token(u, { sid: sess.sessionId, fam: sess.familyId }),
+      refreshToken: sess.refreshToken, sessionId: sess.sessionId,
+      accessExpiresIn: jwtExpiresInSeconds(), stepUpRequired: false,
       gender: u.gender ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
       ...b,
@@ -528,6 +793,7 @@ export class AuthService {
     // A newly bound password revokes any session minted under the old
     // credential (e.g. an employee-vouched unverified account).
     u.tokenVersion = (u.tokenVersion ?? 0) + 1;
+    await this.revokeSessions(u.id, 'credential-change');
   }
 
   /** Password binding check at verify time (Team L pre-hijack):
@@ -627,7 +893,8 @@ export class AuthService {
     return !!emp && emp.accountStatus === 'active';
   }
 
-  async login(dto: LoginDto, ip?: string) {
+  async login(dto: LoginDto, ipOrCtx?: string | RequestContext) {
+    const ctx = this.normCtx(ipOrCtx); const ip = ctx.ip ?? undefined;
     // Fix round 2 (D10): look the phone up in the same canonical form
     // registration stores — the raw input was compared before, so a
     // pasted «0100 000 0004» or «+201000000004» 401'd with the right
@@ -651,7 +918,7 @@ export class AuthService {
     }
     if (u.status !== 'active') { this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
     this.clearLoginAttempts(keys);
-    return this.authPayload(u, 'phone');
+    return this.authPayload(u, 'phone', { ctx });
   }
 
   /** R64 (D27) — بوابة كلمة المرور لإعادة تعيين المنصة: نفس مسار
@@ -931,7 +1198,7 @@ export class AuthService {
     return { email: em, purpose: 'activation', sent: true };
   }
 
-  async verifyEmail(email: string, code: string, password?: string) {
+  async verifyEmail(email: string, code: string, password?: string, ctx?: RequestContext) {
     const em = email.trim().toLowerCase();
     const otp = await this.otps.findOne({
       where: { email: em, purpose: 'activation' }, order: { createdAt: 'DESC' },
@@ -965,10 +1232,11 @@ export class AuthService {
     if (!u.activationMethod) u.activationMethod = 'code';
     await this.users.save(u);
     this.clearInboxRecencyGate(em);
-    return this.authPayload(u, 'verify-email');
+    return this.authPayload(u, 'verify-email', { ctx });
   }
 
-  async loginEmail(dto: LoginEmailDto, ip?: string) {
+  async loginEmail(dto: LoginEmailDto, ipOrCtx?: string | RequestContext) {
+    const ctx = this.normCtx(ipOrCtx); const ip = ctx.ip ?? undefined;
     const ident = dto.email.trim().toLowerCase();
     // Security finish-line (2026-12-07): the 'admin' alias used to
     // resolve to the owner account AFTER the lockout key was computed,
@@ -995,13 +1263,13 @@ export class AuthService {
     }
     if (u.status !== 'active') { this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
     this.clearLoginAttempts(keys);
-    return this.authPayload(u, 'email');
+    return this.authPayload(u, 'email', { ctx });
   }
 
   /** Self password change. Accepts the current password — which may be a
    *  temporary one (employee temp password / admin reset) — and clears the
    *  forced-change flag. */
-  async changePassword(userId: string, dto: ChangePasswordDto) {
+  async changePassword(userId: string, dto: ChangePasswordDto, sid?: string | null, ctx?: RequestContext) {
     assertPasswordByteCap(dto.newPassword); // R4-D463: set only — currentPassword stays uncapped
     // Security finish-line (2026-12-07): the current-password guess
     // here had NO attempt limit — with a stolen token for a
@@ -1027,20 +1295,58 @@ export class AuthService {
     u.tokenVersion = (u.tokenVersion ?? 0) + 1;
     await this.users.save(u);
     this.clearLoginFailures(key);
-    return { changed: true, token: await this.token(u) };
+    // Continuous sessions: every OTHER device dies now; this device
+    // continues with a rotated refresh token (old ones burned).
+    await this.revokeSessions(userId, 'password-change', sid ?? null);
+    let refreshToken: string | undefined;
+    let sessionId: string | null = sid ?? null;
+    let fam: string | undefined;
+    if (sid && this.sessions && this.refreshTokens) {
+      const sess = await this.sessions.findOne({ where: { id: sid, userId } });
+      if (sess && !sess.revokedAt) {
+        fam = sess.familyId;
+        const now = new Date();
+        const live = await this.refreshTokens.find({ where: { sessionId: sid, usedAt: IsNull() } });
+        for (const t of live) await this.refreshTokens.update({ id: t.id }, { usedAt: now, expiresAt: now }); // burned: expiry kills leeway too
+        refreshToken = mintRefreshToken(sid);
+        await this.refreshTokens.save(this.refreshTokens.create({
+          sessionId: sid, familyId: sess.familyId, userId,
+          tokenHash: hashRefreshToken(refreshToken),
+          generation: Math.max(0, ...live.map((t) => (t.generation ?? 0) + 1)),
+          expiresAt: sess.expiresAt, usedAt: null, replacedById: null,
+        }));
+        await this.sessions.update({ id: sid },
+          { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now });
+      } else sessionId = null;
+    }
+    if (!sessionId) {
+      // No live registry session (unit construction): mint one so the
+      // returned access token is guard-valid in real deployments.
+      const created = await this.createSession(u, ctx ?? {});
+      sessionId = created.sessionId; fam = created.familyId; refreshToken = created.refreshToken;
+    }
+    return {
+      changed: true, sessionId, refreshToken,
+      token: await this.token(u, { sid: sessionId, fam }),
+      accessExpiresIn: jwtExpiresInSeconds(),
+    };
   }
 
-  /** R56 (NEW-3) — server-side logout: bump the user's token version
-   *  so every JWT issued before this call (this session on this device
-   *  AND any other device/session of the same account) stops passing
-   *  the guard. Atomic single-statement increment — no read-modify-write
-   *  race between two concurrent logouts, and a repeated logout with an
-   *  already-dead token never reaches here (the guard 401s it first).
-   *  The next sign-in issues a token with the NEW version, so re-login
-   *  works immediately; other users' versions are untouched. */
-  async logout(userId: string) {
-    await this.users.increment({ id: userId }, 'tokenVersion', 1);
-    return { loggedOut: true };
+  /** Logout: this device only by default (its registry session is
+   *  revoked, access dies immediately, other devices stay signed
+   *  in). all=true is the central revoke: every session + tokenVersion
+   *  bump. No sid (legacy/unit) also central-revokes, fail-safe. */
+  async logout(userId: string, sid?: string | null, all = false) {
+    if (all || !sid) {
+      await this.centralRevoke(userId, all ? 'logout-all' : 'logout');
+      return { loggedOut: true, scope: 'all' as const };
+    }
+    if (this.sessions) {
+      await this.sessions.update(
+        { id: sid, userId, revokedAt: IsNull() },
+        { revokedAt: new Date(), revokeReason: 'logout' });
+    }
+    return { loggedOut: true, scope: 'device' as const };
   }
 
   async me(userId: string) {
@@ -1133,7 +1439,8 @@ export class AuthService {
    *  with their approve/reject actions. The frontend "stops
    *  impersonating" by discarding this token and going back to the
    *  owner's token. Owner-only (DB role check, not the JWT claim). */
-  async impersonateEmployee(adminId: string, employeeId: string) {
+  async impersonateEmployee(adminId: string, employeeId: string, adminSid?: string | null) {
+    if (adminSid !== undefined) await this.assertStepUp(adminId, adminSid);
     const admin = await this.users.findOne({ where: { id: adminId } });
     if (!admin || admin.role !== 'admin') throw new ForbiddenException('الدخول كموظف لمالك المنصة بس');
     // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
@@ -1214,7 +1521,7 @@ export class AuthService {
   /** R35 (S11-D-01) — verify the phone activation code issued at
    *  register() and activate the account. Mirrors verifyEmail, on the
    *  phone path. Returns the first real token for the account. */
-  async verifyPhoneOtp(phone: string, code: string, password?: string) {
+  async verifyPhoneOtp(phone: string, code: string, password?: string, ctx?: RequestContext) {
     const otp = await this.otps.findOne({
       where: { phone, purpose: 'activation' }, order: { createdAt: 'DESC' },
     });
@@ -1240,7 +1547,7 @@ export class AuthService {
     // recorded (e.g. an earlier owner vouch).
     if (!u.activationMethod) u.activationMethod = 'code';
     await this.users.save(u);
-    return this.authPayload(u, 'verify-phone');
+    return this.authPayload(u, 'verify-phone', { ctx });
   }
 
   /** R35 (S11-D-01) — re-issue the phone activation code. Without this
@@ -1321,17 +1628,53 @@ export class AuthController {
     return r;
   }
 
-  @Post('login')
-  login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto, @Req() req: { ip?: string }) {
-    return this.svc.login(dto, req?.ip);
+  /** Continuous-session request context: device label/fingerprint
+   *  inputs + client kind. Mobile declares x-dn-client: mobile and
+   *  stores the refresh token in Keychain/Keystore; web never sees it
+   *  in JS (HttpOnly cookie). */
+  private ctx(req: any): RequestContext {
+    const h = req?.headers ?? {};
+    return {
+      ip: req?.ip ?? null,
+      userAgent: h['user-agent'] ?? null,
+      client: h['x-dn-client'] ?? 'web',
+      deviceLabel: h['x-dn-device'] ?? null,
+      origin: h['origin'] ?? null,
+    };
+  }
+  /** Deliver a session payload: web gets the refresh token ONLY as
+   *  an HttpOnly cookie (stripped from the body); mobile gets it in
+   *  the body for platform secure storage and no cookie. */
+  private deliver<T extends Record<string, unknown>>(payload: T, req: any, res: any): T {
+    const refreshToken = payload?.refreshToken as string | undefined;
+    if (!refreshToken) return payload;
+    if (isMobileClient(this.ctx(req))) return payload;
+    const { refreshToken: _stripped, ...rest } = payload;
+    try {
+      res?.setHeader?.('Set-Cookie', serializeRefreshCookie(refreshToken));
+    } catch { /* header already sent — body token still stripped */ }
+    return rest as T;
+  }
+  /** CSRF gate for cookie-authenticated calls: a cross-site form
+   *  cannot set x-dn-client, and Origin (when present) must be on
+   *  the CORS allowlist. Bearer/mobile-body calls skip this. */
+  private assertCookieRequest(req: any) {
+    const h = req?.headers ?? {};
+    if (!h['x-dn-client']) throw new ForbiddenException('طلب غير صالح');
+    const origin = h['origin'] as string | undefined;
+    if (origin && !allowedCorsOrigins().includes(origin.replace(/\/$/, ''))) {
+      throw new ForbiddenException('طلب غير صالح');
+    }
   }
 
-  /** R35 (S11-D-01) — phone activation: verify the 6-digit code issued
-   *  at POST /auth/register; activates the account and returns its
-   *  first token. */
+  @Post('login')
+  async login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.deliver(await this.svc.login(dto, this.ctx(req)), req, res);
+  }
+
   @Post('verify-phone')
-  verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto) {
-    return this.svc.verifyPhoneOtp(dto.phone, dto.code, dto.password);
+  async verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.deliver(await this.svc.verifyPhoneOtp(dto.phone, dto.code, dto.password, this.ctx(req)), req, res);
   }
 
   @Post('resend-phone-code')
@@ -1348,8 +1691,8 @@ export class AuthController {
   }
 
   @Post('verify-email')
-  verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto) {
-    return this.svc.verifyEmail(dto.email, dto.code, dto.password);
+  async verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.deliver(await this.svc.verifyEmail(dto.email, dto.code, dto.password, this.ctx(req)), req, res);
   }
 
   @Post('resend-code')
@@ -1358,38 +1701,71 @@ export class AuthController {
   }
 
   @Post('login-email')
-  loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto, @Req() req: { ip?: string }) {
-    return this.svc.loginEmail(dto, req?.ip);
+  async loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.deliver(await this.svc.loginEmail(dto, this.ctx(req)), req, res);
+  }
+
+  /** Auto-renewal: rotating refresh (cookie on web, body on mobile)
+   *  mints a fresh 10-minute access token. No password, ever, while
+   *  the device session lives. */
+  @Post('refresh')
+  async refresh(@Body(new ValidationPipe({ whitelist: true })) dto: RefreshDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    const cookieToken = readRefreshCookie(req?.headers?.cookie);
+    const presented = dto?.refreshToken ?? cookieToken;
+    if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
+    return this.deliver(await this.svc.refresh(presented, this.ctx(req)), req, res);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('step-up')
+  stepUp(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: StepUpDto) {
+    return this.svc.stepUp(u.id, u.sid ?? null, dto.password);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('sessions')
+  sessions(@CurrentUser() u: AuthedUser) {
+    return this.svc.listSessions(u.id, u.sid ?? null);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post('sessions/revoke-all')
+  async revokeAllSessions(@CurrentUser() u: AuthedUser, @Body() body: { exceptCurrent?: boolean }) {
+    await this.svc.assertStepUp(u.id, u.sid ?? null);
+    if (body?.exceptCurrent) {
+      await this.svc.revokeSessions(u.id, 'user-revoke-all', u.sid ?? null);
+      return { revoked: true, scope: 'others' as const };
+    }
+    await this.svc.centralRevoke(u.id, 'user-revoke-all');
+    return { revoked: true, scope: 'all' as const };
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('sessions/:id')
+  revokeSession(@CurrentUser() u: AuthedUser, @Param('id') id: string) {
+    return this.svc.revokeOwnSession(u.id, id);
   }
 
   @UseGuards(JwtAuthGuard)
   @Post('change-password')
-  changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto) {
-    return this.svc.changePassword(u.id, dto);
+  async changePassword(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ChangePasswordDto, @Req() req: any, @Res({ passthrough: true }) res: any) {
+    return this.deliver(await this.svc.changePassword(u.id, dto, u.sid ?? null, this.ctx(req)), req, res);
   }
 
-  /** R56 (NEW-3) — server-side logout (see AuthService.logout). The
-   *  frontend calls this from doLogout()/empLogout() BEFORE clearing
-   *  local state, fire-and-forget: local logout always proceeds even
-   *  if the call fails (offline), the token is already dead server-side
-   *  only when this call lands. Allowlisted in the guard so a
-   *  mustChangePassword / unactivated account can still log out. */
+  /** Logout this device (default) or everywhere (all=true). Clears
+   *  the refresh cookie either way. */
   @UseGuards(JwtAuthGuard)
   @Post('logout')
-  logout(@CurrentUser() u: AuthedUser) {
-    return this.svc.logout(u.id);
+  async logout(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: LogoutDto, @Res({ passthrough: true }) res: any) {
+    const r = await this.svc.logout(u.id, u.sid ?? null, !!dto?.all);
+    try { res?.setHeader?.('Set-Cookie', clearRefreshCookie()); } catch { /* ignore */ }
+    return r;
   }
 
-  /** Unified login: POST /auth/employee-login + GET /auth/employees
-   *  (the old name-select screen) were REMOVED — employees sign in
-   *  through POST /auth/login or /auth/login-email like everyone else
-   *  (the app knows a name belongs to the team from the account's own
-   *  employee record). Both now 404. POST /auth/impersonate (owner
-   *  act-as) and POST /auth/change-password are untouched. */
   @UseGuards(JwtAuthGuard)
   @Post('impersonate')
   impersonate(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ImpersonateDto) {
-    return this.svc.impersonateEmployee(u.id, dto.employeeId);
+    return this.svc.impersonateEmployee(u.id, dto.employeeId, u.sid ?? null);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -1404,9 +1780,6 @@ export class AuthController {
     return this.svc.updateMe(u.id, dto);
   }
 
-  /** Effective permissions for the caller — the frontend uses this exact
-   *  list to HIDE screens/buttons the role may not use. The server still
-   *  enforces the same list on every endpoint (see rbac.ts). */
   @UseGuards(JwtAuthGuard)
   @Get('permissions')
   async permissions(@CurrentUser() u: AuthedUser) {
@@ -1421,7 +1794,7 @@ export class AuthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, Notification]),
     MailModule,
     PushModule,
     JwtModule.registerAsync({      global: true,
@@ -1442,7 +1815,7 @@ export class AuthController {
           if (isProductionLike() && secret.length < 32) {
             throw new Error('JWT_SECRET is too short for production (need >= 32 random chars)');
           }
-          return { secret, signOptions: jwtExpiresInSeconds() > 0 ? { expiresIn: jwtExpiresInSeconds() } : {} };
+          return { secret, signOptions: { expiresIn: jwtExpiresInSeconds() } };
         }
         // Random per-boot secret ONLY in explicit local dev/test;
         // production-like envs fail closed even with LOCAL_DEV=true.
@@ -1450,7 +1823,7 @@ export class AuthController {
           throw new Error('JWT_SECRET is not set — refusing to sign tokens with a fallback secret');
         }
         console.warn('[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)');
-        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: jwtExpiresInSeconds() > 0 ? { expiresIn: jwtExpiresInSeconds() } : {} };
+        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: { expiresIn: jwtExpiresInSeconds() } };
       },
     }),
   ],

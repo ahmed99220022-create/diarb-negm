@@ -3636,6 +3636,60 @@ export class PlatformBackupChunk {
   @Column({ type: 'bytea' }) data!: Buffer;
 }
 
+
+/** Continuous-session registry (2026-12-13): one row per signed-in
+ *  device. The access JWT (10 min) carries `sid` = this id and the
+ *  guard checks this row on EVERY request, so revoking a device (by
+ *  the user, the admin, password change, account disable, or refresh
+ *  reuse detection) kills its access token immediately. No raw IP/UA
+ *  and no token material here — hashes/labels only. */
+@Entity('auth_sessions')
+@Index('IDX_auth_sessions_user', ['userId', 'revokedAt'])
+@Index('IDX_auth_sessions_family', ['familyId'])
+export class AuthSession {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) userId!: string;
+  /** Rotation family: all refresh tokens minted from one sign-in. */
+  @Column({ type: 'uuid' }) familyId!: string;
+  @Column({ type: 'varchar', default: 'web' }) client!: string;
+  @Column({ type: 'varchar', nullable: true }) deviceLabel?: string | null;
+  @Column({ type: 'varchar', nullable: true }) fingerprintHash?: string | null;
+  @Column({ type: 'varchar', nullable: true }) ipHash?: string | null;
+  /** Last password / step-up proof instant (step-up freshness). */
+  @Column({ type: 'timestamptz', nullable: true }) authTimeAt?: Date | null;
+  /** Risk flag: fingerprint changed on refresh — sensitive actions
+   *  need step-up, ordinary use continues (no forced logout). */
+  @Column({ default: false }) stepUpRequired!: boolean;
+  @Column({ type: 'varchar', nullable: true }) riskReason?: string | null;
+  @Column({ type: 'timestamptz' }) expiresAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) lastUsedAt?: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) revokedAt?: Date | null;
+  @Column({ type: 'varchar', nullable: true }) revokeReason?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+  @UpdateDateColumn({ type: 'timestamptz' }) updatedAt!: Date;
+}
+
+/** One row per refresh-token generation. Single-use: rotation stamps
+ *  usedAt atomically; presenting a used token after the concurrent-tab
+ *  leeway is reuse (theft signal) and revokes the family. Only the
+ *  SHA-256 hash is stored — a DB leak yields no usable token. */
+@Entity('auth_refresh_tokens')
+@Index('IDX_auth_refresh_hash', ['tokenHash'], { unique: true })
+@Index('IDX_auth_refresh_session', ['sessionId', 'generation'])
+@Index('IDX_auth_refresh_user', ['userId'])
+export class AuthRefreshToken {
+  @PrimaryGeneratedColumn('uuid') id!: string;
+  @Column({ type: 'uuid' }) sessionId!: string;
+  @Column({ type: 'uuid' }) familyId!: string;
+  @Column({ type: 'uuid' }) userId!: string;
+  @Column({ type: 'varchar', length: 64 }) tokenHash!: string;
+  @Column({ type: 'int', default: 0 }) generation!: number;
+  @Column({ type: 'timestamptz' }) expiresAt!: Date;
+  @Column({ type: 'timestamptz', nullable: true }) usedAt?: Date | null;
+  @Column({ type: 'uuid', nullable: true }) replacedById?: string | null;
+  @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
+}
+
 export const ALL_ENTITIES = [
   User, OtpCode, Category, Vendor, Product, Address, Order, OrderItem,
   OrderStatusHistory, OrderMessage, BookableResource, Booking, Courier, Delivery,
@@ -3658,4 +3712,4 @@ export const ALL_ENTITIES = [
   ServiceRequestQuote, PlatformCost,
   RecurringOrder, RecurringOrderDraft, ExpenseCategory, PartialOffer, ReceivableAlert, Budget,
   RecurringExpenseRule, RecurringExpenseGeneration, RecurringReminderAlert, BudgetAlert,
-  PlatformBackup, PlatformBackupChunk,];
+  PlatformBackup, PlatformBackupChunk, AuthSession, AuthRefreshToken,];

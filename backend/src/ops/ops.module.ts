@@ -11,6 +11,7 @@ import {
   ConflictException, ValidationPipe, Query, Req, HttpException,
 } from '@nestjs/common';
 import { prepareNotification, roleAr } from '../notification-copy';
+import { revokeAllUserSessions } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
@@ -2965,7 +2966,7 @@ export class OpsService {
     await this.users.save(u);
     // Revoke every already-issued token: the old password's sessions
     // must die with it, not linger behind the mustChangePassword gate.
-    await this.users.increment({ id: u.id }, 'tokenVersion', 1);
+    await revokeAllUserSessions(this.ds, u.id, 'employee-password-reset');
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
@@ -3000,7 +3001,7 @@ export class OpsService {
     u.mustChangePassword = true;
     await this.users.save(u);
     // Revoke every already-issued token (see tempPasswordForEmployee).
-    await this.users.increment({ id: u.id }, 'tokenVersion', 1);
+    await revokeAllUserSessions(this.ds, u.id, 'employee-password-reset');
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));

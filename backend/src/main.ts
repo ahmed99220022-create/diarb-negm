@@ -838,6 +838,7 @@ async function bootstrap() {
     // Concurrent-safe: a single DELETE of rows expired >7d; concurrent
     // runs delete disjoint/already-gone rows, no notifications.
     sched.registerIntervalTask('prune-expired-otps', () => authSvc.pruneExpiredOtps(), 6 * 60 * 60 * 1000, { exclusive: false });
+    sched.registerIntervalTask('prune-expired-sessions', () => authSvc.pruneExpiredSessions(), 6 * 60 * 60 * 1000, { exclusive: false });
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)');
   } catch (e) {

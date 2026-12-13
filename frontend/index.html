@@ -1257,9 +1257,90 @@ var DN_BUILD = '__DN_BUILD__';
 window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
-function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
-function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
-function clearToken(){ try{ localStorage.removeItem(TOKEN_KEY); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
+/* Continuous sessions (2026-12-13): the 10-minute access token lives
+   in MEMORY ONLY — never localStorage (XSS cannot steal a persistent
+   credential). The rotating refresh token is an HttpOnly cookie JS
+   cannot read; dnRefreshSession() renews the access token silently,
+   so sign-in is continuous with no periodic password. Any legacy
+   localStorage token is purged on sight (one fresh sign-in). */
+var __dnAccessToken = '';
+var __dnRefreshPromise = null;
+var __dnRefreshTimer = null;
+try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+function getToken(){ return __dnAccessToken || ''; }
+function dnScheduleRefresh(t){
+  try{
+    if(__dnRefreshTimer) clearTimeout(__dnRefreshTimer);
+    var part = String(t || '').split('.')[1];
+    if(!part) return;
+    var payload = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+    if(!payload.exp) return;
+    var delay = Math.max(5000, payload.exp * 1000 - Date.now() - 60000);
+    __dnRefreshTimer = setTimeout(function(){ dnRefreshSession().catch(function(){}); }, delay);
+  }catch(e){}
+}
+function setToken(t, keepCache){
+  __dnAccessToken = t || '';
+  if(t){ window.__dnHadSession = true; dnScheduleRefresh(t); }
+  if(!keepCache){ try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
+}
+function clearToken(){
+  __dnAccessToken = ''; window.__dnHadSession = false;
+  if(__dnRefreshTimer){ clearTimeout(__dnRefreshTimer); __dnRefreshTimer = null; }
+  try{ localStorage.removeItem(TOKEN_KEY); }catch(e){}
+  try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){}
+}
+function dnRefreshSession(){
+  if(__dnRefreshPromise) return __dnRefreshPromise;
+  __dnRefreshPromise = fetch(API_BASE + '/auth/refresh', {
+    method: 'POST', credentials: 'include',
+    headers: {'Content-Type':'application/json', 'X-DN-Client':'web'},
+    body: '{}'
+  }).then(function(res){
+    return res.text().then(function(txt){
+      var data = null; try{ data = txt ? JSON.parse(txt) : null; }catch(e){}
+      if(!res.ok){
+        var err = new Error((data && data.message) || 'انتهت الجلسة');
+        err.status = res.status; err.data = data;
+        if(res.status === 401 || res.status === 403) clearToken();
+        throw err;
+      }
+      if(data && data.token) setToken(data.token, true);
+      if(data && data.stepUpRequired) window.__dnStepUpRequired = true;
+      return data;
+    });
+  }).finally(function(){ __dnRefreshPromise = null; });
+  return __dnRefreshPromise;
+}
+function dnShowSessions(){
+  apiGet('/auth/sessions').then(function(r){
+    var rows = (r && r.sessions) || [];
+    var h = '<h3>أجهزتي المسجّلة</h3><p class="small muted">دخولك مستمر على الأجهزة دي من غير ما نطلب كلمة المرور كل شوية. لو شفت جهاز مش بتاعك، اقفله فورًا.</p>';
+    if(!rows.length) h += '<p>لا توجد جلسات نشطة.</p>';
+    rows.forEach(function(x){
+      h += '<div class="card" style="padding:10px 12px;margin-bottom:8px"><b>'+esc(x.deviceLabel || 'جهاز')+'</b>'
+        + (x.current ? ' <span class="pill pill-paid">الجهاز ده</span>' : '')
+        + '<br /><span class="small muted">آخر استخدام: '+esc(x.lastUsedAt ? new Date(x.lastUsedAt).toLocaleString('ar-EG-u-nu-latn') : '—')+'</span>'
+        + (x.current ? '' : '<div class="form-actions" style="margin-top:8px"><button class="btn btn-danger btn-sm" onclick="dnRevokeSession(\''+x.id+'\')">إغلاق الجلسة دي</button></div>')
+        + '</div>';
+    });
+    h += '<div class="form-actions"><button class="btn btn-danger btn-sm" onclick="dnRevokeOtherSessions()">إغلاق كل الأجهزة التانية</button></div>';
+    openModal(h, {title: 'أجهزتي المسجّلة'});
+  }).catch(function(e){ toast((e && e.message) || 'تعذّر تحميل الأجهزة', true); });
+}
+function dnRevokeSession(id){
+  apiDelete('/auth/sessions/' + id).then(function(){ toast('تم إغلاق الجلسة'); dnShowSessions(); })
+    .catch(function(e){ toast((e && e.message) || 'تعذّر إغلاق الجلسة', true); });
+}
+function dnRevokeOtherSessions(){
+  apiPost('/auth/sessions/revoke-all', {exceptCurrent: true}).then(function(){ toast('تم إغلاق كل الأجهزة التانية'); dnShowSessions(); })
+    .catch(function(e){ toast((e && e.message) || 'تعذّر الإغلاق', true); });
+}
+try{
+  document.addEventListener('visibilitychange', function(){
+    if(!document.hidden && window.__dnHadSession && !getToken()) dnRefreshSession().catch(function(){});
+  });
+}catch(e){}
 /* Team L (offline logout): الخروج لازم يمسح محليًا كل أثر للحساب حتى
    لو الشبكة مقطوعة وإبطال الخادم ما وصلش — التوكن، ومسودات الحساب
    المحفوظة على الجهاز (انضمام/إعلان/ورقة إعداد نشاط وفيها بيانات
@@ -1299,12 +1380,12 @@ function apiAttempt(path, method, body, attempt, opts){
      caller that knows its call is idempotent may still pass
      opts.retries explicitly. dnCreatePost / apiDelete already pass 0. */
   var __maxRetries = (typeof opts.retries === 'number' && opts.retries >= 0) ? opts.retries : (((method || 'GET') === 'GET') ? 2 : 0);
-  var headers = {'Content-Type':'application/json'};
+  var headers = {'Content-Type':'application/json', 'X-DN-Client':'web'};
   var tok = getToken();
   if(tok) headers['Authorization'] = 'Bearer ' + tok;
   /* R4-D456 (F6): كائن fetch اسمه fetchOpts — تظليله لوسيط opts كان
      يُسقط timeoutMs/retries الخاصة بالمستدعي في إعادة المحاولة. */
-  var fetchOpts = {method: method || 'GET', headers: headers};
+  var fetchOpts = {method: method || 'GET', headers: headers, credentials: 'include'};
   if(body !== undefined && body !== null) fetchOpts.body = JSON.stringify(body);
   /* مهلة 15 ثانية: أي طلب معلّق يُلغى بـ AbortController ويمر عبر مسار .catch
      بالأسفل كخطأ شبكة عادي (isNetwork) بدل أن يبقى معلّقًا للأبد */
@@ -1369,7 +1450,28 @@ function apiAttempt(path, method, body, attempt, opts){
     throw nerr;
   });
 }
-function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }
+function api(path, method, body, opts){
+  return apiAttempt(path, method, body, 0, opts).catch(function(err){
+    var isAuthPath = /^\/auth\/(login|login-email|refresh|register|verify|resend)/.test(path);
+    if(err && err.status === 403 && /STEP_UP_REQUIRED/.test(String(err.message || '')) && !(opts && opts.__dnSteppedUp)){
+      var pw = (typeof prompt === 'function') ? prompt('لأمان حسابك، أكّد كلمة المرور عشان نكمل الإجراء ده:') : null;
+      if(!pw) throw err;
+      return apiAttempt('/auth/step-up', 'POST', {password: pw}, 0, {}).then(function(r){
+        if(r && r.token) setToken(r.token, true);
+        window.__dnStepUpRequired = false;
+        var o3 = {}; for(var k2 in (opts || {})) o3[k2] = opts[k2]; o3.__dnSteppedUp = true;
+        return apiAttempt(path, method, body, 0, o3);
+      });
+    }
+    if(err && err.status === 401 && !isAuthPath && window.__dnHadSession && !(opts && opts.__dnRetried)){
+      return dnRefreshSession().then(function(){
+        var o2 = {}; for(var k in (opts || {})) o2[k] = opts[k]; o2.__dnRetried = true;
+        return apiAttempt(path, method, body, 0, o2);
+      });
+    }
+    throw err;
+  });
+}
 function apiGet(path, opts){ return api(path, 'GET', undefined, opts); }
 function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }
 function apiPatch(path, body, opts){ return dnBumpGetGen(api(path, 'PATCH', body || {}, opts)); }
@@ -1983,8 +2085,9 @@ function bootFromApi(){
      وبعدين applyMe والصلاحيات من الردود الجاهزة. فشل الهيكل = نفس
      إعادة المحاولة؛ /health مش بوابة منفصلة لأن /categories نفسها
      إثبات اتصال. */
-  var __meP = getToken() ? apiGet('/auth/me') : null;
-  var __permP = getToken() ? apiGet('/auth/permissions') : null;
+  var __bootAuthP = dnRefreshSession().catch(function(){ return null; });
+  var __meP = __bootAuthP.then(function(r){ return (r && r.token) ? apiGet('/auth/me') : null; });
+  var __permP = __bootAuthP.then(function(r){ return (r && r.token) ? apiGet('/auth/permissions') : null; });
   if(__meP) __meP.catch(function(){});
   if(__permP) __permP.catch(function(){});
   return Promise.all([apiGet('/categories'), dnGetDeduped('/resources'), apiGet('/ads/active'), apiGet('/public-settings').catch(function(){ return null; }), apiGet('/banners').catch(function(){ return []; })])
@@ -4904,7 +5007,7 @@ function mineHead(){
     h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+esc(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(wfinActivationLabel())+'</span>'
       + '<div class="form-actions" style="margin-top:10px">'
       + ((cu) ? '<button class="btn btn-gold btn-sm" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button>' : '')
-      + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
+      + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-gold btn-sm" onclick="dnShowSessions()">أجهزتي المسجّلة</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
       + '</section>';
   }
   /* R56 (NEW-4): بيانات التوصيل على «حسابي» — الانتماء ووسيلة النقل

@@ -84,6 +84,7 @@ FILES=(
   blocker-verification-document-fileurl.sql
   audit-finance-wallet-credit-unique.sql
   audit-auth-pending-credential.sql
+  auth-continuous-sessions.sql
 )
 
 CONVERGENT=(

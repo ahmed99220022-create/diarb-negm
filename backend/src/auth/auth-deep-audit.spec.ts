@@ -202,10 +202,12 @@ describe('HIGH staff permission provenance', () => {
 });
 
 describe('HIGH JWT expiry', () => {
-  it('default expiry is finite; env can configure; 0 is the explicit no-expiry opt-in', () => {
+  it('default expiry is 10 minutes; env may only shorten it', () => {
     expect(jwtExpiresInSeconds({} as NodeJS.ProcessEnv)).toBeGreaterThan(0);
-    expect(jwtExpiresInSeconds({ JWT_EXPIRES_IN_SECONDS: '3600' } as never)).toBe(3600);
-    expect(jwtExpiresInSeconds({ JWT_EXPIRES_IN_SECONDS: '0' } as never)).toBe(0);
+    // Continuous sessions: access capped at 10 min, no-expiry retired.
+    expect(jwtExpiresInSeconds({ JWT_EXPIRES_IN_SECONDS: '300' } as never)).toBe(300);
+    expect(() => jwtExpiresInSeconds({ JWT_EXPIRES_IN_SECONDS: '3600' } as never)).toThrow();
+    expect(() => jwtExpiresInSeconds({ JWT_EXPIRES_IN_SECONDS: '0' } as never)).toThrow();
     expect(() => jwtExpiresInSeconds({ JWT_EXPIRES_IN_SECONDS: 'abc' } as never)).toThrow();
   });
 

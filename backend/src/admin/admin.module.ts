@@ -16,6 +16,7 @@ import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min, ArrayMaxSize, Max, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
 import { suspensionNoticeFor } from '../account-suspension';
+import { revokeAllUserSessions } from '../auth/session-revoke';
 import { assertMoneyCap, assertNumericCap, clampOffset, isRealDateStr } from '../input-limits';
 import {
   RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
@@ -1071,6 +1072,13 @@ export class AdminService {
     await assertCanActOnUser(this.ds, admin, u.id);
     const from = u.status;
     u.status = status; await this.users.save(u);
+    // Continuous sessions: disabling an account centrally revokes
+    // every device session at once (guard + refresh both die now,
+    // not at some token expiry). Re-activation does not resurrect
+    // old sessions — the user signs in fresh.
+    if (status !== 'active' && from !== status) {
+      await revokeAllUserSessions(this.ds, u.id, `admin-${status}`);
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
       resourceName: u.fullName, details: { from, to: status },
@@ -2268,7 +2276,7 @@ export class AdminService {
     // mustChangePassword gate alone still left /auth/me, /auth/permissions
     // and /auth/change-password reachable on a stolen token. (The owner
     // resetting his own password logs himself out; that is intended.)
-    await this.users.increment({ id: u.id }, 'tokenVersion', 1);
+    await revokeAllUserSessions(this.ds, u.id, 'admin-password-reset');
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,
@@ -2287,6 +2295,44 @@ export class AdminService {
     // contact to verify (email and/or phone); false only for a contact-
     // less row, which no vouch can activate.
     return { userId: u.id, fullName: u.fullName, tempPassword, mustChangePassword: true, activated: u.emailVerified || u.phoneVerified };
+  }
+
+  /** Device/session registry (admin): list a user's live sessions
+   *  and revoke one or all. Owner-only + hierarchy ceiling, audited;
+   *  hashes/fingerprints never leave the server. */
+  async listUserSessions(id: string, admin: AuthedUser) {
+    await this.assertOwner(admin, 'admin.users');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
+    await assertCanActOnUser(this.ds, admin, u.id);
+    const rows = await this.ds.query(
+      `SELECT id, client, "deviceLabel", "createdAt", "lastUsedAt", "expiresAt", "stepUpRequired"
+         FROM auth_sessions
+        WHERE "userId" = $1 AND "revokedAt" IS NULL AND "expiresAt" > now()
+        ORDER BY "lastUsedAt" DESC NULLS LAST`, [id]).catch(() => []);
+    return { userId: id, sessions: rows };
+  }
+  async revokeUserSessions(id: string, admin: AuthedUser, sessionId?: string | null) {
+    await this.assertOwner(admin, 'admin.users');
+    if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
+    const u = await this.users.findOne({ where: { id } });
+    if (!u) throw new NotFoundException('المستخدم غير موجود');
+    await assertCanActOnUser(this.ds, admin, u.id);
+    if (sessionId) {
+      if (!UUID_RE.test(sessionId)) throw new NotFoundException('الجلسة غير موجودة');
+      await this.ds.query(
+        `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
+          WHERE id = $1 AND "userId" = $2 AND "revokedAt" IS NULL`, [sessionId, id]);
+    } else {
+      await revokeAllUserSessions(this.ds, id, 'admin-revoke-all');
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'user.sessions_revoked', resourceType: 'user',
+      resourceId: id, resourceName: u.fullName,
+      details: { sessionId: sessionId ?? null, scope: sessionId ? 'device' : 'all' },
+    }));
+    return { revoked: true, scope: sessionId ? 'device' : 'all' };
   }
 
   /** R48 — owner activates a pending account by hand (POST
@@ -3201,6 +3247,18 @@ export class AdminController {
   @RequirePermissions('admin.users') @Post('users/:id/reset-password')
   resetUserPassword(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.resetUserPassword(id, u);
+  }
+  @RequirePermissions('admin.users') @Get('users/:id/sessions')
+  listUserSessions(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.listUserSessions(id, u);
+  }
+  @RequirePermissions('admin.users') @Post('users/:id/sessions/revoke-all')
+  revokeUserSessions(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.revokeUserSessions(id, u);
+  }
+  @RequirePermissions('admin.users') @Delete('users/:id/sessions/:sessionId')
+  revokeUserSession(@Param('id') id: string, @Param('sessionId') sessionId: string, @CurrentUser() u: AuthedUser) {
+    return this.svc.revokeUserSessions(id, u, sessionId);
   }
   /** R48 — owner activates a pending account by hand (see service):
    *  POST /admin/users/:id/activate. Owner-only (DB role), audit-logged,

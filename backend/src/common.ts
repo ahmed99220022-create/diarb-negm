@@ -11,7 +11,7 @@ import { JwtService } from '@nestjs/jwt';
 import { createParamDecorator } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import type { Role } from './entities';
-import { User, Employee } from './entities';
+import { User, Employee, AuthSession } from './entities';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: Role[]) => SetMetadata(ROLES_KEY, roles);
@@ -30,6 +30,12 @@ export interface JwtPayload {
    *  موسومة وقصيرة العمر (30 دقيقة)، والحارس يمنعها من إجراءات
    *  الحساب الحساسة. impBy = معرّف المالك المنتحِل. */
   imp?: boolean; impBy?: string;
+  /** Continuous sessions (2026-12-13): typ='access' + sid = the
+   *  auth_sessions registry row, checked on every request. Tokens
+   *  without sid (pre-policy 30-day/no-exp tokens) are rejected —
+   *  one fresh sign-in mints a continuous session. auth_time = last
+   *  password/step-up proof (epoch ms) for sensitive-action gates. */
+  typ?: string; sid?: string; fam?: string; auth_time?: number;
 }
 export interface AuthedUser extends JwtPayload { id: string }
 
@@ -61,8 +67,10 @@ export const CurrentUser = createParamDecorator(
 const AUTH_ALLOWLIST = [
   { method: 'POST', path: '/auth/change-password' },
   { method: 'POST', path: '/auth/logout' },
+  { method: 'POST', path: '/auth/step-up' },
   { method: 'GET', path: '/auth/me' },
   { method: 'GET', path: '/auth/permissions' },
+  { method: 'GET', path: '/auth/sessions' },
 ];
 
 @Injectable()
@@ -95,6 +103,7 @@ export class JwtAuthGuard implements CanActivate {
       const denied = [
         ['POST', '/auth/change-password'], ['POST', '/auth/logout'],
         ['POST', '/auth/impersonate'], ['PATCH', '/auth/me'],
+        ['POST', '/auth/step-up'], ['POST', '/auth/sessions/revoke-all'],
         ['POST', '/push/subscriptions'], ['DELETE', '/push/subscriptions'],
         ['POST', '/push/test'],
       ].some(([m, p]) => m === method && path.endsWith(p));
@@ -121,6 +130,25 @@ export class JwtAuthGuard implements CanActivate {
     // lookup the guard already does on every request — no extra query.
     if ((payload.tv ?? 0) !== (u.tokenVersion ?? 0)) {
       throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    }
+    // Continuous sessions: a non-impersonation access token must name
+    // a live registry session. This is what makes per-device revoke /
+    // admin disable / password change / reuse detection take effect
+    // immediately instead of at the old 30-day expiry, and it retires
+    // legacy no-sid tokens (one fresh sign-in, then continuous).
+    if (!payload.imp) {
+      if (payload.typ !== 'access' || !payload.sid) {
+        throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+      }
+      const sess = await ds.getRepository(AuthSession).findOne({
+        where: { id: payload.sid },
+        select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true },
+      });
+      if (!sess || sess.userId !== u.id || sess.revokedAt
+        || new Date(sess.expiresAt).getTime() <= Date.now()) {
+        throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+      }
+      req.__dnSession = sess;
     }
     // Unified login: the employees row NO LONGER gates the session.
     // A suspended/terminated record binds no employee session
@@ -198,7 +226,16 @@ export class OptionalJwtGuard implements CanActivate {
           where: { id: payload.sub },
           select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
         });
-        if (u && u.status === 'active'
+        let sessionOk = !!payload.imp;
+        if (!payload.imp && payload.typ === 'access' && payload.sid) {
+          const sess = await ds.getRepository(AuthSession).findOne({
+            where: { id: payload.sid },
+            select: { id: true, userId: true, revokedAt: true, expiresAt: true },
+          });
+          sessionOk = !!sess && sess.userId === payload.sub && !sess.revokedAt
+            && new Date(sess.expiresAt).getTime() > Date.now();
+        }
+        if (u && u.status === 'active' && sessionOk
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
           && !u.mustChangePassword) {
           let vouched = u.role === 'admin' || u.emailVerified || u.phoneVerified;

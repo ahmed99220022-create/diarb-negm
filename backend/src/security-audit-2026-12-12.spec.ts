@@ -155,10 +155,10 @@ describe('2+3) Upload content check + sensitive private bucket', () => {
   });
 });
 
-describe('4) CORS allowlist, no credentials', () => {
+describe('4) CORS allowlist (credentials only for allowlisted origins — refresh cookie)', () => {
   it('only app origins pass; reflected origin is gone', () => {
     const opts = corsOptions({ NODE_ENV: 'production' } as NodeJS.ProcessEnv);
-    expect(opts.credentials).toBe(false);
+    expect(opts.credentials).toBe(true); // explicit allowlist below is the gate
     const check = (origin?: string) => {
       let ok: boolean | undefined;
       opts.origin(origin, (_e, v) => { ok = v; });
@@ -264,7 +264,7 @@ describe('7) Impersonation token is scoped + short-lived', () => {
     const payload = jwt.verify(out.token) as Record<string, unknown>;
     expect(payload.imp).toBe(true);
     expect(payload.impBy).toBe('admin-1');
-    expect(Number(payload.exp) - Number(payload.iat)).toBe(30 * 60);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(10 * 60) // continuous sessions: impersonation capped at access TTL;
 
     const guard = new JwtAuthGuard(jwt, { getAllAndOverride: () => undefined } as never,
       { get: () => ({ getRepository: () => ({ findOne: async () => empUser }) }) } as never);
