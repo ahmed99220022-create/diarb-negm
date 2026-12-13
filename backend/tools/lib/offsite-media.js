@@ -44,6 +44,52 @@ const DEFAULT_BUCKETS = ['photos', 'photos-private'];
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const BUCKET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
+
+/** Symlink-escape guard for the local-dir stores: assertSafeKey stops
+ *  `..` in the key, but a pre-existing symlink INSIDE the destination
+ *  (planted, or a careless mount) would still redirect a restore
+ *  write outside the root. Resolve the nearest existing ancestor and
+ *  require its real path to stay under the root's real path. */
+function assertNoSymlinkEscape(root, file) {
+  let rootReal;
+  try { rootReal = fs.realpathSync(root); } catch { return; } // root not created yet
+  let ancestor = path.dirname(file);
+  while (!fs.existsSync(ancestor) && ancestor !== path.dirname(ancestor)) {
+    ancestor = path.dirname(ancestor);
+  }
+  let ancestorReal;
+  try { ancestorReal = fs.realpathSync(ancestor); } catch { return; }
+  if (ancestorReal !== rootReal && !ancestorReal.startsWith(rootReal + path.sep)) {
+    throw new Error(`local path escapes its root through a symlink: ${file}`);
+  }
+  // The target itself, if it exists as a symlink, must not redirect.
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) {
+      const targetReal = fs.realpathSync(file);
+      if (targetReal !== rootReal && !targetReal.startsWith(rootReal + path.sep)) {
+        throw new Error(`local path escapes its root through a symlink: ${file}`);
+      }
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+}
+
+/** Atomic local write: tmp file in the same directory + rename, so a
+ *  crash/power loss mid-write never leaves a truncated object that a
+ *  later reconcile would (correctly) call corrupt. */
+async function writeFileAtomic(file, body) {
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    await fs.promises.writeFile(tmp, body);
+    await fs.promises.rename(tmp, file);
+  } catch (e) {
+    await fs.promises.unlink(tmp).catch(() => undefined);
+    throw e;
+  }
+}
+
 function sha256Hex(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -401,12 +447,12 @@ class LocalDirOffsiteStore {
     if (file !== this.root && !file.startsWith(this.root + path.sep)) {
       throw new Error(`object key escapes the destination directory: ${key}`);
     }
+    assertNoSymlinkEscape(this.root, file);
     return file;
   }
   async putObject(key, body, { contentType = 'application/octet-stream' } = {}) {
     const file = this.fileFor(key);
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, body);
+    await writeFileAtomic(file, body);
     return { key, sizeBytes: body.length, sha256: sha256Hex(body), contentType };
   }
   async getObject(key) {
@@ -629,6 +675,7 @@ class LocalDirBucketStore {
     if (!file.startsWith(bucketRoot + path.sep)) {
       throw new Error(`media object path escapes its bucket directory: ${bucket}/${p}`);
     }
+    assertNoSymlinkEscape(this.root, file);
     return file;
   }
   async listObjects(bucket) {
@@ -662,8 +709,7 @@ class LocalDirBucketStore {
     if (!upsert && fs.existsSync(file)) {
       throw new Error(`bucket object already exists: ${bucket}/${p}`);
     }
-    await fs.promises.mkdir(path.dirname(file), { recursive: true });
-    await fs.promises.writeFile(file, body);
+    await writeFileAtomic(file, body);
     return { bucket, path: p, sizeBytes: body.length, sha256: sha256Hex(body) };
   }
 }

@@ -52,8 +52,17 @@ export class InProcessQueue implements JobQueue {
   register<T>(type: string, handler: JobHandler<T>): void {
     this.handlers.set(type, handler as JobHandler);
   }
+  private pushDead(job: Job, error: string): void {
+    this.dead.push({ job, error });
+    if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
+  }
   async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
     const key = opts?.idempotencyKey;
+    // Shed-load check BEFORE consuming the dedupe key: a rejected
+    // enqueue must stay retryable, not deduped into oblivion.
+    if (this.pending.length >= this.maxPending) {
+      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
+    }
     if (key) {
       const seenAt = this.seenKeys.get(key);
       if (seenAt && Date.now() - seenAt < this.dedupeWindowMs) {
@@ -64,9 +73,6 @@ export class InProcessQueue implements JobQueue {
         const cutoff = Date.now() - this.dedupeWindowMs;
         for (const [k, t] of this.seenKeys) if (t < cutoff) this.seenKeys.delete(k);
       }
-    }
-    if (this.pending.length >= this.maxPending) {
-      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
     }
     const job: Job = {
       id: `job-${Date.now().toString(36)}-${++this.seq}`,
@@ -92,7 +98,7 @@ export class InProcessQueue implements JobQueue {
   private async run(job: Job): Promise<void> {
     const handler = this.handlers.get(job.type);
     if (!handler) {
-      this.dead.push({ job, error: arabicDiagnosticError(`مهمة ${job.type}`) });
+      this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
       return;
     }
     try {
@@ -112,8 +118,7 @@ export class InProcessQueue implements JobQueue {
         }, delay + 1).unref?.();
       } else {
         console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
-        this.dead.push({ job, error: arabicDiagnosticError(`مهمة ${job.type}`) });
-        if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
+        this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
       }
     }
   }
@@ -136,6 +141,7 @@ export class RedisQueue implements JobQueue {
   private producer: RedisRespClient;
   private stopped = false;
   private seq = 0;
+  private inflight = 0;
   constructor(
     redisUrl: string,
     private listKey = 'dn:queue:jobs',
@@ -160,16 +166,25 @@ export class RedisQueue implements JobQueue {
         'SET', `dn:queue:dedupe:${opts.idempotencyKey}`, job.id, 'PX', 600000, 'NX');
       if (fresh === null) return { id: `dedupe:${opts.idempotencyKey}`, deduped: true };
     }
-    await this.producer.command('LPUSH', this.listKey, JSON.stringify(job));
+    try {
+      await this.producer.command('LPUSH', this.listKey, JSON.stringify(job));
+    } catch (e) {
+      // Release the dedupe claim or the caller's retry is deduped
+      // away and the job is silently lost for the whole window.
+      if (opts?.idempotencyKey) {
+        await this.producer.command('DEL', `dn:queue:dedupe:${opts.idempotencyKey}`)
+          .catch(() => undefined);
+      }
+      throw e;
+    }
     return { id: job.id, deduped: false };
   }
   private loopStarted = false;
   private async loop(): Promise<void> {
     if (this.loopStarted) return;
     this.loopStarted = true;
-    let inflight = 0;
     while (!this.stopped) {
-      if (inflight >= this.concurrency) {
+      if (this.inflight >= this.concurrency) {
         await new Promise((r) => setTimeout(r, 25));
         continue;
       }
@@ -182,24 +197,48 @@ export class RedisQueue implements JobQueue {
       }
       if (!Array.isArray(raw) || typeof raw[1] !== 'string') continue;
       let job: Job;
-      try { job = JSON.parse(raw[1]) as Job; } catch { continue; }
-      inflight++;
-      void this.run(job).finally(() => { inflight--; });
+      try { job = JSON.parse(raw[1]) as Job; } catch {
+        // Poison frame: dead-letter it (named), never drop silently
+        // and never let it spin the loop.
+        console.error('[queue] malformed job frame dead-lettered');
+        this.pushDead(
+          { id: 'malformed', type: 'unknown', payload: null, attempts: MAX_ATTEMPTS, enqueuedAt: Date.now() },
+          arabicDiagnosticError('مهمة غير مقروءة'));
+        await this.producer.command('LPUSH', `${this.listKey}:dlq`, raw[1]).catch(() => undefined);
+        continue;
+      }
+      this.inflight++;
+      void this.run(job).finally(() => { this.inflight--; });
     }
+  }
+  private pushDead(job: Job, error: string): void {
+    this.dead.push({ job, error });
+    if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
   private async run(job: Job): Promise<void> {
     const handler = this.handlers.get(job.type);
     try {
-      if (!handler) throw new Error(`no handler for ${job.type}`);
+      // Count the attempt BEFORE the handler check: a job whose type
+      // has no handler on this replica must DLQ after MAX_ATTEMPTS,
+      // not requeue forever (attempts never grew on that path).
       job.attempts++;
+      if (!handler) throw new Error(`no handler for ${job.type}`);
       await handler(job);
     } catch (e) {
       if (job.attempts < MAX_ATTEMPTS) {
         await new Promise((r) => setTimeout(r, 1000 * 2 ** (job.attempts - 1)));
-        try { await this.producer.command('LPUSH', this.listKey, JSON.stringify(job)); } catch { /* next enqueue reconnects */ }
+        try {
+          await this.producer.command('LPUSH', this.listKey, JSON.stringify(job));
+        } catch (requeueErr) {
+          // Redis died mid-retry: keep a named in-memory dead letter
+          // instead of silently losing the job.
+          console.error(`[queue] job ${job.type} requeue failed, dead-lettered in memory:`,
+            requeueErr instanceof Error ? requeueErr.message : String(requeueErr));
+          this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
+        }
       } else {
         console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
-        this.dead.push({ job, error: arabicDiagnosticError(`مهمة ${job.type}`) });
+        this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
         try { await this.producer.command('LPUSH', `${this.listKey}:dlq`, JSON.stringify(job)); } catch { /* in-memory copy kept */ }
       }
     }
@@ -208,7 +247,7 @@ export class RedisQueue implements JobQueue {
     // Redis mode: drain = list empty (best-effort, for tests/ops).
     for (let i = 0; i < 100; i++) {
       const len = await this.producer.command('LLEN', this.listKey).catch(() => 0);
-      if (len === 0) return;
+      if (len === 0 && this.inflight === 0) return;
       await new Promise((r) => setTimeout(r, 100));
     }
   }

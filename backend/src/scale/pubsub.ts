@@ -44,10 +44,14 @@ export const SSE_CHANNEL = 'dn:sse:events';
 export class RedisEventBus implements EventBus {
   private pub: RedisRespClient;
   private sub: RedisRespClient | null = null;
+  private handler: ((event: BusEvent) => void) | null = null;
+  private closedBus = false;
+  private resubscribeTimer: NodeJS.Timeout | null = null;
   constructor(
     private redisUrl: string,
     private instanceId: string,
     private channel = SSE_CHANNEL,
+    private resubscribeDelayMs = 1000,
   ) {
     this.pub = new RedisRespClient({ url: redisUrl });
   }
@@ -58,17 +62,44 @@ export class RedisEventBus implements EventBus {
     } catch { /* local delivery already happened; bus is best-effort */ }
   }
   async subscribe(handler: (event: BusEvent) => void): Promise<void> {
-    this.sub = new RedisRespClient({ url: this.redisUrl, commandTimeoutMs: 0 });
-    await this.sub.subscribe(this.channel, (_ch, message) => {
-      try {
-        const event = JSON.parse(message) as BusEvent;
-        if (!event || event.origin === this.instanceId) return;
-        if (typeof event.userId !== 'string' || typeof event.kind !== 'string') return;
-        handler(event);
-      } catch { /* malformed frame: drop */ }
+    this.handler = handler;
+    await this.connectSub();
+  }
+  private async connectSub(): Promise<void> {
+    const handler = this.handler;
+    if (!handler || this.closedBus) return;
+    this.sub?.close();
+    this.sub = new RedisRespClient({
+      url: this.redisUrl, commandTimeoutMs: 0,
+      // Redis restart / socket drop: resubscribe with backoff.
+      // Without this, cross-replica SSE died silently until the
+      // process restarted (local delivery kept working, masking it).
+      onUnexpectedClose: () => this.scheduleResubscribe(),
     });
+    try {
+      await this.sub.subscribe(this.channel, (_ch, message) => {
+        try {
+          const event = JSON.parse(message) as BusEvent;
+          if (!event || event.origin === this.instanceId) return;
+          if (typeof event.userId !== 'string' || typeof event.kind !== 'string') return;
+          handler(event);
+        } catch { /* malformed frame: drop */ }
+      });
+    } catch {
+      this.scheduleResubscribe();
+    }
+  }
+  private scheduleResubscribe(): void {
+    if (this.closedBus || this.resubscribeTimer) return;
+    this.resubscribeTimer = setTimeout(() => {
+      this.resubscribeTimer = null;
+      void this.connectSub();
+    }, this.resubscribeDelayMs);
+    this.resubscribeTimer.unref?.();
   }
   close(): void {
+    this.closedBus = true;
+    if (this.resubscribeTimer) clearTimeout(this.resubscribeTimer);
     this.pub.close();
     this.sub?.close();
   }
