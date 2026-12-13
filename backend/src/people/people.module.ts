@@ -3431,8 +3431,15 @@ export class PeopleService {
       // (approved + cash-proof-pending). Remaining = ledger sum per
       // request (credit minus its spend/cash debits) — a settled request
       // contributes 0 by construction.
-      () => repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      // FINAL-GATE-PERF: narrow selects — this context loads ALL
+      // orders/bookings/refunds/wallet rows for the listed vendors on
+      // every vendor-list/dashboard request; only the fields the
+      // commission/pending-refund math below reads may cross the wire
+      // (Order 53 cols -> 12, Booking 40 -> 15). Field lists are the
+      // exact o.*/b.*/r.*/e.* reads in this function — adding a read
+      // below without adding the column here breaks the math.
+      () => repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, kind: true, orderId: true, bookingId: true, amount: true, originalTotal: true } }),
+      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { refundRequestId: true, amount: true } }),
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       () => repo(PlanPriceHistory, () => this.priceHistory).find(),
@@ -3443,8 +3450,8 @@ export class PeopleService {
       // المحصّل الصافي (مدفوع − مسترد معتمد) للمباع فقط. الحساب
       // القديم (SQL بنسبة التاجر الحالية على الطلبات بس) كان يخالف
       // التقرير في اللقطة/العام/التأجير فتطلع المستحقات والكشوف غلط.
-      () => repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      () => repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true } }),
+      () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentStatus: true, totalPrice: true, paidAmount: true, paymentMethod: true, balanceMethod: true, paidOnlineAmount: true, paidCashAmount: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true, resourceId: true, resourceType: true } }),
       () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
         .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
       // سجل شروط التجار (تجربة/رسوم/نموذج) — غيابه (جدول لسه
@@ -3489,14 +3496,20 @@ export class PeopleService {
       });
       termsHistoryByVendor.set(h.vendorId, arr);
     }
+    // FINAL-GATE-PERF: group wallet sums once — the old per-refund
+    // walletEntries.filter was O(refunds x walletEntries) on every
+    // vendor-list request. Same per-refund sum order, same rounding.
+    const walletSumByRefund = new Map<string, number>();
+    for (const e of walletEntries) {
+      if (!e.refundRequestId) continue;
+      walletSumByRefund.set(e.refundRequestId,
+        (walletSumByRefund.get(e.refundRequestId) ?? 0) + Number(e.amount));
+    }
     for (const r of refundReqs) {
       // Refund loop — النزاع مال معلّق لسه مدين به التاجر، فيُحسب
       // مع المعلّق حتى يُحسم.
       if (r.status !== 'approved' && r.status !== 'cash_pending_admin' && r.status !== 'disputed') continue;
-      const remaining = Math.max(0, round2(
-        walletEntries.filter((e) => e.refundRequestId === r.id)
-          .reduce((s, e) => s + Number(e.amount), 0),
-      ));
+      const remaining = Math.max(0, round2(walletSumByRefund.get(r.id) ?? 0));
       if (remaining <= 0) continue;
       const agg = pendingRefundsByVendor.get(r.vendorId) ?? { count: 0, total: 0 };
       agg.count += 1;
