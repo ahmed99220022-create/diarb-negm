@@ -50,7 +50,9 @@ describe('pg client-error mapping (bad uuid is 404, never 500)', () => {
     }
   });
   it('genuine DB failures stay 500; HttpExceptions untouched', () => {
-    expect(runFilter(pgErr('08006')).statusCode).toBe(500); // connection failure
+    // Team O: a connection failure is an outage (503 + Retry-After),
+    // not a server bug — see resilience-external.spec.ts.
+    expect(runFilter(pgErr('08006')).statusCode).toBe(503); // connection failure
     expect(runFilter(pgErr('42P01')).statusCode).toBe(500); // undefined table = bug
     expect(pgClientError(new Error('plain'))).toBeNull();
   });

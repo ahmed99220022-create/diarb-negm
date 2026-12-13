@@ -114,6 +114,47 @@ const PG_CLIENT_ERRORS: Record<string, { status: number; messageAr: string }> = 
   '23503': { status: 409, messageAr: 'في تعارض مع الحالة الحالية — حدّث الصفحة وحاول مرة أخرى' },
 };
 
+/** Audit-resilience (Team O): a DB outage is 503, not 500. Only the
+ *  pool-checkout timeout was classified before, so DB-down requests
+ *  (refused/reset/DNS, pooler session cap, server starting/stopping,
+ *  too-many-connections) surfaced as generic 500 «internal error» —
+ *  clients and monitors could not tell an outage from a bug and got
+ *  no Retry-After. Narrow: connection-class codes/messages only;
+ *  client-caused PG errors above keep their 4xx mapping, and genuine
+ *  query/syntax failures stay 500. */
+const DB_UNAVAILABLE_CODES = new Set([
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'ENOTFOUND',
+  'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH',
+  '08000', '08001', '08003', '08004', '08006', '08007',
+  '57P01', '57P02', '57P03', '53300',
+]);
+const DB_UNAVAILABLE_MESSAGES = [
+  'Connection terminated', 'connection terminated',
+  'terminating connection due to administrator command',
+  'the database system is starting up',
+  'the database system is shutting down',
+  'EMAXCONNSESSION', 'max client connections reached',
+  'remaining connection slots are reserved',
+  'sorry, too many clients already',
+];
+export function isDbUnavailable(exception: unknown): boolean {
+  if (exception instanceof HttpException) return false;
+  const seen = new Set<unknown>();
+  const visit = (e: unknown): boolean => {
+    if (!e || typeof e !== 'object' || seen.has(e)) return false;
+    seen.add(e);
+    const o = e as { code?: unknown; message?: unknown; driverError?: unknown; errors?: unknown };
+    if (typeof o.code === 'string' && DB_UNAVAILABLE_CODES.has(o.code)) return true;
+    if (typeof o.message === 'string'
+      && DB_UNAVAILABLE_MESSAGES.some((m) => (o.message as string).includes(m))) return true;
+    if (visit(o.driverError)) return true;
+    // Node happy-eyeballs connect failures arrive as AggregateError.
+    if (Array.isArray(o.errors)) return o.errors.some(visit);
+    return false;
+  };
+  return visit(exception);
+}
+
 export function pgClientError(exception: unknown): { status: number; messageAr: string } | null {
   if (exception instanceof HttpException) return null;
   const e = exception as { code?: unknown; driverError?: { code?: unknown } } | null;
@@ -130,9 +171,10 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     const req = ctx.getRequest();
     const poolTimeout = !(exception instanceof HttpException)
       && isPoolCheckoutTimeout(exception);
-    const pg = poolTimeout ? null : pgClientError(exception);
+    const dbDown = !poolTimeout && isDbUnavailable(exception);
+    const pg = poolTimeout || dbDown ? null : pgClientError(exception);
     const status = exception instanceof HttpException
-      ? exception.getStatus() : poolTimeout ? 503 : (pg?.status ?? 500);
+      ? exception.getStatus() : poolTimeout || dbDown ? 503 : (pg?.status ?? 500);
     if (status >= 500) {
       // eslint-disable-next-line no-console
       // Ultimate-infra: structured prefix ties the line to the
@@ -150,11 +192,14 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       );
     }
     if (poolTimeout) res.setHeader?.('Retry-After', '2');
+    if (dbDown) res.setHeader?.('Retry-After', '5');
     const body = exception instanceof HttpException
       ? exception.getResponse()
       : poolTimeout
         ? { statusCode: 503, message: 'الخدمة مشغولة دلوقتي — حاول مرة أخرى بعد لحظات' }
-        : pg
+        : dbDown
+          ? { statusCode: 503, message: 'قاعدة البيانات مش متاحة دلوقتي — حاول مرة أخرى بعد لحظات' }
+          : pg
           ? { statusCode: pg.status, message: pg.messageAr }
           : { statusCode: 500, message: 'حدث خطأ داخلي في الخادم — حاول مرة أخرى' };
     if (typeof body === 'object' && body !== null) {

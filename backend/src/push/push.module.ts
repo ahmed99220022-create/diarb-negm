@@ -384,17 +384,19 @@ export class PushService {
       url: payload.url ?? '/',
       tag,
     });
-    const results: PushSendResult[] = [];
-    for (const row of rows) {
-      // صف قديم بنقطة نهاية خارج قائمة السماح (قبل إصلاح SSRF):
-      // لا يُرسَل له أبدًا ويُحذف، فلا يبقى عنوان داخلي قابلًا للضرب.
+    // Audit-resilience (Team O): sends were sequential with NO
+    // timeout — one stalled push endpoint (web-push defaults to no
+    // socket timeout) hung every notify() caller (order/booking
+    // transitions await push) and each extra device stacked another
+    // unbounded wait (up to 10 subscriptions). Bound each send at
+    // 10s and fan out in parallel; result order still follows rows.
+    const results: PushSendResult[] = await Promise.all(rows.map(async (row): Promise<PushSendResult> => {
       if (!isAllowedPushEndpoint(row.endpoint)) {
         await this.subs.delete({ id: row.id });
-        results.push({ endpoint: row.endpoint, ok: false, pruned: true, error: arabicDiagnosticError('إرسال الإشعار') });
-        continue;
+        return { endpoint: row.endpoint, ok: false, pruned: true, error: arabicDiagnosticError('إرسال الإشعار') };
       }
       try {
-        const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal' };
+        const options: webpush.RequestOptions = { TTL: 24 * 3600, urgency: 'normal', timeout: 10_000 };
         const topic = fcmTopic(tag);
         if (topic) options.topic = topic;
         const res = await sender(
@@ -402,25 +404,22 @@ export class PushService {
           body,
           options,
         );
-        results.push({ endpoint: row.endpoint, ok: true, statusCode: res.statusCode });
+        return { endpoint: row.endpoint, ok: true, statusCode: res.statusCode };
       } catch (e) {
         const status = (e as { statusCode?: number })?.statusCode;
         if (status === 404 || status === 410) {
           await this.subs.delete({ id: row.id });
-          results.push({ endpoint: row.endpoint, ok: false, statusCode: status, pruned: true });
-        } else {
-          // R4-D502: raw cause to the server log only; the report
-          // body carries the Arabic diagnostic.
-          this.logger.error(
-            `Push send failed (status ${status ?? 'n/a'}): ${e instanceof Error ? e.message : String(e)}`,
-          );
-          results.push({
-            endpoint: row.endpoint, ok: false, statusCode: status,
-            error: arabicDiagnosticError('إرسال الإشعار'),
-          });
+          return { endpoint: row.endpoint, ok: false, statusCode: status, pruned: true };
         }
+        this.logger.error(
+          `Push send failed (status ${status ?? 'n/a'}): ${e instanceof Error ? e.message : String(e)}`,
+        );
+        return {
+          endpoint: row.endpoint, ok: false, statusCode: status,
+          error: arabicDiagnosticError('إرسال الإشعار'),
+        };
       }
-    }
+    }));
     return {
       subscriptions: rows.length,
       sent: results.filter((r) => r.ok).length,
