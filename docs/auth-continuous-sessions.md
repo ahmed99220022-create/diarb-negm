@@ -98,12 +98,27 @@ Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 18 t
   call previously SKIPPED the gate), sessions/revoke-all,
   **logout-all (was a revoke-all bypass)**, admin reset-password,
   admin session revoke, admin disable, admin delete-user, role assign.
-  Tier 2 = password in-request (change-password). Expired/no-sid
-  sessions cannot step up; future `authTime` no longer satisfies
-  forever; impersonation tokens cannot list/revoke real sessions.
-  Not yet gated (follow-up, needs sign-off): backup download/grant,
-  owner payment settings, vendor bank details, fee changes, vendor
-  approval.
+  Tier 2 = password in-request (change-password, platform reset —
+  the reset proof stamps the session stepped-up for its inner
+  tier-1 paths). Expired/no-sid sessions cannot step up; future
+  `authTime` no longer satisfies forever; impersonation tokens
+  cannot list/revoke real sessions.
+- **Step-up coverage (auth/stepup-coverage):** the former follow-ups
+  are now tier-1 at the service layer, so alternate routes cannot
+  bypass: backup create/download/delete (list/status tier-0; the
+  raw-fetch download prompts + retries once), role create/update/
+  delete + user grant/revoke (backup-grant via role edit), owner
+  payment details + `POST /admin/config` (same key via config),
+  vendor bank/payment details, vendor approval via approve /
+  status / active-toggle / create-by-owner / grant-sell, fees &
+  subscription (terms, change-fees, trial, tiers, plans, delivery
+  fees + matrix, suspend/cancel/reactivate/freeze, receipt
+  confirm/reject, cash-paid recording, commission delegate),
+  employee create/status-change/delete/reset/temp-password (the
+  ops alternate to admin reset/disable), member email/phone
+  rewrite, manual activation, hosting payment/switch, seed-demo.
+  Sid-less (impersonation/legacy) actors fail closed on all of
+  them. Session-cap policy unchanged.
 - **Refresh races:** grace (leeway) redemptions capped at 3 per token
   (atomic counter) — one token could fork unlimited parallel live
   branches inside 15 s. Web client serializes refresh across tabs

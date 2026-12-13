@@ -30,6 +30,7 @@ import { Observable } from 'rxjs';
 import { AppConfig, AuditLog, User } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+import { assertStepUpFor } from '../auth/session-revoke';
 import { PermissionsGuard } from '../rbac';
 import { effectivePermissions } from '../rbac';
 import {
@@ -243,6 +244,7 @@ export class HostingService {
    *  صفحة فوترة Railway ويحتاج بطاقة، والبطاقات ممنوعة حاليًا. */
   async initiatePayment(user: AuthedUser) {
     await this.assertCanPay(user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const requestedAt = new Date().toISOString();
     const entry = {
       id: `HPAY-${Date.now().toString(36).toUpperCase()}`,
@@ -274,6 +276,7 @@ export class HostingService {
    *  ولا يُسجَّل شيء. التفعيل الفعلي (تغيير API_BASE) في جولة نشر جاية. */
   async requestSwitch(user: AuthedUser, dto: SwitchRequestDto) {
     await this.assertCanPay(user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     if (!isKnownHostingProvider(dto.provider)) {
       throw new BadRequestException('مزوّد الاستضافة لازم يكون واحدًا من المزوّدين المعروفين');
     }

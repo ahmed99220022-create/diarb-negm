@@ -29,6 +29,7 @@ import {
   Banner, Settlement, DeliveryFee,
 } from '../entities';
 import type { AuthedUser } from '../common';
+import { assertStepUpFor } from '../auth/session-revoke';
 import { assertOwnerOrGranted } from '../rbac';
 import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
 import { healMergedAdsActivity, CATEGORIES_19 } from '../seed';
@@ -800,7 +801,7 @@ export class ResetService {
       // الدخول (bcrypt + عداد القفل المشترك). القيمة لا تُسجَّل
       // ولا تظهر في أي رد أو صف تدقيق.
       try {
-        await this.auth.verifyPasswordForReset(admin.id, dto.password);
+        await this.auth.verifyPasswordForReset(admin.id, dto.password, admin.sid ?? null);
       } catch (e) {
         const reason = e instanceof HttpException && e.getStatus() === HttpStatus.TOO_MANY_REQUESTS ? 'locked-out' : 'invalid-password';
         await this.audit(admin, 'admin.reset_password_failed', 'platform', null, null, { requestId, mode, reason });
@@ -1355,6 +1356,11 @@ export class ResetService {
    *  الأخرى المنشأة للتو. */
   async demoSeed(admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.seed_demo');
+    // Tier-1 step-up (auth/stepup-coverage): standalone seed-demo
+    // creates approved vendors + payment details through tier-1
+    // paths; the reset flow reaches here only after its tier-2
+    // password proof stamped this session (verifyPasswordForReset).
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     if (demoSeedRunning) {
       throw new ConflictException('في بذر تجريبي شغال دلوقتي — استنى لما يخلص');
     }
