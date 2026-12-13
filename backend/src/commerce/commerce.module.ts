@@ -4009,6 +4009,25 @@ export class CommerceService {
     if (statusBefore === 'cancelled' && status !== 'cancelled') {
       throw new ConflictException(RECEIPT_CONFLICT_AR.orderCancelled);
     }
+    // Audit finance-deep (H1) — 'delivered' is terminal too, exactly
+    // like doCancelOrder already treats it: PATCH delivered→cancelled
+    // (or →new/preparing/…) erased a collected sale from every report
+    // (COD cash + commission vanished) with NO refund request, because
+    // patchCancel below excludes delivered. The vendor/team may never
+    // move a delivered order; the platform owner may still correct a
+    // mistaken delivery mark with an explicit {force: true} (audited,
+    // same contract as the receipt-gate force above).
+    if (statusBefore === 'delivered' && status !== 'delivered') {
+      const dbUser = statusActorKind === 'admin'
+        ? await this.users.findOne({ where: { id: user.id } }) : null;
+      if (!opts.force || !dbUser || dbUser.role !== 'admin') {
+        throw new BadRequestException('الطلب اتسلّم خلاص — حالته نهائية وماينفعش تتغيّر أو تتلغي بعد التسليم');
+      }
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'order.delivered_status_forced', resourceType: 'order',
+        resourceId: o.id, details: { orderNumber: o.orderNumber, forcedStatus: status },
+      }));
+    }
     if (contended && status === statusBefore && (status === 'confirmed' || status === 'cancelled')) {
       throw new ConflictException(status === 'cancelled'
         ? RECEIPT_CONFLICT_AR.orderAlreadyCancelled
@@ -12322,10 +12341,13 @@ export class CommerceService {
       if (contended) throw new ConflictException('الحجز ده ملغي خلاص — الإلغاء بيحصل مرة واحدة بس');
       throw new BadRequestException('الحجز ملغي أصلًا');
     }
-    // Finance audit #16: completed booking cannot be cancelled into
-    // a full refund after the service was consumed.
-    if (b.status === 'completed') {
-      throw new BadRequestException('الحجز اكتمل خلاص — مينفعش يتلغي، أي استرداد من مسار الاستردادات بمراجعة المالك');
+    // Audit finance-deep (H1) — a completed (or no-show) booking is
+    // terminal, as completeBooking's contract already states («a
+    // completed booking is never re-cancelled»): cancelling it here
+    // erased a collected sale from the reports with a 0 refund (the
+    // appointment is in the past, so the refund bands pay nothing).
+    if (b.status === 'completed' || b.status === 'no_show') {
+      throw new BadRequestException('الحجز اكتمل خلاص — حالته نهائية وماينفعش يتلغي، أي استرداد من مسار الاستردادات بمراجعة المالك');
     }
     // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
     // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.

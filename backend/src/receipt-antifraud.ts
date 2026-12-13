@@ -58,6 +58,32 @@ const ARABIC_INDIC_DIGITS: Record<string, string> = {
   '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
 };
 
+/** Audit finance-deep (H2) — zero codepoints of the common Unicode
+ *  decimal-digit blocks. Mapping only Arabic-Indic (٠-٩) left the
+ *  same reference re-usable by re-typing it in Extended Arabic-Indic
+ *  (۰-۹, Persian/Urdu keyboards), fullwidth (０-９ — NFKC folds
+ *  those) or any other Nd script, and zero-width/format characters
+ *  split one reference into a «different» one. Every Nd digit now
+ *  folds to its Western value. */
+const DIGIT_BLOCK_ZEROS = [
+  0x0030, 0x0660, 0x06f0, 0x07c0, 0x0966, 0x09e6, 0x0a66, 0x0ae6,
+  0x0b66, 0x0be6, 0x0c66, 0x0ce6, 0x0d66, 0x0de6, 0x0e50, 0x0ed0,
+  0x0f20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80,
+  0x1a90, 0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900,
+  0xa9d0, 0xa9f0, 0xaa50, 0xabf0, 0xff10,
+];
+
+function foldUnicodeDigits(s: string): string {
+  return [...s].map((c) => {
+    if (ARABIC_INDIC_DIGITS[c]) return ARABIC_INDIC_DIGITS[c];
+    const cp = c.codePointAt(0) ?? 0;
+    for (const zero of DIGIT_BLOCK_ZEROS) {
+      if (cp >= zero && cp <= zero + 9) return String(cp - zero);
+    }
+    return c;
+  }).join('');
+}
+
 /** Normalise a receipt/transaction reference so the same real payment
  *  written differently still collides: trim, strip internal spaces /
  *  dashes / dots, Arabic-Indic digits → Western, uppercase Latin.
@@ -67,8 +93,10 @@ export function normalizeReceiptRef(ref: string | null | undefined): string | nu
   if (typeof ref !== 'string') return null;
   let s = ref.trim();
   if (!s) return null;
-  s = s.split('').map((c) => ARABIC_INDIC_DIGITS[c] ?? c).join('');
-  s = s.replace(/[\s\-–—_.]+/g, '');
+  // NFKC folds fullwidth/math/circled forms; Cf (zero-width, bidi
+  // controls) and the separator family never distinguish a reference.
+  s = foldUnicodeDigits(s.normalize('NFKC'));
+  s = s.replace(/[\p{Cf}\s\-–—_.#/:;،٬']+/gu, '');
   s = s.toUpperCase();
   return s || null;
 }
@@ -94,7 +122,7 @@ export const RECEIPT_REF_INVALID_AR =
 // 2. OCR extraction (reference + payee) — best effort, advisory only
 // ---------------------------------------------------------------------------
 function normalizeOcrDigits(text: string): string {
-  return text.split('').map((c) => ARABIC_INDIC_DIGITS[c] ?? c).join('');
+  return foldUnicodeDigits(text.normalize('NFKC'));
 }
 
 /** Extract the transaction/reference number from OCR text.

@@ -3296,6 +3296,18 @@ export class OpsService {
   /** المالك بس: تعليم فترة موظف «اتدفعت» (من-إلى). الدفع نفسه برّه
    *  التطبيق — هذا سجل إثبات فقط. تكرار نفس الفترة بالضبط 409. */
   async markEmployeeCommissionPaid(employeeId: string, from: string, to: string, admin: AuthedUser) {
+    // Audit finance-deep (H3) — overlap check + insert were
+    // check-then-act: 8 concurrent identical mark-paid calls wrote
+    // 2 paid-period rows for the same days. One advisory xact lock
+    // per employee serialises check+insert across processes; losers
+    // re-read after the winner commits and take the overlap 409.
+    return this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`employee-commission-paid:${employeeId}`]);
+      return this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin);
+    });
+  }
+  private async markEmployeeCommissionPaidLocked(employeeId: string, from: string, to: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
     if (!isRealDateStr(from) || !isRealDateStr(to)) {

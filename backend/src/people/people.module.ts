@@ -1155,10 +1155,15 @@ export class PeopleService {
    *  مرفوضة (إصلاح فلوس 2026-12-11: الجزئي كان بيصفّر الشهر
    *  ومفيش سقف فالزيادة كانت بتختفي من كل الكشوف). */
   async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
-    // Finance audit #21: serialised per company (concurrent records
-    // both passed the due cap and doubled).
-    return runReceiptSerialized([`dcp-pay:${companyId}`],
-      () => this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto));
+    // Finance audit #21 + audit finance-deep (H3): serialised per
+    // company — in-process mutex plus a cross-process advisory xact
+    // lock, so concurrent records cannot both pass the due cap.
+    return runReceiptSerialized([`dcp-pay:${companyId}`], () =>
+      this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+          [`company-payment:${companyId}`]);
+        return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto);
+      }));
   }
   private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
     await this.assertOwner(admin, 'subscriptions.manage');
