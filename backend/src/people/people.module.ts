@@ -676,6 +676,31 @@ export class PeopleService {
   private async assertOwner(user: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(this.ds, user, granted);
   }
+  /** Phase2 track C (multi-instance money race): the vendor-money
+   *  doors (markCashPaid / recordSubscriptionPayment /
+   *  markCommissionCashPaid / confirmSubscriptionReceipt) were
+   *  serialised only by the in-process runReceiptSerialized mutex.
+   *  Their guards are check-then-write (paid-month set, owed cap,
+   *  idempotency audit, already-settled coverage) with no DB
+   *  unique/CAS backstop on subscription_payments, so two
+   *  instances racing the same vendor could both pass and both
+   *  write ledger rows (double month bought / commission recorded
+   *  twice / cap exceeded). Same pattern as
+   *  recordDeliveryCompanyPayment: hold a pg advisory xact lock
+   *  for the whole door — inner writes run on their own
+   *  connections and commit before the lock releases, so the next
+   *  racer re-reads settled state. Keys mirror the in-process
+   *  mutex keys (`sub-pay:<vendorId>` / `commission-pay:<vendorId>`)
+   *  so every door for the same money serialises against the
+   *  others, in any process. Unit fakes without ds.transaction
+   *  run unlocked, exactly like the company-payment door. */
+  private async withVendorMoneyLock<T>(key: string | null, fn: () => Promise<T>): Promise<T> {
+    if (!key || typeof this.ds?.transaction !== 'function') return fn();
+    return this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [key]);
+      return fn();
+    });
+  }
   /** R4-D440 — نفس assertOwner لكن على اتصال معاملة قائمة. */
   private async assertOwnerTx(tx: TermsTx | undefined, user: AuthedUser, ...granted: string[]) {
     await assertOwnerOrGranted(tx ? tx.mgr : this.ds, user, granted);
@@ -5648,7 +5673,9 @@ export class PeopleService {
     // same month twice; the already-settled logic then decides).
     const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
     const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
-    return runReceiptSerialized(keys, () => this.markCashPaidLocked(id, admin, opts));
+    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
+      pre ? `sub-pay:${pre.vendorId}` : null,
+      () => this.markCashPaidLocked(id, admin, opts)));
   }
   private async markCashPaidLocked(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string } = {}) {
     // R35 (D-65) — marking a subscription paid is a money setter:
@@ -5930,7 +5957,9 @@ export class PeopleService {
   async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
     const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
     const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
-    return runReceiptSerialized(keys, () => this.recordSubscriptionPaymentLocked(id, admin, dto));
+    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
+      pre ? `sub-pay:${pre.vendorId}` : null,
+      () => this.recordSubscriptionPaymentLocked(id, admin, dto)));
   }
   private async recordSubscriptionPaymentLocked(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
     // Security finish-32 (2026-12-08) — R35 (D-65): recording a
@@ -5986,7 +6015,8 @@ export class PeopleService {
     // are one serialised unit per vendor (concurrent cash-paid used
     // to pass the cap twice and double-record the payment).
     return runReceiptSerialized([`commission-pay:${vendorId}`],
-      () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey));
+      () => this.withVendorMoneyLock(`commission-pay:${vendorId}`,
+        () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey)));
   }
   private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, amount: number, method = 'cash', idempotencyKey?: string) {
     // R35 (D-65) — see markCashPaid.
@@ -6960,6 +6990,17 @@ export class PeopleService {
       const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
         ?? (e as { code?: string }).code;
       if (e instanceof QueryFailedError && code === '23505') {
+        // Phase2 track C: the live photo-hash index is a second
+        // 23505 source — name it honestly instead of blaming the
+        // receipt number the submitter may not even have sent.
+        const constraint = (e as { driverError?: { constraint?: string } }).driverError?.constraint
+          ?? (e as { constraint?: string }).constraint ?? '';
+        if (String(constraint).includes('photo_hash')) {
+          throw new ConflictException({
+            error: 'DUPLICATE_RECEIPT_PHOTO',
+            message: 'صورة الإيصال دي مستخدمة قبل كده — صورة واحدة مبتثبتش دفعتين',
+          });
+        }
         throw new ConflictException({
           error: 'DUPLICATE_RECEIPT_NUMBER',
           message: RECEIPT_CONFLICT_AR.duplicateReference,
@@ -7247,8 +7288,10 @@ export class PeopleService {
       keys.push(pre.kind === 'commission'
         ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`);
     }
-    return runReceiptSerialized(keys,
-      () => this.confirmSubscriptionReceiptLocked(admin, id));
+    return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
+      pre ? (pre.kind === 'commission'
+        ? `commission-pay:${pre.vendorId}` : `sub-pay:${pre.vendorId}`) : null,
+      () => this.confirmSubscriptionReceiptLocked(admin, id)));
   }
   private async confirmSubscriptionReceiptLocked(admin: AuthedUser, id: string) {
     // Security finish-32 (2026-12-08) — R35 (D-65): confirming a

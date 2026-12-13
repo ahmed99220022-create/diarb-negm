@@ -2084,10 +2084,19 @@ export class OpsService {
     if (status === 'approved' && a.paidAmount != null && Number(a.paidAmount) > 0 && a.receiptNumber) {
       const existing = await this.adPayments.find({ where: { adId: a.id } });
       if (!existing.length) {
-        await this.adPayments.save(this.adPayments.create({
-          adId: a.id, vendorId: a.vendorId,
-          amount: Number(a.paidAmount), paidAt: new Date(), source: 'live',
-        }));
+        try {
+          await this.adPayments.save(this.adPayments.create({
+            adId: a.id, vendorId: a.vendorId,
+            amount: Number(a.paidAmount), paidAt: new Date(), source: 'live',
+          }));
+        } catch (e) {
+          // Phase2 track C: UQ_ad_payments_ad_id — a concurrent
+          // approve/backfill recorded the row first; that IS the
+          // exactly-once outcome, not an error.
+          const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+            ?? (e as { code?: string }).code;
+          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
+        }
       }
       if (a.paymentStatus !== 'verified') {
         a.paymentStatus = 'verified';
@@ -2392,10 +2401,18 @@ export class OpsService {
       if ((a.status === 'approved' || a.status === 'stopped')
         && a.receiptNumber && a.paymentStatus !== 'unpaid'
         && a.paidAmount != null && Number(a.paidAmount) > 0 && !ledgerAdIds.has(a.id)) {
-        await this.adPayments.save(this.adPayments.create({
-          adId: a.id, vendorId: a.vendorId,
-          amount: Number(a.paidAmount), paidAt: a.paidAt ?? a.createdAt, source: 'backfill',
-        }));
+        try {
+          await this.adPayments.save(this.adPayments.create({
+            adId: a.id, vendorId: a.vendorId,
+            amount: Number(a.paidAmount), paidAt: a.paidAt ?? a.createdAt, source: 'backfill',
+          }));
+        } catch (e) {
+          // Phase2 track C: UQ_ad_payments_ad_id — reviewAd (or a
+          // concurrent report) recorded it first; backfill is done.
+          const code = (e as { code?: string; driverError?: { code?: string } }).driverError?.code
+            ?? (e as { code?: string }).code;
+          if (!(e instanceof QueryFailedError && code === '23505')) throw e;
+        }
         ledgerAdIds.add(a.id);
         backfilled = true;
       }

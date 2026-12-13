@@ -84,6 +84,7 @@ FILES=(
   blocker-verification-document-fileurl.sql
   audit-finance-wallet-credit-unique.sql
   audit-auth-pending-credential.sql
+  phase2-track-c-data-finance.sql
 )
 
 CONVERGENT=(
