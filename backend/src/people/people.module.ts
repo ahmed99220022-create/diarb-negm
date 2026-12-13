@@ -3384,6 +3384,18 @@ export class PeopleService {
     const ctx = await this.loadSubscriptionContext(vendors);
     return vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to));
   }
+  /** BLOCKER-PERF: same batch, but also returns the loaded context so
+   *  the catalog list can enrich rows from it (owners / subscriptions /
+   *  plans / category slugs) instead of re-querying those four tables
+   *  a second time in the same request. Summaries are identical —
+   *  same loadSubscriptionContext, same buildSubscriptionSummary. */
+  async subscriptionSummariesBatchWithContext(vendors: Vendor[], from: Date | null, to: Date | null) {
+    const ctx = await this.loadSubscriptionContext(vendors);
+    return {
+      rows: vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to)),
+      ctx,
+    };
+  }
   private async loadSubscriptionContext(vendors: Vendor[], tx?: TermsTx): Promise<SubscriptionContext> {
     const owners = new Map<string, User>();
     const catNames = new Map<string, string | null>();
@@ -4315,6 +4327,19 @@ export class PeopleService {
     const rows = await this.subscriptionSummariesBatch(vendors, null, null);
     vendors.forEach((v, i) => { out[v.id] = rows[i]; });
     return out;
+  }
+  /** BLOCKER-PERF: subscriptionSummariesFor + the loaded context
+   *  (see subscriptionSummariesBatchWithContext). */
+  async subscriptionSummariesWithContextFor(vendorIds: string[], preloaded?: Vendor[]) {
+    const out: Record<string, any> = {};
+    if (!vendorIds.length) return { summaries: out, ctx: null as SubscriptionContext | null };
+    const vendors = preloaded && preloaded.length === vendorIds.length
+      && preloaded.every((v, i) => v.id === vendorIds[i])
+      ? preloaded
+      : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
+    const { rows, ctx } = await this.subscriptionSummariesBatchWithContext(vendors, null, null);
+    vendors.forEach((v, i) => { out[v.id] = rows[i]; });
+    return { summaries: out, ctx };
   }
   /** R35 (Ordering D5 / settings C-D2 / sections 21) — the persisted
    *  global commission rate: AppConfig key `global_commission_rate`

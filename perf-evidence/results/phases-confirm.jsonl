@@ -1,0 +1,16 @@
+{"phase":"idle-baseline-start","t":"2026-12-13T09:49:40Z"}
+{"phase":"idle-baseline-end","t":"2026-12-13T09:50:40Z"}
+{"phase":"gc-probe-baseline","t":"2026-12-13T09:50:42Z"}
+{"phase":"warm5-start","t":"2026-12-13T09:50:42Z"}
+{"phase":"warm5-end","t":"2026-12-13T09:55:44Z"}
+{"phase":"sustained20-start","t":"2026-12-13T09:55:44Z"}
+{"phase":"sustained20-end","t":"2026-12-13T10:15:45Z"}
+{"phase":"idle-after-sustained-start","t":"2026-12-13T10:15:45Z"}
+{"phase":"idle-after-sustained-end","t":"2026-12-13T10:20:45Z"}
+{"phase":"gc-probe-after-sustained","t":"2026-12-13T10:20:47Z"}
+{"phase":"repeat5-start","t":"2026-12-13T10:20:47Z"}
+{"phase":"repeat5-end","t":"2026-12-13T10:25:48Z"}
+{"phase":"idle-final-start","t":"2026-12-13T10:25:48Z"}
+{"phase":"idle-final-end","t":"2026-12-13T10:30:48Z"}
+{"phase":"gc-probe-final","t":"2026-12-13T10:30:50Z"}
+{"phase":"confirm-complete","t":"2026-12-13T10:30:50Z"}

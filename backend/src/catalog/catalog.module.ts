@@ -738,27 +738,51 @@ async function enrichVendors(
   /** أحمد 2026-12-09 (أرقام للمسجلين بس): رقم تواصل التاجر ظاهر
    *  للمسجَّل بس — listVendors بيمرّر !!requester. */
   phoneVisible = false,
+  /** BLOCKER-PERF — the subscription-summary context already loaded
+   *  for these exact rows (owners / subsByVendor ASC / plansById /
+   *  catSlugs). When present, enrich reuses it instead of re-querying
+   *  subscriptions + plans + users (+ the caller's category-slug
+   *  query): 4 fewer round trips per list request, identical rows
+   *  (latest sub = last of the ASC list, as before). */
+  preloadedCtx?: {
+    owners: Map<string, User>;
+    subsByVendor: Map<string, Subscription[]>;
+    plansById: Map<string, SubscriptionPlan>;
+    catSlugs: Map<string, string | null>;
+  } | null,
 ) {
   if (!list.length) return [];
-  // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
-  // the whole list (was 3 queries per vendor: subscription, plan,
-  // owner). The ledger summaries arrive preloaded via `summaries`.
-  const ids = list.map((v) => v.id);
-  const ownerIdsEarly = [...new Set(list.map((v) => v.ownerId))];
-  // AUDIT-PERF: الاشتراكات والملّاك مستقلين — بالتوازي.
-  const [allSubs, allUsersEarly] = await Promise.all([
-    subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
-    users && ownerIdsEarly.length
-      ? users.find({ where: ownerIdsEarly.map((id) => ({ id })) })
-      : Promise.resolve([] as User[]),
-  ]);
-  const latestByVendor = new Map<string, Subscription>();
-  for (const s of allSubs) latestByVendor.set(s.vendorId, s);
-  const planIds = [...new Set(allSubs.map((s) => s.planId))];
-  const allPlans = planIds.length ? await plans.find({ where: planIds.map((id) => ({ id })) }) : [];
-  const planById = new Map<string, SubscriptionPlan>(allPlans.map((p) => [p.id, p]));
-  const allUsers = allUsersEarly;
-  const userById = new Map<string, User>(allUsers.map((u) => [u.id, u]));
+  let latestByVendor: Map<string, Subscription>;
+  let planById: Map<string, SubscriptionPlan>;
+  let userById: Map<string, User>;
+  if (preloadedCtx) {
+    latestByVendor = new Map();
+    for (const v of list) {
+      const arr = preloadedCtx.subsByVendor.get(v.id);
+      if (arr?.length) latestByVendor.set(v.id, arr[arr.length - 1]);
+    }
+    planById = preloadedCtx.plansById;
+    userById = preloadedCtx.owners;
+  } else {
+    // Fix round 6, I8 — bulk-load the three per-vendor lookups ONCE for
+    // the whole list (was 3 queries per vendor: subscription, plan,
+    // owner). The ledger summaries arrive preloaded via `summaries`.
+    const ids = list.map((v) => v.id);
+    const ownerIdsEarly = [...new Set(list.map((v) => v.ownerId))];
+    // AUDIT-PERF: الاشتراكات والملّاك مستقلين — بالتوازي.
+    const [allSubs, allUsersEarly] = await Promise.all([
+      subs.find({ where: ids.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
+      users && ownerIdsEarly.length
+        ? users.find({ where: ownerIdsEarly.map((id) => ({ id })) })
+        : Promise.resolve([] as User[]),
+    ]);
+    latestByVendor = new Map<string, Subscription>();
+    for (const s of allSubs) latestByVendor.set(s.vendorId, s);
+    const planIds = [...new Set(allSubs.map((s) => s.planId))];
+    const allPlans = planIds.length ? await plans.find({ where: planIds.map((id) => ({ id })) }) : [];
+    planById = new Map<string, SubscriptionPlan>(allPlans.map((p) => [p.id, p]));
+    userById = new Map<string, User>(allUsersEarly.map((u) => [u.id, u]));
+  }
   return Promise.all(list.map((v) => {
     const sub = latestByVendor.get(v.id) ?? null;
     const full = fullIds === null ? true : !!fullIds?.has(v.id);
@@ -769,7 +793,7 @@ async function enrichVendors(
     return enrichVendor(subs, plans, v, full, summaries?.[v.id], users, {
       sub, plan: sub ? (planById.get(sub.planId) ?? null) : null,
       owner: userById.get(v.ownerId) ?? null,
-      categorySlug: slugByCategoryId?.get(v.categoryId) ?? null,
+      categorySlug: slugByCategoryId?.get(v.categoryId) ?? preloadedCtx?.catSlugs.get(v.categoryId) ?? null,
     }, { namesVisible: priv, moneyVisible: priv, phoneVisible });
   }));
 }
@@ -857,13 +881,15 @@ export class CatalogService {
    *  guest. A scoped employee is deliberately NOT included: his
    *  payment details come from the scoped order/booking reads, which
    *  already carry the chosen method's detail. */
-  private async fullVendorIdsFor(requester?: AuthedUser): Promise<Set<string> | null> {
+  private async fullVendorIdsFor(requester?: AuthedUser, mePreloaded?: User | null): Promise<Set<string> | null> {
     if (!requester) return new Set();
-    const me = await this.users.findOne({ where: { id: requester.id } });
+    // BLOCKER-PERF: listVendors loads the requester row once and
+    // shares it with maySeeNonApproved (was 2-3 identical loads).
+    const me = mePreloaded !== undefined ? mePreloaded : await this.users.findOne({ where: { id: requester.id } });
     if (!me) return new Set();
     if (me.role === 'admin') return null;
     const ids = new Set<string>();
-    const mine = await this.vendors.find({ where: { ownerId: requester.id } });
+    const mine = await this.vendors.find({ where: { ownerId: requester.id }, select: { id: true } });
     for (const v of mine) ids.add(v.id);
     for (const id of await this.liveVendorIdsFor(requester.id)) ids.add(id);
     return ids;
@@ -872,29 +898,44 @@ export class CatalogService {
    *  — the customer side of the full-read rule. Resource bookings
    *  carry vendorId null; their vendor is the resource's vendor. */
   private async liveVendorIdsFor(userId: string): Promise<Set<string>> {
-    const out = new Set<string>();
-    const orders = await this.ds.getRepository(Order).find({ where: { userId } });
-    // Finance audit #9: "live" = an order still in flight / awaiting
-    // payment — a delivered order from a year ago no longer unlocks
-    // every payment number forever.
-    const LIVE_ORDER = ['awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way'];
-    for (const o of orders) {
-      if (o.vendorId && (LIVE_ORDER.includes(o.status) || (o as any).receiptStatus === 'pending')) out.add(o.vendorId);
+    // BLOCKER-PERF: one DISTINCT UNION instead of loading every order
+    // + booking row of the user (full entities) plus a resource
+    // lookup — same set: non-cancelled orders' vendorId, and
+    // non-cancelled bookings' vendorId else their resource's vendor.
+    // Empty-string vendorId is falsy in the old code, hence NULLIF.
+    if (typeof this.ds.query !== 'function') {
+      const out = new Set<string>();
+      const orders = await this.ds.getRepository(Order).find({ where: { userId } });
+      const LIVE_ORDER = ['awaiting_payment_confirmation', 'new', 'confirmed', 'preparing', 'with_courier', 'on_way'];
+      for (const o of orders) if (o.vendorId && (LIVE_ORDER.includes(o.status) || (o as any).receiptStatus === 'pending')) out.add(o.vendorId);
+      const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
+      const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
+      const resById = new Map<string, string>();
+      if (resIds.length) {
+        const rows = await this.ds.getRepository(BookableResource).find({ where: resIds.map((id) => ({ id })) });
+        for (const r of rows) resById.set(r.id, r.vendorId);
+      }
+      for (const b of bookings) {
+        if (!['awaiting_payment_confirmation', 'confirmed'].includes(b.status) && (b as any).receiptStatus !== 'pending') continue;
+        if (b.vendorId) out.add(b.vendorId);
+        else if (b.resourceId && resById.get(b.resourceId)) out.add(resById.get(b.resourceId)!);
+      }
+      return out;
     }
-    const bookings = await this.ds.getRepository(Booking).find({ where: { userId } });
-    const resIds = [...new Set(bookings.filter((b) => !b.vendorId && b.resourceId).map((b) => b.resourceId!))];
-    const resById = new Map<string, string>();
-    if (resIds.length) {
-      const rows = await this.ds.getRepository(BookableResource).find({ where: resIds.map((id) => ({ id })) });
-      for (const r of rows) resById.set(r.id, r.vendorId);
-    }
-    for (const b of bookings) {
-      if (!['awaiting_payment_confirmation', 'confirmed'].includes(b.status)
-        && (b as any).receiptStatus !== 'pending') continue;
-      if (b.vendorId) out.add(b.vendorId);
-      else if (b.resourceId && resById.get(b.resourceId)) out.add(resById.get(b.resourceId)!);
-    }
-    return out;
+    const rows: Array<{ vendorId: string }> = await this.ds.query(
+      `SELECT DISTINCT "vendorId" AS "vendorId" FROM orders
+         WHERE "userId" = $1 AND (status IN ('awaiting_payment_confirmation','new','confirmed','preparing','with_courier','on_way') OR "receiptStatus" = 'pending')
+           AND "vendorId" IS NOT NULL AND "vendorId" <> ''
+       UNION
+       SELECT DISTINCT COALESCE(NULLIF(b."vendorId", ''), r."vendorId") AS "vendorId"
+         FROM bookings b
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         WHERE b."userId" = $1 AND (b.status IN ('awaiting_payment_confirmation','confirmed') OR b."receiptStatus" = 'pending')
+           AND COALESCE(NULLIF(b."vendorId", ''), r."vendorId") IS NOT NULL
+           AND COALESCE(NULLIF(b."vendorId", ''), r."vendorId") <> ''`,
+      [userId],
+    );
+    return new Set(rows.map((r) => r.vendorId));
   }
   /** R35 — may this requester see this vendor's FULL values? Owner,
    *  platform owner, or a live order/booking with the vendor.
@@ -928,12 +969,14 @@ export class CatalogService {
    *  fell back to the raw row status as `subscriptionStatus` and the
    *  business list flapped «مدفوع»/«متأخر» between renders. */
   private async summariesFor(ids: string[], withSubs: boolean, preloaded?: Vendor[]) {
-    if (!ids.length) return undefined;
+    if (!ids.length) return { summaries: undefined, ctx: null };
     // Fix round 7, N1 — always load: the batched summary is ~6 extra
     // queries for the whole list (round 6, I8), and it is the only way
     // every vendor object carries the ONE ledger-derived standing.
+    // BLOCKER-PERF: return the loaded context too, so enrichVendors
+    // reuses owners/subs/plans/slugs instead of re-querying them.
     void withSubs;
-    return this.people.subscriptionSummariesFor(ids, preloaded);
+    return this.people.subscriptionSummariesWithContextFor(ids, preloaded);
   }
   private async summaryFor(id: string) {
     return (await this.people.subscriptionSummariesFor([id]))[id];
@@ -1348,12 +1391,12 @@ export class CatalogService {
    *  vendor-management permissions (the approval queue lives in their
    *  panel). Everyone else — guests, customers, other vendors,
    *  couriers — sees approved businesses only. */
-  private async maySeeNonApproved(requester?: AuthedUser): Promise<boolean> {
+  private async maySeeNonApproved(requester?: AuthedUser, mePreloaded?: User | null): Promise<boolean> {
     if (!requester) return false;
-    const me = await this.users.findOne({ where: { id: requester.id } });
+    const me = mePreloaded !== undefined ? mePreloaded : await this.users.findOne({ where: { id: requester.id } });
     if (!me) return false;
     if (me.role === 'admin') return true;
-    const { permissions } = await effectivePermissions(this.ds, requester);
+    const { permissions } = await effectivePermissions(this.ds, requester, me);
     return permissions.includes('*')
       || permissions.includes('vendors.approve')
       || permissions.includes('vendors.manage');
@@ -1405,7 +1448,10 @@ export class CatalogService {
     // vendor-managing staff, and to its own owner (ownerId = self) —
     // never to guests or other users. An explicit non-approved status
     // filter from a public reader returns [] instead of leaking.
-    const privileged = await this.maySeeNonApproved(requester);
+    // BLOCKER-PERF: one requester-row load shared by maySeeNonApproved
+    // + effectivePermissions + fullVendorIdsFor (was up to 3).
+    const meRow = requester ? await this.users.findOne({ where: { id: requester.id } }) : null;
+    const privileged = await this.maySeeNonApproved(requester, meRow);
     const ownScope = !!requester && !!ownerId && ownerId === requester.id;
     const publicOnly = !privileged && !ownScope;
     if (publicOnly && status && status !== 'approved') return [];
@@ -1539,13 +1585,12 @@ export class CatalogService {
     // AUDIT-PERF: التلاتة مستقلين وكانوا تسلسليين (كل واحد round-trips
     // للـpooler) — بالتوازي، وبنمرّر صفوف الأنشطة المحمّلة أصلًا عشان
     // الملخصات متعيدش تحميلها من القاعدة.
-    const [fullIds, summaries, slugMap] = await Promise.all([
-      this.fullVendorIdsFor(requester),
+    const [fullIds, summariesWithCtx] = await Promise.all([
+      this.fullVendorIdsFor(requester, meRow),
       this.summariesFor(out.map((v) => v.id), withSubs, out),
-      this.categorySlugMap(out.map((v) => v.categoryId)),
     ]);
     const privateIds = fullIds === null ? null : new Set(out.filter((v) => requester && v.ownerId === requester.id).map((v) => v.id));
-    const rows = await enrichVendors(this.subs, this.plans, out, summaries, this.users, fullIds, slugMap, privateIds, !!requester);
+    const rows = await enrichVendors(this.subs, this.plans, out, summariesWithCtx.summaries, this.users, fullIds, undefined, privateIds, !!requester, summariesWithCtx.ctx);
     return rows.map((r: any) => ({
       ...r,
       isFavorite: requester ? favVendorIds.has(r.id) : false,
