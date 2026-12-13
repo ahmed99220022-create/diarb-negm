@@ -1,0 +1,80 @@
+// FINAL-GATE-PERF — loadSubscriptionContext narrow selects +
+// linear wallet grouping. The vendor-list/dashboard summary loads
+// ALL orders/bookings/refunds/wallet rows for the listed vendors;
+// only the fields the commission/pending-refund math reads may be
+// selected, and pending-refund remaining must equal the old
+// per-refund wallet filter exactly.
+import { PeopleService } from './people/people.module';
+import { Order, Booking, Category } from './entities';
+
+function makeService(captured: Record<string, any>) {
+  const svc: any = Object.create(PeopleService.prototype);
+  const repo = (name: string, rows: any[]) => ({
+    find: async (q: any) => { captured[name] = q; return rows; },
+    findOne: async () => null,
+  });
+  const vendor: any = {
+    id: 'v-1', ownerId: 'u-1', categoryId: 'c-1',
+    revenueModel: 'commission', commissionPercent: 10, commissionExplicit: true,
+  };
+  svc.users = repo('users', [{ id: 'u-1', fullName: 'Owner' }]);
+  svc.subs = repo('subs', []);
+  svc.plans = repo('plans', []);
+  svc.payments = repo('payments', []);
+  svc.priceHistory = repo('priceHistory', []);
+  svc.appConfig = repo('appConfig', []);
+  svc.vendorTermsHistory = repo('terms', []);
+  svc.refunds = repo('refunds', [
+    { id: 'r-1', vendorId: 'v-1', status: 'approved', kind: 'order', orderId: 'o-1', bookingId: null, amount: 50, originalTotal: 500 },
+    { id: 'r-2', vendorId: 'v-1', status: 'disputed', kind: 'order', orderId: 'o-2', bookingId: null, amount: 20, originalTotal: 200 },
+    { id: 'r-3', vendorId: 'v-1', status: 'settled_cash', kind: 'order', orderId: 'o-3', bookingId: null, amount: 5, originalTotal: 100 },
+  ]);
+  svc.walletLedger = repo('wallet', [
+    { refundRequestId: 'r-1', amount: 50 },
+    { refundRequestId: 'r-1', amount: -20 },
+    { refundRequestId: 'r-2', amount: 20 },
+    { refundRequestId: null, amount: 999 },
+    { refundRequestId: 'r-3', amount: 5 },
+  ]);
+  const byEntity: Record<string, any> = {
+    [Category.name]: repo('cats', [{ id: 'c-1', nameAr: 'مطاعم', slug: 'restaurants' }]),
+    [Order.name]: repo('orders', [{
+      id: 'o-1', vendorId: 'v-1', status: 'delivered', paymentMethod: 'cash_on_delivery',
+      paymentStatus: 'paid', total: 500, subtotal: 500, cashOnDeliveryFee: 0,
+      deliveryFee: 0, commissionRateSnapshot: 10, commissionAccruesSnapshot: true,
+      createdAt: new Date(),
+    }]),
+    [Booking.name]: repo('bookings', []),
+  };
+  svc.vendors = { manager: { getRepository: (e: any) => byEntity[e.name] } };
+  return { svc, vendor };
+}
+
+describe('final-gate-perf: subscription summary context', () => {
+  it('selects only math fields for orders/bookings/refunds/wallet', async () => {
+    const captured: Record<string, any> = {};
+    const { svc, vendor } = makeService(captured);
+    await svc.subscriptionSummariesBatch([vendor], null, null);
+    expect(Object.keys(captured.orders.select).sort()).toEqual([
+      'cashOnDeliveryFee', 'commissionAccruesSnapshot', 'commissionRateSnapshot',
+      'createdAt', 'deliveryFee', 'id', 'paymentMethod', 'paymentStatus',
+      'status', 'subtotal', 'total', 'vendorId',
+    ]);
+    expect(Object.keys(captured.bookings.select)).toHaveLength(15);
+    expect(Object.keys(captured.refunds.select).sort()).toEqual([
+      'amount', 'bookingId', 'id', 'kind', 'orderId', 'originalTotal', 'status', 'vendorId',
+    ]);
+    expect(Object.keys(captured.wallet.select).sort()).toEqual(['amount', 'refundRequestId']);
+  });
+
+  it('pending-refund remaining = old per-refund filter result', async () => {
+    const captured: Record<string, any> = {};
+    const { svc, vendor } = makeService(captured);
+    const [row] = await svc.subscriptionSummariesBatch([vendor], null, null);
+    // r-1: 50-20=30 pending; r-2 disputed: 20 pending; r-3 settled: excluded.
+    expect(row.pendingRefundDeductionCount).toBe(2);
+    expect(row.pendingRefundDeductions).toBe(50);
+    // Commission on o-1 net of approved refund 50: (500-50)*10% = 45.
+    expect(row.commissionAccrued).toBe(45);
+  });
+});
