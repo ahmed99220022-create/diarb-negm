@@ -159,7 +159,7 @@ export class FavoritesService {
   /** Favorite id sets for one user — the isFavorite flags on list
    *  rows (one query per caller, not one per row). */
   async favoriteIds(userId: string): Promise<{ vendors: string[]; products: string[] }> {
-    const rows = await this.favs.find({ where: { userId } });
+    const rows = await this.favs.find({ where: { userId }, select: { targetType: true, targetId: true } });
     return {
       vendors: rows.filter((r) => r.targetType === 'vendor').map((r) => r.targetId),
       products: rows.filter((r) => r.targetType === 'product').map((r) => r.targetId),

@@ -217,13 +217,19 @@ export async function effectivePermissions(
   // R4-D440: EntityManager مقبول — كل الاستعلامات getRepository،
   // فيعمل الفحص على اتصال معاملة قائمة بدل احتجاز اتصال ثانٍ.
   ds: DataSource | EntityManager, user: AuthedUser,
+  // BLOCKER-PERF: caller already loaded the DB user row this request
+  // (listVendors) — reuse it instead of an identical re-load. Still
+  // the DB row, never JWT claims.
+  preloadedDbUser?: User | null,
 ): Promise<{ permissions: string[]; scopeVendorId: string | null; customRoleId: string | null }> {
   // The DB user is the single source of truth — the JWT only identifies the
   // user (id). The role MUST come from the DB: a token issued before Ahmed
   // approved a merchant (role customer) would otherwise keep resolving to
   // customer permissions forever, and the merchant could never add products
   // until he logged in again (found by E2E 2026-11-27).
-  const dbUser = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  const dbUser = preloadedDbUser !== undefined
+    ? preloadedDbUser
+    : await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (!dbUser) return { permissions: [], scopeVendorId: null, customRoleId: null };
   // R35 (D-68): a suspended (or otherwise non-active) account holds NO
   // permissions — the guard already rejects the request, but the
@@ -253,12 +259,25 @@ export async function effectivePermissions(
   // (demoteIfNothingApproved), so the revoked user loses the base
   // entirely. 'pending' / 'rejected' records never held the capacity
   // (the role column stays 'customer' until approval).
-  const [approvedVendorCount, suspendedVendorCount, approvedCourierCount, suspendedCourierCount] = await Promise.all([
-    ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'approved' } }),
-    ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'suspended' } }),
-    ds.getRepository(Courier).count({ where: { userId: user.id, status: 'approved' } }),
-    ds.getRepository(Courier).count({ where: { userId: user.id, status: 'suspended' } }),
-  ]);
+  // BLOCKER-PERF: the four capacity counts in ONE round trip (same
+  // predicates). Fake-DataSource unit specs without .query keep the
+  // repository-count path.
+  const [approvedVendorCount, suspendedVendorCount, approvedCourierCount, suspendedCourierCount] =
+    typeof (ds as any).query === 'function'
+      ? await (ds as any).query(
+        `SELECT
+           (SELECT count(*) FROM vendors WHERE "ownerId" = $1::uuid AND status = 'approved') AS av,
+           (SELECT count(*) FROM vendors WHERE "ownerId" = $1::uuid AND status = 'suspended') AS sv,
+           (SELECT count(*) FROM couriers WHERE "userId" = $1::text AND status = 'approved') AS ac,
+           (SELECT count(*) FROM couriers WHERE "userId" = $1::text AND status = 'suspended') AS sc`,
+        [user.id],
+      ).then((r: any[]) => [Number(r[0].av), Number(r[0].sv), Number(r[0].ac), Number(r[0].sc)])
+      : await Promise.all([
+        ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'approved' } }),
+        ds.getRepository(Vendor).count({ where: { ownerId: user.id, status: 'suspended' } }),
+        ds.getRepository(Courier).count({ where: { userId: user.id, status: 'approved' } }),
+        ds.getRepository(Courier).count({ where: { userId: user.id, status: 'suspended' } }),
+      ]);
   const hasVendorCapacity = approvedVendorCount > 0 || (dbUser.role === 'vendor' && suspendedVendorCount > 0);
   const hasCourierCapacity = approvedCourierCount > 0 || (dbUser.role === 'courier' && suspendedCourierCount > 0);
   // R35 correction (found by test-e2e.py R15 R-10 / F15 B15-6): a CUSTOM
