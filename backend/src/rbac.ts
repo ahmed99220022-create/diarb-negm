@@ -425,6 +425,35 @@ export function isAdminOnlyPermission(code: string): boolean {
   return code === '*' || code.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(code);
 }
 
+/** Phase1A.3 (ads confinement) — platform-management codes a scoped
+ *  merchant employee (custom role + scopeVendorId) must NEVER
+ *  exercise, even when his custom role carries the code and even on
+ *  his own scoped vendor: categories/budget/employees/roles/config/
+ *  courier approval/tickets/tasks/company-expenses are platform
+ *  staff work, not the scoped vendor's activity (admin.reports is
+ *  the one exception — finance scopes it to the vendor). ads.manage
+ *  / ads.delete belong here: banners, the ads report, ad packages
+ *  and ad review/edit/delete are platform surfaces with no vendor
+ *  target for assertScopeConfines to confine to, so without this
+ *  entry a scoped holder passed the guard on all of them (and a
+ *  review/edit of his own vendor's ad besides). Single source of
+ *  truth shared by PermissionsGuard and assertOwnerOrGranted so the
+ *  service-layer re-check cannot re-open what the guard closed. */
+export const PLATFORM_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
+  'categories.manage', 'budget.view', 'budget.manage',
+  'employees.manage', 'departments.manage', 'expenses.view',
+  'expenses.manage', 'badges.manage', 'couriers.approve',
+  'couriers.manage', 'couriers.delete', 'tickets.manage',
+  'tickets.assign', 'tickets.delete', 'tasks.manage',
+  'company_tasks.delete', 'user_reports.delete', 'ops.view',
+  'things.view', 'stale_orders.cancel', 'vendors.approve',
+  'vendors.create', 'ads.manage', 'ads.delete',
+]);
+export function isPlatformOnlyPermission(code: string): boolean {
+  return (code.startsWith('admin.') && code !== 'admin.reports')
+    || PLATFORM_ONLY_PERMISSIONS.has(code);
+}
+
 export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
   [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
     .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),
@@ -478,8 +507,19 @@ export async function assertOwnerOrGranted(
   const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
   if (db?.role === 'admin') return;
   if (grantedPermissions.length) {
-    const { permissions } = await effectivePermissions(ds, user);
-    if (permissions.includes('*') || grantedPermissions.some((p) => permissions.includes(p))) return;
+    const eff = await effectivePermissions(ds, user);
+    if (eff.permissions.includes('*')) return;
+    // Phase1A.3: a scoped merchant employee's platform-only codes
+    // (ads.manage/ads.delete, admin.*, …) are not exercisable —
+    // this service re-check must not re-open the guard's denial
+    // (updateAd/deleteAd relied on it alone). Non-platform
+    // alternatives in the same list stay usable, so mixed grants
+    // like ['vendors.manage', 'vendors.approve'] keep working for a
+    // scoped holder of the non-platform code.
+    const exercisable = eff.scopeVendorId
+      ? grantedPermissions.filter((p) => !isPlatformOnlyPermission(p))
+      : grantedPermissions;
+    if (exercisable.some((p) => eff.permissions.includes(p))) return;
   }
   throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
 }
@@ -500,8 +540,11 @@ export async function assertOwnerOrGrantedForVendor(
     if (eff.permissions.includes('*')) return;
     const granted = grantedPermissions.some((p) => eff.permissions.includes(p));
     if (granted && !eff.scopeVendorId) return;
-    if (granted && vendorId && eff.scopeVendorId === vendorId
-      && grantedPermissions.some((p) => (eff.customRolePermissions ?? []).includes(p))) return;
+    // Phase1A.3: platform-only codes never become scoped-vendor
+    // powers, not even on the scoped vendor itself.
+    if (vendorId && eff.scopeVendorId === vendorId
+      && grantedPermissions.some((p) => !isPlatformOnlyPermission(p)
+        && (eff.customRolePermissions ?? []).includes(p))) return;
   }
   throw new ForbiddenException('الإجراء ده لمالك المنصة بس — وموظف النشاط في نطاق نشاطه بس');
 }
@@ -668,21 +711,10 @@ export class PermissionsGuard implements CanActivate {
     // and his own courier task are never confined by the scope.
     if (scopeVendorId && required.some((p) => (customRolePermissions ?? []).includes(p))) {
       // Platform-management codes never ride along with a merchant
-      // scope: categories/budget/employees/roles/config/courier
-      // approval/tickets/tasks/company-expenses are platform staff
-      // work, not the scoped vendor's activity (admin.reports is
-      // the one exception — finance scopes it to the vendor).
-      const PLATFORM_ONLY = new Set([
-        'categories.manage', 'budget.view', 'budget.manage',
-        'employees.manage', 'departments.manage', 'expenses.view',
-        'expenses.manage', 'badges.manage', 'couriers.approve',
-        'couriers.manage', 'couriers.delete', 'tickets.manage',
-        'tickets.assign', 'tickets.delete', 'tasks.manage',
-        'company_tasks.delete', 'user_reports.delete', 'ops.view',
-        'things.view', 'stale_orders.cancel', 'vendors.approve',
-        'vendors.create',
-      ]);
-      if (required.some((p) => (p.startsWith('admin.') && p !== 'admin.reports') || PLATFORM_ONLY.has(p))) {
+      // scope (PLATFORM_ONLY_PERMISSIONS — incl. ads.manage since
+      // Phase1A.3: banners / ads report / packages / review have no
+      // vendor target to confine to, so the code itself is denied).
+      if (required.some((p) => isPlatformOnlyPermission(p))) {
         throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الإجراء ده شغل إدارة منصة');
       }
       await this.assertScopeConfines(req, user.id, scopeVendorId);
