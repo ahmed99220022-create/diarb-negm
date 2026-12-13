@@ -230,7 +230,7 @@ describe('finish-32 — ads / jobs / support', () => {
     // Only ONE ledger row for this campaign (the replay added none).
     const mine = await get('/ads', admin);
     expect((mine.body as any[]).filter((a: any) => a.id === (one.body as any).id).length).toBe(1);
-    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(200 + 200);
+    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(0); // finance audit: revenue on verification only, both still pending
   });
 
   it('ADS-06: approval gating — pending ad is not served; customer cannot approve; owner approval serves it sponsored', async () => {
@@ -287,25 +287,25 @@ describe('finish-32 — ads / jobs / support', () => {
   });
 
   it('ADS-09: ads revenue is in the ad report AND in finance (report totals + ledger AD- rows)', async () => {
-    // Paid so far: main 200 + idem 200 + expired 200 = 600 (all live rows).
+    // Verified so far: main 200 + expired 200 = 400 (idem still pending — finance audit: revenue on verification only).
     const rep = await get('/ads/report', admin);
     expect(rep.status).toBe(200);
-    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(600);
+    expect(Number((rep.body as any).revenuePaidTotal) - baseAdRevenue).toBe(400);
     expect(Number((rep.body as any).revenuePending) - 0).toBe(200); // idem ad still pending
     expect(Number((rep.body as any).approvedCampaignsRevenue)).toBe(200 + 200);
     const fin = await get('/finance/report', admin);
     expect(fin.status).toBe(200);
-    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(600);
+    expect(Number((fin.body as any).totals?.adRevenue) - baseFinanceAd).toBe(400);
     const adLines = ((fin.body as any).lines as any[]).filter((l: any) => l.kind === 'ad');
-    expect(adLines.length).toBe(3);
-    expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(600);
+    expect(adLines.length).toBe(2);
+    expect(adLines.reduce((s: number, l: any) => s + Number(l.amount), 0)).toBe(400);
     const ledger = await get('/finance/ledger', admin);
     expect(ledger.status).toBe(200);
     // The ledger returns {items, total, truncated} (finance-reports
     // paging slice) — the old `.rows` read was stale since that slice.
     const adRows = (((ledger.body as any).items ?? (ledger.body as any).rows ?? (ledger.body as any[])) as any[]).filter((r: any) => r.kind === 'ad');
-    expect(adRows.length).toBe(3);
-    expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(600);
+    expect(adRows.length).toBe(2);
+    expect(adRows.reduce((s: number, r: any) => s + Number(r.amount), 0)).toBe(400);
   });
 
   it('ADS-10: owner can change the single package price; new creations follow the new price; restore after', async () => {
@@ -338,9 +338,9 @@ describe('finish-32 — ads / jobs / support', () => {
     const repBefore = await get('/ads/report', admin);
     const del = await req('DELETE', `/ads/${(fresh.body as any).id}`, admin);
     expect(del.status).toBe(200);
-    expect(Number((del.body as any).reversedAmount)).toBe(250);
+    expect(Number((del.body as any).reversedAmount)).toBe(0); // never verified, no revenue to reverse
     const repAfter = await get('/ads/report', admin);
-    expect(Number((repAfter.body as any).revenuePaidTotal)).toBe(Number((repBefore.body as any).revenuePaidTotal) - 250);
+    expect(Number((repAfter.body as any).revenuePaidTotal)).toBe(Number((repBefore.body as any).revenuePaidTotal));
     const restore = await req('PUT', '/ads/packages', admin, {
       packages: [{ id: 'mo', name: 'شهري', days: 30, price: 200 }],
     });
@@ -365,9 +365,9 @@ describe('finish-32 — ads / jobs / support', () => {
     const before = await get('/ads/report', admin);
     const del = await req('DELETE', `/ads/${idemAd.id}`, admin);
     expect(del.status).toBe(200);
-    expect(Number((del.body as any).reversedAmount)).toBe(200);
+    expect(Number((del.body as any).reversedAmount)).toBe(0); // pending ad: no verified revenue
     const after = await get('/ads/report', admin);
-    expect(Number((after.body as any).revenuePaidTotal)).toBe(Number((before.body as any).revenuePaidTotal) - 200);
+    expect(Number((after.body as any).revenuePaidTotal)).toBe(Number((before.body as any).revenuePaidTotal));
     const gone = await get(`/ads/${idemAd.id}`, admin);
     expect(gone.status).toBe(404);
     // Finance follows the reversal too.

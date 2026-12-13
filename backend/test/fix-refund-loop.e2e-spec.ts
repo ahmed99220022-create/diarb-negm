@@ -492,7 +492,7 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     expect(walletBalanceFor(await walletMine(customer.token), vendor.id)).toBe(0);
   }, 30000);
 
-  it('dispute without proof + owner rejects (vendor right) → settled, wallet zeroed', async () => {
+  it('dispute after proof + owner rejects (vendor right) → settled, wallet zeroed', async () => {
     const { vendor, product } = await seededRestaurant();
     const customer = await freshCustomer();
     const vTok = await vendorToken();
@@ -502,7 +502,13 @@ describe('Refund loop — cancel, wallet credit, payout proof, confirm, dispute,
     const cancel = await req('POST', `/orders/${order.id}/cancel`, vTok, { reason: 'مش متوفر' });
     const refundId = cancelRefundId(cancel.body);
 
-    // Dispute is allowed even before the vendor submits any proof.
+    // Finance audit #19: dispute only after payout proof exists.
+    const early = await req('POST', `/refunds/${refundId}/dispute-not-received`, customer.token, { reason: 'بدري' });
+    expect(early.status).toBe(400);
+    const proof = await req('POST', `/refunds/${refundId}/payout-proof`, vTok, {
+      receiptNumber: receiptNo('RL-DISP-REJ'), payoutMethod: 'instapay',
+    });
+    expect([200, 201]).toContain(proof.status);
     const dispute = await req('POST', `/refunds/${refundId}/dispute-not-received`, customer.token, { reason: 'التاجر مدفعش أصلًا' });
     expect([200, 201]).toContain(dispute.status);
     expect(dispute.body.status).toBe('disputed');

@@ -180,9 +180,10 @@ describe('platform backup — owner button, nightly storage, audit', () => {
       await db.query(
         `UPDATE roles SET permissions = $1::jsonb WHERE id = $2`,
         [JSON.stringify(planted), row.id]);
-      // الزرع فعّال فعلًا في الصلاحيات المدمجة — ومع ذلك الحارس يرفض.
+      // Team L: admin.* planted on a base role is stripped from
+      // effective permissions AND the guard still refuses.
       const eff = await req('GET', '/auth/permissions', customer.token);
-      expect(eff.body.permissions).toContain('admin.backup');
+      expect(eff.body.permissions).not.toContain('admin.backup');
       for (const [method, path] of [
         ['GET', '/admin/backups'], ['POST', '/admin/backups'],
         ['GET', '/admin/backups/status'],

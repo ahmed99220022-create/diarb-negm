@@ -145,7 +145,7 @@ async function makeVendor(owner: { id: string; token: string }, recruiterId: str
   // قبل أول نشر. السويت اتكتب 2026-12-08 قبل البوابة، فكان المنتج
   // بيتنشئ بعد الموافقة مباشرة (400 «ادفع الاشتراك الأول»).
   const sub = await req('POST', `/subscriptions/vendor/${vendorId}/submit-receipt`, owner.token, {
-    method: 'instapay', receiptNumber: `EMP-COMM-${tag}-${Date.now()}`, amount: 100,
+    method: 'instapay', receiptNumber: `EMPCOMM${vendorId.replace(/-/g, '').slice(0, 8)}${Date.now()}`, amount: 100,
   });
   expect([200, 201]).toContain(sub.status);
   const conf = await req('POST', `/subscriptions/receipts/${sub.body.id}/confirm`, admin, {});

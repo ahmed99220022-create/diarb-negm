@@ -130,7 +130,7 @@ describe('Diarb Negm API (e2e smoke)', () => {
     const { status, body } = await get('/health');
     expect(status).toBe(200);
     expect(body.status).toBe('ok');
-    expect(body.db).toBe('postgresql');
+    expect(body.commit).toBeTruthy(); // minimal public disclosure (Team Q)
   });
 
   it('GET / -> API info (not Hello World)', async () => {
@@ -608,15 +608,19 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
   // kind 'receipt' upload (the two-call flow: upload first, then
   // submit the URL). The upload kind itself is covered by the
   // uploads.service.spec.ts accept-'receipt' case.
-  const photoUrl = (tag: string) =>
-    `https://example.supabase.co/storage/v1/object/public/photos/receipt/test-user/r60-${tag}.jpg`;
+  const photoUrl = (tag: string, token: string) => {
+    // Audit-api-edge H1: the owner segment must be the submitter.
+    const sub = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).sub;
+    return `http://127.0.0.1:${FAKE_STORAGE_PORT}/storage/v1/object/public/photos/receipt/${sub}/r60-${tag}.jpg`; // finance #3: photo must be fetchable
+  };
   // audit-security: sensitive receipt photos are never echoed as public
   // URLs — responses carry a short-lived signed /uploads/private URL
   // for the same object path.
   const expectSignedReceiptPhoto = (actual: unknown, photo: string) => {
     const file = photo.split('/').pop();
     expect(typeof actual).toBe('string');
-    expect(actual as string).toContain(`/uploads/private/receipt/test-user/${file}?b=photos&`);
+    expect(actual as string).toContain(`/uploads/private/receipt/`);
+    expect(actual as string).toContain(`/${file}?b=photos&`);
     expect(actual as string).toContain('&sig=');
     expect(actual as string).not.toContain('/object/public/');
   };
@@ -626,7 +630,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const customer = await customerToken();
     const vTok = await vendorToken();
     const order = await makeOrder(customer, vendor.id, product.id, 'instapay');
-    const photo = photoUrl(`g-${Date.now()}`);
+    const photo = photoUrl(`g-${Date.now()}`, customer);
     const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
       method: 'instapay', receiptPhotoUrl: photo, amount: Number(order.onlinePayableTotal),
     });
@@ -676,7 +680,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const vTok = await vendorToken();
     const order = await makeOrder(customer, vendor.id, product.id, 'instapay');
     const rn = receiptNo();
-    const photo = photoUrl(`h-${Date.now()}`);
+    const photo = photoUrl(`h-${Date.now()}`, customer);
     const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
       method: 'instapay', receiptNumber: rn, receiptPhotoUrl: photo, amount: Number(order.onlinePayableTotal),
     });
@@ -703,7 +707,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     const customer = await customerToken();
     const vTok = await vendorToken();
     const order = await makeOrder(customer, vendor.id, product.id, 'vodafone_cash');
-    const photo = photoUrl(`i-${Date.now()}`);
+    const photo = photoUrl(`i-${Date.now()}`, customer);
     const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
       method: 'vodafone_cash', receiptPhotoUrl: photo, amount: Number(order.onlinePayableTotal),
     });
@@ -729,7 +733,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     expect(badUrl.status).toBe(400);
     // Photo submitted, vendor rejects it, customer resubmits with a
     // NUMBER only — the rejected photo URL must not stay attached.
-    const photo = photoUrl(`j-${Date.now()}`);
+    const photo = photoUrl(`j-${Date.now()}`, customer);
     const sub = await req('POST', `/orders/${order.id}/receipt`, customer, {
       method: 'instapay', receiptPhotoUrl: photo, amount: Number(order.onlinePayableTotal),
     });
@@ -764,7 +768,7 @@ describe('Round 14 — payment receipts (notes 1 + 21 + 31)', () => {
     });
     expect([200, 201]).toContain(status);
     expect(body.id).toBeTruthy();
-    const photo = photoUrl(`k-${Date.now()}`);
+    const photo = photoUrl(`k-${Date.now()}`, customer);
     const sub = await req('POST', `/bookings/${body.id}/receipt`, customer, {
       method: 'vodafone_cash', receiptPhotoUrl: photo, amount: Number(body.totalPrice),
     });
@@ -2099,7 +2103,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     expect(delSeven.body.deleted).toBe(true);
   });
 
-  it('(c) delivery in-flight -> 409, pending delivery -> 200; refund unsettled -> 409, approved -> 200', async () => {
+  it('(c) delivery in-flight -> 409, pending delivery -> 200; refund unsettled/approved -> 409 (finance #18)', async () => {
     const owner = await freshCustomerB();
     const { vendorId, productId } = await makeR64Vendor(owner, 'del');
     const customer = await customerToken();
@@ -2131,8 +2135,7 @@ r64Describe('Round 64 — owner deletes (D0–D5)', () => {
     const approved = await reqB('POST', `/refunds/${refundId}/approve`, admin);
     expect([200, 201]).toContain(approved.status);
     const delRefund = await reqB('DELETE', `/refunds/${refundId}`, admin);
-    expect(delRefund.status).toBe(200);
-    expect(delRefund.body.deleted).toBe(true);
+    expect(delRefund.status).toBe(409); // approved refund is undeletable
   });
 
   it('(d) receipt on a live order -> 409; after the order is cancelled -> 200', async () => {
@@ -2575,6 +2578,11 @@ beforeAll(async () => {
     if (reqMsg.method === 'POST' && url === '/storage/v1/object/list/photos') {
       resMsg.writeHead(200, { 'Content-Type': 'application/json' });
       resMsg.end(JSON.stringify([]));
+      return;
+    }
+    if (reqMsg.method === 'GET' && url.startsWith('/storage/v1/object/public/photos/receipt/')) {
+      resMsg.writeHead(200, { 'Content-Type': 'image/jpeg' });
+      resMsg.end(Buffer.from(url)); // unique bytes per photo (hash dedup)
       return;
     }
     if (reqMsg.method === 'GET' && url === '/storage/v1/bucket/photos') {

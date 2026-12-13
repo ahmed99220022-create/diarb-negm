@@ -414,7 +414,7 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
     expect([200, 201, 400]).toContain(ex.status);
   });
 
-  it('cancel after the order is with the courier: no money refund (rule order_dispatched_none)', async () => {
+  it('cancel after the order is with the courier: blocked (finance #16), no refund row', async () => {
     const { restaurant, meal } = await seedFixtures();
     const c = await freshCustomer();
     const vToken = await loginAs('01000000001');
@@ -439,12 +439,10 @@ describe('W1 1.13 cancel after shipping/delivery', () => {
     const pk = await req('PATCH', `/deliveries/${d.id}/status`, courier.token, { status: 'picked_up' });
     expect(pk.status).toBe(200);
     const cancel = await req('POST', `/orders/${order.id}/cancel`, c.token, { reason: 'after dispatch' });
-    expect([200, 201]).toContain(cancel.status);
+    expect(cancel.status).toBe(400);
     const refunds = await get('/refunds/mine', c.token);
     const mine = (refunds.body as any[]).find((x) => x.orderId === order.id);
-    expect(mine).toBeTruthy();
-    expect(Number(mine.amount)).toBe(0);
-    expect(mine.rule).toBe('order_dispatched_none');
+    expect(mine).toBeFalsy();
     const back = await req('PATCH', `/vendors/${restaurant.id}/prep`, vToken, { prepMinutes: 30, pickupWindowMinutes: 30 });
     expect([200, 201]).toContain(back.status);
   });

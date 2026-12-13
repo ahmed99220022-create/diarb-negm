@@ -330,11 +330,11 @@ describe('Vendor dues payment — owner wallet + vendor account + receipt photo 
     const b = await makeCommissionVendor(100);
     expect(b.owed).toBeCloseTo(10, 2);
     const first = await req('POST', `/subscriptions/vendor/${a.id}/submit-commission-receipt`, a.ownerToken, {
-      method: 'instapay', amount: 10, receiptNumber: 'VDUP-1',
+      method: 'instapay', amount: 10, receiptNumber: 'VDUP123456',
     });
     expect([200, 201]).toContain(first.status);
     const dup = await req('POST', `/subscriptions/vendor/${b.id}/submit-commission-receipt`, b.ownerToken, {
-      method: 'instapay', amount: 10, receiptNumber: 'VDUP-1',
+      method: 'instapay', amount: 10, receiptNumber: 'VDUP123456',
     });
     expect(dup.status).toBe(409);
     expect(String((dup.body as any)?.error ?? '')).toBe('DUPLICATE_RECEIPT_NUMBER');

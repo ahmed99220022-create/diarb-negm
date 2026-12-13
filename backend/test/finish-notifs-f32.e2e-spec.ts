@@ -313,7 +313,7 @@ describe('Finish-line — notifications audit', () => {
     const hold = await req('POST', `/refunds/${reqId}/cash-hold`, vTok);
     expect([200, 201]).toContain(hold.status);
     const proof = await req('POST', `/refunds/${reqId}/cash-proof`, vTok, {
-      proofImageUrl: 'https://example.supabase.co/storage/v1/object/public/photos/receipt/test-user/nf-cash.jpg',
+      proofImageUrl: `https://example.supabase.co/storage/v1/object/public/photos/receipt/${JSON.parse(Buffer.from(vTok.split('.')[1], 'base64url').toString()).sub}/nf-cash.jpg`,
     });
     expect([200, 201]).toContain(proof.status);
     const settle = await req('POST', `/refunds/${reqId}/approve-cash`, admin);
@@ -401,7 +401,7 @@ describe('Finish-line — notifications audit', () => {
     expect(roles.status).toBe(200);
     const roleList = (roles.body as any[]).length ? (roles.body as any[]) : ((roles.body as any).roles ?? []);
     expect(roleList.length).toBeGreaterThan(0);
-    const roleId = roleList[0].id as string;
+    const roleId = (roleList.find((r: any) => !['customer', 'vendor', 'courier', 'admin'].includes(r.name)) ?? roleList[0]).id as string; // base roles are refused by assignRole (Team L)
     const grant = await req('POST', `/admin/users/${fresh.id}/assign-role`, admin, { customRoleId: roleId });
     expect([200, 201]).toContain(grant.status);
     expect(findNote(await bell(fresh.token), 'customRoleId', roleId, 'تم منحك دورًا وظيفيًا')).toBeTruthy();

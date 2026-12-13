@@ -232,7 +232,7 @@ describe('GRACE-2 — daily job honours the grace + the 0-EGP rule (live, fail D
     }
   });
 
-  it('grace 0: the 300-EGP probe suspends (day >= 1 is past 0) but the 0-EGP probe stays active', async () => {
+  it('grace 0: a probe started TODAY does not suspend same-day (finance #26 grace from obligation start); 0-EGP never does', async () => {
     const probeId = await makeProbeVendor(adminFail, userIdOf((await freshCustomer(FAIL_BASE)).token), 'صفر-مهلة', 300, FAIL_BASE);
     let suspendedIds: string[] = [];
     try {
@@ -241,8 +241,8 @@ describe('GRACE-2 — daily job honours the grace + the 0-EGP rule (live, fail D
       const day = Number(String(report.date).slice(8));
       expect(day).toBeGreaterThanOrEqual(1);
       suspendedIds = (report.suspended as any[]).map((s: any) => s.vendorId);
-      expect(suspendedIds.includes(probeId)).toBe(true);
-      expect((await vendorState(adminFail, probeId, FAIL_BASE)).status).toBe('suspended');
+      expect(suspendedIds.includes(probeId)).toBe(false);
+      expect((await vendorState(adminFail, probeId, FAIL_BASE)).status).toBe('approved');
       expect(suspendedIds.includes(zeroVendorId)).toBe(false);
       expect((await vendorState(adminFail, zeroVendorId, FAIL_BASE)).status).toBe('approved');
     } finally {

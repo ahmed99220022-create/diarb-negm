@@ -1,12 +1,12 @@
 # Route inventory (generated — do not edit by hand)
 
-Total routes: **490** across 62 controllers. With permission metadata: 329. Typed @Body DTO: 136; inline @Body type: 53.
+Total routes: **489** across 62 controllers. With permission metadata: 330. Typed @Body DTO: 136; inline @Body type: 53.
 
 ## By method
 
 | method | routes |
 |---|---|
-| POST | 192 |
+| POST | 191 |
 | GET | 190 |
 | PATCH | 57 |
 | DELETE | 50 |
@@ -16,13 +16,13 @@ Total routes: **490** across 62 controllers. With permission metadata: 329. Type
 
 | domain | routes |
 |---|---|
-| commerce | 115 |
+| commerce | 116 |
 | people | 97 |
 | ops | 67 |
 | admin | 40 |
 | finance | 36 |
 | catalog | 29 |
-| auth | 17 |
+| auth | 15 |
 | jobs | 14 |
 | whatsapp | 8 |
 | recurring | 7 |
@@ -45,8 +45,8 @@ Total routes: **490** across 62 controllers. With permission metadata: 329. Type
 
 | auth | routes |
 |---|---|
-| required | 438 |
-| public | 38 |
+| required | 439 |
+| public | 36 |
 | optional | 14 |
 
 ## Duplicate method+path (param names normalised)

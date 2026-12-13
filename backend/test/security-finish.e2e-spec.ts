@@ -640,12 +640,10 @@ describe('security-finish: audit-log coverage of payment events', () => {
 });
 
 describe('security-finish: rate limits + input handling + secrets', () => {
-  it('OTP request is rate-limited: a second request within 60 s is 429', async () => {
+  it('login-OTP pair removed (Team L): /auth/otp/request is 404', async () => {
     const phone = freshPhone();
     const first = await req('POST', '/auth/otp/request', undefined, { phone });
-    expect([200, 201]).toContain(first.status);
-    const second = await req('POST', '/auth/otp/request', undefined, { phone });
-    expect(second.status).toBe(429);
+    expect(first.status).toBe(404);
   });
 
   it('activation-code resend is rate-limited: immediate resend is 429', async () => {

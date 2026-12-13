@@ -87,7 +87,7 @@ async function vendorWithRefund(owner: string, tag: string, price: number) {
   expect(Number(o.body.total)).toBe(price);
   const rc = await req('POST', `/orders/${o.body.id}/receipt`, buyer.token, {
     method: 'vodafone_cash',
-    receiptNumber: `T12R1-${tag}-${Date.now()}`, amount: price,
+    receiptNumber: `T12R1${String(tag).replace(/[^A-Za-z0-9]/g, '')}${Date.now()}`, amount: price,
   });
   expect([200, 201]).toContain(rc.status);
   const conf = await req('POST', `/orders/${o.body.id}/confirm-payment`, vu.token);

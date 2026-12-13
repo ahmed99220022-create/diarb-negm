@@ -4706,8 +4706,9 @@ export class CommerceService {
       throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
     }
     // Finance audit #16: customer cannot cancel once the courier has
+    // (open-request pre-purchase exempt — purchaseAmount guard above)
     // the goods (on_way/with_courier) — goods + full refund + stock.
-    if (!opts.autoApprove && o.userId === user.id
+    if (!opts.autoApprove && o.userId === user.id && !o.isOpenRequest
       && ['with_courier', 'on_way'].includes(o.status)) {
       throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
     }
