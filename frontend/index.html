@@ -9399,10 +9399,25 @@ function sendReminder(id){
 }function confirmCash(id){
   if(guardPerm('subs','a','اعتماد مدفوعات الاشتراكات (تأكيد الدفع الكاش)')) return;
   var b = bizOf(id); var s = S.subs[id];
+  if(!b || !s){ toast('ماقدرناش نلاقي النشاط ده — حدّث الصفحة وحاول تاني. الدفع ماتسجلش مدفوع.', true); return; }
   /* نشاط خادم: التأكيد على الخادم (mark-cash-paid) وبعدين إعادة تحميل حالة النشاط
-     على طول — التغيير المحلي وحده كان يتبخر عند إعادة التحميل ولا يرفع حظر الطلب */
-  var srvSub = (typeof W4 !== 'undefined' && W4.subsByVendor) ? W4.subsByVendor[id] : null;
-  if(b && b.uuid && srvSub && srvSub.id && typeof getToken === 'function' && getToken()){
+     على طول — التغيير المحلي وحده كان يتبخر عند إعادة التحميل ولا يرفع حظر الطلب.
+     علامة الخادم: uuid النشاط، أو اشتراك خادمي معروف (serverSub)، أو مبلغ
+     منسوخ من الخادم (fromServer). نشاط الخادم عمره ما يقع في الاحتياطي
+     المحلي تحت: لو الاشتراك لسه ماتحمّلش أو مفيش توكن، مفيش حاجة تتعلّق
+     في قائمة الانتظار (مفيش معرّف اشتراك / العملية مش هتتبعت بحساب) —
+     نرفض صراحة والحالة تفضل زي ما هي، عمرها ما تظهر «مدفوع» محليًا. */
+  var srvSub = ((typeof W4 !== 'undefined' && W4.subsByVendor) ? W4.subsByVendor[id] : null) || s.serverSub || null;
+  var isServerVendor = !!(b.uuid || s.serverSub || s.fromServer);
+  if(isServerVendor){
+    if(!srvSub || !srvSub.id){
+      toast('لسه ماوصلناش اشتراك «'+b.name+'» من المنصة — حدّث الصفحة وحاول تاني. الدفع ماتسجلش مدفوع.', true);
+      return;
+    }
+    if(typeof getToken !== 'function' || !getToken()){
+      toast('لازم تسجل دخولك الأول عشان تأكد دفع كاش لنشاط على المنصة — الدفع ماتسجلش مدفوع.', true);
+      return;
+    }
     apiPost('/subscriptions/' + srvSub.id + '/mark-cash-paid', {idempotencyKey: dnIdemKey('cashpaid-' + srvSub.id, [srvSub.id, 1, new Date().toISOString().slice(0, 7)].join('|'))}).then(function(){ dnIdemClear('cashpaid-' + srvSub.id);
       return refreshServerVendors();
     }).then(function(){ return (typeof w4SyncSubs === 'function') ? w4SyncSubs() : null; }).then(function(){
@@ -9413,9 +9428,21 @@ function sendReminder(id){
       addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» — الحالة الآن: مدفوع، والحساب نشط.');
       render();
       toast('تم تأكيد الدفع الكاش لـ«'+b.name+'» — الحالة: مدفوع، وزال حظر الطلب على طول.');
-    }).catch(function(err){ toast(srvErrMsg(err, 'ماقدرناش نأكد الدفع الكاش — حاول مرة أخرى.'), true); });
+    }).catch(function(err){
+      /* أوفلاين والعملية اتعلّقت في قائمة الانتظار (mark-cash-paid
+         مسموح بيها ومفتاحها محفوظ): دي حالة معلّقة مش مدفوع — الحالة
+         المحلية مابتتلمسش، والرسم يعيد عرضها زي ما هي لحد ما الخادم
+         يأكد عند رجوع الاتصال. */
+      if(err && err.queued){
+        toast('الاتصال مقطوع — تأكيد الكاش لـ«'+b.name+'» اتحفظ وهيتبعت لوحده أول ما الاتصال يرجع. الحالة لسه مش مدفوع لحد ما المنصة تأكد الاستلام.', true);
+        try{ render(); }catch(e){}
+        return;
+      }
+      toast(srvErrMsg(err, 'ماقدرناش نأكد الدفع الكاش — حاول مرة أخرى.'), true);
+    });
     return;
   }
+  /* نشاط محلي بس (بذرة/تجريبي، بلا أي علامة خادم): الاحتياطي المحلي. */
   s.status='paid'; s.graceExtra=0; b.active=true;
   addLog('أكّد المالك دفعًا نقديًا (كاش) من «'+b.name+'» بقيمة '+egp(S.tiers[b.cat])+' — الحالة الآن: مدفوع، والحساب نشط.');
   saveState(); render();
