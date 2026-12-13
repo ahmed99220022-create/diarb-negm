@@ -118,7 +118,7 @@ Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 21 t
   ops alternate to admin reset/disable), member email/phone
   rewrite, manual activation, hosting payment/switch, seed-demo.
   Sid-less (impersonation/legacy) actors fail closed on all of
-  them. Session-cap policy unchanged.
+  them. (Cap policy: see integrated note below — unset by default.)
 - **Refresh races:** grace (leeway) redemptions capped at 3 per token
   (atomic counter) — one token could fork unlimited parallel live
   branches inside 15 s. Web client serializes refresh across tabs
@@ -178,3 +178,32 @@ chained (Supabase offers a downloadable CA cert), set
 connection will fail closed. Live TLS handshake against the real
 pooler is NOT TESTED locally. No absolute-cap duration was set or
 changed by this team.
+
+## Integrated candidate (auth/integrated, local only)
+
+Merges `auth/cap-unset` (2157662) + `auth/stepup-coverage` (129a97e)
++ `auth/session-proof` (a09b293) onto track B 368a36b. No textual
+conflicts; overlapping files (`auth.module.ts`, `session-policy.ts`,
+this doc) auto-merged and were re-verified: **absolute cap remains
+UNSET by default for every role incl. admin** (opt-in env only).
+Verified locally: `tsc -p tsconfig.build.json` clean; targeted jest
+(all `src/auth/*.spec.ts` + agree-race + r4-massassign +
+reset-atomicity) 14 suites / 197 tests pass. Not pushed/deployed.
+
+Remaining auth gaps (not fixed here):
+- **Offline logout:** local state clears, but server revoke is
+  fire-and-forget (`retries: 0`, no persisted pending-revoke queue)
+  and JS cannot clear the HttpOnly refresh cookie — if the logout
+  POST never lands, the next boot's unconditional refresh can
+  resurrect the session. Fix needs a persisted pending-logout flag
+  checked before boot refresh + retry of the revoke.
+- **Impersonation refresh:** by design none — sid-less 10-min access
+  only, tier-1 fail-closed, audited; owner must re-impersonate after
+  expiry, and a leaked impersonation token cannot be individually
+  revoked before expiry (only employee tokenVersion bump kills it).
+- **Device/session cap:** none — `createSession` imposes no per-user
+  active-session limit or oldest-session eviction (new-device
+  notification + manual revoke only); needs a product decision on
+  the cap value per role before implementing.
+- Also carried over: shared (DB/Redis) login-lockout counter is a
+  pre-multi-instance follow-up; live DB TLS handshake NOT TESTED.
