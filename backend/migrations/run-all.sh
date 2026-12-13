@@ -9,6 +9,16 @@
 # silently skipping — applied migrations are immutable; write a new
 # file. Exits non-zero on the first failure (ON_ERROR_STOP=1).
 #
+# GATED file (never run here): manual/remove-estate-listing-fee.sql
+# physically drops the 6 estate-fee columns + 2 config keys —
+# irreversible, and NOT approved as part of a general migration run.
+# Chain step 11 is archive-estate-listing-fee.sql instead (copies the
+# data to RLS archive tables, drops nothing). The drop runs only via
+# manual/run-gated-estate-drop.sh with Ahmed's separate explicit
+# approval. This runner only REPORTS its registry state (and
+# checksum-verifies it if a previous era already applied it).
+# Before any production run: checksum-precheck.sh (read-only).
+#
 # CONVERGENT files (below) run on EVERY invocation regardless of the
 # tracking table: ultimate-db-hardening.sql adds FK/CHECK constraints
 # that a synchronize boot drops (they are not in entity metadata —
@@ -45,7 +55,7 @@ FILES=(
   r3-new-tables-rls.sql
   r4-delivery-fee-matrix-rls.sql
   three-changes-booking-capacity.sql
-  remove-estate-listing-fee.sql
+  archive-estate-listing-fee.sql
   cars-subtypes.sql
   pay-first-first-listing-allowed.sql
   commission-statements.sql
@@ -113,4 +123,18 @@ for f in "${CONVERGENT[@]}"; do
   q "INSERT INTO schema_migrations (name, checksum) VALUES ('$f', '$sum') ON CONFLICT (name) DO UPDATE SET checksum = EXCLUDED.checksum, applied_at = now();" || exit 1
   echo "OK $f (convergent)"
 done
+# Gated irreversible file: report only, never execute (see header).
+# If a previous era already applied it (recorded in the registry),
+# its checksum must still match the byte-identical manual/ copy.
+gated="remove-estate-listing-fee.sql"
+gated_recorded="$(q "SELECT COALESCE(checksum, '') FROM schema_migrations WHERE name = '$gated';")"
+gated_applied="$(q "SELECT count(*) FROM schema_migrations WHERE name = '$gated';")"
+if [ "$gated_applied" = "0" ]; then
+  echo "GATED $gated NOT applied — physical estate-fee drop skipped by design (manual/run-gated-estate-drop.sh, separate explicit approval only)."
+elif [ -n "$gated_recorded" ] && [ "$gated_recorded" != "$(checksum "$DIR/manual/$gated")" ]; then
+  echo "FAILED $gated — recorded checksum does not match manual/$gated. Applied migrations are immutable." >&2
+  exit 1
+else
+  echo "GATED $gated already applied in a previous era (checksum verified); nothing to do."
+fi
 echo "MIGRATIONS DONE: ${#FILES[@]} files in chain + ${#CONVERGENT[@]} convergent, all applied or already applied."
