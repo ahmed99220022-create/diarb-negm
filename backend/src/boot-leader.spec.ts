@@ -149,7 +149,7 @@ describe('D2 boot leader gate', () => {
   it('lock config: remote DATABASE_URL gets SSL, loopback/discrete do not', () => {
     expect(bootLockClientConfig({
       DATABASE_URL: 'postgres://u:p@db.example.com:5432/app',
-    }).ssl).toEqual({ rejectUnauthorized: false });
+    }).ssl).toEqual({ rejectUnauthorized: true });
     expect(bootLockClientConfig({
       DATABASE_URL: 'postgres://u:p@localhost:5432/app',
     }).ssl).toBeUndefined();

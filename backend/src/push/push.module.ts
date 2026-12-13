@@ -38,11 +38,12 @@ import { Repository, DataSource, In } from 'typeorm';
 import { IsString, IsOptional, IsUrl, IsObject, ValidateNested, MinLength, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import * as webpush from 'web-push';
-import { PushSubscription, User } from '../entities';
+import { PushSubscription, User, AuthSession } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { createHash } from 'crypto';
 import { eventBusFromEnv, type EventBus } from '../scale/pubsub';
+import { sessionPolicyExpired } from '../auth/session-policy';
 import { sharedQueue, type JobQueue } from '../scale/queue';
 
 /** DI token for the push sender so unit tests can substitute a fake
@@ -256,20 +257,32 @@ export const REALTIME_REVALIDATE_MS = 15_000;
  *  rather than serving a possibly-revoked session indefinitely. */
 export const REALTIME_REVALIDATE_MAX_FAILURES = 3;
 export const REALTIME_REVOKE_KIND = '__revoke';
+/** Per-device revoke on the bus: tag carries the revoked sid. */
+export const REALTIME_REVOKE_SESSION_KIND = '__revoke-session';
 
 export interface RealtimeBinding {
   userId: string;
   tokenVersions: ReadonlyArray<number | null>;
+  /** Auth session ids bound at connect (continuous sessions);
+   *  null = unbound (impersonation / internal test stream). */
+  sids: ReadonlyArray<string | null>;
+  /** Impersonating owner ids for sid=null impersonation streams;
+   *  null = not an impersonation stream. */
+  impBys?: ReadonlyArray<string | null>;
 }
 /** Map of userId -> which of its streams are no longer authorised:
  *  'all' (gone / suspended / forced password change), or the set
  *  of stale tokenVersions only — a fresh stream bound to the
  *  current version must survive a sweep that kills an old one.
- *  Injectable for tests / future session registries (e.g.
- *  per-device session revoke, which does not bump tokenVersion,
- *  can be folded in here at auth-merge time). */
+ *  Injectable for tests. Auth integration (2026-12-14): per-device
+ *  session revoke does not bump tokenVersion, so the checker also
+ *  returns invalid sids — only streams bound to a revoked/expired
+ *  auth_sessions row close; the user's other devices survive. */
 export type RealtimeInvalidStreams = ReadonlyMap<
-  string, 'all' | ReadonlySet<number | null>
+  string,
+  | 'all'
+  | ReadonlySet<number | null>
+  | { tokenVersions?: ReadonlySet<number | null>; sids?: ReadonlySet<string>; impersonators?: ReadonlySet<string> }
 >;
 export type RealtimeValidityChecker = (
   bindings: ReadonlyArray<RealtimeBinding>,
@@ -280,6 +293,13 @@ interface StreamEntry {
   /** tokenVersion verified by JwtAuthGuard at connect; null for
    *  unbound internal/test streams (status still rechecked). */
   tokenVersion: number | null;
+  /** auth_sessions id verified by JwtAuthGuard at connect. */
+  sid: string | null;
+  /** Impersonation streams only: owner id from the imp claim and
+   *  the JWT expiry — no registry session exists to revalidate,
+   *  so the sweep bounds the stream by both. */
+  impBy: string | null;
+  expiresAtMs: number | null;
   /** Completes the merged observable (signal + heartbeat), so a
    *  closed stream actually closes its socket. Completing subj
    *  alone left the heartbeat interval running forever: the cap
@@ -317,6 +337,12 @@ export class RealtimeService {
         this.closeLocal(e.userId, typeof e.tag === 'string' && e.tag ? e.tag : 'revoked');
         return;
       }
+      if (e.kind === REALTIME_REVOKE_SESSION_KIND) {
+        if (typeof e.tag === 'string' && e.tag) {
+          this.closeLocal(e.userId, 'revoked', { sids: new Set([e.tag]) });
+        }
+        return;
+      }
       this.deliverLocal(e.userId, { kind: e.kind, tag: e.tag ?? null, at: e.at });
     }).catch(() => undefined);
   }
@@ -330,30 +356,90 @@ export class RealtimeService {
   private async checkAgainstDb(
     bindings: ReadonlyArray<RealtimeBinding>,
   ): Promise<RealtimeInvalidStreams> {
-    const ids = bindings.map((b) => b.userId);
+    const ids = [...new Set([...bindings.map((b) => b.userId),
+      ...bindings.flatMap((b) => (b.impBys ?? [])
+        .filter((x): x is string => !!x))])];
     const byId = new Map<string, User>();
     // Chunked: one query per 500 connected users per sweep, never
     // one query per stream and never an unbounded IN list.
     for (let i = 0; i < ids.length; i += 500) {
       const rows = await this.ds!.getRepository(User).find({
         where: { id: In(ids.slice(i, i + 500)) },
-        select: { id: true, status: true, tokenVersion: true, mustChangePassword: true },
+        select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true },
       });
       for (const r of rows) byId.set(r.id, r);
     }
-    const invalid = new Map<string, 'all' | Set<number | null>>();
+    // Per-device sessions: one batched query for every bound sid.
+    // A sid whose row is gone / another user's / revoked / expired
+    // is invalid even though tokenVersion never moved (device
+    // logout, user/admin per-device revoke). Pre-migration DB
+    // (no auth_sessions table): skip sid checks — status +
+    // tokenVersion above still apply, and the guard cannot mint
+    // sid tokens there anyway.
+    const boundSids = [...new Set(bindings.flatMap(
+      (b) => b.sids.filter((s): s is string => !!s)))];
+    const sessById = new Map<string, AuthSession>();
+    let sessionsTableMissing = false;
+    for (let i = 0; i < boundSids.length; i += 500) {
+      try {
+        const rows = await this.ds!.getRepository(AuthSession).find({
+          where: { id: In(boundSids.slice(i, i + 500)) },
+          select: { id: true, userId: true, revokedAt: true, expiresAt: true, createdAt: true, lastUsedAt: true },
+        });
+        for (const r of rows) sessById.set(r.id, r);
+      } catch (e) {
+        if ((e as { code?: string })?.code === '42P01'
+          || /auth_sessions/.test((e as Error)?.message ?? '')) {
+          sessionsTableMissing = true;
+          break;
+        }
+        throw e;
+      }
+    }
+    const now = Date.now();
+    const invalid = new Map<string,
+      'all' | { tokenVersions?: Set<number | null>; sids?: Set<string>; impersonators?: Set<string> }>();
     for (const b of bindings) {
       const u = byId.get(b.userId);
       // Same gates JwtAuthGuard applies at connect (minus the
       // activation vouch, which cannot be lost while connected):
       // gone / non-active / forced password change => all streams;
-      // tokenVersion moved => only streams bound to a stale one.
+      // tokenVersion moved => only streams bound to a stale one;
+      // session revoked/expired => only streams bound to that sid.
       if (!u || u.status !== 'active' || u.mustChangePassword) {
         invalid.set(b.userId, 'all');
-      } else {
-        const stale = new Set(b.tokenVersions.filter(
-          (tv) => tv !== null && tv !== (u.tokenVersion ?? 0)));
-        if (stale.size) invalid.set(b.userId, stale);
+        continue;
+      }
+      const stale = new Set(b.tokenVersions.filter(
+        (tv) => tv !== null && tv !== (u.tokenVersion ?? 0)));
+      const deadSids = new Set<string>();
+      if (!sessionsTableMissing) {
+        for (const sid of b.sids) {
+          if (!sid) continue;
+          const s = sessById.get(sid);
+          // Same expiry rule as JwtAuthGuard: policy, not the raw
+          // stored column — legacy rows past expiresAt stay live
+          // while idle+cap are unset (c2dd802); an opt-in idle/cap
+          // closes the stream even on the sentinel column.
+          if (!s || s.userId !== b.userId || s.revokedAt
+            || sessionPolicyExpired(u.role, s, now)) deadSids.add(sid);
+        }
+      }
+      // Impersonation streams: the impersonating owner must still
+      // exist and be active, else only those imp streams close
+      // (the employee's own sid streams are untouched).
+      const deadImps = new Set<string>();
+      for (const impBy of b.impBys ?? []) {
+        if (!impBy) continue;
+        const owner = byId.get(impBy);
+        if (!owner || owner.status !== 'active') deadImps.add(impBy);
+      }
+      if (stale.size || deadSids.size || deadImps.size) {
+        invalid.set(b.userId, {
+          ...(stale.size ? { tokenVersions: stale } : {}),
+          ...(deadSids.size ? { sids: deadSids } : {}),
+          ...(deadImps.size ? { impersonators: deadImps } : {}),
+        });
       }
     }
     return invalid;
@@ -363,18 +449,36 @@ export class RealtimeService {
     return [...this.streams.entries()].map(([userId, set]) => ({
       userId,
       tokenVersions: [...set].map((e) => e.tokenVersion),
+      sids: [...set].map((e) => e.sid),
+      impBys: [...set].map((e) => e.impBy),
     }));
   }
 
   /** One revalidation sweep; returns how many streams closed.
    *  Safe to call directly (tests, future triggered recheck). */
   async revalidateNow(): Promise<number> {
-    if (!this.checker || this.sweeping || this.streams.size === 0) return 0;
+    if (this.sweeping || this.streams.size === 0) return 0;
+    // Token-expiry bound (impersonation streams): no DB needed,
+    // applies even if the checker is unavailable.
+    let expiredClosed = 0;
+    const nowMs = Date.now();
+    for (const [userId, set] of [...this.streams.entries()]) {
+      const dead = [...set].filter(
+        (e) => e.expiresAtMs !== null && e.expiresAtMs <= nowMs);
+      for (const entry of dead) set.delete(entry);
+      if (set.size === 0) this.streams.delete(userId);
+      for (const entry of dead) {
+        try { entry.close('revoked', 'token-expired'); } catch { /* */ }
+        expiredClosed++;
+      }
+    }
+    if (expiredClosed) this.syncSweepTimer();
+    if (!this.checker || this.streams.size === 0) return expiredClosed;
     this.sweeping = true;
     try {
       const invalid = await this.checker(this.bindings());
       this.sweepFailures = 0;
-      let closed = 0;
+      let closed = expiredClosed;
       for (const [userId, which] of invalid) {
         closed += this.closeLocal(userId, 'revoked', which);
       }
@@ -387,7 +491,7 @@ export class RealtimeService {
       // token may still be valid, so the tab reconnects with
       // backoff and the guard decides (401 => dead token).
       this.sweepFailures = 0;
-      let closed = 0;
+      let closed = expiredClosed;
       for (const userId of [...this.streams.keys()]) {
         closed += this.closeLocal(userId, 'revalidate-failed');
       }
@@ -411,7 +515,8 @@ export class RealtimeService {
   }
 
   private deliverLocal(userId: string, event: RealtimeEvent): number {
-    if (event.kind === REALTIME_REVOKE_KIND) return 0;
+    if (event.kind === REALTIME_REVOKE_KIND
+      || event.kind === REALTIME_REVOKE_SESSION_KIND) return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
     const msg: MessageEvent = { type: 'dn', data: event };
@@ -434,12 +539,19 @@ export class RealtimeService {
 
   private closeLocal(
     userId: string, reason: string,
-    which: 'all' | ReadonlySet<number | null> = 'all',
+    which: 'all' | ReadonlySet<number | null>
+      | { tokenVersions?: ReadonlySet<number | null>; sids?: ReadonlySet<string>; impersonators?: ReadonlySet<string> } = 'all',
   ): number {
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
-    const entries = [...set].filter(
-      (e) => which === 'all' || which.has(e.tokenVersion));
+    const entries = [...set].filter((e) => {
+      if (which === 'all') return true;
+      if (which instanceof Set) return which.has(e.tokenVersion);
+      const w = which as { tokenVersions?: ReadonlySet<number | null>; sids?: ReadonlySet<string>; impersonators?: ReadonlySet<string> };
+      return (!!w.tokenVersions?.has(e.tokenVersion))
+        || (!!e.sid && !!w.sids?.has(e.sid))
+        || (!!e.impBy && !!w.impersonators?.has(e.impBy));
+    });
     // Remove first: an emit racing the close finds no stream.
     for (const entry of entries) set.delete(entry);
     if (set.size === 0) this.streams.delete(userId);
@@ -465,7 +577,22 @@ export class RealtimeService {
     return closed;
   }
 
-  stream(userId: string, opts: { tokenVersion?: number | null } = {}): Observable<MessageEvent> {
+  /** Immediately close only the streams bound to ONE auth session
+   *  (per-device logout / user or admin device revoke). The user's
+   *  other devices and every other user are untouched. Also told
+   *  to other replicas over the bus (tag = sid). Idempotent. */
+  closeSession(userId: string, sid: string, reason = 'revoked'): number {
+    if (!sid) return 0;
+    const closed = this.closeLocal(userId, reason, { sids: new Set([sid]) });
+    if (this.bus) {
+      void this.bus.publish({
+        userId, kind: REALTIME_REVOKE_SESSION_KIND, tag: sid, at: Date.now(),
+      }).catch(() => undefined);
+    }
+    return closed;
+  }
+
+  stream(userId: string, opts: { tokenVersion?: number | null; sid?: string | null; impBy?: string | null; expiresAtMs?: number | null } = {}): Observable<MessageEvent> {
     let set = this.streams.get(userId);
     if (!set) { set = new Set(); this.streams.set(userId, set); }
     if (set.size >= 5) {
@@ -480,6 +607,9 @@ export class RealtimeService {
     const entry: StreamEntry = {
       subj,
       tokenVersion: opts.tokenVersion ?? null,
+      sid: opts.sid ?? null,
+      impBy: opts.impBy ?? null,
+      expiresAtMs: opts.expiresAtMs ?? null,
       close: (terminal, reason) => {
         if (closed) return;
         closed = true;
@@ -735,10 +865,20 @@ export class PushController {
   @UseGuards(JwtAuthGuard)
   @Sse('events')
   events(@CurrentUser() user: AuthedUser): Observable<MessageEvent> {
-    // Bind the stream to the tokenVersion the guard just verified:
-    // logout/password-change/suspend move it (or the status), and
-    // the periodic revalidation then closes this open stream.
-    return this.realtime.stream(user.id, { tokenVersion: user.tv ?? 0 });
+    // Bind the stream to the tokenVersion AND auth session (sid)
+    // the guard just verified: global revoke moves the version,
+    // per-device revoke kills the sid row, suspend flips status —
+    // immediate close triggers plus the periodic revalidation
+    // then close this open stream. Reconnect re-runs the guard,
+    // so a revoked token/session can never resubscribe.
+    return this.realtime.stream(user.id, {
+      tokenVersion: user.tv ?? 0, sid: user.sid ?? null,
+      // Impersonation tokens have no registry session and cannot
+      // refresh: bound the stream by the JWT expiry and by the
+      // impersonating owner staying active (sweep-enforced).
+      impBy: user.imp ? (user.impBy ?? null) : null,
+      expiresAtMs: user.imp && user.exp ? user.exp * 1000 : null,
+    });
   }
 
   /** Public: the frontend needs the public key to subscribe, and the

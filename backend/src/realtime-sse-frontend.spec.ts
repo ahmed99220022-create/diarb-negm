@@ -34,6 +34,9 @@ describe('realtime SSE frontend', () => {
     expect(html).toContain("block.indexOf('event: revoked')");
     expect(html).toContain('if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; }');
   });
+  it('permissions-changed يعيد الاتصال (مش توكن ميت) عشان الصلاحيات تتقرأ من جديد', () => {
+    expect(html).toContain("block.indexOf('permissions-changed') >= 0");
+  });
   it('polling البطيء لسه موجود احتياطيًا', () => {
     expect(html).toContain('dnPollIntervalMs');
     expect(html).toContain('120000');

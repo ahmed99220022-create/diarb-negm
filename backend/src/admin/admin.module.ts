@@ -560,6 +560,9 @@ export class AdminService {
     u.customRoleId = role ? role.id : null;
     u.scopeVendorId = dto.scopeVendorId ?? null;
     const saved = await this.users.save(u);
+    // Role assign/revoke: force open streams to reconnect+resync
+    // under the new permission set (retryable, not dead-token).
+    try { this.realtime?.closeUser(userId, 'permissions-changed'); } catch { /* */ }
     await this.audit.save(this.audit.create({
       actorId: admin.id,
       action: role ? 'user.role_assigned' : 'user.role_revoked',
@@ -2364,8 +2367,10 @@ export class AdminService {
       await this.ds.query(
         `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = 'admin-revoke', "updatedAt" = now()
           WHERE id = $1 AND "userId" = $2 AND "revokedAt" IS NULL`, [sessionId, id]);
+      try { this.realtime?.closeSession(id, sessionId, 'admin-revoke'); } catch { /* */ }
     } else {
       await revokeAllUserSessions(this.ds, id, 'admin-revoke-all');
+      try { this.realtime?.closeUser(id, 'admin-revoke-all'); } catch { /* */ }
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'user.sessions_revoked', resourceType: 'user',

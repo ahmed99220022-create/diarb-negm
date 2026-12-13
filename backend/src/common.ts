@@ -31,6 +31,8 @@ export interface JwtPayload {
    *  موسومة وقصيرة العمر (30 دقيقة)، والحارس يمنعها من إجراءات
    *  الحساب الحساسة. impBy = معرّف المالك المنتحِل. */
   imp?: boolean; impBy?: string;
+  /** JWT expiry (seconds) — bounds impersonation SSE streams. */
+  exp?: number;
   /** Continuous sessions (2026-12-13): typ='access' + sid = the
    *  auth_sessions registry row, checked on every request. Tokens
    *  without sid (pre-policy 30-day/no-exp tokens) are rejected —

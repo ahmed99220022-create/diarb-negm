@@ -39,6 +39,7 @@
 //    shape is single-instance by construction.
 import { Client, type ClientConfig } from 'pg';
 import type { LockClient } from './scale/leader-lock';
+import { resolveDbSsl } from './db-config';
 
 export const BOOT_LEADER_LOCK_NAME = 'dn-boot:heals';
 
@@ -72,22 +73,20 @@ export function bootLeaderGateEnabled(
   return !(v === 'off' || v === 'false' || v === '0' || v === 'no');
 }
 
-/** SSL for a lock connection string: on (unverified, the existing
- *  pre-ORM posture in main.ts) for remote hosts, off for loopback
- *  or an explicit sslmode=disable. */
-function sslFor(url: string): { rejectUnauthorized: false } | undefined {
+/** SSL for a lock connection string: verified TLS for remote
+ *  hosts (resolveDbSsl — auth track: verification is never
+ *  disabled), off for loopback or explicit sslmode=disable. */
+function sslFor(
+  env: Record<string, string | undefined>, url: string,
+): { rejectUnauthorized: true; ca?: string } | undefined {
   try {
-    const u = new URL(url);
-    if (u.searchParams.get('sslmode') === 'disable') return undefined;
-    const host = u.hostname.toLowerCase();
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
-      return undefined;
-    }
+    if (new URL(url).searchParams.get('sslmode') === 'disable') return undefined;
   } catch {
     // Unparseable URL: let pg surface the error on connect; the
     // caller fails open.
+    return resolveDbSsl(env, url);
   }
-  return { rejectUnauthorized: false };
+  return resolveDbSsl(env, url);
 }
 
 /** Lock connection config, mirroring main.ts's pre-ORM raw-pg
@@ -100,14 +99,14 @@ export function bootLockClientConfig(
   if (dedicated) {
     return {
       connectionString: dedicated,
-      ssl: sslFor(dedicated),
+      ssl: sslFor(env, dedicated),
       connectionTimeoutMillis: 5000,
     };
   }
   if (env.DATABASE_URL) {
     return {
       connectionString: env.DATABASE_URL,
-      ssl: sslFor(env.DATABASE_URL),
+      ssl: sslFor(env, env.DATABASE_URL),
       connectionTimeoutMillis: 5000,
     };
   }

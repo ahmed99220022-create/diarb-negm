@@ -979,6 +979,11 @@ export class OpsService {
     if (dto.role !== undefined) m.role = dto.role;
     if (dto.status !== undefined) m.status = dto.status;
     const saved = await this.team.save(m);
+    // Permission/role/status change: force the member's open
+    // streams to reconnect+resync (retryable reason — the token
+    // stays valid as a plain customer) BEFORE the notify signal,
+    // so no vendor signal reaches the pre-change subscription.
+    try { this.realtime?.closeUser(m.userId, 'permissions-changed'); } catch { /* */ }
     const memberUser = await this.users.findOne({ where: { id: saved.userId } });
     await this.notify(m.userId, 'team', 'اتحدّثت صلاحياتك عند النشاط',
       `حدّث صاحب النشاط دورك/صلاحياتك في فريقه (الدور: ${roleAr(saved.role)}).`,
@@ -995,6 +1000,7 @@ export class OpsService {
     const m = await this.team.findOne({ where: { id: memberId, vendorId } });
     if (!m) throw new NotFoundException('عضو الفريق غير موجود');
     await this.team.remove(m);
+    try { this.realtime?.closeUser(m.userId, 'permissions-changed'); } catch { /* */ }
     // فكرة 2: إزالة مندوب شركة من فريق نشاطها تفك انتماءه كمان —
     // يرجع حرًا، ما يفضلش تابعًا لشركة شالته من فريقها.
     if (m.role === 'courier') {
@@ -2816,6 +2822,8 @@ export class OpsService {
         await this.users.save(linked);
       }
     }
+    // Employee record/permission change: force reconnect+resync.
+    try { this.realtime?.closeUser(e.userId, 'permissions-changed'); } catch { /* */ }
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.updated', details: { by: user.id, changes: dto, ...(roleCleared ? { roleCleared: true } : {}) },
     }));
@@ -2873,6 +2881,7 @@ export class OpsService {
       linked.scopeVendorId = null;
       await this.users.save(linked);
     }
+    try { this.realtime?.closeUser(e.userId, 'permissions-changed'); } catch { /* */ }
     await this.log(user.id, 'employee.deleted', 'employee', id, { userId: e.userId, jobTitle: e.jobTitle, roleCleared });
     return { deleted: true, employeeId: id, userId: e.userId, jobTitle: e.jobTitle, activityDeleted: activity.affected ?? 0, roleCleared };
   }

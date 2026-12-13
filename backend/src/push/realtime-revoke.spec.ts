@@ -104,8 +104,8 @@ describe('periodic revalidation against live auth state', () => {
     expect(a.revoked()).toHaveLength(1);
     expect(b.completed).toBe(false);
     expect(seen).toEqual([[
-      { userId: 'a', tokenVersions: [1] },
-      { userId: 'b', tokenVersions: [1] },
+      { userId: 'a', tokenVersions: [1], sids: [null], impBys: [null] },
+      { userId: 'b', tokenVersions: [1], sids: [null], impBys: [null] },
     ]]);
     expect(rt.emit('a', { kind: 'notification', at: 9 })).toBe(0);
     b.sub.unsubscribe();
@@ -245,6 +245,7 @@ describe('auth triggers close open streams immediately', () => {
       new JwtService({ secret: 'realtime-revoke-test-secret' }),
       { sendMail: jest.fn() } as never,
       undefined as never,
+      undefined as never, undefined as never, undefined as never,
       realtime as never,
     );
   }
@@ -262,6 +263,6 @@ describe('auth triggers close open streams immediately', () => {
     const users = stubRepo();
     const realtime = { closeUser: jest.fn(() => { throw new Error('boom'); }) };
     const svc = makeAuth(users, realtime);
-    await expect(svc.logout('u1')).resolves.toEqual({ loggedOut: true });
+    await expect(svc.logout('u1')).resolves.toEqual({ loggedOut: true, scope: 'all' });
   });
 });

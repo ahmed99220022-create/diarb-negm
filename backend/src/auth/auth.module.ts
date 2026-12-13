@@ -262,6 +262,12 @@ export class AuthService {
     try { this.realtime?.closeUser(userId, reason); } catch { /* */ }
   }
 
+  /** Per-device variant: close only that session's SSE streams;
+   *  the user's other devices stay connected. */
+  private closeRealtimeSession(userId: string, sid: string, reason: string): void {
+    try { this.realtime?.closeSession(userId, sid, reason); } catch { /* */ }
+  }
+
   /** Resolve the session binding for a user: employee record, owned
    *  vendors, courier record. A user with no linked records gets nulls
    *  (plain customer).
@@ -528,12 +534,20 @@ export class AuthService {
         if (exceptSessionId && r.id === exceptSessionId) continue;
         await this.sessions.update({ id: r.id, revokedAt: IsNull() },
           { revokedAt: now, revokeReason: reason });
+        // Per-device revoke does not move tokenVersion — close
+        // that session's open SSE streams explicitly (the sweep
+        // against auth_sessions is the backstop).
+        this.closeRealtimeSession(userId, r.id, reason);
       }
     }
   }
   async centralRevoke(userId: string, reason: string) {
     await this.revokeSessions(userId, reason);
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
+    // Global revoke (logout-all, refresh reuse, revoke-all):
+    // every open stream of the user closes now, incl. any
+    // unbound/impersonation stream the sid closes cannot reach.
+    this.closeRealtime(userId, reason);
   }
 
   private sessionView(r: AuthSession, currentSid?: string | null) {
@@ -565,6 +579,7 @@ export class AuthService {
       await this.sessions.update({ id: r.id, revokedAt: IsNull() },
         { revokedAt: new Date(), revokeReason: 'user-revoke' });
     }
+    this.closeRealtimeSession(userId, r.id, 'user-revoke');
     return { revoked: true, id: r.id };
   }
 
@@ -1603,6 +1618,7 @@ export class AuthService {
         { id: sid, userId, revokedAt: IsNull() },
         { revokedAt: new Date(), revokeReason: 'logout' });
     }
+    this.closeRealtimeSession(userId, sid, 'logout');
     return { loggedOut: true, scope: 'device' as const };
   }
 
@@ -1658,6 +1674,9 @@ export class AuthService {
     await this.refreshTokens.update(
       { sessionId: sess.id, usedAt: IsNull() },
       { usedAt: now, expiresAt: now });
+    if ((upd.affected ?? 0) === 1) {
+      this.closeRealtimeSession(sess.userId, sess.id, 'logout');
+    }
     return { loggedOut: true, revoked: (upd.affected ?? 0) === 1 };
   }
 

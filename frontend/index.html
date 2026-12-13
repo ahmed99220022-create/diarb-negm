@@ -47407,7 +47407,7 @@ function dnRtConnect(){
           var idx;
           while((idx = buf.indexOf('\n\n')) >= 0){
             var block = buf.slice(0, idx); buf = buf.slice(idx + 2);
-            if(block.indexOf('event: revoked') >= 0){ if(block.indexOf('revalidate-failed') >= 0) __dnRt.revokedRetry = true; else __dnRt.revoked = true; }
+            if(block.indexOf('event: revoked') >= 0){ if(block.indexOf('revalidate-failed') >= 0 || block.indexOf('permissions-changed') >= 0) __dnRt.revokedRetry = true; else __dnRt.revoked = true; } /* permissions-changed: reconnect+resync, token still valid as customer */
             else if(block.indexOf('event: evicted') >= 0) __dnRt.evicted = true;
             else if(block.indexOf('event: dn') >= 0 || block.indexOf('"kind":"notification"') >= 0) dnRtRefresh();
           }
