@@ -1258,7 +1258,12 @@ window.__DN_BUILD = DN_BUILD;
 var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
-function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
+function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){}
+  /* Team B: a fresh sign-in supersedes a pending offline logout, and
+     queued ops bound to this account resync now that it is back. */
+  try{ if(t && typeof dnPendingLogoutSupersedeCheck === 'function') dnPendingLogoutSupersedeCheck(t); }catch(e){}
+  try{ if(t && typeof dnOfflineQueueSync === 'function') dnOfflineQueueSync(); }catch(e){}
+}
 function clearToken(){ try{ localStorage.removeItem(TOKEN_KEY); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
 /* Team L (offline logout): الخروج لازم يمسح محليًا كل أثر للحساب حتى
    لو الشبكة مقطوعة وإبطال الخادم ما وصلش — التوكن، ومسودات الحساب
@@ -1363,9 +1368,20 @@ function apiAttempt(path, method, body, attempt, opts){
     if(e && e.status >= 500 && (method || 'GET') === 'GET' && window.__dnApiHadSuccess){
       try{ if(typeof dnShowStaleBanner === 'function') dnShowStaleBanner(); }catch(e2){}
     }
-    if(e && e.status) throw e;
+    /* Team B (offline queue): an allowlisted idempotent POST that got
+       no answer (or a 5xx) may or may not have landed — queue it with
+       its ORIGINAL idempotencyKey for resync on reconnect; the server
+       dedupes, so replay cannot duplicate a financial op. The caller
+       still sees the failure (err.queued marks the pending state). */
+    var __queued = false;
+    if((method || 'GET') === 'POST' && !opts.__dnQueueReplay && !opts.__dnNoQueue &&
+       (!e || !e.status || e.status >= 500) && typeof dnOfflineQueueEnqueue === 'function'){
+      try{ __queued = dnOfflineQueueEnqueue(path, body); }catch(e2){ __queued = false; }
+    }
+    if(e && e.status){ e.queued = __queued; throw e; }
     var nerr = new Error('ماقدرناش نتصل بالمنصة');
     nerr.isNetwork = true;
+    nerr.queued = __queued;
     throw nerr;
   });
 }
@@ -1463,12 +1479,55 @@ function dnSubmitLock(key){
   return false;
 }
 function dnSubmitUnlock(key){ try{ if(window.__dnSubmitLocks) window.__dnSubmitLocks[key] = false; }catch(e){} }
-/* R2-OBS-DOUBLE-SUBMIT — مفتاح idempotency لنية شراء واحدة: العميل
-   يولّد مفتاحًا لكل نية (scope + بصمة محتوى النية) ويعيد إرساله
-   كما هو عند النقر المزدوج أو إعادة المحاولة بعد فشل/انقطاع رد —
-   الخادم يرجّع الطلب الأصلي بدل إنشاء طلب ثانٍ. تغيّرت البصمة
-   (نية مختلفة فعلًا) = مفتاح جديد؛ والنجاح المؤكد يمسح المفتاح
-   (dnIdemClear) فطلب شرعي تالٍ بنفس المحتوى يبقى طلبًا جديدًا. */
+/* DN-OFFLINE-QUEUE-START */
+/* Team B — offline queue + persisted idempotency + pending logout.
+   Defects fixed (candidate ef30129):
+   1. dnIdemKey lived only in memory: reload/app-kill after the server
+      landed a financial op but the response was lost minted a NEW key
+      on manual retry -> duplicate order/payment. Keys now persist in
+      localStorage (fingerprint HASHED — it can contain phone/notes),
+      7-day expiry, cleared only on confirmed success.
+   2. No offline queue: a mutation attempted offline was lost with
+      only a toast. Now allowlisted idempotent POSTs (server dedupes
+      on body.idempotencyKey) queue persistently, show a pending
+      badge, and resync on reconnect/boot with the ORIGINAL key, so
+      replay can never duplicate a financial op. Anything without a
+      key or off the allowlist is NEVER queued (replay could
+      duplicate). Entries bind to the account (JWT sub) that created
+      them and are held — never sent — under another account/logout.
+   3. Offline logout: revoke was fire-and-forget; offline, the server
+      tokenVersion never bumped and a copied token stayed valid. The
+      JWT now carries a revocation nonce (`lo`); {sub, lo} persists
+      at logout (authorises revocation only, never API access — the
+      bearer token itself is still destroyed locally) and
+      POST /auth/logout-pending completes it on reconnect/boot. */
+var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1';
+var DN_OFFLINE_QUEUE_KEY = 'dn-offline-queue-v1';
+var DN_PENDING_LOGOUT_KEY = 'dn-pending-logout-v1';
+var DN_QUEUE_MAX = 20;
+var DN_QUEUE_MAX_BODY = 262144;
+var DN_QUEUE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+function dnIdemHash(s){
+  var h = 0x811c9dc5, str = String(s == null ? '' : s);
+  for(var i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = (h * 0x01000193) >>> 0; }
+  return h.toString(16) + ':' + str.length;
+}
+function dnIdemLoad(){
+  try{
+    var raw = localStorage.getItem(DN_IDEM_KEYS_KEY);
+    var obj = raw ? JSON.parse(raw) : {};
+    if(!obj || typeof obj !== 'object') return {};
+    var now = Date.now(), changed = false;
+    Object.keys(obj).forEach(function(k){
+      if(!obj[k] || !obj[k].key || now - (obj[k].at || 0) > DN_QUEUE_TTL_MS){ delete obj[k]; changed = true; }
+    });
+    if(changed) dnIdemSave(obj);
+    return obj;
+  }catch(e){ return {}; }
+}
+function dnIdemSave(obj){
+  try{ localStorage.setItem(DN_IDEM_KEYS_KEY, JSON.stringify(obj)); }catch(e){}
+}
 function dnNewIdemKey(){
   try{
     if(window.crypto && crypto.randomUUID) return 'idem-' + crypto.randomUUID();
@@ -1476,14 +1535,234 @@ function dnNewIdemKey(){
   return 'idem-' + Date.now().toString(36) + '-' + Math.floor(Math.random()*1e12).toString(36) + '-' + Math.floor(Math.random()*1e12).toString(36);
 }
 function dnIdemKey(scope, fingerprint){
-  window.__dnIdemKeys = window.__dnIdemKeys || {};
-  var cur = window.__dnIdemKeys[scope];
-  if(cur && cur.fp === fingerprint) return cur.key;
+  var keys = dnIdemLoad();
+  var h = dnIdemHash(fingerprint);
+  var cur = keys[scope];
+  if(cur && cur.h === h) return cur.key;
   var key = dnNewIdemKey();
-  window.__dnIdemKeys[scope] = {fp: fingerprint, key: key};
+  keys[scope] = {h: h, key: key, at: Date.now()};
+  var scopes = Object.keys(keys);
+  if(scopes.length > 50){
+    scopes.sort(function(a, b){ return (keys[a].at || 0) - (keys[b].at || 0); });
+    while(scopes.length > 50) delete keys[scopes.shift()];
+  }
+  dnIdemSave(keys);
   return key;
 }
-function dnIdemClear(scope){ try{ if(window.__dnIdemKeys) delete window.__dnIdemKeys[scope]; }catch(e){} }
+function dnIdemClear(scope){
+  try{ var keys = dnIdemLoad(); delete keys[scope]; dnIdemSave(keys); }catch(e){}
+}
+function dnIdemClearByKey(key){
+  try{
+    var keys = dnIdemLoad(), changed = false;
+    Object.keys(keys).forEach(function(s){ if(keys[s] && keys[s].key === key){ delete keys[s]; changed = true; } });
+    if(changed) dnIdemSave(keys);
+  }catch(e){}
+}
+function dnTokenClaims(t){
+  try{
+    var part = String(t || '').split('.')[1];
+    if(!part) return null;
+    var b64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    while(b64.length % 4) b64 += '=';
+    return JSON.parse(atob(b64));
+  }catch(e){ return null; }
+}
+/* Allowlist: ONLY endpoints whose server handler dedupes on
+   body.idempotencyKey (orders/open-request: unique (userId,key);
+   ads: unique key; subscription/commission/delivery-company
+   payments: priorIdempotentAudit). Adding a path here without that
+   server contract reintroduces duplicate financial ops on replay. */
+var DN_QUEUE_ALLOW = [
+  /^\/orders$/,
+  /^\/orders\/open-request$/,
+  /^\/ads$/,
+  /^\/subscriptions\/[^/]+\/mark-cash-paid$/,
+  /^\/subscriptions\/[^/]+\/record-payment$/,
+  /^\/subscriptions\/vendor\/[^/]+\/commission-cash-paid$/,
+  /^\/admin\/delivery-companies\/[^/]+\/payments$/
+];
+function dnQueueAllowlisted(path){
+  return DN_QUEUE_ALLOW.some(function(re){ return re.test(String(path || '')); });
+}
+function dnOfflineQueueLoad(){
+  try{
+    var raw = localStorage.getItem(DN_OFFLINE_QUEUE_KEY);
+    var arr = raw ? JSON.parse(raw) : [];
+    if(!Array.isArray(arr)) return [];
+    var now = Date.now();
+    return arr.filter(function(e){
+      return e && e.path && e.body && now - (e.createdAt || 0) <= DN_QUEUE_TTL_MS;
+    });
+  }catch(e){ return []; }
+}
+function dnOfflineQueueSave(arr){
+  try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(arr)); }catch(e){}
+  dnOfflineQueueRender(arr);
+}
+function dnOfflineQueuePending(){ return dnOfflineQueueLoad(); }
+function dnOfflineQueueEnqueue(path, body){
+  try{
+    if(!dnQueueAllowlisted(path)) return false;
+    if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey) return false;
+    var serialized = JSON.stringify(body);
+    if(serialized.length > DN_QUEUE_MAX_BODY) return false; /* e.g. Rx image: persisted idem key still protects manual retry */
+    var queue = dnOfflineQueueLoad();
+    var dupe = queue.some(function(e){
+      return e.path === path && e.body && e.body.idempotencyKey === body.idempotencyKey;
+    });
+    if(dupe) return true; /* already pending: manual retry must not double-queue */
+    if(queue.length >= DN_QUEUE_MAX) return false;
+    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+    queue.push({
+      id: 'q-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36),
+      path: path, body: JSON.parse(serialized),
+      sub: claims && claims.sub ? String(claims.sub) : null,
+      state: 'pending', attempts: 0, createdAt: Date.now(), nextRetryAt: 0, lastError: null
+    });
+    dnOfflineQueueSave(queue);
+    if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
+    return true;
+  }catch(e){ return false; }
+}
+function dnOfflineQueueDiscardAll(){
+  dnOfflineQueueSave([]);
+  if(typeof toast === 'function') toast('اتلغت العمليات المعلّقة ومش هتتبعت.');
+}
+var __dnQueueSyncPromise = null;
+function dnOfflineQueueSync(force){
+  if(__dnQueueSyncPromise) return __dnQueueSyncPromise;
+  var run = function(){
+    var queue = dnOfflineQueueLoad();
+    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+    var sub = claims && claims.sub ? String(claims.sub) : null;
+    var chain = Promise.resolve();
+    queue.slice().forEach(function(entry){
+      chain = chain.then(function(){
+        if(entry.state !== 'pending') return;
+        if(entry.sub !== sub) return; /* held for its own account */
+        if(!force && entry.nextRetryAt && entry.nextRetryAt > Date.now()) return;
+        entry.attempts = (entry.attempts || 0) + 1;
+        return apiAttempt(entry.path, 'POST', entry.body, 0,
+          {retries: 0, timeoutMs: 60000, __dnQueueReplay: true}).then(function(){
+          var q = dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; });
+          dnOfflineQueueSave(q);
+          dnIdemClearByKey(entry.body.idempotencyKey);
+          if(typeof toast === 'function') toast('رجع الاتصال — العملية المعلّقة اتبعتت واتأكدت.');
+        }, function(err){
+          var q = dnOfflineQueueLoad();
+          q.forEach(function(e){
+            if(e.id !== entry.id) return;
+            e.attempts = entry.attempts;
+            e.lastError = err && err.status ? String(err.status) : 'network';
+            if(err && err.status && err.status >= 400 && err.status < 500 &&
+               err.status !== 401 && err.status !== 408 && err.status !== 429){
+              e.state = 'failed'; /* definitive answer: never auto-retry */
+            } else {
+              e.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
+            }
+          });
+          dnOfflineQueueSave(q);
+        });
+      });
+    });
+    return chain.then(function(){ dnOfflineQueueRender(); });
+  };
+  __dnQueueSyncPromise = Promise.resolve().then(run).then(
+    function(v){ __dnQueueSyncPromise = null; return v; },
+    function(e){ __dnQueueSyncPromise = null; throw e; });
+  return __dnQueueSyncPromise;
+}
+function dnOfflineQueueRender(queue){
+  try{
+    if(typeof document === 'undefined' || !document.body) return;
+    queue = queue || dnOfflineQueueLoad();
+    var pending = queue.filter(function(e){ return e.state === 'pending'; }).length;
+    var failed = queue.filter(function(e){ return e.state === 'failed'; }).length;
+    var el = document.getElementById('dnOfflineQueueBadge');
+    if(!pending && !failed){ if(el) el.remove(); return; }
+    if(!el){
+      el = document.createElement('div');
+      el.id = 'dnOfflineQueueBadge';
+      el.setAttribute('role', 'status');
+      el.style.cssText = 'position:fixed;bottom:12px;inset-inline-start:12px;z-index:9999;background:#7a4d00;color:#fff;padding:8px 12px;border-radius:10px;font-size:.85rem;display:flex;gap:8px;align-items:center;max-width:90vw';
+      document.body.appendChild(el);
+    }
+    var msg = pending
+      ? 'عندك ' + pending + ' عملية معلّقة — هتتبعت لوحدها أول ما الاتصال يرجع.'
+      : 'فيه ' + failed + ' عملية معلّقة اترفضت من المنصة ومش هتتبعت تاني.';
+    el.innerHTML = '';
+    var span = document.createElement('span');
+    span.textContent = msg;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = 'إلغاء المعلّق';
+    btn.style.cssText = 'background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:2px 8px;cursor:pointer';
+    btn.onclick = function(){ dnOfflineQueueDiscardAll(); };
+    el.appendChild(span);
+    el.appendChild(btn);
+  }catch(e){}
+}
+/* ---- pending offline logout ---- */
+function dnPendingLogout(){
+  try{
+    var raw = localStorage.getItem(DN_PENDING_LOGOUT_KEY);
+    var p = raw ? JSON.parse(raw) : null;
+    return (p && p.sub && p.lo) ? p : null;
+  }catch(e){ return null; }
+}
+function dnClearPendingLogout(){
+  try{ localStorage.removeItem(DN_PENDING_LOGOUT_KEY); }catch(e){}
+}
+function dnBeginPendingLogout(tok){
+  var claims = dnTokenClaims(tok);
+  if(!claims || !claims.sub || !claims.lo) return false; /* legacy/imp token: nothing completable to persist */
+  try{
+    localStorage.setItem(DN_PENDING_LOGOUT_KEY,
+      JSON.stringify({sub: String(claims.sub), lo: String(claims.lo), at: Date.now()}));
+  }catch(e){ return false; }
+  return true;
+}
+function dnPendingLogoutSupersedeCheck(tok){
+  var pending = dnPendingLogout();
+  if(!pending) return;
+  var claims = dnTokenClaims(tok);
+  if(claims && claims.sub &&
+     (String(claims.sub) !== pending.sub || (claims.lo && String(claims.lo) !== pending.lo))){
+    dnClearPendingLogout(); /* newer sign-in superseded it server-side too */
+  }
+}
+var __dnPendingLogoutPromise = null;
+function dnAttemptPendingLogout(){
+  var pending = dnPendingLogout();
+  if(!pending) return Promise.resolve(true);
+  if(__dnPendingLogoutPromise) return __dnPendingLogoutPromise;
+  __dnPendingLogoutPromise = fetch(API_BASE + '/auth/logout-pending', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({userId: pending.sub, nonce: pending.lo})
+  }).then(function(res){
+    __dnPendingLogoutPromise = null;
+    if(res && res.ok){ dnClearPendingLogout(); return true; } /* settled: revoked or superseded */
+    return false; /* 5xx: keep standing, retry on next online/boot */
+  }).catch(function(){
+    __dnPendingLogoutPromise = null;
+    return false; /* still offline: flag stands */
+  });
+  return __dnPendingLogoutPromise;
+}
+try{
+  window.addEventListener('online', function(){
+    dnAttemptPendingLogout();
+    dnOfflineQueueSync(true);
+  });
+  setTimeout(function(){
+    dnAttemptPendingLogout();
+    dnOfflineQueueSync();
+    dnOfflineQueueRender();
+  }, 3000);
+}catch(e){}
+/* DN-OFFLINE-QUEUE-END */
 
 /* خريطة أقسام الخادم (slug) إلى معرّفات الواجهة المحلية — والباقي مطابق كما هو */
 var SLUG_TO_LOCAL = {'restaurants':'food','pharmacies':'pharmacy','supermarkets':'grocery','real-estate':'estate','education':'edu','home-services':'homesvc','government':'gov','classifieds':'classified'};
@@ -22445,9 +22724,19 @@ function empLogout(){
    الطلب (أوفلاين)؛ retries: 0 لأن الإبطال فعّال من أول مرة ولا داعي
    لإعادة المحاولة. تُستدعى قبل clearToken() حتى يصل التوكن في الترويسة. */
 function revokeServerSession(){
-  if(!getToken()) return;
+  var tok = getToken();
+  if(!tok){ try{ dnAttemptPendingLogout(); }catch(e){} return; }
+  /* Team B (offline logout): persist {sub, lo} BEFORE the attempt so
+     an offline logout completes on reconnect/boot via
+     POST /auth/logout-pending, even though clearToken() destroys
+     the bearer token locally right after this returns. */
+  try{ dnBeginPendingLogout(tok); }catch(e){}
   try{
-    apiPost('/auth/logout', {}, {retries: 0, timeoutMs: 5000}).catch(function(){});
+    apiPost('/auth/logout', {}, {retries: 0, timeoutMs: 5000, __dnNoQueue: true}).then(function(){
+      try{ dnClearPendingLogout(); }catch(e){}
+    }).catch(function(){
+      try{ dnAttemptPendingLogout(); }catch(e){}
+    });
   }catch(e){}
 }
 /* تسجيل الخروج: يمسح جلسة الحساب الحالي بس ويعيد المستخدم ضيفًا —

@@ -811,7 +811,7 @@ export class AdminService {
     // holding 'admin.users' must not browse the full member list.
     await this.assertOwner(admin, 'admin.users');
     const list = await this.users.find({ order: { createdAt: 'DESC' } });
-    const withStatus = list.map(({ passwordHash: _h, ...rest }) => ({
+    const withStatus = list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => ({
       ...rest,
       activationStatus: userActivationStatus(rest),
     }));
@@ -878,7 +878,7 @@ export class AdminService {
     const list = await qb.orderBy('u.createdAt', 'DESC').limit(limit).offset(offset).getMany();
     const roles = await this.roles.find();
     const rById = new Map(roles.map((r) => [r.id, r.name]));
-    return list.map(({ passwordHash: _h, ...rest }) => ({
+    return list.map(({ passwordHash: _h, logoutNonceHash: _lo, ...rest }) => ({
       ...rest,
       // R44: search rows are rendered by the same directory rows as
       // listUsers (w4DirRowHTML), so they carry the same activationStatus
@@ -901,7 +901,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');
-    const { passwordHash: _h, ...user } = u;
+    const { passwordHash: _h, logoutNonceHash: _lo, ...user } = u;
     // R44: the detail view renders a «التفعيل» line from this field — the
     // same derivation listUsers returns, so the profile no longer shows
     // only the account status ('active' by default) for a pending account.

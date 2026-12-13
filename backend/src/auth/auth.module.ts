@@ -35,6 +35,7 @@ import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
+import { makeLogoutNonce, hashLogoutNonce, verifyLogoutNonce } from './logout-nonce';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -312,6 +313,23 @@ export class AuthService {
 
   private async token(u: User, imp?: { impersonatedBy: string }) {
     const b = await this.sessionBinding(u.id);
+    // Team B (offline logout): non-impersonation tokens carry a random
+    // `lo` revocation nonce; only its hash is stored. The client can
+    // persist {sub, lo} at an offline logout and complete the server
+    // revocation on reconnect (POST /auth/logout-pending) without
+    // keeping the bearer token. Best-effort persist: a pre-migration
+    // DB (column missing) must not break sign-in — pending logout
+    // simply stays unavailable until the migration lands.
+    let lo: string | undefined;
+    if (!imp) {
+      lo = makeLogoutNonce();
+      try {
+        await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
+      } catch (e) {
+        console.error('[logout-nonce] persist failed:', (e as Error).message);
+        lo = undefined;
+      }
+    }
     // تدقيق أمني 2026-12-12 — توكن الانتحال كان توكن جلسة كامل بلا
     // انتهاء: لو اتسرّب يفضل حساب الموظف مفتوحًا للأبد. دلوقتي
     // موسوم imp + من انتحل، وينتهي بعد 30 دقيقة، والحارس يمنعه من
@@ -322,6 +340,7 @@ export class AuthService {
       // R56 (NEW-3): token version — the guard rejects this token once
       // POST /auth/logout bumps the user's live version.
       tv: u.tokenVersion ?? 0,
+      ...(lo ? { lo } : {}),
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
       ...(imp ? { imp: true, impBy: imp.impersonatedBy } : {}),
     }, imp ? { expiresIn: 30 * 60 }
@@ -1062,6 +1081,30 @@ export class AuthService {
    *  works immediately; other users' versions are untouched. */
   async logout(userId: string) {
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
+    // Clear the revocation nonce so a queued offline-logout retry
+    // cannot bump the version a second time after a landed logout.
+    try {
+      await this.users.update({ id: userId }, { logoutNonceHash: null });
+    } catch { /* pre-migration DB: nothing stored, nothing to clear */ }
+    return { loggedOut: true };
+  }
+
+  /** Team B (offline logout) — complete a logout that happened
+   *  offline. Unauthenticated by design: the nonce is the proof, and
+   *  it authorises ONLY revocation. Wrong/expired/superseded nonce
+   *  (a newer sign-in overwrote the hash) is a silent
+   *  {loggedOut:false} — no account-existence oracle, no error the
+   *  client would retry forever. Replay after success is a no-op
+   *  because logout() cleared the hash. */
+  async logoutPending(userId: unknown, nonce: unknown) {
+    if (typeof userId !== 'string' || !UUID_RE.test(userId)) {
+      return { loggedOut: false };
+    }
+    const u = await this.users.findOne({ where: { id: userId } });
+    if (!u || !verifyLogoutNonce(nonce, u.logoutNonceHash)) {
+      return { loggedOut: false };
+    }
+    await this.logout(u.id);
     return { loggedOut: true };
   }
 
@@ -1400,6 +1443,15 @@ export class AuthController {
   @Post('logout')
   logout(@CurrentUser() u: AuthedUser) {
     return this.svc.logout(u.id);
+  }
+
+  /** Team B (offline logout): complete a pending offline logout.
+   *  No guard — the bearer token was destroyed locally at logout;
+   *  the per-session revocation nonce in the body is the proof
+   *  (see AuthService.logoutPending). */
+  @Post('logout-pending')
+  logoutPending(@Body() b: { userId?: unknown; nonce?: unknown }) {
+    return this.svc.logoutPending(b?.userId, b?.nonce);
   }
 
   /** Unified login: POST /auth/employee-login + GET /auth/employees

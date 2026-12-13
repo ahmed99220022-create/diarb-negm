@@ -149,14 +149,25 @@ describe('R4-D458 — ad idempotency key stable per intent', () => {
   });
 
   it('same intent re-sends the same key; content change or success mints a new one', () => {
+    const store = new Map<string, string>();
     const sandbox: any = {
       window: {},
       imgVal: () => '',
       console,
+      // Team B: idem keys persist in localStorage now.
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => void store.set(k, v),
+        removeItem: (k: string) => void store.delete(k),
+      },
     };
     vm.createContext(sandbox);
     vm.runInContext(
       [
+        "var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;",
+        extractFn('dnIdemHash'),
+        extractFn('dnIdemLoad'),
+        extractFn('dnIdemSave'),
         extractFn('dnNewIdemKey'),
         extractFn('dnIdemKey'),
         extractFn('dnIdemClear'),

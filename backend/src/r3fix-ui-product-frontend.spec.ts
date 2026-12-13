@@ -162,10 +162,18 @@ describe('R3-D503 — بصمة idempotency في الواجهة تشمل المح
       "dnIdemKey('open-request', [text, shop, addressId || '', phone || '']");
   });
   it('dnIdemKey: بصمة مختلفة = مفتاح جديد، ونفسها = نفس المفتاح', () => {
-    const factory = new Function('window',
-      `${extractFn('dnNewIdemKey')}\n${extractFn('dnIdemKey')}\n`
+    // Team B: idem keys persist in localStorage (hashed fingerprint).
+    const factory = new Function('window', 'localStorage',
+      `var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;\n`
+      + `${extractFn('dnIdemHash')}\n${extractFn('dnIdemLoad')}\n${extractFn('dnIdemSave')}\n`
+      + `${extractFn('dnNewIdemKey')}\n${extractFn('dnIdemKey')}\n`
       + `${extractFn('dnIdemClear')}; return { dnIdemKey, dnIdemClear };`);
-    const { dnIdemKey, dnIdemClear } = factory({});
+    const store = new Map<string, string>();
+    const { dnIdemKey, dnIdemClear } = factory({}, {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
     const k1 = dnIdemKey('checkout:b1', 'fp-a');
     expect(dnIdemKey('checkout:b1', 'fp-a')).toBe(k1);
     const k2 = dnIdemKey('checkout:b1', 'fp-b');

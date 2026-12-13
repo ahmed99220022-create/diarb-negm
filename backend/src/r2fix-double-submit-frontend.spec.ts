@@ -17,7 +17,10 @@ const HTML = fs.readFileSync(path.join(__dirname, '..', '..', 'frontend', 'index
 describe('R2-OBS-DOUBLE-SUBMIT — frontend idempotency pins', () => {
   it('dnIdemKey is stable per scope+fingerprint and dnIdemClear drops it', () => {
     expect(HTML).toContain('function dnIdemKey(scope, fingerprint)');
-    expect(HTML).toContain('if(cur && cur.fp === fingerprint) return cur.key;');
+    // Team B: keys persist across reload (localStorage, hashed
+    // fingerprint) — see offline-queue.spec.ts for executed behaviour.
+    expect(HTML).toContain('if(cur && cur.h === h) return cur.key;');
+    expect(HTML).toContain("var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1';");
     expect(HTML).toContain('function dnIdemClear(scope)');
   });
 

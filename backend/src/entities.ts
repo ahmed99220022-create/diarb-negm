@@ -537,6 +537,13 @@ export class User {
    *  A logout revokes ALL of the user's sessions at once (all devices),
    *  which matches the spec's single-session-per-account logout model. */
   @Column({ default: 0 }) tokenVersion!: number;
+  /** Team B (offline logout) — sha256 of the current session's
+   *  revocation nonce (JWT `lo` claim); the nonce itself is never
+   *  stored. Lets POST /auth/logout-pending complete an offline
+   *  logout after the client destroyed its bearer token. Cleared on
+   *  logout, overwritten on every sign-in. Migration:
+   *  offline-logout-nonce.sql (run before deploying this code). */
+  @Column({ type: 'varchar', nullable: true }) logoutNonceHash?: string | null;
   /** R35 F-Ads — owner toggle for one user's right to post classified/
    *  estate/car ads (PATCH /admin/users/:id/can-ads). Mirrors
    *  F-Reviews' User.canReview pattern exactly. Default true; the
