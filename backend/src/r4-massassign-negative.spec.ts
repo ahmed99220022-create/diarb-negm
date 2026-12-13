@@ -20,6 +20,7 @@ import {
 } from './ops/ops.module';
 import { PeopleService, UpdatePlanDto } from './people/people.module';
 import { SettlementsService, CreateSettlementDto } from './settlements/settlements.module';
+import { User } from './entities';
 
 // The exact global pipe from main.ts.
 const pipe = new ValidationPipe({
@@ -261,9 +262,29 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
   });
 
   it('settlement create: negative sales/refunds Arabic 400', async () => {
+    // Phase1A.2: create() resolves effectivePermissions(ds, u) first to
+    // confine a scoped holder to his vendor, so the fake ds must answer
+    // getRepository(User) like the real DataSource: adminUser's DB row
+    // is an active admin (scope null, no confinement), and the negative
+    // amounts then hit the Arabic 400 before any transaction.
+    let transactions = 0;
     const s = svc<any>(SettlementsService, {
       vendors: { findOne: async () => ({ id: UUID }) },
-      ds: { transaction: async () => { throw new Error('must not reach transaction'); } },
+      ds: {
+        getRepository: (entity: any) => (entity === User
+          ? {
+            findOne: async ({ where }: any) => (where.id === UUID
+              ? { id: UUID, role: 'admin', status: 'active', customRoleId: null, scopeVendorId: null }
+              : null),
+            find: async () => [],
+            count: async () => 1,
+          }
+          : { findOne: async () => null, find: async () => [], count: async () => 0 }),
+        transaction: async () => {
+          transactions += 1;
+          throw new Error('must not reach transaction');
+        },
+      },
     });
     await expect(s.create(adminUser, { vendorId: UUID, period: '2026-12', sales: -5, net: 10 }))
       .rejects.toThrow(ARABIC);
@@ -271,5 +292,6 @@ describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
       .rejects.toThrow(ARABIC);
     await expect(s.create(adminUser, { vendorId: UUID, period: '2026-12', net: -10 }))
       .rejects.toThrow(ARABIC);
+    expect(transactions).toBe(0);
   });
 });
