@@ -38,6 +38,7 @@ import { PeopleService } from './people.module';
 import { shouldSuspendVendorDaily, shouldSuspendVendorRolling, oldestUnpaidMonth, DEFAULT_SUBSCRIPTION_GRACE_DAYS } from './subscription-math';
 import { dayStr } from '../common';
 import { addCalendarDays, msUntilNextCairoMidnight } from '../calendar';
+import { leaderLockConfigured, withLeaderLock } from '../scale/leader-lock';
 
 export type DailyTask = () => Promise<unknown>;
 /** Final-security task classification. `exclusive` tasks contain
@@ -178,6 +179,18 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     const lockOff = (process.env.SCHEDULER_LOCK ?? '').trim().toLowerCase() === 'off';
     if (lockOff && production) {
       console.error(`[scheduler-lock ${name}] SCHEDULER_LOCK=off ignored in production`);
+    }
+    // Global-scale: PgBouncer transaction pooling makes the pooled
+    // session lock below unsafe; when a dedicated direct lock
+    // connection is configured, leader election rides it instead
+    // (same fail-closed rules). Unset = pooled lock, as before.
+    if (leaderLockConfigured() && !(lockOff && !production)) {
+      const r = await withLeaderLock(name, fn);
+      if (r.acquired) return { acquired: true, result: r.result };
+      if (r.reason === 'lock-held') return { acquired: false, reason: 'lock-held' };
+      if (exclusive) return { acquired: false, reason: 'lock-error' };
+      console.error(`[scheduler-lock ${name}] concurrent-safe task running unlocked`);
+      return { acquired: true, reason: 'unlocked-concurrent-safe', result: await fn() };
     }
     if (!this.ds || (lockOff && !production)) {
       if (exclusive && production) {

@@ -1,0 +1,72 @@
+// Scheduler leader election over a DEDICATED direct connection.
+//
+// The existing lock (subscription-scheduler.service.ts) holds a
+// session-level pg advisory lock on a pooled connection — correct
+// while DATABASE_URL is a session-mode pooler/direct connection.
+// Through PgBouncer in TRANSACTION mode that lock is unsafe: the
+// server connection returns to the pool between statements, so
+// the lock can be held by a connection another client is using,
+// and pg_advisory_unlock may run on a different server session.
+//
+// Activation path: set SCHEDULER_LOCK_DATABASE_URL to a direct
+// (non-pooled, or session-pooled) Postgres URL. The scheduler
+// then takes the same advisory lock on its own pg Client for the
+// run's duration. Unset = today's behaviour, byte for byte.
+import { Client } from 'pg';
+
+export interface LeaderLockResult<T> {
+  acquired: boolean;
+  result?: T;
+  reason?: 'lock-held' | 'lock-error';
+}
+
+export interface LockClient {
+  connect(): Promise<void>;
+  query(sql: string, params?: unknown[]): Promise<{ rows: Array<Record<string, unknown>> }>;
+  end(): Promise<void>;
+}
+
+export type LockClientFactory = (url: string) => LockClient;
+
+const defaultFactory: LockClientFactory = (url) =>
+  new Client({ connectionString: url, statement_timeout: 10000 }) as unknown as LockClient;
+
+/** Run fn iff this process wins the named advisory lock on the
+ *  dedicated connection. Fail-closed: any lock error means fn
+ *  does NOT run (exclusive scheduler tasks must never double-run
+ *  because lock infra hiccuped — same rule as the existing lock). */
+export async function withLeaderLock<T>(
+  name: string,
+  fn: () => Promise<T>,
+  opts: { url?: string; factory?: LockClientFactory } = {},
+): Promise<LeaderLockResult<T>> {
+  const url = (opts.url ?? process.env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+  if (!url) return { acquired: false, reason: 'lock-error' };
+  const client = (opts.factory ?? defaultFactory)(url);
+  let locked = false;
+  try {
+    await client.connect();
+    const { rows } = await client.query(
+      'SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [`dn-sched:${name}`]);
+    if (typeof rows?.[0]?.locked !== 'boolean') throw new Error('malformed advisory-lock answer');
+    locked = rows[0].locked;
+    if (!locked) return { acquired: false, reason: 'lock-held' };
+    return { acquired: true, result: await fn() };
+  } catch (e) {
+    // fn errors propagate only when the lock WAS held (the run
+    // happened); lock-infra errors fail closed.
+    if (locked) throw e;
+    console.error(`[leader-lock ${name}] lock check failed:`, e instanceof Error ? e.message : e);
+    return { acquired: false, reason: 'lock-error' };
+  } finally {
+    if (locked) {
+      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`dn-sched:${name}`])
+        .catch(() => undefined);
+    }
+    await client.end().catch(() => undefined);
+  }
+}
+
+export function leaderLockConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+  return !!(env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+}

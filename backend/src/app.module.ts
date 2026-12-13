@@ -33,6 +33,11 @@ import { HostingModule } from './hosting/hosting.module';
 import { RecurringModule } from './recurring/recurring.module';
 import { BackupModule } from './backup/backup.module';
 import { observabilitySnapshot } from './observability';
+import { resolveDbPoolConfig } from './scale/scale-config';
+
+// Global-scale: PgBouncer-ready pool (defaults = e3d8303 values).
+const dbPool = resolveDbPoolConfig();
+for (const w of dbPool.warnings) console.warn(`[db-pool] ${w}`);
 /** R56-F2b: identify the running build in /health. Railway injects
  *  RAILWAY_GIT_COMMIT_SHA on GitHub-triggered deploys and always
  *  RAILWAY_DEPLOYMENT_ID (docs.railway.com/variables/reference);
@@ -147,16 +152,10 @@ export class HealthController {
       // batched GET /subscriptions/batch (one call, one connection).
       // Do NOT raise this number without raising the pooler's
       // pool_size first (Supabase dashboard -> Database -> Pooler).
-      extra: {
-        // Scale-storage: per-instance pool size is env-tunable so N
-        // replicas can split the pooler ceiling (e.g. 2 instances x
-        // DB_POOL_MAX=5 under the free pool_size=15) instead of each
-        // instance grabbing 10 and the 16th connection being refused.
-        max: Math.min(50, Math.max(1, Number(process.env.DB_POOL_MAX ?? 10) || 10)),
-        connectionTimeoutMillis: 5000,
-        idleTimeoutMillis: 30000,
-        statement_timeout: 30000,
-      },
+      // Env-tunable via resolveDbPoolConfig (scale/scale-config.ts):
+      // DB_POOL_MAX splits the pooler ceiling across replicas,
+      // DB_POOL_MODE=transaction is the PgBouncer activation switch.
+      extra: dbPool.extra,
       // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
       // counting / slow-endpoint diagnosis). Off by default; never on live.
       // SQL logging never in production-like envs (assertProductionConfig

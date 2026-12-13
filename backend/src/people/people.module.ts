@@ -3420,22 +3420,40 @@ export class PeopleService {
     const repo = (entity: any, fallback: () => any): any =>
       (tx ? tx.mgr.getRepository(entity) : fallback());
     const loads: Array<() => Promise<any>> = [
-      () => ownerIds.length ? repo(User, () => this.users).find({ where: ownerIds.map((id) => ({ id })) }) : Promise.resolve([] as User[]),
+      // Global-scale narrowing: only the columns the summary /
+      // enrich actually read (owner name/email/phone/gender,
+      // category name/slug) — user rows carry heavy private fields
+      // that never belong in a list-load anyway.
+      () => ownerIds.length ? repo(User, () => this.users).find({
+        where: ownerIds.map((id) => ({ id })),
+        select: ['id', 'fullName', 'email', 'phone', 'gender'],
+      }) : Promise.resolve([] as User[]),
       () => catIds.length
-        ? repo(Category, () => this.vendors.manager.getRepository(Category)).find({ where: catIds.map((id) => ({ id })) })
+        ? repo(Category, () => this.vendors.manager.getRepository(Category)).find({
+          where: catIds.map((id) => ({ id })), select: ['id', 'nameAr', 'slug'],
+        })
         : Promise.resolve([] as Category[]),
       () => repo(Subscription, () => this.subs).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { createdAt: 'ASC' } }),
-      () => repo(SubscriptionPlan, () => this.plans).find(),
+      // Plans are loaded AFTER subs, scoped to the planIds those
+      // subs actually reference (was: whole table every call).
+      () => Promise.resolve([] as SubscriptionPlan[]),
       () => repo(SubscriptionPayment, () => this.payments).find({ where: vendorIds.map((id) => ({ vendorId: id })), order: { paidAt: 'ASC' } }),
       // Fix round 14 (note 5): approved refunds still owed per business
       // (approved + cash-proof-pending). Remaining = ledger sum per
       // request (credit minus its spend/cash debits) — a settled request
       // contributes 0 by construction.
-      () => repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      () => repo(RefundRequest, () => this.refunds).find({
+        where: vendorIds.map((id) => ({ vendorId: id })),
+        select: ['id', 'vendorId', 'status', 'kind', 'orderId', 'bookingId', 'amount', 'originalTotal'],
+      }),
+      () => repo(WalletLedgerEntry, () => this.walletLedger).find({
+        where: vendorIds.map((id) => ({ vendorId: id })),
+        select: ['id', 'vendorId', 'refundRequestId', 'amount'],
+      }),
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
-      () => repo(PlanPriceHistory, () => this.priceHistory).find(),
+      // Price history likewise scoped to referenced plans below.
+      () => Promise.resolve([] as PlanPriceHistory[]),
       // تدقيق التقارير المالية (2026-12-10): العمولة المستحقة بنفس
       // حساب GET /finance/report حرفيًا (orderMoney/bookingMoney):
       // لقطة الطلب/الحجز تغلب النسبة الحالية، والنسبة العامة احتياطي
@@ -3443,8 +3461,20 @@ export class PeopleService {
       // المحصّل الصافي (مدفوع − مسترد معتمد) للمباع فقط. الحساب
       // القديم (SQL بنسبة التاجر الحالية على الطلبات بس) كان يخالف
       // التقرير في اللقطة/العام/التأجير فتطلع المستحقات والكشوف غلط.
-      () => repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
-      () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })) }),
+      // Orders/bookings: only the commission-math inputs travel
+      // (orderMoney/bookingMoney) — notes/addresses/photos stay
+      // in the DB instead of riding every summary load.
+      () => repo(Order, () => this.vendors.manager.getRepository(Order)).find({
+        where: vendorIds.map((id) => ({ vendorId: id })),
+        select: ['id', 'vendorId', 'status', 'paymentMethod', 'paymentStatus', 'total', 'subtotal',
+          'cashOnDeliveryFee', 'deliveryFee', 'commissionRateSnapshot', 'commissionAccruesSnapshot', 'createdAt'],
+      }),
+      () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({
+        where: vendorIds.map((id) => ({ vendorId: id })),
+        select: ['id', 'vendorId', 'status', 'paymentStatus', 'totalPrice', 'paidAmount',
+          'paymentMethod', 'balanceMethod', 'paidOnlineAmount', 'paidCashAmount',
+          'resourceType', 'resourceId', 'commissionRateSnapshot', 'commissionAccruesSnapshot', 'createdAt'],
+      }),
       () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
         .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
       // سجل شروط التجار (تجربة/رسوم/نموذج) — غيابه (جدول لسه
@@ -3461,7 +3491,26 @@ export class PeopleService {
     const loaded: any[] = [];
     if (tx) { for (const load of loads) loaded.push(await load()); }
     else loaded.push(...await Promise.all(loads.map((load) => load())));
-    const [users, cats, subs, plans, payments, refundReqs, walletEntries, priceHist, orderRows, bookingRows, globalCfg, termsHist] = loaded;
+    const [users, cats, subs, , payments, refundReqs, walletEntries, , orderRows, bookingRows, globalCfg, termsHist] = loaded;
+    // Scoped plan + price-history loads (referenced planIds only).
+    const planIds = [...new Set((subs as Subscription[]).map((x) => x.planId).filter(Boolean))];
+    const loadPlans = (): Promise<SubscriptionPlan[]> => planIds.length
+      ? repo(SubscriptionPlan, () => this.plans).find({ where: planIds.map((id) => ({ id })) })
+      : Promise.resolve([]);
+    const loadPriceHist = (): Promise<PlanPriceHistory[]> => planIds.length
+      ? repo(PlanPriceHistory, () => this.priceHistory)
+        .find({ where: planIds.map((id) => ({ planId: id })) })
+      : Promise.resolve([]);
+    // Same tx rule as above: sequential on the tx connection,
+    // parallel otherwise.
+    let plans: SubscriptionPlan[];
+    let priceHist: PlanPriceHistory[];
+    if (tx) {
+      plans = await loadPlans();
+      priceHist = await loadPriceHist();
+    } else {
+      [plans, priceHist] = await Promise.all([loadPlans(), loadPriceHist()]);
+    }
     users.forEach((u) => owners.set(u.id, u));
     (cats as any[]).forEach((c: any) => catNames.set(c.id, c?.nameAr ?? c?.name ?? null));
     (cats as any[]).forEach((c: any) => catSlugs.set(c.id, c?.slug ?? null));
@@ -4105,7 +4154,7 @@ export class PeopleService {
     }
     return out;
   }
-  async listSubscribers(opts: { from?: string; to?: string; q?: string }) {
+  async listSubscribers(opts: { from?: string; to?: string; q?: string; limit?: string; offset?: string }) {
     // G1 — heal before reading: materialise missing tier terms, then
     // rebuild any pre-ledger history (both idempotent). Round 32 (U1):
     // the probe above runs the full heals only when something is
@@ -4200,7 +4249,21 @@ export class PeopleService {
       // R65 — the same sums broken down per revenue model.
       byModel: this.byModelBreakdown(rows),
     };
-    return { subscribers: rows, totals, owners, from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null };
+    // Global-scale pagination cap: ?limit=&offset= pages the ROWS
+    // (max 500/page); totals/owners above always cover the full
+    // filtered set so the footer never disagrees with the data.
+    // No limit param = today's full list, unchanged.
+    const rawLimit = Number(opts.limit);
+    const pageLimit = Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(500, Math.floor(rawLimit)) : null;
+    const rawOffset = Number(opts.offset);
+    const pageOffset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const pageRows = pageLimit ? rows.slice(pageOffset, pageOffset + pageLimit) : rows;
+    return {
+      subscribers: pageRows, totals, owners,
+      from: opts.from ?? null, to: opts.to ?? null, q: opts.q ?? null,
+      page: { limit: pageLimit, offset: pageOffset, totalRows: rows.length },
+    };
   }
   /** Revenue-followup-1 W2 (D3) — owner-only ledger of the
    *  `subscription_payments` table (subscription + commission rows,
@@ -4212,12 +4275,26 @@ export class PeopleService {
    *  the read side that surfaces those rows; the write side already
    *  exists (confirmSubscriptionReceipt commission branch +
    *  markCommissionCashPaid both call recordPayment). */
-  async listLedgerPayments() {
-    const rows = await this.payments.find({ order: { paidAt: 'DESC' } });
+  async listLedgerPayments(opts: { limit?: string; offset?: string } = {}) {
+    // Global-scale cap: newest 1000 by default, ?limit= up to
+    // 1000/page with ?offset= — was the whole ledger + whole
+    // users table on every owner-panel load.
+    const rawLimit = Number(opts.limit);
+    const take = Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(1000, Math.floor(rawLimit)) : 1000;
+    const rawOffset = Number(opts.offset);
+    const skip = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+    const rows = await this.payments.find({ order: { paidAt: 'DESC' }, take, skip });
     if (!rows.length) return [];
-    const vendors = await this.vendors.find({ where: rows.map((r) => ({ id: r.vendorId })) });
+    const vendorIds = [...new Set(rows.map((r) => r.vendorId))];
+    const vendors = await this.vendors.find({
+      where: vendorIds.map((id) => ({ id })), select: { id: true, nameAr: true, ownerId: true },
+    });
     const venById = new Map(vendors.map((x) => [x.id, x]));
-    const users = await this.users.find();
+    const ownerIds = [...new Set(vendors.map((v) => v.ownerId).filter(Boolean))];
+    const users = ownerIds.length
+      ? await this.users.find({ where: ownerIds.map((id) => ({ id })), select: { id: true, fullName: true } })
+      : [];
     const userById = new Map(users.map((u) => [u.id, u]));
     return rows.map((r) => ({
       id: r.id, vendorId: r.vendorId,
@@ -8583,14 +8660,17 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Get('admin/subscribers') subscribers(
     @Query('from') from?: string, @Query('to') to?: string, @Query('q') q?: string,
-  ) { return this.svc.listSubscribers({ from, to, q }); }
+    @Query('limit') limit?: string, @Query('offset') offset?: string,
+  ) { return this.svc.listSubscribers({ from, to, q, limit, offset }); }
   /** Revenue-followup-1 W2 (D3) — owner-only subscription/commission
    *  ledger for the finance tab's «سجل العمليات المالية» (see
    *  listLedgerPayments). Same guard as the subscribers list: vendors
    *  hold subscriptions.view for their own vendor/:id view, so .view
    *  here would leak the whole platform's payment ledger. */
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
-  @Get('admin/payments') ledgerPayments() { return this.svc.listLedgerPayments(); }
+  @Get('admin/payments') ledgerPayments(
+    @Query('limit') limit?: string, @Query('offset') offset?: string,
+  ) { return this.svc.listLedgerPayments({ limit, offset }); }
   /** G1/F10 — dashboard dues alert: the SAME summary rows as the
    *  subscribers list, aggregated (totalOwed, overdue list,
    *  allSettled). The frontend alert must read this, not local data.

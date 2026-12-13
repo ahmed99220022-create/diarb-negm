@@ -41,6 +41,9 @@ import * as webpush from 'web-push';
 import { PushSubscription } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
+import { createHash } from 'crypto';
+import { eventBusFromEnv, type EventBus } from '../scale/pubsub';
+import { sharedQueue, type JobQueue } from '../scale/queue';
 
 /** DI token for the push sender so unit tests can substitute a fake
  *  without touching the network. Production factory wraps the real
@@ -230,13 +233,41 @@ export interface RealtimeEvent { kind: string; tag?: string | null; at: number }
 @Injectable()
 export class RealtimeService {
   private streams = new Map<string, Set<Subject<MessageEvent>>>();
+  // Global-scale: Redis fan-out bus when SCALE_SSE_REDIS=true,
+  // else null and delivery is local-only exactly as before.
+  private bus: EventBus | null = eventBusFromEnv();
 
-  emit(userId: string, event: RealtimeEvent): number {
+  constructor() {
+    if (this.bus) this.attachBus(this.bus);
+  }
+
+  /** Wire a bus (env factory above; tests inject a fake). Events
+   *  from other instances deliver to local streams only. */
+  attachBus(bus: EventBus): void {
+    this.bus = bus;
+    void bus.subscribe((e) => {
+      this.deliverLocal(e.userId, { kind: e.kind, tag: e.tag ?? null, at: e.at });
+    }).catch(() => undefined);
+  }
+
+  private deliverLocal(userId: string, event: RealtimeEvent): number {
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
     const msg: MessageEvent = { type: 'dn', data: event };
     let n = 0;
     for (const subj of set) { try { subj.next(msg); n++; } catch { /* ميت */ } }
+    return n;
+  }
+
+  emit(userId: string, event: RealtimeEvent): number {
+    const n = this.deliverLocal(userId, event);
+    // Publish even with zero local streams: the user's tab may be
+    // connected to another replica. Origin echo is dropped in the
+    // bus, so local delivery above is never duplicated.
+    if (this.bus) {
+      void this.bus.publish({ userId, kind: event.kind, tag: event.tag ?? null, at: event.at })
+        .catch(() => undefined);
+    }
     return n;
   }
 
@@ -270,11 +301,19 @@ export class RealtimeService {
 export class PushService {
   private readonly logger = new Logger(PushService.name);
 
+  // Global-scale: bounded/shared job queue when
+  // SCALE_QUEUE_ENABLED=true, else null = direct awaited sends.
+  private queue: JobQueue | null = sharedQueue();
+
   constructor(
     @InjectRepository(PushSubscription) private subs: Repository<PushSubscription>,
     @Optional() @Inject(PUSH_SENDER_TOKEN) private sender?: PushSenderFn,
     @Optional() private realtime?: RealtimeService,
-  ) {}
+  ) {
+    this.queue?.register<{ userId: string; payload: PushPayload }>('push.send', async (job) => {
+      await this.sendToUserDirect(job.payload.userId, job.payload.payload, { skipRealtime: true });
+    });
+  }
 
   // هل إشعارات الويب مهيأة (مفاتيح VAPID موجودة)؟
   configured(): boolean {
@@ -361,11 +400,32 @@ export class PushService {
    *  push service reports as gone (404/410) are pruned. */
   // أرسل إشعارًا لمستخدم: لكل اشتراكاته، واحذف الاشتراكات الميتة (410/404) تلقائيًا.
   async sendToUser(userId: string, payload: PushPayload): Promise<{
+    subscriptions: number; sent: number; failed: number; results: PushSendResult[]; queued?: boolean;
+  }> {
+    if (this.queue) {
+      // Instant SSE signal now; the web-push fan-out rides the
+      // queue (retry + concurrency cap). Callers get a queued ack
+      // instead of per-endpoint results — only in queue mode.
+      try { this.realtime?.emit(userId, { kind: 'notification', tag: payload.tag ?? null, at: Date.now() }); } catch { /* */ }
+      const idempotencyKey = payload.tag
+        ? `push:${userId}:${payload.tag}:${createHash('sha256').update(`${payload.title}\n${payload.body}`).digest('hex').slice(0, 16)}`
+        : undefined;
+      await this.queue.enqueue('push.send', { userId, payload }, { idempotencyKey });
+      return { subscriptions: 0, sent: 0, failed: 0, results: [], queued: true };
+    }
+    return this.sendToUserDirect(userId, payload);
+  }
+
+  private async sendToUserDirect(
+    userId: string, payload: PushPayload, opts: { skipRealtime?: boolean } = {},
+  ): Promise<{
     subscriptions: number; sent: number; failed: number; results: PushSendResult[];
   }> {
     // إشارة لحظية للتبويب المفتوح قبل أي فحص VAPID — تشتغل حتى لو
     // إشعارات الويب مش مهيأة، وبلا أي نص/بيانات حساسة.
-    try { this.realtime?.emit(userId, { kind: 'notification', tag: payload.tag ?? null, at: Date.now() }); } catch { /* */ }
+    if (!opts.skipRealtime) {
+      try { this.realtime?.emit(userId, { kind: 'notification', tag: payload.tag ?? null, at: Date.now() }); } catch { /* */ }
+    }
     const cfg = this.requireConfigured();
     void cfg;
     const rows = await this.subs.find({ where: { userId } });

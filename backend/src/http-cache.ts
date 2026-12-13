@@ -197,12 +197,26 @@ function appendVary(res: any, values: string[]): void {
 
 export interface HttpPerfOptions {
   cache?: PublicResponseCache;
+  /** Global-scale CDN mode (SCALE_CDN_ENABLED): public lists also
+   *  carry s-maxage + CDN-Cache-Control/Surrogate-Control so a CDN
+   *  in front of the API can serve guests without touching origin.
+   *  Credentialed/private responses are untouched (never shared-
+   *  cacheable — see header). Absent = today's headers exactly. */
+  cdn?: { sMaxAgeSec: number; staleWhileRevalidateSec: number };
 }
 
 /** Middleware واحد بيعمل التلاتة. يتركّب بدري في main.ts قبل
  *  الـroutes، وETag بتاع Express يتقفل هناك. */
 export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
   const cache = options.cache ?? new PublicResponseCache();
+  const cdn = options.cdn;
+  const publicCc = (maxAgeSec: number) => publicCacheControl(maxAgeSec, cdn);
+  const cdnHeaders = (): Record<string, string> | undefined => cdn
+    ? {
+      'CDN-Cache-Control': `public, s-maxage=${cdn.sMaxAgeSec}, stale-while-revalidate=${cdn.staleWhileRevalidateSec}`,
+      'Surrogate-Control': `max-age=${cdn.sMaxAgeSec}`,
+    }
+    : undefined;
 
   return function httpPerf(req: any, res: any, next: () => void): void {
     const method = (req.method ?? 'GET').toUpperCase();
@@ -236,11 +250,11 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
           gzipped: hit.gzipped,
           contentType: hit.contentType,
           status: 200,
-          cacheControl: publicCacheControl(rule.maxAgeSec),
+          cacheControl: publicCc(rule.maxAgeSec),
           vary: ['Accept-Encoding', 'Authorization', 'Cookie'],
           wantGzip,
           isGetLike,
-          extraHeaders: { 'X-Cache': 'HIT', Age: String(hit.ageSec) },
+          extraHeaders: { 'X-Cache': 'HIT', Age: String(hit.ageSec), ...cdnHeaders() },
           onGzipped: (gz) => cache.setGzipped(cacheKey, gz),
         });
         return;
@@ -255,7 +269,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       res.end = (chunk?: any, ...rest: any[]) => {
         res.end = origEndHead;
         if (!res.getHeader?.('Cache-Control')) {
-          res.setHeader('Cache-Control', res.statusCode >= 400 ? 'no-store' : rule ? publicCacheControl(rule.maxAgeSec) : 'private, no-cache');
+          res.setHeader('Cache-Control', res.statusCode >= 400 ? 'no-store' : rule ? publicCc(rule.maxAgeSec) : 'private, no-cache');
         }
         appendVary(res, rule ? ['Accept-Encoding', 'Authorization', 'Cookie'] : ['Accept-Encoding']);
         return origEndHead(chunk, ...rest);
@@ -346,7 +360,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       const cacheControl = existingCc
         ? existingCc
         : cacheable && rule
-          ? publicCacheControl(rule.maxAgeSec)
+          ? publicCc(rule.maxAgeSec)
           : status >= 400 || !isGetLike || path.startsWith('/auth/')
             ? 'no-store'
             : 'private, no-cache';
@@ -359,7 +373,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
         vary: rule ? ['Accept-Encoding', 'Authorization', 'Cookie'] : ['Accept-Encoding'],
         wantGzip,
         isGetLike,
-        extraHeaders: rule && method === 'GET' && status === 200 ? { 'X-Cache': 'MISS' } : undefined,
+        extraHeaders: rule && method === 'GET' && status === 200 ? { 'X-Cache': 'MISS', ...cdnHeaders() } : undefined,
         onGzipped: cacheable && cacheKey ? (gz) => cache.setGzipped(cacheKey, gz) : undefined,
       }).then(() => cb?.());
       return res;
@@ -369,8 +383,14 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
   };
 }
 
-function publicCacheControl(maxAgeSec: number): string {
-  return `public, max-age=${maxAgeSec}, stale-while-revalidate=${maxAgeSec * 2}`;
+function publicCacheControl(
+  maxAgeSec: number,
+  cdn?: { sMaxAgeSec: number; staleWhileRevalidateSec: number },
+): string {
+  const base = `public, max-age=${maxAgeSec}, stale-while-revalidate=${maxAgeSec * 2}`;
+  return cdn
+    ? `${base}, s-maxage=${cdn.sMaxAgeSec}, stale-if-error=${cdn.staleWhileRevalidateSec}`
+    : base;
 }
 
 interface ServeArgs {

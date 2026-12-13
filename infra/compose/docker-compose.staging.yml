@@ -1,0 +1,94 @@
+# Staging-shaped stack for load tests / activation rehearsal.
+# NOT production: single host, placeholder passwords from .env
+# (copy .env.example, fill locally, never commit). Topology
+# mirrors the paid target: 2 API replicas behind no LB (hit
+# :3001/:3002 directly or put a local proxy in front), PgBouncer
+# transaction pooling, Redis for cache/rate/SSE/queue, Postgres.
+#
+#   cp .env.example .env   # fill CHANGE_ME values
+#   docker compose -f docker-compose.staging.yml up --build
+name: diarb-negm-staging
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-diarbnegm}
+      POSTGRES_USER: ${POSTGRES_USER:-diarbnegm}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-diarbnegm}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    deploy:
+      resources:
+        limits: { cpus: "2", memory: 2G }
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "allkeys-lru"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 512M }
+
+  pgbouncer:
+    image: edoburu/pgbouncer:latest
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:-diarbnegm}
+      POOL_MODE: transaction
+      MAX_CLIENT_CONN: "1000"
+      DEFAULT_POOL_SIZE: "20"
+      # statement_timeout is sent by the app as a startup param;
+      # PgBouncer >=1.21 must track it in transaction mode.
+      TRACK_EXTRA_PARAMETERS: statement_timeout
+      AUTH_TYPE: trust # staging-only, private compose network
+    depends_on:
+      postgres: { condition: service_healthy }
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 256M }
+
+  api:
+    build:
+      context: ../../backend
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      # Through PgBouncer (transaction) for app queries...
+      DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@pgbouncer:5432/${POSTGRES_DB:-diarbnegm}
+      # ...but the scheduler leader lock needs a DIRECT session.
+      SCHEDULER_LOCK_DATABASE_URL: postgres://${POSTGRES_USER:-diarbnegm}:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/${POSTGRES_DB:-diarbnegm}
+      DB_POOL_MODE: transaction
+      DB_POOL_MAX: "5"
+      DB_REPLICAS: "2"
+      DB_POOL_CEILING: "20"
+      REDIS_URL: redis://redis:6379
+      SCALE_REDIS_ENABLED: "true"
+      SCALE_CACHE_ENABLED: "true"
+      SCALE_RATE_LIMIT_REDIS: "true"
+      SCALE_SSE_REDIS: "true"
+      SCALE_QUEUE_ENABLED: "true"
+      SCALE_CDN_ENABLED: "true"
+      JWT_SECRET: ${JWT_SECRET:?set in .env}
+      # VAPID_*, mail, owner seed etc. come from .env at rehearsal.
+    ports:
+      - "3001-3002:3000" # one host port per replica
+    depends_on:
+      pgbouncer: { condition: service_started }
+      redis: { condition: service_healthy }
+    deploy:
+      replicas: 2
+      resources:
+        limits: { cpus: "1", memory: 1G }
+
+volumes:
+  pgdata:
+  redisdata:

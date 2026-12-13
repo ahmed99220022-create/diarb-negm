@@ -28,6 +28,8 @@ import {
 import { securityHeadersMiddleware } from './security-headers';
 import { observabilityMiddleware } from './observability';
 import { resolveTrustProxy } from './trust-proxy';
+import { resolveScaleConfig } from './scale/scale-config';
+import { rateLimitStoreFromEnv, distributedGlobalRateLimitMiddleware } from './scale/rate-limit-store';
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig } from './prod-env';
 
@@ -290,12 +292,19 @@ async function bootstrap() {
   // the whole API surface (public lists, compare, reports,
   // import, SSE reconnects had none). Generous limits; the
   // precise per-surface limiters below/inside services remain.
-  app.use(globalRateLimitMiddleware({
+  // Global-scale: with SCALE_RATE_LIMIT_REDIS the flood cap is
+  // counted once in Redis for all replicas; otherwise the exact
+  // in-process middleware as before. Limits identical either way.
+  const rateOpts = {
     // Test harnesses (Python FULL) burst >1200 req/min from one IP;
     // limits are env-tunable, production defaults unchanged.
     ipLimit: Number(process.env.GLOBAL_RATE_LIMIT_IP) > 0 ? Number(process.env.GLOBAL_RATE_LIMIT_IP) : undefined,
     userLimit: Number(process.env.GLOBAL_RATE_LIMIT_USER) > 0 ? Number(process.env.GLOBAL_RATE_LIMIT_USER) : undefined,
-  }));
+  };
+  const rateStore = rateLimitStoreFromEnv();
+  app.use(rateStore
+    ? distributedGlobalRateLimitMiddleware(rateStore, rateOpts)
+    : globalRateLimitMiddleware(rateOpts));
   // Ultimate-infra: X-Request-Id + slow-request JSON log + counters
   // for /health (src/observability.ts). Before body parsing/routes so
   // even a 413/500 carries an id the user can quote to support.
@@ -305,7 +314,11 @@ async function bootstrap() {
   // هو صاحب الـETag الوحيد (نسخة gzip ليها ETag مختلف، والكاش
   // بيرد بنفس الـETag من غير ما يبني الرد من القاعدة).
   app.getHttpAdapter().getInstance().set('etag', false);
-  app.use(httpPerfMiddleware());
+  const scaleCfg = resolveScaleConfig();
+  for (const w of scaleCfg.warnings) console.warn(`[scale] ${w}`);
+  app.use(httpPerfMiddleware(scaleCfg.cdnEnabled
+    ? { cdn: { sMaxAgeSec: scaleCfg.cdnSMaxAgeSec, staleWhileRevalidateSec: scaleCfg.cdnStaleWhileRevalidateSec } }
+    : {}));
   // D-13: vendor-uploaded product photos persist as resized data URLs
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
