@@ -47,7 +47,14 @@ function makeService(rowsById: Map<string, Row>) {
   };
   // F32: AdminService now takes PushService first and notifyUser writes
   // the bell row through the shared DataSource — stub both.
-  const ds = { getRepository: jest.fn((e: unknown) => (e === User ? users : notifications)) };
+  const ds = {
+    getRepository: jest.fn((e: unknown) => (e === User ? users : notifications)),
+    // Tier-1 step-up gate (Phase2 track B): fresh admin session row.
+    query: jest.fn(async () => [{
+      authTimeAt: new Date(), stepUpRequired: false, revokedAt: null,
+      expiresAt: new Date(Date.now() + 3600_000),
+    }]),
+  };
   const svc = new AdminService(
     {} as never, {} as never, users as never, {} as never, {} as never, audit as never,
     {} as never, {} as never, {} as never, {} as never, ds as never,
@@ -56,7 +63,7 @@ function makeService(rowsById: Map<string, Row>) {
   return { svc, saved, notifications };
 }
 
-const ADMIN = { id: ADMIN_ID, role: 'admin' } as never;
+const ADMIN = { id: ADMIN_ID, role: 'admin', sid: 'admin-sid-1' } as never;
 
 describe('F27 — activationMethod recorded by an owner vouch', () => {
   it('activateUser records "manual" for a pending account', async () => {

@@ -23,7 +23,12 @@ class FakeRepo {
   rows: Record<string, unknown>[] = [];
   constructor(seed: Record<string, unknown>[] = []) { this.rows = seed; }
   private match(row: Record<string, unknown>, where: Record<string, unknown> = {}) {
-    return Object.entries(where).every(([k, v]) => isNullOp(v) ? row[k] == null : row[k] === v);
+    return Object.entries(where).every(([k, v]) => {
+      if (isNullOp(v)) return row[k] == null;
+      const t = (v as { type?: string })?.type;
+      if (t === 'lessThan') return Number(row[k] ?? 0) < Number((v as { value: unknown }).value);
+      return row[k] === v;
+    });
   }
   async findOne(opts: { where: Record<string, unknown> }) {
     return this.rows.find((r) => this.match(r, opts.where)) ?? null;
@@ -45,7 +50,9 @@ class FakeRepo {
     return { affected };
   }
   async increment(criteria: Record<string, unknown>, field: string, by: number) {
-    for (const r of this.rows) if (this.match(r, criteria)) r[field] = (Number(r[field]) || 0) + by;
+    let affected = 0;
+    for (const r of this.rows) if (this.match(r, criteria)) { r[field] = (Number(r[field]) || 0) + by; affected++; }
+    return { affected };
   }
 }
 const empty = () => new FakeRepo();
@@ -259,9 +266,15 @@ describe('continuous sessions — 14 acceptance tests', () => {
     const delivered = ctrl.deliver({ ...payload }, webReq, res);
     expect(delivered.refreshToken).toBeUndefined();
     expect(headers['Set-Cookie']).toContain('dn_refresh=');
+    // Phase2 track B: header flip on a WEB session must not leak the
+    // refresh token into the body; only a mobile SESSION gets body delivery.
     const mobileReq = { headers: { 'x-dn-client': 'mobile' }, ip: '1.2.3.4' };
-    const deliveredMobile = ctrl.deliver({ ...payload }, mobileReq, { setHeader: jest.fn() });
-    expect(deliveredMobile.refreshToken).toBe(payload.refreshToken);
+    const flipped = ctrl.deliver({ ...payload }, mobileReq, { setHeader: jest.fn() });
+    expect(flipped.refreshToken).toBeUndefined();
+    const mobPayload = await w.svc.loginEmail({ email: 'a@example.test', password: PW },
+      { ip: '1.2.3.4', userAgent: 'Android', client: 'mobile' }) as any;
+    const deliveredMobile = ctrl.deliver({ ...mobPayload }, mobileReq, { setHeader: jest.fn() });
+    expect(deliveredMobile.refreshToken).toBe(mobPayload.refreshToken);
     // CSRF: cookie refresh without custom header, or with foreign Origin, is refused.
     expect(() => ctrl.assertCookieRequest({ headers: {} })).toThrow();
     expect(() => ctrl.assertCookieRequest({

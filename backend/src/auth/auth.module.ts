@@ -36,7 +36,8 @@ import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 import {
-  ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, mintRefreshToken,
+  ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, REFRESH_GRACE_MAX_REDEMPTIONS,
+  mintRefreshToken, sessionExpiry,
   hashRefreshToken, parseRefreshToken, refreshIdleMs, deviceFingerprint,
   ipHash, deviceLabel, isMobileClient, serializeRefreshCookie,
   clearRefreshCookie, readRefreshCookie, stepUpSatisfied,
@@ -263,20 +264,47 @@ export class AuthService {
     return { deleted: r.affected ?? 0 };
   }
 
-  /** Prune dead session rows: revoked/expired sessions and refresh
-   *  generations past expiry (reuse detection only needs live-window
-   *  rows). Rides the 6h scheduler next to pruneExpiredOtps. */
+  /** Prune dead session rows (Phase2 track B retention): sessions
+   *  expired >7d OR revoked >7d (revoked rows used to linger until
+   *  their sliding expiry — up to 180d — bloating the registry), and
+   *  refresh generations expired >7d (rotation extends a used row's
+   *  expiry to the session's, so reuse detection lives exactly as
+   *  long as the session + 7d forensic grace). Bulk criteria deletes
+   *  on the expiresAt/revokedAt indexes — never load-all + N deletes.
+   *  On a real DB the deletes run in bounded 1000-row batches so a
+   *  backlog cannot take one giant lock; every instance may run this
+   *  (exclusive:false) — deletes are idempotent. Rides the 6h
+   *  scheduler next to pruneExpiredOtps. */
   async pruneExpiredSessions(now = new Date()): Promise<{ deleted: number }> {
     if (!this.sessions || !this.refreshTokens) return { deleted: 0 };
     const cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     let deleted = 0;
     try {
-      const t = await this.refreshTokens.delete({ expiresAt: LessThan(cutoff) });
-      deleted += t.affected ?? 0;
-      const rows = await this.sessions.find({ where: { expiresAt: LessThan(cutoff) } });
-      for (const r of rows) {
-        const d = await this.sessions.delete({ id: r.id });
-        deleted += d.affected ?? 0;
+      const mgr = (this.sessions as unknown as { manager?: { query?: unknown } }).manager;
+      if (mgr && typeof mgr.query === 'function') {
+        const q = mgr.query.bind(mgr) as (sql: string, p: unknown[]) => Promise<unknown>;
+        const batch = async (sql: string) => {
+          for (let i = 0; i < 20; i++) {
+            const rows = await q(sql, [cutoff]) as unknown[];
+            const n = Array.isArray(rows) ? rows.length : 0;
+            deleted += n;
+            if (n < 1000) break;
+          }
+        };
+        await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
+          (SELECT id FROM auth_refresh_tokens WHERE "expiresAt" < $1 LIMIT 1000) RETURNING id`);
+        await batch(`DELETE FROM auth_refresh_tokens WHERE id IN
+          (SELECT t.id FROM auth_refresh_tokens t JOIN auth_sessions s ON s.id = t."sessionId"
+            WHERE s."revokedAt" < $1 LIMIT 1000) RETURNING id`);
+        await batch(`DELETE FROM auth_sessions WHERE id IN
+          (SELECT id FROM auth_sessions WHERE "expiresAt" < $1 OR "revokedAt" < $1 LIMIT 1000) RETURNING id`);
+      } else {
+        const t = await this.refreshTokens.delete({ expiresAt: LessThan(cutoff) });
+        deleted += t.affected ?? 0;
+        const e = await this.sessions.delete({ expiresAt: LessThan(cutoff) });
+        deleted += e.affected ?? 0;
+        const r = await this.sessions.delete({ revokedAt: LessThan(cutoff) });
+        deleted += r.affected ?? 0;
       }
     } catch (e) {
       console.error('[auth] session prune failed:', (e as Error).message);
@@ -361,11 +389,13 @@ export class AuthService {
    *  (cookie on web, secure storage on mobile). */
   private async createSession(u: User, ctx: RequestContext) {
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + refreshIdleMs(u.role));
+    const expiresAt = sessionExpiry(u.role, now.getTime(), now.getTime())
+      ?? new Date(now.getTime() + refreshIdleMs(u.role));
+    const client = isMobileClient(ctx) ? 'mobile' : 'web';
     const fingerprint = deviceFingerprint(ctx);
     if (!this.sessions || !this.refreshTokens) {
       const sid = crypto.randomUUID();
-      return { sessionId: sid, familyId: sid, refreshToken: mintRefreshToken(sid), expiresAt };
+      return { sessionId: sid, familyId: sid, refreshToken: mintRefreshToken(sid), expiresAt, client };
     }
     const prior = await this.sessions.find({
       where: { userId: u.id, revokedAt: IsNull() },
@@ -373,7 +403,7 @@ export class AuthService {
     }).catch(() => [] as AuthSession[]);
     const sess = await this.sessions.save(this.sessions.create({
       userId: u.id, familyId: crypto.randomUUID(),
-      client: isMobileClient(ctx) ? 'mobile' : 'web',
+      client,
       deviceLabel: deviceLabel(ctx), fingerprintHash: fingerprint,
       ipHash: ipHash(ctx.ip), authTimeAt: now, stepUpRequired: false,
       riskReason: null, expiresAt, lastUsedAt: now,
@@ -389,7 +419,7 @@ export class AuthService {
       await this.notifySecurity(u.id, 'تسجيل دخول من جهاز جديد',
         `تم تسجيل الدخول إلى حسابك من جهاز جديد (${deviceLabel(ctx)}). لو ده مش أنت، غيّر كلمة المرور وسجّل الخروج من كل الأجهزة.`);
     }
-    return { sessionId: sess.id, familyId: sess.familyId, refreshToken, expiresAt };
+    return { sessionId: sess.id, familyId: sess.familyId, refreshToken, expiresAt, client };
   }
 
   private async notifySecurity(userId: string, titleAr: string, bodyAr: string) {
@@ -455,7 +485,8 @@ export class AuthService {
     }
     const sess = await this.sessions.findOne({ where: { id: sid, userId } });
     const authTime = sess?.authTimeAt ? new Date(sess.authTimeAt).getTime() : null;
-    if (!sess || sess.revokedAt || !stepUpSatisfied({ authTime, stepUpRequired: sess.stepUpRequired })) {
+    if (!sess || sess.revokedAt || new Date(sess.expiresAt).getTime() <= Date.now()
+      || !stepUpSatisfied({ authTime, stepUpRequired: sess.stepUpRequired })) {
       throw new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
     }
   }
@@ -468,81 +499,128 @@ export class AuthService {
     }
     this.clearLoginFailures(key);
     const now = new Date();
-    let fam: string | undefined;
-    if (sid && this.sessions) {
-      const sess = await this.sessions.findOne({ where: { id: sid, userId } });
-      if (!sess || sess.revokedAt) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
-      fam = sess.familyId;
-      await this.sessions.update({ id: sess.id },
-        { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now });
+    // Phase2 track B: step-up is bound to a live registry session.
+    // A no-sid (impersonation/legacy) token must never mint a stepped-up
+    // access token — the guard already denies imp step-up, this is
+    // defense in depth at the service boundary.
+    if (!sid || !this.sessions) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+    const sess = await this.sessions.findOne({ where: { id: sid, userId } });
+    if (!sess || sess.revokedAt || new Date(sess.expiresAt).getTime() <= now.getTime()) {
+      throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     }
+    const fam = sess.familyId;
+    const upd = await this.sessions.update({ id: sess.id, revokedAt: IsNull() },
+      { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now });
+    if ((upd.affected ?? 0) !== 1) throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     return {
-      steppedUp: true, sessionId: sid ?? null,
-      token: await this.token(u, { sid: sid ?? undefined, fam, authTime: now.getTime() }),
+      steppedUp: true, sessionId: sid,
+      token: await this.token(u, { sid, fam, authTime: now.getTime() }),
       accessExpiresIn: jwtExpiresInSeconds(),
     };
   }
 
   /** Rotate a refresh token: single-use, hash-only, sliding expiry
    *  (continuous login — no periodic password). Reuse after the
-   *  concurrent-tab leeway revokes the family centrally. */
-  async refresh(presented: string | null | undefined, ctxIn?: string | RequestContext | null) {
+   *  concurrent-tab leeway revokes the family centrally.
+   *  Phase2 track B channel binding: `channel` is where the token
+   *  ARRIVED ('cookie' web / 'body' mobile) and must match the
+   *  session's client kind fixed at sign-in. A web session's token
+   *  can therefore never be redeemed — or re-issued — through the
+   *  body, so flipping x-dn-client to 'mobile' (e.g. from XSS on the
+   *  web origin, cookie auto-attached) cannot exfiltrate the
+   *  HttpOnly refresh token into JS-readable form. */
+  async refresh(
+    presented: string | null | undefined,
+    ctxIn?: string | RequestContext | null,
+    channel?: 'cookie' | 'body',
+  ) {
     const ctx = this.normCtx(ctxIn);
     const parsed = parseRefreshToken(presented);
     const dead = () => new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     // No token at all = guest boot probe, not a failure to budget.
     if (!parsed || !presented || !this.sessions || !this.refreshTokens) throw dead();
     const failKey = `refresh:${ctx.ip ?? 'unknown'}:${parsed.sessionId}`;
-    this.reserveLoginAttempt(failKey);
+    this.assertFailureBudget(failKey);
+    const fail = () => { this.recordFailure(failKey); return dead(); };
     const row = await this.refreshTokens.findOne({
       where: { tokenHash: hashRefreshToken(presented) },
     });
-    if (!row || row.sessionId !== parsed.sessionId) throw dead();
+    if (!row || row.sessionId !== parsed.sessionId) throw fail();
     const sess = await this.sessions.findOne({ where: { id: row.sessionId } });
-    if (!sess || sess.revokedAt || sess.userId !== row.userId) throw dead();
+    if (!sess || sess.revokedAt || sess.userId !== row.userId) throw fail();
+    const wantChannel = channel ?? (isMobileClient(ctx) ? 'body' : 'cookie');
+    const sessChannel = sess.client === 'mobile' ? 'body' : 'cookie';
+    if (wantChannel !== sessChannel) throw fail();
     const now = new Date();
     if (new Date(row.expiresAt).getTime() <= now.getTime()
-      || new Date(sess.expiresAt).getTime() <= now.getTime()) throw dead();
+      || new Date(sess.expiresAt).getTime() <= now.getTime()) throw fail();
+    // Grace claim: a presentation of an already-rotated token inside
+    // the leeway is a tab race, but each such redemption forks a new
+    // live branch — cap them atomically so one token cannot branch
+    // unboundedly. Past the cap: 401 for that presentation only, no
+    // central revoke (shared-cookie tabs retry with the newest cookie).
+    const claimGrace = async (): Promise<boolean> => {
+      const r = await this.refreshTokens!.increment(
+        { id: row.id, graceRedemptions: LessThan(REFRESH_GRACE_MAX_REDEMPTIONS) },
+        'graceRedemptions', 1);
+      return ((r as { affected?: number })?.affected ?? 0) === 1;
+    };
+    let grace = false;
     if (row.usedAt) {
       const age = now.getTime() - new Date(row.usedAt).getTime();
       if (age > REFRESH_REUSE_LEEWAY_MS) {
         await this.centralRevoke(row.userId, 'refresh-reuse');
         await this.notifySecurity(row.userId, 'تم إيقاف جلسات حسابك لحمايته',
           'رصدنا إعادة استخدام رمز جلسة قديم، فأوقفنا كل الجلسات. سجّل دخولك من جديد، ولو ده مش أنت غيّر كلمة المرور فورًا.');
-        throw dead();
+        throw fail();
       }
+      if (!(await claimGrace())) throw fail();
+      grace = true;
     } else {
       const claimed = await this.refreshTokens.update(
         { id: row.id, usedAt: IsNull() }, { usedAt: now });
       if ((claimed.affected ?? 0) !== 1) {
         const again = await this.refreshTokens.findOne({ where: { id: row.id } });
         if (!again?.usedAt
-          || now.getTime() - new Date(again.usedAt).getTime() > REFRESH_REUSE_LEEWAY_MS) {
-          throw dead();
+          || now.getTime() - new Date(again.usedAt).getTime() > REFRESH_REUSE_LEEWAY_MS
+          || !(await claimGrace())) {
+          throw fail();
         }
+        grace = true;
       }
     }
     const u = await this.users.findOne({ where: { id: row.userId } });
-    if (!u || u.status !== 'active') throw dead();
+    if (!u || u.status !== 'active') throw fail();
     if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
       && !(await this.hasActiveEmployee(u.id))) throw dead();
     const fp = deviceFingerprint(ctx);
     const risky = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
-    const expiresAt = new Date(now.getTime() + refreshIdleMs(u.role));
+    // Absolute cap (admin default 90d; customers continuous): sliding
+    // idle renewal stops at session creation + cap.
+    const createdMs = sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime();
+    const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());
+    if (!expiresAt) throw fail();
     const nextToken = mintRefreshToken(sess.id);
     const next = await this.refreshTokens.save(this.refreshTokens.create({
       sessionId: sess.id, familyId: sess.familyId, userId: u.id,
       tokenHash: hashRefreshToken(nextToken), generation: (row.generation ?? 0) + 1,
-      expiresAt, usedAt: null, replacedById: null,
+      expiresAt, usedAt: null, replacedById: null, graceRedemptions: 0,
     }));
-    if (!row.usedAt) {
-      await this.refreshTokens.update({ id: row.id }, { replacedById: next.id });
-    }
-    await this.sessions.update({ id: sess.id }, {
+    // Retention: the used row's expiry extends to the session's, so
+    // reuse detection survives as long as the session does (it used
+    // to be pruned at its original expiry while the session slid on).
+    await this.refreshTokens.update({ id: row.id },
+      { expiresAt, ...(grace ? {} : { replacedById: next.id }) });
+    // Conditional on still-live: a revoke landing mid-refresh wins;
+    // burn the just-minted token instead of resurrecting the session.
+    const upd = await this.sessions.update({ id: sess.id, revokedAt: IsNull() }, {
       expiresAt, lastUsedAt: now, ipHash: ipHash(ctx.ip) ?? sess.ipHash,
       ...(risky ? { stepUpRequired: true, riskReason: 'fingerprint-change' } : {}),
     });
-    this.clearLoginFailures(failKey);
+    if ((upd.affected ?? 0) !== 1) {
+      await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
+      throw fail();
+    }
     const b = await this.sessionBinding(u.id);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
@@ -553,6 +631,8 @@ export class AuthService {
         authTime: sess.authTimeAt ? new Date(sess.authTimeAt).getTime() : undefined,
       }),
       refreshToken: nextToken, sessionId: sess.id,
+      sessionClient: sess.client === 'mobile' ? 'mobile' : 'web',
+      refreshExpiresAt: expiresAt,
       accessExpiresIn: jwtExpiresInSeconds(),
       stepUpRequired: risky || !!sess.stepUpRequired,
       ...b,
@@ -583,6 +663,7 @@ export class AuthService {
       fullName: u.fullName, role: u.role,
       token: await this.token(u, { sid: sess.sessionId, fam: sess.familyId }),
       refreshToken: sess.refreshToken, sessionId: sess.sessionId,
+      sessionClient: sess.client, refreshExpiresAt: sess.expiresAt,
       accessExpiresIn: jwtExpiresInSeconds(), stepUpRequired: false,
       gender: u.gender ?? null,
       mustChangePassword: u.mustChangePassword ?? false,
@@ -703,6 +784,27 @@ export class AuthService {
     if (rec.count <= 0) this.loginFailures.delete(key);
   }
   private clearLoginFailures(key: string) { this.loginFailures.delete(key); }
+  /** Failure-only budget (refresh): peek without reserving, record
+   *  only on failure. Reserving on every refresh made >5 concurrent
+   *  tab refreshes 429 each other before any could clear on success;
+   *  a 256-bit token needs no guessing budget, only abuse damping.
+   *  NOTE multi-instance: this map is process-local, so the effective
+   *  limit is limit × instances — a shared (DB/Redis) counter is a
+   *  pre-scale follow-up; revocation itself is DB-checked per request
+   *  and is NOT process-local. */
+  private assertFailureBudget(key: string, limit = 20) {
+    const rec = this.loginFailures.get(key);
+    if (rec && Date.now() - rec.firstAt < AuthService.LOGIN_WINDOW_MS && rec.count >= limit) {
+      throw new HttpException('محاولات كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
+    }
+  }
+  private recordFailure(key: string) {
+    const now = Date.now();
+    const rec = this.loginFailures.get(key);
+    if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
+      this.loginFailures.set(key, { count: 1, firstAt: now });
+    } else rec.count += 1;
+  }
 
   /** R35 (S11-D-11 / D-67) — OTP attempt limiting. A code that already
    *  collected 5 wrong guesses is dead: the caller must request a new
@@ -1301,10 +1403,14 @@ export class AuthService {
     let refreshToken: string | undefined;
     let sessionId: string | null = sid ?? null;
     let fam: string | undefined;
+    let sessionClient = 'web';
+    let refreshExpiresAt: Date | undefined;
     if (sid && this.sessions && this.refreshTokens) {
       const sess = await this.sessions.findOne({ where: { id: sid, userId } });
       if (sess && !sess.revokedAt) {
         fam = sess.familyId;
+        sessionClient = sess.client === 'mobile' ? 'mobile' : 'web';
+        refreshExpiresAt = sess.expiresAt;
         const now = new Date();
         const live = await this.refreshTokens.find({ where: { sessionId: sid, usedAt: IsNull() } });
         for (const t of live) await this.refreshTokens.update({ id: t.id }, { usedAt: now, expiresAt: now }); // burned: expiry kills leeway too
@@ -1324,9 +1430,10 @@ export class AuthService {
       // returned access token is guard-valid in real deployments.
       const created = await this.createSession(u, ctx ?? {});
       sessionId = created.sessionId; fam = created.familyId; refreshToken = created.refreshToken;
+      sessionClient = created.client; refreshExpiresAt = created.expiresAt;
     }
     return {
-      changed: true, sessionId, refreshToken,
+      changed: true, sessionId, refreshToken, sessionClient, refreshExpiresAt,
       token: await this.token(u, { sid: sessionId, fam }),
       accessExpiresIn: jwtExpiresInSeconds(),
     };
@@ -1337,6 +1444,12 @@ export class AuthService {
    *  in). all=true is the central revoke: every session + tokenVersion
    *  bump. No sid (legacy/unit) also central-revokes, fail-safe. */
   async logout(userId: string, sid?: string | null, all = false) {
+    // Tier-1: logout-everywhere is the same central revoke as
+    // sessions/revoke-all and must not bypass its step-up gate.
+    // (No-sid is unreachable over HTTP — the guard requires a live
+    // sid and denies impersonation logout — and stays fail-safe
+    // central-revoke for internal/unit callers.)
+    if (all && sid) await this.assertStepUp(userId, sid);
     if (all || !sid) {
       await this.centralRevoke(userId, all ? 'logout-all' : 'logout');
       return { loggedOut: true, scope: 'all' as const };
@@ -1440,7 +1553,8 @@ export class AuthService {
    *  impersonating" by discarding this token and going back to the
    *  owner's token. Owner-only (DB role check, not the JWT claim). */
   async impersonateEmployee(adminId: string, employeeId: string, adminSid?: string | null) {
-    if (adminSid !== undefined) await this.assertStepUp(adminId, adminSid);
+    // Tier-1, unconditional: omitting sid must refuse, never skip.
+    await this.assertStepUp(adminId, adminSid ?? null);
     const admin = await this.users.findOne({ where: { id: adminId } });
     if (!admin || admin.role !== 'admin') throw new ForbiddenException('الدخول كموظف لمالك المنصة بس');
     // R55: a non-UUID employeeId must 404, never reach Postgres as a uuid cast and 500.
@@ -1644,14 +1758,26 @@ export class AuthController {
   }
   /** Deliver a session payload: web gets the refresh token ONLY as
    *  an HttpOnly cookie (stripped from the body); mobile gets it in
-   *  the body for platform secure storage and no cookie. */
+   *  the body for platform secure storage and no cookie.
+   *  Phase2 track B: the channel is the SESSION's client kind fixed
+   *  at sign-in (payload.sessionClient), NEVER the request's
+   *  x-dn-client header — that header is attacker/XSS-controlled and
+   *  flipping it to 'mobile' used to return a web session's refresh
+   *  token in the JS-readable body, defeating HttpOnly. The header
+   *  only declares the kind at sign-in (password present), where it
+   *  becomes the session's immutable client. */
   private deliver<T extends Record<string, unknown>>(payload: T, req: any, res: any): T {
     const refreshToken = payload?.refreshToken as string | undefined;
     if (!refreshToken) return payload;
-    if (isMobileClient(this.ctx(req))) return payload;
+    const sessionClient = payload?.sessionClient as string | undefined;
+    const mobile = sessionClient ? sessionClient === 'mobile'
+      : isMobileClient(this.ctx(req));
+    if (mobile) return payload;
     const { refreshToken: _stripped, ...rest } = payload;
     try {
-      res?.setHeader?.('Set-Cookie', serializeRefreshCookie(refreshToken));
+      const exp = payload?.refreshExpiresAt as Date | string | undefined;
+      const maxAgeMs = exp ? Math.max(0, new Date(exp).getTime() - Date.now()) : undefined;
+      res?.setHeader?.('Set-Cookie', serializeRefreshCookie(refreshToken, process.env, maxAgeMs));
     } catch { /* header already sent — body token still stripped */ }
     return rest as T;
   }
@@ -1713,7 +1839,8 @@ export class AuthController {
     const cookieToken = readRefreshCookie(req?.headers?.cookie);
     const presented = dto?.refreshToken ?? cookieToken;
     if (!dto?.refreshToken && cookieToken) this.assertCookieRequest(req);
-    return this.deliver(await this.svc.refresh(presented, this.ctx(req)), req, res);
+    const channel = dto?.refreshToken ? 'body' : 'cookie';
+    return this.deliver(await this.svc.refresh(presented, this.ctx(req), channel), req, res);
   }
 
   @UseGuards(JwtAuthGuard)

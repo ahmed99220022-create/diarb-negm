@@ -81,3 +81,57 @@ TTL/claims, hash-only storage, rotation, reuse revocation, leeway,
 sliding expiry, per-device logout, central revoke, password change,
 admin disable/reset revoke, registry privacy, risk step-up, cookie/
 CSRF/mobile contract, legacy + impersonation rejection.
+
+## Phase2 track B hardening (local branch `phase2/track-b-auth`, on 71f56c8)
+
+Audit fixes, tests-first (`backend/src/auth/phase2-auth-hardening.spec.ts`, 18 tests):
+
+- **Mobile-header HttpOnly bypass (fixed):** delivery keyed off the
+  client-supplied `x-dn-client` header, so flipping it to `mobile` on
+  a cookie refresh returned a web session's refresh token in the
+  JS-readable body (XSS exfiltration). Channel is now bound to the
+  session's client kind fixed at sign-in: web sessions only ever
+  redeem/re-issue via cookie, mobile only via body; mismatch = 401.
+  Cookie `Max-Age` now matches actual session expiry (admin 30d, not 180d).
+- **Step-up tiers:** Tier 0 ordinary; Tier 1 = password proof ≤15 min
+  (`STEP_UP_TIER1_ACTIONS` in session-policy): impersonate (sid-less
+  call previously SKIPPED the gate), sessions/revoke-all,
+  **logout-all (was a revoke-all bypass)**, admin reset-password,
+  admin session revoke, admin disable, admin delete-user, role assign.
+  Tier 2 = password in-request (change-password). Expired/no-sid
+  sessions cannot step up; future `authTime` no longer satisfies
+  forever; impersonation tokens cannot list/revoke real sessions.
+  Not yet gated (follow-up, needs sign-off): backup download/grant,
+  owner payment settings, vendor bank details, fee changes, vendor
+  approval.
+- **Refresh races:** grace (leeway) redemptions capped at 3 per token
+  (atomic counter) — one token could fork unlimited parallel live
+  branches inside 15 s. Web client serializes refresh across tabs
+  with Web Locks. Refresh rate-limit is failure-only (reserving every
+  refresh 429'd concurrent tabs). Revoke landing mid-refresh wins
+  (conditional session update; minted token burned).
+- **Retention/indexes:** prune deletes revoked>7d (was: lingered to
+  sliding expiry, ≤180d) + expired>7d in bounded 1000-row batches;
+  rotation extends used-row expiry so reuse detection lives as long
+  as the session; new indexes `IDX_auth_sessions_expires/revoked`,
+  `IDX_auth_refresh_expires`; `graceRedemptions` column (migration
+  idempotent `ADD COLUMN IF NOT EXISTS`).
+- **Absolute session cap:** customers continuous by default (no cap,
+  Ahmed's rule); owner/admin default **90-day absolute** on top of
+  30-day idle. Env: `AUTH_ABSOLUTE_SESSION_DAYS_ADMIN/CUSTOMER`
+  (0 = off). Options for ChatGPT/Ahmed: admin 30 (monthly password,
+  strongest) / 90 (default, quarterly) / 0 (continuous + step-up
+  only); customers 0 (current rule) / 365; vendor/employee 180 needs
+  a binding-aware cap (role alone cannot see those links) — follow-up.
+- **Multi-instance revocation:** guard + refresh check the DB on
+  every request (no in-process session cache), so revocation is
+  instance-independent; proven locally by two service/guard instances
+  over shared repos (revoke on B kills A; rotation on A + reuse on B
+  central-revokes). NOT instance-independent: login/step-up/refresh
+  failure budgets are process-local maps (effective limit × instances)
+  and the 6h prune runs on every instance (idempotent batched
+  deletes). Real proof before scale-out: two backend processes on one
+  throwaway PG — login via A, revoke via B, assert A 401s immediately;
+  rotate via A, replay after leeway via B, assert central revoke;
+  measure guard DB cost. Shared lockout counter (DB/Redis) is a
+  pre-multi-instance follow-up.

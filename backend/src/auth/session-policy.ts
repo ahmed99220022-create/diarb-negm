@@ -35,6 +35,71 @@ export function refreshIdleMs(role: string | null | undefined): number {
   return days * 24 * 60 * 60 * 1000;
 }
 
+/** Absolute session cap (Phase2 track B): sliding idle expiry alone
+ *  means a stolen refresh token used regularly lives forever.
+ *  Customers stay CONTINUOUS by default (Ahmed's rule: no periodic
+ *  password) — cap 0 = no absolute cap. The owner (admin) gets a
+ *  90-day absolute cap by default on top of the 30-day idle window:
+ *  one password re-entry per quarter for the highest-value account.
+ *  Env overrides (days, 0 disables): AUTH_ABSOLUTE_SESSION_DAYS_ADMIN,
+ *  AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER. Recommended if ChatGPT/Ahmed
+ *  want tighter: admin 30–90, vendor/employee-bearing accounts 180
+ *  (needs a binding-aware cap — role alone cannot see vendor/employee
+ *  links), customers 0 or 365 with step-up-only renewal. */
+export const ABSOLUTE_SESSION_DAYS_ADMIN_DEFAULT = 90;
+export function absoluteSessionCapMs(
+  role: string | null | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const key = role === 'admin'
+    ? 'AUTH_ABSOLUTE_SESSION_DAYS_ADMIN' : 'AUTH_ABSOLUTE_SESSION_DAYS_CUSTOMER';
+  const raw = env[key]?.trim();
+  if (raw !== undefined && raw !== '') {
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return n * 24 * 60 * 60 * 1000;
+  }
+  return role === 'admin'
+    ? ABSOLUTE_SESSION_DAYS_ADMIN_DEFAULT * 24 * 60 * 60 * 1000 : 0;
+}
+/** Effective session expiry: idle window, clamped by absolute cap
+ *  measured from session creation. Returns null when already past cap. */
+export function sessionExpiry(
+  role: string | null | undefined, createdAtMs: number, nowMs: number,
+  env: NodeJS.ProcessEnv = process.env,
+): Date | null {
+  const cap = absoluteSessionCapMs(role, env);
+  const idle = nowMs + refreshIdleMs(role);
+  if (!cap) return new Date(idle);
+  const hard = createdAtMs + cap;
+  if (nowMs >= hard) return null;
+  return new Date(Math.min(idle, hard));
+}
+
+/** Grace redemptions per rotated token inside the leeway window.
+ *  Unbounded grace let one stolen token fork into unlimited parallel
+ *  live branches within 15 s, none of which reuse detection could
+ *  ever catch. Capped: 1 rotation + up to 3 grace branches (multi-tab
+ *  storms; the web client also serializes refresh across tabs with
+ *  Web Locks). Past the cap that presentation fails 401 WITHOUT
+ *  central revoke — a shared-cookie tab simply retries with the
+ *  newest cookie. */
+export const REFRESH_GRACE_MAX_REDEMPTIONS = 3;
+
+/** Step-up tiers (Phase2 track B). Tier 0: ordinary use, access
+ *  token only. Tier 1: password proof within STEP_UP_FRESH_MS
+ *  (POST /auth/step-up; frontend prompts + retries once on
+ *  STEP_UP_REQUIRED). Tier 2: password in the request itself. */
+export const STEP_UP_TIER1_ACTIONS = [
+  'auth.impersonate', 'auth.sessions.revoke-all', 'auth.logout-all',
+  'admin.user.reset-password', 'admin.user.sessions.revoke',
+  'admin.user.disable', 'admin.user.delete', 'admin.role.assign',
+] as const;
+export const STEP_UP_TIER2_ACTIONS = ['auth.change-password'] as const;
+// NOT yet gated (documented follow-ups, need product/UX sign-off or
+// cross-module wiring): backup download/grant, owner payment-settings
+// change, vendor bank-details change, fee/subscription changes,
+// vendor approval. They remain permission-gated + audited only.
+
 /** Opaque refresh token: dnr.<sessionId>.<256-bit secret>. The session
  *  id is a lookup hint only; the secret is the credential. Only the
  *  SHA-256 hash of the whole token is ever stored. */
@@ -169,5 +234,9 @@ export function stepUpSatisfied(
   now = Date.now(),
 ): boolean {
   if (s.stepUpRequired) return false;
-  return typeof s.authTime === 'number' && now - s.authTime <= STEP_UP_FRESH_MS;
+  if (typeof s.authTime !== 'number') return false;
+  const age = now - s.authTime;
+  // Future authTime (clock skew beyond 60 s, or a forged/corrupt row)
+  // must not satisfy step-up forever: age would stay negative.
+  return age >= -60_000 && age <= STEP_UP_FRESH_MS;
 }

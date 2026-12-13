@@ -1292,6 +1292,17 @@ function clearToken(){
 }
 function dnRefreshSession(){
   if(__dnRefreshPromise) return __dnRefreshPromise;
+  /* Phase2 track B: serialize refresh ACROSS tabs (Web Locks) so two
+     tabs never race the same rotating cookie token; the server grace
+     window is only a fallback for browsers without locks. */
+  if(navigator && navigator.locks && navigator.locks.request && !window.__dnRefreshLockHeld){
+    __dnRefreshPromise = navigator.locks.request('dn-refresh', function(){
+      window.__dnRefreshLockHeld = true;
+      __dnRefreshPromise = null;
+      return dnRefreshSession().finally(function(){ window.__dnRefreshLockHeld = false; });
+    });
+    return __dnRefreshPromise;
+  }
   __dnRefreshPromise = fetch(API_BASE + '/auth/refresh', {
     method: 'POST', credentials: 'include',
     headers: {'Content-Type':'application/json', 'X-DN-Client':'web'},

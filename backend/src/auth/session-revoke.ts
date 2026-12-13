@@ -5,6 +5,31 @@
 // so a pre-migration DB cannot break the primary action — the account
 // status / mustChangePassword / tokenVersion gates still apply.
 import type { DataSource } from 'typeorm';
+import { ForbiddenException } from '@nestjs/common';
+import { stepUpSatisfied } from './session-policy';
+
+/** Tier-1 step-up gate for modules that only hold a DataSource
+ *  (admin/ops) — same rule as AuthService.assertStepUp, fail-closed:
+ *  no sid, unknown/revoked/expired/risky session, or stale password
+ *  proof all refuse with STEP_UP_REQUIRED (frontend prompts for the
+ *  password, calls POST /auth/step-up, retries once). Unlike
+ *  revokeAllUserSessions this is NOT best-effort: a DB error here
+ *  must not silently waive the gate. */
+export async function assertStepUpFor(
+  ds: DataSource, userId: string, sid?: string | null,
+): Promise<void> {
+  const deny = () => new ForbiddenException('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED');
+  if (!sid) throw deny();
+  const rows = await ds.query(
+    `SELECT "authTimeAt", "stepUpRequired", "revokedAt", "expiresAt"
+       FROM auth_sessions WHERE id = $1 AND "userId" = $2`,
+    [sid, userId],
+  );
+  const s = Array.isArray(rows) ? rows[0] : null;
+  if (!s || s.revokedAt || new Date(s.expiresAt).getTime() <= Date.now()) throw deny();
+  const authTime = s.authTimeAt ? new Date(s.authTimeAt).getTime() : null;
+  if (!stepUpSatisfied({ authTime, stepUpRequired: s.stepUpRequired })) throw deny();
+}
 
 export async function revokeAllUserSessions(
   ds: DataSource, userId: string, reason: string,

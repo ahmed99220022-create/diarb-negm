@@ -106,7 +106,10 @@ export class JwtAuthGuard implements CanActivate {
         ['POST', '/auth/step-up'], ['POST', '/auth/sessions/revoke-all'],
         ['POST', '/push/subscriptions'], ['DELETE', '/push/subscriptions'],
         ['POST', '/push/test'],
-      ].some(([m, p]) => m === method && path.endsWith(p));
+      ].some(([m, p]) => m === method && path.endsWith(p))
+      // Phase2 track B: impersonation must not enumerate or revoke
+      // the employee's real device sessions either.
+      || path.includes('/auth/sessions');
       if (denied) {
         throw new ForbiddenException('الإجراء ده مش متاح في وضع «تصرّف كموظف» — ارجع لوضع المالك الأول');
       }

@@ -28,6 +28,9 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 );
 CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_user" ON auth_sessions ("userId", "revokedAt");
 CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_family" ON auth_sessions ("familyId");
+-- Phase2 track B: retention prune scans by expiry/revocation.
+CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_expires" ON auth_sessions ("expiresAt");
+CREATE INDEX IF NOT EXISTS "IDX_auth_sessions_revoked" ON auth_sessions ("revokedAt");
 ALTER TABLE auth_sessions ENABLE ROW LEVEL SECURITY;
 
 CREATE TABLE IF NOT EXISTS auth_refresh_tokens (
@@ -40,10 +43,14 @@ CREATE TABLE IF NOT EXISTS auth_refresh_tokens (
   "expiresAt" timestamptz NOT NULL,
   "usedAt" timestamptz,
   "replacedById" uuid,
+  "graceRedemptions" integer NOT NULL DEFAULT 0,
   "createdAt" timestamptz NOT NULL DEFAULT now()
 );
+-- Idempotent for a DB that ran the pre-Phase2-B version of this file.
+ALTER TABLE auth_refresh_tokens ADD COLUMN IF NOT EXISTS "graceRedemptions" integer NOT NULL DEFAULT 0;
 CREATE UNIQUE INDEX IF NOT EXISTS "IDX_auth_refresh_hash" ON auth_refresh_tokens ("tokenHash");
 CREATE INDEX IF NOT EXISTS "IDX_auth_refresh_session" ON auth_refresh_tokens ("sessionId", generation);
 CREATE INDEX IF NOT EXISTS "IDX_auth_refresh_user" ON auth_refresh_tokens ("userId");
+CREATE INDEX IF NOT EXISTS "IDX_auth_refresh_expires" ON auth_refresh_tokens ("expiresAt");
 ALTER TABLE auth_refresh_tokens ENABLE ROW LEVEL SECURITY;
 \endif

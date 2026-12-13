@@ -16,7 +16,7 @@ import type { FindOptionsWhere } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsObject, IsBoolean, IsIn, IsNotEmpty, Min, ArrayMaxSize, Max, MaxLength } from 'class-validator';
 import { vendorTitleFor, normalizeGender, isValidGender } from '../vendor-titles';
 import { suspensionNoticeFor } from '../account-suspension';
-import { revokeAllUserSessions } from '../auth/session-revoke';
+import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { assertMoneyCap, assertNumericCap, clampOffset, isRealDateStr } from '../input-limits';
 import {
   RoleEntity, User, DeliveryFee, DeliveryFeeMatrix, AppConfig, AuditLog, Booking,
@@ -512,6 +512,8 @@ export class AdminService {
     return this.roles.findOne({ where: { name: identifier } });
   }
   async assignRole(userId: string, dto: AssignRoleDto, admin: AuthedUser) {
+    // Tier-1 step-up (Phase2 track B): fresh password proof required.
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     // R35 (D-66) — assigning/revoking a staff role is Ahmed-alone:
     // a custom role holding admin.*-adjacent powers must never be
     // handed out by anyone but the DB-role owner.
@@ -1059,6 +1061,7 @@ export class AdminService {
    *  (no reason/duration/appeal — Ahmed's policy decision). */
   async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
+    if (status !== 'active') await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     if (status !== 'active' && status !== 'suspended' && status !== 'banned')
       throw new BadRequestException("الحالة لازم تكون نشط أو موقوف أو محظور");
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1297,6 +1300,9 @@ export class AdminService {
    *  dangles at a deleted user). */
   async deleteUser(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
+    // Tier-1 step-up (Phase2 track B): fresh password proof required.
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
@@ -2225,6 +2231,8 @@ export class AdminService {
     // fix-temppass: the call above used to trail on the comment line,
     // so it never executed — it now stands on its own line.
     await this.assertOwner(admin, 'admin.users');
+    // Tier-1 step-up (Phase2 track B): fresh password proof required.
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
@@ -2315,6 +2323,9 @@ export class AdminService {
   }
   async revokeUserSessions(id: string, admin: AuthedUser, sessionId?: string | null) {
     await this.assertOwner(admin, 'admin.users');
+    // Tier-1 step-up (Phase2 track B): fresh password proof required.
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
     if (!u) throw new NotFoundException('المستخدم غير موجود');

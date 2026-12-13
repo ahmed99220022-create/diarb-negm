@@ -3646,6 +3646,8 @@ export class PlatformBackupChunk {
 @Entity('auth_sessions')
 @Index('IDX_auth_sessions_user', ['userId', 'revokedAt'])
 @Index('IDX_auth_sessions_family', ['familyId'])
+@Index('IDX_auth_sessions_expires', ['expiresAt'])
+@Index('IDX_auth_sessions_revoked', ['revokedAt'])
 export class AuthSession {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'uuid' }) userId!: string;
@@ -3677,6 +3679,7 @@ export class AuthSession {
 @Index('IDX_auth_refresh_hash', ['tokenHash'], { unique: true })
 @Index('IDX_auth_refresh_session', ['sessionId', 'generation'])
 @Index('IDX_auth_refresh_user', ['userId'])
+@Index('IDX_auth_refresh_expires', ['expiresAt'])
 export class AuthRefreshToken {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'uuid' }) sessionId!: string;
@@ -3687,6 +3690,10 @@ export class AuthRefreshToken {
   @Column({ type: 'timestamptz' }) expiresAt!: Date;
   @Column({ type: 'timestamptz', nullable: true }) usedAt?: Date | null;
   @Column({ type: 'uuid', nullable: true }) replacedById?: string | null;
+  /** Grace (leeway) redemptions of this already-rotated token —
+   *  capped (REFRESH_GRACE_MAX_REDEMPTIONS) so one token cannot fork
+   *  into unlimited parallel live branches inside the leeway. */
+  @Column({ type: 'int', default: 0 }) graceRedemptions!: number;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 
