@@ -11,7 +11,7 @@
 // shape, not the host.
 import * as http from 'http';
 import { Logger } from '@nestjs/common';
-import { UploadsService, PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath } from './uploads.module';
+import { UploadsService, PHOTO_BUCKET, PRIVATE_PHOTO_BUCKET, isBucketNotFoundBody, isBucketAlreadyExistsBody, extractStoragePath, parseVerificationDocumentRef, rewriteSensitivePhotoUrls, isSensitivePhotoKind } from './uploads.module';
 
 const SUPABASE_URL = 'https://example-ref.supabase.co';
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -41,7 +41,9 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
       calls.push({ url, init });
       if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
         || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
-        return bucketExists ? okResponse(200, { id: PHOTO_BUCKET }) : okResponse(404, { message: 'Bucket not found' });
+        return bucketExists
+          ? okResponse(200, { id: PHOTO_BUCKET, public: !url.endsWith(`/${PRIVATE_PHOTO_BUCKET}`) })
+          : okResponse(404, { message: 'Bucket not found' });
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
         return okResponse(200, { name: PHOTO_BUCKET });
@@ -142,13 +144,20 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
 
   function serviceWithBucketStatus(bucketStatus: number, createStatus = 200, bucketBody: any = {}) {
     const calls: { url: string; init?: RequestInit }[] = [];
+    let created = false;
     const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
         || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
+        // Blocker-documents: after a create/race the bucket exists;
+        // ensureBucket re-fetches to verify the public flag.
+        if (created) {
+          return okResponse(200, { id: PHOTO_BUCKET, public: !url.endsWith(`/${PRIVATE_PHOTO_BUCKET}`) });
+        }
         return okResponse(bucketStatus, bucketBody);
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
+        created = true;
         return okResponse(createStatus, { name: PHOTO_BUCKET });
       }
       return okResponse(404, {});
@@ -173,7 +182,8 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   it('ensureBucket() tolerates a 409 from bucket creation (race with another boot)', async () => {
     const { svc, calls } = serviceWithBucketStatus(404, 409);
     await expect(svc.ensureBucket()).resolves.toBeUndefined();
-    expect(calls).toHaveLength(2);
+    // GET (missing) -> POST (409 race) -> GET (flag verify).
+    expect(calls).toHaveLength(3);
   });
 
   it('ensureBucket() maps a 400 to 502, logs the Supabase body server-side, and never leaks it to the client', async () => {
@@ -285,19 +295,26 @@ describe('UploadsService (R55 Supabase Storage photo upload)', () => {
   });
 
   it('ensureBucket() tolerates HTTP 400 + BucketAlreadyExists body from bucket creation (boot race)', async () => {
+    // Blocker-documents: after the race the bucket is re-fetched and
+    // its public flag verified (the racer may have used the wrong
+    // flag) — GET (missing) -> POST (already exists) -> GET (verify).
+    let created = false;
     const raceFetch = jest.fn(async (url: string, init?: RequestInit) => {
       if ((url.endsWith(`/storage/v1/bucket/${PHOTO_BUCKET}`)
         || url.endsWith(`/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`)) && !init?.method) {
-        return okResponse(400, NO_SUCH_BUCKET_BODY);
+        return created
+          ? okResponse(200, { id: PHOTO_BUCKET, public: true })
+          : okResponse(400, NO_SUCH_BUCKET_BODY);
       }
       if (url.endsWith('/storage/v1/bucket') && init?.method === 'POST') {
+        created = true;
         return okResponse(400, { statusCode: '409', error: 'Bucket already exists', message: 'Bucket already exists', code: 'BucketAlreadyExists' });
       }
       return okResponse(404, {});
     });
     const svc = new UploadsService(raceFetch as any);
     await expect(svc.ensureBucket()).resolves.toBeUndefined();
-    expect(raceFetch).toHaveBeenCalledTimes(2);
+    expect(raceFetch).toHaveBeenCalledTimes(3);
   });
 
   it('sends the exact Storage REST request shape over REAL fetch, and a 400/NoSuchBucket bucket check still uploads', async () => {
@@ -485,5 +502,139 @@ describe('UploadsService — R64 Path A storage delete', () => {
     });
     const out = await svc.listObjects('receipt/');
     expect(out.sort()).toEqual(['receipt/user-1/a.jpg', 'receipt/user-1/b.jpg', 'receipt/user-2/c.jpg']);
+  });
+});
+
+// ---- Blocker-documents: private 'document' kind + fileUrl validation
+// + ensureBucket public-flag verification/repair ----
+
+describe('Blocker-documents — verification document refs', () => {
+  const OLD_ENV = { ...process.env };
+  const OWNER = '11111111-1111-4111-8111-111111111111';
+  const OTHER = '22222222-2222-4222-8222-222222222222';
+  const FILE = '33333333-3333-4333-8333-333333333333';
+  const good = `${SUPABASE_URL}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/document/${OWNER}/${FILE}.jpg`;
+
+  beforeEach(() => {
+    process.env.SUPABASE_URL = SUPABASE_URL;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+    process.env.JWT_SECRET = 'test-jwt-secret';
+  });
+  afterEach(() => { process.env = { ...OLD_ENV }; });
+
+  it("'document' is a sensitive kind (private bucket + signed proxy set)", () => {
+    expect(isSensitivePhotoKind('document')).toBe(true);
+  });
+
+  it('uploadPhoto(document) stores in photos-private with a non-public URL the validator accepts', async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.includes('/storage/v1/bucket/') && !init?.method) {
+        return okResponse(200, { id: PRIVATE_PHOTO_BUCKET, public: false });
+      }
+      return okResponse(200, { Key: 'x' });
+    });
+    const svc = new UploadsService(fetchFn as any);
+    const res = await svc.uploadPhoto(OWNER, { buffer: JPEG, mimetype: 'image/jpeg', size: JPEG.length, originalname: 'id.jpg' }, 'document');
+    expect(res.bucket).toBe(PRIVATE_PHOTO_BUCKET);
+    expect(res.private).toBe(true);
+    expect(res.path).toMatch(new RegExp(`^document/${OWNER}/[0-9a-f-]+\\.jpg$`));
+    expect(res.url).not.toContain('/object/public/');
+    // The exact value the upload returns is the exact value
+    // submitDocument accepts for that uploader.
+    expect(parseVerificationDocumentRef(res.url, [OWNER])).toBe(res.url);
+  });
+
+  it('parseVerificationDocumentRef accepts only app-issued private document refs of an allowed uploader', () => {
+    expect(parseVerificationDocumentRef(good, [OWNER])).toBe(good);
+    expect(parseVerificationDocumentRef(`  ${good}  `, [OTHER, OWNER])).toBe(good);
+    expect(parseVerificationDocumentRef(good.replace('.jpg', '.webp'), [OWNER])).toContain('.webp');
+    // Another person's document, even a well-formed private ref.
+    expect(parseVerificationDocumentRef(good, [OTHER])).toBeNull();
+    expect(parseVerificationDocumentRef(good.replace(OWNER, OTHER), [OWNER])).toBeNull();
+    // Arbitrary external URLs / free text (the original hole).
+    expect(parseVerificationDocumentRef('https://example.com/doc.pdf', [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef('javascript:alert(1)', [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef('data:image/jpeg;base64,/9j/', [OWNER])).toBeNull();
+    // Right shape, wrong host (not this app's storage).
+    expect(parseVerificationDocumentRef(good.replace(SUPABASE_URL, 'https://evil.example.com'), [OWNER])).toBeNull();
+    // Public bucket / public route / other kinds.
+    expect(parseVerificationDocumentRef(good.replace(PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET), [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(good.replace('/object/', '/object/public/'), [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(good.replace('/document/', '/receipt/'), [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(good.replace('/document/', '/product/'), [OWNER])).toBeNull();
+    // Non-uuid filename, wrong extension, query/fragment suffixes, traversal.
+    expect(parseVerificationDocumentRef(good.replace(FILE, 'my-id'), [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(good.replace('.jpg', '.pdf'), [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(`${good}?token=x`, [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(`${good}#frag`, [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(`${good}/../${FILE}.jpg`, [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef('', [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(null, [OWNER])).toBeNull();
+    expect(parseVerificationDocumentRef(123 as any, [OWNER])).toBeNull();
+  });
+
+  it('parseVerificationDocumentRef fails closed when storage is not configured', () => {
+    delete process.env.SUPABASE_URL;
+    expect(parseVerificationDocumentRef(good, [OWNER])).toBeNull();
+  });
+
+  it('read-time rewrite signs document URLs for authenticated reads and strips them for guests', () => {
+    const authed = rewriteSensitivePhotoUrls({ fileUrl: good }, 'https://api.example.com', new WeakSet(), true) as any;
+    expect(authed.fileUrl).toMatch(new RegExp(`^https://api\\.example\\.com/uploads/private/document/${OWNER}/${FILE}\\.jpg\\?b=${PRIVATE_PHOTO_BUCKET}&exp=\\d+&sig=[0-9a-f]{64}$`));
+    const guest = rewriteSensitivePhotoUrls({ fileUrl: good }, 'https://api.example.com', new WeakSet(), false) as any;
+    expect(guest.fileUrl).toBe('');
+    // Legacy public-bucket document object: also signed/stripped, never raw.
+    const legacy = good.replace(`/object/${PRIVATE_PHOTO_BUCKET}/`, `/object/public/${PHOTO_BUCKET}/`);
+    const legacyOut = rewriteSensitivePhotoUrls({ fileUrl: legacy }, 'https://api.example.com', new WeakSet(), true) as any;
+    expect(legacyOut.fileUrl).toContain('/uploads/private/document/');
+    expect(legacyOut.fileUrl).not.toContain('/object/public/');
+  });
+
+  function bucketFlagService(getBody: any, putStatus = 200) {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    const fetchFn = jest.fn(async (url: string, init?: RequestInit) => {
+      calls.push({ url, init });
+      if (url.includes('/storage/v1/bucket/') && !init?.method) return okResponse(200, getBody);
+      if (url.includes('/storage/v1/bucket/') && init?.method === 'PUT') {
+        return okResponse(putStatus, putStatus === 200 ? {} : { message: 'boom' });
+      }
+      return okResponse(404, {});
+    });
+    return { svc: new UploadsService(fetchFn as any), calls };
+  }
+
+  it('ensureBucket repairs a wrongly-public private bucket (PUT public:false)', async () => {
+    const { svc, calls } = bucketFlagService({ id: PRIVATE_PHOTO_BUCKET, public: true });
+    await expect(svc.ensureBucket(PRIVATE_PHOTO_BUCKET, false)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].init?.method).toBe('PUT');
+    expect(calls[1].url).toBe(`${SUPABASE_URL}/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`);
+    expect(JSON.parse(calls[1].init?.body as string)).toMatchObject({ public: false });
+  });
+
+  it('ensureBucket leaves a correctly-private bucket alone (no PUT)', async () => {
+    const { svc, calls } = bucketFlagService({ id: PRIVATE_PHOTO_BUCKET, public: false });
+    await expect(svc.ensureBucket(PRIVATE_PHOTO_BUCKET, false)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(1);
+  });
+
+  it('ensureBucket fails closed (502) when the private-flag repair fails', async () => {
+    const { svc } = bucketFlagService({ id: PRIVATE_PHOTO_BUCKET, public: true }, 500);
+    await expect(svc.ensureBucket(PRIVATE_PHOTO_BUCKET, false)).rejects.toMatchObject({ status: 502 });
+  });
+
+  it('ensureBucket repairs an unverifiable private flag (absent public field)', async () => {
+    const { svc, calls } = bucketFlagService({ id: PRIVATE_PHOTO_BUCKET });
+    await expect(svc.ensureBucket(PRIVATE_PHOTO_BUCKET, false)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].init?.method).toBe('PUT');
+  });
+
+  it('ensureBucket repairs a wrongly-private public bucket too', async () => {
+    const { svc, calls } = bucketFlagService({ id: PHOTO_BUCKET, public: false });
+    await expect(svc.ensureBucket(PHOTO_BUCKET, true)).resolves.toBeUndefined();
+    expect(JSON.parse(calls[1].init?.body as string)).toMatchObject({ public: true });
   });
 });

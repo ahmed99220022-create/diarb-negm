@@ -62,7 +62,9 @@ export const PHOTO_BUCKET = 'photos';
  *  العمر (ساعة) بيولّده الخادم لحظة القراءة (PrivatePhotoInterceptor)
  *  وبيقدّمه بروكسي الخادم نفسه — الرابط المسرب يموت بعد ساعة. */
 export const PRIVATE_PHOTO_BUCKET = 'photos-private';
-export const SENSITIVE_PHOTO_KINDS = ['rx', 'receipt'] as const;
+// Blocker-documents: 'document' = verification documents (ID / trade
+// licence / tax card / shop photo) — same private treatment as rx/receipt.
+export const SENSITIVE_PHOTO_KINDS = ['rx', 'receipt', 'document'] as const;
 export function isSensitivePhotoKind(kind: string): boolean {
   return (SENSITIVE_PHOTO_KINDS as readonly string[]).includes(kind);
 }
@@ -97,7 +99,7 @@ export function verifyPrivatePhoto(bucket: string, path: string, exp: number, si
 }
 /** رابط حسّاس مخزّن (دلو خاص جديد، أو دلو عام قديم قبل الإصلاح)
  *  → رابط بروكسي موقّع قصير العمر. غير الحساس يفضل زي ما هو. */
-const SENSITIVE_URL_RE = /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt)\/[^\s"'<>?#]+)/g;
+const SENSITIVE_URL_RE = /https?:\/\/[^\s"'<>]+\/storage\/v1\/object\/(?:public\/)?(photos-private|photos)\/((?:rx|receipt|document)\/[^\s"'<>?#]+)/g;
 export function rewriteSensitivePhotoUrls(
   value: unknown,
   baseUrl: string,
@@ -166,7 +168,7 @@ export class PrivatePhotoInterceptor implements NestInterceptor {
   }
 }
 export const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'rx', 'avatar', 'receipt'] as const;
+export const PHOTO_KINDS = ['product', 'vendor', 'ad', 'rx', 'avatar', 'receipt', 'document'] as const;
 export type PhotoKind = (typeof PHOTO_KINDS)[number];
 
 const MIME_TO_EXT: Record<string, string> = {
@@ -219,6 +221,39 @@ function storageConfig(): { url: string; key: string } | null {
     );
   }
   return cfg;
+}
+
+/** Blocker-documents — the ONLY fileUrl a verification document may
+ *  carry: a reference this app itself issued from POST /uploads/photo
+ *  with kind 'document', i.e. exactly
+ *  `<SUPABASE_URL>/storage/v1/object/photos-private/document/<userId>/<uuid>.<jpg|png|webp>`
+ *  where <userId> is one of the allowed uploaders (the submitter or
+ *  the vendor owner — an admin/team member may submit the owner's
+ *  upload, nobody may attach another person's document). Arbitrary
+ *  external URLs, the public bucket, other kinds, query/fragment
+ *  suffixes and non-uuid filenames are all rejected: before this,
+ *  fileUrl was unvalidated free text returned to reviewers. When
+ *  storage is not configured no app-issued ref can exist, so every
+ *  non-empty value is rejected (fail closed). Returns the canonical
+ *  (trimmed) ref, or null when invalid. Existing stored rows are
+ *  never re-validated on read — only new submissions are gated. */
+const DOCUMENT_REF_TAIL_RE = /^([^/]+)\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.(jpg|png|webp)$/i;
+export function parseVerificationDocumentRef(
+  fileUrl: unknown,
+  allowedUserIds: readonly (string | null | undefined)[],
+): string | null {
+  if (typeof fileUrl !== 'string') return null;
+  const s = fileUrl.trim();
+  if (!s || s.length > 2048 || /\s/.test(s)) return null;
+  const cfg = storageConfig();
+  if (!cfg) return null;
+  const prefix = `${cfg.url}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/document/`;
+  if (!s.startsWith(prefix)) return null;
+  const m = DOCUMENT_REF_TAIL_RE.exec(s.slice(prefix.length));
+  if (!m) return null;
+  const allowed = new Set(allowedUserIds.filter((x): x is string => Boolean(x)));
+  if (!allowed.has(m[1])) return null;
+  return s;
 }
 
 /** R56-F2b: Supabase Storage sends most client errors with HTTP 400 on
@@ -306,7 +341,7 @@ export function extractStoragePath(url: string | null | undefined): string | nul
 }
 
 /** R64 Path A (D19) — بادئات الأنواع المسموح حذفها من الدلو. */
-export const STORAGE_KIND_PREFIXES = ['receipt/', 'product/', 'rx/', 'vendor/', 'ad/', 'avatar/'] as const;
+export const STORAGE_KIND_PREFIXES = ['receipt/', 'product/', 'rx/', 'vendor/', 'ad/', 'avatar/', 'document/'] as const;
 
 @Injectable()
 export class UploadsService {
@@ -373,14 +408,54 @@ export class UploadsService {
    *  the branch MUST be decided on the body, or the first upload of a
    *  fresh project 502s with a valid key. A literal HTTP 404 is still
    *  accepted as "missing" (defence for any future renderer change). */
+  /** Blocker-documents: an existing bucket's public flag is VERIFIED,
+   *  not assumed — a pre-existing wrongly-public `photos-private`
+   *  (created by hand, or by a racing boot with the wrong flag) used
+   *  to pass ensureBucket untouched and every rx/receipt/document
+   *  object in it stayed world-readable by direct URL. A mismatched
+   *  flag is repaired via the Storage bucket-update API; if the
+   *  repair fails the upload fails closed (502) rather than storing
+   *  a sensitive object in a public bucket. For a private bucket an
+   *  absent/non-boolean `public` in the GET body is also treated as
+   *  unverified and repaired (real Supabase always returns it). */
+  private async verifyBucketFlag(
+    cfg: { url: string; key: string }, bucket: string, isPublic: boolean, getBodyText: string,
+  ): Promise<void> {
+    let actual: unknown;
+    try { actual = JSON.parse(getBodyText)?.public; } catch { actual = undefined; }
+    if (actual === isPublic) return;
+    if (isPublic && typeof actual !== 'boolean') return; // public bucket: nothing confidential at stake
+    this.logger.warn(
+      `Storage bucket ${bucket} public flag is ${JSON.stringify(actual ?? null)}, expected ${isPublic} — repairing`,
+    );
+    const updated = await this.fetchImpl()(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+      method: 'PUT',
+      headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        public: isPublic,
+        file_size_limit: MAX_PHOTO_BYTES,
+        allowed_mime_types: Object.keys(MIME_TO_EXT),
+      }),
+    });
+    if (updated.ok) return;
+    this.logStorageErrorText('bucket flag repair', updated.status, await this.readBodyText(updated));
+    throw new BadGatewayException({
+      statusCode: 502, code: 'photo-storage-error',
+      message: `إصلاح إعدادات مخزن الصور فشل (HTTP ${updated.status}) — حاول مرة أخرى`,
+    });
+  }
+
   async ensureBucket(bucket: string = PHOTO_BUCKET, isPublic: boolean = true): Promise<void> {
     const cfg = this.requireConfigured();
     const fetchFn = this.fetchImpl();
     const get = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       headers: this.storageHeaders(cfg),
     });
-    if (get.ok) return;
     const bodyText = await this.readBodyText(get);
+    if (get.ok) {
+      await this.verifyBucketFlag(cfg, bucket, isPublic, bodyText);
+      return;
+    }
     if (get.status !== 404 && !isBucketNotFoundBody(bodyText)) {
       this.logStorageErrorText('bucket check', get.status, bodyText);
       throw new BadGatewayException({
@@ -401,7 +476,23 @@ export class UploadsService {
     const createBody = await this.readBodyText(created);
     // R56-F2b: a racing boot may have created the bucket first — that
     // arrives as HTTP 409, or as HTTP 400 + BucketAlreadyExists body.
-    if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) return;
+    // The racer may have created it with the WRONG flag, so verify
+    // (and repair) instead of returning blind.
+    if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) {
+      const recheck = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+        headers: this.storageHeaders(cfg),
+      });
+      const recheckBody = await this.readBodyText(recheck);
+      if (!recheck.ok) {
+        this.logStorageErrorText('bucket recheck', recheck.status, recheckBody);
+        throw new BadGatewayException({
+          statusCode: 502, code: 'photo-storage-error',
+          message: `فحص تخزين الصور فشل (HTTP ${recheck.status}) — حاول مرة أخرى`,
+        });
+      }
+      await this.verifyBucketFlag(cfg, bucket, isPublic, recheckBody);
+      return;
+    }
     this.logStorageErrorText('bucket creation', created.status, createBody);
     throw new BadGatewayException({
       statusCode: 502, code: 'photo-storage-error',

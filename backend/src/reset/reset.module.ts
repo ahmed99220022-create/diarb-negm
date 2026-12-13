@@ -1059,6 +1059,15 @@ export class ResetService {
       const path = extractStoragePath(a.imageUrl);
       if (path) paths.add(path);
     }
+    // Blocker-documents: a deleted verification document's private
+    // object must not survive the wipe even when the uploader (e.g.
+    // an admin) is not among the deleted users — row-derived path,
+    // on top of the document/ prefix listing below.
+    const deletedDocs = await R(VerificationDocument).find({ where: { id: In(plan.deletedVerificationDocIds.length ? plan.deletedVerificationDocIds : ['00000000-0000-0000-0000-000000000000']) } }) as VerificationDocument[];
+    for (const d of deletedDocs) {
+      const path = extractStoragePath(d.fileUrl);
+      if (path) paths.add(path);
+    }
     // سرد البادئات: كائن مستخدم محذوف يُحذف حتى بلا رابط محفوظ.
     // (WGF2 GAP-3: تُجمع المسارات هنا فقط؛ حذفها في reset() يأتي
     // بعد تثبيت معاملة قاعدة البيانات، ففشل الدلو لا يلغي مسحًا

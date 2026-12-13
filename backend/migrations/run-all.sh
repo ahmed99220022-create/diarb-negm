@@ -70,6 +70,7 @@ FILES=(
   ultimate-db-courier-unique.sql
   ultimate-db-hardening-indexes.sql
   final-prod-gate-rls.sql
+  blocker-verification-document-fileurl.sql
 )
 
 CONVERGENT=(
