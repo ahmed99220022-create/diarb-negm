@@ -1,0 +1,516 @@
+// Team B — offline queue defects (candidate ef30129):
+//  1. dnIdemKey lived only in window.__dnIdemKeys: a reload / app kill
+//     after the server landed a financial op but the response was lost
+//     minted a NEW key on manual retry -> duplicate order/payment.
+//  2. No offline mutation queue at all: a mutation attempted offline
+//     was simply lost (only an 'offline' toast), with no pending state
+//     and no resync on reconnect.
+//  3. Offline logout: revokeServerSession was fire-and-forget with
+//     retries:0; offline, the server tokenVersion never bumped and
+//     nothing retried on reconnect, so a copied token stayed valid.
+//
+// The queue block is extracted from frontend/index.html between the
+// DN-OFFLINE-QUEUE markers and EXECUTED in a vm with stubbed
+// localStorage/transport — behaviour, not just source pins. The
+// backend half (logout nonce) is a pure module tested directly.
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vm from 'vm';
+import {
+  makeLogoutNonce,
+  hashLogoutNonce,
+  verifyLogoutNonce,
+} from './auth/logout-nonce';
+
+const HTML = fs.readFileSync(
+  path.join(__dirname, '..', '..', 'frontend', 'index.html'),
+  'utf-8',
+);
+
+function extractBlock(): string {
+  const start = HTML.indexOf('/* DN-OFFLINE-QUEUE-START */');
+  const end = HTML.indexOf('/* DN-OFFLINE-QUEUE-END */');
+  if (start < 0 || end < 0 || end <= start) {
+    throw new Error('DN-OFFLINE-QUEUE block markers missing in frontend/index.html');
+  }
+  // Final merge: the pending-logout implementation is single-sourced
+  // with the session code (sid primary + absorbed nonce); prepend
+  // that real slice so the queue block executes as in the browser.
+  const pStart = HTML.indexOf('var DN_PENDING_LOGOUT_KEY');
+  const pEnd = HTML.indexOf('function dnScheduleRefresh');
+  if (pStart < 0 || pEnd <= pStart) throw new Error('pending-logout slice missing');
+  return HTML.slice(pStart, pEnd) + '\n' + HTML.slice(start, end);
+}
+
+function makeStorage() {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+    setItem: (k: string, v: string) => void map.set(k, String(v)),
+    removeItem: (k: string) => void map.delete(k),
+    key: (i: number) => [...map.keys()][i] ?? null,
+    get length() {
+      return map.size;
+    },
+  };
+}
+
+type Ctx = Record<string, any>;
+
+function boot(storage: ReturnType<typeof makeStorage>, opts: {
+  token?: string;
+  tokenFn?: () => string;
+  transport?: (path: string, method: string, body: any, attempt: number, o: any) => Promise<any>;
+  fetchImpl?: (url: string, o: any) => Promise<any>;
+} = {}): Ctx {
+  const calls: any[] = [];
+  const ctx: Ctx = {
+    console,
+    atob,
+    btoa,
+    setTimeout,
+    clearTimeout,
+    localStorage: storage,
+    sessionStorage: makeStorage(),
+    navigator: { onLine: true },
+    document: {
+      createElement: () => ({
+        style: {},
+        setAttribute() {},
+        appendChild() {},
+        addEventListener() {},
+        remove() {},
+      }),
+      body: { appendChild() {} },
+      getElementById: () => null,
+    },
+    toast: jest.fn(),
+    API_BASE: 'https://api.example.test',
+    getToken: () => (opts.tokenFn ? opts.tokenFn() : opts.token ?? ''),
+    apiAttempt: (p: string, m: string, b: any, a: number, o: any) => {
+      calls.push({ path: p, method: m, body: b, opts: o });
+      return opts.transport
+        ? opts.transport(p, m, b, a, o)
+        : Promise.resolve({ ok: true });
+    },
+    fetch: opts.fetchImpl ?? (() => Promise.resolve({ ok: true, json: async () => ({}) })),
+    __calls: calls,
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  ctx.__stubGetToken = ctx.getToken;
+  vm.createContext(ctx);
+  // The prepended session slice defines the real getToken (memory
+  // token); restore the harness stub so queue tests control claims.
+  vm.runInContext('var __dnAccessToken = "";\n' + extractBlock()
+    + '\ngetToken = __stubGetToken;', ctx);
+  return ctx;
+}
+
+const jwt = (claims: Record<string, unknown>) =>
+  'h.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.s';
+
+describe('offline queue — idempotency keys survive reload', () => {
+  it('same scope+fingerprint returns the SAME key after a reload (no duplicate financial op)', () => {
+    const storage = makeStorage();
+    const a = boot(storage);
+    const k1 = a.dnIdemKey('checkout:v1', 'fp-1');
+    // Simulate reload: fresh window, same localStorage.
+    const b = boot(storage);
+    expect(b.dnIdemKey('checkout:v1', 'fp-1')).toBe(k1);
+    // Different intent still mints a new key; confirmed success clears.
+    expect(b.dnIdemKey('checkout:v1', 'fp-2')).not.toBe(k1);
+    b.dnIdemClear('checkout:v1');
+    const c = boot(storage);
+    expect(c.dnIdemKey('checkout:v1', 'fp-2')).not.toBe(k1);
+  });
+
+  it('persisted fingerprint is hashed, never the raw intent (phone/notes)', () => {
+    const storage = makeStorage();
+    const a = boot(storage);
+    a.dnIdemKey('checkout:v1', '01001234567|secret-note');
+    const raw = [...storage.map.values()].join(' ');
+    expect(raw).not.toContain('01001234567');
+    expect(raw).not.toContain('secret-note');
+  });
+});
+
+describe('offline queue — enqueue / pending / resync', () => {
+  it('only allowlisted idempotent POSTs queue; anything else is refused', () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', items: [] })).toBe(true);
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { items: [] })).toBe(false); // no key -> would duplicate
+    expect(ctx.dnOfflineQueueEnqueue('/auth/login', { idempotencyKey: 'k2' })).toBe(false);
+    expect(ctx.dnOfflineQueueEnqueue('/subscriptions/s1/record-payment', { idempotencyKey: 'k3' })).toBe(true);
+    expect(ctx.dnOfflineQueuePending().length).toBe(2);
+  });
+
+  it('enqueue dedupes by path+idempotencyKey (manual retry while queued)', () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+  });
+
+  it('queue survives reload and resync sends the ORIGINAL key exactly once', async () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k-orig', items: [1] });
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(b.dnOfflineQueuePending().length).toBe(1);
+    await b.dnOfflineQueueSync();
+    expect(b.__calls.length).toBe(1);
+    expect(b.__calls[0].body.idempotencyKey).toBe('k-orig');
+    expect(b.__calls[0].opts.__dnQueueReplay).toBe(true);
+    expect(b.dnOfflineQueuePending().length).toBe(0);
+    await b.dnOfflineQueueSync();
+    expect(b.__calls.length).toBe(1); // idempotent resync: nothing left to send
+  });
+
+  it('network failure on resync keeps the entry pending (not lost, not duplicated)', async () => {
+    const storage = makeStorage();
+    const netErr = Object.assign(new Error('net'), { isNetwork: true });
+    const ctx = boot(storage, {
+      token: jwt({ sub: 'u1' }),
+      transport: () => Promise.reject(netErr),
+    });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueSync();
+    const pending = ctx.dnOfflineQueuePending();
+    expect(pending.length).toBe(1);
+    expect(pending[0].state).toBe('pending');
+    expect(pending[0].attempts).toBe(1);
+  });
+
+  it('a definitive 4xx marks the entry failed and stops auto-retry', async () => {
+    const storage = makeStorage();
+    const err = Object.assign(new Error('bad'), { status: 409 });
+    const ctx = boot(storage, {
+      token: jwt({ sub: 'u1' }),
+      transport: () => Promise.reject(err),
+    });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueSync();
+    expect(ctx.dnOfflineQueuePending()[0].state).toBe('failed');
+    await ctx.dnOfflineQueueSync();
+    expect(ctx.__calls.length).toBe(1); // no retry loop on a definitive answer
+  });
+
+  it('entries bound to another account are held, never sent under a different token', async () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    a.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    const b = boot(storage, { token: jwt({ sub: 'u2' }) });
+    await b.dnOfflineQueueSync();
+    expect(b.__calls.length).toBe(0);
+    expect(b.dnOfflineQueuePending().length).toBe(1);
+    // Logged out entirely: also held.
+    const c = boot(storage, { token: '' });
+    await c.dnOfflineQueueSync();
+    expect(c.__calls.length).toBe(0);
+  });
+});
+
+describe('offline logout — pending revocation completes on reconnect', () => {
+  it('persists intent without storing the token, retries, clears on success', async () => {
+    const storage = makeStorage();
+    let online = false;
+    const seen: any[] = [];
+    const fetchImpl = (url: string, o: any) => {
+      seen.push({ url, body: JSON.parse(o.body) });
+      return online
+        ? Promise.resolve({ ok: true, json: async () => ({ loggedOut: true }) })
+        : Promise.reject(new Error('offline'));
+    };
+    const tok = jwt({ sub: 'u1', tv: 3, lo: 'nonce-abc' });
+    const a = boot(storage, { token: tok, fetchImpl });
+    a.dnBeginPendingLogout(tok);
+    await a.dnAttemptPendingLogout();
+    expect(a.dnPendingLogout()).not.toBeNull(); // still pending while offline
+    expect([...storage.map.values()].join(' ')).not.toContain(tok);
+    // Reload while still offline: intent survives.
+    const b = boot(storage, { token: '', fetchImpl });
+    expect(b.dnPendingLogout()).toMatchObject({ sub: 'u1', lo: 'nonce-abc' });
+    online = true;
+    await b.dnAttemptPendingLogout();
+    expect(b.dnPendingLogout()).toBeNull();
+    expect(seen[seen.length - 1].url).toContain('/auth/logout-pending');
+    expect(seen[seen.length - 1].body).toEqual({ userId: 'u1', nonce: 'nonce-abc' });
+  });
+
+  it('a newer sign-in does NOT discard the pending logout (old token is not revoked by re-login)', () => {
+    const storage = makeStorage();
+    const a = boot(storage, {});
+    a.dnBeginPendingLogout(jwt({ sub: 'u1', lo: 'old' }));
+    a.dnPendingLogoutSupersedeCheck(jwt({ sub: 'u1', lo: 'new' }));
+    expect(a.dnPendingLogout()).toMatchObject({ sub: 'u1', lo: 'old' });
+    // Account switch likewise: the nonce still revokes u1 server-side.
+    a.dnPendingLogoutSupersedeCheck(jwt({ sub: 'u2', lo: 'other' }));
+    expect(a.dnPendingLogout()).toMatchObject({ sub: 'u1', lo: 'old' });
+  });
+});
+
+describe('logout nonce (backend pure module)', () => {
+  it('nonce is long/random; only its hash is stored; verify is exact', () => {
+    const n1 = makeLogoutNonce();
+    const n2 = makeLogoutNonce();
+    expect(n1).not.toBe(n2);
+    expect(n1.length).toBeGreaterThanOrEqual(32);
+    const h = hashLogoutNonce(n1);
+    expect(h).not.toContain(n1);
+    expect(verifyLogoutNonce(n1, h)).toBe(true);
+    expect(verifyLogoutNonce(n2, h)).toBe(false);
+    expect(verifyLogoutNonce('', h)).toBe(false);
+    expect(verifyLogoutNonce(n1, null)).toBe(false);
+    expect(verifyLogoutNonce(n1, 'garbage')).toBe(false);
+  });
+});
+
+describe('offline 0168760 integration defects', () => {
+  it('guest (no sub) ops are never queued — they could replay unauthenticated or be held forever', () => {
+    const ctx = boot(makeStorage(), { token: '' });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(false);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+  });
+
+  it('dedupe is account-scoped: same key under another account is its own entry', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(true);
+    tok = jwt({ sub: 'u2' });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(true);
+    const q = ctx.dnOfflineQueuePending();
+    expect(q.length).toBe(2);
+    expect(q.map((e: any) => e.sub).sort()).toEqual(['u1', 'u2']);
+  });
+
+  it('persisted idem keys are account-bound on a shared device', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    const k1 = ctx.dnIdemKey('checkout:v1', 'fp-1');
+    tok = jwt({ sub: 'u2' });
+    expect(ctx.dnIdemKey('checkout:v1', 'fp-1')).not.toBe(k1);
+    tok = jwt({ sub: 'u1' });
+    expect(ctx.dnIdemKey('checkout:v1', 'fp-1')).toBe(k1);
+  });
+
+  it('account switch mid-sync never sends the old account entries under the new token', async () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, {
+      tokenFn: () => tok,
+      transport: () => { tok = jwt({ sub: 'u2' }); return Promise.resolve({ ok: true }); },
+    });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(1);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+    expect(ctx.dnOfflineQueuePending()[0].body.idempotencyKey).toBe('k2');
+  });
+
+  it('401 (revoked/suspended) purges the entry — no stale execution after a later re-login', async () => {
+    const storage = makeStorage();
+    const err = Object.assign(new Error('revoked'), { status: 401 });
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }), transport: () => Promise.reject(err) });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect([...storage.map.values()].join(' ')).not.toContain('k1');
+  });
+
+  it('queue sync is held while a pending logout for the same account stands', async () => {
+    const storage = makeStorage();
+    const tok = jwt({ sub: 'u1', lo: 'nonce-1' });
+    const ctx = boot(storage, { token: tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnBeginPendingLogout(tok);
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(0);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+  });
+
+  it('cancel discards only the current account entries, never another account held ops', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    tok = jwt({ sub: 'u2' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    ctx.dnOfflineQueueDiscardAll();
+    const q = ctx.dnOfflineQueuePending();
+    expect(q.length).toBe(1);
+    expect(q[0].sub).toBe('u1');
+  });
+
+  it('enqueue reports failure when persistence fails (quota) instead of claiming queued', () => {
+    const storage = makeStorage();
+    const orig = storage.setItem;
+    storage.setItem = (k: string, v: string) => {
+      if (k === 'dn-offline-queue-v1') throw new Error('QuotaExceeded');
+      return orig(k, v);
+    };
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(false);
+  });
+
+  it('expired entries are purged from storage, not merely filtered from view', () => {
+    const storage = makeStorage();
+    storage.setItem('dn-offline-queue-v1', JSON.stringify([{
+      id: 'q-old', path: '/orders', body: { idempotencyKey: 'k-old', notes: 'secret' },
+      sub: 'u1', state: 'pending', attempts: 0, createdAt: Date.now() - 8 * 24 * 3600 * 1000,
+    }]));
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect(storage.getItem('dn-offline-queue-v1')).not.toContain('secret');
+  });
+});
+
+describe('wiring pins', () => {
+  it('apiAttempt queues allowlisted network failures and flags err.queued', () => {
+    expect(HTML).toContain('dnOfflineQueueEnqueue(path, body)');
+    expect(HTML).toContain('queued');
+  });
+  it('revokeServerSession persists pending logout before attempting', () => {
+    const i = HTML.indexOf('function revokeServerSession(){');
+    expect(i).toBeGreaterThan(-1);
+    expect(HTML.slice(i, i + 900)).toContain('dnBeginPendingLogout');
+  });
+  it('online event resyncs queue + pending logout', () => {
+    expect(HTML).toContain("window.addEventListener('online'");
+    const block = extractBlock();
+    expect(block).toContain('dnOfflineQueueSync');
+    expect(block).toContain('dnAttemptPendingLogout');
+  });
+  it('backend exposes POST /auth/logout-pending and embeds lo claim', () => {
+    const auth = fs.readFileSync(path.join(__dirname, 'auth', 'auth.module.ts'), 'utf-8');
+    expect(auth).toContain("@Post('logout-pending')");
+    expect(auth).toContain('logoutNonceHash');
+  });
+});
+
+describe('offline blockers closure 2026-12-14 (OFF-09/10/13/15/16/17/20)', () => {
+  it('OFF-09: logout purge removes that account queue bodies (incl. failed) from storage, keeps other account', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'secret-u1' });
+    tok = jwt({ sub: 'u2' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2', notes: 'keep-u2' });
+    expect(typeof ctx.dnOfflineQueuePurgeAccount).toBe('function');
+    expect(ctx.dnOfflineQueuePurgeAccount('u1')).toBe(1);
+    const raw = storage.getItem('dn-offline-queue-v1') || '';
+    expect(raw).not.toContain('secret-u1');
+    expect(raw).toContain('keep-u2');
+  });
+
+  it('OFF-09: account switch purges previous account queue; same-account re-login does not', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1', notes: 'secret-u1' });
+    expect(ctx.dnOfflineQueuePurgeOnSwitch(jwt({ sub: 'u1' }), jwt({ sub: 'u1', tv: 2 }))).toBe(0);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+    expect(ctx.dnOfflineQueuePurgeOnSwitch(jwt({ sub: 'u1' }), jwt({ sub: 'u2' }))).toBe(1);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect(storage.getItem('dn-offline-queue-v1') || '').not.toContain('secret-u1');
+    // wiring: setToken + revokeServerSession actually call the purge
+    expect(HTML).toContain('dnOfflineQueuePurgeOnSwitch');
+    const i = HTML.indexOf('function revokeServerSession(){');
+    expect(HTML.slice(i, i + 1400)).toContain('dnOfflineQueuePurgeAccount');
+  });
+
+  it('OFF-15: >256KB by BYTES (Arabic) is refused with a distinct not-saved reason + toast, never claimed queued', () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    const body = { idempotencyKey: 'k-big', notes: 'ع'.repeat(140000) }; // 140k chars < 262144, ~280KB bytes
+    expect(JSON.stringify(body).length).toBeLessThan(262144);
+    expect(ctx.dnOfflineQueueEnqueue('/orders', body)).toBe(false);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({ reason: 'too-large' });
+    const toasts = (ctx.toast as jest.Mock).mock.calls.map((c: any[]) => String(c[0])).join(' ');
+    expect(toasts).toContain('ماتحفظتش');
+    expect(HTML).toContain('queueRefusal');
+  });
+
+  it('OFF-15: 21st entry refused with reason full + distinct toast', () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    for (let i = 0; i < 20; i++) {
+      expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k' + i })).toBe(true);
+    }
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k21' })).toBe(false);
+    expect(ctx.dnOfflineQueueLastRefusal()).toMatchObject({ reason: 'full' });
+  });
+
+  it('OFF-17: fingerprint hash is wider than 32-bit and legacy persisted keys still resolve (no duplicate on upgrade)', () => {
+    const storage = makeStorage();
+    const a = boot(storage, { token: jwt({ sub: 'u1' }) });
+    const h = a.dnIdemHash('some-intent');
+    expect(h.split(':')[0].length).toBeGreaterThan(8); // > FNV-1a 32-bit hex
+    // legacy entry written by the old FNV hash
+    let lh = 0x811c9dc5; const s = 'legacy-intent';
+    for (let i = 0; i < s.length; i++) { lh ^= s.charCodeAt(i); lh = (lh * 0x01000193) >>> 0; }
+    storage.setItem('dn-idem-keys-v1', JSON.stringify({
+      'u1|checkout:v1': { h: lh.toString(16) + ':' + s.length, key: 'idem-legacy', at: Date.now() },
+    }));
+    const b = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(b.dnIdemKey('checkout:v1', 'legacy-intent')).toBe('idem-legacy');
+  });
+
+  it('OFF-10: idem save failure is signalled, not swallowed', () => {
+    const storage = makeStorage();
+    const orig = storage.setItem;
+    storage.setItem = (k: string, v: string) => {
+      if (k === 'dn-idem-keys-v1') throw new Error('QuotaExceeded');
+      return orig(k, v);
+    };
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnIdemSave({})).toBe(false);
+    const k = ctx.dnIdemKey('checkout:v1', 'fp-1');
+    expect(k).toBeTruthy();
+    expect(ctx.dnIdemPersistFailed()).toBe(true);
+    // revoke path warns when pending-logout persist fails
+    const i = HTML.indexOf('function revokeServerSession(){');
+    expect(HTML.slice(i, i + 1600)).toContain('dnBeginPendingLogout(tok)');
+    expect(HTML.slice(i, i + 1600)).toMatch(/pendingOk|persisted/);
+  });
+
+  it('OFF-20: cancel during sync stops not-yet-dispatched entries; in-flight success is reported honestly', async () => {
+    const storage = makeStorage();
+    let ctx: any;
+    ctx = boot(storage, {
+      token: jwt({ sub: 'u1' }),
+      transport: () => { ctx.dnOfflineQueueDiscardAll(); return Promise.resolve({ ok: true }); },
+    });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    (ctx.toast as jest.Mock).mockClear();
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(1); // k2 never dispatched after cancel
+    const toasts = (ctx.toast as jest.Mock).mock.calls.map((c: any[]) => String(c[0])).join(' ');
+    expect(toasts).toContain('اتبعتت فعلًا'); // in-flight one: honest, not "cancelled"
+  });
+
+  it('OFF-16: successful resync refreshes the UI instead of only a generic toast', async () => {
+    const ctx = boot(makeStorage(), { token: jwt({ sub: 'u1' }) });
+    ctx.render = jest.fn();
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.render).toHaveBeenCalled();
+  });
+
+  it('OFF-13: finance idem fingerprints include amount/method/period intent, not just resource id', () => {
+    // commission: amount + method
+    expect(HTML).toMatch(/dnIdemKey\('comm-' \+ vendorId, \[vendorId, amount, method\]/);
+    // delivery-company payment: kind + amount + method + month
+    expect(HTML).toMatch(/dnIdemKey\('dcp-' \+ id, \[id, kind, amount, method, month\]/);
+    // record-payment: method + calendar month
+    expect(HTML).toMatch(/dnIdemKey\('recpay-' \+ subId, \[subId, method,/);
+    // cash-paid: months + calendar month
+    expect(HTML).toMatch(/dnIdemKey\('cashpaid-' \+ subId, \[subId,/);
+    expect(HTML).not.toContain("dnIdemKey('comm-' + vendorId, 'comm-' + vendorId)");
+    expect(HTML).not.toContain("dnIdemKey('dcp-' + id, 'dcp-' + id)");
+  });
+});

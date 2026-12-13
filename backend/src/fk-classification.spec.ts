@@ -40,7 +40,7 @@ describe('fk-classification manifest', () => {
     const unclassified = [...live].filter((k) => !classified.has(k)).sort();
     const stale = [...classified.keys()].filter((k) => !live.has(k)).sort();
     expect({ unclassified, stale }).toEqual({ unclassified: [], stale: [] });
-    expect(live.size).toBe(172);
+    expect(live.size).toBe(180); // +auth_sessions/auth_refresh_tokens (6) +logout_nonces.userId/sessionId
 
     // Every row carries a decision, and only D-non-fk may lack a target.
     for (const r of manifest.columns) {
@@ -49,7 +49,7 @@ describe('fk-classification manifest', () => {
     }
     const byClass = (c: string) => manifest.columns.filter((r) => r.class === c).length;
     expect(byClass('A-existing-fk')).toBe(5);
-    expect(byClass('B-uuid-ready')).toBe(17);
-    expect(byClass('D-non-fk')).toBe(12);
+    expect(byClass('B-uuid-ready')).toBe(23); // +auth user/session/replacedBy (4) +logout_nonces (2)
+    expect(byClass('D-non-fk')).toBe(14); // +familyId grouping keys (2)
   });
 });

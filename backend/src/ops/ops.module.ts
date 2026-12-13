@@ -1739,7 +1739,12 @@ export class OpsService {
           if (dto.idempotencyKey) {
             const prior = await (mgr ? mgr.getRepository(AdCampaign) : this.ads)
               .findOne({ where: { idempotencyKey: dto.idempotencyKey } });
-            if (prior) { replayed = true; return prior; }
+            if (prior) {
+              /* OFF-14: same createdBy guard as the pre-check — the
+                 race path must not leak another account's ad. */
+              if (prior.createdById && prior.createdById !== user.id && user.role !== 'admin') throw new ForbiddenException('مفتاح عدم التكرار ده بتاع مستخدم تاني — ابدأ عملية جديدة');
+              replayed = true; return prior;
+            }
           }
           // R3-D130 — any other unique clash on a receipt-backed
           // create is the duplicate-reference rule: Arabic 409,

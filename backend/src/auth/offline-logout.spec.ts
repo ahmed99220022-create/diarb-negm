@@ -242,11 +242,13 @@ describe('frontend offline-logout contract', () => {
 
   it('pending intent is persisted before any revoke attempt, bound to sid', () => {
     const revoke = fe.slice(fe.indexOf('function revokeServerSession'), fe.indexOf('function doLogout'));
-    expect(revoke.indexOf('dnSetPendingLogout')).toBeGreaterThan(-1);
-    expect(revoke.indexOf('dnSetPendingLogout')).toBeLessThan(revoke.indexOf('dnAttemptPendingLogout'));
+    // Final merge: intent {sub, sid, lo} persisted before any attempt.
+    expect(revoke.indexOf('dnBeginPendingLogout')).toBeGreaterThan(-1);
+    expect(revoke.indexOf('dnBeginPendingLogout')).toBeLessThan(revoke.lastIndexOf('dnAttemptPendingLogout'));
     expect(fe).toContain("DN_PENDING_LOGOUT_KEY = 'dnPendingLogout_v1'");
-    // Flag holds no credential.
-    expect(fe).toMatch(/JSON\.stringify\(\{sid: sid \|\| null, at: Date\.now\(\)\}\)/);
+    // Flag holds no bearer/refresh credential — sid + revocation
+    // nonce only (the nonce authorises revocation, never access).
+    expect(fe).toContain('lo: claims.lo ? String(claims.lo) : null');
   });
 
   it('dnRefreshSession is gated by the pending flag before any refresh fetch (boot cannot resurrect)', () => {

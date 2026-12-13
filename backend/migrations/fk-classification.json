@@ -8,11 +8,11 @@
   "E-actor": "Actor/history reference to users: SET NULL (or no FK while NOT NULL); never CASCADE, history must survive user deletion (37)."
  },
  "_counts": {
-  "D-non-fk": 12,
+  "D-non-fk": 14,
   "C-varchar-convert-first": 101,
   "A-existing-fk": 5,
   "E-actor": 37,
-  "B-uuid-ready": 17
+  "B-uuid-ready": 23
  },
  "columns": [
   {
@@ -1734,6 +1734,86 @@
    "uuidTyped": false,
    "deletePolicy": "SET NULL",
    "note": "actor/history ref; must survive user deletion"
+  },
+  {
+   "table": "logout_nonces",
+   "column": "userId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "OFF-02 per-session revocation registry; row is meaningless once the user is gone (guard user lookup fails first); NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "logout_nonces",
+   "column": "sessionId",
+   "target": "auth_sessions",
+   "class": "B-uuid-ready",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "final merge sid-primary absorption; nonce row is meaningless once its auth session is gone; NULL = pre-merge mint; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "auth_sessions",
+   "column": "userId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "continuous-session registry; session is meaningless once the user is gone; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "auth_sessions",
+   "column": "familyId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "none",
+   "note": "rotation-family grouping key, no parent table"
+  },
+  {
+   "table": "auth_refresh_tokens",
+   "column": "sessionId",
+   "target": "auth_sessions",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "refresh generation belongs to its session; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "auth_refresh_tokens",
+   "column": "familyId",
+   "target": null,
+   "class": "D-non-fk",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "none",
+   "note": "rotation-family grouping key, no parent table"
+  },
+  {
+   "table": "auth_refresh_tokens",
+   "column": "userId",
+   "target": "users",
+   "class": "B-uuid-ready",
+   "nullable": false,
+   "uuidTyped": true,
+   "deletePolicy": "CASCADE",
+   "note": "refresh generation owner; NOT VALID FK after orphan scan"
+  },
+  {
+   "table": "auth_refresh_tokens",
+   "column": "replacedById",
+   "target": "auth_refresh_tokens",
+   "class": "B-uuid-ready",
+   "nullable": true,
+   "uuidTyped": true,
+   "deletePolicy": "SET NULL",
+   "note": "next rotation generation; history survives pruning of the successor"
   }
  ]
 }

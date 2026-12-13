@@ -17,7 +17,7 @@ import { IsString, IsOptional, MinLength, IsEmail, IsBoolean, IsIn, MaxLength } 
 import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
-import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken } from '../entities';
+import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce } from '../entities';
 import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
@@ -45,6 +45,7 @@ import {
 } from './session-policy';
 import type { RequestContext } from './session-policy';
 import { allowedCorsOrigins } from '../cors';
+import { makeLogoutNonce, hashLogoutNonce } from './logout-nonce';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -253,6 +254,10 @@ export class AuthService {
     @Optional() @InjectRepository(Notification) private notifications?: Repository<Notification>,
     // Revoke-closes-open-stream: last + optional, same reason.
     @Optional() private realtime?: RealtimeService,
+    // OFF-02 registry absorbed into sid (final merge): last +
+    // optional for the same mock reason. Absent (old unit mocks) =
+    // pre-registry behaviour: mint writes only the legacy slot.
+    @Optional() @InjectRepository(LogoutNonce) private logoutNonces?: Repository<LogoutNonce>,
   ) {}
 
   /** Best-effort immediate SSE close after a DB invalidation
@@ -462,12 +467,72 @@ export class AuthService {
     // Continuous sessions: 10-minute access token bound to a registry
     // session (sid). Impersonation stays session-less (no refresh —
     // it can never renew itself) and is also capped at 10 minutes.
+    // Team B (offline logout): non-impersonation tokens carry a random
+    // `lo` revocation nonce; only its hash is stored. The client can
+    // persist {sub, sid, lo} at an offline logout and complete the server
+    // revocation on reconnect (POST /auth/logout-pending) without
+    // keeping the bearer token. Best-effort persist: a pre-migration
+    // DB (column missing) must not break sign-in — pending logout
+    // simply stays unavailable until the migration lands.
+    let lo: string | undefined;
+    // Only mint `lo` when the registry repo is wired: the guard
+    // fail-closes an lo token with no live row, so issuing one
+    // without the registry would 401 the fresh session (sid alone
+    // still protects it). Pre-migration DB (repo wired, table
+    // missing) falls back to the legacy slot below.
+    if (!opts.imp && this.logoutNonces) {
+      lo = makeLogoutNonce();
+      // OFF-18: retry once on transient failure; if it still fails
+      // (e.g. pre-migration DB) issue WITHOUT lo rather than an
+      // unverifiable nonce, log loudly with a greppable tag, and the
+      // client warns at logout that offline revocation may not
+      // complete (dnBeginPendingLogout returns false).
+      // OFF-02: the registry row is authoritative — one row per
+      // mint, so a second device's sign-in cannot invalidate this
+      // session's offline logout (the single users slot did). The
+      // legacy slot is still written best-effort for the
+      // pre-registry fallback in logoutPending. `lo` is issued only
+      // when the registry row landed: the guard rejects an lo token
+      // with no live row, so issuing one anyway would 401 the fresh
+      // session. No registry repo (old mocks) = legacy slot decides.
+      let persisted = false;
+      for (let attempt = 0; attempt < 2 && !persisted; attempt++) {
+        try {
+          if (this.logoutNonces) {
+            await this.logoutNonces.save(this.logoutNonces.create({
+              userId: u.id,
+              // Sid-primary absorption: bind the nonce to the auth
+              // session so logout-pending revokes exactly it.
+              sessionId: opts.sid ?? null,
+              nonceHash: hashLogoutNonce(lo),
+              tokenVersion: u.tokenVersion ?? 0,
+              revokedAt: null,
+            }));
+          }
+          try {
+            await this.users.update({ id: u.id }, { logoutNonceHash: hashLogoutNonce(lo) });
+          } catch { if (this.logoutNonces) { /* registry landed; slot is legacy-only */ } else throw new Error('legacy slot persist failed'); }
+          persisted = true;
+        } catch (e) {
+          if (attempt === 1) {
+            console.error('[logout-nonce] OFF-18 persist failed after retry, token issued without lo:', (e as Error).message);
+          }
+        }
+      }
+      if (!persisted) lo = undefined;
+    }
+    // تدقيق أمني 2026-12-12 — توكن الانتحال كان توكن جلسة كامل بلا
+    // انتهاء: لو اتسرّب يفضل حساب الموظف مفتوحًا للأبد. دلوقتي
+    // موسوم imp + من انتحل، وينتهي بعد 30 دقيقة، والحارس يمنعه من
+    // إجراءات الحساب الحساسة (تغيير كلمة المرور/الخروج/تعديل
+    // البيانات/ربط أجهزة إشعارات/انتحال آخر) — شغل الموظف نفسه بس.
     return this.jwt.sign({
       sub: u.id, phone: u.phone ?? null, role: u.role,
       tv: u.tokenVersion ?? 0,
       typ: 'access',
       ...(opts.sid ? { sid: opts.sid, fam: opts.fam ?? null } : {}),
       auth_time: opts.authTime ?? Date.now(),
+      ...(lo ? { lo } : {}),
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
       ...(opts.imp ? { imp: true, impBy: opts.imp.impersonatedBy } : {}),
     }, { expiresIn: jwtExpiresInSeconds() });
@@ -526,6 +591,19 @@ export class AuthService {
     } catch { /* best effort — never block auth */ }
   }
 
+  /** Stamp live logout-nonce rows so no `lo` outlives the session it
+   *  could revoke (final merge, sid primary). Best-effort: the sid /
+   *  tokenVersion checks already reject the token; a pre-migration
+   *  DB must not break logout/revoke. Scope: one session, or the
+   *  whole user when sessionId is omitted. */
+  private async stampLogoutNonces(userId: string, sessionId?: string | null) {
+    try {
+      await this.logoutNonces?.update(
+        sessionId ? { userId, sessionId, revokedAt: IsNull() } : { userId, revokedAt: IsNull() },
+        { revokedAt: new Date() });
+    } catch { /* pre-migration DB: sid/tv checks already landed */ }
+  }
+
   async revokeSessions(userId: string, reason: string, exceptSessionId?: string | null) {
     if (this.sessions) {
       const rows = await this.sessions.find({ where: { userId, revokedAt: IsNull() } });
@@ -538,12 +616,19 @@ export class AuthService {
         // that session's open SSE streams explicitly (the sweep
         // against auth_sessions is the backstop).
         this.closeRealtimeSession(userId, r.id, reason);
+        await this.stampLogoutNonces(userId, r.id);
       }
     }
   }
   async centralRevoke(userId: string, reason: string) {
     await this.revokeSessions(userId, reason);
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
+    // No nonce (registry row or legacy slot) may outlive a central
+    // revoke: a pending offline logout completing afterwards must
+    // find nothing live to stamp, and the slot must not let a stale
+    // nonce claim a later sign-in. Best-effort (pre-migration DB).
+    await this.stampLogoutNonces(userId);
+    try { await this.users.update({ id: userId }, { logoutNonceHash: null }); } catch { /* pre-migration */ }
     // Global revoke (logout-all, refresh reuse, revoke-all):
     // every open stream of the user closes now, incl. any
     // unbound/impersonation stream the sid closes cannot reach.
@@ -579,6 +664,7 @@ export class AuthService {
       await this.sessions.update({ id: r.id, revokedAt: IsNull() },
         { revokedAt: new Date(), revokeReason: 'user-revoke' });
     }
+    await this.stampLogoutNonces(userId, r.id);
     this.closeRealtimeSession(userId, r.id, 'user-revoke');
     return { revoked: true, id: r.id };
   }
@@ -1618,6 +1704,7 @@ export class AuthService {
         { id: sid, userId, revokedAt: IsNull() },
         { revokedAt: new Date(), revokeReason: 'logout' });
     }
+    await this.stampLogoutNonces(userId, sid);
     this.closeRealtimeSession(userId, sid, 'logout');
     return { loggedOut: true, scope: 'device' as const };
   }
@@ -1675,9 +1762,109 @@ export class AuthService {
       { sessionId: sess.id, usedAt: IsNull() },
       { usedAt: now, expiresAt: now });
     if ((upd.affected ?? 0) === 1) {
+      await this.stampLogoutNonces(sess.userId, sess.id);
       this.closeRealtimeSession(sess.userId, sess.id, 'logout');
     }
     return { loggedOut: true, revoked: (upd.affected ?? 0) === 1 };
+  }
+
+  /** Team B (offline logout) — complete a logout that happened
+   *  offline. Unauthenticated by design: the nonce is the proof, and
+   *  it authorises ONLY revocation. Wrong/replayed nonce is a
+   *  silent {loggedOut:false} — no account-existence oracle, no
+   *  error the client would retry forever. OFF-02: completion
+   *  revokes exactly that session's registry row; a newer sign-in
+   *  on another device neither invalidates it nor is revoked by
+   *  it. Final merge: the registry row is bound to the auth
+   *  session (sessionId) and completion revokes that session too. */
+  async logoutPending(userId: unknown, nonce: unknown) {
+    if (typeof userId !== 'string' || !UUID_RE.test(userId)) {
+      return { loggedOut: false };
+    }
+    if (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 256) {
+      return { loggedOut: false };
+    }
+    // OFF-02 registry first: the nonce row is bound to the auth
+    // session (sessionId); completion revokes that session and
+    // stamps the row. No tokenVersion bump — the user's other
+    // devices stay signed in, and a second device's sign-in cannot
+    // invalidate this completion. Replay/wrong nonce revoke
+    // nothing. The guard's sid + lo-row checks then reject the
+    // copied token.
+    if (this.logoutNonces) {
+      let row: LogoutNonce | null = null;
+      try {
+        row = await this.logoutNonces.findOne({
+          where: { userId, nonceHash: hashLogoutNonce(nonce) },
+        });
+      } catch { row = null; /* pre-migration DB: legacy slot below */ }
+      if (row) {
+        // A registry row EXISTS for this nonce: never fall through
+        // to the legacy slot — the slot still holds this nonce hash
+        // (latest mint), so a replay would escalate a per-device
+        // logout into an all-device tokenVersion bump.
+        if (row.revokedAt) return { loggedOut: false };
+        // Sid-primary absorption: stamping alone would leave the
+        // auth session + refresh cookie live and the next boot
+        // refresh would resurrect the logged-out device. Revoke
+        // exactly the bound session and burn its refresh rows
+        // BEFORE claiming the nonce: if this throws, the nonce is
+        // still live, the 500 keeps the client flag standing, and
+        // the retry completes. Other devices stay signed in; no
+        // tokenVersion bump.
+        if (row.sessionId && this.sessions) {
+          const now = new Date();
+          await this.sessions.update(
+            { id: row.sessionId, userId, revokedAt: IsNull() },
+            { revokedAt: now, revokeReason: 'logout' });
+          try {
+            await this.refreshTokens?.update(
+              { sessionId: row.sessionId, usedAt: IsNull() },
+              { usedAt: now, expiresAt: now });
+          } catch { /* session revokedAt already gates refresh */ }
+        }
+        const res = await this.logoutNonces.update(
+          { id: row.id, revokedAt: IsNull() },
+          { revokedAt: new Date() });
+        if ((res.affected ?? 0) === 0) return { loggedOut: false };
+        if (row.sessionId) {
+          await this.stampLogoutNonces(userId, row.sessionId);
+          this.closeRealtimeSession(userId, row.sessionId, 'logout');
+        }
+        return { loggedOut: true };
+      }
+      // Row absent: pre-registry token, fall through to the slot.
+    }
+    // Legacy fallback (pre-registry token): conditional atomic
+    // update on the single users slot. Verify-and-revoke in one
+    // statement — the previous findOne-verify-then-logout sequence
+    // raced a concurrent sign-in and could revoke the fresh
+    // session. This path still bumps tokenVersion (all devices):
+    // a legacy nonce has no per-session row to stamp.
+    try {
+      const res = await this.users.createQueryBuilder().update(User)
+        .set({ tokenVersion: () => '"tokenVersion" + 1', logoutNonceHash: null })
+        .where('id = :id AND "logoutNonceHash" = :h', { id: userId, h: hashLogoutNonce(nonce) })
+        .execute();
+      if ((res.affected ?? 0) > 0) {
+        // Legacy claim landed (all-device semantics): the tv bump
+        // kills access tokens, but auth sessions must die too or a
+        // refresh would mint a fresh token at the new version and
+        // resurrect the device. A slot match proves no mint landed
+        // after this nonce, so no fresh session is caught.
+        try {
+          await this.revokeSessions(userId, 'logout-pending-legacy');
+          await this.stampLogoutNonces(userId);
+          this.closeRealtime(userId, 'logout');
+        } catch (e) {
+          console.error('[logout-nonce] legacy pending revoke of sessions failed:', (e as Error).message);
+        }
+        return { loggedOut: true };
+      }
+      return { loggedOut: false };
+    } catch {
+      return { loggedOut: false }; /* pre-migration DB: nothing stored */
+    }
   }
 
   async me(userId: string) {
@@ -2126,6 +2313,21 @@ export class AuthController {
     return r;
   }
 
+  /** Team B (offline logout): complete a pending offline logout.
+   *  No guard — the bearer token was destroyed locally at logout;
+   *  the per-session revocation nonce in the body is the proof
+   *  (see AuthService.logoutPending). */
+  @Post('logout-pending')
+  logoutPending(@Body() b: { userId?: unknown; nonce?: unknown }) {
+    return this.svc.logoutPending(b?.userId, b?.nonce);
+  }
+
+  /** Unified login: POST /auth/employee-login + GET /auth/employees
+   *  (the old name-select screen) were REMOVED — employees sign in
+   *  through POST /auth/login or /auth/login-email like everyone else
+   *  (the app knows a name belongs to the team from the account's own
+   *  employee record). Both now 404. POST /auth/impersonate (owner
+   *  act-as) and POST /auth/change-password are untouched. */
   @UseGuards(JwtAuthGuard)
   @Post('impersonate')
   impersonate(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ImpersonateDto) {
@@ -2158,7 +2360,7 @@ export class AuthController {
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, Notification]),
+    TypeOrmModule.forFeature([User, OtpCode, Employee, Vendor, Courier, AuditLog, RoleEntity, VendorTeamMember, AuthSession, AuthRefreshToken, LogoutNonce]),
     MailModule,
     PushModule,
     JwtModule.registerAsync({      global: true,

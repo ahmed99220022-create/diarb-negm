@@ -64,6 +64,9 @@ later file before an earlier one.
 | 38 | `audit-finance-wallet-credit-unique.sql` | Partial unique index: one wallet `refund_credit` per refund request (finance audit #12); fails loudly on pre-existing duplicates | Finance audit fix |
 | 39 | `audit-auth-pending-credential.sql` | `otp_codes.pendingPasswordHash/pendingFullName/pendingPhone/pendingGender` (pre-hijack credential binding; additive nullable, RLS re-assert, empty-DB guarded) | Team L auth deep audit (2026-12-13) |
 | 40 | `phase2-track-c-data-finance.sql` | RLS + REVOKE + deny-all policy on non-entity tables (r35 `*_backup_20261202` copies of receipts/bookings/orders were created without RLS and have no entity for boot `src/rls.ts` to cover; estate-fee archives + `schema_migrations` re-asserted) + partial unique `IDX_sub_receipts_live_photo_hash` on `subscription_payment_receipts.receiptPhotoHash` (dues-receipt image proves one live payment; fails loudly on pre-existing live duplicates); empty-DB safe, idempotent, deletes nothing | Phase2 track C data+finance audit |
+| 41 | `auth-continuous-sessions.sql` | `auth_sessions` + `auth_refresh_tokens` (continuous sessions: sid registry + rotating refresh, hash-only; RLS enabled in this same migration, no policies; empty-DB safe, idempotent, deletes nothing). Run before deploying the continuous-session code | Auth continuous sessions |
+| 42 | `offline-logout-nonce.sql` | `users."logoutNonceHash"` (sha256 of the JWT `lo` revocation nonce) so POST /auth/logout-pending can complete an offline logout after the client destroyed its bearer token; existing table (RLS already on), empty-DB safe, idempotent, deletes nothing | Team B offline queue |
+| 43 | `offline-logout-nonce-registry.sql` | `logout_nonces` per-session revocation-nonce registry (OFF-02: one hash-only row per token mint, bound to `auth_sessions` via `sessionId`, `revokedAt` stamp; completing a pending logout also revokes that auth session; RLS enabled in this same migration, no policies; empty-DB safe, idempotent, deletes nothing). Run before deploying the registry code | OFF-02 offline + final merge |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 97 domain CHECKs (Phase2 track C added the missed money/percent columns + commission-statement paid≤amount), all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
@@ -91,6 +94,21 @@ later file before an earlier one.
   `IDX_coupons_vendorId` sat beside synchronize's auto-named
   `IDX_f204fd3f2e1f0ea4772d613877` on `vendorId`).
 
+- **OFF-19 offline/auth slot collision — RESOLVED at the final
+  merge (2026-12-14).** Order fixed once: `auth-continuous-sessions.sql`
+  is chain file 41, `offline-logout-nonce.sql` 42 and
+  `offline-logout-nonce-registry.sql` 43 (43 chain + 1 convergent =
+  44 `schema_migrations` rows; second run-all skips 43). Decision:
+  keep both mechanisms with `auth_sessions` (sid) PRIMARY —
+  `logout_nonces` is absorbed into it via `sessionId`, so completing
+  a pending offline logout stamps the nonce row AND revokes that
+  auth session (refresh generations burned); the legacy
+  `users.logoutNonceHash` slot remains only as the pre-registry
+  fallback. No table/column is dropped. `run-all.sh`,
+  `verify-chain.sh` FILES + counts and this table were updated
+  together; verify-chain must pass on empty and fixture DBs before
+  any deploy. All files are idempotent and empty-DB safe; none
+  deletes data.
 ## Running
 
 ```sh
