@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       run_python_full:
-        description: "Also run Python FULL (backend/test-e2e.py). NOTE: on Cairo day >= 8 it is expected to fail at R14 (seeded vendors suspended by the daily job rule) — known pre-existing behavior, not a CI defect."
+        description: "Also run Python FULL (backend/test-e2e.py). The job raises the global rate-limit caps to their hard ceilings (test stack only): the suite bursts past the production 1200/min/IP default from one IP, which used to surface as a 429 cascade around R14 and was misread as a Cairo-day>=8 seed-suspension failure (the R45 guard in the suite settles seed dues before the daily job)."
         type: boolean
         default: false
       only_e2e_suite:
@@ -256,6 +256,13 @@ jobs:
           DB_NAME: diarbnegm_ci_python
           E2E_BASE: http://127.0.0.1:3000
           PGPORT: "5432"
+          # Test-stack only: Python FULL makes >1200 requests/min from
+          # one IP; at the production default the global limiter 429s
+          # mid-suite (R14 ad list, then cascade). Ceilings per
+          # backend/src/rate-limit-window.ts; prod config refuses
+          # values above them, so this cannot leak into production.
+          GLOBAL_RATE_LIMIT_IP: "12000"
+          GLOBAL_RATE_LIMIT_USER: "6000"
         run: |
           bash .github/ci/stack.sh start-storage
           bash .github/ci/stack.sh fresh diarbnegm_ci_python
