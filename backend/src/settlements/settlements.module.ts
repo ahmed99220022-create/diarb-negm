@@ -22,7 +22,7 @@ import { assertMoneyNotNegative } from '../update-whitelist';
 import { Settlement, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
 import { assertMoneyCap } from '../input-limits';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -69,9 +69,17 @@ export class SettlementsService {
     await assertOwnerOrGranted(this.ds, user, granted);
   }
 
-  list() {
-    return this.settlements.find({ order: { createdAt: 'DESC' } })
-      .then((rows) => rows.map(presentSettlement));
+  async list(user?: AuthedUser) {
+    const rows = await this.settlements.find({ order: { createdAt: 'DESC' } });
+    // Phase1A.2: scoped subscriptions.manage holder lists ONLY his
+    // vendor's settlements (was: every vendor's money rows).
+    if (user) {
+      const eff = await effectivePermissions(this.ds, user);
+      if (eff.scopeVendorId) {
+        return rows.filter((r) => r.vendorId === eff.scopeVendorId).map(presentSettlement);
+      }
+    }
+    return rows.map(presentSettlement);
   }
 
   async create(u: AuthedUser, dto: CreateSettlementDto) {
@@ -79,6 +87,11 @@ export class SettlementsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Phase1A.2: scoped holder creates settlements for his vendor only.
+    const effCreate = await effectivePermissions(this.ds, u);
+    if (effCreate.scopeVendorId && effCreate.scopeVendorId !== dto.vendorId) {
+      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
+    }
     // R4-D461+D462: service-level guards too (direct callers bypass
     // the DTO) — sign AND decimal(10,2) ceiling, both Arabic 400s.
     if (dto.sales !== undefined) assertMoneyNotNegative(dto.sales, 'مبلغ المبيعات في التسوية');
@@ -207,7 +220,7 @@ export class SettlementsService {
 export class SettlementsController {
   constructor(private svc: SettlementsService) {}
 
-  @Get() list() { return this.svc.list(); }
+  @Get() list(@CurrentUser() u: AuthedUser) { return this.svc.list(u); }
 
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateSettlementDto) {
     return this.svc.create(u, dto);

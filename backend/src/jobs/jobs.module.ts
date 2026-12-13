@@ -18,7 +18,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, isEgyptianMobile, normalizeEgyptianPhone, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, scopedStaffMayAccessVendor, effectivePermissions } from '../rbac';
 import { JOBS_R8 } from '../round8-seed-data';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 import { parsePagination } from '../pagination';
@@ -244,6 +244,14 @@ export class JobsService {
     return list.map(presentJob);
   }
 
+  /** Phase1A.2: owner/admin, or scoped merchant employee with
+   *  jobs.create on HIS scoped vendor only. */
+  private async mayActOnJobVendor(user: AuthedUser, v: Vendor | null): Promise<boolean> {
+    if (user.role === 'admin') return true;
+    if (!v) return false;
+    if (v.ownerId === user.id) return true;
+    return scopedStaffMayAccessVendor(this.ds, user, v.id, 'jobs.create');
+  }
   // وظيفة واحدة بالتفصيل.
   async getJob(id: string) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -262,7 +270,7 @@ export class JobsService {
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
-    if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
+    if (!(await this.mayActOnJobVendor(user, v))) {
       throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
@@ -288,7 +296,7 @@ export class JobsService {
     const j = await this.jobs.findOne({ where: { id } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
-    if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
+    if (!(await this.mayActOnJobVendor(user, v))) {
       throw new ForbiddenException('الوظيفة دي مش بتاعتك');
     }
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
@@ -311,7 +319,7 @@ export class JobsService {
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: dto.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (user.role !== 'admin' && v.ownerId !== user.id) {
+    if (!(await this.mayActOnJobVendor(user, v))) {
       throw new ForbiddenException('النشاط ده مش بتاعك');
     }
     // تجميد النشاط: إنشاء وظيفة رفع/نشر جانب تاجر — ممنوع وقت التجميد.
@@ -469,6 +477,13 @@ export class JobsService {
       return this.presentApplications(list);
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
+    // Phase1A.2: scoped employee reads HIS vendor's applications.
+    const effApps = await effectivePermissions(this.ds, user);
+    if (effApps.scopeVendorId && (effApps.customRolePermissions ?? []).includes('jobs.create')
+      && !mine.some((v) => v.id === effApps.scopeVendorId)) {
+      const scoped = await this.vendors.findOne({ where: { id: effApps.scopeVendorId } });
+      if (scoped) mine.push(scoped);
+    }
     if (!mine.length) throw new ForbiddenException('عرض كل طلبات التقديم لمالك المنصة بس');
     const jobs = await this.jobs.find({ where: mine.map((v) => ({ vendorId: v.id })) });
     const ids = jobs.map((j) => j.id);
@@ -504,7 +519,7 @@ export class JobsService {
     if (!allowed) {
       const j = await this.jobs.findOne({ where: { id: a.jobId } });
       const v = j ? await this.vendors.findOne({ where: { id: j.vendorId } }) : null;
-      allowed = !!v && v.ownerId === user.id;
+      allowed = await this.mayActOnJobVendor(user, v);
     }
     if (!allowed) throw new ForbiddenException('السيرة الذاتية دي مش من حقك تشوفها');
     return { applicationId: a.id, cv: a.cvFileName ?? null, cvData: a.cvData ?? null };
@@ -522,7 +537,7 @@ export class JobsService {
     const j = await this.jobs.findOne({ where: { id: a.jobId } });
     if (!j) throw new NotFoundException('الوظيفة غير موجودة');
     const v = await this.vendors.findOne({ where: { id: j.vendorId } });
-    if (user.role !== 'admin' && (!v || v.ownerId !== user.id)) {
+    if (!(await this.mayActOnJobVendor(user, v))) {
       throw new ForbiddenException('تغيير حالة طلب التقديم لصاحب الوظيفة بس');
     }
     // تجميد النشاط: كتابة وظيفة/طلباتها جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.

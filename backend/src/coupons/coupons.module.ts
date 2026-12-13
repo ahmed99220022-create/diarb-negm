@@ -24,7 +24,7 @@ import { IsString, IsOptional, IsNumber, IsBoolean, IsIn, MinLength, MaxLength, 
 import { Coupon, Vendor, User, AuditLog } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
 import { assertMoneyCap, isRealDateStr } from '../input-limits';
 import { percentOfWholeEgp, toPiasters, fromPiasters } from '../money';
 
@@ -142,8 +142,24 @@ export class CouponsService {
 
   /** Owner admin list: everything, including inactive/expired. */
   // كل الكوبونات (للمالك في لوحة الإدارة)، مفعّلة وموقوفة.
-  listAll() {
-    return this.coupons.find({ order: { createdAt: 'DESC' } }).then((rows) => rows.map(presentCoupon));
+  async listAll(user?: AuthedUser) {
+    const rows = await this.coupons.find({ order: { createdAt: 'DESC' } });
+    // Phase1A.2: scoped coupons.manage holder lists ONLY his
+    // vendor's coupons (platform coupons are not his activity).
+    if (user) {
+      const eff = await effectivePermissions(this.ds, user);
+      if (eff.scopeVendorId) {
+        return rows.filter((r) => r.vendorId === eff.scopeVendorId).map(presentCoupon);
+      }
+    }
+    return rows.map(presentCoupon);
+  }
+  private async assertCouponScope(user: AuthedUser | undefined, vendorId: string | null | undefined) {
+    if (!user) return;
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.scopeVendorId && vendorId !== eff.scopeVendorId) {
+      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الكوبون ده بره نطاقك');
+    }
   }
 
   private async assertVendorScope(vendorId?: string | null) {
@@ -187,6 +203,7 @@ export class CouponsService {
     if (!code) throw new BadRequestException('كود الكوبون مطلوب');
     this.validateValue(dto.type, dto.value);
     const vendorId = await this.assertVendorScope(dto.vendorId);
+    await this.assertCouponScope(user, vendorId);
     const expiry = this.parseExpiry(dto.expiresAt);
     try {
       const saved = await this.coupons.save(this.coupons.create({
@@ -214,11 +231,15 @@ export class CouponsService {
   }
 
   // عدّل كوبونًا (نسبة/مبلغ/تفعيل/انتهاء) — المالك فقط.
-  async update(id: string, dto: UpdateCouponDto) {
+  async update(id: string, dto: UpdateCouponDto, user?: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الكوبون غير موجود');
     const c = await this.coupons.findOne({ where: { id } });
     if (!c) throw new NotFoundException('الكوبون غير موجود');
+    await this.assertCouponScope(user, c.vendorId);
+    if (dto.vendorId !== undefined) {
+      await this.assertCouponScope(user, dto.vendorId || null);
+    }
     if (dto.code !== undefined) {
       const code = normalizeCouponCode(dto.code);
       if (!code) throw new BadRequestException('كود الكوبون مطلوب');
@@ -335,7 +356,7 @@ export class CouponsController {
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('coupons.manage')
-  @Get('admin') listAdmin() { return this.svc.listAll(); }
+  @Get('admin') listAdmin(@CurrentUser() u: AuthedUser) { return this.svc.listAll(u); }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('coupons.manage')
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateCouponDto) {
@@ -343,9 +364,9 @@ export class CouponsController {
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('coupons.manage')
-  @Patch(':id') update(@Param('id') id: string, @CurrentUser() _u: AuthedUser,
+  @Patch(':id') update(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body(new ValidationPipe({ whitelist: true })) dto: UpdateCouponDto) {
-    return this.svc.update(id, dto);
+    return this.svc.update(id, dto, u);
   }
 
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('coupons.manage')

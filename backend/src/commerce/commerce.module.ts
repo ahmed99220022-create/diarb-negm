@@ -1314,6 +1314,9 @@ export class CommerceService {
     if (v.ownerId === user.id) return 'owner';
     if (user.role === 'admin') return 'admin';
     if (await this.teamMemberHasPerm(user.id, v.id, perm)) return 'team';
+    // Phase1A.2: scoped merchant employee with the explicit
+    // confirm_payment code — his scoped vendor only.
+    if (await this.employeeMayActOnVendor(user, v.id, perm)) return 'team';
     return null;
   }
   /** R4-D401/D402/D405 — قرار إيصال (تأكيد/رفض): لا نسخة مرآة
@@ -6249,6 +6252,8 @@ export class CommerceService {
    *  مستبعدة — رفض إيصال حجز فعلي لم يظهر في القائمة أبدًا. */
   async receiptRejectReview(user: AuthedUser) {
     await this.assertOwner(user, 'admin.reports');
+    // Phase1A.2: scoped admin.reports holder sees ONLY his vendor.
+    const scopeEff = await effectivePermissions(this.ds, user);
     const rows = await this.audit.find({
       where: { action: In(['order.receipt_confirmed', 'order.receipt_rejected', 'booking.receipt_confirmed', 'booking.receipt_rejected']) },
       order: { createdAt: 'DESC' },
@@ -6283,6 +6288,11 @@ export class CommerceService {
       if (r.action === 'order.receipt_rejected' || r.action === 'booking.receipt_rejected') st.rejected += 1;
       else st.confirmed += 1;
       stats.set(vid, st);
+    }
+    if (scopeEff.scopeVendorId) {
+      for (const vid of [...stats.keys()]) {
+        if (vid !== scopeEff.scopeVendorId) stats.delete(vid);
+      }
     }
     const rates = [...stats.values()].map((st) => st.rejected / st.decisions).sort((a, b) => a - b);
     const median = rates.length === 0
@@ -6522,6 +6532,20 @@ export class CommerceService {
         if (kinds.size) {
           teamKinds.set(row.vendorId, kinds);
           if (!vendorIds.includes(row.vendorId)) vendorIds.push(row.vendorId);
+        }
+      }
+      // Phase1A.2: scoped merchant employee — pending receipts of
+      // HIS vendor, per confirm_payment kind in his custom role.
+      const effPend = await effectivePermissions(this.ds, user);
+      if (effPend.scopeVendorId) {
+        const kinds = new Set<string>();
+        if ((effPend.customRolePermissions ?? []).includes('orders.confirm_payment')) kinds.add('order');
+        if ((effPend.customRolePermissions ?? []).includes('bookings.confirm_payment')) kinds.add('booking');
+        if (kinds.size) {
+          const prev = teamKinds.get(effPend.scopeVendorId) ?? new Set<string>();
+          kinds.forEach((k) => prev.add(k));
+          teamKinds.set(effPend.scopeVendorId, prev);
+          if (!vendorIds.includes(effPend.scopeVendorId)) vendorIds.push(effPend.scopeVendorId);
         }
       }
       if (!vendorIds.length) return [];
@@ -11443,7 +11467,8 @@ export class CommerceService {
       const mine = await this.vendors.find({ where: { ownerId: user.id } });
       // فكرة 1: موظف بصلاحية payments.view الصريحة عند النشاط ده.
       if (!mine.some((x) => x.id === vendorId)
-        && !(await this.teamMemberHasPerm(user.id, vendorId, 'payments.view'))) {
+        && !(await this.teamMemberHasPerm(user.id, vendorId, 'payments.view'))
+        && !(await this.employeeMayReadVendor(user, vendorId, 'payments.view'))) {
         throw new ForbiddenException('النشاط ده مش بتاعك');
       }
     }
@@ -13621,6 +13646,17 @@ export class CommerceService {
       const eff = await effectivePermissions(this.ds, user);
       allowed = !!eff.customRoleId
         && (eff.permissions.includes('*') || eff.permissions.includes('deliveries.assign'));
+      // Phase1A.2: scoped holder reassigns ONLY his vendor's tasks.
+      if (allowed && eff.scopeVendorId) {
+        const dScope = await this.deliveries.findOne({ where: { id: deliveryId } });
+        const anchor = dScope?.orderId
+          ? await this.orders.findOne({ where: { id: dScope.orderId } }) : null;
+        const groupIds = dScope?.groupOrderIds?.length ? dScope.groupOrderIds : [];
+        const group = groupIds.length
+          ? await this.orders.find({ where: groupIds.map((gid) => ({ id: gid })) }) : [];
+        allowed = anchor?.vendorId === eff.scopeVendorId
+          || group.some((g) => g.vendorId === eff.scopeVendorId);
+      }
     }
     if (!allowed) throw new ForbiddenException('إعادة إسناد التوصيل للمالك أو موظف مخوّل بس');
     const d0 = await this.deliveries.findOne({ where: { id: deliveryId } });

@@ -441,12 +441,16 @@ export class FinanceService {
     // Finance audit #28: a vendor-scoped employee (scopeVendorId)
     // must NEVER get platform-wide finance via admin.reports /
     // budget.* — his scope is that one vendor, full stop.
-    if (eff.scopeVendorId) {
+    if (eff.scopeVendorId
+      && (eff.customRolePermissions ?? []).some((p) => p === 'payments.view' || p === 'admin.reports')) {
       return {
         kind: 'vendor', vendorIds: [eff.scopeVendorId],
         customerId: null, courierId: null, isOwnerLike: false,
       };
     }
+    // Phase1A.2: scoped WITHOUT a finance code gets no vendor money
+    // scope at all (falls through to own/customer scope below) —
+    // scope alone never opens the merchant's finances.
     if (eff.permissions.includes('*')
       || eff.permissions.includes('admin.reports')
       || eff.permissions.includes('budget.view')

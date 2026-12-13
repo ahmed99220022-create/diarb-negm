@@ -48,7 +48,7 @@ import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entiti
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import type { Response } from 'express';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf } from '../rbac';
 import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { seedTermsStartsAt } from '../people/subscription-math';
@@ -1396,10 +1396,14 @@ export class CatalogService {
     const me = mePreloaded !== undefined ? mePreloaded : await this.users.findOne({ where: { id: requester.id } });
     if (!me) return false;
     if (me.role === 'admin') return true;
-    const { permissions } = await effectivePermissions(this.ds, requester, me);
-    return permissions.includes('*')
-      || permissions.includes('vendors.approve')
-      || permissions.includes('vendors.manage');
+    const eff = await effectivePermissions(this.ds, requester, me);
+    // Phase1A.2: a scoped merchant employee holding vendors.approve/
+    // manage sees non-approved rows ONLY for his scoped vendor —
+    // never the whole approval queue (direct-ID/list leak).
+    if (eff.scopeVendorId) return false;
+    return eff.permissions.includes('*')
+      || eff.permissions.includes('vendors.approve')
+      || eff.permissions.includes('vendors.manage');
   }
 
   /** F32 DISCOVERY — nearest-first + favorites-first (opt-in query
@@ -1582,6 +1586,17 @@ export class CatalogService {
     // (ULTIMATE-PERF: مسار dbPage قصّ في SQL؛ القصّ هنا للمسارات
     // اللي فيها مرشحات/ترتيب JS بس.)
     if (!dbPage) out = paginateArray(out, pg);
+    // Phase1A.2: the scoped merchant employee's OWN activity must be
+    // in his catalog even while pending/suspended (his panel reads
+    // it from here) — appended for him alone, never other vendors.
+    if (requester && publicOnly && !categoryId && !ownerId && !q?.trim()) {
+      const effScope = await effectivePermissions(this.ds, requester, meRow);
+      if (effScope.scopeVendorId && (effScope.customRolePermissions ?? []).includes('vendors.view')
+        && !out.some((v) => v.id === effScope.scopeVendorId)) {
+        const scopeRow = await this.vendors.findOne({ where: { id: effScope.scopeVendorId } });
+        if (scopeRow && (!status || scopeRow.status === status)) out = [scopeRow, ...out];
+      }
+    }
     // AUDIT-PERF: التلاتة مستقلين وكانوا تسلسليين (كل واحد round-trips
     // للـpooler) — بالتوازي، وبنمرّر صفوف الأنشطة المحمّلة أصلًا عشان
     // الملخصات متعيدش تحميلها من القاعدة.
@@ -1607,14 +1622,16 @@ export class CatalogService {
     // guests and other users get the same 404 as for a missing vendor.
     // The owner, vendor-managing staff, and the vendor's own owner
     // still read it (maySeeNonApproved covers the first two).
-    if (v.status !== 'approved' && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId) {
+    if (v.status !== 'approved' && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId
+      && !(requester && await scopedStaffMayAccessVendor(this.ds, requester, v.id, 'vendors.view'))) {
       throw new NotFoundException('النشاط غير موجود');
     }
     // بوابات الأقسام: الرابط المباشر لنشاط في قسم معطّل = 404 للعامة
     // (نفس معاملة غير المعتمد) — المالك/المخول وصاحب النشاط بس.
     {
       const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
-      if (!isCategoryActive(cat) && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId) {
+      if (!isCategoryActive(cat) && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId
+        && !(requester && await scopedStaffMayAccessVendor(this.ds, requester, v.id, 'vendors.view'))) {
         throw new NotFoundException('النشاط غير موجود');
       }
     }
@@ -2391,8 +2408,9 @@ export class CatalogService {
    *  404 when the vendor (or a passed ownerId) does not exist; 409
    *  when the vendor is not pending (already decided). */
   async approveVendorJoin(id: string, dto: VendorApproveDto, admin: AuthedUser) {
-    // R35 (S7-D4) — see setVendorStatus.
-    await this.assertOwner(admin, 'vendors.approve', 'vendors.manage');
+    // R35 (S7-D4) — see setVendorStatus. Phase1A.2: scoped holder
+    // only on his scoped vendor.
+    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.approve', 'vendors.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2610,7 +2628,7 @@ export class CatalogService {
    *  vendor (active + status + ownerName). */
   async setVendorActive(id: string, active: boolean, admin: AuthedUser) {
     // R35 (S7-D4) — see setVendorStatus.
-    await this.assertOwner(admin, 'vendors.manage');
+    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2687,7 +2705,7 @@ export class CatalogService {
     opts?: { skipEnrich?: boolean; useVendorCreatedAtForNewSub?: boolean; suppressTermsNotification?: boolean }) {
     // R35 (S7-D4) — setting subscription/commission terms is
     // Ahmed-alone (route guard alone is not the check).
-    await this.assertOwner(admin, 'vendors.manage', 'subscriptions.manage');
+    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage', 'subscriptions.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2979,7 +2997,7 @@ export class CatalogService {
   async deleteVendor(id: string, admin: AuthedUser) {
     // R35 (S7-D4) — hard-deleting a business is Ahmed-alone (same
     // hardening as the other vendor setters here).
-    await this.assertOwner(admin, 'vendors.manage');
+    await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -3165,7 +3183,11 @@ export class CatalogService {
     const row = await this.ds.getRepository(VendorTeamMember).findOne({
       where: { userId, vendorId, status: 'active' },
     });
-    return !!row && Array.isArray(row.permissions) && row.permissions.includes(perm);
+    if (!!row && Array.isArray(row.permissions) && row.permissions.includes(perm)) return true;
+    // Phase1A.2: scoped merchant employee — same perm, ONLY his
+    // scoped vendor (products create/update/delete/import, profile,
+    // prep, emergency closure). Other vendor: false -> 403.
+    return scopedStaffMayAccessVendor(this.ds, { id: userId } as AuthedUser, vendorId, perm);
   }
   /** حدود طول الاسم/الوصف برسالة عربية بدل خطأ DB — نفس حدود
    *  استيراد Excel والعمودين. تُستدعى في الإنشاء والتعديل (مسار

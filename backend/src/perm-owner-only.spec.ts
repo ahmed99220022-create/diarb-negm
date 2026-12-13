@@ -62,7 +62,9 @@ describe('perm-owner-only — الواجهة لا تعرض أزرار منح ل�
   it('حارس صاحب النشاط يشمل الموظف الحقيقي (عضوية خادم) لا جلسة vendorStaff بس', () => {
     const i = html.indexOf('function guardVendorOwner(label){');
     const body = html.slice(i, i + 900);
-    expect(body).toContain('isTeamEmployeeOf(VENDOR_BIZ)');
+    // Phase1A.2: isVendorStaffOf = team employee OR scoped merchant
+    // employee (isTeamEmployeeOf stays inside it).
+    expect(body).toContain('isVendorStaffOf(VENDOR_BIZ)');
   });
 
   it('أفعال الشركة والدعوات محروسة بصاحب النشاط', () => {

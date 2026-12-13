@@ -37,7 +37,7 @@ import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity'
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -1441,7 +1441,8 @@ export class PeopleService {
     if (me?.role === 'admin') return vendor;
     const teamRow = await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } });
     if (Array.isArray(teamRow?.permissions) && teamRow.permissions.includes('vendor_team.manage')) return vendor;
-    await this.assertOwner(user, 'vendors.manage');
+    // Phase1A.2: scoped vendors.manage holder — his vendor only.
+    await assertOwnerOrGrantedForVendor(this.ds, user, vendorId, ['vendors.manage']);
     return vendor;
   }
   /** قاعدة أحمد (2026-12-11 19:37): منح/تعديل/سحب صلاحيات موظفي

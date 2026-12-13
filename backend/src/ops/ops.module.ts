@@ -36,7 +36,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -457,8 +457,12 @@ export class OpsService {
     }));
   }
   private async hasPerm(user: AuthedUser, perm: string) {
-    const { permissions } = await effectivePermissions(this.ds, user);
-    return permissions.includes('*') || permissions.includes(perm);
+    const eff = await effectivePermissions(this.ds, user);
+    // Phase1A.2: platform-staff powers (tickets/tasks/ads manage)
+    // do NOT ride along with a merchant scope — a scoped employee
+    // is confined to his vendor's activity, not the whole platform.
+    if (eff.scopeVendorId) return false;
+    return eff.permissions.includes('*') || eff.permissions.includes(perm);
   }
   private async vendorOrAdmin(vendorId: string, user: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -472,7 +476,12 @@ export class OpsService {
       where: { vendorId: v.id, userId: user.id, status: 'active' },
     });
     if (team && Array.isArray(team.permissions) && team.permissions.includes('vendor_team.manage')) return v;
-    if (await this.hasPerm(user, 'vendors.manage')) return v;
+    // Phase1A.2: scoped vendors.manage holder — his vendor only
+    // (was: any vendor's team/documents by direct ID).
+    try {
+      await assertOwnerOrGrantedForVendor(this.ds, user, v.id, ['vendors.manage']);
+      return v;
+    } catch { /* fall through to the 403 below */ }
     throw new ForbiddenException('النشاط ده مش بتاعك');
   }
   private async verificationFor(vendorId: string) {
@@ -1812,6 +1821,10 @@ export class OpsService {
     }
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     const ids = mine.map((v) => v.id);
+    // Phase1A.2: scoped employee lists HIS vendor's ads.
+    const effAds = await effectivePermissions(this.ds, user);
+    if (effAds.scopeVendorId && (effAds.customRolePermissions ?? []).some((p) => p === 'ads.view' || p === 'ads.manage')
+      && !ids.includes(effAds.scopeVendorId)) ids.push(effAds.scopeVendorId);
     const where: Record<string, unknown>[] = ids.map((id) => ({ vendorId: id }));
     // R35 F-Ads (D6): a resident's own listings are filed under the
     // shared merged-ads activity, so vendor ownership alone would
