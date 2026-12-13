@@ -7,6 +7,7 @@
 // (‏@nestjs/typeorm ESM) — المنطق الخطر نفسه مغطى وحدةً.
 import { createHash } from 'crypto';
 import { createGzip } from 'zlib';
+import { createBackupCipherStream } from './backup-crypto';
 
 export const BACKUP_PERMISSION = 'admin.backup';
 export const BACKUP_FORMAT_VERSION = 1;
@@ -304,17 +305,27 @@ export async function streamGzipToChunks(opts: {
   flushChunk: (buf: Buffer) => Promise<void>;
   chunkBytes: number;
   cancel: BackupCancel;
+  /** When set, the gzip stream is wrapped in the AES-256-GCM
+   *  envelope (backup-crypto.ts): header prefix first, GCM tag
+   *  last. sizeBytes/sha256 then cover the CIPHERTEXT file as
+   *  stored/downloaded. Without a key: legacy plaintext gzip. */
+  encryptionKey?: Buffer | null;
+  encryptionContext?: string;
 }): Promise<{ sizeBytes: number; sha256: string }> {
   const { cancel } = opts;
   const gzip = createGzip({ level: 6 });
+  const enc = opts.encryptionKey
+    ? createBackupCipherStream(opts.encryptionKey, opts.encryptionContext ?? 'db-backup')
+    : null;
+  if (enc) gzip.pipe(enc.cipher);
+  const output = enc ? enc.cipher : gzip;
   const fileHash = createHash('sha256');
   let sizeBytes = 0;
   let pending: Buffer[] = [];
   let pendingBytes = 0;
   let streamError: Error | null = null;
   const gzDone = (async () => {
-    for await (const chunk of gzip) {
-      const buf = chunk as Buffer;
+    const emit = async (buf: Buffer) => {
       fileHash.update(buf);
       sizeBytes += buf.length;
       pending.push(buf);
@@ -326,7 +337,12 @@ export async function streamGzipToChunks(opts: {
         pending = rest.length ? [Buffer.from(rest)] : [];
         pendingBytes = rest.length;
       }
+    };
+    if (enc) await emit(enc.prefix);
+    for await (const chunk of output) {
+      await emit(chunk as Buffer);
     }
+    if (enc) await emit(enc.cipher.getAuthTag());
     if (pendingBytes > 0) {
       throwIfBackupCancelled(cancel);
       await opts.flushChunk(Buffer.concat(pending));
@@ -338,6 +354,7 @@ export async function streamGzipToChunks(opts: {
     cancel.aborted = true;
     if (!cancel.reason) cancel.reason = e.message || 'backup-cancelled';
     gzip.destroy();
+    if (enc) enc.cipher.destroy();
     throw e;
   });
   // منع unhandled rejection إن فشل المنتج قبل await gzDone.
@@ -379,6 +396,7 @@ export async function streamGzipToChunks(opts: {
     cancel.aborted = true;
     if (!cancel.reason) cancel.reason = (e as Error).message || 'backup-cancelled';
     gzip.destroy();
+    if (enc) enc.cipher.destroy();
     await gzDone.catch(() => undefined);
     // خطأ المستهلك (quota-abort/lease-lost) هو السبب الجذري حتى
     // لو استيقظ المنتج بخطأ إلغاء تابع له.

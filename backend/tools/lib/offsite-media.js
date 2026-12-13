@@ -36,10 +36,14 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const {
+  isEncryptedBackup, encryptBackupBuffer, decryptBackupBuffer, keyFingerprint,
+} = require('./backup-crypto');
 
 const MEDIA_MANIFEST_FORMAT = 'diarb-negm-media-manifest';
 const MEDIA_MANIFEST_VERSION = 1;
 const MANIFEST_KEY_NAME = 'media-manifest.json';
+const MANIFEST_ENCRYPTED_KEY_NAME = 'media-manifest.json.enc';
 const DEFAULT_BUCKETS = ['photos', 'photos-private'];
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const BUCKET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
@@ -507,6 +511,20 @@ function validateMediaEntry(e) {
     throw new Error(`media object ${e.bucket}/${e.path}: sha256 missing or malformed`);
   }
   const out = { bucket: e.bucket, path: e.path, size_bytes: e.size_bytes, sha256: e.sha256 };
+  // Encrypted exports: size_bytes/sha256 stay the PLAINTEXT values
+  // (reconcile compares the restored target against them) and the
+  // stored ciphertext is described separately. Both or neither.
+  const hasStored = e.stored_size_bytes !== undefined || e.stored_sha256 !== undefined
+    || e.encrypted !== undefined;
+  if (hasStored) {
+    if (e.encrypted !== true || !Number.isInteger(e.stored_size_bytes)
+      || e.stored_size_bytes <= 0 || !SHA256_RE.test(String(e.stored_sha256 || ''))) {
+      throw new Error(`media object ${e.bucket}/${e.path}: encrypted entry needs stored_size_bytes + stored_sha256`);
+    }
+    out.encrypted = true;
+    out.stored_size_bytes = e.stored_size_bytes;
+    out.stored_sha256 = e.stored_sha256;
+  }
   if (e.content_type !== undefined && e.content_type !== null) {
     if (typeof e.content_type !== 'string' || /[\r\n]/.test(e.content_type)) {
       throw new Error(`media object ${e.bucket}/${e.path}: content_type invalid`);
@@ -517,11 +535,16 @@ function validateMediaEntry(e) {
 }
 
 function manifestDigest(objects) {
-  const lines = objects.map((o) => `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}`);
+  // Legacy lines unchanged; encrypted entries append their stored
+  // (ciphertext) size+sha so swapping a stored object breaks the
+  // manifest digest too, not only the per-object check.
+  const lines = objects.map((o) => (o.encrypted
+    ? `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}\tenc\t${o.stored_size_bytes}\t${o.stored_sha256}`
+    : `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}`));
   return sha256Hex(Buffer.from(lines.join('\n'), 'utf8'));
 }
 
-function buildMediaManifest(entries, createdAt = new Date()) {
+function buildMediaManifest(entries, createdAt = new Date(), opts = {}) {
   const objects = entries.map(validateMediaEntry)
     .sort((a, b) => (`${a.bucket}/${a.path}` < `${b.bucket}/${b.path}` ? -1 : 1));
   const seen = new Set();
@@ -536,10 +559,23 @@ function buildMediaManifest(entries, createdAt = new Date()) {
     byBucket[o.bucket] = (byBucket[o.bucket] ?? 0) + 1;
     totalBytes += o.size_bytes;
   }
+  const encrypted = opts.encrypted === true;
+  // All-or-nothing: a manifest claiming encryption with a plaintext
+  // entry (or vice versa) is a tamper/confusion signal.
+  for (const o of objects) {
+    if (encrypted && !o.encrypted) {
+      throw new Error(`media manifest encrypted but entry ${o.bucket}/${o.path} is not`);
+    }
+    if (!encrypted && o.encrypted) {
+      throw new Error(`media manifest not encrypted but entry ${o.bucket}/${o.path} is`);
+    }
+  }
   return {
     format: MEDIA_MANIFEST_FORMAT,
     format_version: MEDIA_MANIFEST_VERSION,
     created_at_utc: createdAt.toISOString(),
+    encrypted,
+    ...(encrypted ? { encryption: 'aes-256-gcm', key_id: opts.keyId || null } : {}),
     objects_count: objects.length,
     total_bytes: totalBytes,
     by_bucket: byBucket,
@@ -558,7 +594,9 @@ function parseMediaManifest(input) {
     throw new Error(`unknown media manifest format: ${doc && doc.format} v${doc && doc.format_version}`);
   }
   if (!Array.isArray(doc.objects)) throw new Error('media manifest objects must be an array');
-  const rebuilt = buildMediaManifest(doc.objects, new Date(doc.created_at_utc || Date.now()));
+  const rebuilt = buildMediaManifest(
+    doc.objects, new Date(doc.created_at_utc || Date.now()),
+    { encrypted: doc.encrypted === true, keyId: doc.key_id || null });
   if (doc.objects_count !== rebuilt.objects_count) {
     throw new Error(`media manifest objects_count ${doc.objects_count} != objects ${rebuilt.objects_count}`);
   }
@@ -824,14 +862,48 @@ class SupabaseBucketStore {
 // Operations. All writes honour dryRun; callers (CLI) default to
 // dry-run and require an explicit --execute.
 // ------------------------------------------------------------------
-function mediaObjectKey(prefix, bucket, p) {
+function mediaObjectKey(prefix, bucket, p, encrypted = false) {
   assertSafeKey(prefix, 'export prefix');
   assertBucketName(bucket); assertSafeKey(p, 'media object path');
-  return `${prefix}/media/${bucket}/${p}`;
+  return `${prefix}/media/${bucket}/${p}${encrypted ? '.enc' : ''}`;
 }
-function manifestKey(prefix) {
+function manifestKey(prefix, encrypted = false) {
   assertSafeKey(prefix, 'export prefix');
-  return `${prefix}/${MANIFEST_KEY_NAME}`;
+  return `${prefix}/${encrypted ? MANIFEST_ENCRYPTED_KEY_NAME : MANIFEST_KEY_NAME}`;
+}
+
+function assertEncryptionKeyIfRequired(encryptionKey, requireEncryption) {
+  if (requireEncryption && !encryptionKey) {
+    throw new Error('backup-encryption-key-missing: encryption is required but no key is configured (BACKUP_ENCRYPTION_KEY / BACKUP_ENCRYPTION_KEY_FILE)');
+  }
+}
+
+/** Load + verify the media manifest for a prefix, decrypting when
+ *  the export is encrypted. Encrypted manifest is checked FIRST so
+ *  a plaintext manifest planted beside it cannot downgrade the
+ *  restore. Returns null when neither manifest exists (incomplete
+ *  export). Plaintext manifest + requireEncryption = refused. */
+async function loadMediaManifest(source, prefix, { encryptionKey = null, requireEncryption = false } = {}) {
+  const encKey = manifestKey(prefix, true);
+  const encObj = await source.getObject(encKey);
+  if (encObj) {
+    const plain = decryptBackupBuffer(encObj.body, encryptionKey, { context: 'media-manifest' });
+    const manifest = parseMediaManifest(plain);
+    if (!manifest.encrypted) {
+      throw new Error('media manifest decrypted but does not declare encryption — refusing');
+    }
+    return { manifest, encrypted: true, manifest_key: encKey };
+  }
+  const plainKey = manifestKey(prefix, false);
+  const plainObj = await source.getObject(plainKey);
+  if (!plainObj) return null;
+  if (requireEncryption) {
+    throw new Error('plaintext media manifest refused: encryption is required (BACKUP_ENCRYPTION_REQUIRED) but this export is not encrypted');
+  }
+  if (isEncryptedBackup(plainObj.body)) {
+    throw new Error('media manifest is encrypted but stored under the plaintext name — refusing');
+  }
+  return { manifest: parseMediaManifest(plainObj.body), encrypted: false, manifest_key: plainKey };
 }
 
 /** Observed entries (bucket/path/size/sha256) for a bucket store —
@@ -868,8 +940,10 @@ async function reconcileBuckets({ manifest, target, buckets }) {
  * Dry-run still reads + hashes the source (that is what makes the
  * manifest true) but writes nothing.
  */
-async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, dryRun = true, now = new Date() }) {
+async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, dryRun = true, now = new Date(), encryptionKey = null, requireEncryption = false }) {
   assertSafeKey(prefix, 'export prefix');
+  assertEncryptionKeyIfRequired(encryptionKey, requireEncryption);
+  const encrypted = !!encryptionKey;
   const entries = [];
   const writtenKeys = [];
   const plannedKeys = [];
@@ -883,35 +957,52 @@ async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, 
         size_bytes: got.body.length, sha256: sha256Hex(got.body),
         content_type: got.contentType || guessContentType(p),
       };
+      // Encrypt before anything leaves this process; the manifest
+      // (itself encrypted) records plaintext + stored hashes, the
+      // destination only ever sees ciphertext + ciphertext sha.
+      const storedBody = encrypted
+        ? encryptBackupBuffer(got.body, encryptionKey, { context: `media-object:${bucket}/${p}` })
+        : got.body;
+      if (encrypted) {
+        entry.encrypted = true;
+        entry.stored_size_bytes = storedBody.length;
+        entry.stored_sha256 = sha256Hex(storedBody);
+      }
       entries.push(entry);
-      const key = mediaObjectKey(prefix, bucket, p);
+      const key = mediaObjectKey(prefix, bucket, p, encrypted);
       plannedKeys.push(key);
       if (!dryRun) {
-        await dest.putObject(key, got.body, {
-          contentType: entry.content_type,
-          metadata: { sha256: entry.sha256 },
+        await dest.putObject(key, storedBody, {
+          contentType: encrypted ? 'application/octet-stream' : entry.content_type,
+          metadata: { sha256: sha256Hex(storedBody) },
         });
         const head = await dest.headObject(key);
-        if (!head || head.sizeBytes !== entry.size_bytes
-          || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== entry.sha256)) {
+        if (!head || head.sizeBytes !== storedBody.length
+          || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== sha256Hex(storedBody))) {
           throw new Error(`offsite write verification failed for ${key} (size/metadata mismatch after PUT)`);
         }
         writtenKeys.push(key);
       }
     }
   }
-  const manifest = buildMediaManifest(entries, now);
-  const mKey = manifestKey(prefix);
+  const manifest = buildMediaManifest(entries, now, {
+    encrypted, keyId: encrypted ? keyFingerprint(encryptionKey) : null,
+  });
+  const mKey = manifestKey(prefix, encrypted);
   plannedKeys.push(mKey);
   if (!dryRun) {
-    await dest.putObject(mKey, Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'), {
-      contentType: 'application/json',
-      metadata: { sha256: manifest.manifest_sha256 },
+    const manifestPlain = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    const manifestBody = encrypted
+      ? encryptBackupBuffer(manifestPlain, encryptionKey, { context: 'media-manifest' })
+      : manifestPlain;
+    await dest.putObject(mKey, manifestBody, {
+      contentType: encrypted ? 'application/octet-stream' : 'application/json',
+      metadata: { sha256: sha256Hex(manifestBody) },
     });
     writtenKeys.push(mKey);
   }
   return {
-    dry_run: dryRun, prefix, buckets: [...buckets],
+    dry_run: dryRun, prefix, buckets: [...buckets], encrypted,
     objects_count: manifest.objects_count, total_bytes: manifest.total_bytes,
     manifest_sha256: manifest.manifest_sha256, manifest,
     planned_keys: plannedKeys, written_keys: writtenKeys,
@@ -923,33 +1014,48 @@ async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, 
  * with a sha256 sidecar. Verifies the caller's expected sha256
  * before writing and the stored size/metadata after.
  */
-async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 = null, dryRun = true }) {
+async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 = null, dryRun = true, encryptionKey = null, requireEncryption = false }) {
   assertSafeKey(prefix, 'export prefix');
   if (!Buffer.isBuffer(body)) throw new Error('exportBackupFile body must be a Buffer');
   assertSafeKey(fileName, 'backup file name');
   if (fileName.includes('/')) throw new Error('backup file name must not contain a path');
-  const sha256 = sha256Hex(body);
-  if (expectedSha256 && expectedSha256 !== sha256) {
-    throw new Error(`backup file sha256 mismatch: expected ${expectedSha256}, computed ${sha256} — refusing to export`);
+  // expectedSha256 always describes the INPUT file as given (the
+  // stored sha in the backup row / operator record).
+  const inputSha256 = sha256Hex(body);
+  if (expectedSha256 && expectedSha256 !== inputSha256) {
+    throw new Error(`backup file sha256 mismatch: expected ${expectedSha256}, computed ${inputSha256} — refusing to export`);
   }
-  const key = `${prefix}/database/${fileName}`;
+  const alreadyEncrypted = isEncryptedBackup(body);
+  assertEncryptionKeyIfRequired(encryptionKey, requireEncryption && !alreadyEncrypted);
+  // Plaintext + key -> encrypt here so plaintext never reaches the
+  // destination. Already-encrypted (BackupService with a key) ->
+  // pass through byte-identical. Plaintext + no key + not required
+  // -> legacy export, reported as encrypted:false.
+  const storedBody = (!alreadyEncrypted && encryptionKey)
+    ? encryptBackupBuffer(body, encryptionKey, { context: 'db-backup' })
+    : body;
+  const encrypted = alreadyEncrypted || !!encryptionKey;
+  const storedName = encrypted && !fileName.endsWith('.enc') ? `${fileName}.enc` : fileName;
+  const sha256 = sha256Hex(storedBody);
+  const key = `${prefix}/database/${storedName}`;
   const sidecarKey = `${key}.sha256`;
   if (!dryRun) {
-    await dest.putObject(key, body, {
-      contentType: guessContentType(fileName), metadata: { sha256 },
+    await dest.putObject(key, storedBody, {
+      contentType: encrypted ? 'application/octet-stream' : guessContentType(fileName),
+      metadata: { sha256 },
     });
     const head = await dest.headObject(key);
-    if (!head || head.sizeBytes !== body.length
+    if (!head || head.sizeBytes !== storedBody.length
       || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== sha256)) {
       throw new Error(`offsite write verification failed for ${key} (size/metadata mismatch after PUT)`);
     }
-    await dest.putObject(sidecarKey, Buffer.from(`${sha256}  ${fileName}\n`, 'utf8'), {
+    await dest.putObject(sidecarKey, Buffer.from(`${sha256}  ${storedName}\n`, 'utf8'), {
       contentType: 'text/plain',
     });
   }
   return {
-    dry_run: dryRun, key, sidecar_key: sidecarKey,
-    size_bytes: body.length, sha256,
+    dry_run: dryRun, key, sidecar_key: sidecarKey, encrypted,
+    size_bytes: storedBody.length, sha256, input_sha256: inputSha256,
     planned_keys: [key, sidecarKey],
     written_keys: dryRun ? [] : [key, sidecarKey],
   };
@@ -964,14 +1070,15 @@ async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 =
  * when verifyTarget and not dryRun, the target is reconciled
  * against the manifest and must come back clean.
  */
-async function restoreBuckets({ source, target, prefix, dryRun = true, force = false, verifyTarget = true }) {
+async function restoreBuckets({ source, target, prefix, dryRun = true, force = false, verifyTarget = true, encryptionKey = null, requireEncryption = false }) {
   assertSafeKey(prefix, 'export prefix');
-  const mKey = manifestKey(prefix);
-  const manifestObj = await source.getObject(mKey);
-  if (!manifestObj) {
-    throw new Error(`no media manifest at ${mKey} — incomplete or wrong export prefix, refusing to restore`);
+  // Manifest first: wrong/missing key or plaintext-in-required-mode
+  // throws here, before a single target write.
+  const loaded = await loadMediaManifest(source, prefix, { encryptionKey, requireEncryption });
+  if (!loaded) {
+    throw new Error(`no media manifest at ${manifestKey(prefix)} or ${manifestKey(prefix, true)} — incomplete or wrong export prefix, refusing to restore`);
   }
-  const manifest = parseMediaManifest(manifestObj.body);
+  const manifest = loaded.manifest;
   const restored = [];
   const planned = [];
   const skippedIdentical = [];
@@ -980,15 +1087,52 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
   const missingSource = [];
   for (const o of manifest.objects) {
     const name = `${o.bucket}/${o.path}`;
-    const key = mediaObjectKey(prefix, o.bucket, o.path);
+    const key = mediaObjectKey(prefix, o.bucket, o.path, manifest.encrypted);
     const got = await source.getObject(key);
     if (!got) { missingSource.push(name); continue; }
-    const actualSha = sha256Hex(got.body);
-    if (got.body.length !== o.size_bytes || actualSha !== o.sha256) {
+    // Encrypted: verify the stored ciphertext against the manifest
+    // first, then decrypt (GCM tag + context), then verify the
+    // plaintext. Any failure names the object corrupt; its bytes
+    // are never written. Plaintext exports keep the legacy check
+    // and an envelope under a plaintext manifest is corrupt.
+    let plainBody = got.body;
+    if (manifest.encrypted) {
+      const storedSha = sha256Hex(got.body);
+      if (got.body.length !== o.stored_size_bytes || storedSha !== o.stored_sha256) {
+        corruptSource.push({
+          object: name,
+          reason: got.body.length !== o.stored_size_bytes ? 'stored-size-mismatch' : 'stored-sha256-mismatch',
+          expected_size_bytes: o.stored_size_bytes, actual_size_bytes: got.body.length,
+          expected_sha256: o.stored_sha256, actual_sha256: storedSha,
+        });
+        continue;
+      }
+      try {
+        plainBody = decryptBackupBuffer(got.body, encryptionKey, {
+          context: `media-object:${o.bucket}/${o.path}`,
+        });
+      } catch (e) {
+        corruptSource.push({
+          object: name, reason: 'decryption-failed',
+          expected_size_bytes: o.size_bytes, actual_size_bytes: got.body.length,
+          expected_sha256: o.sha256, actual_sha256: storedSha,
+        });
+        continue;
+      }
+    } else if (isEncryptedBackup(got.body)) {
+      corruptSource.push({
+        object: name, reason: 'encrypted-object-in-plaintext-export',
+        expected_size_bytes: o.size_bytes, actual_size_bytes: got.body.length,
+        expected_sha256: o.sha256, actual_sha256: sha256Hex(got.body),
+      });
+      continue;
+    }
+    const actualSha = sha256Hex(plainBody);
+    if (plainBody.length !== o.size_bytes || actualSha !== o.sha256) {
       corruptSource.push({
         object: name,
-        reason: got.body.length !== o.size_bytes ? 'size-mismatch' : 'sha256-mismatch',
-        expected_size_bytes: o.size_bytes, actual_size_bytes: got.body.length,
+        reason: plainBody.length !== o.size_bytes ? 'size-mismatch' : 'sha256-mismatch',
+        expected_size_bytes: o.size_bytes, actual_size_bytes: plainBody.length,
         expected_sha256: o.sha256, actual_sha256: actualSha,
       });
       continue;
@@ -1006,8 +1150,8 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
       continue;
     }
     if (dryRun) { planned.push(name); continue; }
-    await target.putObject(o.bucket, o.path, got.body, {
-      contentType: o.content_type || got.contentType || guessContentType(o.path),
+    await target.putObject(o.bucket, o.path, plainBody, {
+      contentType: o.content_type || guessContentType(o.path),
       upsert: force,
     });
     restored.push(name);
@@ -1019,7 +1163,7 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
   const ok = conflicts.length === 0 && corruptSource.length === 0
     && missingSource.length === 0 && (reconciliation === null || reconciliation.ok);
   return {
-    ok, dry_run: dryRun, force, prefix,
+    ok, dry_run: dryRun, force, prefix, encrypted: manifest.encrypted,
     manifest_sha256: manifest.manifest_sha256,
     objects_count: manifest.objects_count,
     restored, planned, skipped_identical: skippedIdentical,
@@ -1030,6 +1174,7 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
 
 module.exports = {
   MEDIA_MANIFEST_FORMAT, MEDIA_MANIFEST_VERSION, MANIFEST_KEY_NAME,
+  MANIFEST_ENCRYPTED_KEY_NAME, loadMediaManifest,
   DEFAULT_BUCKETS, OFFSITE_ENV_NAMES,
   sha256Hex, assertSafeKey, assertBucketName, guessContentType,
   parseOffsiteConfig, parseSupabaseStorageConfig,
