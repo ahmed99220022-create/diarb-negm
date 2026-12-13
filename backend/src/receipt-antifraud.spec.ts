@@ -21,6 +21,18 @@ describe('normalizeReceiptRef', () => {
     expect(normalizeReceiptRef('txn-abc.123')).toBe('TXNABC123');
     expect(normalizeReceiptRef('١٢٣٤٥٦')).toBe('123456');
   });
+  it('folds every Unicode digit script + format chars (finance-deep H2)', () => {
+    // Extended Arabic-Indic (Persian/Urdu), fullwidth, Devanagari,
+    // mathematical bold (NFKC), zero-width split, #-separated: the
+    // same reference re-typed in another script is ONE reference.
+    expect(normalizeReceiptRef('۱۲۳۴۵۶۷۸۹')).toBe('123456789');
+    expect(normalizeReceiptRef('１２３４５６７８９')).toBe('123456789');
+    expect(normalizeReceiptRef('१२३४५६')).toBe('123456');
+    expect(normalizeReceiptRef('𝟏𝟐𝟑𝟒𝟓𝟔')).toBe('123456');
+    expect(normalizeReceiptRef('123​456')).toBe('123456');
+    expect(normalizeReceiptRef('#123/456:789')).toBe('123456789');
+    expect(normalizeReceiptRef('txn-۱۲۳')).toBe('TXN123');
+  });
   it('returns null for empty input', () => {
     expect(normalizeReceiptRef('')).toBeNull();
     expect(normalizeReceiptRef('   ')).toBeNull();

@@ -18,7 +18,7 @@ import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
 import { httpPerfMiddleware } from './http-cache';
-import { RECEIPT_ESCALATION_SWEEP_MINUTES } from './receipt-antifraud';
+import { RECEIPT_ESCALATION_SWEEP_MINUTES, normalizeReceiptRef } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
 import { pruneRateLimitMap } from './rate-limit-window';
@@ -171,6 +171,37 @@ async function assertNoDuplicateLiveReceipts() {
   const client = new Client(config);
   try {
     await client.connect();
+    // Audit finance-deep (H2) — legacy norm heal: rows stored before
+    // Unicode-digit folding carry a norm in another digit script
+    // (۰-۹ / ０-９ / zero-width-split), so a re-typed ASCII copy of
+    // the same reference would not collide with them. Recompute those
+    // norms (only rows whose norm is not plain [A-Za-z0-9]) before the
+    // detector runs. A row whose healed norm would collide with an
+    // existing live row is left untouched and logged — that duplicate
+    // is a human decision, never a boot failure or silent rewrite.
+    for (const table of ['payment_receipts', 'subscription_payment_receipts', 'payment_reference_claims']) {
+      const legacy = await client.query(
+        table === 'payment_reference_claims'
+          ? `SELECT id, NULL AS "receiptNumber", "receiptNumberNorm" FROM ${table}
+              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'`
+          : `SELECT id, "receiptNumber", "receiptNumberNorm" FROM ${table}
+              WHERE "receiptNumberNorm" ~ '[^A-Za-z0-9]'`,
+      ).catch(() => ({ rows: [] as never[] }));
+      let healed = 0;
+      for (const r of legacy.rows as { id: string; receiptNumber: string | null; receiptNumberNorm: string }[]) {
+        const norm = normalizeReceiptRef(r.receiptNumber ?? r.receiptNumberNorm);
+        if (!norm || norm === r.receiptNumberNorm) continue;
+        try {
+          await client.query(
+            `UPDATE ${table} SET "receiptNumberNorm" = $1 WHERE id = $2`, [norm, r.id]);
+          healed++;
+        } catch (e) {
+          console.error('[receipt-norm-heal] collision left for human review:',
+            JSON.stringify({ table, id: r.id, norm, error: (e as Error).message }));
+        }
+      }
+      if (healed) console.log('[receipt-norm-heal]', JSON.stringify({ table, healed }));
+    }
     const { rows } = await client.query(
       `SELECT method, "receiptNumberNorm" AS receipt_number_norm, count(*) AS live_rows,
               array_agg(id ORDER BY "createdAt", id) AS ids

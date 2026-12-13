@@ -1151,6 +1151,20 @@ export class PeopleService {
    *  مرفوضة (إصلاح فلوس 2026-12-11: الجزئي كان بيصفّر الشهر
    *  ومفيش سقف فالزيادة كانت بتختفي من كل الكشوف). */
   async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
+    // Audit finance-deep (H3) — the due-cap check + payment insert
+    // were check-then-act with no serialisation: 8 concurrent
+    // identical payments recorded 2× the month's due (paid 200 for a
+    // 100 month; the surplus then vanished from every balance). One
+    // advisory xact lock per company serialises check+insert across
+    // processes; the loser re-reads billing after the winner commits
+    // and takes the existing paid-month 409 / over-due 400.
+    return this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`company-payment:${companyId}`]);
+      return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto);
+    });
+  }
+  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
     await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
