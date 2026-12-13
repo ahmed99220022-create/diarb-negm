@@ -286,6 +286,14 @@ describe('backup — external media inventory (final-security)', () => {
     c2.addValue('https://y/storage/v1/object/public/photos/rx%20one.jpg');
     c2.addValue('https://y/storage/v1/object/public/photos/products/a.jpg');
     expect(c2.inventory().paths_sha256).toBe(inv.paths_sha256);
+    // sortedPaths names every distinct object a media backup must
+    // cover (launch-gate offsite tooling), sorted and deduped.
+    expect(c.sortedPaths()).toEqual([
+      'photos-private/receipt/r1.jpg',
+      'photos/products/a.jpg',
+      'photos/rx one.jpg',
+    ]);
+    expect(c2.sortedPaths()).toEqual(c.sortedPaths());
   });
   it('empty inventory hashes the empty list, counts zero', () => {
     const inv = new ExternalMediaCollector().inventory();

@@ -96,6 +96,12 @@ a scheduler task: it only refreshes the running row's
   (`external_media`: distinct/total refs, per-bucket counts,
   `paths_sha256` over the sorted `bucket/path` list, data-URL count)
   so a restore can prove the buckets match before opening traffic.
+  Offsite export + per-object media manifest + bucket
+  backup/restore/reconcile tooling exists in
+  `backend/tools/media-backup.js` — **implemented, not activated**
+  (disabled/dry-run by default); activation checklist in
+  `docs/offsite-media-backup.md`. Until it is activated and
+  scheduled, the in-DB-only / media-not-backed-up gap remains open.
 - Secrets/env values are not copied (names only,
   `env_var_names_expected`); `auth`/`storage` schemas are out of
   scope; backup-storage tables are excluded from content.

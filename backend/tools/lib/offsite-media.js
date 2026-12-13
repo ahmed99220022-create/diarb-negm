@@ -1,0 +1,997 @@
+'use strict';
+/**
+ * Offsite backup export + media (Supabase Storage bucket) backup /
+ * restore / reconciliation — launch-gate tooling, free-now, no new
+ * dependencies (Node crypto + fetch only).
+ *
+ * Why this exists: the in-app backup (src/backup) stores the DB
+ * backup INSIDE the same database and carries only media URLs, so
+ * losing the Supabase project loses the backup and every photo /
+ * receipt with it. This module is the missing half:
+ *   1. an offsite export abstraction — any S3-compatible store,
+ *      env-gated and DISABLED by default, or a plain local directory
+ *      (owner laptop / mounted drive) that needs no account at all;
+ *   2. a media manifest with per-object bucket/path/size/sha256;
+ *   3. bucket backup + restore + reconciliation that NAMES every
+ *      missing or corrupt object instead of reporting a bare count.
+ *
+ * Safety contract:
+ *   - Nothing here runs on import and nothing touches the network
+ *     unless a caller constructs a store and calls it. The S3 store
+ *     cannot even be constructed from env unless
+ *     BACKUP_OFFSITE_ENABLED=true (see parseOffsiteConfig).
+ *   - Secret VALUES never appear in errors, logs, manifests or
+ *     reports — only env var NAMES.
+ *   - Restore never overwrites a differing existing object unless
+ *     force=true, never writes an object whose bytes fail the
+ *     manifest size/sha256 check, and never deletes extra objects.
+ *   - The manifest object is written LAST on backup: a prefix
+ *     without media-manifest.json is an incomplete export.
+ *
+ * This file is plain CommonJS on purpose: backend/tools/*.js must
+ * run with bare `node` on an operator machine (no build step, no
+ * devDependencies), and the Jest spec in src/backup requires it
+ * directly (same pattern as restore-denormalize.spec.ts).
+ */
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const MEDIA_MANIFEST_FORMAT = 'diarb-negm-media-manifest';
+const MEDIA_MANIFEST_VERSION = 1;
+const MANIFEST_KEY_NAME = 'media-manifest.json';
+const DEFAULT_BUCKETS = ['photos', 'photos-private'];
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const BUCKET_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+function sha256Hex(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+/** Object key / in-bucket path validation. Rejects anything that
+ *  could escape a prefix or a local directory: absolute paths,
+ *  `..` / `.` segments, backslashes, empty segments, controls. */
+function assertSafeKey(key, what = 'object key') {
+  if (typeof key !== 'string' || key.length === 0) {
+    throw new Error(`${what} must be a non-empty string`);
+  }
+  if (key.startsWith('/') || key.includes('\\') || /[\u0000-\u001f\u007f]/.test(key)) {
+    throw new Error(`${what} is not a safe relative path: ${JSON.stringify(key)}`);
+  }
+  for (const seg of key.split('/')) {
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new Error(`${what} is not a safe relative path: ${JSON.stringify(key)}`);
+    }
+  }
+  return key;
+}
+
+function assertBucketName(bucket) {
+  if (typeof bucket !== 'string' || !BUCKET_RE.test(bucket)) {
+    throw new Error(`invalid bucket name: ${JSON.stringify(bucket)}`);
+  }
+  return bucket;
+}
+
+function encodeKeyPath(key) {
+  return key.split('/').map(encodeURIComponent).join('/');
+}
+
+function guessContentType(p) {
+  const ext = String(p).split('.').pop().toLowerCase();
+  return {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+    webp: 'image/webp', gif: 'image/gif', pdf: 'application/pdf',
+    json: 'application/json', gz: 'application/gzip',
+  }[ext] || 'application/octet-stream';
+}
+
+// ------------------------------------------------------------------
+// Env config — S3-compatible offsite store, disabled by default.
+// ------------------------------------------------------------------
+const OFFSITE_ENV_NAMES = [
+  'BACKUP_OFFSITE_ENABLED', 'BACKUP_OFFSITE_REQUIRED',
+  'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
+  'BACKUP_OFFSITE_REGION', 'BACKUP_OFFSITE_ACCESS_KEY_ID',
+  'BACKUP_OFFSITE_SECRET_ACCESS_KEY', 'BACKUP_OFFSITE_PREFIX',
+  'BACKUP_OFFSITE_FORCE_PATH_STYLE',
+];
+
+function parseBoolEnv(env, name, defaultValue) {
+  const raw = env[name];
+  if (raw === undefined || String(raw).trim() === '') return defaultValue;
+  const v = String(raw).trim().toLowerCase();
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  throw new Error(`${name} must be "true" or "false"`);
+}
+
+function assertSafeEndpoint(raw, envName) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error(`${envName} is not a valid URL`); }
+  if (url.username || url.password) {
+    throw new Error(`${envName} must not contain credentials — use the access-key env vars`);
+  }
+  if (url.search || url.hash) throw new Error(`${envName} must not contain a query or fragment`);
+  const local = ['localhost', '127.0.0.1', '[::1]', '::1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+    throw new Error(`${envName} must be https (http is allowed only for localhost)`);
+  }
+  return url.toString().replace(/\/+$/, '');
+}
+
+/**
+ * Returns { enabled:false } unless BACKUP_OFFSITE_ENABLED=true.
+ * When enabled, every required var must be present — the error
+ * lists NAMES only. BACKUP_OFFSITE_REQUIRED=true with the feature
+ * disabled is a contradiction and fails closed, so a typo can
+ * never silently turn a required offsite copy into no copy.
+ */
+function parseOffsiteConfig(env = process.env) {
+  const enabled = parseBoolEnv(env, 'BACKUP_OFFSITE_ENABLED', false);
+  const required = parseBoolEnv(env, 'BACKUP_OFFSITE_REQUIRED', false);
+  if (!enabled) {
+    if (required) {
+      throw new Error('BACKUP_OFFSITE_REQUIRED=true but BACKUP_OFFSITE_ENABLED is not true — refusing to pretend offsite backup is on');
+    }
+    return { enabled: false, required: false };
+  }
+  const requiredNames = [
+    'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
+    'BACKUP_OFFSITE_ACCESS_KEY_ID', 'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+  ];
+  const missing = requiredNames.filter((n) => !String(env[n] ?? '').trim());
+  if (missing.length) {
+    throw new Error(`offsite backup enabled but missing env vars: ${missing.join(', ')}`);
+  }
+  const endpoint = assertSafeEndpoint(String(env.BACKUP_OFFSITE_ENDPOINT).trim(), 'BACKUP_OFFSITE_ENDPOINT');
+  const bucket = String(env.BACKUP_OFFSITE_BUCKET).trim();
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
+    throw new Error('BACKUP_OFFSITE_BUCKET is not a valid S3 bucket name');
+  }
+  const region = String(env.BACKUP_OFFSITE_REGION ?? '').trim() || 'us-east-1';
+  if (!/^[a-z0-9-]+$/i.test(region)) throw new Error('BACKUP_OFFSITE_REGION is invalid');
+  let prefix = String(env.BACKUP_OFFSITE_PREFIX ?? '').trim().replace(/^\/+|\/+$/g, '');
+  if (!prefix) prefix = 'diarb-negm';
+  assertSafeKey(prefix, 'BACKUP_OFFSITE_PREFIX');
+  return {
+    enabled: true,
+    required,
+    endpoint,
+    bucket,
+    region,
+    accessKeyId: String(env.BACKUP_OFFSITE_ACCESS_KEY_ID).trim(),
+    secretAccessKey: String(env.BACKUP_OFFSITE_SECRET_ACCESS_KEY).trim(),
+    prefix,
+    forcePathStyle: parseBoolEnv(env, 'BACKUP_OFFSITE_FORCE_PATH_STYLE', true),
+  };
+}
+
+/** Supabase Storage source/target config (names only in errors). */
+function parseSupabaseStorageConfig(env = process.env) {
+  const missing = ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY']
+    .filter((n) => !String(env[n] ?? '').trim());
+  if (missing.length) {
+    throw new Error(`Supabase Storage access needs env vars: ${missing.join(', ')}`);
+  }
+  return {
+    url: assertSafeEndpoint(String(env.SUPABASE_URL).trim(), 'SUPABASE_URL'),
+    key: String(env.SUPABASE_SERVICE_ROLE_KEY).trim(),
+  };
+}
+
+// ------------------------------------------------------------------
+// AWS Signature Version 4 (S3) — hand-rolled, no SDK dependency.
+// ------------------------------------------------------------------
+function hmac(key, data) {
+  return crypto.createHmac('sha256', key).update(data).digest();
+}
+
+function signS3Request({ method, url, headers = {}, bodyHash, region, accessKeyId, secretAccessKey, date = new Date() }) {
+  const amzDate = date.toISOString().replace(/[:-]|\.\d{3}/g, '');
+  const dateStamp = amzDate.slice(0, 8);
+  const all = {
+    ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v).trim()])),
+    host: url.host,
+    'x-amz-content-sha256': bodyHash,
+    'x-amz-date': amzDate,
+  };
+  const signedHeaderNames = Object.keys(all).sort();
+  const canonicalHeaders = signedHeaderNames.map((n) => `${n}:${all[n]}\n`).join('');
+  const canonicalQuery = [...url.searchParams.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+  const canonicalRequest = [
+    method.toUpperCase(), url.pathname, canonicalQuery,
+    canonicalHeaders, signedHeaderNames.join(';'), bodyHash,
+  ].join('\n');
+  const scope = `${dateStamp}/${region}/s3/aws4_request`;
+  const stringToSign = [
+    'AWS4-HMAC-SHA256', amzDate, scope, sha256Hex(Buffer.from(canonicalRequest, 'utf8')),
+  ].join('\n');
+  const kSigning = hmac(hmac(hmac(hmac(Buffer.from(`AWS4${secretAccessKey}`, 'utf8'), dateStamp), region), 's3'), 'aws4_request');
+  const signature = crypto.createHmac('sha256', kSigning).update(stringToSign).digest('hex');
+  return {
+    ...all,
+    authorization: `AWS4-HMAC-SHA256 Credential=${accessKeyId}/${scope}, SignedHeaders=${signedHeaderNames.join(';')}, Signature=${signature}`,
+  };
+}
+
+function xmlUnescape(s) {
+  return String(s)
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+}
+function xmlTag(xml, tag) {
+  const m = xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m ? xmlUnescape(m[1]) : null;
+}
+
+// ------------------------------------------------------------------
+// Offsite stores: putObject / getObject / headObject / listObjects.
+// get/head return null when the object does not exist.
+// ------------------------------------------------------------------
+class S3OffsiteStore {
+  constructor(config, fetchFn = fetch, now = () => new Date()) {
+    if (!config || config.enabled !== true) {
+      throw new Error('S3OffsiteStore needs an enabled config from parseOffsiteConfig (BACKUP_OFFSITE_ENABLED=true)');
+    }
+    this.config = config;
+    this.fetchFn = fetchFn;
+    this.now = now;
+    this.kind = 's3';
+  }
+
+  urlFor(key, query = {}) {
+    const base = new URL(this.config.endpoint);
+    let url;
+    if (this.config.forcePathStyle) {
+      url = new URL(`${this.config.endpoint}/${this.config.bucket}/${encodeKeyPath(key)}`);
+    } else {
+      url = new URL(`${base.protocol}//${this.config.bucket}.${base.host}/${encodeKeyPath(key)}`);
+    }
+    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+    return url;
+  }
+
+  async request(method, key, { body = null, headers = {}, query = {} } = {}) {
+    const url = this.urlFor(key, query);
+    const bodyHash = sha256Hex(body ?? Buffer.alloc(0));
+    const signed = signS3Request({
+      method, url, headers, bodyHash,
+      region: this.config.region,
+      accessKeyId: this.config.accessKeyId,
+      secretAccessKey: this.config.secretAccessKey,
+      date: this.now(),
+    });
+    delete signed.host; // fetch sets Host itself
+    let res;
+    try {
+      res = await this.fetchFn(url.toString(), {
+        method, headers: signed, body: body ?? undefined,
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (e) {
+      throw new Error(`offsite-s3-${method.toLowerCase()} network failure for key ${key}: ${e.message}`);
+    }
+    return res;
+  }
+
+  async errorFrom(res, op, key) {
+    let code = '';
+    try {
+      const text = await res.text();
+      code = xmlTag(text, 'Code') || '';
+    } catch { /* body unreadable — status is enough */ }
+    return new Error(`offsite-s3-${op} failed HTTP ${res.status}${code ? ` (${code})` : ''} for key ${key}`);
+  }
+
+  async putObject(key, body, { contentType = 'application/octet-stream', metadata = {} } = {}) {
+    assertSafeKey(key);
+    if (!Buffer.isBuffer(body)) throw new Error('putObject body must be a Buffer');
+    const headers = { 'content-type': contentType };
+    for (const [k, v] of Object.entries(metadata)) {
+      if (!/^[a-z0-9-]+$/i.test(k) || /[\r\n]/.test(String(v))) {
+        throw new Error(`invalid object metadata: ${k}`);
+      }
+      headers[`x-amz-meta-${k.toLowerCase()}`] = String(v);
+    }
+    const res = await this.request('PUT', key, { body, headers });
+    if (!res.ok) throw await this.errorFrom(res, 'put', key);
+    return { key, sizeBytes: body.length, sha256: sha256Hex(body) };
+  }
+
+  async getObject(key) {
+    assertSafeKey(key);
+    const res = await this.request('GET', key);
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.errorFrom(res, 'get', key);
+    const body = Buffer.from(await res.arrayBuffer());
+    return {
+      body,
+      contentType: res.headers.get('content-type') || guessContentType(key),
+      metadata: { sha256: res.headers.get('x-amz-meta-sha256') || null },
+    };
+  }
+
+  async headObject(key) {
+    assertSafeKey(key);
+    const res = await this.request('HEAD', key);
+    if (res.status === 404) return null;
+    if (!res.ok) throw await this.errorFrom(res, 'head', key);
+    return {
+      sizeBytes: Number(res.headers.get('content-length') ?? NaN),
+      metadata: { sha256: res.headers.get('x-amz-meta-sha256') || null },
+    };
+  }
+
+  async listObjects(prefix) {
+    assertSafeKey(prefix, 'list prefix');
+    const keys = [];
+    let token = null;
+    for (;;) {
+      const query = { 'list-type': '2', prefix };
+      if (token) query['continuation-token'] = token;
+      // Listing targets the bucket root, not an object key.
+      const url = this.config.forcePathStyle
+        ? new URL(`${this.config.endpoint}/${this.config.bucket}`)
+        : new URL(`${new URL(this.config.endpoint).protocol}//${this.config.bucket}.${new URL(this.config.endpoint).host}/`);
+      for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+      const signed = signS3Request({
+        method: 'GET', url, headers: {}, bodyHash: sha256Hex(Buffer.alloc(0)),
+        region: this.config.region,
+        accessKeyId: this.config.accessKeyId,
+        secretAccessKey: this.config.secretAccessKey,
+        date: this.now(),
+      });
+      delete signed.host;
+      const res = await this.fetchFn(url.toString(), {
+        method: 'GET', headers: signed, signal: AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw await this.errorFrom(res, 'list', prefix);
+      const xml = await res.text();
+      for (const m of xml.matchAll(/<Key>([\s\S]*?)<\/Key>/g)) keys.push(xmlUnescape(m[1]));
+      if (xmlTag(xml, 'IsTruncated') !== 'true') break;
+      token = xmlTag(xml, 'NextContinuationToken');
+      if (!token) throw new Error('offsite-s3-list truncated without a continuation token');
+    }
+    return keys.sort();
+  }
+}
+
+/** In-memory offsite store — synthetic tests only, never selectable
+ *  from env, so it can never masquerade as a real offsite copy. */
+class MemoryOffsiteStore {
+  constructor() { this.objects = new Map(); this.kind = 'memory'; this.putOrder = []; }
+  async putObject(key, body, { contentType = 'application/octet-stream', metadata = {} } = {}) {
+    assertSafeKey(key);
+    this.objects.set(key, { body: Buffer.from(body), contentType, metadata: { ...metadata } });
+    this.putOrder.push(key);
+    return { key, sizeBytes: body.length, sha256: sha256Hex(body) };
+  }
+  async getObject(key) {
+    assertSafeKey(key);
+    const o = this.objects.get(key);
+    return o ? { body: Buffer.from(o.body), contentType: o.contentType, metadata: { ...o.metadata } } : null;
+  }
+  async headObject(key) {
+    assertSafeKey(key);
+    const o = this.objects.get(key);
+    return o ? { sizeBytes: o.body.length, metadata: { ...o.metadata } } : null;
+  }
+  async listObjects(prefix) {
+    assertSafeKey(prefix, 'list prefix');
+    return [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+  }
+}
+
+/** Local-directory offsite store — the free-now destination (owner
+ *  laptop, external drive, mounted folder). Explicit operator
+ *  choice via CLI flag; never a default. */
+class LocalDirOffsiteStore {
+  constructor(rootDir) {
+    if (!rootDir) throw new Error('LocalDirOffsiteStore needs a root directory');
+    this.root = path.resolve(rootDir);
+    this.kind = 'local-dir';
+  }
+  fileFor(key) {
+    assertSafeKey(key);
+    const file = path.resolve(this.root, ...key.split('/'));
+    if (file !== this.root && !file.startsWith(this.root + path.sep)) {
+      throw new Error(`object key escapes the destination directory: ${key}`);
+    }
+    return file;
+  }
+  async putObject(key, body, { contentType = 'application/octet-stream' } = {}) {
+    const file = this.fileFor(key);
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, body);
+    return { key, sizeBytes: body.length, sha256: sha256Hex(body), contentType };
+  }
+  async getObject(key) {
+    const file = this.fileFor(key);
+    try {
+      const body = await fs.promises.readFile(file);
+      return { body, contentType: guessContentType(key), metadata: {} };
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'EISDIR') return null;
+      throw e;
+    }
+  }
+  async headObject(key) {
+    const file = this.fileFor(key);
+    try {
+      const st = await fs.promises.stat(file);
+      return st.isFile() ? { sizeBytes: st.size, metadata: {} } : null;
+    } catch (e) {
+      if (e.code === 'ENOENT') return null;
+      throw e;
+    }
+  }
+  async listObjects(prefix) {
+    assertSafeKey(prefix, 'list prefix');
+    const out = [];
+    const walk = async (dir, rel) => {
+      let entries;
+      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
+      catch (e) { if (e.code === 'ENOENT') return; throw e; }
+      for (const e of entries) {
+        const childRel = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) await walk(path.join(dir, e.name), childRel);
+        else if (e.isFile() && childRel.startsWith(prefix)) out.push(childRel);
+      }
+    };
+    await walk(this.root, '');
+    return out.sort();
+  }
+}
+
+// ------------------------------------------------------------------
+// Media manifest: per-object bucket/path/size_bytes/sha256.
+// ------------------------------------------------------------------
+function validateMediaEntry(e) {
+  if (!e || typeof e !== 'object') throw new Error('media manifest entry must be an object');
+  assertBucketName(e.bucket);
+  assertSafeKey(e.path, 'media object path');
+  if (!Number.isInteger(e.size_bytes) || e.size_bytes < 0) {
+    throw new Error(`media object ${e.bucket}/${e.path}: size_bytes must be a non-negative integer`);
+  }
+  if (!SHA256_RE.test(String(e.sha256 || ''))) {
+    throw new Error(`media object ${e.bucket}/${e.path}: sha256 missing or malformed`);
+  }
+  const out = { bucket: e.bucket, path: e.path, size_bytes: e.size_bytes, sha256: e.sha256 };
+  if (e.content_type !== undefined && e.content_type !== null) {
+    if (typeof e.content_type !== 'string' || /[\r\n]/.test(e.content_type)) {
+      throw new Error(`media object ${e.bucket}/${e.path}: content_type invalid`);
+    }
+    out.content_type = e.content_type;
+  }
+  return out;
+}
+
+function manifestDigest(objects) {
+  const lines = objects.map((o) => `${o.bucket}/${o.path}\t${o.size_bytes}\t${o.sha256}`);
+  return sha256Hex(Buffer.from(lines.join('\n'), 'utf8'));
+}
+
+function buildMediaManifest(entries, createdAt = new Date()) {
+  const objects = entries.map(validateMediaEntry)
+    .sort((a, b) => (`${a.bucket}/${a.path}` < `${b.bucket}/${b.path}` ? -1 : 1));
+  const seen = new Set();
+  for (const o of objects) {
+    const name = `${o.bucket}/${o.path}`;
+    if (seen.has(name)) throw new Error(`duplicate media object in manifest: ${name}`);
+    seen.add(name);
+  }
+  const byBucket = {};
+  let totalBytes = 0;
+  for (const o of objects) {
+    byBucket[o.bucket] = (byBucket[o.bucket] ?? 0) + 1;
+    totalBytes += o.size_bytes;
+  }
+  return {
+    format: MEDIA_MANIFEST_FORMAT,
+    format_version: MEDIA_MANIFEST_VERSION,
+    created_at_utc: createdAt.toISOString(),
+    objects_count: objects.length,
+    total_bytes: totalBytes,
+    by_bucket: byBucket,
+    objects,
+    manifest_sha256: manifestDigest(objects),
+  };
+}
+
+/** Parse + fully verify a manifest (structure, counts, digest).
+ *  Any tampering or truncation fails here, naming the problem. */
+function parseMediaManifest(input) {
+  let doc = input;
+  if (Buffer.isBuffer(input)) doc = JSON.parse(input.toString('utf8'));
+  else if (typeof input === 'string') doc = JSON.parse(input);
+  if (!doc || doc.format !== MEDIA_MANIFEST_FORMAT || doc.format_version !== MEDIA_MANIFEST_VERSION) {
+    throw new Error(`unknown media manifest format: ${doc && doc.format} v${doc && doc.format_version}`);
+  }
+  if (!Array.isArray(doc.objects)) throw new Error('media manifest objects must be an array');
+  const rebuilt = buildMediaManifest(doc.objects, new Date(doc.created_at_utc || Date.now()));
+  if (doc.objects_count !== rebuilt.objects_count) {
+    throw new Error(`media manifest objects_count ${doc.objects_count} != objects ${rebuilt.objects_count}`);
+  }
+  if (doc.total_bytes !== rebuilt.total_bytes) {
+    throw new Error(`media manifest total_bytes ${doc.total_bytes} != sum(size_bytes) ${rebuilt.total_bytes}`);
+  }
+  if (JSON.stringify(doc.by_bucket) !== JSON.stringify(rebuilt.by_bucket)) {
+    throw new Error('media manifest by_bucket does not match its objects');
+  }
+  if (doc.manifest_sha256 !== rebuilt.manifest_sha256) {
+    throw new Error('media manifest manifest_sha256 mismatch — manifest was altered or truncated');
+  }
+  return rebuilt;
+}
+
+/**
+ * Compare a manifest against actually-observed objects
+ * ([{bucket,path,size_bytes,sha256}]). Names every problem:
+ * missing and corrupt fail (ok=false); extra objects are named
+ * but do not fail — restore must never delete extras on its own.
+ */
+function reconcileMediaManifest(manifestInput, actualEntries) {
+  const manifest = parseMediaManifest(manifestInput);
+  const actual = new Map();
+  for (const e of actualEntries.map(validateMediaEntry)) {
+    const name = `${e.bucket}/${e.path}`;
+    if (actual.has(name)) throw new Error(`duplicate observed media object: ${name}`);
+    actual.set(name, e);
+  }
+  const missing = [];
+  const corrupt = [];
+  const expectedNames = new Set();
+  for (const o of manifest.objects) {
+    const name = `${o.bucket}/${o.path}`;
+    expectedNames.add(name);
+    const a = actual.get(name);
+    if (!a) { missing.push(name); continue; }
+    if (a.size_bytes !== o.size_bytes) {
+      corrupt.push({
+        object: name, reason: 'size-mismatch',
+        expected_size_bytes: o.size_bytes, actual_size_bytes: a.size_bytes,
+        expected_sha256: o.sha256, actual_sha256: a.sha256,
+      });
+    } else if (a.sha256 !== o.sha256) {
+      corrupt.push({
+        object: name, reason: 'sha256-mismatch',
+        expected_size_bytes: o.size_bytes, actual_size_bytes: a.size_bytes,
+        expected_sha256: o.sha256, actual_sha256: a.sha256,
+      });
+    }
+  }
+  const extra = [...actual.keys()].filter((n) => !expectedNames.has(n)).sort();
+  missing.sort();
+  corrupt.sort((a, b) => (a.object < b.object ? -1 : 1));
+  return {
+    ok: missing.length === 0 && corrupt.length === 0,
+    expected_count: manifest.objects_count,
+    actual_count: actual.size,
+    missing, corrupt, extra,
+  };
+}
+
+// ------------------------------------------------------------------
+// Bucket stores (the media source/target): list / get / put.
+// get returns null when the object does not exist.
+// ------------------------------------------------------------------
+class MemoryBucketStore {
+  constructor(seed = {}) {
+    this.buckets = new Map();
+    for (const [bucket, objects] of Object.entries(seed)) {
+      for (const [p, body] of Object.entries(objects)) {
+        this.putSync(bucket, p, Buffer.isBuffer(body) ? body : Buffer.from(body));
+      }
+    }
+    this.kind = 'memory';
+  }
+  putSync(bucket, p, body, contentType) {
+    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    if (!this.buckets.has(bucket)) this.buckets.set(bucket, new Map());
+    this.buckets.get(bucket).set(p, {
+      body: Buffer.from(body), contentType: contentType || guessContentType(p),
+    });
+  }
+  async listObjects(bucket) {
+    assertBucketName(bucket);
+    return [...(this.buckets.get(bucket)?.keys() ?? [])].sort();
+  }
+  async getObject(bucket, p) {
+    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    const o = this.buckets.get(bucket)?.get(p);
+    return o ? { body: Buffer.from(o.body), contentType: o.contentType } : null;
+  }
+  async putObject(bucket, p, body, { contentType, upsert = false } = {}) {
+    const existing = await this.getObject(bucket, p);
+    if (existing && !upsert) throw new Error(`bucket object already exists: ${bucket}/${p}`);
+    this.putSync(bucket, p, body, contentType);
+    return { bucket, path: p, sizeBytes: body.length, sha256: sha256Hex(body) };
+  }
+}
+
+/** Bucket store over a local directory laid out <root>/<bucket>/<path>
+ *  — backup from / restore to a downloaded bucket folder, and the
+ *  synthetic-test fixture. */
+class LocalDirBucketStore {
+  constructor(rootDir) {
+    if (!rootDir) throw new Error('LocalDirBucketStore needs a root directory');
+    this.root = path.resolve(rootDir);
+    this.kind = 'local-dir';
+  }
+  fileFor(bucket, p) {
+    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    const file = path.resolve(this.root, bucket, ...p.split('/'));
+    const bucketRoot = path.join(this.root, bucket);
+    if (!file.startsWith(bucketRoot + path.sep)) {
+      throw new Error(`media object path escapes its bucket directory: ${bucket}/${p}`);
+    }
+    return file;
+  }
+  async listObjects(bucket) {
+    assertBucketName(bucket);
+    const bucketRoot = path.join(this.root, bucket);
+    const out = [];
+    const walk = async (dir, rel) => {
+      let entries;
+      try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
+      catch (e) { if (e.code === 'ENOENT') return; throw e; }
+      for (const e of entries) {
+        const childRel = rel ? `${rel}/${e.name}` : e.name;
+        if (e.isDirectory()) await walk(path.join(dir, e.name), childRel);
+        else if (e.isFile()) out.push(childRel);
+      }
+    };
+    await walk(bucketRoot, '');
+    return out.sort();
+  }
+  async getObject(bucket, p) {
+    try {
+      const body = await fs.promises.readFile(this.fileFor(bucket, p));
+      return { body, contentType: guessContentType(p) };
+    } catch (e) {
+      if (e.code === 'ENOENT' || e.code === 'EISDIR') return null;
+      throw e;
+    }
+  }
+  async putObject(bucket, p, body, { upsert = false } = {}) {
+    const file = this.fileFor(bucket, p);
+    if (!upsert && fs.existsSync(file)) {
+      throw new Error(`bucket object already exists: ${bucket}/${p}`);
+    }
+    await fs.promises.mkdir(path.dirname(file), { recursive: true });
+    await fs.promises.writeFile(file, body);
+    return { bucket, path: p, sizeBytes: body.length, sha256: sha256Hex(body) };
+  }
+}
+
+/** Supabase Storage bucket store (service-role key from env only).
+ *  List walks folders recursively with offset pagination — the
+ *  in-app listBucketObjects is depth/pagination limited for reset
+ *  cleanup; a backup must enumerate EVERYTHING. */
+class SupabaseBucketStore {
+  constructor(config, fetchFn = fetch) {
+    if (!config || !config.url || !config.key) {
+      throw new Error('SupabaseBucketStore needs {url, key} from parseSupabaseStorageConfig');
+    }
+    this.config = config;
+    this.fetchFn = fetchFn;
+    this.kind = 'supabase';
+  }
+  headers(extra = {}) {
+    return { apikey: this.config.key, Authorization: `Bearer ${this.config.key}`, ...extra };
+  }
+  async call(url, init, what) {
+    let res;
+    try {
+      res = await this.fetchFn(url, { ...init, signal: AbortSignal.timeout(120_000) });
+    } catch (e) {
+      throw new Error(`supabase-storage ${what} network failure: ${e.message}`);
+    }
+    return res;
+  }
+  async listObjects(bucket, { maxObjects = 1_000_000 } = {}) {
+    assertBucketName(bucket);
+    const out = [];
+    const visited = new Set();
+    const walk = async (prefix, depth) => {
+      if (depth > 32) throw new Error(`supabase-storage list: folder nesting too deep under ${bucket}/${prefix}`);
+      if (visited.has(prefix)) return;
+      visited.add(prefix);
+      const pageSize = 1000;
+      for (let offset = 0; ; offset += pageSize) {
+        const res = await this.call(
+          `${this.config.url}/storage/v1/object/list/${bucket}`,
+          {
+            method: 'POST',
+            headers: this.headers({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ prefix, limit: pageSize, offset }),
+          },
+          `list ${bucket}/${prefix}`,
+        );
+        if (!res.ok) {
+          throw new Error(`supabase-storage list failed HTTP ${res.status} for bucket ${bucket} prefix ${JSON.stringify(prefix)}`);
+        }
+        const rows = await res.json().catch(() => null);
+        if (!Array.isArray(rows)) {
+          throw new Error(`supabase-storage list returned a non-array for bucket ${bucket}`);
+        }
+        for (const row of rows) {
+          if (!row || typeof row.name !== 'string' || row.name === '') continue;
+          const full = `${prefix}${row.name}`;
+          if (row.id == null) await walk(`${full}/`, depth + 1);
+          else {
+            assertSafeKey(full, 'media object path');
+            out.push(full);
+            if (out.length > maxObjects) {
+              throw new Error(`supabase-storage list exceeded maxObjects=${maxObjects} in bucket ${bucket} — refusing an unbounded backup`);
+            }
+          }
+        }
+        if (rows.length < pageSize) break;
+      }
+    };
+    await walk('', 0);
+    return [...new Set(out)].sort();
+  }
+  async getObject(bucket, p) {
+    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    const res = await this.call(
+      `${this.config.url}/storage/v1/object/${bucket}/${encodeKeyPath(p)}`,
+      { headers: this.headers() },
+      `get ${bucket}/${p}`,
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      throw new Error(`supabase-storage get failed HTTP ${res.status} for ${bucket}/${p}`);
+    }
+    return {
+      body: Buffer.from(await res.arrayBuffer()),
+      contentType: res.headers.get('content-type') || guessContentType(p),
+    };
+  }
+  async putObject(bucket, p, body, { contentType, upsert = false } = {}) {
+    assertBucketName(bucket); assertSafeKey(p, 'media object path');
+    const res = await this.call(
+      `${this.config.url}/storage/v1/object/${bucket}/${encodeKeyPath(p)}`,
+      {
+        method: 'POST',
+        headers: this.headers({
+          'Content-Type': contentType || guessContentType(p),
+          'x-upsert': upsert ? 'true' : 'false',
+        }),
+        body,
+      },
+      `put ${bucket}/${p}`,
+    );
+    if (!res.ok) {
+      throw new Error(`supabase-storage put failed HTTP ${res.status} for ${bucket}/${p}`);
+    }
+    return { bucket, path: p, sizeBytes: body.length, sha256: sha256Hex(body) };
+  }
+}
+
+// ------------------------------------------------------------------
+// Operations. All writes honour dryRun; callers (CLI) default to
+// dry-run and require an explicit --execute.
+// ------------------------------------------------------------------
+function mediaObjectKey(prefix, bucket, p) {
+  assertSafeKey(prefix, 'export prefix');
+  assertBucketName(bucket); assertSafeKey(p, 'media object path');
+  return `${prefix}/media/${bucket}/${p}`;
+}
+function manifestKey(prefix) {
+  assertSafeKey(prefix, 'export prefix');
+  return `${prefix}/${MANIFEST_KEY_NAME}`;
+}
+
+/** Observed entries (bucket/path/size/sha256) for a bucket store —
+ *  downloads every object to hash it. NOTE for Supabase sources:
+ *  this is egress; schedule it, do not loop it. */
+async function snapshotBucketEntries(store, buckets = DEFAULT_BUCKETS) {
+  const entries = [];
+  for (const bucket of buckets) {
+    const paths = await store.listObjects(bucket);
+    for (const p of paths) {
+      const got = await store.getObject(bucket, p);
+      if (!got) throw new Error(`media object vanished during snapshot: ${bucket}/${p}`);
+      entries.push({
+        bucket, path: p,
+        size_bytes: got.body.length, sha256: sha256Hex(got.body),
+        content_type: got.contentType || guessContentType(p),
+      });
+    }
+  }
+  return entries;
+}
+
+async function reconcileBuckets({ manifest, target, buckets }) {
+  const parsed = parseMediaManifest(manifest);
+  const scope = buckets ?? [...new Set(parsed.objects.map((o) => o.bucket))];
+  const actual = await snapshotBucketEntries(target, scope);
+  return reconcileMediaManifest(parsed, actual);
+}
+
+/**
+ * Back up buckets to an offsite store under `<prefix>/media/...`,
+ * manifest last at `<prefix>/media-manifest.json`. Sequential by
+ * design (bounded memory: one object at a time; bounded egress).
+ * Dry-run still reads + hashes the source (that is what makes the
+ * manifest true) but writes nothing.
+ */
+async function backupBuckets({ source, dest, prefix, buckets = DEFAULT_BUCKETS, dryRun = true, now = new Date() }) {
+  assertSafeKey(prefix, 'export prefix');
+  const entries = [];
+  const writtenKeys = [];
+  const plannedKeys = [];
+  for (const bucket of buckets) {
+    const paths = await source.listObjects(bucket);
+    for (const p of paths) {
+      const got = await source.getObject(bucket, p);
+      if (!got) throw new Error(`media object vanished during backup: ${bucket}/${p}`);
+      const entry = {
+        bucket, path: p,
+        size_bytes: got.body.length, sha256: sha256Hex(got.body),
+        content_type: got.contentType || guessContentType(p),
+      };
+      entries.push(entry);
+      const key = mediaObjectKey(prefix, bucket, p);
+      plannedKeys.push(key);
+      if (!dryRun) {
+        await dest.putObject(key, got.body, {
+          contentType: entry.content_type,
+          metadata: { sha256: entry.sha256 },
+        });
+        const head = await dest.headObject(key);
+        if (!head || head.sizeBytes !== entry.size_bytes
+          || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== entry.sha256)) {
+          throw new Error(`offsite write verification failed for ${key} (size/metadata mismatch after PUT)`);
+        }
+        writtenKeys.push(key);
+      }
+    }
+  }
+  const manifest = buildMediaManifest(entries, now);
+  const mKey = manifestKey(prefix);
+  plannedKeys.push(mKey);
+  if (!dryRun) {
+    await dest.putObject(mKey, Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'), {
+      contentType: 'application/json',
+      metadata: { sha256: manifest.manifest_sha256 },
+    });
+    writtenKeys.push(mKey);
+  }
+  return {
+    dry_run: dryRun, prefix, buckets: [...buckets],
+    objects_count: manifest.objects_count, total_bytes: manifest.total_bytes,
+    manifest_sha256: manifest.manifest_sha256, manifest,
+    planned_keys: plannedKeys, written_keys: writtenKeys,
+  };
+}
+
+/**
+ * Export one DB backup file offsite under `<prefix>/database/`
+ * with a sha256 sidecar. Verifies the caller's expected sha256
+ * before writing and the stored size/metadata after.
+ */
+async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 = null, dryRun = true }) {
+  assertSafeKey(prefix, 'export prefix');
+  if (!Buffer.isBuffer(body)) throw new Error('exportBackupFile body must be a Buffer');
+  assertSafeKey(fileName, 'backup file name');
+  if (fileName.includes('/')) throw new Error('backup file name must not contain a path');
+  const sha256 = sha256Hex(body);
+  if (expectedSha256 && expectedSha256 !== sha256) {
+    throw new Error(`backup file sha256 mismatch: expected ${expectedSha256}, computed ${sha256} — refusing to export`);
+  }
+  const key = `${prefix}/database/${fileName}`;
+  const sidecarKey = `${key}.sha256`;
+  if (!dryRun) {
+    await dest.putObject(key, body, {
+      contentType: guessContentType(fileName), metadata: { sha256 },
+    });
+    const head = await dest.headObject(key);
+    if (!head || head.sizeBytes !== body.length
+      || (head.metadata && head.metadata.sha256 && head.metadata.sha256 !== sha256)) {
+      throw new Error(`offsite write verification failed for ${key} (size/metadata mismatch after PUT)`);
+    }
+    await dest.putObject(sidecarKey, Buffer.from(`${sha256}  ${fileName}\n`, 'utf8'), {
+      contentType: 'text/plain',
+    });
+  }
+  return {
+    dry_run: dryRun, key, sidecar_key: sidecarKey,
+    size_bytes: body.length, sha256,
+    planned_keys: [key, sidecarKey],
+    written_keys: dryRun ? [] : [key, sidecarKey],
+  };
+}
+
+/**
+ * Restore buckets from an offsite export. Per object, in order:
+ * fetch from offsite -> verify size+sha256 against the manifest
+ * (corrupt/missing source objects are NAMED and skipped, never
+ * written) -> compare with the target (identical = skip; differing
+ * = conflict unless force) -> write (unless dryRun). Afterwards,
+ * when verifyTarget and not dryRun, the target is reconciled
+ * against the manifest and must come back clean.
+ */
+async function restoreBuckets({ source, target, prefix, dryRun = true, force = false, verifyTarget = true }) {
+  assertSafeKey(prefix, 'export prefix');
+  const mKey = manifestKey(prefix);
+  const manifestObj = await source.getObject(mKey);
+  if (!manifestObj) {
+    throw new Error(`no media manifest at ${mKey} — incomplete or wrong export prefix, refusing to restore`);
+  }
+  const manifest = parseMediaManifest(manifestObj.body);
+  const restored = [];
+  const planned = [];
+  const skippedIdentical = [];
+  const conflicts = [];
+  const corruptSource = [];
+  const missingSource = [];
+  for (const o of manifest.objects) {
+    const name = `${o.bucket}/${o.path}`;
+    const key = mediaObjectKey(prefix, o.bucket, o.path);
+    const got = await source.getObject(key);
+    if (!got) { missingSource.push(name); continue; }
+    const actualSha = sha256Hex(got.body);
+    if (got.body.length !== o.size_bytes || actualSha !== o.sha256) {
+      corruptSource.push({
+        object: name,
+        reason: got.body.length !== o.size_bytes ? 'size-mismatch' : 'sha256-mismatch',
+        expected_size_bytes: o.size_bytes, actual_size_bytes: got.body.length,
+        expected_sha256: o.sha256, actual_sha256: actualSha,
+      });
+      continue;
+    }
+    const existing = await target.getObject(o.bucket, o.path);
+    if (existing && sha256Hex(existing.body) === o.sha256 && existing.body.length === o.size_bytes) {
+      skippedIdentical.push(name);
+      continue;
+    }
+    if (existing && !force) {
+      conflicts.push({
+        object: name, reason: 'target-differs',
+        expected_sha256: o.sha256, actual_sha256: sha256Hex(existing.body),
+      });
+      continue;
+    }
+    if (dryRun) { planned.push(name); continue; }
+    await target.putObject(o.bucket, o.path, got.body, {
+      contentType: o.content_type || got.contentType || guessContentType(o.path),
+      upsert: force,
+    });
+    restored.push(name);
+  }
+  let reconciliation = null;
+  if (verifyTarget && !dryRun) {
+    reconciliation = await reconcileBuckets({ manifest, target });
+  }
+  const ok = conflicts.length === 0 && corruptSource.length === 0
+    && missingSource.length === 0 && (reconciliation === null || reconciliation.ok);
+  return {
+    ok, dry_run: dryRun, force, prefix,
+    manifest_sha256: manifest.manifest_sha256,
+    objects_count: manifest.objects_count,
+    restored, planned, skipped_identical: skippedIdentical,
+    conflicts, corrupt_source: corruptSource, missing_source: missingSource,
+    reconciliation,
+  };
+}
+
+module.exports = {
+  MEDIA_MANIFEST_FORMAT, MEDIA_MANIFEST_VERSION, MANIFEST_KEY_NAME,
+  DEFAULT_BUCKETS, OFFSITE_ENV_NAMES,
+  sha256Hex, assertSafeKey, assertBucketName, guessContentType,
+  parseOffsiteConfig, parseSupabaseStorageConfig,
+  signS3Request,
+  S3OffsiteStore, MemoryOffsiteStore, LocalDirOffsiteStore,
+  buildMediaManifest, parseMediaManifest, reconcileMediaManifest,
+  MemoryBucketStore, LocalDirBucketStore, SupabaseBucketStore,
+  mediaObjectKey, manifestKey,
+  snapshotBucketEntries, reconcileBuckets,
+  backupBuckets, exportBackupFile, restoreBuckets,
+};
