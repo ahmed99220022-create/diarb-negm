@@ -587,6 +587,17 @@ export class OtpCode {
   @Column({ type: 'timestamptz' }) expiresAt!: Date;
   @Column({ default: 0 }) attempts!: number;
   @Column({ type: 'timestamptz', nullable: true }) usedAt?: Date;
+  /** Team L (auth deep audit — pre-hijack): credentials supplied on a
+   *  RE-registration of a still-unverified account are NOT written to
+   *  the user row. They ride THIS code row as pending values and are
+   *  applied only when the code is verified together with the same
+   *  password — so whoever set the password must also hold the code
+   *  (inbox/phone) before that password can ever sign in. Null on a
+   *  first registration / plain resend (account password already set). */
+  @Column({ type: 'varchar', nullable: true }) pendingPasswordHash?: string | null;
+  @Column({ type: 'varchar', nullable: true }) pendingFullName?: string | null;
+  @Column({ type: 'varchar', nullable: true }) pendingPhone?: string | null;
+  @Column({ type: 'varchar', nullable: true }) pendingGender?: string | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;
 }
 

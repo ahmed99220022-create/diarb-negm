@@ -47,8 +47,6 @@
 |---|---|---|
 | `POST /auth/register` | عام | `{phone, password (≥6), fullName, role?: customer\|vendor\|courier, city?}` → `{id, phone, fullName, role, token}` |
 | `POST /auth/login` | عام | `{phone, password}` → نفس الرد |
-| `POST /auth/otp/request` | عام | `{phone}` → `{phone, purpose, devOnly: true, code, note}` — **مؤقت للتطوير فقط**: لا يوجد مزود SMS بعد، والكود يُرجع في الرد للاختبار. في الإنتاج يجب إرساله SMS وعدم إرجاعه أبدًا |
-| `POST /auth/otp/verify` | عام | `{phone, code}` → `{phone, verified: true}` |
 | `GET /auth/me` | موثَّق | `{id, phone, role}` |
 | `GET /auth/permissions` | موثَّق | `{role, permissions: [...], scopeVendorId}` — **تستخدمها الواجهة لإخفاء الشاشات/الأزرار غير المسموحة** |
 

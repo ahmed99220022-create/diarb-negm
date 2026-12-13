@@ -139,7 +139,7 @@ describe('R61 registerEmail', () => {
       .rejects.toThrow('أربعة مقاطع');
   });
 
-  it('re-issue branch stores the phone on a still-unverified account', async () => {
+  it('re-issue branch binds phone as PENDING on the code, not on the account (Team L pre-hijack)', async () => {
     const users = stubRepo();
     const otps = stubRepo();
     const existing = { id: 'u1', email: 'r61-new@example.test', phone: null, emailVerified: false, fullName: base.fullName };
@@ -148,8 +148,12 @@ describe('R61 registerEmail', () => {
     otps.findOne.mockResolvedValue(null);
     const svc = makeService(users, otps);
     const r = await svc.registerEmail({ ...base });
-    expect(r).toMatchObject({ reissued: true });
-    expect(users.save).toHaveBeenCalledWith(expect.objectContaining({ phone: '01000000001' }));
+    expect(r).toMatchObject({ sent: true });
+    expect((r as Record<string, unknown>).reissued).toBeUndefined();
+    // Nothing is written to the unverified account row; the phone
+    // rides the code row as pending until verify-with-password.
+    expect(existing.phone).toBeNull();
+    expect(otps.create).toHaveBeenCalledWith(expect.objectContaining({ pendingPhone: '01000000001' }));
   });
 });
 
@@ -198,7 +202,7 @@ describe('W1 audit — phone activation code never leaks in production (D1)', ()
   it('returns the code outside production (dev/test harness path)', async () => {
     process.env.NODE_ENV = 'test';
     const svc = makeService(stubRepo());
-    const r = await svc.requestOtp('01000000001');
+    const r = await svc.register({ phone: '01000000001', password: 'TestPass2026!', fullName: 'عميل اختبار تفعيل عام' });
     expect((r as Record<string, unknown>).code).toMatch(/^\d{6}$/);
     expect(r).toMatchObject({ devOnly: true });
   });
@@ -206,7 +210,7 @@ describe('W1 audit — phone activation code never leaks in production (D1)', ()
   it('never returns the code when NODE_ENV is production', async () => {
     process.env.NODE_ENV = 'production';
     const svc = makeService(stubRepo());
-    const r = await svc.requestOtp('01000000001');
+    const r = await svc.register({ phone: '01000000001', password: 'TestPass2026!', fullName: 'عميل اختبار تفعيل عام' });
     expect((r as Record<string, unknown>).code).toBeUndefined();
     expect(r).toMatchObject({ devOnly: false, codeSent: false });
   });

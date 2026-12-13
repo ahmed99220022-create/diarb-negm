@@ -28,7 +28,7 @@ import { STAFF_ROLE_DEFS, VENDOR_RECEPTIONIST_PERMISSIONS } from './role-permiss
 import { ORDER_CATEGORY_SLUGS } from './commission';
 import { JOBS_R8, ALL_R8_PRODUCTS } from './round8-seed-data';
 import { areaZoneId, DELIVERY_ZONE_IDS } from './delivery-math';
-import { isLocalDevEnv } from './prod-env';
+import { isLocalDevEnv, isProductionLike } from './prod-env';
 
 /** اشتراك قسم الخروجات والألعاب الشهري (جنيه) — باقة قياسية،
  *  المالك يقدر يغيّرها من لوحته. */
@@ -1239,8 +1239,23 @@ export async function applyOwnerPassword(ds: DataSource) {
   const users = ds.getRepository(User);
   const owner = await users.findOne({ where: { email: 'ahmed99220022@gmail.com' } });
   if (!owner) return { applied: false, reason: 'owner account not found' };
+  // Team L (owner env rotation): re-applying the same env value on
+  // every boot silently reverted any in-app password change and kept
+  // old sessions alive. Now: unchanged env = strict no-op; a CHANGED
+  // env value is a rotation — apply it and revoke every existing
+  // session (tokenVersion bump). DECISION POINT: while OWNER_PASSWORD
+  // stays set, it remains the source of truth at boot, so an in-app
+  // change is overridden on next boot; remove/rotate the env var
+  // after using it. A short env password is refused in production.
+  if (await bcrypt.compare(pw, owner.passwordHash)) {
+    return { applied: false, reason: 'OWNER_PASSWORD unchanged' };
+  }
+  if (isProductionLike() && pw.length < 12) {
+    return { applied: false, reason: 'OWNER_PASSWORD too short for production (need >= 12 chars)' };
+  }
   owner.passwordHash = await bcrypt.hash(pw, 10);
   owner.mustChangePassword = false;
+  owner.tokenVersion = (owner.tokenVersion ?? 0) + 1;
   await users.save(owner);
   return { applied: true, ownerId: owner.id };
 }

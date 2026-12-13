@@ -59,6 +59,7 @@ later file before an earlier one.
 | 33 | `ultimate-db-courier-unique.sql` | Conditional unique index `UQ_couriers_user_id` on `couriers."userId"` (skips + warns if duplicate courier rows exist, deletes nothing), RLS re-assert, empty-DB guarded | Ultimate-db (2026-12-12); chained ultimate-integration |
 | 34 | `ultimate-db-hardening-indexes.sql` | FK-lookup indexes (users.scopeVendorId, order_items.productId, favorites target, tickets.bookingId, service_requests.vendorId, drafts.vendorId, generations.costId), CONCURRENTLY, names match `src/entities.ts` | DB hardening (2026-12-12) |
 | 35 | `final-prod-gate-rls.sql` | Explicit RLS deny-all policies + REVOKE from PUBLIC/anon/authenticated on `coupons`/`platform_backups`/`platform_backup_chunks` (coupons was created without RLS in file 1); empty-DB safe, idempotent; boot `src/rls.ts` enforces the same | Final prod gate (2026-12-13) |
+| 36 | `audit-auth-pending-credential.sql` | `otp_codes.pendingPasswordHash/pendingFullName/pendingPhone/pendingGender` (pre-hijack credential binding; additive nullable, RLS re-assert, empty-DB guarded) | Team L auth deep audit (2026-12-13) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 55 domain CHECKs, all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
