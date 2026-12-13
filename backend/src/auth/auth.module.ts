@@ -35,7 +35,7 @@ import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
 import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
-import { makeLogoutNonce, hashLogoutNonce, verifyLogoutNonce } from './logout-nonce';
+import { makeLogoutNonce, hashLogoutNonce } from './logout-nonce';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (401 /
@@ -1080,12 +1080,19 @@ export class AuthService {
    *  The next sign-in issues a token with the NEW version, so re-login
    *  works immediately; other users' versions are untouched. */
   async logout(userId: string) {
-    await this.users.increment({ id: userId }, 'tokenVersion', 1);
-    // Clear the revocation nonce so a queued offline-logout retry
-    // cannot bump the version a second time after a landed logout.
+    // ONE atomic statement: bump tokenVersion AND clear the
+    // revocation nonce. The previous increment-then-clear pair had
+    // a race where a sign-in landing between them had its fresh
+    // nonce hash cleared, silently disabling its offline logout.
     try {
-      await this.users.update({ id: userId }, { logoutNonceHash: null });
-    } catch { /* pre-migration DB: nothing stored, nothing to clear */ }
+      await this.users.createQueryBuilder().update(User)
+        .set({ tokenVersion: () => '"tokenVersion" + 1', logoutNonceHash: null })
+        .where('id = :id', { id: userId })
+        .execute();
+    } catch {
+      // Pre-migration DB (column missing): revocation must still land.
+      await this.users.increment({ id: userId }, 'tokenVersion', 1);
+    }
     return { loggedOut: true };
   }
 
@@ -1100,12 +1107,25 @@ export class AuthService {
     if (typeof userId !== 'string' || !UUID_RE.test(userId)) {
       return { loggedOut: false };
     }
-    const u = await this.users.findOne({ where: { id: userId } });
-    if (!u || !verifyLogoutNonce(nonce, u.logoutNonceHash)) {
+    if (typeof nonce !== 'string' || nonce.length < 16 || nonce.length > 256) {
       return { loggedOut: false };
     }
-    await this.logout(u.id);
-    return { loggedOut: true };
+    // Conditional atomic update: verify-and-revoke in one statement.
+    // The previous findOne-verify-then-logout sequence raced a
+    // concurrent sign-in: verify against the old hash, then bump
+    // tokenVersion AFTER the new token was minted, revoking the
+    // fresh session (and clearing its nonce). Here a sign-in that
+    // overwrote the hash makes affected=0 and nothing is revoked;
+    // concurrent replays likewise affect at most one row once.
+    try {
+      const res = await this.users.createQueryBuilder().update(User)
+        .set({ tokenVersion: () => '"tokenVersion" + 1', logoutNonceHash: null })
+        .where('id = :id AND "logoutNonceHash" = :h', { id: userId, h: hashLogoutNonce(nonce) })
+        .execute();
+      return { loggedOut: (res.affected ?? 0) > 0 };
+    } catch {
+      return { loggedOut: false }; /* pre-migration DB: nothing stored */
+    }
   }
 
   async me(userId: string) {

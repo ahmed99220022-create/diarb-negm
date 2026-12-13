@@ -389,7 +389,7 @@ async function bootstrap() {
   const AUTH_SENSITIVE = new Set([
     '/register', '/register-email', '/login', '/login-email',
     '/verify-phone', '/verify-email',
-    '/resend-phone-code', '/resend-code',
+    '/resend-phone-code', '/resend-code', '/logout-pending',
   ]);
   // تدقيق أمني 2026-12-12 — نهايات إرسال الأكواد (تسجيل/إعادة إرسال)
   // ليها سقف أضيق لكل IP: هي اللي بتولّع بريد وصفوف حسابات، فإغراقها

@@ -54,6 +54,7 @@ type Ctx = Record<string, any>;
 
 function boot(storage: ReturnType<typeof makeStorage>, opts: {
   token?: string;
+  tokenFn?: () => string;
   transport?: (path: string, method: string, body: any, attempt: number, o: any) => Promise<any>;
   fetchImpl?: (url: string, o: any) => Promise<any>;
 } = {}): Ctx {
@@ -80,7 +81,7 @@ function boot(storage: ReturnType<typeof makeStorage>, opts: {
     },
     toast: jest.fn(),
     API_BASE: 'https://api.example.test',
-    getToken: () => opts.token ?? '',
+    getToken: () => (opts.tokenFn ? opts.tokenFn() : opts.token ?? ''),
     apiAttempt: (p: string, m: string, b: any, a: number, o: any) => {
       calls.push({ path: p, method: m, body: b, opts: o });
       return opts.transport
@@ -228,12 +229,15 @@ describe('offline logout — pending revocation completes on reconnect', () => {
     expect(seen[seen.length - 1].body).toEqual({ userId: 'u1', nonce: 'nonce-abc' });
   });
 
-  it('a newer sign-in (different lo) supersedes the pending logout', () => {
+  it('a newer sign-in does NOT discard the pending logout (old token is not revoked by re-login)', () => {
     const storage = makeStorage();
     const a = boot(storage, {});
     a.dnBeginPendingLogout(jwt({ sub: 'u1', lo: 'old' }));
     a.dnPendingLogoutSupersedeCheck(jwt({ sub: 'u1', lo: 'new' }));
-    expect(a.dnPendingLogout()).toBeNull();
+    expect(a.dnPendingLogout()).toMatchObject({ sub: 'u1', lo: 'old' });
+    // Account switch likewise: the nonce still revokes u1 server-side.
+    a.dnPendingLogoutSupersedeCheck(jwt({ sub: 'u2', lo: 'other' }));
+    expect(a.dnPendingLogout()).toMatchObject({ sub: 'u1', lo: 'old' });
   });
 });
 
@@ -250,6 +254,108 @@ describe('logout nonce (backend pure module)', () => {
     expect(verifyLogoutNonce('', h)).toBe(false);
     expect(verifyLogoutNonce(n1, null)).toBe(false);
     expect(verifyLogoutNonce(n1, 'garbage')).toBe(false);
+  });
+});
+
+describe('offline 0168760 integration defects', () => {
+  it('guest (no sub) ops are never queued — they could replay unauthenticated or be held forever', () => {
+    const ctx = boot(makeStorage(), { token: '' });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(false);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+  });
+
+  it('dedupe is account-scoped: same key under another account is its own entry', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(true);
+    tok = jwt({ sub: 'u2' });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(true);
+    const q = ctx.dnOfflineQueuePending();
+    expect(q.length).toBe(2);
+    expect(q.map((e: any) => e.sub).sort()).toEqual(['u1', 'u2']);
+  });
+
+  it('persisted idem keys are account-bound on a shared device', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    const k1 = ctx.dnIdemKey('checkout:v1', 'fp-1');
+    tok = jwt({ sub: 'u2' });
+    expect(ctx.dnIdemKey('checkout:v1', 'fp-1')).not.toBe(k1);
+    tok = jwt({ sub: 'u1' });
+    expect(ctx.dnIdemKey('checkout:v1', 'fp-1')).toBe(k1);
+  });
+
+  it('account switch mid-sync never sends the old account entries under the new token', async () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, {
+      tokenFn: () => tok,
+      transport: () => { tok = jwt({ sub: 'u2' }); return Promise.resolve({ ok: true }); },
+    });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(1);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+    expect(ctx.dnOfflineQueuePending()[0].body.idempotencyKey).toBe('k2');
+  });
+
+  it('401 (revoked/suspended) purges the entry — no stale execution after a later re-login', async () => {
+    const storage = makeStorage();
+    const err = Object.assign(new Error('revoked'), { status: 401 });
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }), transport: () => Promise.reject(err) });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect([...storage.map.values()].join(' ')).not.toContain('k1');
+  });
+
+  it('queue sync is held while a pending logout for the same account stands', async () => {
+    const storage = makeStorage();
+    const tok = jwt({ sub: 'u1', lo: 'nonce-1' });
+    const ctx = boot(storage, { token: tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    ctx.dnBeginPendingLogout(tok);
+    await ctx.dnOfflineQueueSync(true);
+    expect(ctx.__calls.length).toBe(0);
+    expect(ctx.dnOfflineQueuePending().length).toBe(1);
+  });
+
+  it('cancel discards only the current account entries, never another account held ops', () => {
+    const storage = makeStorage();
+    let tok = jwt({ sub: 'u1' });
+    const ctx = boot(storage, { tokenFn: () => tok });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    tok = jwt({ sub: 'u2' });
+    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k2' });
+    ctx.dnOfflineQueueDiscardAll();
+    const q = ctx.dnOfflineQueuePending();
+    expect(q.length).toBe(1);
+    expect(q[0].sub).toBe('u1');
+  });
+
+  it('enqueue reports failure when persistence fails (quota) instead of claiming queued', () => {
+    const storage = makeStorage();
+    const orig = storage.setItem;
+    storage.setItem = (k: string, v: string) => {
+      if (k === 'dn-offline-queue-v1') throw new Error('QuotaExceeded');
+      return orig(k, v);
+    };
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' })).toBe(false);
+  });
+
+  it('expired entries are purged from storage, not merely filtered from view', () => {
+    const storage = makeStorage();
+    storage.setItem('dn-offline-queue-v1', JSON.stringify([{
+      id: 'q-old', path: '/orders', body: { idempotencyKey: 'k-old', notes: 'secret' },
+      sub: 'u1', state: 'pending', attempts: 0, createdAt: Date.now() - 8 * 24 * 3600 * 1000,
+    }]));
+    const ctx = boot(storage, { token: jwt({ sub: 'u1' }) });
+    expect(ctx.dnOfflineQueuePending().length).toBe(0);
+    expect(storage.getItem('dn-offline-queue-v1')).not.toContain('secret');
   });
 });
 

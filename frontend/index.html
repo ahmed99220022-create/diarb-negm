@@ -1259,8 +1259,11 @@ var TOKEN_KEY = 'diarbNegmJwt';
 window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
 function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){}
-  /* Team B: a fresh sign-in supersedes a pending offline logout, and
-     queued ops bound to this account resync now that it is back. */
+  /* Team B: queued ops bound to this account resync now that it is
+     back. A pending offline logout is NOT superseded by sign-in
+     (re-login does not revoke the old token); api() completes it
+     before session-creating calls, and the check below retries it
+     for token paths that bypass api(). */
   try{ if(t && typeof dnPendingLogoutSupersedeCheck === 'function') dnPendingLogoutSupersedeCheck(t); }catch(e){}
   try{ if(t && typeof dnOfflineQueueSync === 'function') dnOfflineQueueSync(); }catch(e){}
 }
@@ -1385,7 +1388,20 @@ function apiAttempt(path, method, body, attempt, opts){
     throw nerr;
   });
 }
-function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }
+function api(path, method, body, opts){
+  /* Offline-0168760: complete a pending offline logout BEFORE a
+     session-creating call - afterwards a same-account sign-in has
+     overwritten logoutNonceHash and a different-account sign-in must
+     not discard the old account's revocation nonce. Best effort:
+     if it still fails (offline/5xx) the sign-in attempt proceeds
+     and the pending flag stands for the next reconnect/boot. */
+  if(!(opts && opts.__dnPendingLogoutTried) && typeof dnPendingLogout === 'function' &&
+     dnPendingLogout() && /^\/auth\/(login|login-email|register-email|verify-email)(\?|$)/.test(path)){
+    var o4 = {}; for(var k4 in (opts || {})) o4[k4] = opts[k4]; o4.__dnPendingLogoutTried = true;
+    return dnAttemptPendingLogout().then(function(){ return api(path, method, body, o4); });
+  }
+  return apiAttempt(path, method, body, 0, opts);
+}
 function apiGet(path, opts){ return api(path, 'GET', undefined, opts); }
 function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }
 function apiPatch(path, body, opts){ return dnBumpGetGen(api(path, 'PATCH', body || {}, opts)); }
@@ -1534,7 +1550,12 @@ function dnNewIdemKey(){
   }catch(e){}
   return 'idem-' + Date.now().toString(36) + '-' + Math.floor(Math.random()*1e12).toString(36) + '-' + Math.floor(Math.random()*1e12).toString(36);
 }
+function dnIdemScope(scope){
+  var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+  return (claims && claims.sub ? String(claims.sub) : 'guest') + '|' + scope;
+}
 function dnIdemKey(scope, fingerprint){
+  scope = dnIdemScope(scope);
   var keys = dnIdemLoad();
   var h = dnIdemHash(fingerprint);
   var cur = keys[scope];
@@ -1550,7 +1571,7 @@ function dnIdemKey(scope, fingerprint){
   return key;
 }
 function dnIdemClear(scope){
-  try{ var keys = dnIdemLoad(); delete keys[scope]; dnIdemSave(keys); }catch(e){}
+  try{ var keys = dnIdemLoad(); delete keys[dnIdemScope(scope)]; dnIdemSave(keys); }catch(e){}
 }
 function dnIdemClearByKey(key){
   try{
@@ -1591,14 +1612,20 @@ function dnOfflineQueueLoad(){
     var arr = raw ? JSON.parse(raw) : [];
     if(!Array.isArray(arr)) return [];
     var now = Date.now();
-    return arr.filter(function(e){
+    var live = arr.filter(function(e){
       return e && e.path && e.body && now - (e.createdAt || 0) <= DN_QUEUE_TTL_MS;
     });
+    if(live.length !== arr.length){
+      try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(live)); }catch(e2){}
+    }
+    return live;
   }catch(e){ return []; }
 }
 function dnOfflineQueueSave(arr){
-  try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(arr)); }catch(e){}
+  var ok = true;
+  try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(arr)); }catch(e){ ok = false; }
   dnOfflineQueueRender(arr);
+  return ok;
 }
 function dnOfflineQueuePending(){ return dnOfflineQueueLoad(); }
 function dnOfflineQueueEnqueue(path, body){
@@ -1607,26 +1634,31 @@ function dnOfflineQueueEnqueue(path, body){
     if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey) return false;
     var serialized = JSON.stringify(body);
     if(serialized.length > DN_QUEUE_MAX_BODY) return false; /* e.g. Rx image: persisted idem key still protects manual retry */
+    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+    var sub = claims && claims.sub ? String(claims.sub) : null;
+    if(!sub) return false; /* guest op: could replay unauthenticated / be held forever */
     var queue = dnOfflineQueueLoad();
     var dupe = queue.some(function(e){
-      return e.path === path && e.body && e.body.idempotencyKey === body.idempotencyKey;
+      return e.sub === sub && e.path === path && e.body && e.body.idempotencyKey === body.idempotencyKey;
     });
     if(dupe) return true; /* already pending: manual retry must not double-queue */
     if(queue.length >= DN_QUEUE_MAX) return false;
-    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
     queue.push({
       id: 'q-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36),
       path: path, body: JSON.parse(serialized),
-      sub: claims && claims.sub ? String(claims.sub) : null,
+      sub: sub,
       state: 'pending', attempts: 0, createdAt: Date.now(), nextRetryAt: 0, lastError: null
     });
-    dnOfflineQueueSave(queue);
+    if(!dnOfflineQueueSave(queue)) return false; /* quota: never claim queued when not persisted */
     if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
     return true;
   }catch(e){ return false; }
 }
 function dnOfflineQueueDiscardAll(){
-  dnOfflineQueueSave([]);
+  var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+  var sub = claims && claims.sub ? String(claims.sub) : null;
+  /* Shared device: cancel only the current account's entries. */
+  dnOfflineQueueSave(dnOfflineQueueLoad().filter(function(e){ return e.sub !== sub; }));
   if(typeof toast === 'function') toast('اتلغت العمليات المعلّقة ومش هتتبعت.');
 }
 var __dnQueueSyncPromise = null;
@@ -1634,13 +1666,17 @@ function dnOfflineQueueSync(force){
   if(__dnQueueSyncPromise) return __dnQueueSyncPromise;
   var run = function(){
     var queue = dnOfflineQueueLoad();
-    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
-    var sub = claims && claims.sub ? String(claims.sub) : null;
     var chain = Promise.resolve();
     queue.slice().forEach(function(entry){
       chain = chain.then(function(){
         if(entry.state !== 'pending') return;
-        if(entry.sub !== sub) return; /* held for its own account */
+        /* Re-read CURRENT account per entry: switch/logout mid-sync
+           must never send this entry under another token. */
+        var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+        var sub = claims && claims.sub ? String(claims.sub) : null;
+        if(!sub || entry.sub !== sub) return; /* held for its own account */
+        var pendingLo = dnPendingLogout();
+        if(pendingLo && pendingLo.sub === entry.sub) return; /* logout first */
         if(!force && entry.nextRetryAt && entry.nextRetryAt > Date.now()) return;
         entry.attempts = (entry.attempts || 0) + 1;
         return apiAttempt(entry.path, 'POST', entry.body, 0,
@@ -1650,13 +1686,22 @@ function dnOfflineQueueSync(force){
           dnIdemClearByKey(entry.body.idempotencyKey);
           if(typeof toast === 'function') toast('رجع الاتصال — العملية المعلّقة اتبعتت واتأكدت.');
         }, function(err){
+          if(err && err.status === 401){
+            /* Revoked/suspended (0168760 tokens do not expire: 401 is
+               tokenVersion/status). Purge so it cannot execute stale
+               after a later re-login. AUTH-MERGE NOTE: with short-
+               lived access tokens, replay must refresh first and only
+               a post-refresh 401 is terminal. */
+            dnOfflineQueueSave(dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; }));
+            return;
+          }
           var q = dnOfflineQueueLoad();
           q.forEach(function(e){
             if(e.id !== entry.id) return;
             e.attempts = entry.attempts;
             e.lastError = err && err.status ? String(err.status) : 'network';
             if(err && err.status && err.status >= 400 && err.status < 500 &&
-               err.status !== 401 && err.status !== 408 && err.status !== 429){
+               err.status !== 408 && err.status !== 429){
               e.state = 'failed'; /* definitive answer: never auto-retry */
             } else {
               e.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
@@ -1677,6 +1722,9 @@ function dnOfflineQueueRender(queue){
   try{
     if(typeof document === 'undefined' || !document.body) return;
     queue = queue || dnOfflineQueueLoad();
+    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+    var sub = claims && claims.sub ? String(claims.sub) : null;
+    queue = queue.filter(function(e){ return sub && e.sub === sub; });
     var pending = queue.filter(function(e){ return e.state === 'pending'; }).length;
     var failed = queue.filter(function(e){ return e.state === 'failed'; }).length;
     var el = document.getElementById('dnOfflineQueueBadge');
@@ -1724,13 +1772,13 @@ function dnBeginPendingLogout(tok){
   return true;
 }
 function dnPendingLogoutSupersedeCheck(tok){
-  var pending = dnPendingLogout();
-  if(!pending) return;
-  var claims = dnTokenClaims(tok);
-  if(claims && claims.sub &&
-     (String(claims.sub) !== pending.sub || (claims.lo && String(claims.lo) !== pending.lo))){
-    dnClearPendingLogout(); /* newer sign-in superseded it server-side too */
-  }
+  /* Sign-in does NOT revoke the previous token (tokenVersion
+     unchanged; same-account sign-in only overwrites the nonce hash,
+     different-account leaves it untouched), so discarding the
+     pending nonce would leave the old token valid. Keep it and
+     retry; api() attempts it BEFORE session-creating calls, the
+     only point a same-account nonce is still verifiable. */
+  if(dnPendingLogout()) dnAttemptPendingLogout();
 }
 var __dnPendingLogoutPromise = null;
 function dnAttemptPendingLogout(){
@@ -1753,12 +1801,10 @@ function dnAttemptPendingLogout(){
 }
 try{
   window.addEventListener('online', function(){
-    dnAttemptPendingLogout();
-    dnOfflineQueueSync(true);
+    dnAttemptPendingLogout().then(function(){ dnOfflineQueueSync(true); });
   });
   setTimeout(function(){
-    dnAttemptPendingLogout();
-    dnOfflineQueueSync();
+    dnAttemptPendingLogout().then(function(){ dnOfflineQueueSync(); });
     dnOfflineQueueRender();
   }, 3000);
 }catch(e){}
