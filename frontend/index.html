@@ -1766,6 +1766,21 @@ function upsertSessionCustomer(u){
   if(S.account && S.account.customerId === u.id && u.canReview !== undefined) S.account.canReview = !!u.canReview;
   return rec;
 }
+/* Phase1A.2 (wfin crash): wfinActivationLabel is DEFINED in a much
+   later script block (~line 45739) but حسابي/الانضمام render from
+   earlier blocks on a restored session — before that block runs the
+   bare call threw «wfinActivationLabel is not defined» and killed
+   the render. Define it HERE (first block) with the same logic,
+   fully guarded (S/W4 may not exist yet); the later definition
+   overwrites with identical behaviour. Call sites are also guarded. */
+function wfinActivationLabel(){
+  var m = null;
+  try{ if(typeof S !== 'undefined' && S && S.account && S.account.activationMethod) m = S.account.activationMethod; }catch(e){}
+  try{ if(!m && typeof S !== 'undefined' && S && S.account && S.account.customerId && typeof W4 !== 'undefined' && W4 && W4.users && W4.users[S.account.customerId] && W4.users[S.account.customerId].activationMethod) m = W4.users[S.account.customerId].activationMethod; }catch(e){}
+  if(m === 'code' || m === 'activation_code') return 'مفعّل بكود التفعيل';
+  if(m === 'manual' || m === 'admin' || m === 'owner') return 'مفعّل من الإدارة';
+  return 'مفعّل';
+}
 function applyMe(me){
   if(!me) return;
   /* R30 (T1): تبديل الحساب يُصفّر مسودتَي الانضمام والإعلان في الذاكرة —
@@ -1802,6 +1817,7 @@ function applyMe(me){
   if(me.teamMemberships !== undefined) S.meTeamMemberships = Array.isArray(me.teamMemberships) ? me.teamMemberships : [];
   if(me.courier !== undefined) S.meCourier = me.courier || null;
   if(me.scopeVendorId !== undefined) S.scopeVendorId = me.scopeVendorId || null;
+  if(me.scopeVendorName !== undefined) S.scopeVendorName = me.scopeVendorName || null;
   if(Array.isArray(me.permissions)) S.serverPerms = me.permissions;
   try{ w9RestoreSignedCart(); }catch(e){}
   try{ w9MergeGuestCart(); }catch(e){}
@@ -1835,6 +1851,7 @@ function fetchServerPerms(prefetched){
       if(p.teamMemberships !== undefined) S.meTeamMemberships = Array.isArray(p.teamMemberships) ? p.teamMemberships : [];
       if(p.courier !== undefined) S.meCourier = p.courier || null;
       if(p.scopeVendorId !== undefined) S.scopeVendorId = p.scopeVendorId || null;
+      if(p.scopeVendorName !== undefined) S.scopeVendorName = p.scopeVendorName || null;
     }
   }).catch(function(){ if(S && S.serverPerms === null) S.serverPerms = []; }).then(function(){
     /* المرحلة 2: بعد أي دخول/تفعيل تُزامَن طلبات الانضمام ونشاط المستخدم من الخادم */
@@ -3229,6 +3246,8 @@ function sessionOwnsVendor(){
       if(S.meRole==='vendor') return true;
       if(S.meVendorIds && S.meVendorIds.length) return true;
       if(S.meTeamMemberships && S.meTeamMemberships.length) return true;
+      /* Phase1A.2: موظف تاجر بنطاق (scopeVendorId) له لوحة نشاطه */
+      if(S.scopeVendorId) return true;
       if(S.currentCustomerId && (S.businesses||[]).some(function(bx){ return bx.ownerId===S.currentCustomerId; })) return true;
     }
     var cu = (typeof currentCustomer==='function') ? currentCustomer() : null;
@@ -4901,7 +4920,7 @@ function mineHead(){
       + '</span></section>';
   }
   if(typeof accountActive==='function' && accountActive() && S.account){
-    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+esc(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(wfinActivationLabel())+'</span>'
+    h += '<section class="card" style="padding:12px 16px;margin-bottom:16px"><b>حسابك المسجّل</b><br /><span class="small">'+esc(S.account.name||'')+(S.account.email ? ' — '+esc(S.account.email) : '')+' — </span><span class="pill pill-paid">'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+'</span>'
       + '<div class="form-actions" style="margin-top:10px">'
       + ((cu) ? '<button class="btn btn-gold btn-sm" onclick="openAdvertise()">أنا صاحب نشاط — أريد الإعلان عن منتجاتي</button>' : '')
       + '<button class="btn btn-gold btn-sm" onclick="w45EditMe()">تعديل بياناتي</button><button class="btn btn-danger btn-sm" onclick="doLogout()">تسجيل الخروج</button></div>'
@@ -5556,12 +5575,16 @@ function renderVendor(){
     if(!ownBiz && S.meVendorIds && S.meVendorIds.length) ownBiz = bizOf(S.meVendorIds[0]);
     /* فكرة 1: موظف بلا نشاط مملوك يدخل لوحة نشاطه اللي هو موظف فيه */
     if(!ownBiz && S.meTeamMemberships && S.meTeamMemberships.length) ownBiz = bizOf(S.meTeamMemberships[0].vendorId);
+    /* Phase1A.2: موظف التاجر المسند بنطاق (scopeVendorId من الخادم)
+       يدخل لوحة نشاطه المسند — كان يرى «لا يوجد نشاط» رغم النطاق
+       لأن الاختيار كان يعرف الملكية وعضوية الفريق بس. */
+    if(!ownBiz && S.scopeVendorId) ownBiz = bizOf(S.scopeVendorId);
     if(!ownBiz) return '<div class="panel-head"><h1>إدارة نشاطي</h1></div><div class="empty">لا يوجد نشاط تجاري مسجل لهذا الحساب بعد — هتظهر لوحة نشاطك هنا فور اعتماد مالك المنصة لطلب انضمامك.</div>';
     /* P13: اختيار المبدّل يبقى عبر إعادة الرسم — ما دام النشاط المختار
        من أنشطة هذا الحساب نفسه */
     try{
       var w15SelBiz = (typeof window !== 'undefined' && window.__w15VendorBiz) ? bizOf(window.__w15VendorBiz) : null;
-      if(w15SelBiz && w15SelBiz.id !== ownBiz.id && (w15SelBiz.ownerId === S.currentCustomerId || (S.meVendorIds || []).indexOf(w15SelBiz.id) > -1 || S.meVendorId === w15SelBiz.id || (typeof teamMembershipFor === 'function' && teamMembershipFor(w15SelBiz.id)))) ownBiz = w15SelBiz;
+      if(w15SelBiz && w15SelBiz.id !== ownBiz.id && (w15SelBiz.ownerId === S.currentCustomerId || (S.meVendorIds || []).indexOf(w15SelBiz.id) > -1 || S.meVendorId === w15SelBiz.id || (typeof teamMembershipFor === 'function' && teamMembershipFor(w15SelBiz.id)) || S.scopeVendorId === w15SelBiz.id)) ownBiz = w15SelBiz;
     }catch(e){}
     ownBizId = ownBiz.id;
     VENDOR_BIZ = ownBiz.id;
@@ -5583,6 +5606,7 @@ function renderVendor(){
     (S.businesses || []).forEach(function(b){ if(b.ownerId === S.currentCustomerId && !w15SeenBiz[b.id]){ w15SeenBiz[b.id] = 1; w15MyBiz.push(b); } });
     if(!w15MyBiz.length && S.meVendorIds && S.meVendorIds.length){ S.meVendorIds.forEach(function(vid){ var bx = bizOf(vid); if(bx && !w15SeenBiz[bx.id]){ w15SeenBiz[bx.id] = 1; w15MyBiz.push(bx); } }); }
     (S.meTeamMemberships || []).forEach(function(m){ var bx = bizOf(m.vendorId); if(bx && !w15SeenBiz[bx.id]){ w15SeenBiz[bx.id] = 1; w15MyBiz.push(bx); } });
+    if(S.scopeVendorId && !w15SeenBiz[S.scopeVendorId]){ var sbx = bizOf(S.scopeVendorId); if(sbx){ w15SeenBiz[sbx.id] = 1; w15MyBiz.push(sbx); } }
     if(!w15MyBiz.length && ownBizId && bizOf(ownBizId)) w15MyBiz = [bizOf(ownBizId)];
   }catch(e){}
   if(typeof w3FetchVendorViewings === 'function') w3FetchVendorViewings(VENDOR_BIZ);
@@ -5695,12 +5719,12 @@ function renderVendor(){
   _vtAllowed.push('hours');
   /* فكرة 1: تبويبات الموظف = صلاحياته بس */
   try{
-    if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)){
+    if(typeof isVendorStaffOf === 'function' && isVendorStaffOf(VENDOR_BIZ)){
       var _empTabPerm = {orders:'viewOrders', bookings:'viewBookings',
         doctor:'viewBookings', svc:'viewBookings', rx:'viewOrders', svcreq:'viewServiceRequests', reports:'viewPayments'};
       _vtAllowed = _vtAllowed.filter(function(t){
         if(t === 'payments') return teamCan('viewPayments') || teamCan('confirmReceipts') || teamCan('viewRefunds') || teamCan('cashProofRefunds');
-        if(t === 'products') return teamCanAnyProduct();
+        if(t === 'products') return teamCanAnyProduct() || (typeof isScopedEmployeeOf === 'function' && isScopedEmployeeOf(VENDOR_BIZ) && typeof hasCode === 'function' && hasCode('products.view'));
         if(_empTabPerm[t]) return teamCan(_empTabPerm[t]);
         return false; /* sub/paydetails/ads/team/jobs/field/hall/hours للمالك بس */
       });
@@ -5730,7 +5754,7 @@ function renderVendor(){
      اتفلترت فوق في _vtAllowed؛ هنا نشيل أزرار التبويبات والأفعال
      اللي بره صلاحيته من الـ HTML قبل العرض. */
   try{
-    if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)){
+    if(typeof isVendorStaffOf === 'function' && isVendorStaffOf(VENDOR_BIZ)){
       var _tabPerm = {orders:'viewOrders', bookings:'viewBookings',
         payments:null, doctor:'viewBookings', svc:'viewBookings', rx:'viewOrders', svcreq:'viewServiceRequests',
         reports:'viewPayments'};
@@ -6006,8 +6030,24 @@ function isVendorTeamSession(){
   try{
     if(vendorStaff) return true;
     return !!(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ
-      && typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ));
+      && typeof isVendorStaffOf === 'function' && isVendorStaffOf(VENDOR_BIZ));
   }catch(e){ return false; }
+}
+/* Phase1A.2: موظف تاجر مسند بنطاق من مالك المنصة (custom role +
+   scopeVendorId) — جلسة موظف في نشاطه المسند بس، زي عضو الفريق:
+   تبويبات/أزرار صلاحياته من أكواد الخادم، ولا إدارة فريق ولا
+   منح صلاحيات ولا تبويبات مالك. */
+function isScopedEmployeeOf(bizId){
+  if(!bizId || typeof S === 'undefined' || !S) return false;
+  if(S.isOwner) return false;
+  if(S.scopeVendorId !== bizId) return false;
+  var b = (typeof bizOf === 'function') ? bizOf(bizId) : null;
+  if(b && S.currentCustomerId && b.ownerId === S.currentCustomerId) return false;
+  return true;
+}
+function isVendorStaffOf(bizId){
+  return (typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(bizId))
+    || isScopedEmployeeOf(bizId);
 }
 /* فريق نشاط — يُنشأ عند الحاجة */
 function teamOf(bizId){
@@ -6032,7 +6072,7 @@ function guardVendorOwner(label){
      vendorStaff المحلية بالظبط: لا يمنح ولا يعدّل صلاحيات حد مهما
      كانت صلاحياته، والخادم يرجّع 403 كمان. */
   var _isEmp = !!vendorStaff;
-  try{ if(!_isEmp && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isTeamEmployeeOf === 'function') _isEmp = isTeamEmployeeOf(VENDOR_BIZ); }catch(e){}
+  try{ if(!_isEmp && typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && typeof isVendorStaffOf === 'function') _isEmp = isVendorStaffOf(VENDOR_BIZ); }catch(e){}
   if(!_isEmp) return false;
   toast(label + ' — متاح لصاحب النشاط بس، ولستَ أنت صاحبه.', true);
   addLog('مُنع إجراء (' + label + ') — متاح لصاحب النشاط بس، والفاعل عضو فريق.');
@@ -6080,6 +6120,23 @@ function teamCan(perm){
       if(!want) return false;
       var list = Array.isArray(want) ? want : [want];
       return list.every(function(c){ return codes.indexOf(c) > -1; });
+    }
+  }catch(e){}
+  /* Phase1A.2: موظف النطاق — صلاحياته أكواد دوره على الخادم بس */
+  try{
+    if(typeof VENDOR_BIZ !== 'undefined' && isScopedEmployeeOf(VENDOR_BIZ)){
+      var _scopedMap = {viewOrders:['orders.view'], updateOrderStatus:['orders.update_status'],
+        cancelOrders:['orders.cancel'], assignDeliveries:['deliveries.assign'],
+        createProducts:['products.create'], updateProducts:['products.update'],
+        deleteProducts:['products.delete'], viewBookings:['bookings.view'],
+        cancelBookings:['bookings.cancel'], rescheduleBookings:['bookings.reschedule'],
+        manageResources:['resources.create'], viewServiceRequests:['service_requests.view'],
+        manageServiceRequests:['service_requests.manage'], viewPayments:['payments.view'],
+        confirmOrderReceipts:['orders.confirm_payment'], confirmBookingReceipts:['bookings.confirm_payment'],
+        viewRefunds:['refunds.view'], cashProofRefunds:['refunds.cash_proof']};
+      var _want = _scopedMap[perm];
+      if(!_want) return false;
+      return _want.every(function(c){ return typeof hasCode === 'function' && hasCode(c); });
     }
   }catch(e){}
   return true;
@@ -6225,7 +6282,7 @@ function staffLogout(){
 function vendorStaffBarHTML(){
   /* فكرة 1: موظف حقيقي داخل بحسابه — شريط بصلاحياته بس */
   try{
-    if(typeof isTeamEmployeeOf === 'function' && isTeamEmployeeOf(VENDOR_BIZ)){
+    if(typeof isVendorStaffOf === 'function' && isVendorStaffOf(VENDOR_BIZ)){
       var _mem = teamMembershipFor(VENDOR_BIZ);
       var _granted = TEAM_PERMS.filter(function(p){ return teamCan(p.key); }).map(function(p){ return p.label; });
       var _biz = bizOf(VENDOR_BIZ);
@@ -19161,7 +19218,7 @@ function renderJoinTab(){
   var h = '<div class="sec-head"><h2>الانضمام للمنصة</h2><span class="line"></span></div>';
   /* بيانات التسجيل: الاسم والإيميل بس */
   h += '<section class="card form-card" style="margin-bottom:14px"><h3 style="margin:0 0 4px">بيانات حسابك</h3>'
-    + ((typeof accountActive==='function' && accountActive()) ? '<p style="margin:0 0 8px"><span class="pill pill-paid">حساب مسجّل و'+esc(wfinActivationLabel())+'</span></p>' : '')
+    + ((typeof accountActive==='function' && accountActive()) ? '<p style="margin:0 0 8px"><span class="pill pill-paid">حساب مسجّل و'+esc(typeof wfinActivationLabel==='function'?wfinActivationLabel():'مفعّل')+'</span></p>' : '')
     + '<p class="small muted" style="margin:0 0 12px">التسجيل في المنصة بسيط: الاسم والإيميل بس، وبعدين تفعيل الحساب بكود التفعيل الذي يصلك على الإيميل — بلا أي اختيار دور. بعد التفعيل تطلب والحجز، وأي إمكانية إضافية (النشر في قسم محدد أو التوصيل) تُمنح يدوي من مالك المنصة بعد طلبك من هذه الصفحة، وتُسجَّل في سجل العمليات.</p>'
     + '<div class="form-grid"><div class="field"><label for="jr-name">الاسم</label><input id="jr-name" value="'+esc(cu.name||'')+'" /></div>'
     + '<div class="field"><label for="jr-email">الإيميل</label><input id="jr-email" type="email" dir="ltr" value="'+esc(cu.email||'')+'" placeholder="name@mail.com" readonly title="الإيميل مسجّل وماينفعش تغييره من هنا" /></div>'
@@ -22127,7 +22184,7 @@ function verifyRegCode(){
     fetchServerPerms().then(function(){
       try{
         if(S.isOwner){ w15OpenPanel('admin'); return; }
-        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length)){ w15OpenPanel('vendor'); return; }
+        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length) || S.scopeVendorId){ w15OpenPanel('vendor'); return; }
         if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
       }catch(e){}
       render();
@@ -22308,7 +22365,7 @@ function submitLogin(){
          يهبط في لوحته على طول، والمستخدم العادي يبقى على الرئيسية */
       try{
         if(S.isOwner){ w15OpenPanel('admin'); return; }
-        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length)){ w15OpenPanel('vendor'); return; }
+        if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length) || S.scopeVendorId){ w15OpenPanel('vendor'); return; }
         if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
       }catch(e){}
       render();
@@ -27416,7 +27473,7 @@ function w3RefreshAll(){
   jobs.push(w8LoadMyRefunds().catch(function(){}));
   jobs.push(w8LoadRefundPolicy().catch(function(){}));
   /* R15 (R-34): الإيصالات المعلّقة — للمالك ولكل صاحب نشاط بس، لا لعميل عادي. */
-  if((typeof w4IsOwner==='function' && w4IsOwner()) || S.meVendorId) jobs.push(w8LoadPendingReceipts().catch(function(){}));
+  if((typeof w4IsOwner==='function' && w4IsOwner()) || S.meVendorId || S.scopeVendorId || (S.meTeamMemberships && S.meTeamMemberships.length)) jobs.push(w8LoadPendingReceipts().catch(function(){}));
   /* R15 (R-11): قائمة الاستردادات الكاملة للمالك بس. */
   if(typeof w4IsOwner==='function' && w4IsOwner()) jobs.push(w8LoadRefundsSrv().catch(function(){}));
   /* R25 (Z3): حجوزات بلا مورد مفهرس تُسقَط صامتة من المرآة — وكان جلب
@@ -27427,7 +27484,7 @@ function w3RefreshAll(){
      وتكون الحالة النهائية بعد كل تحديث صحيحة أيًّا كان ترتيب الوصول. */
   jobs.push(dnGetDeduped('/resources').then(function(l){ W3.resources=Array.isArray(l)?l:[]; w3IndexResources(); try{ w3SyncBookings(W3.srvBookings || []); }catch(e){} }).catch(function(){}));
   jobs.push(apiGet('/viewing-requests/mine').then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v); }catch(e){} }); }).catch(function(){}));
-  if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ) jobs.push(apiGet('/viewing-requests/vendor/' + encodeURIComponent(VENDOR_BIZ)).then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v, null, true); }catch(e){} }); }).catch(function(){}));
+  if(typeof VENDOR_BIZ !== 'undefined' && VENDOR_BIZ && (!S.scopeVendorId || VENDOR_BIZ === S.scopeVendorId)) jobs.push(apiGet('/viewing-requests/vendor/' + encodeURIComponent(VENDOR_BIZ)).then(function(l){ (Array.isArray(l)?l:[]).forEach(function(v){ try{ w3MirrorViewing(v, null, true); }catch(e){} }); }).catch(function(){}));
   jobs.push(apiGet('/orders').then(function(l){ W3.srvOrders=Array.isArray(l)?l:[]; w3SyncOrders(W3.srvOrders); w3SyncRxOrders(W3.srvOrders); /* تقليم: أي مرآة خادم لم تعد في قائمة هذا الحساب تُمسح — لا تُدمج طلبات حساب آخر كأنها للمستخدم الحالي */ var keepO={}; W3.srvOrders.forEach(function(o){ keepO[o.id]=1; }); S.orders = S.orders.filter(function(x){ return keepO[x.serverId] || (!window.__API_BOOT && !x.serverId); }); S.rxOrders = S.rxOrders.filter(function(x){ return !x.serverId || keepO[x.serverId]; }); }).catch(function(){}));
   jobs.push(apiGet('/bookings').then(function(l){ W3.srvBookings=Array.isArray(l)?l:[]; w3SyncBookings(W3.srvBookings); var keepB={}; W3.srvBookings.forEach(function(b){ keepB[b.id]=1; }); var pruneB=function(x){ return keepB[x.serverId] || (!window.__API_BOOT && !x.serverId); }; S.bookings = S.bookings.filter(pruneB); S.tableBookings = S.tableBookings.filter(pruneB); S.medAppts = S.medAppts.filter(pruneB); S.orphanBookings = (S.orphanBookings || []).filter(pruneB); S.svcBookings = S.svcBookings.filter(function(x){ return !x.serverId || keepB[x.serverId]; }); }).catch(function(){}));
   jobs.push(w3SyncSvcRequests());
@@ -27452,7 +27509,7 @@ function w3RefreshAll(){
      failure so the courier panel can point at «بيانات التوصيل» instead
      of an empty list. */
   if(w3IsCourier()) jobs.push(apiGet('/deliveries/pool').then(function(l){ W3.pool=Array.isArray(l)?l:[]; W3.poolError=null; }).catch(function(e){ W3.pool=[]; W3.poolError=e||null; }));
-  if(S.meVendorId) jobs.push(apiGet('/deliveries/vendor').then(function(l){ W3.vendorDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.vendorDeliveries=[]; }));
+  if(S.meVendorId || S.scopeVendorId || (S.meTeamMemberships && S.meTeamMemberships.length)) jobs.push(apiGet('/deliveries/vendor').then(function(l){ W3.vendorDeliveries=Array.isArray(l)?l:[]; }).catch(function(){ W3.vendorDeliveries=[]; }));
   return Promise.all(jobs).then(function(){
     W3.lastSync=Date.now(); W3.ordersBookingsCycle = (W3.ordersBookingsCycle||0)+1; W3._refreshing=false;
     /* أسعار الملاعب وأماكن الألعاب من الخادم: مزامنة بطاقات الصفحة الرئيسية من توافر كل مورد ملعب/مكان ألعاب */
@@ -36400,7 +36457,7 @@ submitChangePass = function(){
         var land = function(){
           try{
             if((typeof EMP_SESSION !== 'undefined' && EMP_SESSION) || S.isOwner){ w15OpenPanel('admin'); return; }
-            if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length)){ w15OpenPanel('vendor'); return; }
+            if(S.meRole === 'vendor' || (S.meVendorIds && S.meVendorIds.length) || (S.meTeamMemberships && S.meTeamMemberships.length) || S.scopeVendorId){ w15OpenPanel('vendor'); return; }
             if(S.meRole === 'courier' || S.meCourier){ w15OpenPanel('courier'); return; }
           }catch(e){}
           render();
@@ -46030,6 +46087,7 @@ function wfinMyVendorOptions(st){
       var b = (typeof bizOf === 'function') ? bizOf(id) : null;
       add(id, b ? b.name : null);
     });
+    if(S.scopeVendorId){ var sb = (typeof bizOf === 'function') ? bizOf(S.scopeVendorId) : null; add(S.scopeVendorId, sb ? sb.name : S.scopeVendorName); }
   }catch(e){}
   (st.data && st.data.byVendor || []).forEach(function(x){ add(x.id, x.name); });
   return opts;

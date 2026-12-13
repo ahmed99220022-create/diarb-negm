@@ -25,7 +25,7 @@ import type { AuthedUser } from '../common';
  *  commerce (see common.ts). */
 import { isEgyptianMobile, normalizeEgyptianPhone, canonicalLoginPhone, isNameScriptValid, realPhone, } from '../common';
 import { isUndeliverableEmailDomain } from '../email-domain';
-import { effectivePermissions } from '../rbac';
+import { effectivePermissions, isBaseRoleName } from '../rbac';
 import { buildLoginAuditRow } from '../audit-format';
 import type { LoginAuditMethod } from '../audit-format';
 import { InjectDataSource } from '@nestjs/typeorm';
@@ -82,6 +82,15 @@ export interface SessionBinding {
     id: string; vendorId: string; vendorName: string | null;
     role: string; permissions: string[];
   }>;
+  /** Phase1A.2 (merchant scope): the ONE vendor this account serves
+   *  as a scoped merchant employee (custom role + scopeVendorId),
+   *  validated exactly like effectivePermissions (active account,
+   *  non-base custom role, employee record not suspended/terminated,
+   *  vendor exists). Login/me/permissions all carry it — before this
+   *  only /auth/permissions did, so a restored session rendered the
+   *  vendor panel with no activity («لا يوجد نشاط») despite the scope. */
+  scopeVendorId: string | null;
+  scopeVendorName: string | null;
   courier: { id: string; status: string; availability: string;
     lat: number | null; lng: number | null; lastLocationAt: Date | null;
     vehicleType: string | null; coverageAreas: string[]; company: string | null;
@@ -254,6 +263,18 @@ export class AuthService {
       : [];
     const teamVendorName = new Map(teamVendors.map((v) => [v.id, v.nameAr]));
     const isOwner = user?.role === 'admin';
+    // Phase1A.2: resolve the scoped-merchant-employee activity.
+    let scopeVendorId: string | null = null;
+    let scopeVendorName: string | null = null;
+    if (!isOwner && user?.status === 'active' && user.scopeVendorId && user.customRoleId
+      && !(emp && emp.accountStatus !== 'active')) {
+      const roleRow = await this.roles.findOne({ where: { id: user.customRoleId } })
+        ?? await this.roles.findOne({ where: { name: user.customRoleId } });
+      if (roleRow && !isBaseRoleName(roleRow.name)) {
+        const scopeVendor = await this.vendors.findOne({ where: { id: user.scopeVendorId } });
+        if (scopeVendor) { scopeVendorId = scopeVendor.id; scopeVendorName = scopeVendor.nameAr ?? null; }
+      }
+    }
     const approved = mine.filter((v) => v.status === 'approved');
     const primary = approved[0] ?? mine[0] ?? null;
     return {
@@ -269,6 +290,7 @@ export class AuthService {
         vendorName: teamVendorName.get(r.vendorId) ?? null,
         role: r.role, permissions: Array.isArray(r.permissions) ? r.permissions : [],
       })),
+      scopeVendorId, scopeVendorName,
       courier: cour ? {
         id: cour.id, status: cour.status, availability: cour.availability,
         /* R56 (NEW-2/NEW-4): the session courier used to carry only id/
@@ -1413,8 +1435,8 @@ export class AuthController {
     const eff = await effectivePermissions(this.ds, u);
     const b = await this.svc.sessionBinding(u.id);
     return {
-      role: u.role, permissions: eff.permissions, scopeVendorId: eff.scopeVendorId,
-      ...b,
+      role: u.role, permissions: eff.permissions,
+      ...b, scopeVendorId: eff.scopeVendorId,
     };
   }
 }

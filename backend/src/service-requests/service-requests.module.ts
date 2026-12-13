@@ -42,7 +42,7 @@ import type { ServiceRequestStatus } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerNameStandalone } from '../vendor-titles';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
 import { assertMoneyCap, assertRealDateStr } from '../input-limits';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
 
@@ -186,6 +186,18 @@ export class ServiceRequestsService {
     const mine = await this.vendors.find({
       where: { ownerId: userId, status: 'approved' },
     });
+    // Phase1A.2: scoped merchant employee serves his scoped vendor
+    // (service_requests.view/manage in his custom role) — included
+    // beside owned vendors; no other vendor ever joins this set.
+    const eff = await effectivePermissions(this.ds, { id: userId } as AuthedUser);
+    if (eff.scopeVendorId
+      && (eff.customRolePermissions ?? []).some((p) => p === 'service_requests.view' || p === 'service_requests.manage')
+      && !mine.some((v) => v.id === eff.scopeVendorId)) {
+      const scoped = await this.vendors.findOne({
+        where: { id: eff.scopeVendorId, status: 'approved' },
+      });
+      if (scoped) mine.push(scoped);
+    }
     return mine.filter((v) => catIds.has(v.categoryId));
   }
 
@@ -476,7 +488,7 @@ export class ServiceRequestsService {
       throw new BadRequestException('منتج عرض السعر لازم يكون من منتجات خدماتك');
     }
     if (db.role !== 'admin') {
-      const mine = await this.vendors.find({ where: { ownerId: user.id, status: 'approved' } });
+      const mine = await this.myServiceVendors(user.id);
       if (!mine.some((v) => v.id === product.vendorId)) {
         throw new ForbiddenException('منتج عرض السعر لازم يكون تابع لنشاط من أنشطتك');
       }

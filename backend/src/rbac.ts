@@ -21,7 +21,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery } from './entities';
+import { RoleEntity, User, Vendor, Courier, Employee, VendorTeamMember, Order, Booking, BookableResource, Product, RefundRequest, Delivery, Subscription, SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job, JobApplication, ViewingRequest, ServiceRequest, Settlement, Coupon, Review, CommissionStatement } from './entities';
 import type { AuthedUser } from './common';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -484,6 +484,41 @@ export async function assertOwnerOrGranted(
   throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
 }
 
+/** Phase1A.2 (merchant scope) — assertOwnerOrGranted for ONE vendor's
+ *  activity: a scoped merchant employee (custom role + scopeVendorId)
+ *  may use a granted code ONLY on his scoped vendor; the same code on
+ *  any other vendor (direct ID) is 403. Unscoped platform staff keep
+ *  the platform-wide grant; the platform owner always passes. */
+export async function assertOwnerOrGrantedForVendor(
+  ds: DataSource | EntityManager, user: AuthedUser,
+  vendorId: string | null | undefined, grantedPermissions: string[] = [],
+): Promise<void> {
+  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  if (db?.role === 'admin') return;
+  if (grantedPermissions.length) {
+    const eff = await effectivePermissions(ds, user);
+    if (eff.permissions.includes('*')) return;
+    const granted = grantedPermissions.some((p) => eff.permissions.includes(p));
+    if (granted && !eff.scopeVendorId) return;
+    if (granted && vendorId && eff.scopeVendorId === vendorId
+      && grantedPermissions.some((p) => (eff.customRolePermissions ?? []).includes(p))) return;
+  }
+  throw new ForbiddenException('الإجراء ده لمالك المنصة بس — وموظف النشاط في نطاق نشاطه بس');
+}
+
+/** Phase1A.2 — scoped-staff check usable by services that only hold a
+ *  DataSource: true iff the caller's custom role grants `perm` AND
+ *  his scope is exactly this vendor (staffMayAccessVendor on the
+ *  DB-resolved effective set). */
+export async function scopedStaffMayAccessVendor(
+  ds: DataSource | EntityManager, user: AuthedUser,
+  vendorId: string | null | undefined, perm: string,
+): Promise<boolean> {
+  if (!vendorId) return false;
+  const eff = await effectivePermissions(ds, user);
+  return !!eff.scopeVendorId && staffMayAccessVendor(eff, vendorId, perm);
+}
+
 /** حماية التسلسل (أحمد 2026-12-10): هل الهدف مدير للفاعل؟
  *  - موظف تاجر: صاحب النشاط اللي هو عضو فريقه مديره.
  *  - موظف منصة: مديره في سلسلة Employee.managerId (لحد آخرها)
@@ -603,7 +638,7 @@ export class PermissionsGuard implements CanActivate {
     const req = ctx.switchToHttp().getRequest();
     const user = req.user as AuthedUser;
     if (!user) throw new ForbiddenException('لازم تسجّل دخولك الأول');
-    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
+    const { permissions, scopeVendorId, customRolePermissions } = await effectivePermissions(this.ds, user);
     req.effectivePermissions = permissions;
     req.scopeVendorId = scopeVendorId;
     const ok = permissions.includes('*') || required.every((p) => permissions.includes(p));
@@ -620,7 +655,149 @@ export class PermissionsGuard implements CanActivate {
         `ماعندكش صلاحية تنفيذ هذا الإجراء (الصلاحية المطلوبة: ${required.join(', ')})`,
       );
     }
+    // Phase1A.2 (merchant scope, direct-ID): a scoped merchant
+    // employee's custom-role codes work ONLY inside his scoped
+    // vendor's activity. The guard used to pass him on ANY vendor's
+    // row when the role carried the code (services that only checked
+    // the code — vendors.manage / subscriptions.manage / ads.manage
+    // / refunds.execute … — then acted on the other vendor). Resolve
+    // the vendor this route acts on (param / query / :id row) and
+    // 403 a mismatch. Earned capacities stay intact: his OWN vendor,
+    // a team row at that vendor, his own customer row
+    // (order/booking/refund/viewing/service-request/job application),
+    // and his own courier task are never confined by the scope.
+    if (scopeVendorId && required.some((p) => (customRolePermissions ?? []).includes(p))) {
+      // Platform-management codes never ride along with a merchant
+      // scope: categories/budget/employees/roles/config/courier
+      // approval/tickets/tasks/company-expenses are platform staff
+      // work, not the scoped vendor's activity (admin.reports is
+      // the one exception — finance scopes it to the vendor).
+      const PLATFORM_ONLY = new Set([
+        'categories.manage', 'budget.view', 'budget.manage',
+        'employees.manage', 'departments.manage', 'expenses.view',
+        'expenses.manage', 'badges.manage', 'couriers.approve',
+        'couriers.manage', 'couriers.delete', 'tickets.manage',
+        'tickets.assign', 'tickets.delete', 'tasks.manage',
+        'company_tasks.delete', 'user_reports.delete', 'ops.view',
+        'things.view', 'stale_orders.cancel', 'vendors.approve',
+        'vendors.create',
+      ]);
+      if (required.some((p) => (p.startsWith('admin.') && p !== 'admin.reports') || PLATFORM_ONLY.has(p))) {
+        throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الإجراء ده شغل إدارة منصة');
+      }
+      await this.assertScopeConfines(req, user.id, scopeVendorId);
+    }
     return true;
+  }
+
+  private async assertScopeConfines(req: any, userId: string, scopeVendorId: string): Promise<void> {
+    const params = (req?.params ?? {}) as Record<string, unknown>;
+    const query = (req?.query ?? {}) as Record<string, unknown>;
+    const deny = () => {
+      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
+    };
+    let vendorId: string | null = null;
+    let selfRow = false;
+    const vendorIdParam = typeof params.vendorId === 'string' && UUID_RE.test(params.vendorId)
+      ? params.vendorId : null;
+    const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
+      ? query.vendorId : null;
+    vendorId = vendorIdParam ?? vendorIdQuery;
+    const id = typeof params.id === 'string' && UUID_RE.test(params.id) ? params.id : null;
+    if (!vendorId && id) {
+      const find = async (e: any, select: any) =>
+        this.ds.getRepository(e).findOne({ where: { id }, select }).catch(() => null);
+      const vendor = await find(Vendor, { id: true, ownerId: true });
+      if (vendor) { vendorId = vendor.id; selfRow = vendor.ownerId === userId; }
+      if (!vendorId) {
+        const order = await find(Order, { vendorId: true, userId: true });
+        if (order) { vendorId = order.vendorId ?? null; selfRow = order.userId === userId; if (!vendorId) return; }
+      }
+      if (!vendorId) {
+        const booking = await find(Booking, { vendorId: true, resourceId: true, userId: true });
+        if (booking) {
+          selfRow = booking.userId === userId;
+          vendorId = booking.vendorId ?? null;
+          if (!vendorId && booking.resourceId) {
+            const res = await this.ds.getRepository(BookableResource)
+              .findOne({ where: { id: booking.resourceId }, select: { vendorId: true } }).catch(() => null);
+            vendorId = res?.vendorId ?? null;
+          }
+          if (!vendorId) return;
+        }
+      }
+      if (!vendorId) {
+        for (const e of [Product, BookableResource, Subscription,
+          SubscriptionPaymentReceipt, PaymentReceipt, AdCampaign, Job,
+          ViewingRequest, Settlement, CommissionStatement] as any[]) {
+          const row = await find(e, { vendorId: true, ...(e === ViewingRequest || e === PaymentReceipt ? { userId: true } : {}) });
+          if (row) {
+            vendorId = row.vendorId ?? null;
+            if (row.userId === userId) selfRow = true;
+            break;
+          }
+        }
+      }
+      if (!vendorId) {
+        const refund = await find(RefundRequest, { vendorId: true, userId: true });
+        if (refund) { vendorId = refund.vendorId ?? null; selfRow = refund.userId === userId; }
+      }
+      if (!vendorId) {
+        const sr = await find(ServiceRequest, { vendorId: true, userId: true });
+        if (sr) {
+          // Broadcast request (no vendor yet): quoting it FOR the
+          // scoped vendor is the service's call — never confined here.
+          if (!sr.vendorId) return;
+          vendorId = sr.vendorId; selfRow = sr.userId === userId;
+        }
+      }
+      if (!vendorId) {
+        const app = await find(JobApplication, { jobId: true, userId: true });
+        if (app) {
+          selfRow = app.userId === userId;
+          const job = app.jobId
+            ? await this.ds.getRepository(Job).findOne({ where: { id: app.jobId }, select: { vendorId: true } }).catch(() => null)
+            : null;
+          vendorId = job?.vendorId ?? null;
+        }
+      }
+      if (!vendorId) {
+        const delivery = await find(Delivery, { orderId: true, courierId: true });
+        if (delivery) {
+          if (delivery.courierId) {
+            const cour = await this.ds.getRepository(Courier)
+              .findOne({ where: { id: delivery.courierId }, select: { userId: true } }).catch(() => null);
+            if (cour?.userId === userId) return; // his own courier task
+          }
+          const anchor = delivery.orderId
+            ? await this.ds.getRepository(Order).findOne({ where: { id: delivery.orderId }, select: { vendorId: true } }).catch(() => null)
+            : null;
+          vendorId = anchor?.vendorId ?? null;
+        }
+      }
+      if (!vendorId) {
+        // Platform-wide rows a scoped employee must never manage:
+        // a vendor-less coupon / review is not his activity.
+        const coupon = await find(Coupon, { vendorId: true });
+        if (coupon) { if (!coupon.vendorId) deny(); vendorId = coupon.vendorId; }
+      }
+      if (!vendorId) {
+        const review = await find(Review, { vendorId: true, userId: true });
+        if (review) {
+          if (review.userId === userId) return;
+          if (!review.vendorId) deny();
+          vendorId = review.vendorId;
+        }
+      }
+    }
+    if (!vendorId || vendorId === scopeVendorId || selfRow) return;
+    const target = await this.ds.getRepository(Vendor)
+      .findOne({ where: { id: vendorId }, select: { id: true, ownerId: true } }).catch(() => null);
+    if (target?.ownerId === userId) return;
+    const team = await this.ds.getRepository(VendorTeamMember)
+      .findOne({ where: { userId, vendorId, status: 'active' } }).catch(() => null);
+    if (team) return;
+    deny();
   }
 
   /** Round-2 audit B-1 — resolve the vendor a route acts on and check
