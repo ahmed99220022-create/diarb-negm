@@ -11,7 +11,7 @@ import {
   ConflictException, ValidationPipe, Query, Req, HttpException,
 } from '@nestjs/common';
 import { prepareNotification, roleAr } from '../notification-copy';
-import { revokeAllUserSessions } from '../auth/session-revoke';
+import { revokeAllUserSessions, assertStepUpFor } from '../auth/session-revoke';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource, QueryFailedError, In, Between } from 'typeorm';
@@ -934,6 +934,7 @@ export class OpsService {
   async updateTeamMember(vendorId: string, memberId: string, user: AuthedUser, rawDto: UpdateTeamMemberDto) {
     const teamVendor = await this.vendorOrAdmin(vendorId, user);
     assertActivityOwnerOnly(teamVendor, user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1: team permission grant
     // تجميد النشاط: إدارة فريق وصلاحياته كتابة نشاط — قراءة فقط وقت التجميد.
     assertActivityNotFrozen(teamVendor);
     const dto = pickAllowed(rawDto, ['role', 'permissions', 'status']);
@@ -2613,6 +2614,7 @@ export class OpsService {
   async createEmployee(user: AuthedUser, dto: EmployeeDto) {
     // قاعدة أحمد (2026-12-11): إنشاء سجل موظف منصة خطوة منح — لمالك المنصة بس.
     await assertPlatformOwnerOnly(this.ds, user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: non-UUID user/department/manager ids must 404, never reach Postgres as uuid casts and 500.
     if (!UUID_RE.test(dto.userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: dto.userId } });
@@ -2699,7 +2701,12 @@ export class OpsService {
     // تغيير حالة حساب الموظف (تفعيل/إيقاف/إنهاء) منح/سحب صلاحيات
     // فعلي — لمالك المنصة بس (أحمد 2026-12-11). باقي التعديلات
     // (مسمى/إدارة) تفويض زي ما هي.
-    if (dto.accountStatus !== undefined) await assertPlatformOwnerOnly(this.ds, user);
+    if (dto.accountStatus !== undefined) {
+      await assertPlatformOwnerOnly(this.ds, user);
+      // Tier-1 step-up (auth/stepup-coverage): suspend/terminate/
+      // reactivate an employee here must not bypass admin disable.
+      await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
@@ -2797,6 +2804,7 @@ export class OpsService {
   async deleteEmployee(id: string, user: AuthedUser) {
     const dbUser = await this.users.findOne({ where: { id: user.id } });
     await assertPlatformOwnerOnly(this.ds, user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
@@ -2848,6 +2856,7 @@ export class OpsService {
   async createEmployeeWithUser(user: AuthedUser, dto: EmployeeWithUserDto) {
     // قاعدة أحمد (2026-12-11): إنشاء سجل موظف منصة خطوة منح — لمالك المنصة بس.
     await assertPlatformOwnerOnly(this.ds, user);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // Fix round 5, H9 — resolve the person FIRST. The old code looked
     // the phone up and 409'd («Phone already registered») whenever the
     // phone belonged to an existing account — so assigning an existing
@@ -2950,6 +2959,7 @@ export class OpsService {
   async tempPasswordForEmployee(id: string, user: AuthedUser) {
     const caller = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });
@@ -2987,6 +2997,7 @@ export class OpsService {
     // must never be enough to set another person's password.
     const caller = await this.users.findOne({ where: { id: user.id } });
     await assertOwnerOrGranted(this.ds, user, ['employees.manage']);
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الموظف غير موجود');
     const e = await this.employees.findOne({ where: { id } });

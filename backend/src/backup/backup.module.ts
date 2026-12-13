@@ -16,6 +16,7 @@ import type { AuthedUser } from '../common';
 import { effectivePermissions } from '../rbac';
 import { RoleEntity, User } from '../entities';
 import { backupAccessAllowed } from './backup-math';
+import { assertStepUpFor } from '../auth/session-revoke';
 import { BackupActor, BackupService } from './backup.service';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -74,7 +75,19 @@ function actorOf(user: AuthedUser, req: Request & { backupActor?: BackupActor })
 @Controller('admin/backups')
 @UseGuards(JwtAuthGuard, BackupGuard)
 export class BackupController {
-  constructor(private backups: BackupService) {}
+  constructor(
+    private backups: BackupService,
+    @InjectDataSource() private ds: DataSource,
+  ) {}
+
+  /** Tier-1 step-up (auth/stepup-coverage): creating, downloading or
+   *  deleting a full backup is data exfiltration / destruction — a
+   *  stolen-but-live session (or an impersonation token, sid-less)
+   *  must re-prove the password first. List/status stay tier-0 so
+   *  the panel can render; the frontend prompts + retries once. */
+  private async stepUp(user: AuthedUser) {
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
+  }
 
   /** حالة التفعيل فقط — الواجهة تخفي القسم تمامًا قبل التفعيل. */
   @Get('status')
@@ -90,6 +103,7 @@ export class BackupController {
   /** زر «نسخة احتياطية كاملة» — إنشاء فوري، والواجهة تنزّل بعده. */
   @Post()
   async create(@CurrentUser() user: AuthedUser, @Req() req: Request) {
+    await this.stepUp(user);
     const row = await this.backups.createManual(
       actorOf(user, req), req.ip, req.headers['user-agent']);
     return {
@@ -104,6 +118,9 @@ export class BackupController {
     @CurrentUser() user: AuthedUser, @Param('id') id: string,
     @Req() req: Request, @Res() res: Response,
   ): Promise<void> {
+    // Before any file header: a STEP_UP_REQUIRED refusal must be a
+    // plain JSON 403 the frontend can prompt on and retry.
+    await this.stepUp(user);
     const row = await this.backups.getRow(id).catch(() => null);
     res.setHeader('Content-Type', 'application/gzip');
     res.setHeader('Cache-Control', 'no-store');
@@ -137,7 +154,8 @@ export class BackupController {
   }
 
   @Delete(':id')
-  remove(@CurrentUser() user: AuthedUser, @Param('id') id: string, @Req() req: Request) {
+  async remove(@CurrentUser() user: AuthedUser, @Param('id') id: string, @Req() req: Request) {
+    await this.stepUp(user);
     return this.backups.remove(actorOf(user, req), id, req.ip, req.headers['user-agent']);
   }
 }

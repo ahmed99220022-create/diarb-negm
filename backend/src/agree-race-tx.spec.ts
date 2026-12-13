@@ -87,7 +87,15 @@ function makeService(opts: { tryLocked: boolean; vendor: any }) {
     },
     transaction: async (fn: any) => fn(mgr),
   };
-  svc.ds = { transaction: async (fn: any) => fn(mgr) };
+  svc.ds = {
+    transaction: async (fn: any) => fn(mgr),
+    // Tier-1 step-up (auth/stepup-coverage): grant/change-fees now
+    // require a fresh password proof — the harness admin is stepped up.
+    query: async (sql: string) => (sql.includes('FROM auth_sessions')
+      ? [{ authTimeAt: new Date(), stepUpRequired: false, revokedAt: null,
+           expiresAt: new Date(Date.now() + 3600_000) }]
+      : []),
+  };
   const trap = (name: string) => new Proxy({}, {
     get: () => { throw new Error(`default repository ${name} used — second connection`); },
   });
@@ -98,7 +106,7 @@ function makeService(opts: { tryLocked: boolean; vendor: any }) {
   return { svc, used, bells, vendor };
 }
 
-const admin = { id: ADMIN_ID, role: 'admin' } as any;
+const admin = { id: ADMIN_ID, role: 'admin', sid: '55555555-6666-4777-8888-999999999999' } as any;
 const owner = { id: OWNER_ID, role: 'vendor' } as any;
 const future = () => new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
 

@@ -46862,8 +46862,8 @@ function wBackupFmtSize(n){
   if(n < 1024 * 1024) return (n / 1024).toFixed(1) + ' كيلوبايت';
   return (n / (1024 * 1024)).toFixed(2) + ' ميجابايت';
 }
-function wBackupDownload(id, fileName){
-  var B = wBackupState(); if(!B || B.dlBusy) return;
+function wBackupDownload(id, fileName, __steppedUp){
+  var B = wBackupState(); if(!B || (B.dlBusy && !__steppedUp)) return;
   B.dlBusy = id; render();
   var headers = {};
   var tok = getToken(); if(tok) headers['Authorization'] = 'Bearer ' + tok;
@@ -46871,7 +46871,7 @@ function wBackupDownload(id, fileName){
     if(!res.ok) return res.text().then(function(t){
       var msg = 'فشل التنزيل (' + res.status + ')';
       try{ var d = JSON.parse(t); if(d && d.message) msg = String(d.message); }catch(e){}
-      throw new Error(msg);
+      var err = new Error(msg); err.status = res.status; throw err;
     });
     return res.blob();
   }).then(function(blob){
@@ -46883,6 +46883,21 @@ function wBackupDownload(id, fileName){
     B.dlBusy = null; render();
     toast('اتنزّلت النسخة — احفظها في مكان آمن، فيها بيانات حقيقية.');
   }).catch(function(e){
+    /* Tier-1 step-up: التنزيل fetch خام بره api() — نفس مطالبة
+       كلمة المرور وإعادة المحاولة مرة واحدة زي باقي الإجراءات. */
+    if(e && e.status === 403 && /STEP_UP_REQUIRED/.test(String(e.message || '')) && !__steppedUp){
+      var pw = (typeof prompt === 'function') ? prompt('لأمان حسابك، أكّد كلمة المرور عشان نكمل الإجراء ده:') : null;
+      if(pw){
+        return apiAttempt('/auth/step-up', 'POST', {password: pw}, 0, {}).then(function(r){
+          if(r && r.token) setToken(r.token, true);
+          window.__dnStepUpRequired = false;
+          wBackupDownload(id, fileName, true);
+        }).catch(function(e2){
+          B.dlBusy = null; render();
+          toast((e2 && e2.message) || 'فشل التنزيل', true);
+        });
+      }
+    }
     B.dlBusy = null; render();
     toast((e && e.message) || 'فشل التنزيل', true);
   });

@@ -91,12 +91,42 @@ export const STEP_UP_TIER1_ACTIONS = [
   'auth.impersonate', 'auth.sessions.revoke-all', 'auth.logout-all',
   'admin.user.reset-password', 'admin.user.sessions.revoke',
   'admin.user.disable', 'admin.user.delete', 'admin.role.assign',
+  // auth/stepup-coverage: alternate-route audit closed the former
+  // follow-ups — every route that reaches the same sensitive write
+  // is gated at the service layer (sid-less/impersonation fails
+  // closed), not only the canonical controller path.
+  'admin.role.create', 'admin.role.update', 'admin.role.delete',
+  'admin.user.grant', 'admin.user.revoke', 'admin.user.reactivate',
+  'admin.user.identity-change', 'admin.user.activate',
+  'admin.employee.create', 'admin.employee.status-change',
+  'admin.employee.delete', 'admin.employee.reset-password',
+  'backup.create', 'backup.download', 'backup.delete',
+  'owner.payment-details.change', 'admin.config.write',
+  'vendor.bank-details.change', 'vendor.approve', 'vendor.status',
+  'vendor.active-toggle', 'vendor.create-by-owner', 'vendor.delete',
+  'fees.vendor-terms', 'fees.change-fees', 'fees.grant-trial',
+  'fees.category-tiers', 'fees.delivery-fees', 'fees.fee-matrix',
+  'subscription.plan.create', 'subscription.plan.update',
+  'subscription.plan.delete', 'subscription.create',
+  'subscription.delete', 'subscription.suspend',
+  'subscription.cancel', 'subscription.reactivate',
+  'subscription.freeze', 'subscription.extend-grace',
+  'subscription.receipt.confirm', 'subscription.receipt.reject',
+  'subscription.cash-paid', 'subscription.record-payment',
+  'subscription.commission-cash-paid',
+  'subscription.commission-delegate',
+  'hosting.payment.initiate', 'hosting.switch.request',
+  'admin.seed-demo', 'courier.approve', 'courier.suspend',
+  'courier.delete', 'vendor.team.grant',
 ] as const;
-export const STEP_UP_TIER2_ACTIONS = ['auth.change-password'] as const;
-// NOT yet gated (documented follow-ups, need product/UX sign-off or
-// cross-module wiring): backup download/grant, owner payment-settings
-// change, vendor bank-details change, fee/subscription changes,
-// vendor approval. They remain permission-gated + audited only.
+export const STEP_UP_TIER2_ACTIONS = [
+  'auth.change-password', 'admin.reset',
+] as const;
+// Still tier-0 by design: backup list/status (panel render; the
+// file itself is tier-1), vendor self-registration incl. initial
+// payment details (approval is tier-1), employee name/title edits
+// (status change is tier-1), member name/city edits (email/phone
+// change is tier-1).
 
 /** Opaque refresh token: dnr.<sessionId>.<256-bit secret>. The session
  *  id is a lookup hint only; the secret is the credential. Only the

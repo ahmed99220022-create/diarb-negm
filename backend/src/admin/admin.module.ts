@@ -405,6 +405,7 @@ export class AdminService {
   }
   async createRole(dto: RoleDto, admin: AuthedUser) {
     await this.assertGrantOwnerOnly(admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const name = (dto.name ?? '').trim();
     if (!name) throw new BadRequestException('اسم الدور إجباري');
     const permissions = this.permsOf(dto.permissions);
@@ -423,6 +424,7 @@ export class AdminService {
   }
   async updateRole(id: string, rawDto: UpdateRoleDto, admin: AuthedUser) {
     await this.assertGrantOwnerOnly(admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D460: only these fields are writable — id/createdAt/etc. never.
     const dto = pickAllowed(rawDto, ['name', 'permissions', 'description']);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -472,6 +474,7 @@ export class AdminService {
    *  and the deletion is audit-logged. */
   async deleteRole(id: string, admin: AuthedUser) {
     await this.assertGrantOwnerOnly(admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
@@ -624,6 +627,7 @@ export class AdminService {
    *  already-granted capability is a no-op success). */
   async grantUser(userId: string, dto: GrantDto, admin: AuthedUser) {
     await this.assertGrantOwnerOnly(admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
@@ -635,6 +639,7 @@ export class AdminService {
   }
   async revokeUser(userId: string, dto: GrantDto, admin: AuthedUser) {
     await this.assertGrantOwnerOnly(admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(userId)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id: userId } });
@@ -671,7 +676,7 @@ export class AdminService {
       if (rows.length) {
         for (const v of rows) {
           if (v.status !== 'approved') {
-            await this.catalog.setVendorStatus(v.id, 'approved', admin.id, undefined, categoryId);
+            await this.catalog.setVendorStatus(v.id, 'approved', admin.id, undefined, categoryId, { sid: admin.sid ?? null });
           }
           vendorIds.push(v.id);
         }
@@ -709,7 +714,7 @@ export class AdminService {
     const rows = await couriersRepo.find({ where: { userId: u.id } });
     if (rows.length) {
       for (const c of rows) {
-        if (c.status !== 'approved') await this.people.setCourierStatus(c.id, 'approved', admin.id);
+        if (c.status !== 'approved') await this.people.setCourierStatus(c.id, 'approved', admin.id, admin.sid ?? null);
         courierIds.push(c.id);
       }
     } else {
@@ -718,7 +723,7 @@ export class AdminService {
         vehicleType: undefined, coverageAreas: [],
         gpsAcknowledged: true, gpsAckAt: new Date(),
       }));
-      await this.people.setCourierStatus(created.id, 'approved', admin.id);
+      await this.people.setCourierStatus(created.id, 'approved', admin.id, admin.sid ?? null);
       courierIds.push(created.id);
     }
     await this.audit.save(this.audit.create({
@@ -738,7 +743,7 @@ export class AdminService {
     const vendorIds: string[] = [];
     for (const v of rows) {
       if (v.status === 'approved') {
-        await this.catalog.setVendorStatus(v.id, 'suspended', admin.id);
+        await this.catalog.setVendorStatus(v.id, 'suspended', admin.id, undefined, undefined, { sid: admin.sid ?? null });
       }
       vendorIds.push(v.id);
     }
@@ -756,7 +761,7 @@ export class AdminService {
     const rows = await couriersRepo.find({ where: { userId: u.id } });
     const courierIds: string[] = [];
     for (const c of rows) {
-      if (c.status === 'approved') await this.people.setCourierStatus(c.id, 'suspended', admin.id);
+      if (c.status === 'approved') await this.people.setCourierStatus(c.id, 'suspended', admin.id, admin.sid ?? null);
       courierIds.push(c.id);
     }
     await this.demoteIfNothingApproved(u, 'courier');
@@ -1061,7 +1066,7 @@ export class AdminService {
    *  (no reason/duration/appeal — Ahmed's policy decision). */
   async setUserStatus(id: string, status: User['status'], admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
-    if (status !== 'active') await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1: disable AND reactivation
     if (status !== 'active' && status !== 'suspended' && status !== 'banned')
       throw new BadRequestException("الحالة لازم تكون نشط أو موقوف أو محظور");
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -1111,6 +1116,11 @@ export class AdminService {
    *  a phone/email already held by another account is a 409. */
   async updateUserProfile(id: string, dto: { fullName?: unknown; phone?: unknown; email?: unknown; city?: unknown; gender?: unknown }, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
+    // Tier-1 step-up (auth/stepup-coverage): rewriting a member's
+    // email/phone is an account-takeover lever; name/city edits stay tier-0.
+    if (dto?.email !== undefined || dto?.phone !== undefined) {
+      await assertStepUpFor(this.ds, admin.id, admin.sid ?? null);
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });
@@ -1745,6 +1755,7 @@ export class AdminService {
     // R35 (D-65) — fee rows are money config: Ahmed-alone, like every
     // other admin.* setter (the route guard alone is not the check).
     await this.assertOwner(admin, 'admin.delivery_fees');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D461: negative fee rejected on create too (incl. the
     // same-place-name update path below), Arabic 400.
     assertMoneyNotNegative(dto.fee, 'رسم التوصيل');
@@ -1780,6 +1791,7 @@ export class AdminService {
   async updateFee(id: string, rawDto: UpdateDeliveryFeeDto, admin: AuthedUser) {
     // R35 (D-65) — see createFee.
     await this.assertOwner(admin, 'admin.delivery_fees');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D460/D461: whitelist the writable columns (id/createdAt can
     // never be mass-assigned) and reject a negative fee Arabic 400.
     const dto = pickAllowed(rawDto, ['placeName', 'placeType', 'fee', 'isActive', 'zoneId', 'etaMin']);
@@ -1807,6 +1819,7 @@ export class AdminService {
   async deleteFee(id: string, admin: AuthedUser) {
     // R35 (D-65) — see createFee.
     await this.assertOwner(admin, 'admin.delivery_fees');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('رسوم التوصيل غير موجودة');
     const f = await this.fees.findOne({ where: { id } });
@@ -1860,6 +1873,7 @@ export class AdminService {
   // حفظ خلية مصفوفة (إنشاء أو تحديث) — للمالك فقط.
   async setMatrixCell(dto: DeliveryFeeMatrixDto, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.delivery_fees');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     if (!DELIVERY_ZONE_IDS.includes(dto.originZoneId as never) || !DELIVERY_ZONE_IDS.includes(dto.destinationZoneId as never)) {
       throw new BadRequestException('منطقة الانطلاق ومنطقة الوصول لازم تكونا من المناطق المعروفة');
     }
@@ -1881,6 +1895,7 @@ export class AdminService {
   // حذف خلية مصفوفة — يعود الزوج للقاعدة الاحتياطية.
   async deleteMatrixCell(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.delivery_fees');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('خلية مصفوفة رسوم التوصيل غير موجودة');
     const repo = this.matrixRepo();
@@ -1896,6 +1911,7 @@ export class AdminService {
     // `admin.config` guard alone is not the check; only the DB-role
     // owner may write it (same hardening as deleteUser, R17).
     await this.assertOwner(admin, 'admin.config');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     this.validateConfigValue(dto.key, dto.value);    const existing = await this.config.findOne({ where: { key: dto.key } });
     const saved = existing
       ? await this.config.save(Object.assign(existing, { value: dto.value }))
@@ -2363,6 +2379,7 @@ export class AdminService {
    *  is independent of status, and the login gate still refuses it. */
   async activateUser(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'admin.users');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المستخدم غير موجود');
     const u = await this.users.findOne({ where: { id } });

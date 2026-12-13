@@ -1031,7 +1031,7 @@ export class AuthService {
    *  `phone:<phone>` مثل login() بالضبط، فيُحسب إخفاق إعادة التعيين
    *  مع إخفاقات الدخول والعكس. لا ينشئ جلسة ولا يغيّر كلمة المرور.
    *  كلمة المرور نفسها لا تُسجَّل ولا تُعاد في أي رسالة خطأ. */
-  async verifyPasswordForReset(adminId: string, password: string): Promise<User> {
+  async verifyPasswordForReset(adminId: string, password: string, sid?: string | null): Promise<User> {
     const u = await this.users.findOne({ where: { id: adminId } });
     if (!u || u.role !== 'admin') throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
@@ -1040,6 +1040,19 @@ export class AuthService {
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
     }
     this.clearLoginFailures(key);
+    // Tier-2 password proof in the request (auth/stepup-coverage):
+    // stamp the caller's session stepped-up, so the tier-1 gates on
+    // the demo-seed inner paths (vendor approval / payment details)
+    // recognise this proof instead of demanding a second prompt
+    // mid-reset. No sid = no stamp (never mint a stepped-up claim
+    // for a session that does not exist).
+    if (sid && this.sessions) {
+      const now = new Date();
+      await this.sessions.update(
+        { id: sid, userId: u.id, revokedAt: IsNull() },
+        { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now },
+      ).catch(() => undefined);
+    }
     return u;
   }
 
