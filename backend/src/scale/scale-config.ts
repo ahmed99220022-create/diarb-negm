@@ -14,15 +14,33 @@ function flag(env: ScaleEnv, name: string): boolean {
   const v = (env[name] ?? '').trim().toLowerCase();
   return v === 'true' || v === '1' || v === 'yes' || v === 'on';
 }
-function intIn(env: ScaleEnv, name: string, dflt: number, min: number, max: number): number {
+function intIn(
+  env: ScaleEnv, name: string, dflt: number, min: number, max: number,
+  warnings?: string[],
+): number {
   const raw = (env[name] ?? '').trim();
   if (!raw) return dflt;
   const n = Number(raw);
   // 0 is a real setting where min allows it (DB_STATEMENT_TIMEOUT_MS=0
   // disables the startup parameter for old PgBouncer, CDN s-maxage=0,
   // idle/maxUses/ceiling=0) — it must not silently become the default.
-  if (!Number.isFinite(n) || n < 0 || (n === 0 && min > 0)) return dflt;
-  return Math.min(max, Math.max(min, Math.floor(n)));
+  // D1: the converse was still silent — 0/negative/non-numeric where
+  // min>0 (DB_POOL_MAX=0, DB_REPLICAS=0) quietly became the default,
+  // and out-of-range/fractional values were clamped/floored without a
+  // word, so an operator could believe a budget was set when it was
+  // not. Values are unchanged; every such rewrite now warns at boot.
+  if (!Number.isFinite(n) || n < 0 || (n === 0 && min > 0)) {
+    warnings?.push(
+      `${name}=${JSON.stringify(raw)} is not a usable value (min ${min}) — using default ${dflt}`);
+    return dflt;
+  }
+  const floored = Math.floor(n);
+  const clamped = Math.min(max, Math.max(min, floored));
+  if (clamped !== n) {
+    warnings?.push(
+      `${name}=${JSON.stringify(raw)} adjusted to ${clamped} (allowed ${min}-${max}, integer)`);
+  }
+  return clamped;
 }
 
 export interface ScaleConfig {
@@ -66,18 +84,19 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     // Queue also runs in-process (bounded concurrency + retry) with
     // no Redis at all; Redis only makes it shared/durable-ish.
     queueEnabled: flag(env, 'SCALE_QUEUE_ENABLED'),
-    queueConcurrency: intIn(env, 'SCALE_QUEUE_CONCURRENCY', 8, 1, 128),
+    queueConcurrency: intIn(env, 'SCALE_QUEUE_CONCURRENCY', 8, 1, 128, warnings),
     cdnEnabled: flag(env, 'SCALE_CDN_ENABLED'),
-    cdnSMaxAgeSec: intIn(env, 'SCALE_CDN_S_MAXAGE_SEC', 60, 0, 86400),
-    cdnStaleWhileRevalidateSec: intIn(env, 'SCALE_CDN_SWR_SEC', 300, 0, 86400),
+    cdnSMaxAgeSec: intIn(env, 'SCALE_CDN_S_MAXAGE_SEC', 60, 0, 86400, warnings),
+    cdnStaleWhileRevalidateSec: intIn(env, 'SCALE_CDN_SWR_SEC', 300, 0, 86400, warnings),
     instanceId: (env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim()
       || `inst-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
     warnings,
   };
 }
 
-/** PgBouncer-ready pool config. Defaults reproduce e3d8303 exactly
- *  (max 10, 5s checkout, 30s idle, 30s statement timeout).
+/** PgBouncer-ready pool config. Single-replica defaults reproduce
+ *  e3d8303 exactly (max 10, 5s checkout, 30s idle, 30s statement
+ *  timeout).
  *
  *  DB_POOL_MODE=transaction is for PgBouncer transaction pooling:
  *  - session-level state (advisory locks, LISTEN, SET) does NOT
@@ -89,14 +108,78 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
  *    >=1.21 tracks it in transaction mode (track_extra_parameters).
  *    Older PgBouncer: set it in pgbouncer.ini instead and set
  *    DB_STATEMENT_TIMEOUT_MS=0 here.
- *  Pool budget: replicas x DB_POOL_MAX must stay under the
- *  pooler's server-side ceiling (free Supabase session pooler: 15).
- *  DB_POOL_CEILING + DB_REPLICAS let boot warn before that bites. */
+ *
+ *  Pool budget (D1): the shared ceiling is NOT just
+ *  replicas x DB_POOL_MAX. Connections outside the TypeORM pool
+ *  draw on the same pooler: the pre-boot raw-pg passes in main.ts
+ *  (one at a time per process, but overlapping the OTHER replicas'
+ *  pools during a rolling deploy — reserve 1) and, when configured,
+ *  the scheduler's dedicated leader-lock client (reserve 1; the
+ *  pooled lock instead holds 1 of the pool's own slots). So:
+ *    total = replicas x max + bootReserve(1) + lockReserve(0|1)
+ *  Before D1 the check was silent unless BOTH DB_POOL_CEILING and
+ *  DB_REPLICAS were set by hand (ceiling defaulted to 0 = check
+ *  off), so the default max=10/replica sailed past the free
+ *  Supabase session-pooler ceiling of 15 the moment a 2nd replica
+ *  started (2x10=20, 16th client refused EMAXCONNSESSION). Now:
+ *  - ceiling defaults to 15 when DATABASE_URL is recognisably the
+ *    Supabase SESSION pooler (*.pooler.supabase.com:5432) in
+ *    session mode; DB_POOL_CEILING overrides, explicit 0 disables
+ *    the check (loudly, when it would otherwise apply);
+ *  - when the budget is exceeded and DB_POOL_MAX was NOT set
+ *    explicitly, max is auto-sized down to fit (loud warning) —
+ *    an explicit DB_POOL_MAX is operator intent and is kept, with
+ *    the exceeded warning;
+ *  - replicas>1 with no known ceiling warns that the budget is
+ *    unverifiable instead of staying silent;
+ *  - the resolved budget is returned for one boot log line
+ *    (app.module.ts) so the assumption (incl. replicas assumed 1
+ *    when DB_REPLICAS is unset — no platform env reports the
+ *    replica COUNT) is visible, never silent. */
+export const SUPABASE_SESSION_POOLER_CEILING = 15;
+export const DB_BOOT_RESERVE = 1;
+
+export interface DbPoolBudget {
+  replicas: number;
+  /** true when DB_REPLICAS unset/invalid and 1 was assumed. */
+  replicasAssumed: boolean;
+  /** 0 = unknown/disabled (no check possible). */
+  ceiling: number;
+  ceilingSource: 'env' | 'supabase-session-pooler' | 'none';
+  bootReserve: number;
+  /** 1 when SCHEDULER_LOCK_DATABASE_URL gives the scheduler its
+   *  own client outside the pool, else 0 (pooled lock). */
+  schedulerLockReserve: number;
+  /** replicas x max + reserves. */
+  total: number;
+  /** ceiling - total, or null when ceiling unknown/disabled. */
+  headroom: number | null;
+}
+
 export interface DbPoolConfig {
   extra: Record<string, unknown>;
   mode: 'session' | 'transaction';
   max: number;
+  budget: DbPoolBudget;
   warnings: string[];
+}
+
+/** True when the URL is the Supabase session pooler (port 5432 or
+ *  default). Port 6543 is its transaction pooler — different,
+ *  much higher client ceiling, not inferred here. Host-only
+ *  check; the URL (with credentials) is never logged. */
+function isSupabaseSessionPoolerUrl(raw: string | undefined): boolean {
+  const v = (raw ?? '').trim();
+  if (!v) return false;
+  try {
+    const u = new URL(v);
+    const host = u.hostname.toLowerCase();
+    const port = u.port === '' ? '5432' : u.port;
+    return (host === 'pooler.supabase.com' || host.endsWith('.pooler.supabase.com'))
+      && port === '5432';
+  } catch {
+    return false;
+  }
 }
 
 export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
@@ -106,30 +189,98 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
   if (modeRaw !== 'session' && modeRaw !== 'transaction') {
     warnings.push(`DB_POOL_MODE=${JSON.stringify(modeRaw)} unrecognised — using session`);
   }
-  const max = intIn(env, 'DB_POOL_MAX', 10, 1, 50);
-  const statementTimeout = intIn(env, 'DB_STATEMENT_TIMEOUT_MS', 30000, 0, 600000);
+  // An invalid DB_POOL_MAX (0/non-numeric, warned by intIn below and
+  // replaced by the default) is not operator intent worth keeping
+  // over the budget — only a usable explicit value blocks auto-size.
+  const maxRaw = Number((env.DB_POOL_MAX ?? '').trim());
+  const maxExplicit = (env.DB_POOL_MAX ?? '').trim() !== ''
+    && Number.isFinite(maxRaw) && maxRaw >= 1;
+  let max = intIn(env, 'DB_POOL_MAX', 10, 1, 50, warnings);
+  const statementTimeout = intIn(env, 'DB_STATEMENT_TIMEOUT_MS', 30000, 0, 600000, warnings);
   const extra: Record<string, unknown> = {
     max,
-    connectionTimeoutMillis: intIn(env, 'DB_POOL_CONNECT_TIMEOUT_MS', 5000, 100, 60000),
-    idleTimeoutMillis: intIn(env, 'DB_POOL_IDLE_TIMEOUT_MS', 30000, 0, 600000),
+    connectionTimeoutMillis: intIn(env, 'DB_POOL_CONNECT_TIMEOUT_MS', 5000, 100, 60000, warnings),
+    idleTimeoutMillis: intIn(env, 'DB_POOL_IDLE_TIMEOUT_MS', 30000, 0, 600000, warnings),
     application_name: (env.DB_APPLICATION_NAME ?? 'diarb-negm-api').slice(0, 63),
   };
   if (statementTimeout > 0) extra.statement_timeout = statementTimeout;
   // Recycle connections so a pooled server connection never lives
   // forever behind PgBouncer (0 = pg default, unlimited).
-  const maxUses = intIn(env, 'DB_POOL_MAX_USES', 0, 0, 1000000);
+  const maxUses = intIn(env, 'DB_POOL_MAX_USES', 0, 0, 1000000, warnings);
   if (maxUses > 0) extra.maxUses = maxUses;
-  if (mode === 'transaction' && !(env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim()) {
+  const lockUrlSet = !!(env.SCHEDULER_LOCK_DATABASE_URL ?? '').trim();
+  if (mode === 'transaction' && !lockUrlSet) {
     warnings.push(
       'DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL: ' +
       'session advisory locks are unsafe through a transaction pooler — ' +
       'scheduler leader election needs a direct/session connection');
   }
-  const ceiling = intIn(env, 'DB_POOL_CEILING', 0, 0, 100000);
-  const replicas = intIn(env, 'DB_REPLICAS', 1, 1, 10000);
-  if (ceiling > 0 && max * replicas > ceiling) {
+  // --- D1 pool budget (see block comment above) ---
+  const replicasRaw = Number((env.DB_REPLICAS ?? '').trim());
+  const replicasAssumed = (env.DB_REPLICAS ?? '').trim() === ''
+    || !Number.isFinite(replicasRaw) || replicasRaw < 1;
+  const replicas = intIn(env, 'DB_REPLICAS', 1, 1, 10000, warnings);
+  const inferredCeiling = mode === 'session' && isSupabaseSessionPoolerUrl(env.DATABASE_URL)
+    ? SUPABASE_SESSION_POOLER_CEILING : 0;
+  // Invalid ceiling (negative/non-numeric) falls back to the
+  // inferred one below; only a usable explicit value (incl. the
+  // deliberate 0 opt-out) counts as explicit.
+  const ceilingRaw = Number((env.DB_POOL_CEILING ?? '').trim());
+  const ceilingExplicit = (env.DB_POOL_CEILING ?? '').trim() !== ''
+    && Number.isFinite(ceilingRaw) && ceilingRaw >= 0;
+  let ceiling = intIn(env, 'DB_POOL_CEILING', 0, 0, 100000, warnings);
+  let ceilingSource: DbPoolBudget['ceilingSource'] = ceiling > 0 ? 'env' : 'none';
+  if (!ceilingExplicit && inferredCeiling > 0) {
+    ceiling = inferredCeiling;
+    ceilingSource = 'supabase-session-pooler';
+  } else if (ceilingExplicit && ceiling === 0 && inferredCeiling > 0) {
     warnings.push(
-      `pool budget exceeded: DB_REPLICAS(${replicas}) x DB_POOL_MAX(${max}) = ${max * replicas} > DB_POOL_CEILING(${ceiling})`);
+      'DB_POOL_CEILING=0 disables the pool budget check, but DATABASE_URL is the ' +
+      `Supabase session pooler (ceiling ${inferredCeiling}) — replicas x DB_POOL_MAX ` +
+      'plus boot/scheduler reserves can exceed it unchecked');
   }
-  return { extra, mode, max, warnings };
+  const schedulerLockReserve = lockUrlSet ? 1 : 0;
+  const reserved = DB_BOOT_RESERVE + schedulerLockReserve;
+  if (ceiling > 0 && replicas * max + reserved > ceiling) {
+    if (!maxExplicit) {
+      // At least 1: even when replicas alone bust the ceiling,
+      // shrink to the minimum footprint and let the exceeded
+      // warning below carry the signal.
+      const fitted = Math.max(1, Math.floor((ceiling - reserved) / replicas));
+      if (fitted < max) {
+        warnings.push(
+          `pool budget: DB_REPLICAS(${replicas}) x default DB_POOL_MAX(${max}) + ` +
+          `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved} > ` +
+          `ceiling(${ceiling}, ${ceilingSource}) — auto-sizing DB_POOL_MAX to ${fitted}; ` +
+          'set DB_POOL_MAX explicitly to override');
+        max = fitted;
+        extra.max = max;
+      }
+    }
+    if (replicas * max + reserved > ceiling) {
+      warnings.push(
+        `pool budget exceeded: DB_REPLICAS(${replicas}) x DB_POOL_MAX(${max}) + ` +
+        `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved} > ` +
+        `ceiling(${ceiling}, ${ceilingSource}) — excess connections will be refused ` +
+        'by the pooler; lower DB_POOL_MAX/DB_REPLICAS or raise the pooler ceiling');
+    }
+  } else if (ceiling === 0 && replicas > 1) {
+    warnings.push(
+      `pool budget unverifiable: DB_REPLICAS(${replicas}) x DB_POOL_MAX(${max}) + ` +
+      `boot/scheduler reserves(${reserved}) = ${replicas * max + reserved}, but no ` +
+      'DB_POOL_CEILING is set and none could be inferred — set DB_POOL_CEILING to ' +
+      'the pooler/server connection ceiling so boot can check it');
+  }
+  const total = replicas * max + reserved;
+  const budget: DbPoolBudget = {
+    replicas,
+    replicasAssumed,
+    ceiling,
+    ceilingSource,
+    bootReserve: DB_BOOT_RESERVE,
+    schedulerLockReserve,
+    total,
+    headroom: ceiling > 0 ? ceiling - total : null,
+  };
+  return { extra, mode, max, budget, warnings };
 }

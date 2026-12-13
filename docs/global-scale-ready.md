@@ -91,7 +91,7 @@ trigger, under separate approval, per the activation checklist.
 
 | Surface | Tuned default now (flags off) | Expansion knob | Flip trigger / metric |
 |---|---|---|---|
-| DB pool | session mode, max 10, 5s checkout, 30s idle, 30s statement timeout (= candidate) | `DB_POOL_MODE=transaction` (PgBouncer), `DB_POOL_MAX`, `DB_POOL_CEILING`+`DB_REPLICAS` boot warning, `DB_POOL_MAX_USES` | pool wait / checkout timeouts at stage load test; replicas x max must stay under pooler ceiling |
+| DB pool | session mode, max 10, 5s checkout, 30s idle, 30s statement timeout (= candidate, 1 replica) | `DB_POOL_MODE=transaction` (PgBouncer), `DB_POOL_MAX`, `DB_POOL_CEILING`+`DB_REPLICAS`, `DB_POOL_MAX_USES` | D1: budget = replicas x max + boot reserve(1) + scheduler-lock reserve(0/1); ceiling inferred 15 on Supabase session pooler, default max auto-sized to fit, boot logs budget/headroom; pool wait / checkout timeouts at stage load test |
 | Scheduler | pooled advisory lock, fail-closed exclusive tasks | `SCHEDULER_LOCK_DATABASE_URL` direct/session conn for leader election under transaction pooling | before PgBouncer transaction mode; boot warns if missing |
 | Global rate limit | 1200/min/IP, 600/min/IP+user; env-raisable only to hard ceilings 12000/6000, prod refuses above-ceiling | `SCALE_RATE_LIMIT_REDIS` shared counting across replicas (same sanitised limits) | >1 replica (per-replica budgets would multiply); CGNAT crowd metrics |
 | Cache | in-process bounded LRU (5000 entries) + single-flight seam; **not yet wired to a caller** — seam only | `SCALE_CACHE_ENABLED` Redis cache-aside | measured hot-read DB load; wire caller-by-caller with invalidation proof |

@@ -23,8 +23,10 @@ rollback ready before every production change.
 - [ ] Managed Postgres + PgBouncer (transaction mode,
       `track_extra_parameters=statement_timeout`) + Redis.
 - [ ] Set env: `DB_POOL_MODE=transaction`, `DB_POOL_MAX` sized
-      so replicas × max ≤ pooler ceiling (`DB_POOL_CEILING`,
-      `DB_REPLICAS` set so boot warns), `SCHEDULER_LOCK_DATABASE_URL`
+      so replicas × max + boot reserve(1) + scheduler-lock
+      reserve(1 when its URL is set) ≤ pooler ceiling
+      (`DB_POOL_CEILING` + `DB_REPLICAS` set; boot logs the budget
+      and warns/auto-sizes a default max — D1), `SCHEDULER_LOCK_DATABASE_URL`
       = direct/session URL, `REDIS_URL`, all `SCALE_*` flags on.
 - [ ] Run migrations on staging (`run-all.sh`), then manually
       `backend/migrations/manual/scale-search-trigram.sql`

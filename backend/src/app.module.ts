@@ -39,6 +39,21 @@ import { resolveDbPoolConfig } from './scale/scale-config';
 // counters are exposed via HostingService, not public /health.)
 const dbPool = resolveDbPoolConfig();
 for (const w of dbPool.warnings) console.warn(`[db-pool] ${w}`);
+// D1: one visible budget line every boot — the check used to be
+// silent unless DB_POOL_CEILING+DB_REPLICAS were both set by hand,
+// so default max=10/replica vs the Supabase session-pooler ceiling
+// of 15 only surfaced as refused connections at the 2nd replica.
+// No URL/secret here, only counts (see scale/scale-config.ts).
+{
+  const b = dbPool.budget;
+  console.log(
+    `[db-pool] budget: replicas(${b.replicas}${b.replicasAssumed ? ' assumed — set DB_REPLICAS if >1' : ''}) ` +
+    `x max(${dbPool.max}) + boot reserve(${b.bootReserve}) + scheduler-lock reserve(${b.schedulerLockReserve}) ` +
+    `= ${b.total}` +
+    (b.ceiling > 0
+      ? ` / ceiling(${b.ceiling}, ${b.ceilingSource}), headroom ${b.headroom}`
+      : ' / ceiling unknown (set DB_POOL_CEILING to enable the check)'));
+}
 /** R56-F2b: identify the running build in /health. Railway injects
  *  RAILWAY_GIT_COMMIT_SHA on GitHub-triggered deploys and always
  *  RAILWAY_DEPLOYMENT_ID (docs.railway.com/variables/reference);
@@ -156,6 +171,10 @@ export class HealthController {
       // Env-tunable via resolveDbPoolConfig (scale/scale-config.ts):
       // DB_POOL_MAX splits the pooler ceiling across replicas,
       // DB_POOL_MODE=transaction is the PgBouncer activation switch.
+      // D1: budget = replicas x max + boot reserve(1) + dedicated
+      // scheduler-lock reserve(0|1); ceiling inferred as 15 for the
+      // Supabase session pooler, default max auto-sized to fit when
+      // DB_REPLICAS pushes it over (boot log line above).
       extra: dbPool.extra,
       // Fix round 6 — DB_LOGGING=true logs every SQL statement (query
       // counting / slow-endpoint diagnosis). Off by default; never on live.

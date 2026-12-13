@@ -39,6 +39,30 @@ import { assertProductionConfig, isProductionLike } from './prod-env';
 // local getters (dayStr, monthOf, dayStart/dayEnd) then read Cairo.
 process.env.TZ = 'Africa/Cairo';
 
+/** D1 pool budget: the three pre-boot passes below each open ONE
+ *  raw pg client outside the TypeORM pool (sequentially, ended
+ *  before NestFactory.create, so peak 1 per process — but it
+ *  overlaps the other replicas' pools during a rolling deploy,
+ *  hence the boot reserve in resolveDbPoolConfig's budget).
+ *  application_name makes that connection identifiable pooler-side
+ *  (pg_stat_activity) instead of an anonymous extra client. */
+function newBootClient(): Client {
+  const config = process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    : {
+        host: process.env.DB_HOST ?? 'localhost',
+        port: Number(process.env.DB_PORT ?? 5432),
+        user: process.env.DB_USER ?? 'diarbnegm',
+        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+        database: process.env.DB_NAME ?? 'diarbnegm',
+      };
+  // Audit-resilience: pg has NO connect timeout by default — a hung
+  // DB endpoint stalled boot before listen (no /health at all).
+  return new Client({
+    ...config, connectionTimeoutMillis: 5000, application_name: 'diarb-negm-boot',
+  });
+}
+
 /** Fix round 10 (duplicate-email race) — MUST run BEFORE
  *  NestFactory.create: TypeORM synchronize creates the UNIQUE index
  *  on users.email at DataSource init, and that creation FAILS (and
@@ -51,18 +75,7 @@ process.env.TZ = 'Africa/Cairo';
  *  yet) is logged and never fails the boot — the seed creates the
  *  table, and there are no duplicates to dedupe on a fresh DB. */
 async function dedupeDuplicateEmails() {
-  const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
-    : {
-        host: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 5432),
-        user: process.env.DB_USER ?? 'diarbnegm',
-        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-        database: process.env.DB_NAME ?? 'diarbnegm',
-      };
-  // Audit-resilience: pg has NO connect timeout by default — a hung
-  // DB endpoint stalled boot before listen (no /health at all).
-  const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
+  const client = newBootClient();
   try {
     await client.connect();
     const r = await client.query(
@@ -104,18 +117,7 @@ async function dedupeDuplicateEmails() {
  *  the UTC-reading caveat for JS-written columns, see API.md). On a
  *  fresh DB there are no tables yet and this is a silent no-op. */
 async function convertLegacyTimestamps() {
-  const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
-    : {
-        host: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 5432),
-        user: process.env.DB_USER ?? 'diarbnegm',
-        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-        database: process.env.DB_NAME ?? 'diarbnegm',
-      };
-  // Audit-resilience: pg has NO connect timeout by default — a hung
-  // DB endpoint stalled boot before listen (no /health at all).
-  const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
+  const client = newBootClient();
   try {
     await client.connect();
     const { rows } = await client.query(
@@ -168,18 +170,7 @@ async function convertLegacyTimestamps() {
  *  The partial unique index itself is unaffected — Postgres treats NULLs
  *  as distinct in unique indexes. */
 async function assertNoDuplicateLiveReceipts() {
-  const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
-    : {
-        host: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 5432),
-        user: process.env.DB_USER ?? 'diarbnegm',
-        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-        database: process.env.DB_NAME ?? 'diarbnegm',
-      };
-  // Audit-resilience: pg has NO connect timeout by default — a hung
-  // DB endpoint stalled boot before listen (no /health at all).
-  const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
+  const client = newBootClient();
   try {
     await client.connect();
     // Audit finance-deep (H2) — legacy norm heal: rows stored before
