@@ -626,8 +626,7 @@ export class UploadsService {
     let body: any = null;
     try { body = JSON.parse(bodyText); } catch { /* handled below */ }
     if (this.bucketConfigOk(body, isPublic)) return;
-    const fetchFn = this.fetchImpl();
-    const put = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+    const put = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       method: 'PUT',
       headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -637,7 +636,7 @@ export class UploadsService {
       }),
     });
     if (put.ok) {
-      const recheck = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+      const recheck = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
         headers: this.storageHeaders(cfg),
       });
       if (recheck.ok) {
@@ -690,7 +689,7 @@ export class UploadsService {
     if (created.status === 409 || isBucketAlreadyExistsBody(createBody)) {
       // M3: the racing creator's config is unverified — check it
       // like any pre-existing bucket before trusting it.
-      const recheck = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+      const recheck = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
         headers: this.storageHeaders(cfg),
       });
       if (!recheck.ok) {
