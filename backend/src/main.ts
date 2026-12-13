@@ -321,13 +321,13 @@ async function bootstrap() {
   const AUTH_SENSITIVE = new Set([
     '/register', '/register-email', '/login', '/login-email',
     '/verify-phone', '/verify-email',
-    '/otp/request', '/otp/verify', '/resend-phone-code', '/resend-code',
+    '/resend-phone-code', '/resend-code',
   ]);
   // تدقيق أمني 2026-12-12 — نهايات إرسال الأكواد (تسجيل/إعادة إرسال)
   // ليها سقف أضيق لكل IP: هي اللي بتولّع بريد وصفوف حسابات، فإغراقها
   // أخطر من محاولات الدخول اللي ليها قفل لكل معرّف أصلًا.
   const CODE_SENDING = new Set([
-    '/register', '/register-email', '/otp/request',
+    '/register', '/register-email',
     '/resend-phone-code', '/resend-code',
   ]);
   const authHits = new Map<string, number[]>();

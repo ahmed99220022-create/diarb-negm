@@ -218,13 +218,13 @@ describe('no test endpoints / code leaks in production-like envs', () => {
   }
   it('phone code returned only in explicit local dev/test', async () => {
     setEnv({ NODE_ENV: 'test' });
-    const r = await authService().requestOtp('01000000001') as Record<string, unknown>;
+    const r = await authService().register({ phone: '01000000001', password: 'TestPass2026!', fullName: 'عميل اختبار تفعيل عام' }) as Record<string, unknown>;
     expect(r.code).toMatch(/^\d{6}$/);
   });
   it.each([...PROD_SCENARIOS, ...NEITHER_SCENARIOS])(
     'phone code withheld: %s', async (_n, env) => {
       setEnv(env);
-      const r = await authService().requestOtp('01000000001') as Record<string, unknown>;
+      const r = await authService().register({ phone: '01000000001', password: 'TestPass2026!', fullName: 'عميل اختبار تفعيل عام' }) as Record<string, unknown>;
       expect(r.code).toBeUndefined();
       expect(r).toMatchObject({ devOnly: false, codeSent: false });
     });

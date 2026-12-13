@@ -64,7 +64,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, hasActiveEmployeeRecord, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -1406,16 +1406,11 @@ export class CommerceService {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
     if (await this.teamMemberHasPerm(user.id, vendorId, viewPerm)) return true;
-    const { permissions, scopeVendorId, customRoleId } = await effectivePermissions(this.ds, user);
-    if (permissions.includes('*')) return true;
-    if (!permissions.includes(viewPerm)) return false;
-    if (scopeVendorId) return scopeVendorId === vendorId;
-    // F16: موظف منصة بلا نطاق يقرأ المنصة كلها إن حمل دورًا مخصّصًا —
-    // انظر unscopedStaffMayReadAll أدناه (نفس قاعدة العدّادات).
-    // F32: الدور هنا هو النشط من effectivePermissions لا العمود الخام —
-    // موظف موقوف يحتفظ بـ customRoleId في الصف لكن دوره مجمّد، فيعود
-    // عميلًا عاديًا يقرأ صفوفه هو فقط.
-    return !!customRoleId;
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.permissions.includes('*')) return true;
+    // Team L (provenance): the view code must come from the explicit
+    // custom-role grant, not the customer/vendor base union.
+    return staffMayAccessVendor(eff, vendorId, viewPerm);
   }
   /** Refund loop (2026-12-08) — موظف مخوّل يلغي طلب/حجز مدفوع:
    *  نفس قاعدة القراءة (F16) لكن بصلاحية الإجراء: صلاحياته الفعلية
@@ -1427,12 +1422,9 @@ export class CommerceService {
     if (!vendorId) return false;
     if (user.role === 'admin') return true;
     if (await this.teamMemberHasPerm(user.id, vendorId, perm)) return true;
-    const { permissions, scopeVendorId, customRoleId } = await effectivePermissions(this.ds, user);
-    if (permissions.includes('*')) return true;
-    if (!permissions.includes(perm)) return false;
-    if (scopeVendorId) return scopeVendorId === vendorId;
-    // F32: الدور النشط فقط — موظف موقوف دوره مجمّد ولو العمود باقٍ.
-    return !!customRoleId;
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.permissions.includes('*')) return true;
+    return staffMayAccessVendor(eff, vendorId, perm);
   }
   /** فكرة 1 (تحقق مالي 2026-12-10): تسوية الاسترداد فعل جانب تاجر
    *  بصلاحية refunds.cash_proof الصريحة — صاحب النشاط أو المالك أو
@@ -1485,20 +1477,16 @@ export class CommerceService {
    *  R35 (D-62): بلا صلاحية القراءة لا يُقرأ شيء، وبلا دور مخصّص يبقى
    *  العميل/التاجر على قاعدة صفوفه هو. ذو النطاق يبقى داخل نطاقه. */
   private async unscopedStaffMayReadAll(user: AuthedUser, viewPerm: string): Promise<boolean> {
-    const { permissions, scopeVendorId, customRoleId } = await effectivePermissions(this.ds, user);
-    if (scopeVendorId) return false;
-    if (!permissions.includes('*') && !permissions.includes(viewPerm)) return false;
-    // F32: الدور النشط فقط — موظف موقوف يحتفظ بالعمود لكن دوره مجمّد.
-    if (customRoleId) return true;
-    // fix-temppass (D1): a matrix-role employee — an ACTIVE Employee
-    // record with NO customRoleId (seed منى is the case) — reads the
-    // platform like a custom-role holder. The Employee-record check is
-    // what separates staff from customers here: the customer base
-    // itself carries orders.view/bookings.view (rbac.ts), so the
-    // customRoleId test alone left matrix employees scoped to their
-    // own (empty) rows while the dashboard showed platform counts.
-    // Suspended/terminated records stay scoped (helper returns false).
-    return hasActiveEmployeeRecord(this.ds, user.id);
+    // Team L (HIGH, staff provenance): role-less active employees used
+    // to read ALL orders/bookings/refunds (customer PII) because the
+    // customer base carries orders.view and an Employee record was
+    // treated as a platform-read grant. Now only an explicit,
+    // unscoped custom-role grant of the view code reads platform-wide
+    // (staffMayReadAll); scoped holders stay in scope, everyone else
+    // reads own/vendor/team rows via the other branches.
+    const eff = await effectivePermissions(this.ds, user);
+    if (eff.permissions.includes('*')) return true;
+    return staffMayReadAll(eff, viewPerm);
   }
   /** R35 (D-62) — vendor ids this caller may read business rows for:
    *  vendors he owns, plus his scope vendor when his effective
@@ -1507,9 +1495,12 @@ export class CommerceService {
   private async readableVendorIds(user: AuthedUser, viewPerm: string): Promise<string[]> {
     const mine = await this.vendors.find({ where: { ownerId: user.id } });
     const ids = mine.map((v) => v.id);
-    const { permissions, scopeVendorId } = await effectivePermissions(this.ds, user);
-    if (scopeVendorId && (permissions.includes('*') || permissions.includes(viewPerm)) && !ids.includes(scopeVendorId)) {
-      ids.push(scopeVendorId);
+    const eff = await effectivePermissions(this.ds, user);
+    // Team L: scope counts only with the view code granted by the
+    // custom role itself (effectivePermissions already nulls a scope
+    // that has no valid custom role behind it).
+    if (eff.scopeVendorId && (eff.permissions.includes('*') || (eff.customRolePermissions ?? []).includes(viewPerm)) && !ids.includes(eff.scopeVendorId)) {
+      ids.push(eff.scopeVendorId);
     }
     // Round-2 audit B-1: vendors the caller serves as an ACTIVE team
     // member with this view permission (vendor-scoped, never platform-wide).

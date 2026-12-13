@@ -62,6 +62,7 @@ later file before an earlier one.
 | 36 | `fresh-schema-convergence.sql` | Fresh-DB convergence (blocker-drift): SQL-created tables aligned to entities (uuid→varchar id columns, named indexes/unique/check now declared in `entities.ts`), synchronize-era auto-named duplicates dropped, full entity baseline (81 tables/189 indexes/5 FKs, IF NOT EXISTS) + SQL-owned conditional uniques/quantity checks + RLS on every table — empty DB → chain → `schema-drift.js` exit 0, production-shaped DB converges to the identical schema; evidence in `evidence/drift-evidence.json` | Blocker-drift (2026-12-13) |
 | 37 | `blocker-verification-document-fileurl.sql` | `verification_documents.fileUrl` varchar(255) → text (DTO allows 2048; lossless, existing rows untouched) + RLS re-assert; empty-DB safe, idempotent | Blocker-documents (2026-12-13) |
 | 38 | `audit-finance-wallet-credit-unique.sql` | Partial unique index: one wallet `refund_credit` per refund request (finance audit #12); fails loudly on pre-existing duplicates | Finance audit fix |
+| 39 | `audit-auth-pending-credential.sql` | `otp_codes.pendingPasswordHash/pendingFullName/pendingPhone/pendingGender` (pre-hijack credential binding; additive nullable, RLS re-assert, empty-DB guarded) | Team L auth deep audit (2026-12-13) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 55 domain CHECKs, all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3

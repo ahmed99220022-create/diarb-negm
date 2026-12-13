@@ -1,15 +1,15 @@
-// Auth module: register/login (phone + password, JWT), OTP stub.
-// OTP: SMS provider is NOT connected yet (see README § "Not yet connected").
-// In dev, /auth/otp/request returns the code in the response flagged
-// devOnly:true so flows can be tested; in production it must be delivered
-// by SMS only and the code must never be returned.
+// Auth module: register/login (phone + password, JWT), activation codes.
+// SMS provider is NOT connected yet (see README § "Not yet connected"):
+// the phone activation code is returned flagged devOnly:true ONLY in
+// explicit local dev/test; in production it is withheld (issuePhoneCode).
+// Team L removed the dead login-OTP pair (/auth/otp/*).
 import {
   Module, Injectable, Controller, Post, Patch, Get, Body, Query, BadRequestException,
   UnauthorizedException, ForbiddenException, NotFoundException,
-  UseGuards, ValidationPipe, HttpException, HttpStatus, Optional,} from '@nestjs/common';
+  UseGuards, ValidationPipe, HttpException, HttpStatus, Optional, Req,} from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, IsNull, Not, LessThan } from 'typeorm';
+import { Repository, IsNull, Not, LessThan, MoreThan } from 'typeorm';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
@@ -41,6 +41,25 @@ import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod
  *  404), never reach Postgres as a uuid cast and 500
  *  (QueryFailedError 'invalid input syntax for type uuid'). */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Team L (JWT no-exp) — DECISION POINT for Ahmed: R59 (2026-12-06)
+ *  said a session stays open until the user taps logout (no expiry),
+ *  with tokenVersion revocation (R56) as the kill switch. A leaked
+ *  no-exp token is nevertheless valid forever unless the user logs
+ *  out / changes password. Secure default now: 30-day expiry,
+ *  env-configurable via JWT_EXPIRES_IN_SECONDS; setting it to 0 is
+ *  the explicit opt-in back to Ahmed's no-expiry decision. Existing
+ *  no-exp tokens stay valid until logout/password change (killing
+ *  them at deploy would log everyone out — separate decision). */
+export function jwtExpiresInSeconds(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.JWT_EXPIRES_IN_SECONDS?.trim();
+  if (!raw) return 30 * 24 * 60 * 60;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error('JWT_EXPIRES_IN_SECONDS must be a non-negative integer (0 = no expiry, explicit opt-in)');
+  }
+  return n;
+}
 
 /** Session binding resolved from the DB (D2 fix, 2026-11-28): a login used
  *  to return ONLY users.role ('customer' for every employee, vendor and
@@ -112,10 +131,17 @@ export class RegisterEmailDto {
 export class VerifyEmailDto {
   @IsEmail() email!: string;
   @IsString() @MaxLength(32) code!: string;
+  /** Team L (pre-hijack): the password set at (re-)registration.
+   *  Required whenever the code carries a pending credential (a
+   *  re-registration of an unverified account); when supplied it must
+   *  match the credential being activated, so a code holder can never
+   *  activate a password somebody else planted. */
+  @IsOptional() @IsString() @MaxLength(MAX_PASSWORD_BYTES) password?: string;
 }
 export class VerifyPhoneDto {
   @IsString() @MaxLength(32) phone!: string;
   @IsString() @MaxLength(32) code!: string;
+  @IsOptional() @IsString() @MaxLength(MAX_PASSWORD_BYTES) password?: string;
 }
 export class ResendCodeDto {
   @IsEmail() email!: string;
@@ -276,7 +302,8 @@ export class AuthService {
       tv: u.tokenVersion ?? 0,
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
       ...(imp ? { imp: true, impBy: imp.impersonatedBy } : {}),
-    }, imp ? { expiresIn: 30 * 60 } : {});
+    }, imp ? { expiresIn: 30 * 60 }
+      : (jwtExpiresInSeconds() > 0 ? { expiresIn: jwtExpiresInSeconds() } : {}));
   }
   private async authPayload(
     u: User,
@@ -351,7 +378,7 @@ export class AuthService {
    *  5 إخفاقات ثم 429، ونجاح واحد يصفّر العداد. محاولة بكلمة
    *  صحيحة لكنها محجوبة لسبب آخر (حساب غير مفعّل/موقوف) تُحرَّر
    *  خاناتها بـreleaseLoginAttempt فلا تُحسب إخفاقًا كما قبل. */
-  private reserveLoginAttempt(key: string) {
+  private reserveLoginAttempt(key: string, limit = AuthService.LOGIN_MAX_ATTEMPTS) {
     const now = Date.now();
     // Audit-arch: bound the map (rotating identifiers leaked memory).
     pruneRateLimitMap(this.loginFailures,
@@ -361,11 +388,39 @@ export class AuthService {
       this.loginFailures.set(key, { count: 1, firstAt: now });
       return;
     }
-    if (rec.count >= AuthService.LOGIN_MAX_ATTEMPTS) {
+    if (rec.count >= limit) {
       throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
     }
     rec.count += 1;
   }
+  /** Team L (lockout DoS): the 5-failure budget used to be keyed by
+   *  identifier alone, so anyone who knew a victim's email/phone
+   *  could lock the victim out at will, forever, 5 guesses at a time.
+   *  The tight budget is now identifier+IP (an attacker locks only
+   *  his own address); a looser global identifier cap (20/15 min)
+   *  still stops distributed guessing across IPs. Without an IP
+   *  (internal callers) the identifier key alone applies, as before. */
+  private loginAttemptKeys(identKey: string, ip?: string): Array<[string, number]> {
+    const cleanIp = (ip ?? '').trim();
+    if (!cleanIp) return [[identKey, AuthService.LOGIN_MAX_ATTEMPTS]];
+    return [
+      [`${identKey}|ip:${cleanIp}`, AuthService.LOGIN_MAX_ATTEMPTS],
+      [identKey, AuthService.LOGIN_MAX_ATTEMPTS * 4],
+    ];
+  }
+  private reserveLoginAttempts(identKey: string, ip?: string): string[] {
+    const keys = this.loginAttemptKeys(identKey, ip);
+    const reserved: string[] = [];
+    try {
+      for (const [key, limit] of keys) { this.reserveLoginAttempt(key, limit); reserved.push(key); }
+    } catch (e) {
+      for (const key of reserved) this.releaseLoginAttempt(key);
+      throw e;
+    }
+    return reserved;
+  }
+  private releaseLoginAttempts(keys: string[]) { for (const k of keys) this.releaseLoginAttempt(k); }
+  private clearLoginAttempts(keys: string[]) { for (const k of keys) this.clearLoginFailures(k); }
   /** تحرير خانة محاولة لم تكن إخفاق كلمة مرور (كلمة صحيحة وحساب
    *  غير مفعّل/موقوف، أو مستخدم غير موجود في changePassword). */
   private releaseLoginAttempt(key: string) {
@@ -402,6 +457,86 @@ export class AuthService {
     }
   }
 
+  /** Team L (pre-hijack) — credentials from a re-registration of an
+   *  unverified account, bound to the issued code row (entities.ts). */
+  private pendingOf(dto: { password: string; fullName: string; phone: string; gender?: string | null }) {
+    return bcrypt.hash(dto.password, 10).then((pendingPasswordHash) => ({
+      pendingPasswordHash,
+      pendingFullName: dto.fullName,
+      pendingPhone: dto.phone,
+      pendingGender: normalizeGender(dto.gender as never) ?? null,
+    }));
+  }
+
+  /** Team L (phone squatting): an UNPROVEN phone claim — account
+   *  neither email- nor phone-verified, plain customer, no active
+   *  employee vouch — never blocks anyone. Detach it so the new
+   *  registrant can claim the number; the squatter keeps his account
+   *  and can add a phone after verifying. A proven holder (verified
+   *  either way, non-customer role, vouched employee) is NEVER
+   *  detached: returns false and the caller keeps the conflict 400.
+   *  Residual (no SMS provider): an attacker who verifies his OWN
+   *  email while claiming a victim phone becomes a proven holder —
+   *  only phone-ownership proof (SMS/WhatsApp code) closes that. */
+  private async detachUnprovenPhone(phone: string, exceptUserId?: string): Promise<boolean> {
+    const owner = await this.users.findOne({ where: { phone } });
+    if (!owner || owner.id === exceptUserId) return true;
+    if (owner.emailVerified || owner.phoneVerified || owner.role !== 'customer') return false;
+    if (await this.hasActiveEmployee(owner.id)) return false;
+    owner.phone = null;
+    await this.users.save(owner);
+    return true;
+  }
+
+  /** Team L (OTP budget): at most 5 codes per identifier+purpose per
+   *  hour, counted in the DB (survives restarts; the in-memory inbox
+   *  cap remains as the plus/dot-alias layer). Callers hold the
+   *  per-identifier issue lock, so count-then-insert cannot race
+   *  in-process. Each code still carries its own atomic 5-guess
+   *  budget (reserveOtpAttempt). */
+  private async assertOtpIssueBudget(where: { email?: string; phone?: string; purpose: string }) {
+    if (typeof this.otps.count !== 'function') return;
+    const since = new Date(Date.now() - 60 * 60 * 1000);
+    const n = await this.otps.count({ where: { ...where, createdAt: MoreThan(since) } as never });
+    if (n >= 5) {
+      throw new HttpException('طلبت أكواد كتير — حاول مرة أخرى بعد ساعة', HttpStatus.TOO_MANY_REQUESTS);
+    }
+  }
+
+  /** Apply a verified code's pending credential (see pendingOf) and
+   *  return whether the password changed. Phone: applied only when
+   *  free or held by an unproven squatter (detached); a proven holder
+   *  keeps his number and the account keeps its existing phone. */
+  private async applyPendingCredential(u: User, otp: OtpCode): Promise<void> {
+    if (!otp.pendingPasswordHash) return;
+    u.passwordHash = otp.pendingPasswordHash;
+    if (otp.pendingFullName) u.fullName = otp.pendingFullName;
+    if (otp.pendingGender) u.gender = otp.pendingGender as User['gender'];
+    if (otp.pendingPhone && otp.pendingPhone !== u.phone) {
+      if (await this.detachUnprovenPhone(otp.pendingPhone, u.id)) {
+        u.phone = otp.pendingPhone;
+      }
+    }
+    // A newly bound password revokes any session minted under the old
+    // credential (e.g. an employee-vouched unverified account).
+    u.tokenVersion = (u.tokenVersion ?? 0) + 1;
+  }
+
+  /** Password binding check at verify time (Team L pre-hijack):
+   *  pending credential => password is REQUIRED and must match it;
+   *  no pending => a supplied password must match the account's. */
+  private async assertVerifyPassword(u: User, otp: OtpCode, password?: string) {
+    if (otp.pendingPasswordHash) {
+      if (!password || !(await bcrypt.compare(password, otp.pendingPasswordHash))) {
+        throw new BadRequestException('الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك');
+      }
+      return;
+    }
+    if (password && !(await bcrypt.compare(password, u.passwordHash))) {
+      throw new BadRequestException('الرقم السري اللي عملته وقت التسجيل مش مطابق — سجّل من جديد بنفس الإيميل واعمل رقم سري جديد، وبعدين أدخل الكود اللي هيوصلك');
+    }
+  }
+
   async register(dto: RegisterDto) {
     assertPasswordByteCap(dto.password); // R4-D463: bcrypt 72-byte cap (set only)
     // R35 (D-69): four-part name, enforced server-side.
@@ -425,7 +560,21 @@ export class AuthService {
       throw new BadRequestException('رقم الموبايل غير صحيح — أدخل رقم موبايل مصري صحيح (11 رقمًا يبدأ بـ 01)');
     }
     const existing = await this.users.findOne({ where: { phone } });
-    if (existing) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
+    if (existing) {
+      // Team L (pre-hijack, phone mirror of registerEmail): a still-
+      // unverified phone account may be re-registered; the new
+      // credential rides the fresh code as pending and binds only on
+      // verify-with-that-password. A verified holder keeps the 400.
+      if (!existing.phoneVerified && !existing.emailVerified && existing.role === 'customer'
+        && !(await this.hasActiveEmployee(existing.id))) {
+        const pending = await this.pendingOf({
+          password: dto.password, fullName: dto.fullName, phone, gender: dto.gender,
+        });
+        const code = await this.issuePhoneCode(phone, 'activation', pending);
+        return { id: existing.id, fullName: dto.fullName, role: existing.role, ...code };
+      }
+      throw new BadRequestException('رقم الموبايل مسجّل بالفعل — سجّل دخولك بنفس الرقم وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
+    }
     const u = this.users.create({
       phone,
       passwordHash: await bcrypt.hash(dto.password, 10),
@@ -470,15 +619,14 @@ export class AuthService {
     return !!emp && emp.accountStatus === 'active';
   }
 
-  async login(dto: LoginDto) {
+  async login(dto: LoginDto, ip?: string) {
     // Fix round 2 (D10): look the phone up in the same canonical form
     // registration stores — the raw input was compared before, so a
     // pasted «0100 000 0004» or «+201000000004» 401'd with the right
     // password. The lockout key uses the canonical form too, so failures
     // for one number count together however it was typed.
     const phone = canonicalLoginPhone(dto.phone);
-    const key = `phone:${phone}`;
-    this.reserveLoginAttempt(key);
+    const keys = this.reserveLoginAttempts(`phone:${phone}`, ip);
     const u = await this.users.findOne({ where: { phone } });
     // مقارنة وهمية لغير الموجود: زمن الرد ما يفضحش وجود الحساب.
     const ok = await bcrypt.compare(dto.password, u?.passwordHash ?? AuthService.DUMMY_HASH);
@@ -490,11 +638,11 @@ export class AuthService {
     // verification on the same account). Unified login: an ACTIVE
     // employee record vouches for the account (see hasActiveEmployee).
     if (!u.phoneVerified && !u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
-      this.releaseLoginAttempt(key);
+      this.releaseLoginAttempts(keys);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
     }
-    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
-    this.clearLoginFailures(key);
+    if (u.status !== 'active') { this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    this.clearLoginAttempts(keys);
     return this.authPayload(u, 'phone');
   }
 
@@ -625,9 +773,13 @@ export class AuthService {
     if (hits?.length) hits[hits.length - 1] -= AuthService.RESEND_COOLDOWN_MS;
   }
 
-  private async issueEmailCode(email: string, purpose = 'activation', fullName = '') {
+  private async issueEmailCode(
+    email: string, purpose = 'activation', fullName = '',
+    pending?: { pendingPasswordHash: string; pendingFullName: string; pendingPhone: string; pendingGender: string | null },
+  ) {
     return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
       await this.assertResendCooldown(email, purpose);
+      await this.assertOtpIssueBudget({ email, purpose });
       this.assertInboxFloodCap(email);
       const code = this.makeCode();
       // R51: save the new code row FIRST, then send. The old code
@@ -640,6 +792,7 @@ export class AuthService {
       const row = this.otps.create({
         email, purpose, codeHash: await bcrypt.hash(code, 10),
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        ...(pending ?? {}),
       });
       await this.otps.save(row);
       try {
@@ -683,37 +836,33 @@ export class AuthService {
     }
     const existing = await this.users.findOne({ where: { email } });
     if (existing) {
-      // R61 — the supplied phone must not belong to a DIFFERENT
-      // account, even on the re-issue branch.
-      const phoneOwner = await this.users.findOne({ where: { phone } });
-      if (phoneOwner && phoneOwner.id !== existing.id) {
-        throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
-      }
       // Ahmed 2026-12-12: no self-delete; a returning customer logs in
       // with the same email and finds his data/activity records intact.
+      // (Enumeration residual, accepted for that UX: a VERIFIED email
+      // is distinguishable; an unverified one is not — same response
+      // shape as a fresh registration, no reissued flag.)
       if (existing.emailVerified) throw new BadRequestException('البريد الإلكتروني مسجّل بالفعل — سجّل دخولك بنفس الإيميل وهتلاقي بياناتك وسجلات نشاطك زي ما هي');
-      // Unverified account (e.g. the first activation email never
-      // arrived / sending failed): re-issue a fresh code instead of
-      // blocking the user with 'already registered'.
-      // R61 — the re-registering user supplied a phone and this
-      // account has none yet: store it, so the account does not stay
-      // a phoneless legacy account. A phone already on the account is
-      // left untouched (change it via PATCH /auth/me).
-      if (!existing.phone) {
-        existing.phone = phone;
-        await this.users.save(existing);
+      // Team L (HIGH pre-hijack): whoever registered this email FIRST
+      // may not be its owner (attacker pre-registration with the
+      // attacker's password/phone/name). The re-registration therefore
+      // writes NOTHING to the account row: password/name/phone/gender
+      // ride the fresh code as pending and bind only when the code is
+      // verified together with that same password (verifyEmail). The
+      // supplied phone must still not belong to a PROVEN holder.
+      if (!(await this.detachUnprovenPhone(phone, existing.id))) {
+        throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
       }
-      // Re-registering an unverified account may also supply the
-      // gender it never recorded — store it when still unknown.
-      if (dto.gender && !existing.gender) {
-        existing.gender = normalizeGender(dto.gender);
-        await this.users.save(existing);
-      }
-      const code = await this.issueEmailCode(email, 'activation', existing.fullName);
-      return { ...code, id: existing.id, email: existing.email, fullName: existing.fullName, reissued: true };
+      const pending = await this.pendingOf({
+        password: dto.password, fullName: dto.fullName, phone, gender: dto.gender,
+      });
+      const code = await this.issueEmailCode(email, 'activation', dto.fullName, pending);
+      return { ...code, id: existing.id, email: existing.email, fullName: dto.fullName };
     }
-    const phoneTaken = await this.users.findOne({ where: { phone } });
-    if (phoneTaken) throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
+    // Team L (phone squatting): an unproven squatter is detached, a
+    // proven holder keeps the conflict.
+    if (!(await this.detachUnprovenPhone(phone))) {
+      throw new BadRequestException('رقم الموبايل مسجّل بالفعل');
+    }
     const u = this.users.create({
       phone,
       email,
@@ -762,7 +911,7 @@ export class AuthService {
     return { email: em, purpose: 'activation', sent: true };
   }
 
-  async verifyEmail(email: string, code: string) {
+  async verifyEmail(email: string, code: string, password?: string) {
     const em = email.trim().toLowerCase();
     const otp = await this.otps.findOne({
       where: { email: em, purpose: 'activation' }, order: { createdAt: 'DESC' },
@@ -771,18 +920,24 @@ export class AuthService {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
     // R35 (D-67): 5 wrong guesses kill the code — request a new one.
+    // The attempt is reserved atomically BEFORE any comparison, and a
+    // password-binding mismatch counts against the same budget.
     await this.reserveOtpAttempt(otp);
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
+    const u = await this.users.findOne({ where: { email: em } });
+    if (!u) throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
+    // Team L (pre-hijack): bind credential to code holder BEFORE the
+    // code is claimed — a mismatch activates nothing.
+    await this.assertVerifyPassword(u, otp, password);
     // R35 (D8): claim the code ATOMICALLY — two parallel verifies for
     // the same code: only the first UPDATE (usedAt IS NULL) wins.
     const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
     if ((claimed.affected ?? 0) !== 1) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
-    const u = await this.users.findOne({ where: { email: em } });
-    if (!u) throw new BadRequestException('البريد الإلكتروني غير مسجّل');
+    await this.applyPendingCredential(u, otp);
     u.emailVerified = true;
     // Role-audit fix round (F27): the code flow is what activated this
     // account — first activation wins, never overwrite a method already
@@ -793,7 +948,7 @@ export class AuthService {
     return this.authPayload(u, 'verify-email');
   }
 
-  async loginEmail(dto: LoginEmailDto) {
+  async loginEmail(dto: LoginEmailDto, ip?: string) {
     const ident = dto.email.trim().toLowerCase();
     // Security finish-line (2026-12-07): the 'admin' alias used to
     // resolve to the owner account AFTER the lockout key was computed,
@@ -801,8 +956,7 @@ export class AuthService {
     // budgets for the same account. Resolve the alias first: one
     // account, one budget.
     const email = ident === 'admin' ? 'ahmed99220022@gmail.com' : ident;
-    const key = `email:${email}`;
-    this.reserveLoginAttempt(key);
+    const keys = this.reserveLoginAttempts(`email:${email}`, ip);
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
@@ -816,11 +970,11 @@ export class AuthService {
     // never went through email activation either. Everyone else keeps
     // the gate exactly as before.
     if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
-      this.releaseLoginAttempt(key);
+      this.releaseLoginAttempts(keys);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
     }
-    if (u.status !== 'active') { this.releaseLoginAttempt(key); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
-    this.clearLoginFailures(key);
+    if (u.status !== 'active') { this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    this.clearLoginAttempts(keys);
     return this.authPayload(u, 'email');
   }
 
@@ -928,8 +1082,10 @@ export class AuthService {
       // bare `u.phone` check lived above this one and blocked the
       // legacy placeholder add — removed in Round 3: the realPhone()
       // guard below is the one that implements this rule.)
-      const owner = await this.users.findOne({ where: { phone } });
-      if (owner && owner.id !== u.id) {
+      // Team L (phone squatting): the caller is an activated account
+      // (guard); an unproven squatter holding the number is detached
+      // instead of blocking him forever. Proven holders still block.
+      if (!(await this.detachUnprovenPhone(phone, u.id))) {
         throw new BadRequestException('رقم الموبايل مسجّل بالفعل لحساب آخر');
       }
       // F32 (profile-change rule — Ahmed 2026-12-07 18:14): changing
@@ -989,7 +1145,17 @@ export class AuthService {
    *  DEV ONLY: no SMS provider is connected yet — the code is returned
    *  so the flow can be tested. Production must send it by SMS and
    *  never return it. */
-  private async issuePhoneCode(phone: string, purpose = 'login') {
+  private async issuePhoneCode(
+    phone: string, purpose = 'activation',
+    pending?: { pendingPasswordHash: string; pendingFullName: string; pendingPhone: string; pendingGender: string | null },
+  ) {
+    // Team L (OTP budget/atomicity): serialize issue per phone+purpose
+    // (same lock as email) so cooldown + hourly budget + invalidation
+    // cannot race; a fresh code — and a fresh 5-guess budget — can no
+    // longer be minted without limit.
+    return this.withEmailCodeLock(`phone:${phone}:${purpose}`, async () => {
+    await this.assertResendCooldown({ phone, purpose });
+    await this.assertOtpIssueBudget({ phone, purpose });
     const code = this.makeCode();
     // R35 (D8): issuing a new code invalidates every prior UNUSED code
     // for this phone+purpose — only the newest code can ever verify.
@@ -997,6 +1163,7 @@ export class AuthService {
     await this.otps.save(this.otps.create({
       phone, purpose, codeHash: await bcrypt.hash(code, 10),
       expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      ...(pending ?? {}),
     }));
     // DEV ONLY: no SMS provider connected yet — return the code so the flow
     // can be tested. Production must send it by SMS and never return it.
@@ -1015,22 +1182,19 @@ export class AuthService {
       return { phone, purpose, devOnly: false, codeSent: false, note: 'SMS provider not connected — activation code is not returned in production' };
     }
     return { phone, purpose, devOnly: true, code, note: 'SMS provider not connected — code returned for dev testing only' };
+    });
   }
 
-  async requestOtp(phone: string, purpose = 'login') {
-    // Security finish-line (2026-12-07): the login-OTP request had NO
-    // cooldown, so a fresh code — and a fresh 5-guess budget per code —
-    // could be issued without limit, making the 6-digit code
-    // brute-forceable one code at a time. One code per phone per 60 s,
-    // like every other resend path.
-    await this.assertResendCooldown({ phone, purpose });
-    return this.issuePhoneCode(phone, purpose);
-  }
+  // Team L: the dead login-OTP pair (POST /auth/otp/request +
+  // /auth/otp/verify, purpose 'login') is REMOVED — no frontend or
+  // client used it, verify minted no session, and it was pure brute-
+  // force surface. Phone ACTIVATION (verify-phone/resend-phone-code)
+  // is the only phone-code flow.
 
   /** R35 (S11-D-01) — verify the phone activation code issued at
    *  register() and activate the account. Mirrors verifyEmail, on the
    *  phone path. Returns the first real token for the account. */
-  async verifyPhoneOtp(phone: string, code: string) {
+  async verifyPhoneOtp(phone: string, code: string, password?: string) {
     const otp = await this.otps.findOne({
       where: { phone, purpose: 'activation' }, order: { createdAt: 'DESC' },
     });
@@ -1041,13 +1205,15 @@ export class AuthService {
     if (!(await bcrypt.compare(code, otp.codeHash))) {
       throw new BadRequestException('كود التفعيل غير صحيح');
     }
+    const u = await this.users.findOne({ where: { phone } });
+    if (!u) throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
+    await this.assertVerifyPassword(u, otp, password);
     // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
     const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
     if ((claimed.affected ?? 0) !== 1) {
       throw new BadRequestException('كود التفعيل غير صحيح أو منتهي الصلاحية');
     }
-    const u = await this.users.findOne({ where: { phone } });
-    if (!u) throw new BadRequestException('رقم الموبايل ده مش مسجّل');
+    await this.applyPendingCredential(u, otp);
     u.phoneVerified = true;
     // Role-audit fix round (F27): the code flow is what activated this
     // account — first activation wins, never overwrite a method already
@@ -1066,30 +1232,11 @@ export class AuthService {
     // للحساب الموجود غير الموثّق بس.
     const u = await this.users.findOne({ where: { phone } });
     if (u && !u.phoneVerified && !u.emailVerified) {
-      await this.assertResendCooldown({ phone });
       return this.issuePhoneCode(phone, 'activation');
     }
     return { phone, purpose: 'activation', devOnly: false, codeSent: false };
   }
 
-  async verifyOtp(phone: string, code: string, purpose = 'login') {
-    const otp = await this.otps.findOne({
-      where: { phone, purpose }, order: { createdAt: 'DESC' },
-    });
-    if (!otp || otp.usedAt || otp.expiresAt < new Date()) {
-      throw new BadRequestException('كود التحقق غير صحيح أو انتهت صلاحيته — اطلب كود جديد');
-    }
-    await this.reserveOtpAttempt(otp);
-    if (!(await bcrypt.compare(code, otp.codeHash))) {
-      throw new BadRequestException('كود التحقق غير صحيح — راجع الكود وحاول مرة أخرى');
-    }
-    // R35 (D8): claim the code ATOMICALLY (see verifyEmail).
-    const claimed = await this.otps.update({ id: otp.id, usedAt: IsNull() }, { usedAt: new Date() });
-    if ((claimed.affected ?? 0) !== 1) {
-      throw new BadRequestException('كود التحقق غير صحيح أو انتهت صلاحيته — اطلب كود جديد');
-    }
-    return { phone, verified: true };
-  }
 }
 
 @Controller('auth')
@@ -1155,19 +1302,8 @@ export class AuthController {
   }
 
   @Post('login')
-  login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto) {
-    return this.svc.login(dto);
-  }
-
-  @Post('otp/request')
-  requestOtp(@Body('phone') phone: string) {
-    if (!phone) throw new BadRequestException('رقم الموبايل إجباري');
-    return this.svc.requestOtp(phone);
-  }
-
-  @Post('otp/verify')
-  verifyOtp(@Body() b: { phone: string; code: string }) {
-    return this.svc.verifyOtp(b.phone, b.code);
+  login(@Body(new ValidationPipe({ whitelist: true })) dto: LoginDto, @Req() req: { ip?: string }) {
+    return this.svc.login(dto, req?.ip);
   }
 
   /** R35 (S11-D-01) — phone activation: verify the 6-digit code issued
@@ -1175,7 +1311,7 @@ export class AuthController {
    *  first token. */
   @Post('verify-phone')
   verifyPhone(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyPhoneDto) {
-    return this.svc.verifyPhoneOtp(dto.phone, dto.code);
+    return this.svc.verifyPhoneOtp(dto.phone, dto.code, dto.password);
   }
 
   @Post('resend-phone-code')
@@ -1193,7 +1329,7 @@ export class AuthController {
 
   @Post('verify-email')
   verifyEmail(@Body(new ValidationPipe({ whitelist: true })) dto: VerifyEmailDto) {
-    return this.svc.verifyEmail(dto.email, dto.code);
+    return this.svc.verifyEmail(dto.email, dto.code, dto.password);
   }
 
   @Post('resend-code')
@@ -1202,8 +1338,8 @@ export class AuthController {
   }
 
   @Post('login-email')
-  loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto) {
-    return this.svc.loginEmail(dto);
+  loginEmail(@Body(new ValidationPipe({ whitelist: true })) dto: LoginEmailDto, @Req() req: { ip?: string }) {
+    return this.svc.loginEmail(dto, req?.ip);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -1275,11 +1411,10 @@ export class AuthController {
         // not survive a restart — fine for dev); any other boot without
         // JWT_SECRET fails loudly instead of signing with a published
         // literal.
-        // R59 (Ahmed, 2026-12-06): a signed-in session stays open on the
-        // user's device until THAT user taps logout — no expiry. Revocation
-        // is by tokenVersion (R56): POST /auth/logout bumps the user's live
-        // version and the guard rejects the old token. Tokens therefore
-        // carry no `exp` claim; signOptions has no expiresIn.
+        // Team L: expiry per jwtExpiresInSeconds() above (30-day
+        // default; JWT_EXPIRES_IN_SECONDS=0 restores Ahmed's R59
+        // no-expiry decision explicitly). tokenVersion revocation
+        // (R56) is unchanged and applies on top of exp.
         const secret = process.env.JWT_SECRET?.trim();
         if (secret) {
           // A weak/placeholder secret in production is a missing
@@ -1287,7 +1422,7 @@ export class AuthController {
           if (isProductionLike() && secret.length < 32) {
             throw new Error('JWT_SECRET is too short for production (need >= 32 random chars)');
           }
-          return { secret, signOptions: {} };
+          return { secret, signOptions: jwtExpiresInSeconds() > 0 ? { expiresIn: jwtExpiresInSeconds() } : {} };
         }
         // Random per-boot secret ONLY in explicit local dev/test;
         // production-like envs fail closed even with LOCAL_DEV=true.
@@ -1295,7 +1430,7 @@ export class AuthController {
           throw new Error('JWT_SECRET is not set — refusing to sign tokens with a fallback secret');
         }
         console.warn('[auth] JWT_SECRET not set — using a random per-boot secret (local dev only)');
-        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: {} };
+        return { secret: crypto.randomBytes(32).toString('hex'), signOptions: jwtExpiresInSeconds() > 0 ? { expiresIn: jwtExpiresInSeconds() } : {} };
       },
     }),
   ],

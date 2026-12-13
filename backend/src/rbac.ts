@@ -26,6 +26,12 @@ import type { AuthedUser } from './common';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Base role rows (mirrors backup-math BASE_ROLE_NAMES). */
+export const BASE_ROLE_NAMES: readonly string[] = ['admin', 'customer', 'vendor', 'courier'];
+export function isBaseRoleName(name: string | null | undefined): boolean {
+  return !!name && BASE_ROLE_NAMES.includes(name.trim().toLowerCase());
+}
+
 export const PERMISSIONS_KEY = 'permissions';
 export const RequirePermissions = (...perms: string[]) =>
   SetMetadata(PERMISSIONS_KEY, perms);
@@ -217,20 +223,20 @@ export async function effectivePermissions(
   // R4-D440: EntityManager مقبول — كل الاستعلامات getRepository،
   // فيعمل الفحص على اتصال معاملة قائمة بدل احتجاز اتصال ثانٍ.
   ds: DataSource | EntityManager, user: AuthedUser,
-): Promise<{ permissions: string[]; scopeVendorId: string | null; customRoleId: string | null }> {
+): Promise<{ permissions: string[]; scopeVendorId: string | null; customRoleId: string | null; customRolePermissions: string[] }> {
   // The DB user is the single source of truth — the JWT only identifies the
   // user (id). The role MUST come from the DB: a token issued before Ahmed
   // approved a merchant (role customer) would otherwise keep resolving to
   // customer permissions forever, and the merchant could never add products
   // until he logged in again (found by E2E 2026-11-27).
   const dbUser = await ds.getRepository(User).findOne({ where: { id: user.id } });
-  if (!dbUser) return { permissions: [], scopeVendorId: null, customRoleId: null };
+  if (!dbUser) return { permissions: [], scopeVendorId: null, customRoleId: null, customRolePermissions: [] };
   // R35 (D-68): a suspended (or otherwise non-active) account holds NO
   // permissions — the guard already rejects the request, but the
   // permission list itself must never grant anything to a suspended
   // user either (defence in depth; the frontend hides on this list).
-  if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null, customRoleId: null };
-  if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null, customRoleId: null };
+  if (dbUser.status !== 'active') return { permissions: [], scopeVendorId: null, customRoleId: null, customRolePermissions: [] };
+  if (dbUser.role === 'admin') return { permissions: ['*'], scopeVendorId: null, customRoleId: null, customRolePermissions: ['*'] };
   // جولة إصلاح تدقيق الأدوار (فجوة الإيقاف المؤقت): موظف موقوف أو
   // منتهٍ يحتفظ بـ customRoleId في صف المستخدم، لكن صلاحيات الدور
   // يجب ألا تسري وهو غير نشط. الإيقاف مؤقت بطبيعته فلا يُمسح الدور
@@ -240,7 +246,13 @@ export async function effectivePermissions(
   const empRow = await ds.getRepository(Employee).findOne({ where: { userId: user.id } });
   const staffInactive = !!empRow && empRow.accountStatus !== 'active';
   const customRoleId = staffInactive ? null : dbUser.customRoleId ?? null;
-  const scopeVendorId = staffInactive ? null : dbUser.scopeVendorId ?? null;
+  // Team L (staff provenance): scopeVendorId is meaningful ONLY as the
+  // scope of an explicit custom-role grant. A stale scope on a plain
+  // customer (role revoked / never assigned) must grant nothing — the
+  // customer base itself carries orders.view, so scope alone used to
+  // open that vendor's orders/PII. Refined below once the role row is
+  // resolved (a base-role row is not a custom grant either).
+  let scopeVendorId = (!staffInactive && customRoleId) ? dbUser.scopeVendorId ?? null : null;
   // Held capacities, from the records themselves — never from the role column
   // alone. An APPROVED record always counts (that is the D1 fix: a
   // courier-role user who owns an approved business keeps the vendor
@@ -288,7 +300,15 @@ export async function effectivePermissions(
         where: heldRoles.map((name) => ({ name })),
       })
     : [];
-  for (const r of roleRows) for (const p of r.permissions ?? []) perms.add(p);
+  // Team L (base-role least privilege): DB base-role rows are unioned
+  // into EVERY holder of the capacity, so an admin-only code written
+  // on the customer/vendor/courier row would reach everyone. Such
+  // codes are stripped at read time (and refused at write time in
+  // AdminService); they are grantable only via an explicit custom role.
+  for (const r of roleRows) for (const p of r.permissions ?? []) {
+    if (p === '*' || p.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(p)) continue;
+    perms.add(p);
+  }
   if (customRoleId) {
     let r = await ds.getRepository(RoleEntity).findOne({ where: { id: customRoleId } });
     if (!r) {
@@ -297,24 +317,40 @@ export async function effectivePermissions(
       // whatever the caller sent). Resolve by name before giving up.
       r = await ds.getRepository(RoleEntity).findOne({ where: { name: customRoleId } });
     }
-    // The custom role's permissions, plus the earned vendor/courier
-    // bases above — never the customer base (see the note above).
+    // Team L (staff provenance): a customRoleId resolving to a BASE
+    // role row (admin/customer/vendor/courier) is not a staff grant —
+    // the seeded admin row carries '*', so assigning it as a custom
+    // role used to hand out owner powers. It resolves to NO custom
+    // role (and no scope); the holder keeps only earned capacities.
+    // '*' inside any custom role row is likewise never honoured: the
+    // wildcard is the owner identity, not a grantable code.
+    if (!r || isBaseRoleName(r.name)) {
+      return {
+        permissions: [...perms].sort(),
+        scopeVendorId: null,
+        customRoleId: null,
+        customRolePermissions: [],
+      };
+    }
+    const customRolePermissions = [...new Set((r.permissions ?? []).filter((p) => p !== '*'))].sort();
+    for (const p of customRolePermissions) perms.add(p);
     // F32: the returned customRoleId is the ACTIVE one (null while the
     // employee record is suspended/terminated) — the single source of
     // truth for the staff gates in commerce/admin, which must never
     // read the raw column (a suspended employee keeps the column value
     // but must lose the staff powers until re-activation).
-    if (r) for (const p of r.permissions ?? []) perms.add(p);
     return {
       permissions: [...perms].sort(),
       scopeVendorId,
       customRoleId,
+      customRolePermissions,
     };
   }
   return {
     permissions: [...perms].sort(),
-    scopeVendorId,
+    scopeVendorId: null,
     customRoleId,
+    customRolePermissions: [],
   };
 }
 
@@ -338,6 +374,38 @@ const ADMIN_ONLY_PERMISSIONS: ReadonlySet<string> = new Set(
  *  والمندوب الأساسيتين، ناقص أي admin-only. المنح بيتحقق منه عند
  *  الكتابة (دعوة/تعديل فريق) فالصلاحية المحجوبة ما تتخزنش أصلًا،
  *  وحارس teamGrantsAll يفضل خط الدفاع التاني وقت القراءة. */
+/** Team L (staff provenance) — platform-wide staff read: ONLY an
+ *  explicit custom-role grant of the view code, unscoped. An active
+ *  Employee record alone grants nothing (the customer base carries
+ *  orders.view/bookings.view for OWN rows; treating role-less staff
+ *  as platform readers exposed every order + customer PII). */
+export function staffMayReadAll(
+  eff: { scopeVendorId: string | null; customRoleId: string | null; customRolePermissions?: string[] },
+  viewPerm: string,
+): boolean {
+  if (eff.scopeVendorId || !eff.customRoleId) return false;
+  return (eff.customRolePermissions ?? []).includes(viewPerm);
+}
+
+/** Team L — scoped staff access to one vendor: the permission must
+ *  come from the custom role itself (not the customer/vendor base
+ *  union) and the scope must match; unscoped custom-role holders of
+ *  the code may act platform-wide (explicit grant). */
+export function staffMayAccessVendor(
+  eff: { scopeVendorId: string | null; customRoleId: string | null; customRolePermissions?: string[] },
+  vendorId: string | null, perm: string,
+): boolean {
+  if (!vendorId || !eff.customRoleId) return false;
+  if (!(eff.customRolePermissions ?? []).includes(perm)) return false;
+  return !eff.scopeVendorId || eff.scopeVendorId === vendorId;
+}
+
+/** Codes that must never sit on a base role row (least privilege):
+ *  wildcard, admin.*, and every admin-only code. */
+export function isAdminOnlyPermission(code: string): boolean {
+  return code === '*' || code.startsWith('admin.') || ADMIN_ONLY_PERMISSIONS.has(code);
+}
+
 export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
   [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
     .filter((p) => p !== '*' && !p.startsWith('admin.') && !ADMIN_ONLY_PERMISSIONS.has(p)),

@@ -38,7 +38,7 @@ import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -387,11 +387,19 @@ export class AdminService {
       details: { roleId, userId },
     }));
   }
-  /** D-BK1: رفض admin.backup على الأدوار الأساسية الأربعة. */
+  /** D-BK1 + Team L (base-role least privilege): NO admin-only code
+   *  (wildcard, admin.*, refunds.execute, vendors.approve, …) may be
+   *  written on a base role row — base-row extras union into every
+   *  holder of the capacity, so one such code would reach every
+   *  customer/vendor/courier. Explicit custom roles only. The seeded
+   *  admin base row keeps its '*' (owner identity, never assigned as
+   *  a custom role — assignRole refuses base roles). */
   private assertBackupNotOnBaseRole(name: string, permissions: string[]): void {
-    if (isBaseRoleName(name) && permissions.includes(BACKUP_PERMISSION)) {
+    if (!isBaseRoleName(name) || name.trim().toLowerCase() === 'admin') return;
+    const bad = permissions.filter((c) => isAdminOnlyPermission(c));
+    if (bad.length) {
       throw new BadRequestException(
-        'صلاحية النسخ الاحتياطي ما تتكتبش على دور أساسي (عميل/تاجر/مندوب/مالك) — اعمل دورًا مخصصًا وامنحها له صراحةً');
+        `الصلاحيات دي ما تتكتبش على دور أساسي (عميل/تاجر/مندوب): ${bad.join(', ')} — اعمل دورًا مخصصًا وامنحها له صراحةً`);
     }
   }
   async createRole(dto: RoleDto, admin: AuthedUser) {
@@ -515,6 +523,16 @@ export class AdminService {
     if (dto.customRoleId) {
       role = await this.resolveRole(dto.customRoleId);
       if (!role) throw new NotFoundException('الدور غير موجود');
+    }
+    // Team L (staff provenance): a BASE role row is not a staff grant
+    // (the seeded admin row carries '*'), and a vendor scope without
+    // a custom role is meaningless — refuse both explicitly instead
+    // of storing a silent privilege.
+    if (role && isBaseRoleName(role.name)) {
+      throw new BadRequestException('الدور الأساسي ما يتسندش كدور موظفين — اعمل دورًا مخصصًا وامنحه صراحةً');
+    }
+    if (dto.scopeVendorId && !role) {
+      throw new BadRequestException('نطاق النشاط لازم يكون مع دور موظفين مخصص — النطاق لوحده ما يمنحش أي صلاحية');
     }
     if (dto.scopeVendorId) {
       // R55: a non-UUID scopeVendorId must 404, never reach Postgres as a uuid cast and 500.
@@ -2938,7 +2956,12 @@ export class AdminService {
     if (!u || (u.role !== 'admin' && !eff.customRoleId)) {
       throw new ForbiddenException('عدّادات لوحة التحكم لفريق المنصة بس');
     }
-    const vis = dashboardCounterVisibility(eff.permissions);
+    // Team L (provenance): counter visibility for staff comes from
+    // the custom role's own codes, not the customer/vendor base union
+    // (a vendor who is also staff must not unlock platform counts
+    // with his vendor-base orders.view).
+    const vis = dashboardCounterVisibility(
+      u.role === 'admin' ? eff.permissions : (eff.customRolePermissions ?? []));
     const scope = eff.scopeVendorId ?? null;
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
       vis.users ? this.users.count() : Promise.resolve(null),

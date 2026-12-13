@@ -99,12 +99,14 @@ describe('security finish-line — loginEmail alias, change-password limit, OTP 
       .rejects.toThrow('محاولات دخول كثيرة جدًا');
   }, 30000);
 
-  it('requestOtp: a code issued within the last 60 s blocks a second request (429)', async () => {
+  it('phone activation issue: a code issued within the last 60 s blocks a second request (429)', async () => {
+    // Team L: dead login-OTP endpoint removed; the activation issue
+    // path carries the same cooldown/budget.
     const recent = { createdAt: new Date() };
     const auth = makeFullAuth(recent);
-    await expect(auth.requestOtp('01000000001')).rejects.toThrow('انتظر دقيقة');
+    await expect((auth as never as { issuePhoneCode: (p: string) => Promise<unknown> }).issuePhoneCode('01000000001')).rejects.toThrow('انتظر دقيقة');
     const free = makeFullAuth(null);
-    const r = await free.requestOtp('01000000001');
+    const r = await (free as never as { issuePhoneCode: (p: string) => Promise<{ phone: string; code: string }> }).issuePhoneCode('01000000001');
     expect(r.phone).toBe('01000000001');
     expect(r.code).toMatch(/^\d{6}$/);
   });

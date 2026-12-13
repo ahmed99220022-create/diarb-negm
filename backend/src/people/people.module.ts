@@ -34,7 +34,7 @@ import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity'
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -2995,7 +2995,12 @@ export class PeopleService {
     const me = await this.users.findOne({ where: { id: caller.id } });
     if (!me) throw new ForbiddenException('الاشتراك ده مش بتاعك');
     if (me.role === 'admin') return;
-    if (me.scopeVendorId && me.scopeVendorId === vendorId) return;
+    // Team L (scope provenance): raw scopeVendorId alone grants
+    // nothing — the view code must come from the explicit custom
+    // role and the scope must match (staffMayAccessVendor).
+    const eff = await effectivePermissions(this.ds, caller);
+    if (staffMayAccessVendor(eff, vendorId, 'subscriptions.view')
+      || staffMayAccessVendor(eff, vendorId, 'payments.view')) return;
     // فكرة 1 (تحقق مالي 2026-12-10): موظف النشاط صاحب payments.view
     // الصريحة يقرأ دفتر نشاطه (عمولة/اشتراك/استردادات معلّقة) —
     // من غيرها 403، وبلا عضوية عند النشاط ده بالذات 403 برضه.
@@ -3126,8 +3131,12 @@ export class PeopleService {
           .filter((r) => Array.isArray(r.permissions)
             && (r.permissions.includes('payments.view') || r.permissions.includes('subscriptions.view')))
           .map((r) => r.vendorId));
+        const eff = await effectivePermissions(this.ds, caller);
         const ok = new Set(found
-          .filter((v) => v.ownerId === caller.id || (me?.scopeVendorId && me.scopeVendorId === v.id) || teamOk.has(v.id))
+          .filter((v) => v.ownerId === caller.id
+            || staffMayAccessVendor(eff, v.id, 'subscriptions.view')
+            || staffMayAccessVendor(eff, v.id, 'payments.view')
+            || teamOk.has(v.id))
           .map((v) => v.id));
         allowed = ids.filter((id) => ok.has(id));
         if (!allowed.length) return [];

@@ -1260,6 +1260,25 @@ window.__API_BOOT = true;
 function getToken(){ try{ return localStorage.getItem(TOKEN_KEY) || ''; }catch(e){ return ''; } }
 function setToken(t){ try{ if(t) localStorage.setItem(TOKEN_KEY, t); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
 function clearToken(){ try{ localStorage.removeItem(TOKEN_KEY); }catch(e){} try{ if(typeof __dnGetCache !== 'undefined') __dnGetCache = {}; }catch(e){} }
+/* Team L (offline logout): الخروج لازم يمسح محليًا كل أثر للحساب حتى
+   لو الشبكة مقطوعة وإبطال الخادم ما وصلش — التوكن، ومسودات الحساب
+   المحفوظة على الجهاز (انضمام/إعلان/ورقة إعداد نشاط وفيها بيانات
+   دفع)، وسلة الحساب، وآخر نشاط مختار، والشاشة المحفوظة. تفضيلات
+   الجهاز العامة (المظهر/الأصوات) وسلة الضيف بس اللي بتفضل. */
+function dnClearLocalSessionDrafts(){
+  try{
+    var prefixes = ['diarb-join-draft-', 'diarb-adv-draft-', 'diarb-wizard-draft-', 'dn-vendor-biz:'];
+    var keys = [];
+    for(var i = 0; i < localStorage.length; i++){ var k = localStorage.key(i); if(k) keys.push(k); }
+    keys.forEach(function(k){
+      if(prefixes.some(function(pre){ return k.indexOf(pre) === 0; })) localStorage.removeItem(k);
+    });
+    if(typeof DN_CART_KEY !== 'undefined') localStorage.removeItem(DN_CART_KEY);
+  }catch(e){}
+  try{ sessionStorage.removeItem('dnScreen_v1'); }catch(e){}
+  try{ if(typeof jrResetInMemory === 'function') jrResetInMemory(); }catch(e){}
+  try{ if(typeof advResetInMemory === 'function') advResetInMemory(); }catch(e){}
+}
 /* طلب واحد للخادم: يضيف التوكن إن وُجد، ويعيد JSON، ويرمي خطأً مميزًا عند فشل
    الشبكة (err.isNetwork) أو خطأً برسالة الخادم عند رد غير ناجح (err.status). */
 function apiAttempt(path, method, body, attempt, opts){
@@ -20320,6 +20339,7 @@ function regStep2HTML(){
   return '<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button>'
     + '<p class="small" style="margin-top:0">أرسلنا كود تفعيل من 6 أرقام إلى إيميلك <b dir="ltr">'+esc(a.email||'')+'</b> — أدخله هنا لتفعيل حسابك. لم يصلك؟ تحقّق من مجلد الرسائل غير المرغوب فيها (Spam)، أو اضغط «إعادة إرسال الكود».</p>'
     + '<div class="field"><label for="rg-code">كود التفعيل *</label><input id="rg-code" required aria-describedby="rg-code-err" dir="ltr" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="______" style="letter-spacing:4px;font-size:1.15rem;text-align:center" /><div class="field-err" id="rg-code-err"></div></div>'
+    + '<div class="field" style="margin-top:10px"><label for="rg-pass2">الرقم السري اللي عملته وقت التسجيل *</label><input id="rg-pass2" required aria-describedby="rg-pass2-err" type="password" dir="ltr" autocomplete="current-password" placeholder="نفس الرقم السري اللي كتبته في التسجيل" /><div class="field-err" id="rg-pass2-err"></div></div>'
     + '<div class="form-actions"><button class="btn btn-gold" onclick="verifyRegCode()">تفعيل حسابي</button><button class="btn btn-soft" onclick="resendRegCode()">إعادة إرسال الكود</button><button class="btn btn-ghost" onclick="openRegister(\'\',true)">تعديل الاسم/الإيميل</button></div>';
 }
 /* R35: the live sendRegCode / verifyRegCode are the server-based
@@ -22015,6 +22035,10 @@ function verifyRegCode(){
   var a = S.account || {};
   var v = ((document.getElementById('rg-code')||{}).value || '').trim();
   if(!v){ dnFieldError('rg-code', 'أدخل كود التفعيل.'); return; }
+  /* Team L (pre-hijack): التفعيل مربوط بالرقم السري اللي اتعمل وقت
+     التسجيل — الكود لوحده ما يفعّلش رقم سري حد تاني زرعه. */
+  var __rgPass = ((document.getElementById('rg-pass2')||{}).value || '');
+  if(__rgPass.length < 6){ dnFieldError('rg-pass2', 'أدخل الرقم السري اللي عملته وقت التسجيل.'); return; }
   if(a.status!=='pending' || !a.email){ openRegister(); return; }
   /* R51: in-flight state (R39 pattern) — a slow verify must look
      working, not dead: disable + «جاري…», restore on settle. */
@@ -22025,7 +22049,7 @@ function verifyRegCode(){
   }catch(e){}
   var __vfRestore = function(){ try{ if(__vfBtn){ __vfBtn.disabled = false; __vfBtn.style.opacity = ''; __vfBtn.textContent = __vfTxt; } }catch(e){} };
   /* التفعيل على الخادم: يتحقق من الكود ويعيد التوكن وبيانات الحساب */
-  apiPost('/auth/verify-email', {email:a.email, code:v}).then(function(res){
+  apiPost('/auth/verify-email', {email:a.email, code:v, password:__rgPass}).then(function(res){
     __vfRestore();
     if(res && res.token) setToken(res.token);
     S.meRole = (res && res.role) || 'customer';
@@ -22064,6 +22088,7 @@ function verifyRegCode(){
        silently dead (live R50 re-check 2026-12-05). */
     var __vfSticky = function(msg){ if(typeof toastSticky === 'function') toastSticky(msg); else toast(msg, true); };
     var m = (err && err.message) || '';
+    if(/الرقم السري/.test(m)){ __vfSticky(m); return; }
     if(/expired|invalid|انتهت صلاحيته/i.test(m)){
       __vfSticky('انتهت صلاحية هذا الكود — اضغط «إعادة إرسال الكود» ليصلك كود جديد على إيميلك.');
       return;
@@ -22269,6 +22294,7 @@ var EMP_SESSION = false;
 /* تسجيل خروج الموظف: ينهي جلسته وصلاحيات دوره، ويعيده للتصفح العادي —
    لا يمس حساب أي مستخدم مسجّل ولا بيانات التطبيق. */
 function empLogout(){
+  try{ dnClearLocalSessionDrafts(); }catch(e){}
   var e = actingEmployee();
   addLog('سجّل الموظف '+(e ? e.name : '')+' الخروج من جلسة الموظف بنفسه.');
   actingAs = null;
@@ -22276,6 +22302,7 @@ function empLogout(){
   EMP_SESSION = false;
   /* إنهاء الجلسة يمسح مرايا طلباتها وحجوزاتها وسجل الموظف من الذاكرة */
   S.orders = []; S.bookings = []; S.tableBookings = []; S.medAppts = [];
+  S.notifications = [];
   /* R35 (F-LocalOnly, D-49): same as doLogout — the employee logout
      also clears the session's cart, coupon, wallet and addresses. */
   S.cart = []; S.cartCoupon = null;
@@ -22310,6 +22337,7 @@ function doLogout(){
   /* R56 (NEW-3): أبطل التوكن على الخادم الأول — قبل مسحه محلي — حتى
      لا يبقى صالحًا 30 يومًا بعد الخروج. */
   try{ revokeServerSession(); }catch(e){}
+  try{ dnClearLocalSessionDrafts(); }catch(e){}
   var nm = (S.account && S.account.name) || '';
   addLog('سجّل «'+nm+'» الخروج من حسابه وعاد للتصفح كضيف.');
   S.account = {status:'guest', name:'', email:'', code:'', customerId:''};
