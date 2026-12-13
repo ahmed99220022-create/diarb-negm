@@ -51,7 +51,12 @@ export function corsOptions(env: NodeJS.ProcessEnv = process.env) {
       if (!origin || allowed.has(origin.replace(/\/$/, ''))) return cb(null, true);
       return cb(null, false);
     },
-    credentials: false,
+    // Continuous sessions: the HttpOnly refresh cookie is sent on
+    // credentialed fetch to /auth/refresh only. Origin stays an
+    // explicit allowlist (never reflected), so credentials are safe;
+    // cookie endpoints additionally require a custom header + Origin
+    // check (CSRF) in AuthController.
+    credentials: true,
     // Ultimate-infra: let the frontend read the trace id on errors
     // so a user report can quote it (value is an opaque UUID).
     exposedHeaders: ['X-Request-Id'],

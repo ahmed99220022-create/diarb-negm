@@ -71,7 +71,12 @@ function makeHarness(opts: { bucketFails?: boolean; txThrowsAt?: number } = {}):
       };
       return cb(tx);
     },
-    query: async () => [],
+    // Tier-1 step-up (auth/stepup-coverage): demoSeed requires a
+    // fresh proof (reset stamps it via verifyPasswordForReset).
+    query: async (sql: string) => (String(sql).includes('FROM auth_sessions')
+      ? [{ authTimeAt: new Date(), stepUpRequired: false, revokedAt: null,
+           expiresAt: new Date(Date.now() + 3600_000) }]
+      : []),
   } as never;
   const uploads = {
     configured: jest.fn(() => false),
@@ -94,7 +99,7 @@ function makeHarness(opts: { bucketFails?: boolean; txThrowsAt?: number } = {}):
   };
 }
 
-const ADMIN = { id: 'u-admin', role: 'admin' } as never;
+const ADMIN = { id: 'u-admin', role: 'admin', sid: 's-admin' } as never;
 const REQ = (mode: 'demo' | 'factory', requestId: string) =>
   ({ mode, password: 'correct-password', requestId } as never);
 

@@ -13,6 +13,7 @@
 // then takes the same advisory lock on its own pg Client for the
 // run's duration. Unset = today's behaviour, byte for byte.
 import { Client } from 'pg';
+import { resolveDbSsl } from '../db-config';
 
 export interface LeaderLockResult<T> {
   acquired: boolean;
@@ -34,13 +35,19 @@ export type LockClientFactory = (url: string) => LockClient;
 // connect timeout (a hung endpoint hung the exclusive task instead
 // of failing closed) and no application_name to identify it
 // pooler-side; both fixed here, matching the boot clients.
-const defaultFactory: LockClientFactory = (url) =>
-  new Client({
+// TLS verification is never disabled for a remote DB
+// (resolveDbSsl, db-config.ts) — this dedicated connection
+// previously had no ssl option at all.
+const defaultFactory: LockClientFactory = (url) => {
+  const ssl = resolveDbSsl(process.env, url);
+  return new Client({
     connectionString: url,
     statement_timeout: 10000,
     connectionTimeoutMillis: 5000,
     application_name: 'diarb-negm-scheduler-lock',
+    ...(ssl ? { ssl } : {}),
   }) as unknown as LockClient;
+};
 
 /** Run fn iff this process wins the named advisory lock on the
  *  dedicated connection. Fail-closed: any lock error means fn

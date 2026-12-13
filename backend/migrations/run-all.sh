@@ -85,6 +85,7 @@ FILES=(
   audit-finance-wallet-credit-unique.sql
   audit-auth-pending-credential.sql
   phase2-track-c-data-finance.sql
+  auth-continuous-sessions.sql
 )
 
 CONVERGENT=(

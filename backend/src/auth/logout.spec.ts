@@ -7,7 +7,7 @@ import { JwtService } from '@nestjs/jwt';
 import { Reflector, ModuleRef } from '@nestjs/core';
 import { AuthService } from './auth.module';
 import { JwtAuthGuard } from '../common';
-import { User, Employee } from '../entities';
+import { User, Employee, AuthSession } from '../entities';
 
 function stubRepo(extra: Record<string, unknown> = {}) {
   return {
@@ -43,7 +43,10 @@ function makeGuard(userRow: Record<string, unknown> | null) {
     // the employee lookup must answer null here, or the guard reads the
     // user row as an employee and rejects on its missing accountStatus.
     getRepository: jest.fn((entity: unknown) => ({
-      findOne: jest.fn().mockResolvedValue(entity === User ? userRow : entity === Employee ? null : null),
+      findOne: jest.fn().mockResolvedValue(
+        entity === User ? userRow
+        : entity === AuthSession ? { id: 's1', userId: 'u1', revokedAt: null, expiresAt: new Date(Date.now() + 86400000) }
+        : null),
     })),
   };
   const guard = new JwtAuthGuard(jwt, new Reflector(), { get: () => ds } as unknown as ModuleRef);
@@ -84,7 +87,7 @@ describe('R56 NEW-3 logout revocation', () => {
   it('logout() bumps tokenVersion by exactly 1 (atomic increment)', async () => {
     const users = stubRepo();
     const { svc } = makeService(users);
-    await expect(svc.logout('u1')).resolves.toEqual({ loggedOut: true });
+    await expect(svc.logout('u1')).resolves.toEqual({ loggedOut: true, scope: 'all' });
     expect(users.increment).toHaveBeenCalledTimes(1);
     expect(users.increment).toHaveBeenCalledWith({ id: 'u1' }, 'tokenVersion', 1);
   });
@@ -95,7 +98,7 @@ describe('R56 NEW-3 logout revocation', () => {
       tokenVersion: 2, mustChangePassword: false,
       emailVerified: true, phoneVerified: true,
     });
-    const token = jwt.sign({ sub: 'u1', phone: '01000000001', role: 'vendor', tv: 2 });
+    const token = jwt.sign({ sub: 'u1', phone: '01000000001', role: 'vendor', tv: 2, typ: 'access', sid: 's1' });
     await expect(guard.canActivate(ctxFor(token))).resolves.toBe(true);
   });
 
@@ -109,14 +112,14 @@ describe('R56 NEW-3 logout revocation', () => {
     await expect(guard.canActivate(ctxFor(oldToken))).rejects.toThrow('انتهت جلستك');
   });
 
-  it('guard treats a token without tv as version 0 (pre-fix tokens survive the deploy)', async () => {
+  it('guard rejects a legacy token without sid (continuous-session policy: one fresh sign-in)', async () => {
     const { guard, jwt } = makeGuard({
       id: 'u1', status: 'active', role: 'vendor',
       tokenVersion: 0, mustChangePassword: false,
       emailVerified: true, phoneVerified: true,
     });
     const legacy = jwt.sign({ sub: 'u1', phone: '01000000001', role: 'vendor' });
-    await expect(guard.canActivate(ctxFor(legacy))).resolves.toBe(true);
+    await expect(guard.canActivate(ctxFor(legacy))).rejects.toThrow('انتهت جلستك');
   });
 
   it('guard rejects a legacy (no-tv) token after that user logs out once', async () => {

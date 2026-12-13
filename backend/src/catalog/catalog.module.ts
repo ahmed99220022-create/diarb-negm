@@ -47,6 +47,7 @@ import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEv
 import type { PaymentDetails, PaymentMethod, VendorPaymentMode } from '../entities';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard, Roles, CurrentUser, dayStr, addCalendarMonth, isNamedProtectedIdentity, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
+import { assertStepUpFor } from '../auth/session-revoke';
 import type { Response } from 'express';
 import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, scopedStaffMayAccessVendor, isManagerOf } from '../rbac';
 import { activationPowersOn, normalizePendingTerms, termsDetailsAr } from '../vendor-activation';
@@ -1302,6 +1303,7 @@ export class CatalogService {
     dto.nameAr = (dto.nameAr ?? '').trim();
     if (!dto.nameAr) throw new BadRequestException('اسم النشاط مطلوب');
     await this.assertOwner(admin, 'vendors.manage', 'vendors.approve');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // عمولة الموظف على التجار اللي جابهم — الجالب الممرر مع الإنشاء
     // يُتحقق منه هنا (موظف نشط موجود)؛ غيابه = «مباشر».
     await this.resolveRecruiterOrThrow(dto.recruitedByEmployeeId);
@@ -1687,6 +1689,7 @@ export class CatalogService {
     const isAdmin = me?.role === 'admin';
     if (v.ownerId !== u.id && !isAdmin) throw new ForbiddenException('النشاط ده مش بتاعك');
     // تجميد النشاط: بيانات/سياسة دفع النشاط كتابة جانب تاجر — قراءة
+    await assertStepUpFor(this.ds, u.id, u.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // فقط وقت التجميد؛ المالك مستثنى (ودفع المستحقات نفسه شغال).
     assertActivityNotFrozen(v, isAdmin);
     // أحمد 2026-12-09 (تعديل الصيانة — أقسام بلا دفع + تقسيم
@@ -2182,12 +2185,16 @@ export class CatalogService {
     // about to set explicit terms, which create the subscription row
     // directly. Standalone callers (status toggle, reactivate, bulk
     // approve) pass neither, so their behaviour is unchanged.
-    opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean; suppressApprovalNotification?: boolean }) {
+    opts?: { skipEnrich?: boolean; skipEnsureTerms?: boolean; suppressApprovalNotification?: boolean; sid?: string | null }) {
     // R35 (S7-D4) — approving/suspending a vendor is Ahmed-alone: the
     // DB role must be admin (route guard alone is not the check). Every
     // caller passes the owner's id (controller, approveVendorJoin,
     // grant/revoke, setVendorActive).
     await this.assertOwnerById(adminId, 'vendors.approve', 'vendors.manage');
+    // Tier-1 step-up (auth/stepup-coverage): status flip IS vendor
+    // approval/suspension — every caller must carry the actor sid;
+    // a missing sid fails closed, never skips the gate.
+    await assertStepUpFor(this.ds, adminId as string, opts?.sid ?? null);
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2411,6 +2418,7 @@ export class CatalogService {
     // R35 (S7-D4) — see setVendorStatus. Phase1A.2: scoped holder
     // only on his scoped vendor.
     await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.approve', 'vendors.manage']);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2529,7 +2537,7 @@ export class CatalogService {
     const zeroZeroTerms = true;
     const vendor = await this.setVendorStatus(id, 'approved', admin.id, dto.ownerId, undefined,
       { skipEnrich: true, skipEnsureTerms: willCreateSub || dto.revenueModel === 'commission',
-        suppressApprovalNotification: zeroZeroTerms });
+        suppressApprovalNotification: zeroZeroTerms, sid: admin.sid ?? null });
     let terms: { subscription: Subscription | null; plan: SubscriptionPlan | null } = { subscription: null, plan: null };
     if (dto.amountMonthly !== undefined || dto.commissionPercent !== undefined || dto.planId || dto.revenueModel !== undefined) {
       // Fix round 34 (R34) — G1 only materialises a row for a tier>0
@@ -2629,14 +2637,15 @@ export class CatalogService {
   async setVendorActive(id: string, active: boolean, admin: AuthedUser) {
     // R35 (S7-D4) — see setVendorStatus.
     await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage']);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     if (active) {
-      return this.setVendorStatus(id, 'approved', admin.id);
+      return this.setVendorStatus(id, 'approved', admin.id, undefined, undefined, { sid: admin.sid ?? null });
     }
-    await this.setVendorStatus(id, 'suspended', admin.id);
+    await this.setVendorStatus(id, 'suspended', admin.id, undefined, undefined, { sid: admin.sid ?? null });
     const sub = await this.subs.findOne({ where: { vendorId: id }, order: { createdAt: 'DESC' } });
     if (sub && ['active', 'grace'].includes(sub.status)) {
       sub.status = 'suspended';
@@ -2706,6 +2715,7 @@ export class CatalogService {
     // R35 (S7-D4) — setting subscription/commission terms is
     // Ahmed-alone (route guard alone is not the check).
     await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage', 'subscriptions.manage']);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -2998,6 +3008,7 @@ export class CatalogService {
     // R35 (S7-D4) — hard-deleting a business is Ahmed-alone (same
     // hardening as the other vendor setters here).
     await assertOwnerOrGrantedForVendor(this.ds, admin, id, ['vendors.manage']);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
@@ -4286,7 +4297,7 @@ export class VendorsController {
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')
   @Patch(':id/status') setStatus(@Param('id') id: string, @CurrentUser() u: AuthedUser,
     @Body() b: { status: Vendor['status']; ownerId?: string; categoryId?: string }) {
-    return this.svc.setVendorStatus(id, b?.status, u.id, b?.ownerId, b?.categoryId);
+    return this.svc.setVendorStatus(id, b?.status, u.id, b?.ownerId, b?.categoryId, { sid: u.sid ?? null });
   }
   /** H6 — one-call join approval (approve + terms + owner repair). */
   @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('vendors.approve')

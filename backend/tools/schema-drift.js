@@ -43,7 +43,21 @@ async function main() {
   const ds = new DataSource({
     type: 'postgres',
     ...(process.env.DATABASE_URL
-      ? { url: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+      ? {
+          url: process.env.DATABASE_URL,
+          // TLS verification never disabled for a remote DB; set
+          // DATABASE_SSL_CA (PEM) for a private-CA provider.
+          ...(/@(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(process.env.DATABASE_URL)
+            ? {}
+            : {
+                ssl: {
+                  rejectUnauthorized: true,
+                  ...(process.env.DATABASE_SSL_CA
+                    ? { ca: process.env.DATABASE_SSL_CA.replace(/\\n/g, '\n') }
+                    : {}),
+                },
+              }),
+        }
       : {
           host: process.env.DB_HOST ?? 'localhost',
           port: Number(process.env.DB_PORT ?? 5432),

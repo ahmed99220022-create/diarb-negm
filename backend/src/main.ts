@@ -33,7 +33,7 @@ import { rateLimitStoreFromEnv, distributedGlobalRateLimitMiddleware } from './s
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig, isProductionLike } from './prod-env';
 import { acquireBootLeaderLock } from './boot-leader';
-import { resolveSynchronize } from './db-config';
+import { resolveDbSsl, resolveSynchronize } from './db-config';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -47,16 +47,20 @@ process.env.TZ = 'Africa/Cairo';
  *  overlaps the other replicas' pools during a rolling deploy,
  *  hence the boot reserve in resolveDbPoolConfig's budget).
  *  application_name makes that connection identifiable pooler-side
- *  (pg_stat_activity) instead of an anonymous extra client. */
+ *  (pg_stat_activity) instead of an anonymous extra client.
+ *  TLS verification is never disabled for a remote DB
+ *  (resolveDbSsl, db-config.ts); localhost stays plain. */
 function newBootClient(): Client {
+  const ssl = resolveDbSsl();
   const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    ? { connectionString: process.env.DATABASE_URL, ...(ssl ? { ssl } : {}) }
     : {
         host: process.env.DB_HOST ?? 'localhost',
         port: Number(process.env.DB_PORT ?? 5432),
         user: process.env.DB_USER ?? 'diarbnegm',
         password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
         database: process.env.DB_NAME ?? 'diarbnegm',
+        ...(ssl ? { ssl } : {}),
       };
   // Audit-resilience: pg has NO connect timeout by default — a hung
   // DB endpoint stalled boot before listen (no /health at all).
@@ -173,7 +177,8 @@ async function convertLegacyTimestamps() {
  *  as distinct in unique indexes. */
 async function assertNoDuplicateLiveReceipts(healNorms = true) {
   // D1+D2 merge: D2 leader-gated healNorms flag with D1's shared
-  // newBootClient (same config + 5s connect timeout + boot app name).
+  // newBootClient (same config + 5s connect timeout + boot app name
+  // + resolveDbSsl TLS verification).
   const client = newBootClient();
   try {
     await client.connect();
@@ -880,6 +885,7 @@ async function bootstrap() {
     // Concurrent-safe: a single DELETE of rows expired >7d; concurrent
     // runs delete disjoint/already-gone rows, no notifications.
     sched.registerIntervalTask('prune-expired-otps', () => authSvc.pruneExpiredOtps(), 6 * 60 * 60 * 1000, { exclusive: false });
+    sched.registerIntervalTask('prune-expired-sessions', () => authSvc.pruneExpiredSessions(), 6 * 60 * 60 * 1000, { exclusive: false });
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)');
   } catch (e) {

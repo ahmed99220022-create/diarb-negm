@@ -31,6 +31,9 @@ import { isProductionLike, type ProdEnv } from './prod-env';
 
 export const RLS_DENY_POLICY_TABLES = [
   'coupons', 'platform_backups', 'platform_backup_chunks',
+  // Continuous sessions: refresh-token hashes + device registry must
+  // never be reachable through the public REST roles.
+  'auth_sessions', 'auth_refresh_tokens',
 ] as const;
 
 /** Phase2 track C (data audit): tables that exist in the database

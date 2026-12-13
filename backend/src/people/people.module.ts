@@ -37,6 +37,7 @@ import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity'
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
+import { assertStepUpFor } from '../auth/session-revoke';
 import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
@@ -1510,6 +1511,9 @@ export class PeopleService {
   async inviteTeamMember(vendorId: string, user: AuthedUser, dto: {
     name?: string; phone?: string; role?: string; permissions?: string[];
   }) {
+    // Tier-1 step-up (auth/stepup-coverage): inviting a team member
+    // with permissions is a grant — stale vendor session must re-prove.
+    await assertStepUpFor(this.ds, user.id, user.sid ?? null);
     const role = dto.role?.trim() || 'staff';
     if (!['manager', 'cashier', 'receptionist', 'staff', 'courier'].includes(role)) {
       throw new BadRequestException('الدور لازم يكون مدير أو كاشير أو موظف استقبال أو موظف أو مندوب');
@@ -1955,7 +1959,8 @@ export class PeopleService {
       phone: byId[c.userId]?.phone ?? null,
     }));
   }
-  async setCourierStatus(id: string, status: Courier['status'], adminId: string) {
+  async setCourierStatus(id: string, status: Courier['status'], adminId: string, sid?: string | null) {
+    await assertStepUpFor(this.ds, adminId, sid ?? null); // Tier-1: courier approve/reject/suspend
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
@@ -2031,25 +2036,25 @@ export class PeopleService {
    *  action there is reject, not suspend). The HTTP route is the only
    *  caller of the 409 checks; the grants user-suspend path keeps
    *  calling setCourierStatus directly (no 409 there). */
-  async suspendCourier(id: string, adminId: string) {
+  async suspendCourier(id: string, adminId: string, sid?: string | null) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
     if (c.status === 'suspended') throw new ConflictException('المندوب موقوف أصلًا');
     if (c.status === 'pending_approval' || c.status === 'rejected') throw new ConflictException('المندوب ده عمره ما اتعتمد');
-    return this.setCourierStatus(id, 'suspended', adminId);
+    return this.setCourierStatus(id, 'suspended', adminId, sid);
   }
   /** Fix round 18 (B-03, D-ROL-8) — resume a suspended courier. 409
    *  when not currently suspended. The approval notification is NOT
    *  re-sent (see setCourierStatus: suspended -> approved skips it). */
-  async unsuspendCourier(id: string, adminId: string) {
+  async unsuspendCourier(id: string, adminId: string, sid?: string | null) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
     if (c.status !== 'suspended') throw new ConflictException('المندوب مش موقوف أصلًا');
-    return this.setCourierStatus(id, 'approved', adminId);
+    return this.setCourierStatus(id, 'approved', adminId, sid);
   }
   /** Owner hard-delete of a courier (Ahmed 2026-11-28: the owner can
    *  delete ANYTHING). Removes the courier record; his past deliveries
@@ -2062,6 +2067,7 @@ export class PeopleService {
     // R64 (D4) — حذف مسؤول التوصيل للمالك وحده (DB role أول سطر؛
     // كان يعتمد على إذن المسار فقط).
     await this.assertOwner(admin, 'couriers.delete');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
@@ -2335,6 +2341,7 @@ export class PeopleService {
    *  keep their plans; only NEW vendors resolve against the new
    *  table, and price history (D-17) protects past unpaid months. */
   async setCategoryTiers(tiers: { category: string; size?: string; amount: number }[], admin: AuthedUser) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const cats = await this.vendors.manager.getRepository(Category).find().catch(() => []);
     const knownSlugs = new Set((cats as any[]).map((c: any) => c.slug));
     const clean: { category: string; size: string; amount: number }[] = [];
@@ -2849,6 +2856,7 @@ export class PeopleService {
   async createPlan(dto: PlanDto, admin: AuthedUser) {
     assertMoneyCap(dto.priceMonthly, 'الاشتراك الشهري'); // R4-D462
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D461 delta (review §6.3): service-layer negative guard, not
     // DTO-only — a direct caller must not store a negative plan price
     // (0 stays legit: a free plan). Arabic 400, before any save.
@@ -2890,6 +2898,7 @@ export class PeopleService {
     // R35 (D-65) — see createPlan: a plan price re-prices every
     // subscription on it, so the edit is Ahmed-alone.
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الباقة غير موجودة');
     const plan = await this.plans.findOne({ where: { id } });
@@ -2952,6 +2961,7 @@ export class PeopleService {
    *  the complete reference check. */
   async deletePlan(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الباقة غير موجودة');
 
@@ -2981,6 +2991,7 @@ export class PeopleService {
    *  شيء معلّق. */
   async deleteSubscription(id: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.delete');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
@@ -4746,6 +4757,7 @@ export class PeopleService {
     // R35 (D-65) — creating a subscription row is a money setter:
     // Ahmed-alone (route guard alone is not the check).
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: vendorId is varchar on the subscription row (an unknown UUID
     // still creates the row, 201) — only the plan lookup below and the
     // v0 lookup on the new-row path cast to uuid; both are guarded.
@@ -5327,6 +5339,7 @@ export class PeopleService {
    *  لتاجر معلّق أو واقف — تدخّل المالك المشروع بدل سماح النشر
    *  الملغي. الشروط المعلّقة تفضل زي ما هي لبعد التجربة. */
   async grantVendorTrial(admin: AuthedUser, vendorId: string, dto: { days?: number }) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
     // حتى لا يكتب منح التجربة فوق شروط ملتزمة من موافقة/تغيير
     // رسوم في عملية أخرى (آخر كاتب يفوز على صف النشاط). كل العمل
@@ -5406,6 +5419,7 @@ export class PeopleService {
   async changeVendorFees(admin: AuthedUser, vendorId: string, dto: {
     amountMonthly?: number; commissionPercent?: number; revenueModel?: string; effectiveDate?: string;
   }) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R4-D452: نفس قفل advisory + معاملة agree (withVendorTermsTx)
     // حتى لا يستبدل تغيير الرسوم شروطًا وافق عليها التاجر للتو في
     // عملية أخرى ولا العكس. كل العمل على mgr — بما فيه
@@ -5668,6 +5682,7 @@ export class PeopleService {
    *  the last settled month (never earlier than the end of the
    *  current calendar month, D-06/D-16). */
   async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string } = {}) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R3 F1a — serialised with receipt confirms for the same vendor
     // (a manual cash-paid racing a receipt confirm must not buy the
     // same month twice; the already-settled logic then decides).
@@ -5955,6 +5970,7 @@ export class PeopleService {
    *  vendor notification. Amount is always the plan price — never a
    *  typed amount — so the ledger can never disagree with the plan. */
   async recordSubscriptionPayment(id: string, admin: AuthedUser, dto: RecordSubscriptionPaymentDto) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
     const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
     return runReceiptSerialized(keys, () => this.withVendorMoneyLock(
@@ -6011,6 +6027,7 @@ export class PeopleService {
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
   async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash', idempotencyKey?: string) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R3-D129 — the owed-cap check + ledger write + statement apply
     // are one serialised unit per vendor (concurrent cash-paid used
     // to pass the cap twice and double-record the payment).
@@ -6441,6 +6458,7 @@ export class PeopleService {
   }
   async setCommissionEscalationDelegate(admin: AuthedUser, dto: { userId?: string | null }) {
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const userId = typeof dto?.userId === 'string' ? dto.userId.trim() : '';
     if (userId) {
       if (!UUID_RE.test(userId)) throw new BadRequestException('معرّف المستخدم غير صحيح');
@@ -6687,6 +6705,7 @@ export class PeopleService {
     dto: { frozen?: unknown; reason?: unknown },
   ) {
     await this.assertOwner(actor, COMMISSION_CONTACT_PERMISSION);
+    await assertStepUpFor(this.ds, actor.id, actor.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
@@ -6803,6 +6822,7 @@ export class PeopleService {
     // platform-owner-only — a subscriptions.manage delegate must
     // not redirect transfers.
     await assertPlatformOwnerOnly(this.ds, admin);
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
@@ -7278,6 +7298,7 @@ export class PeopleService {
    *  submission confirms without re-running
    *  finalizeSubscriptionPayment. */
   async confirmSubscriptionReceipt(admin: AuthedUser, id: string) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R3 F1a (D117/D204) — serialised per receipt; one winner
     // extends paidUntil by exactly one month, losers Arabic 409.
     // Also serialised per vendor against manual cash-paid /
@@ -7485,6 +7506,7 @@ export class PeopleService {
   /** Owner-only: reject a pending receipt (money never moved — no
    *  ledger write, no status change). The vendor is told why. */
   async rejectSubscriptionReceipt(admin: AuthedUser, id: string, reason?: string) {
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     return runReceiptSerialized([`sub-receipt:${id}`],
       () => this.rejectSubscriptionReceiptLocked(admin, id, reason));
   }
@@ -7533,6 +7555,7 @@ export class PeopleService {
   async reactivateVendor(vendorId: string, admin: AuthedUser, tz?: string | null) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -7622,6 +7645,7 @@ export class PeopleService {
   async extendGrace(id: string, admin: AuthedUser, days: number) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الاشتراك غير موجود');
     const s = await this.subs.findOne({ where: { id } });
@@ -7668,6 +7692,7 @@ export class PeopleService {
     // DB-role owner. (The daily job calls suspendVendorInternal
     // directly with actorId null and bypasses this check.)
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
@@ -7683,6 +7708,7 @@ export class PeopleService {
    *  undone by a payment or a sweep. 409 when already cancelled. */
   async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
+    await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
@@ -8390,21 +8416,21 @@ export class CouriersController {
   @Get() list(@Query('status') status?: string) { return this.svc.listCouriersEnriched(status); }
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/approve') approve(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.setCourierStatus(id, 'approved', u.id);
+    return this.svc.setCourierStatus(id, 'approved', u.id, u.sid ?? null);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/reject') reject(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.setCourierStatus(id, 'rejected', u.id);
+    return this.svc.setCourierStatus(id, 'rejected', u.id, u.sid ?? null);
   }
   /** Fix round 18 (B-03, D-ROL-8) — suspend / resume a courier. Same
    *  guard as approve/reject (couriers.approve); no request body. */
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/suspend') suspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.suspendCourier(id, u.id);
+    return this.svc.suspendCourier(id, u.id, u.sid ?? null);
   }
   @UseGuards(PermissionsGuard) @RequirePermissions('couriers.approve')
   @Patch(':id/unsuspend') unsuspend(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
-    return this.svc.unsuspendCourier(id, u.id);
+    return this.svc.unsuspendCourier(id, u.id, u.sid ?? null);
   }
   /** Fix round 18 (B-07, A-05) — the OWNER sets a courier's
    *  availability by courier id. Body: { availability: 'available' |

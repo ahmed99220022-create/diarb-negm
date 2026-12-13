@@ -101,9 +101,19 @@ describe('pickAllowed / money asserts', () => {
 function svc<T>(cls: any, fields: Record<string, any>): T {
   const s = Object.create(cls.prototype);
   Object.assign(s, fields);
+  // Tier-1 step-up (auth/stepup-coverage): fee/plan setters require
+  // a fresh proof — default the harness session to stepped-up.
+  if (!s.ds) {
+    s.ds = {
+      query: async (sql: string) => (sql.includes('FROM auth_sessions')
+        ? [{ authTimeAt: new Date(), stepUpRequired: false, revokedAt: null,
+             expiresAt: new Date(Date.now() + 3600_000) }]
+        : []),
+    };
+  }
   return s;
 }
-const adminUser: any = { id: UUID, role: 'admin' };
+const adminUser: any = { id: UUID, role: 'admin', sid: UUID2 };
 
 describe('R4-D460/D461 service layer (direct callers, no pipe)', () => {
   it('updateFee: id/createdAt not mass-assigned, negative fee Arabic 400, legit fee saved', async () => {

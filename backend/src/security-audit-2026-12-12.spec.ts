@@ -155,10 +155,10 @@ describe('2+3) Upload content check + sensitive private bucket', () => {
   });
 });
 
-describe('4) CORS allowlist, no credentials', () => {
+describe('4) CORS allowlist (credentials only for allowlisted origins — refresh cookie)', () => {
   it('only app origins pass; reflected origin is gone', () => {
     const opts = corsOptions({ NODE_ENV: 'production' } as NodeJS.ProcessEnv);
-    expect(opts.credentials).toBe(false);
+    expect(opts.credentials).toBe(true); // explicit allowlist below is the gate
     const check = (origin?: string) => {
       let ok: boolean | undefined;
       opts.origin(origin, (_e, v) => { ok = v; });
@@ -207,6 +207,11 @@ function makeAuth(over: {
   });
   const jwt = new JwtService({ secret: 'sec-audit-test-secret' });
   const mailer = over.mailer ?? { sendActivationCode: jest.fn(async () => undefined) };
+  const sessions = [{
+    id: 'admin-sid-1', userId: 'admin-1', authTimeAt: new Date(),
+    stepUpRequired: false, revokedAt: null,
+    expiresAt: new Date(Date.now() + 3600_000),
+  }];
   const svc = new AuthService(
     repo(users) as never, repo(otps) as never, repo(employees) as never,
     { find: jest.fn(async () => []) } as never,
@@ -214,6 +219,7 @@ function makeAuth(over: {
     { create: jest.fn((x: unknown) => x), save: jest.fn(async (x: unknown) => x) } as never,
     { findOne: jest.fn(async () => null) } as never,
     jwt, mailer as never,
+    repo([]) as never, repo(sessions as never) as never, repo([]) as never, repo([]) as never,
   );
   return { svc, jwt, mailer, users, otps };
 }
@@ -260,11 +266,11 @@ describe('7) Impersonation token is scoped + short-lived', () => {
     const empUser = userRow({ id: 'emp-user-1', email: 'e@example.com' });
     const emp = { id: '11111111-1111-4111-8111-111111111111', userId: 'emp-user-1', accountStatus: 'active', jobTitle: 'محاسب' };
     const { svc, jwt } = makeAuth({ users: [admin, empUser], employees: [emp] });
-    const out = await svc.impersonateEmployee('admin-1', emp.id);
+    const out = await svc.impersonateEmployee('admin-1', emp.id, 'admin-sid-1'); // tier-1 step-up: fresh session
     const payload = jwt.verify(out.token) as Record<string, unknown>;
     expect(payload.imp).toBe(true);
     expect(payload.impBy).toBe('admin-1');
-    expect(Number(payload.exp) - Number(payload.iat)).toBe(30 * 60);
+    expect(Number(payload.exp) - Number(payload.iat)).toBe(10 * 60) // continuous sessions: impersonation capped at access TTL;
 
     const guard = new JwtAuthGuard(jwt, { getAllAndOverride: () => undefined } as never,
       { get: () => ({ getRepository: () => ({ findOne: async () => empUser }) }) } as never);
