@@ -205,8 +205,7 @@ async function assertNoDuplicateLiveReceipts() {
             `UPDATE ${table} SET "receiptNumberNorm" = $1 WHERE id = $2`, [norm, r.id]);
           healed++;
         } catch (e) {
-          console.error('[receipt-norm-heal] collision left for human review:',
-            JSON.stringify({ table, id: r.id, norm, error: (e as Error).message }));
+          console.error('[receipt-norm-heal] collision left for human review:', JSON.stringify({ table, id: r.id, norm, error: (e as Error).message }));
         }
       }
       if (healed) console.log('[receipt-norm-heal]', JSON.stringify({ table, healed }));

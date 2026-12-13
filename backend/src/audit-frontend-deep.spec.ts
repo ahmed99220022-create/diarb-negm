@@ -20,7 +20,7 @@ import {
 import { resolveTrustProxy } from './trust-proxy';
 import { httpPerfMiddleware } from './http-cache';
 
-const STORED = 'https://ref.supabase.co/storage/v1/object/photos-private/rx/u1/a.jpg';
+const STORED = 'https://ref.supabase.co/storage/v1/object/photos-private/rx/u-1/a.jpg';
 
 function runInterceptor(req: Record<string, unknown>): Promise<unknown> {
   const interceptor = new PrivatePhotoInterceptor();
@@ -68,7 +68,7 @@ describe('audit-frontend-deep: private-photo signing gate', () => {
       __dnStrictAuth: true,
     }) as { img: string };
     expect(out.img).toMatch(
-      /^https:\/\/api\.example\.com\/uploads\/private\/rx\/u1\/a\.jpg\?b=photos-private&exp=\d+&sig=[0-9a-f]{64}$/,
+      /^https:\/\/api\.example\.com\/uploads\/private\/rx\/u-1\/a\.jpg\?b=photos-private&exp=\d+&sig=[0-9a-f]{64}$/,
     );
   });
 

@@ -31,16 +31,21 @@ describe('scheduler distributed lock', () => {
     expect(r.acquired).toBe(false);
     expect(ran).toBe(0);
   });
-  it('fails open (runs unlocked) when the lock check itself errors', async () => {
+  it('fails CLOSED for exclusive tasks when the lock check errors (final-security)', async () => {
     const svc = new SubscriptionSchedulerService(null as any, fakeDs(true, true) as any);
     let ran = 0;
     const r = await svc.withDistributedLock('x', async () => { ran++; return 1; });
-    expect(r).toEqual({ acquired: true, result: 1 });
-    expect(ran).toBe(1);
+    expect(r).toEqual({ acquired: false, reason: 'lock-error' });
+    expect(ran).toBe(0);
   });
-  it('no DataSource = historical single-instance behaviour', async () => {
+  it('concurrent-safe tasks still run unlocked on lock error', async () => {
+    const svc = new SubscriptionSchedulerService(null as any, fakeDs(true, true) as any);
+    const r = await svc.withDistributedLock('x', async () => 1, { exclusive: false });
+    expect(r).toEqual({ acquired: true, reason: 'unlocked-concurrent-safe', result: 1 });
+  });
+  it('no DataSource = unlocked only outside production', async () => {
     const svc = new SubscriptionSchedulerService(null as any);
     const r = await svc.withDistributedLock('x', async () => 3);
-    expect(r).toEqual({ acquired: true, result: 3 });
+    expect(r).toEqual({ acquired: true, reason: 'unlocked-non-production', result: 3 });
   });
 });

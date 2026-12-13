@@ -73,7 +73,7 @@ describe('H1 private-photo signer oracle', () => {
   it('REGRESSION: authorized receipt/rx fields still sign for a verified user', async () => {
     const out = await runInterceptor(
       {
-        method: 'GET', path: '/orders/1', user: { id: 'vendor-owner' },
+        method: 'GET', path: '/orders/1', user: { id: 'vendor-owner' }, __dnStrictAuth: true,
         headers: { authorization: 'Bearer real', host: 'api.example.com' },
       },
       {

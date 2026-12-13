@@ -630,7 +630,7 @@ describe('Blocker-documents — verification document refs', () => {
   it('ensureBucket repairs a wrongly-public private bucket (PUT public:false)', async () => {
     const { svc, calls } = bucketFlagService({ id: PRIVATE_PHOTO_BUCKET, public: true });
     await expect(svc.ensureBucket(PRIVATE_PHOTO_BUCKET, false)).resolves.toBeUndefined();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3); // GET + PUT repair + GET re-verify (M3)
     expect(calls[1].init?.method).toBe('PUT');
     expect(calls[1].url).toBe(`${SUPABASE_URL}/storage/v1/bucket/${PRIVATE_PHOTO_BUCKET}`);
     expect(JSON.parse(calls[1].init?.body as string)).toMatchObject({ public: false });
@@ -650,7 +650,7 @@ describe('Blocker-documents — verification document refs', () => {
   it('ensureBucket repairs an unverifiable private flag (absent public field)', async () => {
     const { svc, calls } = bucketFlagService({ id: PRIVATE_PHOTO_BUCKET });
     await expect(svc.ensureBucket(PRIVATE_PHOTO_BUCKET, false)).resolves.toBeUndefined();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(3); // GET + PUT repair + GET re-verify (M3)
     expect(calls[1].init?.method).toBe('PUT');
   });
 
@@ -762,11 +762,11 @@ describe('Blocker-avatar-rx — orphan kinds rejected, legacy rx stays sensitive
     const priv = `${SUPABASE_URL}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/rx/${OWNER}/${FILE}.jpg`;
     const legacyPub = `${SUPABASE_URL}/storage/v1/object/public/${PHOTO_BUCKET}/rx/${OWNER}/${FILE}.jpg`;
     for (const stored of [priv, legacyPub]) {
-      const authed = rewriteSensitivePhotoUrls({ rxImage: stored }, 'https://api.example.com', new WeakSet(), true) as any;
-      expect(authed.rxImage).toMatch(new RegExp(`^https://api\\.example\\.com/uploads/private/rx/${OWNER}/${FILE}\\.jpg\\?b=(photos-private|photos)&exp=\\d+&sig=[0-9a-f]{64}$`));
-      expect(authed.rxImage).not.toContain('/object/public/');
-      const guest = rewriteSensitivePhotoUrls({ rxImage: stored }, 'https://api.example.com', new WeakSet(), false) as any;
-      expect(guest.rxImage).toBe('');
+      const authed = rewriteSensitivePhotoUrls({ rxImageDataUrl: stored }, 'https://api.example.com', new WeakSet(), true, { userId: OWNER }) as any;
+      expect(authed.rxImageDataUrl).toMatch(new RegExp(`^https://api\\.example\\.com/uploads/private/rx/${OWNER}/${FILE}\\.jpg\\?b=(photos-private|photos)&exp=\\d+&sig=[0-9a-f]{64}$`));
+      expect(authed.rxImageDataUrl).not.toContain('/object/public/');
+      const guest = rewriteSensitivePhotoUrls({ rxImageDataUrl: stored }, 'https://api.example.com', new WeakSet(), false) as any;
+      expect(guest.rxImageDataUrl).toBe('');
     }
     // Embedded in free text / nested structures too (notification data).
     const nested = rewriteSensitivePhotoUrls({ data: { note: `see ${legacyPub} end` } }, 'https://api.example.com', new WeakSet(), false) as any;

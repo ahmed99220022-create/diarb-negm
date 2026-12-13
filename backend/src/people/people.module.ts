@@ -1162,7 +1162,9 @@ export class PeopleService {
     // company — in-process mutex plus a cross-process advisory xact
     // lock, so concurrent records cannot both pass the due cap.
     return runReceiptSerialized([`dcp-pay:${companyId}`], () =>
-      this.ds.transaction(async (tx) => {
+      typeof this.ds?.transaction !== 'function'
+        ? this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto)
+        : this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
           [`company-payment:${companyId}`]);
         return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto);

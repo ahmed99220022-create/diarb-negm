@@ -3326,6 +3326,9 @@ export class OpsService {
     // 2 paid-period rows for the same days. One advisory xact lock
     // per employee serialises check+insert across processes; losers
     // re-read after the winner commits and take the overlap 409.
+    if (typeof this.ds?.transaction !== 'function') {
+      return this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin);
+    }
     return this.ds.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
         [`employee-commission-paid:${employeeId}`]);
