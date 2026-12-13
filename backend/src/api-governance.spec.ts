@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (490 routes = 492 decorators − 3 in comments + 1 @Sse)', () => {
-    expect(inv.summary.total).toBe(490);
+  it('pins the total surface (491 routes = 493 decorators − 3 in comments + 1 @Sse; +1 finance-audit reject-cash)', () => {
+    expect(inv.summary.total).toBe(491);
     expect(inv.summary.byMethod).toEqual({
-      POST: 192, GET: 190, PATCH: 57, DELETE: 50, PUT: 1,
+      POST: 193, GET: 190, PATCH: 57, DELETE: 50, PUT: 1,
     });
     expect(inv.summary.controllers).toBe(62);
     expect(inv.summary.duplicates).toEqual([]);
@@ -38,8 +38,8 @@ describe('api-governance: route inventory', () => {
   });
 
   it('auth classification: no permissions-only or custom-guard surprises', () => {
-    expect(inv.summary.byAuth).toEqual({ required: 438, public: 38, optional: 14 });
-    expect(inv.summary.withPermissions).toBe(329);
+    expect(inv.summary.byAuth).toEqual({ required: 439, public: 38, optional: 14 });
+    expect(inv.summary.withPermissions).toBe(330);
   });
 
   it('public + optional-auth routes match the reviewed allowlist exactly', () => {
@@ -80,7 +80,7 @@ describe('api-governance: route inventory', () => {
 
   it('body-validation coverage is pinned (DTO vs inline vs none)', () => {
     expect(inv.summary.withBodyDto).toBe(136);
-    expect(inv.summary.withInlineBody).toBe(53);
+    expect(inv.summary.withInlineBody).toBe(54);
   });
 
   it('OpenAPI skeleton covers every route exactly once', () => {
@@ -88,7 +88,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(490);
+    expect(ops).toBe(491);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');

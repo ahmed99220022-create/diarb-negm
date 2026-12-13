@@ -82,6 +82,7 @@ FILES=(
   final-prod-gate-rls.sql
   fresh-schema-convergence.sql
   blocker-verification-document-fileurl.sql
+  audit-finance-wallet-credit-unique.sql
 )
 
 CONVERGENT=(

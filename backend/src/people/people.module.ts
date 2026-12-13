@@ -29,12 +29,12 @@ import {
 } from '../commission-freeze';
 import { PushModule, PushService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
-import { normalizeReceiptRef, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
+import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, effectivePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -244,7 +244,7 @@ export class DeliveryCompanyCreateDto {
   @IsOptional() @IsString() @MaxLength(254) email?: string;
   @IsOptional() @IsString() @MaxLength(1000) address?: string;
   @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel!: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
 }
 /** Owner edits a delivery company: contact fields any time; terms
@@ -256,7 +256,7 @@ export class DeliveryCompanyUpdateDto {
   @IsOptional() @IsString() @MaxLength(254) email?: string | null;
   @IsOptional() @IsString() @MaxLength(1000) address?: string | null;
   @IsOptional() @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel?: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -266,9 +266,10 @@ export class DeliveryCompanyUpdateDto {
  *  again is a 409. */
 export class DeliveryCompanyPaymentDto {
   @IsString() @IsIn(['subscription', 'commission']) kind!: 'subscription' | 'commission';
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
   @IsString() @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer']) method!: string;
   @IsOptional() @IsString() @MaxLength(64) periodStart?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** فكرة 2 (أحمد 2026-12-10) — الشركة (تاجر النقل والتوصيل) تضيف
  *  مندوبها بنفسها: العميل المسجّل عادي يُعرَّف بـuserId أو برقم
@@ -295,7 +296,7 @@ export class CourierLocationDto {
 export class PlanDto {
   @IsString() @MaxLength(255) nameAr!: string;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
-  @IsNumber() @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) priceMonthly!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) priceMonthly!: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 /** R4-D460: real all-optional DTO for PATCH plans/:id (was Partial<>).
@@ -319,7 +320,7 @@ export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank
  *  transfer receipt number. Cash has no receipt number. */
 export class SubmitSubscriptionReceiptDto {
   @IsString() @MaxLength(255) method!: string;
-  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) amount!: number;
   @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
   /** دفع المستحقات (أحمد 2026-12-08): صورة الإيصال — بديل لرقم
    *  الإيصال (واحد من الاتنين يكفي لغير الكاش). رابط عام مرفوع عبر
@@ -339,6 +340,7 @@ export class SubmitSubscriptionReceiptDto {
 export class RecordSubscriptionPaymentDto {
   @IsOptional() @IsString() @MaxLength(255) method?: string;
   @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 
 /** R35 (D-1) — Ahmed's registered payment details, shown to a merchant
@@ -349,6 +351,7 @@ export class RecordSubscriptionPaymentDto {
 export class OwnerPaymentDetailsDto {
   @IsOptional() @IsString() @MaxLength(64) bankAccount?: string;
   @IsOptional() @IsString() @MaxLength(255) bankName?: string;
+  @IsOptional() @IsString() @MaxLength(255) bankAccountName?: string;
   @IsOptional() @IsString() @MaxLength(128) instapay?: string;
   @IsOptional() wallets?: { vodafone?: string; etisalat?: string; orange?: string };
 }
@@ -1075,7 +1078,8 @@ export class PeopleService {
       await this.team.delete({ vendorId: c.vendorId, userId: In(mine.map((x) => x.userId)), role: 'courier' });
     }
     await this.companyRateHistory.delete({ companyId: id });
-    await this.companyPayments.delete({ companyId: id });
+    // Finance audit #24: payment ledger rows survive company
+    // deletion (money history must not vanish with the company).
     await this.companies.remove(c);
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: await this.auditActorName(admin.id),
@@ -1151,6 +1155,12 @@ export class PeopleService {
    *  مرفوضة (إصلاح فلوس 2026-12-11: الجزئي كان بيصفّر الشهر
    *  ومفيش سقف فالزيادة كانت بتختفي من كل الكشوف). */
   async recordDeliveryCompanyPayment(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
+    // Finance audit #21: serialised per company (concurrent records
+    // both passed the due cap and doubled).
+    return runReceiptSerialized([`dcp-pay:${companyId}`],
+      () => this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto));
+  }
+  private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
     await this.assertOwner(admin, 'subscriptions.manage');
     if (!UUID_RE.test(companyId)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id: companyId } });
@@ -1205,6 +1215,12 @@ export class PeopleService {
         throw new BadRequestException(`المبلغ ${amount} أكبر من عمولة الشركة المستحقة (${due})`);
       }
     }
+    const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey);
+    if (priorDcp && (priorDcp.details as any)?.companyId === companyId) {
+      const pid = (priorDcp.details as any)?.paymentId;
+      const existing = pid ? await this.companyPayments.findOne({ where: { id: pid } }) : null;
+      if (existing) return existing;
+    }
     const saved = await this.companyPayments.save(this.companyPayments.create({
       companyId, kind: dto.kind, amount, method: dto.method,
       paidAt: new Date(), periodStart: period?.first ?? null, periodEnd: period?.last ?? null,
@@ -1214,7 +1230,7 @@ export class PeopleService {
       actorId: admin.id, actorName: await this.auditActorName(admin.id),
       action: 'delivery_company.payment_recorded', resourceType: 'delivery_company',
       resourceId: companyId, resourceName: c.name,
-      details: { kind: dto.kind, amount, method: dto.method, periodStart: period?.first ?? null },
+      details: { kind: dto.kind, amount, method: dto.method, periodStart: period?.first ?? null, companyId, paymentId: saved.id, idempotencyKey: dto.idempotencyKey ?? null },
     }));
     return saved;
   }
@@ -3208,6 +3224,19 @@ export class PeopleService {
       source: p.source ?? 'live',
     }));
   }
+  /** Finance audit #21: owner-payment idempotency. The key rides in
+   *  the audit details of the original recording; a retry with the
+   *  same key replays instead of recording a second month/payment. */
+  private async priorIdempotentAudit(action: string, key?: string | null) {
+    const k = String(key ?? '').trim();
+    if (!k) return null;
+    return this.audit.createQueryBuilder('a')
+      .where('a.action = :action', { action })
+      .andWhere(`a.details ->> 'idempotencyKey' = :k`, { k })
+      .orderBy('a."createdAt"', 'ASC')
+      .getOne();
+  }
+
   /** One-time reconstruction of payments made BEFORE the ledger table
    *  existed (fix round 2, 2026-11-28). Sources, in order:
    *  (1) audit-log lines 'subscription.cash_paid' (date + vendor; amount
@@ -3634,7 +3663,31 @@ export class PeopleService {
       }, mm);
     };
     const unpaid = unpaidMonths(firstMonth, paidMonths, curMonth);
-    const owedByMonth = owedSubscriptionMonths(unpaid, dueForMonth);
+    // Finance audit #20/#22: allocate subscription money OLDEST
+    // first. A rolling payment made in January while December was
+    // owed used to mark January paid and leave December owed
+    // forever; a 1-EGP row marked a 500-EGP month fully paid.
+    // Now cumulative due through the current month is offset by
+    // allocable payments (period starting <= current month; future
+    // prepayments stay future), oldest month first, and a month
+    // with a partial remainder stays owed for the remainder.
+    const dueMonthsAll = owedSubscriptionMonths(
+      firstMonth ? unpaidMonths(firstMonth, [], curMonth) : [], dueForMonth);
+    let allocable = round2(subPayments
+      .filter((p) => {
+        const ps: any = (p as any).periodStart;
+        const key = ps ? dayStr(ps)?.slice(0, 7) : this.monthOf(new Date(p.paidAt));
+        return !key || key <= curMonth;
+      })
+      .reduce((a, p) => a + Number(p.amount ?? 0), 0));
+    const owedByMonth: { month: string; amount: number }[] = [];
+    for (const row of dueMonthsAll) {
+      const covered = Math.min(allocable, row.amount);
+      allocable = round2(allocable - covered);
+      const remaining = round2(row.amount - covered);
+      if (remaining > 0.005) owedByMonth.push({ month: row.month, amount: remaining });
+    }
+    void unpaid;
     const owedMonths = owedByMonth.length;
     const owedAmount = round2(owedByMonth.reduce((sum, r) => sum + r.amount, 0));
     const oldestOwedMonth = owedByMonth.length ? owedByMonth[0].month : null;
@@ -5446,7 +5499,7 @@ export class PeopleService {
    *  caller passes `months` instead); endsAt advances to the end of
    *  the last settled month (never earlier than the end of the
    *  current calendar month, D-06/D-16). */
-  async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
+  async markCashPaid(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string } = {}) {
     // R3 F1a — serialised with receipt confirms for the same vendor
     // (a manual cash-paid racing a receipt confirm must not buy the
     // same month twice; the already-settled logic then decides).
@@ -5454,7 +5507,7 @@ export class PeopleService {
     const keys = pre ? [`sub-pay:${pre.vendorId}`] : [`sub-pay-sub:${id}`];
     return runReceiptSerialized(keys, () => this.markCashPaidLocked(id, admin, opts));
   }
-  private async markCashPaidLocked(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string } = {}) {
+  private async markCashPaidLocked(id: string, admin: AuthedUser, opts: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string } = {}) {
     // R35 (D-65) — marking a subscription paid is a money setter:
     // only the DB-role owner (Ahmed-alone; route guard alone is not
     // the check).
@@ -5473,8 +5526,17 @@ export class PeopleService {
     }
     const v = await this.vendors.findOne({ where: { id: s.vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    const priorCash = await this.priorIdempotentAudit('subscription.cash_paid', opts.idempotencyKey);
+    if (priorCash && (priorCash.details as any)?.vendorId === s.vendorId) {
+      return { ...s, settled: [], totalAmount: 0, idempotentReplay: true };
+    }
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     const planPrice = Number(plan?.priceMonthly ?? 0);
+    // Finance audit #22: no subscription payment for commission-only
+    // / zero-price vendors (invented money).
+    if ((v as Vendor).revenueModel === 'commission' || planPrice <= 0) {
+      throw new BadRequestException('النشاط ده مفيش عليه اشتراك يتدفع (عمولة بس أو رسوم صفر)');
+    }
     const now = new Date();
     const curMonth = monthKey(now);
     // Ledger truth for this vendor: which months are already paid
@@ -5535,7 +5597,12 @@ export class PeopleService {
         throw new BadRequestException('عدد الشهور لازم يكون عددًا صحيحًا بين 1 و24');
       }
       const existingEnd = await this.currentPaidUntil(s.vendorId, s);
-      const base = rollingWindowStart(existingEnd, now);
+      // Finance audit #22: paying during trial must not burn free
+      // trial days — the paid window starts after the trial ends.
+      const trialEnd = (v as any).activationState === 'trial' && (v as any).trialEndsAt
+        ? addCalendarDays(String((v as any).trialEndsAt).slice(0, 10), 1) : null;
+      const base = rollingWindowStart(
+        trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
       settled = [];
       for (let i = 0; i < count; i++) {
         const first = addCalendarMonth(base, i);
@@ -5591,7 +5658,7 @@ export class PeopleService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
-      resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), totalAmount: freshTotal, method },
+      resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), totalAmount: freshTotal, method, idempotencyKey: opts.idempotencyKey ?? null },
     }));
     // R35 (S11-D-06) — subscription payments were audit-only; the owner
     // is now notified too (standing order: owner notified of everything).
@@ -5648,6 +5715,8 @@ export class PeopleService {
    *  pricing, race guard) that this single-month helper cannot do. */
   private async finalizeSubscriptionPayment(s: Subscription, opts: {
     method: string; admin: AuthedUser; auditAction: string; auditDetails?: Record<string, unknown>;
+    /** Finance audit #22: ledger amount = receipt amount when given. */
+    amount?: number;
     // دفع المستحقات: معرّف الإيصال المؤكد (إن وُجد) حتى يحمل إشعار
     // التاجر مرجع الإيصال نفسه.
     receiptId?: string;
@@ -5660,7 +5729,11 @@ export class PeopleService {
     // مدفوعة. النافذة تُكتب في الدفتر (periodStart/periodEnd) وفي
     // endsAt الصف — فهي مصدر paidUntil الوحيد بعدها.
     const existingEnd = await this.currentPaidUntil(s.vendorId, s);
-    const startDay = rollingWindowStart(existingEnd, now);
+    const vTrial = await this.vendors.findOne({ where: { id: s.vendorId } });
+    const trialEnd = vTrial && (vTrial as any).activationState === 'trial' && (vTrial as any).trialEndsAt
+      ? addCalendarDays(String((vTrial as any).trialEndsAt).slice(0, 10), 1) : null;
+    const startDay = rollingWindowStart(
+      trialEnd && (!existingEnd || trialEnd > existingEnd) ? trialEnd : existingEnd, now);
     const endDay = rollingWindowEnd(startDay);
     s.status = 'active'; s.paymentMethod = opts.method; s.paidAt = now;
     s.graceUntil = null;
@@ -5670,7 +5743,8 @@ export class PeopleService {
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     await this.recordPayment({
       vendorId: s.vendorId, subscriptionId: s.id, kind: 'subscription',
-      amount: Number(plan?.priceMonthly ?? 0), method: opts.method, paidAt: now,
+      amount: opts.amount != null ? Number(opts.amount) : Number(plan?.priceMonthly ?? 0),
+      method: opts.method, paidAt: now,
       period: { first: startDay, last: endDay },
     });
     // Clear the vendor-side suspension too — ordering is gated on
@@ -5735,6 +5809,12 @@ export class PeopleService {
     // Ultimate-business audit: cancelled is terminal (markCashPaid /
     // extendGrace already 409) — this door revived it to active.
     if (s.status === 'cancelled') throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+    const priorRec = await this.priorIdempotentAudit('subscription.paid', dto?.idempotencyKey);
+    if (priorRec && (priorRec.details as any)?.vendorId === s.vendorId) return s;
+    const vElig = await this.vendors.findOne({ where: { id: s.vendorId } });
+    if (vElig && (vElig as Vendor).revenueModel === 'commission') {
+      throw new BadRequestException('النشاط ده عمولة بس — مفيش اشتراك يتسجل له دفع');
+    }
     const plan = await this.plans.findOne({ where: { id: s.planId } });
     const amountMonthly = Number(plan?.priceMonthly ?? 0);
     if (!amountMonthly || amountMonthly <= 0) {
@@ -5750,7 +5830,7 @@ export class PeopleService {
     }
     return this.finalizeSubscriptionPayment(s, {
       method, admin, auditAction: 'subscription.paid',
-      auditDetails: { receiptNumber: dto?.receiptNumber ?? null },
+      auditDetails: { receiptNumber: dto?.receiptNumber ?? null, idempotencyKey: dto?.idempotencyKey ?? null },
     });
   }  /** Merchant -> Ahmed COMMISSION paid in CASH (D8c). There is no
    *  gateway and no separate commission ledger table — the payment is
@@ -5758,14 +5838,14 @@ export class PeopleService {
    *  notification to the vendor. Method is always cash; wallet/InstaPay/
    *  bank transfers are recorded the same way by the owner with the
    *  matching method name. */
-  async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
+  async markCommissionCashPaid(vendorId: string, admin: AuthedUser, amount: number, method = 'cash', idempotencyKey?: string) {
     // R3-D129 — the owed-cap check + ledger write + statement apply
     // are one serialised unit per vendor (concurrent cash-paid used
     // to pass the cap twice and double-record the payment).
     return runReceiptSerialized([`commission-pay:${vendorId}`],
-      () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method));
+      () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey));
   }
-  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, amount: number, method = 'cash') {
+  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, amount: number, method = 'cash', idempotencyKey?: string) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -5781,6 +5861,10 @@ export class PeopleService {
     // would vanish from every view). A subscription-only vendor owes
     // 0 commission, so any amount 400s here. All four methods share
     // this cap — the method only names how the money arrived.
+    const priorComm = await this.priorIdempotentAudit('commission.cash_paid', idempotencyKey);
+    if (priorComm && (priorComm.details as any)?.vendorId === vendorId) {
+      return { vendorId, amount: Number((priorComm.details as any)?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription', idempotentReplay: true };
+    }
     const summary = await this.subscriptionSummary(v, null, null);
     const owed = Number((summary as any).commissionOwed ?? 0);
     if (amount > owed + 0.009) {
@@ -5799,7 +5883,7 @@ export class PeopleService {
       actorId: admin.id, action: 'commission.cash_paid', resourceType: 'vendor',
       resourceId: vendorId, details: {
         vendorId, amount, method, paidAt: paidAt.toISOString(),
-        commissionPercent: Number(v.commissionPercent),
+        commissionPercent: Number(v.commissionPercent), idempotencyKey: idempotencyKey ?? null,
       },
     }));
     // F32: via notify() — adds sender + best-effort push.
@@ -6533,6 +6617,7 @@ export class PeopleService {
     return {
       bankAccount: String(v?.bankAccount ?? '').trim() || null,
       bankName: String(v?.bankName ?? '').trim() || null,
+      bankAccountName: String(v?.bankAccountName ?? '').trim() || null,
       instapay: String(v?.instapay ?? '').trim() || null,
       wallets,
       configured: !!(String(v?.bankAccount ?? '').trim() || String(v?.instapay ?? '').trim() || Object.keys(wallets).length),
@@ -6541,7 +6626,10 @@ export class PeopleService {
   /** Owner-only: register / replace Ahmed's payment details. Blanks
    *  are dropped (never stored); unknown keys are ignored. */
   async setOwnerPaymentDetails(admin: AuthedUser, dto: OwnerPaymentDetailsDto) {
-    await this.assertOwner(admin, 'subscriptions.manage');
+    // Finance audit #9: replacing where ALL future dues land is
+    // platform-owner-only — a subscriptions.manage delegate must
+    // not redirect transfers.
+    await assertPlatformOwnerOnly(this.ds, admin);
     const clean = (x: unknown) => { const s = String(x ?? '').trim(); return s || undefined; };
     const wallets: Record<string, string> = {};
     for (const k of ['vodafone', 'etisalat', 'orange'] as const) {
@@ -6551,9 +6639,11 @@ export class PeopleService {
     const value: Record<string, unknown> = {};
     const bankAccount = clean(dto?.bankAccount);
     const bankName = clean(dto?.bankName);
+    const bankAccountName = clean(dto?.bankAccountName);
     const instapay = clean(dto?.instapay);
     if (bankAccount) value.bankAccount = bankAccount;
     if (bankName) value.bankName = bankName;
+    if (bankAccountName) value.bankAccountName = bankAccountName;
     if (instapay) value.instapay = instapay;
     if (Object.keys(wallets).length) value.wallets = wallets;
     const existing = await this.appConfig.findOne({ where: { key: 'owner_payment_details' } });
@@ -6562,9 +6652,18 @@ export class PeopleService {
       key: 'owner_payment_details', value,
       description: 'Ahmed’s registered payment details — where merchants pay subscription/commission (bank, wallets, InstaPay)',
     }));
+    const mask = (x: unknown) => { const str = String(x ?? '').trim(); return str ? `***${str.slice(-4)}` : null; };
+    const oldV = (existing?.value ?? {}) as Record<string, any>;
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'owner_payment_details.updated', resourceType: 'app_config',
-      resourceId: 'owner_payment_details', details: { configured: Object.keys(value).length > 0 },
+      resourceId: 'owner_payment_details',
+      details: {
+        configured: Object.keys(value).length > 0,
+        maskedOld: { bank: mask(oldV.bankAccount), instapay: mask(oldV.instapay),
+          vodafone: mask(oldV.wallets?.vodafone), etisalat: mask(oldV.wallets?.etisalat), orange: mask(oldV.wallets?.orange) },
+        maskedNew: { bank: mask(value.bankAccount), instapay: mask(value.instapay),
+          vodafone: mask((value.wallets as any)?.vodafone), etisalat: mask((value.wallets as any)?.etisalat), orange: mask((value.wallets as any)?.orange) },
+      },
     }));
     return this.getOwnerPaymentDetails();
   }
@@ -6620,7 +6719,7 @@ export class PeopleService {
    *  https? ≤ 2048 حرف، بصمة SHA-256، والصورة الحية لا تثبت دفعتين
    *  (داخل المستحقات أو عبر جدول إيصالات العملاء). إخفاق الجلب
    *  fail-open (null + audit) حتى لا يمنع دفعًا حقيقيًا. */
-  private async checkDuesReceiptPhotoHash(photoUrl: string, vendorId: string, submittedBy: string): Promise<string | null> {
+  private async checkDuesReceiptPhotoHash(photoUrl: string, vendorId: string, submittedBy: string, hasValidNumber = false): Promise<string | null> {
     if (!photoUrl) return null;
     if (!/^https?:\/\/.+/i.test(photoUrl) || photoUrl.length > 2048) {
       throw new BadRequestException('رابط صورة الإيصال لازم يكون https? وطوله 2048 حرف أو أقل');
@@ -6637,7 +6736,20 @@ export class PeopleService {
       })).catch(() => undefined);
       return null;
     }
-    if (!bytes) return null;
+    if (!bytes) {
+      // Finance audit #3: this branch was silent (fetch returns null,
+      // never throws). Audit it, and fail closed when the photo is
+      // the ONLY evidence (no valid receipt number).
+      const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
+      await this.audit.save(this.audit.create({
+        actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
+        resourceId: vendorId, details: { photoHost: host },
+      })).catch(() => undefined);
+      if (!hasValidNumber) {
+        throw new BadRequestException('صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل');
+      }
+      return null;
+    }
     const hash = sha256Hex(bytes);
     const liveSame = await this.subReceipts.find({ where: { receiptPhotoHash: hash } });
     if (liveSame.some((r) => r.status !== 'rejected')) {
@@ -6684,6 +6796,17 @@ export class PeopleService {
     if (extra.confirmedAt !== undefined) r.confirmedAt = extra.confirmedAt;
     if (extra.rejectReason !== undefined) r.rejectReason = extra.rejectReason;
   }
+  /** Finance audit #7: if the money write after a confirm claim
+   *  fails, revert the claim to pending so the owner can retry —
+   *  never a confirmed receipt with no ledger row. */
+  private async revertSubReceiptClaim(r: SubscriptionPaymentReceipt): Promise<void> {
+    await this.subReceipts.update(
+      { id: r.id, status: 'confirmed' },
+      { status: 'pending', confirmedBy: null, confirmedAt: null } as never)
+      .catch(() => undefined);
+    r.status = 'pending';
+  }
+
   /** R3-D126 — the live-reference partial unique index is the DB
    *  backstop for duplicate submits; its 23505 maps to the same
    *  clear Arabic 409 as the service check, never a bare 500. */
@@ -6754,6 +6877,9 @@ export class PeopleService {
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'subscription' } });
     if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.subscriptionReceiptPending);
     // النموذج المتدحرج (أحمد 2026-12-09): لا حارس «الشهر الحالي
@@ -6767,7 +6893,7 @@ export class PeopleService {
     // (same method, normalised; rejected frees it for the same
     // submitter only; cross-table check against customer receipts).
     if (receiptNumber) await this.assertSubReceiptNumberFree('subscription', vendorId, receiptNumber, method, user.id);
-    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
+    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id, !!receiptNumber) : null;
     const subRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
           method, receiptNumber, ownerId: user.id, kind: 'subscription', recordId: vendorId,
@@ -6840,11 +6966,14 @@ export class PeopleService {
     if (method !== 'cash' && !receiptNumber && !receiptPhotoUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإيصال إجباري للمحفظة وإنستاباي والتحويل البنكي');
     }
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     const pending = await this.subReceipts.findOne({ where: { vendorId, status: 'pending', kind: 'commission' } });
     if (pending) throw new ConflictException(RECEIPT_CONFLICT_AR.commissionReceiptPending);
     // S4 — same uniqueness rule as the subscription path.
     if (receiptNumber) await this.assertSubReceiptNumberFree('commission', vendorId, receiptNumber, method, user.id);
-    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id) : null;
+    const receiptPhotoHash = receiptPhotoUrl ? await this.checkDuesReceiptPhotoHash(receiptPhotoUrl, vendorId, user.id, !!receiptNumber) : null;
     const commRefClaim = receiptNumber
       ? await claimPaymentReference(this.ds.manager, {
           method, receiptNumber, ownerId: user.id, kind: 'commission', recordId: vendorId,
@@ -7042,6 +7171,7 @@ export class PeopleService {
         return { ...r, alreadySettled: true };
       }
       await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
+      try {
       await this.recordPayment({
         vendorId: r.vendorId, subscriptionId: null, kind: 'commission',
         amount: Number(r.amount), method: r.method, paidAt: new Date(),
@@ -7051,6 +7181,7 @@ export class PeopleService {
       // يغطيه ما سُدد. تأكيد العمولة لا يمس تفعيل الشهر إطلاقًا
       // (التفعيل بالاشتراك بس — الحالة أ/ج من المصفوفة).
       await this.applyCommissionPaymentToStatements(r.vendorId, Number(r.amount));
+      } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
       await this.audit.save(this.audit.create({
         actorId: admin.id, actorName: await this.auditActorName(admin.id),
         action: 'commission.receipt_confirmed', resourceType: 'subscription_payment_receipt',
@@ -7129,11 +7260,13 @@ export class PeopleService {
       if (vrow && p && p.amountMonthly > 0 && Math.abs(p.amountMonthly - Number(r.amount)) <= 0.009) {
         if (p.kind === 'fee_change' && p.effectiveDate && today < p.effectiveDate) {
           await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
+          try {
           await this.recordPayment({
             vendorId: r.vendorId, subscriptionId: s.id, kind: 'subscription',
             amount: Number(r.amount), method: r.method, paidAt: new Date(),
             period: { first: p.effectiveDate, last: addCalendarMonth(p.effectiveDate, 1) },
           });
+          } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
           await this.audit.save(this.audit.create({
             actorId: admin.id, actorName: await this.auditActorName(admin.id),
             action: 'subscription.receipt_confirmed', resourceType: 'subscription_payment_receipt',
@@ -7147,11 +7280,14 @@ export class PeopleService {
       }
     }
     await this.claimSubReceipt(r, 'confirmed', { confirmedBy: admin.id, confirmedAt: new Date() });
+    try {
     await this.finalizeSubscriptionPayment(s, {
       method: r.method, admin, auditAction: 'subscription.receipt_confirmed',
+      amount: Number(r.amount),
       auditDetails: { receiptId: r.id, receiptNumber: r.receiptNumber ?? null },
       receiptId: r.id,
     });
+    } catch (e) { await this.revertSubReceiptClaim(r); throw e; }
     return { ...r };
   }
   /** Owner-only: reject a pending receipt (money never moved — no
@@ -8414,10 +8550,11 @@ export class SubscriptionsController {
   @Get('admin/dues') dues() { return this.svc.duesSummary(); }
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post(':id/mark-cash-paid') cashPaid(@Param('id') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { months?: number; periods?: string[]; amount?: number; method?: string }) {
+    @Body() b: { months?: number; periods?: string[]; amount?: number; method?: string; idempotencyKey?: string }) {
     return this.svc.markCashPaid(id, u, {
       months: b?.months !== undefined ? Number(b.months) : undefined,
       periods: b?.periods,
+      idempotencyKey: b?.idempotencyKey,
       amount: b?.amount !== undefined ? Number(b.amount) : undefined,
       method: b?.method,
     });
@@ -8550,8 +8687,8 @@ export class SubscriptionsController {
   @UseGuards(PermissionsGuard) @RequirePermissions('subscriptions.manage')
   @Post('vendor/:vendorId/commission-cash-paid') commissionCashPaid(
     @Param('vendorId') id: string, @CurrentUser() u: AuthedUser,
-    @Body() b: { amount?: number; method?: string }) {
-    return this.svc.markCommissionCashPaid(id, u, Number(b?.amount), b?.method ?? 'cash');
+    @Body() b: { amount?: number; method?: string; idempotencyKey?: string }) {
+    return this.svc.markCommissionCashPaid(id, u, Number(b?.amount), b?.method ?? 'cash', b?.idempotencyKey);
   }
 }
 

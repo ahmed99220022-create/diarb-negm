@@ -159,3 +159,49 @@ describe('fetchReceiptPhotoBytes (SSRF guards)', () => {
     ).resolves.toBeNull();
   });
 });
+
+describe('finance audit: receipt reference validity + SSRF ranges', () => {
+  const { isValidReceiptRef, isPrivateOrReservedIp } = require('./receipt-antifraud');
+  it('rejects punctuation-only and short references (dedup bypass)', () => {
+    for (const bad of ['---', '- . -', '12345', 'AB12', '', null, undefined, '!!!!!!', '١٢٣٤٥']) {
+      expect(isValidReceiptRef(bad as never)).toBe(false);
+    }
+  });
+  it('accepts real-shaped references', () => {
+    for (const ok of ['123456789', 'TXN-2026-1188', '١٢٣٤٥٦٧٨٩', '123/456789']) {
+      expect(isValidReceiptRef(ok)).toBe(true);
+    }
+  });
+  it('blocks CGNAT, 0/8, mapped IPv6 and reserved ranges', () => {
+    for (const ip of ['100.64.0.1', '0.0.0.0', '0.1.2.3', '::ffff:127.0.0.1',
+      '::ffff:7f00:1', '::ffff:10.0.0.5', '198.18.0.1', '240.0.0.1', '::', 'ff02::1']) {
+      expect(isPrivateOrReservedIp(ip)).toBe(true);
+    }
+    expect(isPrivateOrReservedIp('8.8.8.8')).toBe(false);
+    expect(isPrivateOrReservedIp('::ffff:8.8.8.8')).toBe(false);
+  });
+  it('streaming cap: an endless/oversized body is cut, not buffered whole', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let pulls = 0;
+    const body = {
+      getReader: () => ({
+        read: async () => { pulls++; return { done: false, value: chunk }; },
+        cancel: async () => undefined,
+      }),
+    };
+    const fetchFn = async () => ({
+      ok: true, headers: { get: () => null }, body,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }) as unknown as Response;
+    await expect(fetchReceiptPhotoBytes('https://8.8.8.8/x.jpg', fetchFn as never)).resolves.toBeNull();
+    expect(pulls).toBeLessThanOrEqual(7); // stopped at the 5MB cap
+  });
+  it('rejects non-image content types', async () => {
+    const fetchFn = async () => ({
+      ok: true,
+      headers: { get: (h: string) => (h === 'content-type' ? 'text/html' : null) },
+      arrayBuffer: async () => new TextEncoder().encode('<html>').buffer,
+    }) as unknown as Response;
+    await expect(fetchReceiptPhotoBytes('https://8.8.8.8/x.jpg', fetchFn as never)).resolves.toBeNull();
+  });
+});

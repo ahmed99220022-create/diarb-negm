@@ -73,6 +73,23 @@ export function normalizeReceiptRef(ref: string | null | undefined): string | nu
   return s || null;
 }
 
+/** Finance audit #2 — a supplied reference must carry enough real
+ *  alphanumeric content to be dedup-able. Punctuation-only ('---'),
+ *  1–5 char, or symbol-laden values normalise to null/short and used
+ *  to skip EVERY dedup layer (check, claim, partial indexes), so one
+ *  fake '---' evidenced unlimited orders. Real wallet/InstaPay/bank
+ *  references are >=6 alphanumerics (the OCR extractor already
+ *  requires 6). Slash is tolerated (bank refs like 123/456789). */
+export const RECEIPT_REF_MIN_ALNUM = 6;
+export function isValidReceiptRef(ref: string | null | undefined): boolean {
+  const norm = normalizeReceiptRef(ref);
+  if (!norm || norm.length > 64) return false;
+  if (!/^[A-Z0-9/]+$/.test(norm)) return false;
+  return (norm.match(/[A-Z0-9]/g) ?? []).length >= RECEIPT_REF_MIN_ALNUM;
+}
+export const RECEIPT_REF_INVALID_AR =
+  'رقم الإيصال مش واضح — اكتب رقم التحويل الحقيقي كامل زي ما هو في الإيصال';
+
 // ---------------------------------------------------------------------------
 // 2. OCR extraction (reference + payee) — best effort, advisory only
 // ---------------------------------------------------------------------------
@@ -313,14 +330,25 @@ export function sha256Hex(buffer: Buffer): string {
 type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 const PRIVATE_RANGES: Array<{ net: string; bits: number }> = [
+  { net: '0.0.0.0', bits: 8 },        // "this network" / unspecified
   { net: '10.0.0.0', bits: 8 },
-  { net: '172.16.0.0', bits: 12 },
-  { net: '192.168.0.0', bits: 16 },
+  { net: '100.64.0.0', bits: 10 },    // CGNAT shared address space
   { net: '127.0.0.0', bits: 8 },
   { net: '169.254.0.0', bits: 16 },
+  { net: '172.16.0.0', bits: 12 },
+  { net: '192.0.0.0', bits: 24 },     // IETF special registry
+  { net: '192.0.2.0', bits: 24 },     // TEST-NET-1
+  { net: '192.168.0.0', bits: 16 },
+  { net: '198.18.0.0', bits: 15 },    // benchmarking
+  { net: '198.51.100.0', bits: 24 },  // TEST-NET-2
+  { net: '203.0.113.0', bits: 24 },   // TEST-NET-3
+  { net: '240.0.0.0', bits: 4 },      // reserved (incl. broadcast)
+  { net: '::', bits: 128 },           // unspecified
   { net: '::1', bits: 128 },
   { net: 'fc00::', bits: 7 },
   { net: 'fe80::', bits: 10 },
+  { net: 'ff00::', bits: 8 },         // multicast
+  { net: '2001:db8::', bits: 32 },    // documentation
 ];
 
 function ipInRange(ip: string, net: string, bits: number): boolean {
@@ -353,7 +381,16 @@ function ipInRange(ip: string, net: string, bits: number): boolean {
   return (toNum(a) & mask) === (toNum(b) & mask);
 }
 
-function isPrivateOrReservedIp(ip: string): boolean {
+export function isPrivateOrReservedIp(ip: string): boolean {
+  // IPv4-mapped / compatible IPv6 (::ffff:127.0.0.1, ::ffff:7f00:1)
+  // must be judged by the embedded IPv4 address.
+  const mapped = /^::(?:ffff:)?(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (mapped) return isPrivateOrReservedIp(mapped[1]);
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip);
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16); const lo = parseInt(mappedHex[2], 16);
+    return isPrivateOrReservedIp(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`);
+  }
   return PRIVATE_RANGES.some(({ net, bits }) => ipInRange(ip, net, bits));
 }
 
@@ -390,6 +427,8 @@ export async function fetchReceiptPhotoBytes(
   const allowLoopback = isLocalDevEnv() &&
     (process.env.NODE_ENV === 'test' || process.env.ALLOW_LOOPBACK_RECEIPT_PHOTOS === '1');
   const host = parsed.hostname;
+  if (!allowLoopback && (host === 'localhost' || /\.(local|internal|lan|home)$/i.test(host))) return null;
+  if (parsed.username || parsed.password) return null;
   if (isIP(host)) {
     if (isPrivateOrReservedIp(host) && !allowLoopback) return null;
   } else {
@@ -402,8 +441,27 @@ export async function fetchReceiptPhotoBytes(
   try {
     const res = await fetchFn(url, { signal: ctrl.signal, redirect: 'manual' });
     if (!res.ok) return null;
+    const ctype = (res.headers?.get?.('content-type') ?? '').toLowerCase();
+    if (ctype && !ctype.startsWith('image/') && !ctype.startsWith('application/octet-stream')) return null;
     const len = res.headers?.get?.('content-length');
     if (len && Number(len) > RECEIPT_PHOTO_MAX_BYTES) return null;
+    // Stream with a hard cap on DECOMPRESSED bytes: arrayBuffer()
+    // buffered the whole body first, so a gzip bomb / endless body
+    // exhausted memory before the 5 MB check ever ran (audit #5).
+    const body: any = (res as any).body;
+    if (body && typeof body.getReader === 'function') {
+      const reader = body.getReader();
+      const chunks: Buffer[] = []; let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value?.length ?? 0;
+        if (total > RECEIPT_PHOTO_MAX_BYTES) { await reader.cancel().catch(() => undefined); return null; }
+        chunks.push(Buffer.from(value));
+      }
+      const buf = Buffer.concat(chunks);
+      return buf.length ? buf : null;
+    }
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.length === 0 || buf.length > RECEIPT_PHOTO_MAX_BYTES) return null;
     return buf;

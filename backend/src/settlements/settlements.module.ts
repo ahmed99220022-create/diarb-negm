@@ -40,7 +40,7 @@ export class CreateSettlementDto {
   @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) sales?: number;
   @IsOptional() @IsNumber({}, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
   @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) refundsAmt?: number;
-  @IsOptional() @IsNumber({}, { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' }) @Max(99999999.99) net?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' }) @Max(99999999.99) net?: number;
 }
 
 function presentSettlement(s: Settlement) {

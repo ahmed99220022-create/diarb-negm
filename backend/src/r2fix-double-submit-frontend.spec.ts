@@ -42,7 +42,7 @@ describe('R2-OBS-DOUBLE-SUBMIT — frontend idempotency pins', () => {
     const posts = HTML.match(/dnCreatePost\('\/orders', body\)/g) ?? [];
     expect(posts.length).toBe(3);
     const keyed = HTML.match(/idempotencyKey: dnIdemKey\(/g) ?? [];
-    // checkout + Rx + medicine + open request
-    expect(keyed.length).toBe(4);
+    // checkout + Rx + medicine + open request + 5 owner-payment intents (finance audit #21)
+    expect(keyed.length).toBe(9);
   });
 });

@@ -466,7 +466,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
             const paidUntil = (summary as any)?.subscriptionPaidUntil as string | null;
             const pastDue = paidUntil
               ? shouldSuspendVendorRolling({ paidUntil, today, graceActive, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) })
-              : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0) });
+              : shouldSuspendVendorDaily({ owedMonths, dayOfMonth, graceActive, oldestUnpaidMonth: oldest, today, lastPaidDay, graceDays, owedAmount: Number(summary?.owedAmount ?? 0), startsAt: (summary?.startsAt as string | null) ?? null });
             if (vendor.status === 'approved' && !vendor.manuallySuspended && pastDue) {
               const reason = `owed ${owedMonths} month(s), ${Number(summary?.owedAmount ?? 0)} EGP`;
               if (!suspendEnabled) {

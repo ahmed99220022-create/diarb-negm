@@ -28,10 +28,10 @@
 //     A claim is held by its submitter: after a rejection the SAME
 //     submitter may re-submit the number (existing S4 rule); anyone
 //     else is refused forever, exactly like the rejected-row rule.
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import type { EntityManager } from 'typeorm';
 import { AdCampaign, PaymentReceipt, PaymentReferenceClaim, SubscriptionPaymentReceipt } from './entities';
-import { normalizeReceiptRef } from './receipt-antifraud';
+import { isValidReceiptRef, normalizeReceiptRef, RECEIPT_REF_INVALID_AR } from './receipt-antifraud';
 import { RECEIPT_CONFLICT_AR } from './receipt-atomicity';
 
 export const WALLET_METHODS = ['vodafone_cash', 'etisalat_cash', 'orange_cash'] as const;
@@ -91,8 +91,8 @@ export async function assertPaymentReferenceFree(
   manager: EntityManager,
   opts: PaymentReferenceCheckOpts,
 ): Promise<{ crossMethod: boolean }> {
-  const norm = normalizeReceiptRef(opts.receiptNumber);
-  if (!norm) return { crossMethod: false };
+  if (!isValidReceiptRef(opts.receiptNumber)) throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+  const norm = normalizeReceiptRef(opts.receiptNumber)!;
   let crossMethod = false;
 
   if (opts.tables.includes('payment')) {
@@ -162,7 +162,8 @@ export async function claimPaymentReference(
   manager: EntityManager,
   opts: { method: string; receiptNumber: string; ownerId: string; kind: string; recordId?: string | null },
 ): Promise<PaymentReferenceClaimHandle> {
-  const norm = normalizeReceiptRef(opts.receiptNumber);
+  if (!isValidReceiptRef(opts.receiptNumber)) throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+  const norm = normalizeReceiptRef(opts.receiptNumber)!;
   const insertedIds: string[] = [];
   const release = async () => {
     if (!insertedIds.length) return;
@@ -170,7 +171,6 @@ export async function claimPaymentReference(
       .delete(insertedIds).catch(() => undefined);
     insertedIds.length = 0;
   };
-  if (!norm) return { release };
   const repo = manager.getRepository(PaymentReferenceClaim);
   // Inside a caller transaction (ad create) a 23505 aborts the whole
   // transaction in Postgres, so each claim insert runs under a

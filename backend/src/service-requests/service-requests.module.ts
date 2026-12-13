@@ -82,7 +82,7 @@ export class UpdateServiceRequestDto {
  *  quote books at the quoted price. */
 export class CreateQuoteDto {
   @IsString() @MaxLength(128) productId!: string;
-  @IsNumber() @Max(99999999.99) price!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) price!: number;
   @IsOptional() @IsString() @MaxLength(2000) note?: string;
 }
 

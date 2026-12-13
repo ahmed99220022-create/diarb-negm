@@ -69,7 +69,7 @@ export function computeCouponDiscount(
 export class CreateCouponDto {
   @IsString() @MinLength(1) @MaxLength(32) code!: string;
   @IsIn(['pct', 'fixed']) type!: 'pct' | 'fixed';
-  @IsNumber() @Max(99999999.99) value!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) value!: number;
   @IsOptional() @IsString() @MaxLength(200) description?: string;
   /** Optional scope: a vendor UUID — the coupon then applies to that
    *  vendor's orders only. Null/omitted = platform-wide. */
@@ -82,7 +82,7 @@ export class CreateCouponDto {
 export class UpdateCouponDto {
   @IsOptional() @IsString() @MinLength(1) @MaxLength(32) code?: string;
   @IsOptional() @IsIn(['pct', 'fixed']) type?: 'pct' | 'fixed';
-  @IsOptional() @IsNumber() @Max(99999999.99) value?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) value?: number;
   @IsOptional() @IsString() @MaxLength(200) description?: string;
   @IsOptional() @IsString() @MaxLength(128) vendorId?: string | null;
   @IsOptional() @IsString() @MaxLength(64) expiresAt?: string | null;

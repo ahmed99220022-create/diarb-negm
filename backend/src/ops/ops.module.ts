@@ -29,7 +29,7 @@ import {
 import { PushModule, PushService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
-import { normalizeReceiptRef } from '../receipt-antifraud';
+import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR } from '../receipt-antifraud';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
 import type { EntityManager } from 'typeorm';
@@ -213,18 +213,18 @@ export class CreateAdDto {
    *  trusted — the server re-prices from its own package store and
    *  rejects a mismatch (400). Kept in the DTO so older callers'
    *  payloads still validate; the value is checked, never used. */
-  @IsNumber() @Min(0) @Max(99999999.99) price!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) price!: number;
   /** Amount the customer paid while creating the ad (the app's single
    *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
    *  with the payment time; the ad still stays hidden until the owner
    *  approves it. */
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) paidAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
   /** R35 F-Ads (D2-D5, D15): 'listing' = a market listing (free,
    *  item price in itemPrice); 'campaign' = a sponsored campaign. */
   @IsOptional() @IsIn(['campaign', 'listing']) kind?: 'campaign' | 'listing';
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) itemPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) itemPrice?: number;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(32) contactPhone?: string;
   @IsOptional() @IsInt() @Min(1) @Max(1000000) sizeSqm?: number;
@@ -1624,6 +1624,9 @@ export class OpsService {
       if (!dto.receiptNumber?.trim() || !dto.paymentMethod?.trim()) {
         throw new BadRequestException('الإعلان المدفوع محتاج رقم إيصال وطريقة دفع');
       }
+      if (!isValidReceiptRef(dto.receiptNumber)) {
+        throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+      }
       {
         const allowed = ['cash', 'wallet', 'instapay', 'bank', 'bank_transfer', 'vodafone_cash', 'etisalat_cash', 'orange_cash', 'cash_on_site'];
         if (!allowed.includes(dto.paymentMethod!.trim())) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من الطرق الحقيقية (كاش / محفظة / إنستاباي / تحويل بنكي)');
@@ -1723,13 +1726,10 @@ export class OpsService {
       // transaction as the insert (R3-D130) so a losing racer can
       // never leave a ledger row behind.
       const isNew = !replayed;
-      if (isNew && paid > 0 && dto.receiptNumber?.trim()) {
-        const payRepo = mgr ? mgr.getRepository(AdPayment) : this.adPayments;
-        await payRepo.save(payRepo.create({
-          adId: ad.id, vendorId: vendorId!,
-          amount: paid, paidAt: new Date(), source: 'live',
-        }));
-      }
+      // Finance audit #4: NO ledger row at submit — revenue is
+      // recognised only when the owner verifies (reviewAd approved).
+      // A fake receipt used to book revenue instantly, and
+      // reject+resubmit double-counted one (or zero) transfers.
       return { ad, isNew };
     };
     let created: { ad: AdCampaign; isNew: boolean };
@@ -2050,6 +2050,30 @@ export class OpsService {
     }
     a.status = status; a.reviewedBy = user.id; a.reviewNote = note ?? undefined;
     await this.ads.save(a);
+    // Finance audit #4: ledger follows verification exactly once;
+    // rejection/ban reverses any ledger row (re-approval recreates
+    // one row only, so reject->resubmit->approve = one revenue).
+    if (status === 'approved' && a.paidAmount != null && Number(a.paidAmount) > 0 && a.receiptNumber) {
+      const existing = await this.adPayments.find({ where: { adId: a.id } });
+      if (!existing.length) {
+        await this.adPayments.save(this.adPayments.create({
+          adId: a.id, vendorId: a.vendorId,
+          amount: Number(a.paidAmount), paidAt: new Date(), source: 'live',
+        }));
+      }
+      if (a.paymentStatus !== 'verified') {
+        a.paymentStatus = 'verified';
+        await this.ads.save(a);
+      }
+    }
+    if (status === 'rejected' || status === 'banned') {
+      const rows = await this.adPayments.find({ where: { adId: a.id } });
+      if (rows.length) await this.adPayments.remove(rows);
+      if (a.paymentStatus === 'verified') {
+        a.paymentStatus = 'receipt_submitted';
+        await this.ads.save(a);
+      }
+    }
     // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
     // same createdById first (resident listings), else same vendorId.
     let bannedSiblingIds: string[] = [];
@@ -2264,15 +2288,17 @@ export class OpsService {
     // Only rows that point at a (now missing) campaign are orphans;
     // a null adId row cannot be attributed to a campaign, so it stays.
     const orphans = rows.filter((p) => p.adId && !campaignIds.has(p.adId));
-    if (orphans.length <= 1) {
-      return { checked: rows.length, orphans: orphans.length, kept: orphans.length, deleted: 0, deletedAmount: 0 };
+    // Finance audit #4: no ghost kept — an orphan ledger row is
+    // unverifiable revenue and all of them go.
+    if (!orphans.length) {
+      return { checked: rows.length, orphans: 0, kept: 0, deleted: 0, deletedAmount: 0 };
     }
-    const [kept, ...toDelete] = orphans;
+    const toDelete = orphans;
     const deletedAmount = toDelete.reduce((s, p) => s + Number(p.amount), 0);
     await this.adPayments.remove(toDelete);
     const out = {
-      checked: rows.length, orphans: orphans.length, kept: 1, deleted: toDelete.length,
-      deletedAmount, keptAdId: kept.adId, keptAmount: Number(kept.amount),
+      checked: rows.length, orphans: orphans.length, kept: 0, deleted: toDelete.length,
+      deletedAmount, keptAdId: null, keptAmount: 0,
     };
     console.log('[ad-ledger-heal]', JSON.stringify(out));
     return out;
@@ -2322,7 +2348,12 @@ export class OpsService {
     const ledgerAdIds = new Set(existingLedger.map((p) => p.adId).filter(Boolean));
     let backfilled = false;
     for (const a of all) {
-      if (a.paidAmount != null && Number(a.paidAmount) > 0 && !ledgerAdIds.has(a.id)) {
+      // Finance audit #4: backfill only campaigns that actually went
+      // live with a receipt — pending/rejected paidAmount invented
+      // revenue from an unverified claim.
+      if ((a.status === 'approved' || a.status === 'stopped')
+        && a.receiptNumber && a.paymentStatus !== 'unpaid'
+        && a.paidAmount != null && Number(a.paidAmount) > 0 && !ledgerAdIds.has(a.id)) {
         await this.adPayments.save(this.adPayments.create({
           adId: a.id, vendorId: a.vendorId,
           amount: Number(a.paidAmount), paidAt: a.paidAt ?? a.createdAt, source: 'backfill',
@@ -2331,7 +2362,9 @@ export class OpsService {
         backfilled = true;
       }
     }
-    const ledger = backfilled ? await this.adPayments.find() : existingLedger;
+    const ledgerAll = backfilled ? await this.adPayments.find() : existingLedger;
+    const liveIds = new Set(live.map((a) => a.id));
+    const ledger = ledgerAll.filter((p) => p.adId && liveIds.has(p.adId));
     const revenuePaidTotal = ledger.reduce((s, p) => s + Number(p.amount), 0);
     return {
       total: all.length,

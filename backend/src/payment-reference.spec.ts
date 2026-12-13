@@ -75,38 +75,38 @@ describe('R4-D409 payment-reference compatibility', () => {
 describe('R4-D409 cross-table check', () => {
   it('live subscription receipt blocks an order submit (the missing direction)', async () => {
     const { manager } = fakeManager({
-      subscription: [{ method: 'instapay', receiptNumberNorm: 'R1', status: 'pending', submittedBy: 'vendor-owner', vendorId: 'v1', kind: 'subscription' }],
+      subscription: [{ method: 'instapay', receiptNumberNorm: 'REF0001', status: 'pending', submittedBy: 'vendor-owner', vendorId: 'v1', kind: 'subscription' }],
     });
     await expect(assertPaymentReferenceFree(manager, {
-      method: 'instapay', receiptNumber: 'R1', submitterId: 'cust', tables: ['subscription', 'ad'],
+      method: 'instapay', receiptNumber: 'REF0001', submitterId: 'cust', tables: ['subscription', 'ad'],
     })).rejects.toMatchObject({ status: 409 });
   });
   it('live ad blocks a subscription submit; wallet ad blocks vodafone order', async () => {
     const { manager } = fakeManager({
-      ad: [{ id: 'ad1', receiptNumber: 'R2', paymentMethod: 'wallet', status: 'pending', createdById: 'advertiser' }],
+      ad: [{ id: 'ad1', receiptNumber: 'REF0002', paymentMethod: 'wallet', status: 'pending', createdById: 'advertiser' }],
     });
     await expect(assertPaymentReferenceFree(manager, {
-      method: 'vodafone_cash', receiptNumber: 'R2', submitterId: 'cust', tables: ['ad'],
+      method: 'vodafone_cash', receiptNumber: 'REF0002', submitterId: 'cust', tables: ['ad'],
     })).rejects.toMatchObject({ status: 409 });
   });
   it('same number under a different method: allowed + crossMethod warning', async () => {
     const { manager } = fakeManager({
-      subscription: [{ method: 'instapay', receiptNumberNorm: 'R3', status: 'confirmed', submittedBy: 'x', vendorId: 'v1', kind: 'subscription' }],
-      ad: [{ id: 'ad1', receiptNumber: 'R3', paymentMethod: 'bank_transfer', status: 'approved', createdById: 'y' }],
+      subscription: [{ method: 'instapay', receiptNumberNorm: 'REF0003', status: 'confirmed', submittedBy: 'x', vendorId: 'v1', kind: 'subscription' }],
+      ad: [{ id: 'ad1', receiptNumber: 'REF0003', paymentMethod: 'bank_transfer', status: 'approved', createdById: 'y' }],
     });
     await expect(assertPaymentReferenceFree(manager, {
-      method: 'vodafone_cash', receiptNumber: 'R3', submitterId: 'cust', tables: ['subscription', 'ad'],
+      method: 'vodafone_cash', receiptNumber: 'REF0003', submitterId: 'cust', tables: ['subscription', 'ad'],
     })).resolves.toEqual({ crossMethod: true });
   });
   it('rejected row frees the number for its submitter only', async () => {
     const { manager } = fakeManager({
-      payment: [{ kind: 'order', orderId: 'o1', method: 'instapay', receiptNumberNorm: 'R4', status: 'rejected', userId: 'cust' }],
+      payment: [{ kind: 'order', orderId: 'o1', method: 'instapay', receiptNumberNorm: 'REF0004', status: 'rejected', userId: 'cust' }],
     });
     await expect(assertPaymentReferenceFree(manager, {
-      method: 'instapay', receiptNumber: 'R4', submitterId: 'cust', tables: ['payment'],
+      method: 'instapay', receiptNumber: 'REF0004', submitterId: 'cust', tables: ['payment'],
     })).resolves.toEqual({ crossMethod: false });
     await expect(assertPaymentReferenceFree(manager, {
-      method: 'instapay', receiptNumber: 'R4', submitterId: 'other', tables: ['payment'],
+      method: 'instapay', receiptNumber: 'REF0004', submitterId: 'other', tables: ['payment'],
     })).rejects.toMatchObject({ status: 409 });
   });
 });
@@ -114,49 +114,49 @@ describe('R4-D409 cross-table check', () => {
 describe('R4-D409 DB claim', () => {
   it('second submitter with same method+reference gets Arabic 409', async () => {
     const { manager, claims } = fakeManager();
-    await claimPaymentReference(manager, { method: 'instapay', receiptNumber: 'R5', ownerId: 'a', kind: 'order' });
+    await claimPaymentReference(manager, { method: 'instapay', receiptNumber: 'REF0005', ownerId: 'a', kind: 'order' });
     await expect(claimPaymentReference(manager, {
-      method: 'instapay', receiptNumber: 'R5', ownerId: 'b', kind: 'subscription',
+      method: 'instapay', receiptNumber: 'REF0005', ownerId: 'b', kind: 'subscription',
     })).rejects.toMatchObject({ status: 409 });
     expect(claims).toHaveLength(1);
   });
   it('wallet claim blocks each cash wallet; different wallet stays free', async () => {
     const { manager, claims } = fakeManager();
-    await claimPaymentReference(manager, { method: 'wallet', receiptNumber: 'R6', ownerId: 'a', kind: 'subscription' });
+    await claimPaymentReference(manager, { method: 'wallet', receiptNumber: 'REF0006', ownerId: 'a', kind: 'subscription' });
     expect(claims.map((c) => c.method).sort()).toEqual(['etisalat_cash', 'orange_cash', 'vodafone_cash']);
     await expect(claimPaymentReference(manager, {
-      method: 'etisalat_cash', receiptNumber: 'R6', ownerId: 'b', kind: 'order',
+      method: 'etisalat_cash', receiptNumber: 'REF0006', ownerId: 'b', kind: 'order',
     })).rejects.toMatchObject({ status: 409 });
     // A vodafone claim does NOT block etisalat (soft warning only).
     const other = fakeManager();
-    await claimPaymentReference(other.manager, { method: 'vodafone_cash', receiptNumber: 'R6', ownerId: 'a', kind: 'order' });
+    await claimPaymentReference(other.manager, { method: 'vodafone_cash', receiptNumber: 'REF0006', ownerId: 'a', kind: 'order' });
     await expect(claimPaymentReference(other.manager, {
-      method: 'etisalat_cash', receiptNumber: 'R6', ownerId: 'b', kind: 'booking',
+      method: 'etisalat_cash', receiptNumber: 'REF0006', ownerId: 'b', kind: 'booking',
     })).resolves.toBeTruthy();
   });
   it('same owner re-claims after rejection; partial wallet claim rolls back on conflict', async () => {
     const { manager, claims } = fakeManager({
-      claims: [{ id: 'c0', method: 'vodafone_cash', receiptNumberNorm: 'R7', ownerId: 'a', kind: 'order' }],
+      claims: [{ id: 'c0', method: 'vodafone_cash', receiptNumberNorm: 'REF0007', ownerId: 'a', kind: 'order' }],
     });
     // Own existing vodafone claim + wallet submit by same owner: held.
-    await claimPaymentReference(manager, { method: 'wallet', receiptNumber: 'R7', ownerId: 'a', kind: 'subscription' });
+    await claimPaymentReference(manager, { method: 'wallet', receiptNumber: 'REF0007', ownerId: 'a', kind: 'subscription' });
     expect(claims).toHaveLength(3);
     // Another owner's wallet claim hits the vodafone wall: the two
     // rows it inserted first (etisalat/orange order-independent) are
     // rolled back, nothing of theirs remains.
     const before = claims.length;
     await expect(claimPaymentReference(manager, {
-      method: 'wallet', receiptNumber: 'R7', ownerId: 'b', kind: 'ad',
+      method: 'wallet', receiptNumber: 'REF0007', ownerId: 'b', kind: 'ad',
     })).rejects.toMatchObject({ status: 409 });
     expect(claims).toHaveLength(before);
     expect(claims.some((c) => c.ownerId === 'b')).toBe(false);
   });
   it('release undoes only rows this call inserted', async () => {
     const { manager, claims } = fakeManager({
-      claims: [{ id: 'c0', method: 'vodafone_cash', receiptNumberNorm: 'R8', ownerId: 'a', kind: 'order' }],
+      claims: [{ id: 'c0', method: 'vodafone_cash', receiptNumberNorm: 'REF0008', ownerId: 'a', kind: 'order' }],
     });
     const handle = await claimPaymentReference(manager, {
-      method: 'wallet', receiptNumber: 'R8', ownerId: 'a', kind: 'subscription',
+      method: 'wallet', receiptNumber: 'REF0008', ownerId: 'a', kind: 'subscription',
     });
     expect(claims).toHaveLength(3);
     await handle.release();

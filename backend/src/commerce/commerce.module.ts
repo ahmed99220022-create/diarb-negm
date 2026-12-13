@@ -23,14 +23,14 @@ import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
-import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between } from 'typeorm';
+import { Repository, DataSource, QueryFailedError, In, EntityManager, IsNull, Between, LessThan } from 'typeorm';
 import { IsString, IsOptional, IsNumber, IsArray, IsIn, ValidateNested, IsInt, Min, Max, IsBoolean, IsNotEmpty, ArrayMinSize, ArrayMaxSize, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
   Order, OrderItem, OrderStatusHistory, OrderMessage, BookableResource, Booking,
   Delivery, Courier, DeliveryCompany, Vendor, Product, Address, DeliveryFee, DeliveryFeeMatrix, Notification,
   DIRECT_PAYMENT_METHODS, availablePaymentMethods, paymentDetailForMethod, paymentDetailNameForMethod, PaymentConfirmation, AuditLog,
-  User, PaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
+  User, PaymentReceipt, SubscriptionPaymentReceipt, DoctorSettings, DOCTOR_FOLLOW_UP_DEFAULT_COUNT, DOCTOR_FOLLOW_UP_DEFAULT_PRICES,
   RefundRequest, WalletLedgerEntry, HallPricing, ViewingHours, ViewingRequest, Category,
   ServiceRequest, ServiceRequestQuote, AdCampaign, SupportTicket, PartialOffer, RoleEntity,
   VendorTeamMember,
@@ -38,7 +38,7 @@ import {
   normalizeOutingsSubtype, OUTINGS_SUBTYPE_MAX_LEN,
 } from '../entities';
 import {
-  normalizeReceiptRef, extractReceiptPayee, checkReceiptSenderName, namesMatch, sha256Hex,
+  normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, extractReceiptPayee, checkReceiptSenderName, namesMatch, sha256Hex,
   fetchReceiptPhotoBytes, escalationDeadline, isReceiptEscalated,
   RECEIPT_ESCALATION_HOURS, FAKE_RECEIPT_FLAG_STRIKES, FAKE_RECEIPT_LOCK_STRIKES,
   VENDOR_WRONGFUL_REJECT_FLAG_STRIKES,
@@ -952,7 +952,7 @@ export class CreateOpenRequestDto {
  *  عند الشراء (+ صورة إيصال المحل اختياريًا). المبلغ يظهر للعميل
  *  فورًا — مفيش مفاجأة عند التسليم. */
 export class RecordPurchaseDto {
-  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) amount!: number;
   @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
 }
 export class CreateBookingDto {
@@ -1014,7 +1014,7 @@ export class SubmitReceiptDto {
    *  this DTO is documentation, not the live validator). */
   @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
   @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
-  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) amount!: number;
 }
 export class RejectReceiptDto {
   @IsOptional() @IsString() @MaxLength(2000) reason?: string;
@@ -1042,10 +1042,10 @@ export class CreateResourceDto {
    *  `dayPricePerUnit` (the name the availability endpoint returns), so
    *  the write path accepts it too. ONE price source: pricePerUnit IS the
    *  day rate; there is no second day-price column anywhere. */
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number;
   @IsOptional() @IsNumber() @Max(23) nightFromHour?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
   /** R35 — disabled slots, TWO shapes by resource type (see the
    *  BookableResource column): doctor hours as numbers 0–23 (D6),
    *  field hours as "HH:MM" strings (Fields D4). Declared here so
@@ -1097,10 +1097,10 @@ export class UpdateResourceDto {
   @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
   @IsOptional() @IsNumber({}, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' })
   @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) pricePerUnit?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number | null;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number | null;
   @IsOptional() @IsNumber() @Max(23) nightFromHour?: number | null;
-  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
   @IsOptional() @IsArray() @ArrayMaxSize(48) disabledSlots?: Array<string | number> | null;
   @IsOptional() @IsString() @MaxLength(2000) depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
@@ -1165,16 +1165,16 @@ export class PartialOfferItemDto {
  *  thursdayPremiumPercent defaults to 20 and must stay > 0 — Thursday
  *  costs more than any other day, every week. */
 export class HallPricingDto {
-  @IsNumber() @Max(99999999.99) dayPrice!: number;
-  @IsNumber() @Max(99999999.99) nightPrice!: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) winterDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) winterNightPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) springDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) springNightPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) summerDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) summerNightPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) autumnDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) autumnNightPrice?: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) dayPrice!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) nightPrice!: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) winterDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) winterNightPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) springDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) springNightPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) summerDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) summerNightPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) autumnDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) autumnNightPrice?: number;
   @IsOptional() @IsNumber() @Max(1000) thursdayPremiumPercent?: number;
 }
 /** Viewing/inspection hours (note 23) — set by the ACTIVITY OWNER.
@@ -3851,6 +3851,12 @@ export class CommerceService {
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
     }
+    // Finance audit #8: nobody confirms their OWN receipt (a team
+    // member ordering from his vendor and confirming his fake
+    // receipt). Platform admin deciding is the dispute path, exempt.
+    if (actorKind !== 'admin' && o.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
+    }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
     if (actorKind !== 'admin') await this.people.assertVendorActivated(v.id);
@@ -4022,6 +4028,11 @@ export class CommerceService {
     if (status === 'cancelled' && ['preparing', 'with_courier', 'on_way'].includes(statusBefore)) {
       throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
     }
+    // Finance audit #16: delivered is terminal — PATCH must not flip
+    // it to cancelled (sale erased + stock restored after receipt).
+    if (status === 'cancelled' && statusBefore === 'delivered') {
+      throw new BadRequestException('الطلب اتسلّم خلاص — مينفعش يتلغي، الاسترداد من مسار الاستردادات');
+    }
     // جولة إصلاح تدقيق الأدوار — فجوة إلغاء PATCH: إلغاء طلب مدفوع عبر
     // PATCH كان لا يُنشئ طلب استرداد إطلاقًا (خلاف doCancelOrder الذي
     // يُنشئه دائمًا) فكان المال يختفي بصمت. نحسب الاسترداد هنا قبل قلب
@@ -4090,11 +4101,21 @@ export class CommerceService {
       // فورًا وينزّل المبلغ محفظة العميل (autoApprove)، كما في
       // doCancelOrder؛ لا مراجعة مالك على إلغاء التاجر نفسه.
       // الحارس يستبعد الطلب المفتوح (بلا تاجر)؛ وهنا له تاجر لزامًا.
-      patchCancelRefund = await this.createCancelRefund({
-        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
-        comp: patchCancelComp, actorId: user.id, autoApprove: true,
-        reason: opts.reason,
-      });
+      try {
+        patchCancelRefund = await this.createCancelRefund({
+          userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
+          comp: patchCancelComp, actorId: user.id, autoApprove: true,
+          reason: opts.reason,
+        });
+      } catch (e) {
+        // Finance audit #17: refund creation failed after the cancel
+        // claim — revert the claim so the paid order is not left
+        // cancelled with no refund; owner can retry.
+        await this.orders.update(
+          { id: o.id, status: 'cancelled' }, { status: statusBefore as Order['status'] })
+          .catch(() => undefined);
+        throw e;
+      }
       // طلب غير مدفوع كان عليه رصيد محفظة مخصوم: أعد الرصيد كما يفعل
       // doCancelOrder — الطلب لن يُدفع أبدًا.
       if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
@@ -4668,6 +4689,12 @@ export class CommerceService {
     if (opts.autoApprove && ['preparing', 'with_courier', 'on_way'].includes(o.status)) {
       throw new BadRequestException('لا يمكن إلغاء الطلب بعد بدء التجهيز — الطلب قيد التجهيز أو التوصيل');
     }
+    // Finance audit #16: customer cannot cancel once the courier has
+    // the goods (on_way/with_courier) — goods + full refund + stock.
+    if (!opts.autoApprove && o.userId === user.id
+      && ['with_courier', 'on_way'].includes(o.status)) {
+      throw new BadRequestException('الطلب خرج للتوصيل خلاص — مينفعش يتلغي دلوقتي، كلّم النشاط أو الدعم');
+    }
     const statusBefore = o.status;
     const dispatched = await this.orderWasDispatched(o);
     const comp = computeOrderRefund({
@@ -4688,11 +4715,31 @@ export class CommerceService {
     // R3 F1a — conditional claim on the pre-cancel status: a racing
     // transition that already moved the order makes this cancel a
     // clear Arabic 409 instead of a silent overwrite / 500.
-    const cancelClaim = await this.orders.update(
-      { id: o.id, status: statusBefore },
-      { status: 'cancelled', cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
-        ...(o.cancelReason !== undefined ? { cancelReason: o.cancelReason } : {}) });
-    if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
+    // Finance audit #17: cancel claim + refund creation in ONE
+    // transaction — a failure between them left a paid order
+    // cancelled with no refund and no retry path.
+    let refundRequest = null as RefundRequest | null;
+    let refundCreated = false;
+    await this.ds.transaction(async (tx) => {
+      const cancelClaim = await tx.update(Order,
+        { id: o.id, status: statusBefore },
+        { status: 'cancelled', cancelledAt: o.cancelledAt, cancelledBy: o.cancelledBy,
+          ...(o.cancelReason !== undefined ? { cancelReason: o.cancelReason } : {}) });
+      if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.orderAlreadyDecided);
+      if (!o.isOpenRequest) {
+        const res = await this.createCancelRefundTx(tx, {
+          userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
+          comp, reason, actorId: user.id, autoApprove: !!opts.autoApprove,
+        });
+        refundRequest = res.request; refundCreated = res.created;
+      }
+    });
+    if (refundCreated && refundRequest) {
+      await this.notifyRefundCreated(refundRequest, {
+        userId: o.userId, vendorId: o.vendorId!, comp,
+        forceStatus: opts.autoApprove ? 'approved' : undefined, actorId: user.id,
+      });
+    }
     // Fix round 21 (Z3): cancelling returns the reserved stock — BOTH
     // paths reserve it at placement (paid orders and COD orders alike),
     // so both get it back here. The guard in restoreOrderStock makes a
@@ -4747,16 +4794,7 @@ export class CommerceService {
     // طلب استرداد أصلًا (الكاش لسه مدفعش، ومفيش تاجر يُنسب إليه
     // الطلب). refundRequest يفضل null والرد يحمل rule 'not_paid'
     // بقيمة صفر كما below.
-    let refundRequest: RefundRequest | null = null;
-    if (!o.isOpenRequest) {
-      // Refund loop — إلغاء التاجر/المالك/الموظف يعتمد الاسترداد فورًا
-      // وينزّل المبلغ محفظة العميل لحظة الإلغاء؛ إلغاء العميل يبقى
-      // بمراجعة المالك كما كان (createCancelRefund يفرّق بـ autoApprove).
-      refundRequest = await this.createCancelRefund({
-        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
-        comp, reason, actorId: user.id, autoApprove: !!opts.autoApprove,
-      });
-    }
+    // (refund created atomically with the cancel claim above)
     // التوفير الجزئي — إلغاء الطلب يُبطل أي عرض جزئي معلّق عليه.
     await this.voidPendingPartialOffer(o.id);
     // Unpaid order that had wallet credit applied: the credit was
@@ -5136,6 +5174,11 @@ export class CommerceService {
     if (receiptNumber && receiptNumber.length > 64) {
       throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا)');
     }
+    // Finance audit #2: '---' / short refs normalised to null and
+    // skipped all dedup — a supplied number must be a real reference.
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     // S4b — client-side OCR text (tesseract.js in the pay modal):
     // the raw text the browser read off the receipt photo (capped at
     // 4 KB — it is evidence for the payee check only, never trusted
@@ -5290,6 +5333,7 @@ export class CommerceService {
     recordId: string,
     photoUrl: string | null,
     customerId: string,
+    hasValidNumber = false,
   ): Promise<string | null> {
     if (!photoUrl) return null;
     const bytes = await fetchReceiptPhotoBytes(photoUrl);
@@ -5301,6 +5345,13 @@ export class CommerceService {
         actorId: customerId, action: 'receipt.photo_unfetchable', resourceType: 'payment_receipt',
         resourceId: recordId, details: { kind, host },
       })).catch(() => undefined);
+      // Finance audit #3 fail-closed: a dead photo URL with NO valid
+      // receipt number is no evidence at all (one 404 link proved
+      // every order). With a valid number the number dedup applies
+      // and the vendor still reviews manually.
+      if (!hasValidNumber) {
+        throw new BadRequestException('صورة الإيصال مش بتفتح — ارفع الصورة تاني أو اكتب رقم التحويل');
+      }
       return null;
     }
     const hash = sha256Hex(bytes);
@@ -5572,7 +5623,7 @@ export class CommerceService {
     // S4 — the receipt IMAGE must not already prove another live
     // payment (any method). Fail-open: a NULL hash (photo unfetchable)
     // skips the check, never blocks the customer.
-    const receiptPhotoHash = await this.checkReceiptPhotoHashFree('order', o.id, input.receiptPhotoUrl, user.id);
+    const receiptPhotoHash = await this.checkReceiptPhotoHashFree('order', o.id, input.receiptPhotoUrl, user.id, !!input.receiptNumber);
     // S4b — payee check (warning only): OCR recipient name/number
     // vs the vendor's registered details for this method.
     const payee = orderVendor
@@ -5902,7 +5953,7 @@ export class CommerceService {
     if (input.receiptNumber) {
       ({ crossMethod: bkCrossMethodDuplicate } = await this.assertReceiptNumberFree('booking', bk.id, input.receiptNumber, input.method, user.id));
     }
-    const bkReceiptPhotoHash = await this.checkReceiptPhotoHashFree('booking', bk.id, input.receiptPhotoUrl, user.id);
+    const bkReceiptPhotoHash = await this.checkReceiptPhotoHashFree('booking', bk.id, input.receiptPhotoUrl, user.id, !!input.receiptNumber);
     const bkPayee = bkVendor
       ? await this.checkReceiptPayee(bkVendor, input.method, input)
       : { mismatch: false, detail: null, nameMissing: false };
@@ -6014,6 +6065,9 @@ export class CommerceService {
     const actorKind = await this.receiptActorKind(v, user, 'orders.confirm_payment');
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
+    }
+    if (actorKind !== 'admin' && o.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
     }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
@@ -6254,6 +6308,9 @@ export class CommerceService {
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
+    }
+    if (actorKind !== 'admin' && b.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
     }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
@@ -6566,11 +6623,15 @@ export class CommerceService {
       if (!caller || caller.role !== 'admin') throw new ForbiddenException('تشغيل تصعيد العمولات المتأخرة لمالك المنصة بس');
     }
     const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
-    const stale = await this.receipts.find({ where: { status: 'pending' } });
+    // Finance audit #10: bounded, oldest-first batch — never load
+    // every pending receipt into memory.
+    const stale = await this.receipts.find({
+      where: { status: 'pending', escalationNotifiedAt: IsNull(), createdAt: LessThan(cutoff) },
+      order: { createdAt: 'ASC' }, take: 200,
+    });
     let escalated = 0;
+    let errors = 0;
     for (const r of stale) {
-      if (r.createdAt > cutoff) continue;
-      if (r.escalationNotifiedAt) continue;
       // R1-team15 — مطالبة ذرّية قبل أي إشعار: كان الإشعار يسبق ختم
       // escalationNotifiedAt (تحديث غير مشروط بالمعرّف فقط)، فـ8
       // تشغيلات متزامنة (مؤقّت 15 دقيقة + زر المالك، أو نسختان)
@@ -6605,13 +6666,56 @@ export class CommerceService {
       }));
       escalated++;
       } catch (e) {
+        // Finance audit #10: one poison receipt must not stop the
+        // sweep for everyone behind it.
+        errors++;
+        console.error(`[receipt-escalation] receipt ${r.id} failed:`, e instanceof Error ? e.message : String(e));
         await this.receipts.update(
           { id: r.id, escalationNotifiedAt: claimAt },
           { escalationNotifiedAt: null }).catch(() => undefined);
-        throw e;
       }
     }
-    return { escalated };
+    // Finance audit #10: subscription/commission dues receipts and
+    // paid-ad receipts escalate too (audit row = once-guard, as
+    // those tables carry no escalation stamp).
+    try {
+      const dues = await this.ds.getRepository(SubscriptionPaymentReceipt).find({
+        where: { status: 'pending', createdAt: LessThan(cutoff) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      const ads = await this.ds.getRepository(AdCampaign).find({
+        where: { status: 'pending', createdAt: LessThan(cutoff) },
+        order: { createdAt: 'ASC' }, take: 200,
+      });
+      const candidates = [
+        ...dues.map((d) => ({ id: d.id, kind: d.kind === 'commission' ? 'إيصال عمولة' : 'إيصال اشتراك', amount: Number(d.amount), vendorId: d.vendorId })),
+        ...ads.filter((a) => Number(a.paidAmount ?? 0) > 0 && a.receiptNumber)
+          .map((a) => ({ id: a.id, kind: 'إيصال إعلان مدفوع', amount: Number(a.paidAmount), vendorId: a.vendorId ?? null })),
+      ];
+      for (const c of candidates) {
+        try {
+          const already = await this.audit.findOne({
+            where: { action: 'receipt.escalated', resourceId: c.id },
+          });
+          if (already) continue;
+          await this.notifyAdmins('payment', 'تأكيد دفع متأخر — تصعيد',
+            `${c.kind} بقيمة ${c.amount} جنيه بقاله أكتر من ${olderThanHours} ساعة من غير تأكيد أو رفض — راجعه`,
+            { receiptId: c.id, vendorId: c.vendorId, amount: c.amount, actionKind: 'receipt_escalated' });
+          await this.audit.save(this.audit.create({
+            action: 'receipt.escalated', resourceType: 'dues_or_ad_receipt',
+            resourceId: c.id, details: { kind: c.kind, vendorId: c.vendorId, amount: c.amount, olderThanHours },
+          }));
+          escalated++;
+        } catch (e) {
+          errors++;
+          console.error(`[receipt-escalation] ${c.id} failed:`, e instanceof Error ? e.message : String(e));
+        }
+      }
+    } catch (e) {
+      errors++;
+      console.error('[receipt-escalation] dues/ad sweep failed:', e instanceof Error ? e.message : String(e));
+    }
+    return { escalated, errors } as { escalated: number };
   }
 
   // الطلبات المتأخرة بدون دفع (Ahmed 2026-12-09 09:58) — فحص دوري
@@ -6848,6 +6952,13 @@ export class CommerceService {
    *  dispute with the receipt as the vendor left it. Either way the
    *  ticket closes and an audit row records the verdict. */
   async resolveReceiptDispute(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
+    // Finance audit #6: serialise per ticket (+record below via CAS
+    // ticket claim) — two concurrent 'upheld' resolutions each added
+    // the receipt amount to the booking's paid total.
+    return runReceiptSerialized([`receipt-dispute:${ticketId}`],
+      () => this.resolveReceiptDisputeLocked(ticketId, user, upheld, note));
+  }
+  private async resolveReceiptDisputeLocked(ticketId: string, user: AuthedUser, upheld: boolean, note?: string) {
     // Owner-only: a vendor must never resolve a dispute about his
     // own receipts.
     const caller = await this.users.findOne({ where: { id: user.id } });
@@ -6864,6 +6975,13 @@ export class CommerceService {
         : { kind: 'booking' as const, bookingId: ticket.bookingId },
       order: { createdAt: 'DESC' },
     });
+    // CAS claim: exactly one resolver flips the ticket out of its
+    // open status; a concurrent loser 409s BEFORE any money moves.
+    const ticketClaim = await this.tickets.update(
+      { id: ticket.id, status: ticket.status },
+      { status: 'resolved', resolvedAt: new Date() } as never);
+    if (!ticketClaim.affected) throw new ConflictException('الاعتراض ده اتقفل قبل كده.');
+    try {
     if (upheld && receipt) {
       // The customer was right: confirm the payment. When the vendor
       // had rejected this receipt, the rejection was wrongful.
@@ -6904,7 +7022,12 @@ export class CommerceService {
       }
       if (wasRejected) await this.recordWrongfulRejectStrike(receipt.vendorId, receipt, user.id);
     }
-    await this.tickets.update({ id: ticket.id }, { status: 'resolved', resolvedAt: new Date() } as never);
+    } catch (e) {
+      // Money step failed after the claim: reopen so the owner can retry.
+      await this.tickets.update({ id: ticket.id, status: 'resolved' as never },
+        { status: ticket.status, resolvedAt: null } as never).catch(() => undefined);
+      throw e;
+    }
     await this.audit.save(this.audit.create({
       actorId: user.id, action: upheld ? 'receipt.dispute_upheld' : 'receipt.dispute_rejected', resourceType: 'payment_receipt',
       resourceId: receipt?.id ?? ticket.id, details: { ticketId: ticket.id, ticketNumber: ticket.ticketNumber, upheld, note: note ?? null },
@@ -7573,6 +7696,15 @@ export class CommerceService {
     }
     // ثانيًا: إضافة المحفظة (بعد الخصم من المبيعات).
     if (Number(r.amount) > 0) {
+      // Finance audit #12: idempotent per refund request — a double
+      // call (retry/race outside the approve CAS) must not credit
+      // twice. DB backstop: partial unique index on
+      // (refundRequestId) WHERE kind='refund_credit' (migration
+      // audit-finance-wallet-credit-unique.sql).
+      const already = await ledger.findOne({
+        where: { refundRequestId: r.id, kind: 'refund_credit' },
+      });
+      if (already) return;
       const balance = await this.walletBalance(r.userId, r.vendorId, em);
       await ledger.save(ledger.create({
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
@@ -8060,6 +8192,26 @@ export class CommerceService {
         r.originalReference = confirmedReceipt.receiptNumber;
         destinationHealed = true;
       }
+      // Finance audit #15: re-check cumulative entitlement at
+      // approve time — supplementary + direct refunds approved in
+      // between must not push total refunds past the original paid
+      // total (snapshot; partial-offer rows excluded, they already
+      // reduced the order total).
+      {
+        const siblings = await qr.manager.find(RefundRequest, {
+          where: r.kind === 'order' ? { orderId: r.orderId! } : { bookingId: r.bookingId! },
+        });
+        const cap = Math.max(0, ...siblings.map((x) => Number(x.originalTotal ?? 0)),
+          Number(r.originalTotal ?? 0));
+        const approvedOthers = siblings
+          .filter((x) => x.id !== r.id && !x.partialOfferId
+            && ['approved', 'cash_pending_admin', 'settled_cash', 'settled_wallet', 'settled_customer', 'disputed'].includes(x.status))
+          .reduce((sum, x) => sum + Number(x.amount ?? 0), 0);
+        if (cap > 0 && !r.partialOfferId
+          && round2(approvedOthers + Number(r.amount)) > round2(cap) + 0.005) {
+          throw new BadRequestException('مجموع الاستردادات هيعدّي المبلغ المدفوع أصلًا — راجع الاستردادات السابقة الأول');
+        }
+      }
       await this.creditWalletForApproved(r, admin, qr.manager);
       await qr.commitTransaction();
     } catch (e) {
@@ -8117,11 +8269,19 @@ export class CommerceService {
     if (r.status !== 'pending') {
       throw new BadRequestException('طلب الاسترداد ده مش معلّق دلوقتي — اتحسم قبل كده.');
     }
+    // Finance audit #12: CAS pending->rejected (a racing approve
+    // must not be overwritten back to rejected after crediting).
+    const rejectClaim = await this.refunds.update(
+      { id: r.id, status: 'pending' },
+      { status: 'rejected', rejectReason: reason ?? r.ruleLabelAr ?? 'رفضته الإدارة',
+        reviewedBy: admin.id, reviewedAt: new Date() });
+    if (!rejectClaim.affected) {
+      throw new BadRequestException('طلب الاسترداد ده مش معلّق دلوقتي — اتحسم قبل كده.');
+    }
     r.status = 'rejected';
     r.rejectReason = reason ?? r.ruleLabelAr ?? 'رفضته الإدارة';
     r.reviewedBy = admin.id;
     r.reviewedAt = new Date();
-    await this.refunds.save(r);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'refund.rejected', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, reason: r.rejectReason },
@@ -8245,6 +8405,12 @@ export class CommerceService {
       'فك حجز الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
         if (!fresh.cashHold) return false;
+        // Finance audit #13: once payout proof is submitted the
+        // transfer may already have landed — releasing the hold
+        // would let the customer spend the balance AND keep it.
+        if (fresh.proofSubmittedAt) {
+          throw new BadRequestException('إثبات التحويل اترفع خلاص — الحجز مايتفكش لحد ما العميل يؤكد الاستلام أو المالك يحسم النزاع');
+        }
         fresh.cashHold = false;
         return true;
       });
@@ -8347,6 +8513,33 @@ export class CommerceService {
     return this.presentRefund(r);
   }
 
+  /** Finance audit #19: owner REJECTS a cash proof — without this
+   *  path a bad proof froze the balance in cash_pending_admin
+   *  forever. CAS back to approved, proof cleared, hold released so
+   *  the vendor can redo it or the customer can spend. */
+  async rejectCashProof(id: string, admin: AuthedUser, reason?: string) {
+    if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
+    const r = await this.refunds.findOne({ where: { id } });
+    if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
+    const claim = await this.refunds.update(
+      { id: r.id, status: 'cash_pending_admin' },
+      { status: 'approved', proofImageUrl: null, proofNote: null, cashHold: false });
+    if (!claim.affected) {
+      throw new BadRequestException('مفيش إثبات دفع نقدي معلّق على طلب الاسترداد ده.');
+    }
+    await this.audit.save(this.audit.create({
+      actorId: admin.id, action: 'refund.cash_proof_rejected', resourceType: 'refund_request',
+      resourceId: r.id, details: { requestNumber: r.requestNumber, reason: reason ?? null },
+    }));
+    const mn = await this.merchantNameOf(r.vendorId);
+    await this.notify(r.userId, 'refund', 'إثبات الدفع النقدي لم يُعتمد',
+      `إثبات الدفع النقدي للاسترداد ${r.requestNumber} من «${mn ?? 'النشاط'}» لم يُعتمد${reason ? ' — ' + reason : ''} — رصيدك لسه في محفظتك`, { refundRequestId: r.id, merchantName: mn, vendorId: r.vendorId });
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    if (v) await this.notify(v.ownerId, 'refund', 'إثبات الدفع النقدي اترفض',
+      `المالك رفض إثبات الدفع النقدي للاسترداد ${r.requestNumber}${reason ? ' — ' + reason : ''} — ادفع وارفق إثبات صحيح`, { refundRequestId: r.id, merchantName: mn, vendorId: r.vendorId });
+    return this.presentRefund((await this.refunds.findOne({ where: { id: r.id } }))!);
+  }
+
   /** Refund loop (2026-12-08) — التاجر دفع الاسترداد للعميل خارج
    *  السيستم ويرفق الإثبات: رقم الإيصال و/أو صورة التحويل، على نفس
    *  الوسيلة الأصلية (S4: الاسترداد يرجع على نفس الوسيلة والمرجع).
@@ -8373,6 +8566,9 @@ export class CommerceService {
     if (!receiptNumber && !proofImageUrl) {
       throw new BadRequestException('رقم الإيصال أو صورة الإثبات إجباري — أرفق واحدًا على الأقل');
     }
+    if (receiptNumber && !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
+    }
     // S4 — نفس الوسيلة الأصلية: لو الاسترداد مثبّت على وسيلة دفع
     // أصلية، التاجر يدفع عليها هي؛ بلا وسيلة أصلية (كاش أصلًا) أي
     // وسيلة من الأربع مقبولة.
@@ -8393,6 +8589,9 @@ export class CommerceService {
     }
     // S4 — صورة الإثبات لا تتكرر (SHA-256)؛ الجلب يفشل مفتوحًا.
     const photoSha = proofImageUrl ? await this.payoutProofPhotoHash(proofImageUrl, user.id, r) : null;
+    if (proofImageUrl && !photoSha && !receiptNumber) {
+      throw new BadRequestException('صورة الإثبات مش بتفتح — ارفعها تاني أو اكتب رقم التحويل');
+    }
     if (photoSha) {
       const others = await this.refunds.find({ where: { proofImageSha: photoSha } });
       if (others.some((x) => x.id !== r.id)) {
@@ -8535,6 +8734,11 @@ export class CommerceService {
     if (r.status !== 'approved') {
       throw new BadRequestException('الاعتراض على طلب استرداد معتمد بس — الطلب ده لسه مش معتمد.');
     }
+    // Finance audit #19: no dispute before any payout proof exists
+    // (nothing to dispute yet; it froze spendable balance).
+    if (!r.proofSubmittedAt) {
+      throw new BadRequestException('التاجر لسه مأرفقش إثبات تحويل — الاعتراض بعد إرفاق الإثبات بس');
+    }
     if (r.disputeTicketId) {
       const existing = await this.tickets.findOne({ where: { id: r.disputeTicketId } });
       if (existing && ['new', 'under_review', 'in_progress', 'waiting_customer'].includes(existing.status)) {
@@ -8560,10 +8764,17 @@ export class CommerceService {
       ].filter(Boolean).join('\n'),
       priority: 'high', status: 'new',
     }));
+    const disputeClaim = await this.refunds.update(
+      { id: r.id, status: 'approved' },
+      { status: 'disputed', disputeTicketId: ticket.id,
+        disputeReason: (reason ?? '').trim() || null });
+    if (!disputeClaim.affected) {
+      await this.tickets.remove(ticket).catch(() => undefined);
+      throw new ConflictException('طلب الاسترداد ده اتحسم قبل كده.');
+    }
     r.status = 'disputed';
     r.disputeTicketId = ticket.id;
     r.disputeReason = (reason ?? '').trim() || null;
-    await this.refunds.save(r);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'refund.dispute_opened', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, ticketId: ticket.id, ticketNumber: num, amount: Number(r.amount), reason: reason ?? null },
@@ -8608,6 +8819,14 @@ export class CommerceService {
     }
     const _rdMn = await this.merchantNameOf(r.vendorId);
     if (upheld) {
+      const upheldClaim = await this.refunds.update(
+        { id: r.id, status: 'disputed' },
+        { status: 'approved', receiptNumber: null, payoutMethod: null,
+          proofImageUrl: null, proofImageSha: null, proofNote: null,
+          proofSubmittedAt: null, cashHold: false });
+      if (!upheldClaim.affected) {
+        throw new BadRequestException('اعتراض الاسترداد ده اتحسم قبل كده.');
+      }
       r.status = 'approved';
       r.receiptNumber = null;
       r.payoutMethod = null;
@@ -8616,8 +8835,7 @@ export class CommerceService {
       r.proofNote = null;
       r.proofSubmittedAt = null;
       r.cashHold = false;
-      await this.refunds.save(r);
-      await this.tickets.update({ id: ticket.id }, { status: 'resolved', resolvedAt: new Date() } as never);
+      await this.tickets.update({ id: ticket.id, status: ticket.status as never }, { status: 'resolved', resolvedAt: new Date() } as never);
       await this.audit.save(this.audit.create({
         actorId: user.id, action: 'refund.dispute_upheld', resourceType: 'refund_request',
         resourceId: r.id, details: { requestNumber: r.requestNumber, ticketId: ticket.id, ticketNumber: ticket.ticketNumber, note: note ?? null },
@@ -8714,11 +8932,23 @@ export class CommerceService {
     if (existing) throw new ConflictException('في عرض جزئي معلّق على الطلب ده — استنى قرار العميل الأول');
     const orderItems = await this.orderItems.find({ where: { orderId: o.id } });
     const unavailable: Array<{ productId: string; name: string; quantity: number; unitPrice: number; lineTotal: number }> = [];
+    // Finance audit #11: duplicate productId lines each passed the
+    // per-line qty check, so proposedRefund could reach 2x the line
+    // (refund > paid, negative order total). Merge per product and
+    // cap the merged quantity at the ordered quantity.
+    const qtyByProduct = new Map<string, number>();
     for (const it of dto.items) {
       const row = orderItems.find((x) => x.productId === it.productId);
       if (!row) throw new BadRequestException(`الصنف ${it.productId} مش في الطلب`);
       const qty = it.quantity ?? row.quantity;
-      if (qty <= 0 || qty > row.quantity) {
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new BadRequestException(`كمية الصنف «${row.nameSnapshot}» لازم تكون بين 1 و ${row.quantity}`);
+      }
+      qtyByProduct.set(it.productId, (qtyByProduct.get(it.productId) ?? 0) + qty);
+    }
+    for (const [productId, qty] of qtyByProduct) {
+      const row = orderItems.find((x) => x.productId === productId)!;
+      if (qty > row.quantity) {
         throw new BadRequestException(`كمية الصنف «${row.nameSnapshot}» لازم تكون بين 1 و ${row.quantity}`);
       }
       unavailable.push({
@@ -8726,7 +8956,8 @@ export class CommerceService {
         unitPrice: Number(row.priceSnapshot), lineTotal: round2(Number(row.priceSnapshot) * qty),
       });
     }
-    const proposedRefund = round2(unavailable.reduce((s, x) => s + x.lineTotal, 0));
+    const proposedRefund = round2(Math.min(
+      unavailable.reduce((s, x) => s + x.lineTotal, 0), Number(o.total)));
     const offer = await this.partialOffers.save(this.partialOffers.create({
       orderId: o.id, vendorId: o.vendorId!, userId: o.userId,
       items: unavailable, proposedRefund, status: 'pending',
@@ -8798,8 +9029,10 @@ export class CommerceService {
         }
         // طلب استرداد حي على الطلب يمنع قبولًا جزئيًا ثانيًا (لا
         // استردادان على نفس الطلب).
-        const live = await tx.findOne(RefundRequest, { where: { orderId: oTx.id }, order: { createdAt: 'DESC' } });
-        if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
+        // Finance audit #19: check ALL refund rows, not only latest.
+        const allRefunds = await tx.find(RefundRequest, { where: { orderId: oTx.id } });
+        const live = allRefunds.find((x) => ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(x.status));
+        if (live) {
           throw new ConflictException('في طلب استرداد حي على الطلب ده — مينفعش قبول جزئي');
         }
         offerTx.status = 'accepted';
@@ -8822,7 +9055,7 @@ export class CommerceService {
             await tx.save(row);
           }
         }
-        const refundAmount = round2(Math.min(removedTotal, Number(offerTx.proposedRefund)));
+        const refundAmount = round2(Math.max(0, Math.min(removedTotal, Number(offerTx.proposedRefund), Number(oTx.total))));
         const totalBefore = Number(oTx.total);
         oTx.total = round2(Number(oTx.total) - refundAmount);
         oTx.subtotal = round2(Number(oTx.subtotal) - refundAmount);
@@ -11830,8 +12063,8 @@ export class CommerceService {
       throw new BadRequestException('الحجز ده مش بانتظار الدفع دلوقتي — راجع حالة الحجز.');
     }
     const receiptNumber = typeof b?.receiptNumber === 'string' ? b.receiptNumber.trim() : '';
-    if (!receiptNumber || receiptNumber.length > 64) {
-      throw new BadRequestException('رقم الإيصال مطلوب (بحد أقصى 64 حرفًا) — اكتب رقم إيصال التحويل.');
+    if (!receiptNumber || receiptNumber.length > 64 || !isValidReceiptRef(receiptNumber)) {
+      throw new BadRequestException(RECEIPT_REF_INVALID_AR);
     }
     const mpExpected = mpStaged.expected;
     let declaredAmount = mpExpected;
@@ -11920,6 +12153,9 @@ export class CommerceService {
     const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
     if (!v || !actorKind) {
       throw new ForbiddenException('صاحب النشاط بس هو اللي يقدر يأكد استلام الدفع.');
+    }
+    if (actorKind !== 'admin' && b.userId === user.id) {
+      throw new ForbiddenException('مينفعش تأكد إيصال دفعك انت — لازم صاحب النشاط أو موظف تاني يراجعه');
     }
     // تجميد النشاط: تأكيد/رفض دفع جانب تاجر — قراءة فقط وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, actorKind === 'admin');
@@ -12086,6 +12322,11 @@ export class CommerceService {
       if (contended) throw new ConflictException('الحجز ده ملغي خلاص — الإلغاء بيحصل مرة واحدة بس');
       throw new BadRequestException('الحجز ملغي أصلًا');
     }
+    // Finance audit #16: completed booking cannot be cancelled into
+    // a full refund after the service was consumed.
+    if (b.status === 'completed') {
+      throw new BadRequestException('الحجز اكتمل خلاص — مينفعش يتلغي، أي استرداد من مسار الاستردادات بمراجعة المالك');
+    }
     // Refund loop §1 — سبب إجباري لإلغاء حجز مدفوع من التاجر/المالك/
     // الموظف؛ إلغاء العميل يبقى السبب اختياريًا.
     const isStaffCancel = user.role === 'admin' || isVendor || isEmployee;
@@ -12101,11 +12342,27 @@ export class CommerceService {
     const comp = await this.bookingRefundComputation(b);
     const bookingStatusBefore = b.status;
     b.status = 'cancelled';
-    // R3 F1a — conditional claim on the pre-cancel status.
-    const cancelClaim = await this.bookings.update(
-      { id: b.id, status: bookingStatusBefore }, { status: 'cancelled' });
-    if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
-    let refundRequest: RefundRequest | null = null;
+    let refundRequest = null as RefundRequest | null;
+    let refundCreated = false;
+    // Finance audit #17: claim + refund in one transaction.
+    await this.ds.transaction(async (tx) => {
+      const cancelClaim = await tx.update(Booking,
+        { id: b.id, status: bookingStatusBefore }, { status: 'cancelled' });
+      if (!cancelClaim.affected) throw new ConflictException(RECEIPT_CONFLICT_AR.bookingAlreadyDecided);
+      if (vendorId) {
+        const res = await this.createCancelRefundTx(tx, {
+          userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
+          comp, actorId: user.id, autoApprove: isStaffCancel, reason,
+        });
+        refundRequest = res.request; refundCreated = res.created;
+      }
+    });
+    if (refundCreated && refundRequest && vendorId) {
+      await this.notifyRefundCreated(refundRequest, {
+        userId: b.userId, vendorId, comp,
+        forceStatus: isStaffCancel ? 'approved' : undefined, actorId: user.id,
+      });
+    }
     // F32-bookings — a PAID booking whose business cannot be resolved
     // (legacy row: vendorId NULL and its resource deleted, no product
     // to fall back on) used to cancel with refund.status 'rejected'
@@ -12125,16 +12382,7 @@ export class CommerceService {
         `أُلغي الحجز المدفوع ${b.bookingNumber} بقيمة ${comp.amount} جنيه (${comp.ruleLabelAr}) ولا يمكن تحديد نشاطه تلقائيًا — سوِّ الاسترداد يدويًا للعميل.`,
         { bookingId: b.id, actionKind: 'refund_review' }, []);
     }
-    if (vendorId) {
-      // Refund loop — إلغاء التاجر/المالك/الموظف يعتمد الاسترداد فورًا
-      // (المبلغ المدفوع فعلًا بس — المحرك يحسب من paidAmount للمدفوع
-      // جزئيًا)؛ إلغاء العميل يبقى بمراجعة المالك. الحجز غير المدفوع
-      // يأخذ النتيجة المرئية الصفرية المرفوضة (قاعدة 'not_paid').
-      refundRequest = await this.createCancelRefund({
-        userId: b.userId, vendorId, kind: 'booking', bookingId: b.id,
-        comp, actorId: user.id, autoApprove: isStaffCancel, reason,
-      });
-    }
+    // (refund created atomically with the cancel claim above)
     // FINISH-LINE (notifications-audit): cancelling a booking told
     // NOBODY — the customer never learned his booking was gone (the
     // vendor/admin who cancelled it just saw the API response). The
@@ -12541,6 +12789,13 @@ export class CommerceService {
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
     if (['pending', 'cash_pending_admin', 'disputed'].includes(r.status)) {
       throw new ConflictException('مينفعش حذف طلب الاسترداد ده وهو لسه ما اتسوّاش — اعتمده أو ارفضه أو سوّيه الأول.');
+    }
+    // Finance audit #18: deleting an approved/settled refund erased
+    // it from the cumulative cap, reopening a second full refund.
+    // Only rejected / zero rows are deletable; money rows are ledger
+    // history and stay.
+    if (r.status !== 'rejected' && Number(r.amount) > 0) {
+      throw new ConflictException('مينفعش حذف استرداد معتمد أو مسوّى — ده سجل مال وسقفه بيتحسب منه');
     }
     await this.refunds.remove(r);
     const actor = await this.users.findOne({ where: { id: user.id } });
@@ -14565,6 +14820,10 @@ export class RefundsController {
   @RequirePermissions('refunds.execute')
   @Post(':id/approve-cash') approveCash(@Param('id') id: string, @CurrentUser() u: AuthedUser) {
     return this.svc.approveCashPayout(id, u);
+  }
+  @RequirePermissions('refunds.execute')
+  @Post(':id/reject-cash') rejectCash(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body() b: { reason?: string }) {
+    return this.svc.rejectCashProof(id, u, b?.reason);
   }
   /** Refund loop — التاجر يرفق إثبات تحويل الاسترداد للعميل (رقم
    *  إيصال و/أو صورة، على نفس الوسيلة الأصلية). */

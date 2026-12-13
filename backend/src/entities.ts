@@ -3155,6 +3155,9 @@ export class PartialOffer {
 @Index(['vendorId'])
 @Index(['refundRequestId'])
 @Index(['orderId'])
+// Finance audit #12: one refund_credit per refund request, ever.
+@Index('UQ_wallet_ledger_refund_credit', ['refundRequestId'],
+  { unique: true, where: `"kind" = 'refund_credit' AND "refundRequestId" IS NOT NULL` })
 export class WalletLedgerEntry {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
