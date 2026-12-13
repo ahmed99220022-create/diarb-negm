@@ -1337,6 +1337,14 @@ function dnScheduleRefresh(t){
   }catch(e){}
 }
 function setToken(t, keepCache){
+  /* keepCache is only for same-session renewal (refresh/step-up):
+     a token for a DIFFERENT session must never inherit the previous
+     account's GET cache on a shared device. */
+  if(keepCache && t){
+    var __prev = dnTokenClaims(__dnAccessToken);
+    var __next = dnTokenClaims(t);
+    if(__prev && __prev.sid && __next && __next.sid && __prev.sid !== __next.sid) keepCache = false;
+  }
   __dnAccessToken = t || '';
   if(t){
     window.__dnHadSession = true;
@@ -1563,6 +1571,16 @@ function apiAttempt(path, method, body, attempt, opts){
   });
 }
 function api(path, method, body, opts){
+  /* Account switch with a pending offline logout: complete the old
+     session's revoke BEFORE a session-creating call overwrites the
+     refresh cookie — afterwards the cookie is the new account's and
+     the old session could never be revoked from this browser (it
+     would stay live server-side). Best effort: if the revoke still
+     fails, the sign-in proceeds and supersedes the flag. */
+  if(!(opts && opts.__dnPendingLogoutTried) && dnPendingLogout() && /^\/auth\/(login|login-email|register-email|verify-email)(\?|$)/.test(path)){
+    var o4 = {}; for(var k4 in (opts || {})) o4[k4] = opts[k4]; o4.__dnPendingLogoutTried = true;
+    return dnAttemptPendingLogout().then(function(){ return api(path, method, body, o4); });
+  }
   return apiAttempt(path, method, body, 0, opts).catch(function(err){
     var isAuthPath = /^\/auth\/(login|login-email|refresh|register|verify|resend)/.test(path);
     if(err && err.status === 403 && /STEP_UP_REQUIRED/.test(String(err.message || '')) && !(opts && opts.__dnSteppedUp)){

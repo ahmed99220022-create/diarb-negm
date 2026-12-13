@@ -202,9 +202,17 @@ Remaining auth gaps (not fixed here):
   a newer explicit sign-in supersedes and is never revoked by the
   stale flag). Retries also fire on `online`/visibility; other tabs
   drop their access token via the `storage` event. Tests:
-  `backend/src/auth/offline-logout.spec.ts` (15) incl. multi-device
-  and two-instance revocation through this path. Real two-process/PG
-  and real-browser offline proof remain NOT TESTED.
+  `backend/src/auth/offline-logout.spec.ts` (24) incl. multi-device
+  and two-instance revocation through this path, plus VM-extracted
+  frontend behaviour: restart-offline (boot never refreshes, flag
+  stands), reconnect (revoke completes, no resurrection), server-500
+  keeps the flag, account-switch completes the pending revoke before
+  a session-creating call overwrites the cookie, and GET-cache is
+  never inherited across sids. Suspended-reconnect: refresh refusal
+  for a non-active/unverified/capped account happens BEFORE the
+  presented generation is claimed/burned, so an unsuspend retry
+  cannot read as refresh-reuse and central-revoke other devices.
+  Real two-process/PG and real-browser offline proof remain NOT TESTED.
 - **Impersonation refresh:** by design none — sid-less 10-min access
   only, tier-1 fail-closed, audited; owner must re-impersonate after
   expiry, and a leaked impersonation token cannot be individually

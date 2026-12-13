@@ -581,6 +581,23 @@ export class AuthService {
     // live branch — cap them atomically so one token cannot branch
     // unboundedly. Past the cap: 401 for that presentation only, no
     // central revoke (shared-cookie tabs retry with the newest cookie).
+    // Account-state refusals BEFORE claiming/burning the presented
+    // generation (suspended-reconnect regression): a suspended or
+    // unverified account reconnecting must not burn its refresh
+    // token, or the post-unsuspend retry reads as refresh-reuse
+    // past the leeway and central-revokes every device. Same for a
+    // configured absolute cap. The atomic claim below still decides
+    // concurrent presentations of one generation.
+    const u = await this.users.findOne({ where: { id: row.userId } });
+    if (!u || u.status !== 'active') throw fail();
+    if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
+      && !(await this.hasActiveEmployee(u.id))) throw dead();
+    // Absolute cap (opt-in via env only; unset = disabled for every
+    // role incl. admin, continuous login): when configured, sliding
+    // idle renewal stops at session creation + cap.
+    const createdMs = sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime();
+    const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());
+    if (!expiresAt) throw fail();
     const claimGrace = async (): Promise<boolean> => {
       const r = await this.refreshTokens!.increment(
         { id: row.id, graceRedemptions: LessThan(REFRESH_GRACE_MAX_REDEMPTIONS) },
@@ -611,18 +628,8 @@ export class AuthService {
         grace = true;
       }
     }
-    const u = await this.users.findOne({ where: { id: row.userId } });
-    if (!u || u.status !== 'active') throw fail();
-    if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
-      && !(await this.hasActiveEmployee(u.id))) throw dead();
     const fp = deviceFingerprint(ctx);
     const risky = !!sess.fingerprintHash && sess.fingerprintHash !== fp;
-    // Absolute cap (opt-in via env only; unset = disabled for every
-    // role incl. admin, continuous login): when configured, sliding
-    // idle renewal stops at session creation + cap.
-    const createdMs = sess.createdAt ? new Date(sess.createdAt).getTime() : now.getTime();
-    const expiresAt = sessionExpiry(u.role, createdMs, now.getTime());
-    if (!expiresAt) throw fail();
     const nextToken = mintRefreshToken(sess.id);
     const next = await this.refreshTokens.save(this.refreshTokens.create({
       sessionId: sess.id, familyId: sess.familyId, userId: u.id,

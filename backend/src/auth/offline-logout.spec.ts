@@ -294,3 +294,151 @@ describe('absolute session cap: UNSET by default for every role', () => {
     }
   });
 });
+
+// ── Regression design (2026-12-14): restart-offline, reconnect
+// revoke, account-switch cache, suspended reconnect ────────────────
+import * as vm from 'vm';
+
+describe('suspended reconnect: refresh refusal must not burn the token or central-revoke', () => {
+  it('status flip without session revoke: refresh fails, token unburned, other device intact, unsuspend resumes same token', async () => {
+    const w = await makeWorld();
+    const dev1 = await w.login(w.A, w.web);
+    const dev2 = await w.login(w.A, w.mobile);
+    // Direct status flip (no revokeAllUserSessions): the refresh
+    // path itself must refuse WITHOUT claiming/burning the presented
+    // generation — otherwise a retry >15s later (post-unsuspend)
+    // reads as refresh-reuse and central-revokes every device.
+    w.user.status = 'suspended';
+    await expect(w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie')).rejects.toThrow('انتهت جلستك');
+    await expect(w.A.svc.refresh(dev2.refreshToken, w.mobile, 'body')).rejects.toThrow('انتهت جلستك');
+    for (const row of w.refreshTokens.rows) expect(row.usedAt).toBeFalsy();
+    for (const s of w.sessions.rows) expect(s.revokedAt).toBeFalsy();
+    w.user.status = 'active';
+    const r1 = await w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie');
+    expect(r1.sessionId).toBe(dev1.sessionId);
+    const r2 = await w.A.svc.refresh(dev2.refreshToken, w.mobile, 'body');
+    expect(r2.sessionId).toBe(dev2.sessionId);
+  });
+
+  it('old-generation replay while suspended does not central-revoke the other device', async () => {
+    const w = await makeWorld();
+    const dev1 = await w.login(w.A, w.web);
+    const dev2 = await w.login(w.A, w.mobile);
+    await w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie'); // rotate: dev1 token now used
+    const used = w.refreshTokens.rows.find((r: any) => r.sessionId === dev1.sessionId && r.usedAt);
+    used.usedAt = new Date(Date.now() - 60_000); // past reuse leeway
+    w.user.status = 'suspended';
+    await expect(w.A.svc.refresh(dev1.refreshToken, w.web, 'cookie')).rejects.toThrow('انتهت جلستك');
+    for (const s of w.sessions.rows) expect(s.revokedAt).toBeFalsy();
+    w.user.status = 'active';
+    const r2 = await w.A.svc.refresh(dev2.refreshToken, w.mobile, 'body');
+    expect(r2.sessionId).toBe(dev2.sessionId);
+  });
+});
+
+describe('frontend behavioural: restart offline / reconnect / account switch (VM-extracted real code)', () => {
+  const root = path.join(__dirname, '..', '..', '..');
+  const fe = fs.readFileSync(path.join(root, 'frontend', 'index.html'), 'utf8');
+  const slice = (from: string, to: string) => fe.slice(fe.indexOf(from), fe.indexOf(to));
+  const jwt = (claims: Record<string, unknown>) =>
+    `x.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600, ...claims })).toString('base64url')}.y`;
+
+  function boot(storage: Map<string, string>, fetchImpl: (url: string, opts?: any) => Promise<any>) {
+    const calls: string[] = [];
+    const sandbox: Record<string, any> = {
+      console, clearTimeout, atob,
+      setTimeout: (fn: any, ms?: number) => { const t = setTimeout(fn, ms); (t as any).unref?.(); return t; }, Promise, Date, JSON, Error,
+      API_BASE: 'https://api.test', TOKEN_KEY: 'dnToken',
+      window: {}, navigator: {},
+      localStorage: {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => { storage.set(k, String(v)); },
+        removeItem: (k: string) => { storage.delete(k); },
+      },
+      fetch: (url: string, opts?: any) => { calls.push(url); return fetchImpl(url, opts); },
+      apiAttempt: (p: string) => { calls.push(`api:${p}`); return Promise.resolve({ ok: true }); },
+    };
+    sandbox.window = sandbox; // window.__dnHadSession etc. land on the global
+    vm.createContext(sandbox);
+    const code = [
+      'var __dnRefreshTimer = null; var __dnGetCache = {}; var __dnRefreshPromise = null;',
+      slice('var __dnAccessToken', 'function dnScheduleRefresh'),
+      slice('function dnScheduleRefresh', 'function dnShowSessions'),
+      slice('function api(path', 'function apiGet'),
+      ';({ dnRefreshSession, dnAttemptPendingLogout, dnPendingLogout, dnSetPendingLogout, setToken, clearToken, api, getCache: () => __dnGetCache, setCache: (v) => { __dnGetCache = v; } })',
+    ].join('\n');
+    return { api: vm.runInContext(code, sandbox) as any, calls, sandbox };
+  }
+  const okRes = { ok: true, status: 200, text: async () => '{}' };
+  const errRes = (status: number) => ({ ok: false, status, text: async () => '{"message":"x"}' });
+
+  it('restart while offline: boot refresh never calls /auth/refresh, flag stands, rejects signed-out', async () => {
+    const storage = new Map<string, string>();
+    const first = boot(storage, async () => { throw new Error('offline'); });
+    first.api.dnSetPendingLogout('sid-A'); // logout intent persisted, then browser closed
+    const restarted = boot(storage, async () => { throw new Error('offline'); });
+    await expect(restarted.api.dnRefreshSession()).rejects.toMatchObject({ status: 401 });
+    expect(restarted.calls).toEqual(['https://api.test/auth/logout-device']);
+    expect(restarted.api.dnPendingLogout()).toMatchObject({ sid: 'sid-A' });
+  });
+
+  it('reconnect: pending revoke completes first, flag clears, session stays signed out (no resurrection refresh)', async () => {
+    const storage = new Map<string, string>([['dnPendingLogout_v1', JSON.stringify({ sid: 'sid-A', at: 1 })]]);
+    const b = boot(storage, async (url: string) =>
+      url.endsWith('/auth/logout-device') ? okRes : errRes(401));
+    await expect(b.api.dnRefreshSession()).rejects.toMatchObject({ status: 401 });
+    expect(b.calls).toEqual(['https://api.test/auth/logout-device']);
+    expect(b.api.dnPendingLogout()).toBeNull();
+    // Next boot probe may refresh, but the cookie is gone server-side: 401, no token minted.
+    await expect(b.api.dnRefreshSession()).rejects.toMatchObject({ status: 401 });
+    expect(b.calls[1]).toBe('https://api.test/auth/refresh');
+  });
+
+  it('reconnect with server 500 on logout-device: flag stands (retry later), refresh still gated', async () => {
+    const storage = new Map<string, string>([['dnPendingLogout_v1', JSON.stringify({ sid: 'sid-A', at: 1 })]]);
+    const b = boot(storage, async () => errRes(500));
+    await expect(b.api.dnAttemptPendingLogout()).resolves.toBe(false);
+    expect(b.api.dnPendingLogout()).toMatchObject({ sid: 'sid-A' });
+    await expect(b.api.dnRefreshSession()).rejects.toMatchObject({ status: 401 });
+    expect(b.calls.some((c: string) => c.endsWith('/auth/refresh'))).toBe(false);
+  });
+
+  it('account switch: session-creating call completes the pending revoke BEFORE login overwrites the cookie', async () => {
+    const storage = new Map<string, string>([['dnPendingLogout_v1', JSON.stringify({ sid: 'sid-A', at: 1 })]]);
+    const b = boot(storage, async () => okRes);
+    await b.api.api('/auth/login-email', 'POST', { email: 'b@example.test' }, {});
+    expect(b.calls).toEqual(['https://api.test/auth/logout-device', 'api:/auth/login-email']);
+    expect(b.api.dnPendingLogout()).toBeNull();
+  });
+
+  it('account switch while revoke still failing: login still proceeds (best effort), flag superseded by new token', async () => {
+    const storage = new Map<string, string>([['dnPendingLogout_v1', JSON.stringify({ sid: 'sid-A', at: 1 })]]);
+    const b = boot(storage, async () => errRes(500));
+    await b.api.api('/auth/login', 'POST', {}, {});
+    expect(b.calls).toEqual(['https://api.test/auth/logout-device', 'api:/auth/login']);
+    b.api.setToken(jwt({ sid: 'sid-B' }));
+    expect(b.api.dnPendingLogout()).toBeNull();
+  });
+
+  it('guest browsing with a pending flag is not blocked by the login gate', async () => {
+    const storage = new Map<string, string>([['dnPendingLogout_v1', JSON.stringify({ sid: 'sid-A', at: 1 })]]);
+    const b = boot(storage, async () => okRes);
+    await b.api.api('/vendors', 'GET', undefined, {});
+    expect(b.calls).toEqual(['api:/vendors']);
+  });
+
+  it('other-user cache: new session clears GET cache; keepCache only honoured for the SAME sid', () => {
+    const b = boot(new Map(), async () => okRes);
+    b.api.setToken(jwt({ sid: 'sid-A' }));
+    b.api.setCache({ '/auth/me': { value: 'A-private' } });
+    // Same-session refresh (keepCache) preserves.
+    b.api.setToken(jwt({ sid: 'sid-A' }), true);
+    expect(b.api.getCache()).toEqual({ '/auth/me': { value: 'A-private' } });
+    // Different session even with keepCache must not inherit A's cache.
+    b.api.setToken(jwt({ sid: 'sid-B' }), true);
+    expect(b.api.getCache()).toEqual({});
+    b.api.setCache({ '/auth/me': { value: 'B-private' } });
+    b.api.clearToken();
+    expect(b.api.getCache()).toEqual({});
+  });
+});
