@@ -53,8 +53,13 @@ async function main() {
     await ds.initialize();
     const sql = await ds.driver.createSchemaBuilder().log();
     const queries = sql.upQueries.map((q) => q.query);
+    // Narrow allowlist: only SQL-owned hardening objects synchronize
+    // genuinely does not model. The fresh-table names that used to be
+    // hidden here (IDX_vendor_team_invitations_*, idx_commission_*,
+    // IDX_recurring_*, IDX_platform_backups_*) are declared in
+    // entities.ts since blocker-drift, so dropping them IS drift.
     const EXPECTED_DROP =
-      /DROP CONSTRAINT "(FK_dbh_|CK_dbh_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP CONSTRAINT "FK_platform_backup_chunks_backup"|DROP INDEX "public"\."(IDX_4735c8dbeb58f57f2331a2011e|IDX_delivery_companies_vendorId|IDX_vendor_team_invitations_|idx_commission_statements_vendor|UQ_settlements_vendor_period|UQ_couriers_user_id|IDX_recurring_orders_|IDX_recurring_drafts_|UQ_platform_backups_|IDX_platform_backups_)/;
+      /DROP CONSTRAINT "(FK_dbh_|CK_dbh_)|DROP CONSTRAINT "(products|order_items)_quantity_type_check"|DROP CONSTRAINT "FK_platform_backup_chunks_backup"|DROP INDEX "public"\."(UQ_settlements_vendor_period|UQ_couriers_user_id|UQ_platform_backups_)/;
     const expected = queries.filter((q) => EXPECTED_DROP.test(q));
     const drift = queries.filter((q) => !EXPECTED_DROP.test(q));
     if (expected.length) {

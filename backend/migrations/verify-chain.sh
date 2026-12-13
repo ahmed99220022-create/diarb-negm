@@ -7,7 +7,7 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 35 chain files + 1 convergent and skips
+#     run-all.sh records all 36 chain files + 1 convergent and skips
 #     the chain on the second run (convergent re-runs by design).
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
@@ -83,6 +83,7 @@ FILES=(
   ultimate-db-courier-unique.sql
   ultimate-db-hardening-indexes.sql
   final-prod-gate-rls.sql
+  fresh-schema-convergence.sql
   ultimate-db-hardening.sql
 )
 
@@ -94,12 +95,12 @@ for round in 1 2; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 35 chain + 1 convergent = 36,
-# then skips the 35 chain files (convergent re-runs).
+# run-all.sh on the empty DB records 36 chain + 1 convergent = 37,
+# then skips the 36 chain files (convergent re-runs).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 36 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 37 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 35 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 36 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 
 # ---------------------------------------------------------------- test 2: fixture DB
@@ -135,7 +136,7 @@ CREATE TABLE addresses (id uuid PRIMARY KEY DEFAULT gen_random_uuid());
 CREATE TABLE audit_log (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "actorId" uuid, action varchar, "resourceType" varchar, "resourceId" varchar, details jsonb, "createdAt" timestamptz NOT NULL DEFAULT now());
 CREATE TABLE order_items (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "orderId" varchar);
 CREATE TABLE ad_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "paidAt" timestamptz);
-CREATE TABLE deliveries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "courierId" varchar, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
+CREATE TABLE deliveries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), "courierId" uuid, status varchar, "createdAt" timestamptz NOT NULL DEFAULT now());
 INSERT INTO users (role) VALUES ('admin');
 -- Adversarial rows: (receiptNumber, method, status, preset norm)
 INSERT INTO payment_receipts ("receiptNumber", method, status, "receiptNumberNorm") VALUES
@@ -241,7 +242,7 @@ say "TEST 4 — static: no duplicate index names; entity/SQL name match"
 # Only CREATE INDEX statements count as "creating" a name: a DROP in S4
 # naming the R35 index, or a to_regclass guard mentioning an S4 index,
 # is not a duplicate creation.
-DUPES="$(grep -h 'CREATE .*INDEX.*IDX_' "$DIR"/*.sql | grep -ho 'IDX_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')"
+DUPES="$(grep -h 'CREATE .*INDEX.*IDX_' $(ls "$DIR"/*.sql | grep -v fresh-schema-convergence) | grep -ho 'IDX_[A-Za-z0-9_]*' | sort | uniq -d | tr '\n' ' ')" # fresh-schema-convergence.sql re-declares entity indexes IF NOT EXISTS by design
 check "duplicate index names across chain (expect empty)" "" "$DUPES"
 if grep -q "IDX_coupons_code_unique" "$DIR/../src/entities.ts" && grep -q "IDX_coupons_vendorId" "$DIR/../src/entities.ts"; then ok "Coupon entity carries IDX_coupons_code_unique + IDX_coupons_vendorId"; else bad "Coupon entity missing SQL-matching index name(s)"; fi
 
