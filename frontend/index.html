@@ -3197,7 +3197,15 @@ function enterApp(){
      (#vendor/orders/…، #admin/finance، #courier، #mine/wallet) —
      dnRestoreScreen يطبّق الهاش، وإن غاب يطبّق الشاشة المحفوظة
      لنفس الحساب. الاحتياطي applyNavHash(true) لو غابت الدالة. */
-  try{ if(typeof dnRestoreScreen === 'function') dnRestoreScreen(); else if(typeof applyNavHash === 'function') applyNavHash(true); }catch(e){}
+  var __restored = false;
+  try{ if(typeof dnRestoreScreen === 'function') __restored = !!dnRestoreScreen(); else if(typeof applyNavHash === 'function') __restored = !!applyNavHash(true); }catch(e){}
+  /* Gate-fix P1 (2026-12-13): أول دخول للضيف بلا هاش/شاشة محفوظة كان
+     يخفي شاشة البداية بس — لا رسم ولا جلب كتالوج، فتفضل عدّادات
+     الأقسام «جاري تحميل الأنشطة…» للأبد (dnEnsureCatalog مربوط بغلاف
+     render بس). إن لم تُستعَد شاشة ارسم الحالية، وبعدين اضمن الكتالوج
+     صراحةً (مبوّب بالشاشة داخل dnEnsureCatalog نفسه، فلا جلب للوحات). */
+  if(!__restored){ try{ if(typeof render === 'function') render(); }catch(e){} }
+  try{ if(typeof dnEnsureCatalog === 'function') dnEnsureCatalog(); }catch(e){}
 }
 function setRole(r){
   try{ closeModal(); }catch(e){}
@@ -12201,6 +12209,18 @@ function doReset(){
 }
 /* العرض الرئيسي: يرسم الصفحة كلها من جديد حسب الدور الحالي (مستخدم/صاحب نشاط/مسؤول توصيل/إدارة) والصفحة المفتوحة — أي تغيير في البيانات يُعاد رسمه من هنا. */
 function render(){
+  /* Gate-fix (2026-12-13): رسمٌ مبكر أثناء تحليل السكربتات (رد إقلاع
+     سريع/استعادة جلسة قبل تعريف renderHome في سكربت لاحق) كان يقع
+     ReferenceError ويُسجَّل «[render] crash» 3 مرات في كل إقلاع ويرسم
+     صفحة سقوط خلف شاشة البداية. أجّل الرسم لاكتمال التحليل بدل الوقوع؛
+     بعد التحليل (readyState غير loading) يبقى المسار العادي بحارسه. */
+  if(typeof renderHome !== 'function' && typeof document !== 'undefined' && document.readyState === 'loading'){
+    if(!window.__dnRenderDeferred){
+      window.__dnRenderDeferred = true;
+      document.addEventListener('DOMContentLoaded', function(){ window.__dnRenderDeferred = false; try{ render(); }catch(e){} });
+    }
+    return;
+  }
   var app = document.getElementById('app');
   if(typeof view !== 'undefined' && view && view.page === 'home' && !(typeof role !== 'undefined' && (role === 'admin' || role === 'vendor' || role === 'courier'))){
     var w14HomeOk = false;
@@ -18813,9 +18833,14 @@ function onImgPicked(key, input){
       if(pv) pv.innerHTML = '<img src="'+safeHref(IMG_TMP[key],{img:true})+'" alt="معاينة الصورة المرفوعة" onerror="window.__imgFallback(this)" />';
       var cl = document.getElementById('imgclear-' + key);
       if(cl) cl.style.display = '';
+      /* Gate-fix (2026-12-13): الصورة وصلت IMG_TMP دلوقتي بس (FileReader
+         + Image غير متزامنين) — غلاف onImgPicked كان يعيد تقييم زر
+         إرسال الإيصال متزامنًا قبل وصولها، فبقي «أرسل الإيصال» معطّلًا
+         رغم المعاينة. أعد التقييم بعد الحفظ الفعلي (لا-op بلا نموذج). */
+      try{ if(typeof w3RefreshReceiptSubmit === 'function') w3RefreshReceiptSubmit(); }catch(e){}
       toast('تم تحميل الصورة ومعاينتها — ستُحفظ مع البيانات عند إتمام الحفظ.');
     };
-    img.onerror = function(){ toast('ماقدرناش نقرا هذه الصورة — جرّب صورة أخرى.', true); };
+    img.onerror = function(){ try{ if(typeof w3RefreshReceiptSubmit === 'function') w3RefreshReceiptSubmit(); }catch(e){} toast('ماقدرناش نقرا هذه الصورة — جرّب صورة أخرى.', true); };
     img.src = rd.result;
   };
   rd.readAsDataURL(f);
@@ -42922,6 +42947,12 @@ if(__w11orig_adminMerchants){
    W11.dues، فيُقرأ الجلب الثاني الإجماليات بعد الطفرة. بدون هذا بقيت
    بطاقتا لوحة المعلومات على قيم ما قبل المسح حتى استطلاع ~20 ثانية. */
 function w11LoadDues(){
+  /* Gate-fix (2026-12-13): المستحقات تقرير مالك/محاسب (admin.reports) —
+     التحديث الكامل بعد دخول عميل/تاجر/مندوب كان يطلقها فترجع 403
+     (ضوضاء ومحاولة قراءة بلا حق؛ الخادم كان يحجب). نفس بوابة
+     w4SyncReports: بلا الصلاحية لا طلب أصلًا، ومن يحملها (مالك/محاسب/
+     متقمَّص بصلاحيتها) يجلب كالمعتاد عند أول نداء بعد وصول صلاحياته. */
+  try{ if(typeof hasCode === 'function' && !hasCode('admin.reports')) return Promise.resolve(null); }catch(e){}
   if(W11.duesLoading){
     W11._duesReloadQueued = true;
     return (W11._duesPromise || Promise.resolve(null));
@@ -46963,6 +46994,10 @@ try{ window.dnLoadCatalog = dnLoadCatalog; window.dnEnsureCatalog = dnEnsureCata
       try{ dnEnsureCatalog(); }catch(e){}
       return r;
     };
+    /* Gate-fix P1: دخولٌ حدث قبل تركيب هذا الغلاف (نقرة «ابدأ» أثناء
+       تحليل السكربتات الأخيرة) لا يمر بأي render بعده — اضمن الكتالوج
+       الآن إن كان المستخدم دخل فعلًا وشاشته تحتاجه. */
+    try{ if(window.__dnEntered) dnEnsureCatalog(); }catch(e){}
   }catch(e){}
 })();
 /* Push يحدّث التبويب المفتوح فورًا (مخنوق 15 ثانية ضد الدفعات) */
