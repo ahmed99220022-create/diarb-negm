@@ -2071,7 +2071,10 @@ export class VerificationDocument {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
   @Column() docType!: string; // national_id | trade_license | tax_card | shop_photo | other
-  @Column({ nullable: true }) fileUrl?: string;
+  // Blocker-documents: text (was varchar(255) while the DTO allowed
+  // 2048 — a long ref failed at the DB). Holds only an app-issued
+  // private 'document' upload ref; see parseVerificationDocumentRef.
+  @Column({ type: 'text', nullable: true }) fileUrl?: string;
   @Column({ type: 'varchar', default: 'pending' }) status!: 'pending' | 'approved' | 'rejected';
   @Column({ nullable: true }) reviewedBy?: string;
   @Column({ type: 'timestamptz', nullable: true }) reviewedAt?: Date;

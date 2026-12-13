@@ -87,7 +87,7 @@ describe('2+3) Upload content check + sensitive private bucket', () => {
         json: async () => body, text: async () => JSON.stringify(body),
         arrayBuffer: async () => JPEG.buffer.slice(JPEG.byteOffset, JPEG.byteOffset + JPEG.byteLength),
       });
-      if (url.includes('/storage/v1/bucket/') && !init?.method) return ok({ id: 'x' });
+      if (url.includes('/storage/v1/bucket/') && !init?.method) return ok({ id: 'x', public: !url.includes(PRIVATE_PHOTO_BUCKET) });
       return ok({ Key: 'x' });
     });
     return { svc: new UploadsService(fetchFn as never), calls };

@@ -65,7 +65,7 @@ export function isSafeProductImageUrl(v: unknown): boolean {
     // Ultimate-security: a public product image must never point at
     // a sensitive (rx/receipt) storage object — the read-time signer
     // would otherwise re-publicise a private prescription/receipt.
-    if (/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt)\//.test(u.pathname)) return false;
+    if (/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt|document)\//.test(u.pathname)) return false;
     return true;
   } catch {
     return false;

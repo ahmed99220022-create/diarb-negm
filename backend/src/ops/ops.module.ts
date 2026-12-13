@@ -56,6 +56,7 @@ import { computeEmployeeCommission, rateAt, employeeOrderCollected } from '../em
 import { bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus } from '../finance/finance-buckets';
 import type { CommissionRateRow } from '../employee-commission';
 import { ACTIVITY_FROZEN_MESSAGE_AR, assertActivityNotFrozen, isActivityFrozen, shouldSuppressFrozenNotification } from '../commission-freeze';
+import { parseVerificationDocumentRef } from '../uploads/uploads.module';
 /** حالات الاسترداد المعتمدة — نفس قائمة finance.module.ts
  *  (APPROVED_REFUND_STATUSES، غير مصدَّرة): المال خرج فعلًا من ذمة
  *  النشاط. أي تغيير هناك يجب أن ينعكس هنا. */
@@ -113,6 +114,12 @@ function hourNum(t: string | null | undefined): number | null {
 }// ---------------- DTOs ----------------
 export class CreateDocDto {
   @IsString() @MaxLength(255) docType!: string;
+  // Blocker-documents: column widened to text (migration
+  // blocker-verification-document-fileurl.sql) so this 2048 cap no
+  // longer exceeds varchar(255). The value itself is validated in
+  // submitDocument: only an app-issued private 'document' upload ref
+  // (photos-private/document/<uploader>/<uuid>.<ext>) is accepted —
+  // arbitrary external URLs are rejected, never stored.
   @IsOptional() @IsString() @MaxLength(2048) fileUrl?: string;
 }
 export class GrantBadgeDto {
@@ -507,7 +514,24 @@ export class OpsService {
       || await this.team.findOne({ where: { vendorId, userId: user.id, status: 'active' } })) {
       assertActivityNotFrozen(docVendor, user.role === 'admin');
     }
-    const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl: dto.fileUrl, status: 'pending' }));
+    // Blocker-documents: a present fileUrl must be a private
+    // 'document' upload this app issued to the submitter or to the
+    // vendor owner. Anything else (external URL, public bucket,
+    // another person's document) is a 400 and nothing is stored.
+    // Omitting fileUrl keeps the previous behaviour (docType-only
+    // record); existing rows are untouched.
+    let fileUrl: string | undefined;
+    if (dto.fileUrl != null && String(dto.fileUrl).trim() !== '') {
+      const parsed = parseVerificationDocumentRef(dto.fileUrl, [user.id, docVendor.ownerId]);
+      if (!parsed) {
+        throw new BadRequestException({
+          statusCode: 400, code: 'document-bad-file-url',
+          message: 'رابط المستند غير صالح — المستند لازم يترفع من التطبيق نفسه، ومش بنقبل روابط خارجية',
+        });
+      }
+      fileUrl = parsed;
+    }
+    const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl, status: 'pending' }));
     const v = await this.verificationFor(vendorId);
     if (v.status === 'unverified') { v.status = 'docs_pending'; await this.verifs.save(v); }
     return d;

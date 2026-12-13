@@ -18810,7 +18810,8 @@ function clearImg(key){
    !== 0) ? img : '') — فالمنتج يُحفظ بلا صورة وتضيع الصورة عند إعادة التحميل.
    الإصلاح: قبل أي حفظ يرسل صورة إلى الخادم، تُرفع الصورة الأول إلى
    POST /uploads/photo (مصادقة JWT، multipart: file + kind من
-   product/vendor/ad/rx/avatar) وتُرسَل قيمة imageUrl هي الرابط العام الذي
+   product/vendor/ad/receipt — الروشتة لا تمر من هنا، صورتها inline في
+   orders.rxImageDataUrl، ولا يوجد نوع avatar) وتُرسَل قيمة imageUrl هي الرابط العام الذي
    يرجعه الخادم. تُرفع بايتات النسخة المصغّرة (JPEG حتى 880px من
    onImgPicked) لا الملف الأصلي. رابط http(s) موجود يبقى كما هو؛ وفشل
    الرفع يوقف الحفظ برسالة عربية صادقة ولا يحفظ أبدًا بـ imageUrl '' صامتًا. */

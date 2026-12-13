@@ -71,6 +71,7 @@ FILES=(
   ultimate-db-hardening-indexes.sql
   final-prod-gate-rls.sql
   fresh-schema-convergence.sql
+  blocker-verification-document-fileurl.sql
 )
 
 CONVERGENT=(
