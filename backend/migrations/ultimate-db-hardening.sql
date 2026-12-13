@@ -123,7 +123,58 @@ BEGIN
       ('service_requests', 'timeHour', '"timeHour" BETWEEN 0 AND 23', 'CK_dbh_service_requests_timeHour'),
       ('viewing_hours', 'slotMinutes', '"slotMinutes" > 0', 'CK_dbh_viewing_hours_slotMinutes'),
       ('service_request_quotes', 'price', '"price" >= 0', 'CK_dbh_service_request_quotes_price'),
-      ('partial_offers', 'proposedRefund', '"proposedRefund" >= 0', 'CK_dbh_partial_offers_proposedRefund')
+      ('partial_offers', 'proposedRefund', '"proposedRefund" >= 0', 'CK_dbh_partial_offers_proposedRefund'),
+      -- Phase2 track C: money/percent columns the first hardening
+      -- pass missed (decimal columns with no CHECK anywhere — a
+      -- negative receipt/refund/ad-paid amount was storable by any
+      -- writer that skipped the service guards). Signed-by-design
+      -- columns stay unchecked: wallet_ledger.amount (+credit/
+      -- -debit), settlements.net. budget_alerts.usedPercent can
+      -- legitimately exceed 100, so it is >= 0 only.
+      ('vendors', 'depositAmount', '"depositAmount" >= 0', 'CK_dbh_vendors_depositAmount'),
+      ('orders', 'purchaseAmount', '"purchaseAmount" >= 0', 'CK_dbh_orders_purchaseAmount'),
+      ('orders', 'deliveryLat', '"deliveryLat" BETWEEN -90 AND 90', 'CK_dbh_orders_deliveryLat'),
+      ('orders', 'deliveryLng', '"deliveryLng" BETWEEN -180 AND 180', 'CK_dbh_orders_deliveryLng'),
+      ('orders', 'commissionRateSnapshot', '"commissionRateSnapshot" BETWEEN 0 AND 100', 'CK_dbh_orders_commissionRateSnapshot'),
+      ('orders', 'cashOnDeliveryFee', '"cashOnDeliveryFee" >= 0', 'CK_dbh_orders_cashOnDeliveryFee'),
+      ('orders', 'receiptAmount', '"receiptAmount" >= 0', 'CK_dbh_orders_receiptAmount'),
+      ('orders', 'refundAmount', '"refundAmount" >= 0', 'CK_dbh_orders_refundAmount'),
+      ('bookable_resources', 'nightPricePerUnit', '"nightPricePerUnit" >= 0', 'CK_dbh_bookable_resources_nightPricePerUnit'),
+      ('bookings', 'commissionRateSnapshot', '"commissionRateSnapshot" BETWEEN 0 AND 100', 'CK_dbh_bookings_commissionRateSnapshot'),
+      ('bookings', 'vendorDepositAmount', '"vendorDepositAmount" >= 0', 'CK_dbh_bookings_vendorDepositAmount'),
+      ('bookings', 'receiptAmount', '"receiptAmount" >= 0', 'CK_dbh_bookings_receiptAmount'),
+      ('delivery_company_rate_history', 'subscriptionAmountMonthly', '"subscriptionAmountMonthly" >= 0', 'CK_dbh_delivery_company_rate_history_subscriptionAmountMonthly'),
+      ('delivery_company_rate_history', 'commissionPercent', '"commissionPercent" BETWEEN 0 AND 100', 'CK_dbh_delivery_company_rate_history_commissionPercent'),
+      ('delivery_company_payments', 'amount', '"amount" >= 0', 'CK_dbh_delivery_company_payments_amount'),
+      ('plan_price_history', 'priceMonthly', '"priceMonthly" >= 0', 'CK_dbh_plan_price_history_priceMonthly'),
+      ('vendor_terms_history', 'amountMonthly', '"amountMonthly" >= 0', 'CK_dbh_vendor_terms_history_amountMonthly'),
+      ('vendor_terms_history', 'commissionPercent', '"commissionPercent" BETWEEN 0 AND 100', 'CK_dbh_vendor_terms_history_commissionPercent'),
+      ('vendor_verifications', 'avgRating', '"avgRating" BETWEEN 0 AND 5', 'CK_dbh_vendor_verifications_avgRating'),
+      ('ad_campaigns', 'itemPrice', '"itemPrice" >= 0', 'CK_dbh_ad_campaigns_itemPrice'),
+      ('ad_campaigns', 'paidAmount', '"paidAmount" >= 0', 'CK_dbh_ad_campaigns_paidAmount'),
+      ('payment_confirmations', 'amount', '"amount" >= 0', 'CK_dbh_payment_confirmations_amount'),
+      ('hall_pricing', 'winterDayPrice', '"winterDayPrice" >= 0', 'CK_dbh_hall_pricing_winterDayPrice'),
+      ('hall_pricing', 'winterNightPrice', '"winterNightPrice" >= 0', 'CK_dbh_hall_pricing_winterNightPrice'),
+      ('hall_pricing', 'springDayPrice', '"springDayPrice" >= 0', 'CK_dbh_hall_pricing_springDayPrice'),
+      ('hall_pricing', 'springNightPrice', '"springNightPrice" >= 0', 'CK_dbh_hall_pricing_springNightPrice'),
+      ('hall_pricing', 'summerDayPrice', '"summerDayPrice" >= 0', 'CK_dbh_hall_pricing_summerDayPrice'),
+      ('hall_pricing', 'summerNightPrice', '"summerNightPrice" >= 0', 'CK_dbh_hall_pricing_summerNightPrice'),
+      ('hall_pricing', 'autumnDayPrice', '"autumnDayPrice" >= 0', 'CK_dbh_hall_pricing_autumnDayPrice'),
+      ('hall_pricing', 'autumnNightPrice', '"autumnNightPrice" >= 0', 'CK_dbh_hall_pricing_autumnNightPrice'),
+      ('hall_pricing', 'thursdayPremiumPercent', '"thursdayPremiumPercent" >= 0', 'CK_dbh_hall_pricing_thursdayPremiumPercent'),
+      ('refund_requests', 'originalTotal', '"originalTotal" >= 0', 'CK_dbh_refund_requests_originalTotal'),
+      ('wallet_ledger', 'balanceAfter', '"balanceAfter" >= 0', 'CK_dbh_wallet_ledger_balanceAfter'),
+      ('recurring_order_drafts', 'subtotal', '"subtotal" >= 0', 'CK_dbh_recurring_order_drafts_subtotal'),
+      ('recurring_order_drafts', 'deliveryFee', '"deliveryFee" >= 0', 'CK_dbh_recurring_order_drafts_deliveryFee'),
+      ('recurring_order_drafts', 'total', '"total" >= 0', 'CK_dbh_recurring_order_drafts_total'),
+      ('receivable_alerts', 'amount', '"amount" >= 0', 'CK_dbh_receivable_alerts_amount'),
+      ('recurring_reminder_alerts', 'amount', '"amount" >= 0', 'CK_dbh_recurring_reminder_alerts_amount'),
+      ('budget_alerts', 'usedPercent', '"usedPercent" >= 0', 'CK_dbh_budget_alerts_usedPercent'),
+      ('budget_alerts', 'planned', '"planned" >= 0', 'CK_dbh_budget_alerts_planned'),
+      ('budget_alerts', 'actual', '"actual" >= 0', 'CK_dbh_budget_alerts_actual'),
+      -- Cross-column invariants the services already maintain:
+      -- a commission statement can never be paid past its amount.
+      ('commission_statements', 'paidAmount', '"paidAmount" <= "amount"', 'CK_dbh_commission_statements_paid_le_amount')
     ) AS v(tbl, col, expr, conname)
   LOOP
     IF to_regclass('public.' || ck.tbl) IS NOT NULL

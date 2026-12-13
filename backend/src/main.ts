@@ -233,7 +233,19 @@ async function assertNoDuplicateLiveReceipts() {
            AND "receiptNumberNorm" IS NOT NULL
         GROUP BY method, "receiptNumberNorm" HAVING count(*) > 1 ORDER BY method, "receiptNumberNorm"`,
     ).catch(() => ({ rows: [] as never[] }));
-    const all = [...rows, ...hashRows.rows, ...subRows.rows];
+    // Phase2 track C: dues receipts now carry the same live
+    // photo-hash partial unique index as payment_receipts
+    // (IDX_sub_receipts_live_photo_hash) — group that key here too
+    // so a pre-existing live duplicate fails fast with this clear
+    // message instead of a synchronize index-build error.
+    const subHashRows = await client.query(
+      `SELECT "receiptPhotoHash" AS receipt_photo_hash, count(*) AS live_rows,
+              array_agg(id ORDER BY "createdAt", id) AS ids
+         FROM subscription_payment_receipts WHERE status IN ('pending','confirmed')
+           AND "receiptPhotoHash" IS NOT NULL
+        GROUP BY "receiptPhotoHash" HAVING count(*) > 1 ORDER BY "receiptPhotoHash"`,
+    ).catch(() => ({ rows: [] as never[] }));
+    const all = [...rows, ...hashRows.rows, ...subRows.rows, ...subHashRows.rows];
     if (all.length) {
       console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers/photo hashes still present — run backend/migrations/s4-receipt-antifraud.sql first:', JSON.stringify(all));
       await client.end().catch(() => undefined);

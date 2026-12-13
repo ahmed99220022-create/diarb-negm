@@ -63,7 +63,8 @@ later file before an earlier one.
 | 37 | `blocker-verification-document-fileurl.sql` | `verification_documents.fileUrl` varchar(255) → text (DTO allows 2048; lossless, existing rows untouched) + RLS re-assert; empty-DB safe, idempotent | Blocker-documents (2026-12-13) |
 | 38 | `audit-finance-wallet-credit-unique.sql` | Partial unique index: one wallet `refund_credit` per refund request (finance audit #12); fails loudly on pre-existing duplicates | Finance audit fix |
 | 39 | `audit-auth-pending-credential.sql` | `otp_codes.pendingPasswordHash/pendingFullName/pendingPhone/pendingGender` (pre-hijack credential binding; additive nullable, RLS re-assert, empty-DB guarded) | Team L auth deep audit (2026-12-13) |
-| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 55 domain CHECKs, all `NOT VALID` | DB hardening (2026-12-12) |
+| 40 | `phase2-track-c-data-finance.sql` | RLS + REVOKE + deny-all policy on non-entity tables (r35 `*_backup_20261202` copies of receipts/bookings/orders were created without RLS and have no entity for boot `src/rls.ts` to cover; estate-fee archives + `schema_migrations` re-asserted) + partial unique `IDX_sub_receipts_live_photo_hash` on `subscription_payment_receipts.receiptPhotoHash` (dues-receipt image proves one live payment; fails loudly on pre-existing live duplicates); empty-DB safe, idempotent, deletes nothing | Phase2 track C data+finance audit |
+| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 97 domain CHECKs (Phase2 track C added the missed money/percent columns + commission-statement paid≤amount), all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).

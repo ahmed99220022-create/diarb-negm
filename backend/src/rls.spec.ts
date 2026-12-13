@@ -11,6 +11,9 @@ function fakeDs(tables: string[], enabled: Set<string>, failAlter: Set<string> =
     entityMetadatas: tables.map((tableName) => ({ tableName })),
     query: async (sql: string, params?: unknown[]) => {
       if (sql.includes('FROM pg_tables')) {
+        // Non-entity discovery query (tablename = ANY($2)): the fake
+        // DB has none of those tables unless a test says otherwise.
+        if (sql.includes('ANY')) return [];
         const name = params![1] as string;
         // A table synchronize has not created yet has no pg_tables row.
         if (name === 'ghost_table') return [];
@@ -36,7 +39,7 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
       new Set(['vendors']),
     );
     const r = await enforceRlsOnAllTables(ds);
-    expect(r).toEqual({ tables: 3, alreadyEnabled: 1, enabled: 2, denyPolicies: [], failed: [] });
+    expect(r).toEqual({ tables: 3, alreadyEnabled: 1, enabled: 2, denyPolicies: [], nonEntityProtected: [], failed: [] });
     expect(alters).toEqual([
       'ALTER TABLE "delivery_fee_matrix" ENABLE ROW LEVEL SECURITY',
       'ALTER TABLE "orders" ENABLE ROW LEVEL SECURITY',
@@ -61,6 +64,7 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
         .map((tableName) => ({ tableName })),
       query: async (sql: string) => {
         queries.push(sql);
+        if (sql.includes('ANY')) return [];
         if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
         return [];
       },
@@ -74,6 +78,57 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
     expect(block).toContain("'anon', 'authenticated'");
     // No FORCE: the backend owner role must keep bypassing RLS.
     expect(block).not.toContain('FORCE');
+  });
+
+  // Phase2 track C: the r35 backup tables copy live receipt/order/
+  // booking rows but have no entity, so the entity loop never
+  // enabled RLS on them (Supabase REST-readable). Boot must find
+  // present non-entity tables and give them the deny posture;
+  // absent ones are a silent no-op (fresh DB).
+  it('present non-entity backup tables get RLS + revoke + deny policy at boot', async () => {
+    const queries: string[] = [];
+    const ds = {
+      entityMetadatas: [{ tableName: 'orders' }],
+      query: async (sql: string) => {
+        queries.push(sql);
+        if (sql.includes('ANY')) {
+          return [
+            { tablename: 'orders_r35_backup_20261202' },
+            { tablename: 'payment_receipts_r35_backup_20261202' },
+            { tablename: 'schema_migrations' },
+          ];
+        }
+        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
+        return [];
+      },
+    } as any;
+    const r = await enforceRlsOnAllTables(ds);
+    expect(r.failed).toEqual([]);
+    expect(r.nonEntityProtected).toEqual([
+      'orders_r35_backup_20261202',
+      'payment_receipts_r35_backup_20261202',
+      'schema_migrations',
+    ]);
+    const block = queries.find((q) => q.includes('payment_receipts_r35_backup_20261202'))!;
+    expect(block).toContain('ENABLE ROW LEVEL SECURITY');
+    expect(block).toContain('REVOKE ALL ON TABLE public.%I FROM PUBLIC');
+    expect(block).toContain('deny_anon_authenticated');
+    expect(block).not.toContain('FORCE');
+  });
+
+  it('non-entity RLS failure is reported and trips the production gate', async () => {
+    const ds = {
+      entityMetadatas: [{ tableName: 'orders' }],
+      query: async (sql: string) => {
+        if (sql.includes('ANY')) throw new Error('permission denied');
+        if (sql.includes('FROM pg_tables')) return [{ rowsecurity: true }];
+        return [];
+      },
+    } as any;
+    const r = await enforceRlsOnAllTables(ds);
+    expect(r.failed).toEqual(['non-entity-rls: permission denied']);
+    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'production' }))
+      .toThrow(/non-entity-rls: permission denied/);
   });
 
   it('a table synchronize has not created yet is reported, not altered', async () => {
@@ -91,7 +146,7 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
 describe('assertRlsEnforcedForBoot (fail closed in production)', () => {
   const clean: RlsEnforcementResult = {
     tables: 60, alreadyEnabled: 57, enabled: 3,
-    denyPolicies: [...RLS_DENY_POLICY_TABLES], failed: [],
+    denyPolicies: [...RLS_DENY_POLICY_TABLES], nonEntityProtected: [], failed: [],
   };
   const prod = { NODE_ENV: 'production' };
 
@@ -122,7 +177,7 @@ describe('assertRlsEnforcedForBoot (fail closed in production)', () => {
 
   it('checking zero tables refuses the production boot', () => {
     expect(() => assertRlsEnforcedForBoot(
-      { tables: 0, alreadyEnabled: 0, enabled: 0, denyPolicies: [], failed: [] },
+      { tables: 0, alreadyEnabled: 0, enabled: 0, denyPolicies: [], nonEntityProtected: [], failed: [] },
       prod,
     )).toThrow(/no entity tables/);
   });

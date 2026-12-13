@@ -1779,6 +1779,17 @@ export class VendorTermsHistory {
   unique: true,
   where: `"status" IN ('pending','confirmed') AND "receiptNumberNorm" IS NOT NULL`,
 })
+// Phase2 track C: same live photo-hash uniqueness payment_receipts
+// has (S4) — this table only had a check-then-insert service guard,
+// so the same dues-receipt image raced across vendors/kinds/
+// instances could land twice and settle two obligations. Created
+// on existing DBs by migrations/phase2-track-c-data-finance.sql
+// (fails loudly on pre-existing live duplicates — human decision);
+// the pre-boot detector in main.ts groups this key too.
+@Index('IDX_sub_receipts_live_photo_hash', ['receiptPhotoHash'], {
+  unique: true,
+  where: `"status" IN ('pending','confirmed') AND "receiptPhotoHash" IS NOT NULL`,
+})
 export class SubscriptionPaymentReceipt {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() vendorId!: string;
@@ -2378,6 +2389,18 @@ export class AdCampaign {
  *  always exists while the ledger row does. */
 @Entity('ad_payments')
 @Index(['adId'])
+// Phase2 track C: ONE ledger row per campaign was only a
+// check-then-insert in reviewAd + adReport backfill — concurrent
+// approves (or approve racing the report backfill) wrote two rows
+// and double-counted ad revenue. Partial unique backstop (null
+// adId rows stay unrestricted); writers map 23505 to "already
+// recorded". Created on existing DBs by
+// migrations/phase2-track-c-data-finance.sql, which fails loudly
+// on pre-existing duplicates (revenue history = human decision).
+@Index('UQ_ad_payments_ad_id', ['adId'], {
+  unique: true,
+  where: `"adId" IS NOT NULL`,
+})
 @Index(['vendorId'])
 // Finish-line perf slice (2026-12-07): GET /finance/report filters ad
 // payments by paidAt when a date range is given.
