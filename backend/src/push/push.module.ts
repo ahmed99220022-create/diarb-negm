@@ -30,7 +30,7 @@ import {
   UseGuards, BadRequestException, ServiceUnavailableException,
   Inject, Optional, Logger, MessageEvent,
 } from '@nestjs/common';
-import { Observable, Subject, interval, merge, map, finalize } from 'rxjs';
+import { Observable, Subject, interval, merge, map, finalize, takeUntil } from 'rxjs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -230,9 +230,19 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
  *  احتياطيًا لو الاتصال وقع. حد 5 اتصالات للمستخدم (تبويبات/أجهزة). */
 export interface RealtimeEvent { kind: string; tag?: string | null; at: number }
 
+interface StreamEntry {
+  subj: Subject<MessageEvent>;
+  /** Completes the merged observable (signal + heartbeat), so an
+   *  evicted stream actually closes its socket. Completing subj
+   *  alone left the heartbeat interval running forever: the cap
+   *  dropped the count but never the connection (found by
+   *  realtime-gateway-isolation.spec.ts, 2026-12-13). */
+  close: () => void;
+}
+
 @Injectable()
 export class RealtimeService {
-  private streams = new Map<string, Set<Subject<MessageEvent>>>();
+  private streams = new Map<string, Set<StreamEntry>>();
   // Global-scale: Redis fan-out bus when SCALE_SSE_REDIS=true,
   // else null and delivery is local-only exactly as before.
   private bus: EventBus | null = eventBusFromEnv();
@@ -255,7 +265,7 @@ export class RealtimeService {
     if (!set || set.size === 0) return 0;
     const msg: MessageEvent = { type: 'dn', data: event };
     let n = 0;
-    for (const subj of set) { try { subj.next(msg); n++; } catch { /* ميت */ } }
+    for (const entry of set) { try { entry.subj.next(msg); n++; } catch { /* ميت */ } }
     return n;
   }
 
@@ -275,18 +285,31 @@ export class RealtimeService {
     let set = this.streams.get(userId);
     if (!set) { set = new Set(); this.streams.set(userId, set); }
     if (set.size >= 5) {
-      // أقدم اتصال يُقفل لصالح الجديد (تبويب قديم منسي).
-      const oldest = set.values().next().value as Subject<MessageEvent>;
-      set.delete(oldest); try { oldest.complete(); } catch { /* */ }
+      // أقدم اتصال يُقفل لصالح الجديد (تبويب قديم منسي) — قفل
+      // فعلي للسوكت، مش بس حذف من العداد.
+      const oldest = set.values().next().value as StreamEntry;
+      set.delete(oldest); try { oldest.close(); } catch { /* */ }
     }
     const subj = new Subject<MessageEvent>();
-    set.add(subj);
+    const done = new Subject<void>();
+    const entry: StreamEntry = {
+      subj,
+      close: () => {
+        // Tell the tab why, so it does not immediately reconnect
+        // and evict another tab in a rotation loop; the client
+        // parks an evicted tab for 5 minutes (dnRtConnect).
+        try { subj.next({ type: 'evicted', data: { at: Date.now() } }); } catch { /* */ }
+        done.next(); done.complete(); subj.complete();
+      },
+    };
+    set.add(entry);
     const heartbeat = interval(25000).pipe(
       map((): MessageEvent => ({ type: 'ping', data: { at: Date.now() } })),
     );
     return merge(subj.asObservable(), heartbeat).pipe(
+      takeUntil(done),
       finalize(() => {
-        set.delete(subj);
+        set.delete(entry);
         if (set.size === 0) this.streams.delete(userId);
       }),
     );

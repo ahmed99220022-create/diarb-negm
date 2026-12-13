@@ -1,0 +1,239 @@
+# Realtime gateway scale design — SSE first, WebSocket only if bidirectional
+
+**Scope:** local design + test plan only. No production access, no
+deploy, no purchase, no flag flipped. Every flag named here defaults
+**OFF**; with no new env vars the app behaves exactly as today.
+Companion numbers (connection fleet, heartbeat, reconnect-storm
+arithmetic) live in the 1M-concurrent architecture addendum §3; this
+doc is the realtime-specific contract and the reconnect/isolation
+test plan. Nothing here is a capacity claim.
+
+## 1. Current state (verified in code, 2026-12-13)
+
+| Piece | Today | Where |
+|---|---|---|
+| Transport | SSE `GET /push/events`, Bearer JWT, fetch+ReadableStream client (not `EventSource`, so the token never rides a URL) | `backend/src/push/push.module.ts` `PushController.events`; `frontend/index.html` `dnRtConnect` |
+| Payload | Signal only `{kind, tag, at}` (<120 B), no title/body/PII; client refetches authorised data | `RealtimeService.emit`, `realtime.spec.ts` |
+| Fan-out | In-process `Map<userId, Set<Subject>>`; optional Redis pub/sub (`SCALE_SSE_REDIS`, off) on one channel `dn:sse:events`, origin-echo dropped | `backend/src/scale/pubsub.ts`, `scale-config.ts` |
+| Heartbeat | `ping` every 25 s, **one RxJS interval timer per connection, no jitter** | `RealtimeService.stream` |
+| Caps | 5 streams/user, 6th evicts oldest **and now really closes its socket** (`event: evicted`, client parks 5 min — before 2026-12-13 eviction completed only the signal subject, the merged heartbeat kept the socket alive forever, so the cap bounded the count, not connections). No global, per-IP, or per-class cap; no admission control | `RealtimeService.stream`, `dnRtConnect` |
+| Client reconnect | Deterministic backoff 2 s → 30 s (**no jitter**), 401/403 stops until token changes, logout/account-switch aborts | `dnRtConnect` |
+| Missed events | No event id, no `Last-Event-ID`, **no refresh on reconnect** — a signal emitted during a disconnect gap is lost until slow poll (2–4 min) | `dnRtConnect`, `dnRtRefresh` |
+| Auth lifetime | JWT + DB session check at connect only; an open stream survives logout / password change / revocation until it drops | `JwtAuthGuard`, `PushController.events` |
+| Redis sub client | Publish client reconnects lazily; **subscribe client never resubscribes after a socket drop** — cross-replica delivery dies silently, local delivery and poll keep working | `backend/src/scale/redis-resp.ts`, `pubsub.ts` (`attachBus` swallows subscribe errors) |
+| Slow consumer | No per-connection byte cap / coalescing; a stalled phone buffers in socket/Nest layers unboundedly | `deliverLocal` |
+| Shutdown | `enableShutdownHooks` (SIGTERM drains HTTP); no SSE-specific drain/migrate step | `backend/src/main.ts` |
+| Server timeouts | `requestTimeout=120s` verified locally (plain Node 24, loopback) **not** to kill a held SSE stream; Railway proxy behaviour NOT TESTED here | `main.ts`; local check 2026-12-13 |
+
+Emitters today: push send, admin role change, recurring jobs — all
+`kind:'notification'` signals. Courier GPS is uplink over REST and is
+**not** part of this channel.
+
+## 2. Decision: stay SSE; WebSocket is a later, separate question
+
+Traffic is server→client signals only; every client action already
+has an authorised REST endpoint. SSE wins on: plain HTTP (LB/CDN/
+proxy friendly, no upgrade), auto-reconnect semantics, fetch-client
+keeps Bearer auth out of URLs, one-way = smaller attack surface.
+WebSocket only becomes justified if a genuinely bidirectional,
+low-latency feature lands (in-app chat with typing/presence, courier
+position streaming at >1 msg/5 s). If it does, it enters as a
+**second channel on the same gateway** (§4) with the same ticket,
+caps and isolation — not a rewrite, and SSE stays for notifications.
+Do not build WS speculatively: it doubles the protocol test surface
+for zero current features.
+
+## 3. Staged path (each stage flag-gated, reversible by flag-off)
+
+| Stage | Shape | Trigger to enter | Flags (all default OFF) |
+|---|---|---|---|
+| **A. Today** | SSE in API process, 1 replica correct | — | none set |
+| **B. Multi-replica API** | 2+ API replicas + Redis bus fan-out; fix §7 gaps 1–4 first | First paid multi-replica deploy | `SCALE_REDIS_ENABLED` + `SCALE_SSE_REDIS` (exist) |
+| **C. Separate gateway fleet** | Dedicated connection-holding service behind L4 LB, ~50k conn/node, API publishes to bus only | ~100–250k concurrent, or API deploys dropping sockets becomes the pain (addendum §5) | `SCALE_GATEWAY_ENABLED`, `SCALE_GATEWAY_URL` (proposed, §5) |
+| **D. Sharded topics + replay** | Bus sharded by user-hash; optional short replay window | Single-channel fan-out measured hot, or payload stops being signal-only | `SCALE_SSE_SHARDS` (proposed) |
+
+Stage B is the only near-term work and it is mostly gap-fixing, not
+new infrastructure. Stage C must not start before stage-B reconnect
+evidence exists (§8 gates).
+
+## 4. Gateway contract (stage C; stage B implements the same semantics in-process)
+
+- **Ticket, not session JWT.** API mints a short-lived (60 s),
+  single-audience signed ticket (`sub=userId`, `cls=customer|vendor|
+  courier|owner`, `exp`, `jti`) via an authenticated endpoint;
+  gateway verifies signature locally — **no DB credentials, no DB
+  query per connect or per event** on the gateway. Client connects
+  with the ticket in an `Authorization` header (fetch client already
+  does this); never in a query string (logs).
+- **Topic derived, never supplied.** Subscription is `user:<sub>`
+  from the ticket claims. A client-supplied userId/topic parameter
+  is ignored or rejected — this is the isolation root (§6).
+- **Envelope v2** (bus + wire): `{v:2, id, kind, tag, at, origin}`.
+  `id` is a per-user monotonic sequence (or ULID) enabling dedupe
+  and optional resume; payload stays signal-only. v1 `{kind,tag,at}`
+  remains accepted during migration (expand→contract).
+- **Heartbeat:** 25–45 s, **per-connection jitter ±20%**, one hashed
+  timing wheel per node (no per-connection timers). LB idle timeout
+  > 2× heartbeat. Comment-frame or `ping` event, ≤30 B.
+- **Backpressure:** per-connection buffered-byte cap (start 64 KB);
+  signals coalesce (max 1 pending `notification` signal per user —
+  the client refetch makes duplicates worthless); over cap ⇒ drop
+  signal, then close with `retry:` hint if still stalled. One
+  stalled phone must never grow node memory.
+- **Admission:** per-node connection ceiling; over it, `503` +
+  `Retry-After` (jittered server-side) instead of accept-then-die.
+  Per-user cap stays 5 (evict oldest). Per-class quotas (§6).
+- **Drain:** on deploy/SIGTERM stop accepting, send `event: drain`
+  with a reconnect window spread over minutes, close sockets in
+  jittered batches, exit only when empty or window elapsed. Never
+  hard-kill a node holding 50k sockets.
+- **Bus:** Redis Streams (or Kafka/NATS at stage D) rather than
+  pub/sub if replay is wanted; pub/sub acceptable while payload is
+  signal-only **provided** resync-on-reconnect (§5) exists, because
+  a lost signal then self-heals. Subscriber must resubscribe with
+  backoff+jitter after any drop and expose a health metric —
+  silent death (today's gap) is the one unacceptable mode.
+
+## 5. Reconnect protocol (the defining failure mode)
+
+Client (all stages; stage-B work, no gateway needed):
+
+1. **Full-jitter exponential backoff:** `wait = random(0, min(30s,
+   2s × 2^attempt))`. Deterministic backoff synchronises a mass
+   disconnect into a thundering herd (addendum §3.4: one AZ loss at
+   naive retry ≈ 167k induced API rps).
+2. **Resync on (re)connect:** immediately after a successful
+   reconnect (not first connect), run the same refresh as a signal
+   (`dnRtRefresh`, already throttled to 3 s and hidden-tab aware).
+   This closes the missed-signal gap without replay machinery —
+   correct because the payload is a signal, not data.
+3. **Honour `Retry-After`** on 429/503 (plus own jitter); 401/403
+   keeps today's stop-until-token-changes; token change / logout
+   aborts immediately (already true).
+4. **Dedupe** by envelope `id` once v2 lands; until then the 3 s
+   refresh throttle already bounds duplicate work.
+
+Server: admission `503 + Retry-After` under saturation; accept-rate
+limiting per node; pre-warmed headroom ≥ largest node/AZ share;
+snapshot/refetch endpoints served from cache so a reconnect wave
+does not stampede the DB (the refresh fan-out is the real load:
+notifications + orders + tasks + tickets per client).
+
+## 6. Isolation
+
+- **Per-user:** topic from ticket/JWT only; emit reaches owner only;
+  cap eviction touches only that user. Proven today by
+  `realtime-gateway-isolation.spec.ts` (50-user fan-out, eviction,
+  unsubscribe cleanup, bus frame filtering).
+- **Per-class bulkheads:** customer / vendor / courier / owner get
+  separate quotas (and at stage C, separate node pools if needed).
+  A vendor-dashboard stampede or a courier-GPS flood must not starve
+  customer order signals. Owner class is tiny and highest priority.
+- **Per-vendor:** a single huge vendor's employees are many users —
+  add a per-vendor connection budget at stage C so one tenant cannot
+  consume a node's quota.
+- **Revocation:** logout / password change / account disable /
+  impersonation end must close open streams. Stage B: periodic
+  session revalidation (e.g. every 5 min, jittered) or a
+  `session-revoked` bus event keyed by user; stage C: short ticket
+  TTL + revocation list checked on heartbeat tick. Signal-only
+  payload lowers, but does not remove, this requirement.
+- **Network identity:** Egyptian carrier CGNAT ⇒ never cap or
+  rate-limit by IP alone; IP is one signal beside user/device/class.
+- **Payload discipline is isolation:** no titles, bodies, phone
+  numbers, amounts, or other users' ids on the wire or the bus —
+  asserted by key-set test; any new `kind` needs the same review.
+- **Bus trust:** every replica/gateway sees every event on the
+  single channel today (userIds included). Internal-only, but stage
+  D sharding by user-hash bounds both load and blast radius; bus
+  credentials are per-service, gateway gets subscribe-only.
+
+## 7. Known gaps, in fix order (stage B prerequisites)
+
+1. Client backoff has no jitter (§5.1) — one-line-class frontend fix.
+2. No resync-on-reconnect (§5.2) — missed signal waits 2–4 min poll;
+   contradicts the instant-update rule during any disconnect.
+3. Redis subscriber never resubscribes; subscribe failure swallowed
+   (§1) — cross-replica SSE silently off after a Redis blip.
+4. Open streams survive revocation (§6).
+5. No global/per-class admission cap, no `503 + Retry-After`.
+6. No slow-consumer byte cap/coalescing.
+7. Per-connection heartbeat timers, unjittered.
+8. No graceful SSE drain on deploy.
+
+Each gap is an `it.todo` in `realtime-gateway-isolation.spec.ts`;
+the implementing change converts its todo into a real test.
+
+## 8. Reconnect / isolation test plan
+
+**Already executable locally (flag-off, loopback only):**
+`realtime.spec.ts` (owner-only <50 ms, cap 5, signal even without
+VAPID), `realtime-sse-frontend.spec.ts` (client wiring, backoff,
+401 stop, poll fallback), `scale.spec.ts` (flag-off defaults, bus
+wiring, fake-Redis RESP), `realtime-gateway-isolation.spec.ts`
+(flag-off bus null, 50-user isolation + payload key-set, eviction
+isolation, unsubscribe cleanup, 25 s heartbeat, bus drops
+own-origin/malformed/shapeless frames, delivers remote to owner
+only) + 8 gap todos (§7).
+
+**To add with each gap fix (unit/integration, local):**
+jitter distribution bounds (seeded RNG, wait ∈ [0, cap], mean ≈
+cap/2); resync fires once per reconnect and not on first connect,
+respecting hidden-tab + 3 s throttle; fake-Redis kill/restart ⇒
+subscriber resubscribes and delivery resumes, health flag flips;
+revocation closes streams ≤ revalidation interval; admission cap ⇒
+503 + `Retry-After` and existing streams unaffected; slow consumer
+(non-reading socket) ⇒ coalesce then close, node memory flat;
+drain ⇒ new connects refused, existing get `drain` + spread closes.
+
+**Two-replica integration (staging-shaped, local compose):**
+event created on replica A reaches tab on B; kill B ⇒ client
+reconnects to A and resyncs; kill Redis ⇒ local delivery + poll,
+no crash, alarm fires; kill API replica holding sockets ⇒
+reconnect wave shape measured (accept rate, refresh rps, DB pool
+wait), not just "it reconnected".
+
+**Load/chaos (staging only, per `load/README.md` gates):**
+held-connection stages 1k→10k→50k→100k (SSE slice + full-socket
+model), reconnect storm (kill node, then AZ share), deploy under
+70% peak, 2–4 h soak (RSS slope, FD count, timer count), hot-topic
+fan-out (one vendor, 10k watchers, coalescing on), slow-consumer
+mix (5% stalled sockets). Gates: ≥99% clients resumed ≤2 min, no
+API-tier cascade, error <0.1% excl. deliberate shed, ≤70%
+CPU/FD/RAM saturation, zero cross-user deliveries (asserted in the
+generator, not eyeballed), cost per 1k concurrent recorded.
+250k/500k/1M remain planned-not-claimed until distributed-generator
+evidence exists.
+
+**Adversarial isolation:** forged/expired ticket, ticket for user A
+with topic parameter for user B, replayed ticket after `jti` use,
+class escalation in claims, oversized/malformed bus frames,
+connection flood from one user/device/vendor, heartbeat starvation
+attempt. All must fail closed with no other user's signal observed.
+
+## 9. Flags & rollback
+
+Existing: `SCALE_REDIS_ENABLED`, `SCALE_SSE_REDIS` (master + sub-flag
++ valid `REDIS_URL`, else in-process fallback + boot warning —
+verified). Proposed (stage C/D, not implemented): 
+`SCALE_GATEWAY_ENABLED`, `SCALE_GATEWAY_URL`, `SCALE_SSE_SHARDS`.
+Rollback lever at every stage is flag-off → today's in-process SSE
++ slow poll; no schema change is required by any stage above, so
+rollback never needs a destructive migration. Flipping any flag in
+production is a paid-activation step needing Ahmed's separate
+explicit approval (`docs/global-scale-activation-checklist.md`).
+
+## 10. Open decisions (not blocking stage B)
+
+- Session-expiry policy interacts with §6 revocation cadence —
+  Ahmed's call, already tracked elsewhere; gateway ticket TTL is
+  independent of it.
+- Whether courier GPS ever needs WS uplink (§2) — decide from real
+  courier-frequency data, not speculation.
+- Gateway implementation language at stage C (tuned Node vs Go) —
+  decide from stage-B per-connection memory measurements.
+
+**NOT TESTED:** Railway/proxy idle-timeout behaviour on held SSE,
+real Redis failover, multi-replica delivery on staging, any
+connection count above local unit scale, mobile-radio reconnect
+behaviour. No capacity number in this doc is measured evidence.
