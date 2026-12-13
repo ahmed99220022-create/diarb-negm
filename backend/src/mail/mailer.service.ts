@@ -86,6 +86,18 @@ import { isProductionLike, testAffordancesAllowed } from '../prod-env';
  * Secrets live ONLY in env vars (same pattern as DATABASE_URL on
  * Railway). Nothing here reads or logs a code, a password or a key.
  */
+/** Audit-resilience (Team O): nodemailer's defaults are a 2-minute
+ *  connect, 30s greeting and 10-minute socket timeout — an SMTP
+ *  outage therefore hung registration/resend for minutes (the Gmail
+ *  API path was already bounded at 15s). Bound SMTP the same way;
+ *  the caller already maps any failure to a retryable 503 and the
+ *  account survives for resend. */
+export const SMTP_TIMEOUTS = {
+  connectionTimeout: 10_000,
+  greetingTimeout: 10_000,
+  socketTimeout: 20_000,
+} as const;
+
 @Injectable()
 export class MailerService {
   private readonly log = new Logger(MailerService.name);
@@ -360,6 +372,7 @@ export class MailerService {
       // is missing from @types/nodemailer 6.4.17, so tls.servername
       // is the type-clean way to pass it.)
       tls: { servername: host },
+      ...SMTP_TIMEOUTS,
     });
   }
 

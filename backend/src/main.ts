@@ -58,7 +58,9 @@ async function dedupeDuplicateEmails() {
         password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
         database: process.env.DB_NAME ?? 'diarbnegm',
       };
-  const client = new Client(config);
+  // Audit-resilience: pg has NO connect timeout by default — a hung
+  // DB endpoint stalled boot before listen (no /health at all).
+  const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
   try {
     await client.connect();
     const r = await client.query(
@@ -109,7 +111,9 @@ async function convertLegacyTimestamps() {
         password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
         database: process.env.DB_NAME ?? 'diarbnegm',
       };
-  const client = new Client(config);
+  // Audit-resilience: pg has NO connect timeout by default — a hung
+  // DB endpoint stalled boot before listen (no /health at all).
+  const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
   try {
     await client.connect();
     const { rows } = await client.query(
@@ -171,7 +175,9 @@ async function assertNoDuplicateLiveReceipts() {
         password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
         database: process.env.DB_NAME ?? 'diarbnegm',
       };
-  const client = new Client(config);
+  // Audit-resilience: pg has NO connect timeout by default — a hung
+  // DB endpoint stalled boot before listen (no /health at all).
+  const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
   try {
     await client.connect();
     // Audit finance-deep (H2) — legacy norm heal: rows stored before

@@ -55,6 +55,15 @@ import { readResponseBodyCapped } from '../ssrf-guard';
 export const STORAGE_FETCH_TOKEN = 'R55_STORAGE_FETCH';
 export type StorageFetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
+/** Audit-resilience (Team O): every Storage call is time-bounded.
+ *  Before this, a stalled Supabase Storage endpoint hung the request
+ *  on undici's ~300s headers timeout (upload/remove/list/private
+ *  download all awaited a bare fetch), and a network rejection
+ *  (DNS/refused/reset) escaped as a generic 500 instead of the
+ *  storage 502 every HTTP failure already produced. 20s covers a
+ *  5 MB upload on a slow link while failing fast enough to retry. */
+export const STORAGE_FETCH_TIMEOUT_MS = 20_000;
+
 export const PHOTO_BUCKET = 'photos';
 /** تدقيق أمني 2026-12-12 — الروشتات وصور الإيصالات بيانات حساسة
  *  (صحية/مالية) وكانت تُرفع لنفس الدلو العام: أي حد معاه الرابط
@@ -520,6 +529,27 @@ export class UploadsService {
     });
   }
 
+  /** One bounded Storage call: AbortSignal timeout + any network
+   *  rejection mapped to the same 502 photo-storage-error contract
+   *  as an HTTP failure (raw cause in the server log only). */
+  private async storageFetch(url: string, init: RequestInit = {}): Promise<Response> {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), STORAGE_FETCH_TIMEOUT_MS);
+    try {
+      return await this.fetchImpl()(url, { ...init, signal: ctrl.signal });
+    } catch (e) {
+      this.logger.error(
+        `Photo storage request failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      throw new BadGatewayException({
+        statusCode: 502, code: 'photo-storage-error',
+        message: 'تخزين الصور مش متاح دلوقتي — حاول مرة أخرى',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** R56-F2b: read a storage response body exactly once as text — a
    *  fetch Response body is single-use, so the branch decision
    *  (isBucketNotFoundBody) and the server-side log must share one read. */
@@ -629,8 +659,7 @@ export class UploadsService {
 
   async ensureBucket(bucket: string = PHOTO_BUCKET, isPublic: boolean = true): Promise<void> {
     const cfg = this.requireConfigured();
-    const fetchFn = this.fetchImpl();
-    const get = await fetchFn(`${cfg.url}/storage/v1/bucket/${bucket}`, {
+    const get = await this.storageFetch(`${cfg.url}/storage/v1/bucket/${bucket}`, {
       headers: this.storageHeaders(cfg),
     });
     if (get.ok) {
@@ -645,7 +674,7 @@ export class UploadsService {
         message: `فحص تخزين الصور فشل (HTTP ${get.status}) — حاول مرة أخرى`,
       });
     }
-    const created = await fetchFn(`${cfg.url}/storage/v1/bucket`, {
+    const created = await this.storageFetch(`${cfg.url}/storage/v1/bucket`, {
       method: 'POST',
       headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -757,7 +786,7 @@ export class UploadsService {
     const sensitive = isSensitivePhotoKind(kind);
     const bucket = sensitive ? PRIVATE_PHOTO_BUCKET : PHOTO_BUCKET;
     await this.ensureBucket(bucket, !sensitive);
-    const res = await this.fetchImpl()(
+    const res = await this.storageFetch(
       `${cfg.url}/storage/v1/object/${bucket}/${path}`,
       {
         method: 'POST',
@@ -805,7 +834,7 @@ export class UploadsService {
       ? [PRIVATE_PHOTO_BUCKET, PHOTO_BUCKET] : [PHOTO_BUCKET];
     let res: Response | null = null;
     for (const bucket of buckets) {
-      res = await this.fetchImpl()(
+      res = await this.storageFetch(
         `${cfg.url}/storage/v1/object/${bucket}/${path}`,
         { method: 'DELETE', headers: this.storageHeaders(cfg) },
       );
@@ -871,7 +900,6 @@ export class UploadsService {
    *  البيانات يحمل الرابط. يعيد المسارات الكاملة داخل الدلو. */
   async listObjects(prefix: string): Promise<string[]> {
     const cfg = this.requireConfigured();
-    const fetchFn = this.fetchImpl();
     const out: string[] = [];
     const kind = prefix.split('/')[0];
     const buckets = isSensitivePhotoKind(kind)
@@ -885,9 +913,8 @@ export class UploadsService {
 
   private async listBucketObjects(bucket: string, prefix: string, out: string[]): Promise<void> {
     const cfg = this.requireConfigured();
-    const fetchFn = this.fetchImpl();
     const walk = async (p: string, depth: number): Promise<void> => {
-      const res = await fetchFn(`${cfg.url}/storage/v1/object/list/${bucket}`, {
+      const res = await this.storageFetch(`${cfg.url}/storage/v1/object/list/${bucket}`, {
         method: 'POST',
         headers: { ...this.storageHeaders(cfg), 'Content-Type': 'application/json' },
         body: JSON.stringify({ prefix: p, limit: 1000 }),
@@ -922,22 +949,40 @@ export class UploadsService {
       throw new NotFoundException('الصورة غير موجودة');
     }
     const cfg = this.requireConfigured();
-    let res = await this.fetchImpl()(
+    let res = await this.storageFetch(
       `${cfg.url}/storage/v1/object/${bucket}/${path}`,
       { headers: this.storageHeaders(cfg) },
     );
     // كائن قديم اتنقل من العام للخاص (سكريبت الترحيل) والرابط
     // المخزّن لسه بيقول photos: جرّب الخاص قبل ما تقول مش موجودة.
     if (!res.ok && bucket === PHOTO_BUCKET) {
-      res = await this.fetchImpl()(
+      res = await this.storageFetch(
         `${cfg.url}/storage/v1/object/${PRIVATE_PHOTO_BUCKET}/${path}`,
         { headers: this.storageHeaders(cfg) },
       );
     }
+    if (!res.ok && res.status >= 500) {
+      throw new BadGatewayException({
+        statusCode: 502, code: 'photo-storage-error',
+        message: 'تخزين الصور مش متاح دلوقتي — حاول مرة أخرى',
+      });
+    }
     if (!res.ok) throw new NotFoundException('الصورة غير موجودة');
-    // M3: stream with a hard cap — a rogue/oversized object must
-    // not buffer unbounded into memory on the proxy path.
-    const buf = await readResponseBodyCapped(res, MAX_PHOTO_BYTES);
+    // M3 + resilience: stream with a hard cap — a rogue/oversized
+    // object must not buffer unbounded; a body-read failure is a
+    // storage 502, not a bare 500.
+    let buf: Buffer | null;
+    try {
+      buf = await readResponseBodyCapped(res, MAX_PHOTO_BYTES);
+    } catch (e) {
+      this.logger.error(
+        `Photo storage download body failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      throw new BadGatewayException({
+        statusCode: 502, code: 'photo-storage-error',
+        message: 'تخزين الصور مش متاح دلوقتي — حاول مرة أخرى',
+      });
+    }
     if (!buf) throw new NotFoundException('الصورة غير موجودة');
     const ext = path.split('.').pop()?.toLowerCase();
     const contentType = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
