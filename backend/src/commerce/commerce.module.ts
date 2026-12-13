@@ -4101,11 +4101,21 @@ export class CommerceService {
       // فورًا وينزّل المبلغ محفظة العميل (autoApprove)، كما في
       // doCancelOrder؛ لا مراجعة مالك على إلغاء التاجر نفسه.
       // الحارس يستبعد الطلب المفتوح (بلا تاجر)؛ وهنا له تاجر لزامًا.
-      patchCancelRefund = await this.createCancelRefund({
-        userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
-        comp: patchCancelComp, actorId: user.id, autoApprove: true,
-        reason: opts.reason,
-      });
+      try {
+        patchCancelRefund = await this.createCancelRefund({
+          userId: o.userId, vendorId: o.vendorId!, kind: 'order', orderId: o.id,
+          comp: patchCancelComp, actorId: user.id, autoApprove: true,
+          reason: opts.reason,
+        });
+      } catch (e) {
+        // Finance audit #17: refund creation failed after the cancel
+        // claim — revert the claim so the paid order is not left
+        // cancelled with no refund; owner can retry.
+        await this.orders.update(
+          { id: o.id, status: 'cancelled' }, { status: statusBefore as Order['status'] })
+          .catch(() => undefined);
+        throw e;
+      }
       // طلب غير مدفوع كان عليه رصيد محفظة مخصوم: أعد الرصيد كما يفعل
       // doCancelOrder — الطلب لن يُدفع أبدًا.
       if (o.paymentStatus !== 'paid' && Number(o.walletCreditApplied) > 0) {
@@ -9019,8 +9029,10 @@ export class CommerceService {
         }
         // طلب استرداد حي على الطلب يمنع قبولًا جزئيًا ثانيًا (لا
         // استردادان على نفس الطلب).
-        const live = await tx.findOne(RefundRequest, { where: { orderId: oTx.id }, order: { createdAt: 'DESC' } });
-        if (live && ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(live.status)) {
+        // Finance audit #19: check ALL refund rows, not only latest.
+        const allRefunds = await tx.find(RefundRequest, { where: { orderId: oTx.id } });
+        const live = allRefunds.find((x) => ['pending', 'approved', 'cash_pending_admin', 'disputed'].includes(x.status));
+        if (live) {
           throw new ConflictException('في طلب استرداد حي على الطلب ده — مينفعش قبول جزئي');
         }
         offerTx.status = 'accepted';
