@@ -222,3 +222,29 @@ describe('final-security — distributed lock fails closed', () => {
     expect(snapshotCalls).toBe(0);
   });
 });
+
+describe('final gate — scheduler failure owner alert', () => {
+  it('inserts one deduped scheduler_failure notification per owner', async () => {
+    const inserts: any[] = [];
+    const seen = new Set<string>();
+    const ds = { query: async (sql: string, params?: any[]) => {
+      if (sql.includes("role = 'admin'")) return [{ id: 'owner-1' }];
+      if (sql.includes('SELECT 1 FROM notifications')) {
+        return seen.has(params![1]) ? [{ '?column?': 1 }] : [];
+      }
+      if (sql.includes('INSERT INTO notifications')) {
+        inserts.push(params); seen.add(JSON.parse(params![3]).dedupeKey); return [];
+      }
+      return [];
+    } };
+    const svc = new SubscriptionSchedulerService(null as any, ds as any);
+    await (svc as any).notifyOwnersFailure('daily-job-2026-12-13', 'x');
+    await (svc as any).notifyOwnersFailure('daily-job-2026-12-13', 'x');
+    expect(inserts).toHaveLength(1);
+    expect(inserts[0][0]).toBe('owner-1');
+  });
+  it('no DataSource = silent no-op (unit/single-instance)', async () => {
+    const svc = new SubscriptionSchedulerService(null as any);
+    await expect((svc as any).notifyOwnersFailure('k', 'x')).resolves.toBeUndefined();
+  });
+});

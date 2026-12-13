@@ -40,6 +40,7 @@ import {
 } from './hosting-metrics';
 import { fetchPinnedPublicUrl } from '../ssrf-guard';
 import { isLocalDevEnv } from '../prod-env';
+import { observabilitySnapshot } from '../observability';
 
 // مفاتيح AppConfig التي تحفظ طلبات الاستضافة (بلا جدول جديد).
 export const HOSTING_SWITCH_REQUEST_KEY = 'hosting.switch_request';
@@ -217,6 +218,11 @@ export class HostingService {
         status: 'ok',
         uptimeMinutes: Math.round((now.getTime() - bootAt.getTime()) / 60000),
         requestCount,
+        // Final gate: 5xx/slow/memory counters live HERE (hosting.view
+        // gated) — public /health stays minimal (status+commit only),
+        // so the counters observability.ts collects are actually
+        // readable by the owner instead of dead state.
+        observability: observabilitySnapshot(),
       },
       periodStart: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10),
       checkedAt: now.toISOString(),
