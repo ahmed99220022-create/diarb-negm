@@ -301,6 +301,18 @@ export class AuthService {
       } else {
         const t = await this.refreshTokens.delete({ expiresAt: LessThan(cutoff) });
         deleted += t.affected ?? 0;
+        // Session-proof fix: the fallback used to delete doomed
+        // sessions but leave their refresh rows (future sliding
+        // expiry, up to 180d) orphaned — the real-DB path above
+        // deletes them via the revokedAt join. Mirror it here.
+        const doomed = [
+          ...(await this.sessions.find({ where: { expiresAt: LessThan(cutoff) } })),
+          ...(await this.sessions.find({ where: { revokedAt: LessThan(cutoff) } })),
+        ];
+        for (const s of doomed) {
+          const orphan = await this.refreshTokens.delete({ sessionId: s.id });
+          deleted += orphan.affected ?? 0;
+        }
         const e = await this.sessions.delete({ expiresAt: LessThan(cutoff) });
         deleted += e.affected ?? 0;
         const r = await this.sessions.delete({ revokedAt: LessThan(cutoff) });

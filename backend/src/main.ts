@@ -32,12 +32,30 @@ import { resolveScaleConfig } from './scale/scale-config';
 import { rateLimitStoreFromEnv, distributedGlobalRateLimitMiddleware } from './scale/rate-limit-store';
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig, isProductionLike } from './prod-env';
+import { resolveDbSsl } from './db-config';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
 // before any Date is built: Node honours a runtime TZ change, and all
 // local getters (dayStr, monthOf, dayStart/dayEnd) then read Cairo.
 process.env.TZ = 'Africa/Cairo';
+
+/** Raw pre-boot pg client config (dedupe / timestamptz / receipt
+ *  detectors). TLS verification is never disabled for a remote DB
+ *  (resolveDbSsl, db-config.ts); localhost stays plain. */
+function rawPgConfig() {
+  const ssl = resolveDbSsl();
+  return process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ...(ssl ? { ssl } : {}) }
+    : {
+        host: process.env.DB_HOST ?? 'localhost',
+        port: Number(process.env.DB_PORT ?? 5432),
+        user: process.env.DB_USER ?? 'diarbnegm',
+        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
+        database: process.env.DB_NAME ?? 'diarbnegm',
+        ...(ssl ? { ssl } : {}),
+      };
+}
 
 /** Fix round 10 (duplicate-email race) — MUST run BEFORE
  *  NestFactory.create: TypeORM synchronize creates the UNIQUE index
@@ -51,15 +69,7 @@ process.env.TZ = 'Africa/Cairo';
  *  yet) is logged and never fails the boot — the seed creates the
  *  table, and there are no duplicates to dedupe on a fresh DB. */
 async function dedupeDuplicateEmails() {
-  const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
-    : {
-        host: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 5432),
-        user: process.env.DB_USER ?? 'diarbnegm',
-        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-        database: process.env.DB_NAME ?? 'diarbnegm',
-      };
+  const config = rawPgConfig();
   // Audit-resilience: pg has NO connect timeout by default — a hung
   // DB endpoint stalled boot before listen (no /health at all).
   const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
@@ -104,15 +114,7 @@ async function dedupeDuplicateEmails() {
  *  the UTC-reading caveat for JS-written columns, see API.md). On a
  *  fresh DB there are no tables yet and this is a silent no-op. */
 async function convertLegacyTimestamps() {
-  const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
-    : {
-        host: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 5432),
-        user: process.env.DB_USER ?? 'diarbnegm',
-        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-        database: process.env.DB_NAME ?? 'diarbnegm',
-      };
+  const config = rawPgConfig();
   // Audit-resilience: pg has NO connect timeout by default — a hung
   // DB endpoint stalled boot before listen (no /health at all).
   const client = new Client({ ...config, connectionTimeoutMillis: 5000 });
@@ -168,15 +170,7 @@ async function convertLegacyTimestamps() {
  *  The partial unique index itself is unaffected — Postgres treats NULLs
  *  as distinct in unique indexes. */
 async function assertNoDuplicateLiveReceipts() {
-  const config = process.env.DATABASE_URL
-    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
-    : {
-        host: process.env.DB_HOST ?? 'localhost',
-        port: Number(process.env.DB_PORT ?? 5432),
-        user: process.env.DB_USER ?? 'diarbnegm',
-        password: process.env.DB_PASSWORD ?? 'diarbnegm_dev',
-        database: process.env.DB_NAME ?? 'diarbnegm',
-      };
+  const config = rawPgConfig();
   // Audit-resilience: pg has NO connect timeout by default — a hung
   // DB endpoint stalled boot before listen (no /health at all).
   const client = new Client({ ...config, connectionTimeoutMillis: 5000 });

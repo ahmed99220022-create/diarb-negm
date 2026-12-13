@@ -96,6 +96,26 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     }
   }
 
+  // TLS verification must never be disabled in production
+  // (auth remediation team 3): NODE_TLS_REJECT_UNAUTHORIZED=0 turns
+  // off certificate checks process-wide, and a weak sslmode in a DB
+  // URL can downgrade/fallback the database connection. The code
+  // always passes an explicit verifying ssl object for remote DBs
+  // (resolveDbSsl); refusing these env values makes a latent
+  // misconfiguration visible instead of silently relying on that.
+  if (norm(env.NODE_TLS_REJECT_UNAUTHORIZED) === '0') {
+    problems.push('NODE_TLS_REJECT_UNAUTHORIZED=0 is forbidden in production (disables TLS verification)');
+  }
+  for (const key of ['DATABASE_URL', 'SCHEDULER_LOCK_DATABASE_URL']) {
+    if (!present(env[key])) continue;
+    try {
+      const sslmode = new URL(env[key]!.trim()).searchParams.get('sslmode')?.toLowerCase();
+      if (sslmode && !['require', 'verify-ca', 'verify-full'].includes(sslmode)) {
+        problems.push(`${key} sslmode=${sslmode} is forbidden in production (use sslmode=verify-full)`);
+      }
+    } catch { /* invalid DATABASE_URL already reported above */ }
+  }
+
   const gmail = ['GMAIL_CLIENT_ID', 'GMAIL_CLIENT_SECRET', 'GMAIL_REFRESH_TOKEN'];
   const gmailSet = gmail.filter((k) => present(env[k]));
   if (gmailSet.length > 0 && gmailSet.length < gmail.length) {
