@@ -23,6 +23,7 @@
 | Operator CLI (dry-run default, `--execute` to write, JSON reports, exit 0/1/2) | `backend/tools/media-backup.js` |
 | Tests (fake S3/Supabase fetch, memory stores, CLI synthetic end-to-end) | `backend/src/backup/offsite-media.spec.ts` |
 | DB-backup manifest tie-in | `ExternalMediaCollector.sortedPaths()` + offsite env names in `env_var_names_expected` |
+| Authenticated encryption (AES-256-GCM envelope, Node crypto only) | `backend/tools/lib/backup-crypto.js` + TS mirror `backend/src/backup/backup-crypto.ts` (wire-compatible, interop-tested) |
 
 Destinations, in order of "works today":
 
@@ -70,8 +71,8 @@ node tools/media-backup.js export-db --file <backup.json.gz> \
 ```
 
 Export layout under the chosen prefix — the manifest is written
-**last**, so a prefix without `media-manifest.json` is an
-incomplete export and restore refuses it:
+**last**, so a prefix without a manifest is an incomplete export
+and restore refuses it:
 
 ```
 <prefix>/database/<backup file>.json.gz (+ .sha256 sidecar)
@@ -79,6 +80,67 @@ incomplete export and restore refuses it:
 <prefix>/media/photos-private/<original object paths>
 <prefix>/media-manifest.json   { objects: [{bucket,path,size_bytes,sha256,content_type}], manifest_sha256, … }
 ```
+
+Encrypted layout (`--encrypt` / `BACKUP_ENCRYPTION_REQUIRED=true`):
+every object, the manifest and the DB export are AES-256-GCM
+envelopes with a `.enc` suffix; object paths stay visible in the
+key names, contents and the manifest (paths/hashes) do not:
+
+```
+<prefix>/database/<backup file>.json.gz.enc (+ .sha256 sidecar of the ciphertext)
+<prefix>/media/photos/<original object paths>.enc
+<prefix>/media/photos-private/<original object paths>.enc
+<prefix>/media-manifest.json.enc
+```
+
+## Encryption (implemented locally, NOT activated in production)
+
+- **Envelope:** AES-256-GCM, random 12-byte nonce per file/object,
+  header (format/version/alg/key_id/context) bound as AAD, 16-byte
+  tag trailing. `context` binds each envelope to its purpose
+  (`db-backup`, `media-object:<bucket>/<path>`, `media-manifest`) —
+  replaying an envelope under another purpose is refused even with
+  the key. Wrong key / tamper / truncation are indistinguishable
+  and fail closed with **no partial plaintext and no writes**
+  (DB restore decrypts before connecting; media restore decrypts
+  the manifest before any target write, and a tampered object is
+  named corrupt and never written).
+- **Where it applies:** `BackupService` encrypts the gzip stream
+  before chunking when a key is configured (file name gains `.enc`;
+  stored size/sha256 cover the ciphertext; the manifest records
+  `encryption:{enabled,alg,key_id}` — never the key). The media CLI
+  encrypts objects + manifest + DB export with `--encrypt`;
+  an already-encrypted DB file passes through byte-identical.
+- **Key custody (separate from the backup files):** 32-byte key as
+  base64/hex in `BACKUP_ENCRYPTION_KEY` (platform secret store) or
+  a `0600` file named by `BACKUP_ENCRYPTION_KEY_FILE`. Generate with
+  `openssl rand -base64 32`. Passphrases are refused. The key must
+  live in the owner's password manager (plus the platform secret
+  store for the running service) — **never** in the repo, the DB,
+  chat, the offsite bucket, or beside the backup files. Losing the
+  key = losing every encrypted backup; that is the point, and the
+  risk to manage (two custodians / sealed copy recommended).
+  `key_id` (truncated sha256 fingerprint) identifies which key a
+  backup needs after rotation; old keys must be retained as long
+  as backups encrypted with them are retained.
+- **Fail-closed modes:** `BACKUP_ENCRYPTION_REQUIRED=true` makes
+  backup creation, media backup/export and restore refuse to run
+  without a valid key, and refuses plaintext exports/backups.
+  A configured-but-invalid key also stops creation — there is no
+  silent plaintext fallback.
+- **Backward compatibility (explicit decision):** legacy plaintext
+  backups/exports still restore, but only as a deliberate operator
+  act: DB restore needs `--allow-plaintext` (refused outright in
+  required mode), media restore of a plaintext export is refused
+  in required mode. New backups are encrypted whenever a key is
+  configured; plaintext creation remains possible only when no key
+  is configured and required mode is off (local/dev).
+- **Not covered:** object *paths* in offsite key names, file sizes
+  and timing still leak metadata; the in-DB chunks are ciphertext
+  only when the service has a key (key in the platform secret store
+  is separate from the DB, but a full platform-account compromise
+  could reach both — the offsite copy + password-manager key copy
+  are the second line). No KMS/HSM (paid) — env/file key only.
 
 Safety properties (all covered by tests):
 
@@ -147,12 +209,18 @@ Nothing below is done. In order:
       own review + approval.
 - [ ] **Retention**: keep e.g. 7 nightly + 4 weekly + 3 monthly
       prefixes offsite; deletion of old prefixes is manual/provider
-      lifecycle only — the tool never deletes.
-- [ ] **Encryption decision**: the DB backup file contains customer
-      PII. A private bucket + TLS is the baseline; client-side
-      encryption before upload (key in password manager only) is
-      recommended before any third-party destination — **not
-      implemented yet**, do not claim it.
+      lifecycle only — the tool never deletes. Retain every
+      encryption key at least as long as the backups made with it
+      (key_id in each manifest says which); deleting a key is
+      deleting those backups.
+- [ ] **Encryption activation**: implemented and locally proven
+      (see above) but **not activated** — generate the key, store it
+      in the password manager + platform secret store, set
+      `BACKUP_ENCRYPTION_KEY` (or `_KEY_FILE`) and
+      `BACKUP_ENCRYPTION_REQUIRED=true` where backups are created
+      and exported, then prove one encrypted nightly + restore
+      drill before relying on it. Until then backups are plaintext
+      gzip JSON with customer PII — do not claim otherwise.
 - [ ] **Update the recovery runbook** once active:
       `docs/scheduler-backup-recovery-checklist.md` step 5 becomes
       "restore buckets with `tools/media-backup.js restore`, then

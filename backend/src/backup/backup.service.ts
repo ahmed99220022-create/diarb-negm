@@ -29,6 +29,9 @@ import {
   ExternalMediaCollector, runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
 } from './backup-math';
 import type { BackupCancel } from './backup-math';
+import {
+  loadBackupKeyFromEnv, encryptionRequiredFromEnv, keyFingerprint,
+} from './backup-crypto';
 
 export interface BackupActor { id: string | null; label: string; role?: string }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -59,6 +62,11 @@ const ENV_VAR_NAMES_EXPECTED = [
   'BACKUP_OFFSITE_REGION', 'BACKUP_OFFSITE_ACCESS_KEY_ID',
   'BACKUP_OFFSITE_SECRET_ACCESS_KEY', 'BACKUP_OFFSITE_PREFIX',
   'BACKUP_OFFSITE_FORCE_PATH_STYLE',
+  // Backup encryption (backup-crypto.ts) — names only; the key value
+  // lives in the platform secret store / a 0600 file, never in the
+  // backup, the DB, or logs.
+  'BACKUP_ENCRYPTION_REQUIRED', 'BACKUP_ENCRYPTION_KEY',
+  'BACKUP_ENCRYPTION_KEY_FILE',
 ];
 
 function quoteIdent(name: string): string {
@@ -259,6 +267,21 @@ export class BackupService {
   ): Promise<BackupRow> {
     await this.ensureSchema();
     await this.reapStale();
+    // Encryption key resolution is fail-closed BEFORE any row/chunk:
+    // required mode without a valid key creates nothing at all; a
+    // configured-but-invalid key also stops (never silently fall
+    // back to plaintext). No key + not required = legacy plaintext
+    // (local/dev only; production must set BACKUP_ENCRYPTION_REQUIRED).
+    let encryptionKey: Buffer | null;
+    try {
+      encryptionKey = loadBackupKeyFromEnv(process.env, {
+        required: encryptionRequiredFromEnv(process.env),
+      });
+    } catch (e) {
+      const reason = (e as Error).message.split(':')[0];
+      await this.audit(actor, 'backup.failed', null, { kind, reason }, ip, ua);
+      throw new HttpException('مفتاح تشفير النسخ الاحتياطية مش مضبوط — النسخة اتوقفت بدل ما تطلع من غير تشفير', 500);
+    }
     const commit = this.appCommit();
     if (!commit) {
       await this.audit(actor, 'backup.failed', null, { kind, reason: 'app-commit-missing' }, ip, ua);
@@ -296,7 +319,7 @@ export class BackupService {
     const id = randomUUID();
     const lease = randomUUID();
     const startedAt = new Date();
-    const fileName = backupFileName(kind, startedAt, id);
+    const fileName = backupFileName(kind, startedAt, id) + (encryptionKey ? '.enc' : '');
     try {
       await this.ds.query(
         `INSERT INTO platform_backups (id, kind, status, "nightlyDateCairo",
@@ -322,7 +345,7 @@ export class BackupService {
       // D-BK2: المهلة تضبط علم الإلغاء وتنتظر استقرار البناء
       // (تحرّر الـrunner/اللقطة) قبل وسم failed وحذف القطع تحت.
       const result = await runBackupBuild(
-        (cancel) => this.buildAndStore(id, lease, kind, commit, startedAt, cancel),
+        (cancel) => this.buildAndStore(id, lease, kind, commit, startedAt, cancel, encryptionKey),
         maxMs,
       );
       const upd = await this.ds.query(
@@ -339,8 +362,10 @@ export class BackupService {
       await this.audit(actor, 'backup.created', id, {
         kind, sizeBytes: result.sizeBytes, sha256: result.sha256,
         tablesCount: result.tablesCount, rowsTotal: result.rowsTotal,
+        encrypted: !!encryptionKey,
+        ...(encryptionKey ? { keyId: keyFingerprint(encryptionKey) } : {}),
       }, ip, ua);
-      console.log(`[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)}`);
+      console.log(`[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)} encrypted=${!!encryptionKey}`);
       if (kind === 'nightly') await this.applyRetention();
       return (await this.getRow(id))!;
     } catch (e) {
@@ -371,7 +396,7 @@ export class BackupService {
   /** المساران داخل لقطة واحدة + ضغط وقطع وكتابة مسيّجة. */
   private async buildAndStore(
     id: string, lease: string, kind: string, commit: string, startedAt: Date,
-    cancel: BackupCancel,
+    cancel: BackupCancel, encryptionKey: Buffer | null = null,
   ): Promise<{ sizeBytes: number; sha256: string; tablesCount: number; rowsTotal: number; manifest: unknown }> {
     const runner: QueryRunner = this.ds.createQueryRunner();
     await runner.connect();
@@ -410,6 +435,11 @@ export class BackupService {
           kind: r.kind, size_bytes: Number(r.sizeBytes), sha256: r.sha256,
         })),
         env_var_names_expected: ENV_VAR_NAMES_EXPECTED,
+        encryption: encryptionKey
+          ? { enabled: true, alg: 'aes-256-gcm', key_id: keyFingerprint(encryptionKey),
+              note: 'الملف مشفّر AES-256-GCM؛ المفتاح خارج النسخة والقاعدة (BACKUP_ENCRYPTION_KEY أو ملف 0600) — من غيره الاستعادة مستحيلة' }
+          : { enabled: false,
+              note: 'نسخة غير مشفّرة (وضع قديم/محلي) — الإنتاج لازم BACKUP_ENCRYPTION_REQUIRED=true مع مفتاح منفصل' },
         external_media: media.inventory(),
         coverage_limits: [
           'قيم الأسرار ومتغيرات البيئة غير منسوخة — الأسماء فقط',
@@ -468,6 +498,8 @@ export class BackupService {
       const streamed = await streamGzipToChunks({
         chunkBytes: CHUNK_BYTES,
         cancel,
+        encryptionKey,
+        encryptionContext: 'db-backup',
         flushChunk,
         produce: async (write) => {
           await write(`${headerJson.slice(0, -1)},"tables":{`);

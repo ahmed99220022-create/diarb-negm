@@ -2,7 +2,13 @@
 // استعادة نسخة احتياطية كاملة (diarb-negm-backup format_version 1)
 // على قاعدة فارغة معزولة — من DDL البيان نفسه، لا من هجرات التطبيق.
 // الاستخدام:
-//   RESTORE_DATABASE_URL=postgres://... node tools/restore-backup.js <file.json.gz> [--sha256 <hex>]
+//   RESTORE_DATABASE_URL=postgres://... node tools/restore-backup.js <file.json.gz.enc> [--sha256 <hex>]
+// التشفير: الملف المشفّر (AES-256-GCM، tools/lib/backup-crypto.js)
+// يحتاج BACKUP_ENCRYPTION_KEY أو BACKUP_ENCRYPTION_KEY_FILE (حيازة
+// المفتاح منفصلة عن ملفات النسخ). النسخ القديمة الصريحة (gzip بلا
+// تشفير) مرفوضة افتراضيًا — قبولها يحتاج --allow-plaintext صراحةً
+// (قرار مشغّل موثّق في المخرجات)، وBACKUP_ENCRYPTION_REQUIRED=true
+// يرفضها حتى مع العلم.
 // حدود صارمة: يرفض أي قاعدة فيها جداول public قائمة (لا كتابة فوق
 // حي أبدًا)، يتحقق من بصمة الملف إن أُعطيت، وبعد الاستعادة يقارن
 // عدّ كل جدول وبصمة محتواه بالبيان — اختلاف واحد = فشل بصوت عالٍ.
@@ -18,6 +24,28 @@ const fs = require('fs');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { Client } = require('pg');
+const {
+  isEncryptedBackup, decryptBackupBuffer,
+  loadBackupKeyFromEnv, encryptionRequiredFromEnv,
+} = require('./lib/backup-crypto');
+
+/** Unwrap a backup file to its plaintext gzip bytes.
+ *  Encrypted envelope -> decrypt with the separately-held key
+ *  (missing/wrong key or tamper = throw, nothing partial).
+ *  Legacy plaintext gzip -> refused unless the operator passes
+ *  allowPlaintext explicitly; required mode refuses regardless. */
+function unwrapBackupFile(buf, { key = null, allowPlaintext = false, requireEncryption = false } = {}) {
+  if (isEncryptedBackup(buf)) {
+    return {
+      encrypted: true,
+      plaintext: decryptBackupBuffer(buf, key, { context: 'db-backup' }),
+    };
+  }
+  if (requireEncryption || !allowPlaintext) {
+    throw new Error('plaintext backup refused: file is not encrypted — pass --allow-plaintext only for a legacy pre-encryption backup (and never in BACKUP_ENCRYPTION_REQUIRED=true mode)');
+  }
+  return { encrypted: false, plaintext: buf };
+}
 
 function quoteIdent(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
 
@@ -96,9 +124,10 @@ async function main() {
   const file = process.argv[2];
   const shaIdx = process.argv.indexOf('--sha256');
   const expectedSha = shaIdx > -1 ? process.argv[shaIdx + 1] : null;
+  const allowPlaintext = process.argv.includes('--allow-plaintext');
   const url = process.env.RESTORE_DATABASE_URL;
   if (!file || !url) {
-    console.error('usage: RESTORE_DATABASE_URL=... node tools/restore-backup.js <file.json.gz> [--sha256 <hex>]');
+    console.error('usage: RESTORE_DATABASE_URL=... node tools/restore-backup.js <file.json.gz.enc> [--sha256 <hex>] [--allow-plaintext]');
     process.exit(2);
   }
   const gz = fs.readFileSync(file);
@@ -111,7 +140,27 @@ async function main() {
     console.error('SHA MISMATCH — توقف، الملف مش مطابق للبصمة المحفوظة');
     process.exit(1);
   }
-  const doc = JSON.parse(zlib.gunzipSync(gz).toString('utf8'));
+  // Decrypt (or explicitly accept legacy plaintext) BEFORE any DB
+  // connection: wrong key / tamper / truncation / plaintext in
+  // required mode all stop here with zero writes.
+  let unwrapped;
+  try {
+    const key = loadBackupKeyFromEnv(process.env, { required: false });
+    unwrapped = unwrapBackupFile(gz, {
+      key,
+      allowPlaintext,
+      requireEncryption: encryptionRequiredFromEnv(process.env),
+    });
+  } catch (e) {
+    console.error(`ENCRYPTION CHECK FAILED — توقف قبل أي كتابة: ${e.message}`);
+    process.exit(1);
+  }
+  if (unwrapped.encrypted) {
+    console.log('encryption=aes-256-gcm (decrypted with separately-held key, integrity tag verified)');
+  } else {
+    console.warn('تحذير صريح: استعادة نسخة قديمة غير مشفّرة بقرار --allow-plaintext من المشغّل.');
+  }
+  const doc = JSON.parse(zlib.gunzipSync(unwrapped.plaintext).toString('utf8'));
   if (doc.format !== 'diarb-negm-backup' || doc.format_version !== 1) {
     console.error('صيغة غير معروفة:', doc.format, doc.format_version);
     process.exit(1);
@@ -362,4 +411,4 @@ async function main() {
 if (require.main === module) {
   main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
 }
-module.exports = { denormalize, canonicalRow, normalizeValue, manifestProblems };
+module.exports = { denormalize, canonicalRow, normalizeValue, manifestProblems, unwrapBackupFile };
