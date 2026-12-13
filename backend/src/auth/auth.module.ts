@@ -18,7 +18,7 @@ import { isValidGender, normalizeGender } from '../vendor-titles';
 import { accountStatusLoginMessageAr } from '../account-suspension';
 import { prepareNotification } from '../notification-copy';
 import { User, OtpCode, Employee, Vendor, Courier, Notification, AuditLog, RoleEntity, VendorTeamMember } from '../entities';
-import { PushModule, PushService } from '../push/push.module';
+import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 /** R61 — Egyptian mobile + name-script validation, shared with
@@ -216,7 +216,16 @@ export class AuthService {
     private mailer: MailerService,
     // فكرة 1: في الآخر عشان mocks الاختبارات الموضعية ما تتكسرش.
     @Optional() @InjectRepository(VendorTeamMember) private teamMembers?: Repository<VendorTeamMember>,
+    // Revoke-closes-open-stream: last + optional, same reason.
+    @Optional() private realtime?: RealtimeService,
   ) {}
+
+  /** Best-effort immediate SSE close after a DB invalidation
+   *  (logout / password change). Never fails the auth action;
+   *  the periodic revalidation in RealtimeService is the backstop. */
+  private closeRealtime(userId: string, reason: string): void {
+    try { this.realtime?.closeUser(userId, reason); } catch { /* */ }
+  }
 
   /** Resolve the session binding for a user: employee record, owned
    *  vendors, courier record. A user with no linked records gets nulls
@@ -1048,6 +1057,9 @@ export class AuthService {
     u.mustChangePassword = false;
     u.tokenVersion = (u.tokenVersion ?? 0) + 1;
     await this.users.save(u);
+    // Old-token streams die now; this session reconnects with the
+    // fresh token returned below (token change re-arms dnRtConnect).
+    this.closeRealtime(userId, 'password-change');
     this.clearLoginFailures(key);
     return { changed: true, token: await this.token(u) };
   }
@@ -1062,6 +1074,7 @@ export class AuthService {
    *  works immediately; other users' versions are untouched. */
   async logout(userId: string) {
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
+    this.closeRealtime(userId, 'logout');
     return { loggedOut: true };
   }
 

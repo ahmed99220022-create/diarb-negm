@@ -1071,6 +1071,12 @@ export class AdminService {
     await assertCanActOnUser(this.ds, admin, u.id);
     const from = u.status;
     u.status = status; await this.users.save(u);
+    // Suspend/ban closes open SSE streams now (before the bell
+    // notice below can emit a signal to them); reactivation does
+    // not reopen anything — the next connect re-runs the guard.
+    if (status !== 'active') {
+      try { this.realtime?.closeUser(id, status); } catch { /* */ }
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: `user.${status}`, resourceType: 'user', resourceId: id,
       resourceName: u.fullName, details: { from, to: status },
@@ -2269,6 +2275,7 @@ export class AdminService {
     // and /auth/change-password reachable on a stolen token. (The owner
     // resetting his own password logs himself out; that is intended.)
     await this.users.increment({ id: u.id }, 'tokenVersion', 1);
+    try { this.realtime?.closeUser(u.id, 'password-reset'); } catch { /* */ }
     const actor = await this.users.findOne({ where: { id: admin.id } });
     await this.audit.save(this.audit.create({
       actorId: admin.id, actorName: actor?.fullName ?? null,

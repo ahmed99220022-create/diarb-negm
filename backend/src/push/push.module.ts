@@ -34,11 +34,11 @@ import { Observable, Subject, interval, merge, map, finalize, takeUntil } from '
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, DataSource, In } from 'typeorm';
 import { IsString, IsOptional, IsUrl, IsObject, ValidateNested, MinLength, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import * as webpush from 'web-push';
-import { PushSubscription } from '../entities';
+import { PushSubscription, User } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { createHash } from 'crypto';
@@ -230,14 +230,64 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
  *  احتياطيًا لو الاتصال وقع. حد 5 اتصالات للمستخدم (تبويبات/أجهزة). */
 export interface RealtimeEvent { kind: string; tag?: string | null; at: number }
 
+/** Revoke-closes-open-stream (2026-12-14): auth used to be checked
+ *  only at SSE connect, so logout / password change / suspend
+ *  (tokenVersion bump or status flip in the DB) left an already
+ *  open stream receiving signals until the socket dropped. Two
+ *  layers now close it:
+ *  1. Immediate trigger — closeUser() called by the invalidation
+ *     paths (auth logout/change-password, admin suspend/reset,
+ *     ops employee reset); also published on the bus as kind
+ *     '__revoke' so other replicas close their local streams.
+ *  2. Periodic revalidation — every REALTIME_REVALIDATE_MS the
+ *     bound streams are rechecked against live DB state in ONE
+ *     batched query (user exists, status active, tokenVersion
+ *     still equals the version bound at connect, no forced
+ *     password change). This covers invalidation writers with no
+ *     trigger wiring (seed, direct DB, future auth tracks).
+ *  A stream is bound to the tokenVersion the guard verified at
+ *  connect; reconnecting always re-runs JwtAuthGuard, so a
+ *  revoked token can never resubscribe. Payload stays signal-only
+ *  and the terminal 'revoked' event carries only {at, reason}. */
+export const REALTIME_REVALIDATE_MS = 15_000;
+/** Consecutive failed revalidation sweeps before failing closed.
+ *  One pooler blip must not mass-disconnect every tab into a
+ *  reconnect storm; a sustained DB outage (~45s) closes streams
+ *  rather than serving a possibly-revoked session indefinitely. */
+export const REALTIME_REVALIDATE_MAX_FAILURES = 3;
+export const REALTIME_REVOKE_KIND = '__revoke';
+
+export interface RealtimeBinding {
+  userId: string;
+  tokenVersions: ReadonlyArray<number | null>;
+}
+/** Map of userId -> which of its streams are no longer authorised:
+ *  'all' (gone / suspended / forced password change), or the set
+ *  of stale tokenVersions only — a fresh stream bound to the
+ *  current version must survive a sweep that kills an old one.
+ *  Injectable for tests / future session registries (e.g.
+ *  per-device session revoke, which does not bump tokenVersion,
+ *  can be folded in here at auth-merge time). */
+export type RealtimeInvalidStreams = ReadonlyMap<
+  string, 'all' | ReadonlySet<number | null>
+>;
+export type RealtimeValidityChecker = (
+  bindings: ReadonlyArray<RealtimeBinding>,
+) => Promise<RealtimeInvalidStreams>;
+
 interface StreamEntry {
   subj: Subject<MessageEvent>;
-  /** Completes the merged observable (signal + heartbeat), so an
-   *  evicted stream actually closes its socket. Completing subj
+  /** tokenVersion verified by JwtAuthGuard at connect; null for
+   *  unbound internal/test streams (status still rechecked). */
+  tokenVersion: number | null;
+  /** Completes the merged observable (signal + heartbeat), so a
+   *  closed stream actually closes its socket. Completing subj
    *  alone left the heartbeat interval running forever: the cap
    *  dropped the count but never the connection (found by
-   *  realtime-gateway-isolation.spec.ts, 2026-12-13). */
-  close: () => void;
+   *  realtime-gateway-isolation.spec.ts, 2026-12-13). Terminal
+   *  event tells the tab why: 'evicted' parks 5 min, 'revoked'
+   *  stops reconnecting until the token changes. */
+  close: (terminal: 'evicted' | 'revoked', reason?: string) => void;
 }
 
 @Injectable()
@@ -246,21 +296,122 @@ export class RealtimeService {
   // Global-scale: Redis fan-out bus when SCALE_SSE_REDIS=true,
   // else null and delivery is local-only exactly as before.
   private bus: EventBus | null = eventBusFromEnv();
+  private checker: RealtimeValidityChecker | null;
+  private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private sweepFailures = 0;
+  private sweeping = false;
 
-  constructor() {
+  constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {
+    this.checker = ds ? (bindings) => this.checkAgainstDb(bindings) : null;
     if (this.bus) this.attachBus(this.bus);
   }
 
   /** Wire a bus (env factory above; tests inject a fake). Events
-   *  from other instances deliver to local streams only. */
+   *  from other instances deliver to local streams only; a remote
+   *  '__revoke' closes this replica's streams for that user and
+   *  is never delivered as a signal. */
   attachBus(bus: EventBus): void {
     this.bus = bus;
     void bus.subscribe((e) => {
+      if (e.kind === REALTIME_REVOKE_KIND) {
+        this.closeLocal(e.userId, typeof e.tag === 'string' && e.tag ? e.tag : 'revoked');
+        return;
+      }
       this.deliverLocal(e.userId, { kind: e.kind, tag: e.tag ?? null, at: e.at });
     }).catch(() => undefined);
   }
 
+  /** Test / future-auth seam: replace the DB validity checker. */
+  setValidityChecker(checker: RealtimeValidityChecker | null): void {
+    this.checker = checker;
+    this.syncSweepTimer();
+  }
+
+  private async checkAgainstDb(
+    bindings: ReadonlyArray<RealtimeBinding>,
+  ): Promise<RealtimeInvalidStreams> {
+    const ids = bindings.map((b) => b.userId);
+    const byId = new Map<string, User>();
+    // Chunked: one query per 500 connected users per sweep, never
+    // one query per stream and never an unbounded IN list.
+    for (let i = 0; i < ids.length; i += 500) {
+      const rows = await this.ds!.getRepository(User).find({
+        where: { id: In(ids.slice(i, i + 500)) },
+        select: { id: true, status: true, tokenVersion: true, mustChangePassword: true },
+      });
+      for (const r of rows) byId.set(r.id, r);
+    }
+    const invalid = new Map<string, 'all' | Set<number | null>>();
+    for (const b of bindings) {
+      const u = byId.get(b.userId);
+      // Same gates JwtAuthGuard applies at connect (minus the
+      // activation vouch, which cannot be lost while connected):
+      // gone / non-active / forced password change => all streams;
+      // tokenVersion moved => only streams bound to a stale one.
+      if (!u || u.status !== 'active' || u.mustChangePassword) {
+        invalid.set(b.userId, 'all');
+      } else {
+        const stale = new Set(b.tokenVersions.filter(
+          (tv) => tv !== null && tv !== (u.tokenVersion ?? 0)));
+        if (stale.size) invalid.set(b.userId, stale);
+      }
+    }
+    return invalid;
+  }
+
+  private bindings(): RealtimeBinding[] {
+    return [...this.streams.entries()].map(([userId, set]) => ({
+      userId,
+      tokenVersions: [...set].map((e) => e.tokenVersion),
+    }));
+  }
+
+  /** One revalidation sweep; returns how many streams closed.
+   *  Safe to call directly (tests, future triggered recheck). */
+  async revalidateNow(): Promise<number> {
+    if (!this.checker || this.sweeping || this.streams.size === 0) return 0;
+    this.sweeping = true;
+    try {
+      const invalid = await this.checker(this.bindings());
+      this.sweepFailures = 0;
+      let closed = 0;
+      for (const [userId, which] of invalid) {
+        closed += this.closeLocal(userId, 'revoked', which);
+      }
+      return closed;
+    } catch {
+      this.sweepFailures += 1;
+      if (this.sweepFailures < REALTIME_REVALIDATE_MAX_FAILURES) return 0;
+      // Fail closed after sustained checker failure (see const).
+      // Reason 'revalidate-failed' is retryable client-side: the
+      // token may still be valid, so the tab reconnects with
+      // backoff and the guard decides (401 => dead token).
+      this.sweepFailures = 0;
+      let closed = 0;
+      for (const userId of [...this.streams.keys()]) {
+        closed += this.closeLocal(userId, 'revalidate-failed');
+      }
+      return closed;
+    } finally {
+      this.sweeping = false;
+      this.syncSweepTimer();
+    }
+  }
+
+  private syncSweepTimer(): void {
+    const want = !!this.checker && this.streams.size > 0;
+    if (want && !this.sweepTimer) {
+      this.sweepTimer = setInterval(() => { void this.revalidateNow(); }, REALTIME_REVALIDATE_MS);
+      // Never keep the process alive just to revalidate streams.
+      (this.sweepTimer as { unref?: () => void }).unref?.();
+    } else if (!want && this.sweepTimer) {
+      clearInterval(this.sweepTimer);
+      this.sweepTimer = null;
+    }
+  }
+
   private deliverLocal(userId: string, event: RealtimeEvent): number {
+    if (event.kind === REALTIME_REVOKE_KIND) return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
     const msg: MessageEvent = { type: 'dn', data: event };
@@ -281,28 +432,70 @@ export class RealtimeService {
     return n;
   }
 
-  stream(userId: string): Observable<MessageEvent> {
+  private closeLocal(
+    userId: string, reason: string,
+    which: 'all' | ReadonlySet<number | null> = 'all',
+  ): number {
+    const set = this.streams.get(userId);
+    if (!set || set.size === 0) return 0;
+    const entries = [...set].filter(
+      (e) => which === 'all' || which.has(e.tokenVersion));
+    // Remove first: an emit racing the close finds no stream.
+    for (const entry of entries) set.delete(entry);
+    if (set.size === 0) this.streams.delete(userId);
+    for (const entry of entries) {
+      try { entry.close('revoked', reason); } catch { /* */ }
+    }
+    this.syncSweepTimer();
+    return entries.length;
+  }
+
+  /** Immediately close every open stream of a user (logout,
+   *  password change/reset, suspend/ban, global revoke) and tell
+   *  other replicas to do the same. Idempotent; returns how many
+   *  local streams closed. Call AFTER the DB invalidation lands,
+   *  BEFORE any notification emit to that user. */
+  closeUser(userId: string, reason = 'revoked'): number {
+    const closed = this.closeLocal(userId, reason);
+    if (this.bus) {
+      void this.bus.publish({
+        userId, kind: REALTIME_REVOKE_KIND, tag: reason, at: Date.now(),
+      }).catch(() => undefined);
+    }
+    return closed;
+  }
+
+  stream(userId: string, opts: { tokenVersion?: number | null } = {}): Observable<MessageEvent> {
     let set = this.streams.get(userId);
     if (!set) { set = new Set(); this.streams.set(userId, set); }
     if (set.size >= 5) {
       // أقدم اتصال يُقفل لصالح الجديد (تبويب قديم منسي) — قفل
       // فعلي للسوكت، مش بس حذف من العداد.
       const oldest = set.values().next().value as StreamEntry;
-      set.delete(oldest); try { oldest.close(); } catch { /* */ }
+      set.delete(oldest); try { oldest.close('evicted'); } catch { /* */ }
     }
     const subj = new Subject<MessageEvent>();
     const done = new Subject<void>();
+    let closed = false;
     const entry: StreamEntry = {
       subj,
-      close: () => {
-        // Tell the tab why, so it does not immediately reconnect
-        // and evict another tab in a rotation loop; the client
-        // parks an evicted tab for 5 minutes (dnRtConnect).
-        try { subj.next({ type: 'evicted', data: { at: Date.now() } }); } catch { /* */ }
+      tokenVersion: opts.tokenVersion ?? null,
+      close: (terminal, reason) => {
+        if (closed) return;
+        closed = true;
+        // Tell the tab why, so it does not immediately reconnect:
+        // an evicted tab parks for 5 minutes, a revoked tab stops
+        // until its token changes (dnRtConnect).
+        try {
+          subj.next(terminal === 'revoked'
+            ? { type: 'revoked', data: { at: Date.now(), reason: reason ?? 'revoked' } }
+            : { type: 'evicted', data: { at: Date.now() } });
+        } catch { /* */ }
         done.next(); done.complete(); subj.complete();
       },
     };
     set.add(entry);
+    this.syncSweepTimer();
     const heartbeat = interval(25000).pipe(
       map((): MessageEvent => ({ type: 'ping', data: { at: Date.now() } })),
     );
@@ -311,6 +504,7 @@ export class RealtimeService {
       finalize(() => {
         set.delete(entry);
         if (set.size === 0) this.streams.delete(userId);
+        this.syncSweepTimer();
       }),
     );
   }
@@ -541,7 +735,10 @@ export class PushController {
   @UseGuards(JwtAuthGuard)
   @Sse('events')
   events(@CurrentUser() user: AuthedUser): Observable<MessageEvent> {
-    return this.realtime.stream(user.id);
+    // Bind the stream to the tokenVersion the guard just verified:
+    // logout/password-change/suspend move it (or the status), and
+    // the periodic revalidation then closes this open stream.
+    return this.realtime.stream(user.id, { tokenVersion: user.tv ?? 0 });
   }
 
   /** Public: the frontend needs the public key to subscribe, and the

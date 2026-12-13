@@ -26,7 +26,7 @@ import {
   ESTATE_AD_TYPES, CARS_SALE_AD_TYPES, NewsItem,
   // عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01).
   RefundRequest, EmployeeCommissionRate, EmployeeCommissionPayment,} from '../entities';
-import { PushModule, PushService } from '../push/push.module';
+import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import type { BadgeStatus, TicketStatus, TicketPriority, PaymentMethod } from '../entities';
 import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR } from '../receipt-antifraud';
@@ -386,7 +386,10 @@ export class OpsService {
     @InjectDataSource() private ds: DataSource,
     // «ادفع الاشتراك الأول قبل النشر» (أحمد 2026-12-09): حارس النشر
     // في createAd — الحكم من دفتر PeopleService، لا من حقل يدوي.
-    private people: PeopleService,  ) {}
+    private people: PeopleService,
+    // Revoke-closes-open-stream (employee password resets below).
+    private realtime?: RealtimeService,
+  ) {}
 
   private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
     // تجميد النشاط (أحمد 2026-12-11): إشعارات النشاط تتكتم عن
@@ -2996,6 +2999,7 @@ export class OpsService {
     // Revoke every already-issued token: the old password's sessions
     // must die with it, not linger behind the mustChangePassword gate.
     await this.users.increment({ id: u.id }, 'tokenVersion', 1);
+    try { this.realtime?.closeUser(u.id, 'password-reset'); } catch { /* */ }
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
@@ -3031,6 +3035,7 @@ export class OpsService {
     await this.users.save(u);
     // Revoke every already-issued token (see tempPasswordForEmployee).
     await this.users.increment({ id: u.id }, 'tokenVersion', 1);
+    try { this.realtime?.closeUser(u.id, 'password-reset'); } catch { /* */ }
     await this.empActivity.save(this.empActivity.create({
       employeeId: id, action: 'employee.password_reset', details: { by: user.id },
     }));
