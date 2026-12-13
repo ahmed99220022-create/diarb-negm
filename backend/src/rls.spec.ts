@@ -1,6 +1,9 @@
 // RLS-at-boot unit tests (Round 4, 2026-12-09). Pure, no DB boot:
 // the enforcer runs against a fake DataSource that records the SQL.
-import { enforceRlsOnAllTables } from './rls';
+import {
+  enforceRlsOnAllTables, assertRlsEnforcedForBoot,
+  RLS_DENY_POLICY_TABLES, type RlsEnforcementResult,
+} from './rls';
 
 function fakeDs(tables: string[], enabled: Set<string>, failAlter: Set<string> = new Set()) {
   const alters: string[] = [];
@@ -78,5 +81,71 @@ describe('enforceRlsOnAllTables (RLS at boot, Round 4)', () => {
     const r = await enforceRlsOnAllTables(ds);
     expect(r.failed).toEqual(['ghost_table: missing']);
     expect(alters).toEqual(['ALTER TABLE "orders" ENABLE ROW LEVEL SECURITY']);
+  });
+});
+
+// Launch-gate audit: RLS boot failure was non-fatal everywhere —
+// production could serve with a table missing RLS. The gate now
+// fails closed in production-like envs (main.ts rethrows before
+// listen); local dev still logs and boots.
+describe('assertRlsEnforcedForBoot (fail closed in production)', () => {
+  const clean: RlsEnforcementResult = {
+    tables: 60, alreadyEnabled: 57, enabled: 3,
+    denyPolicies: [...RLS_DENY_POLICY_TABLES], failed: [],
+  };
+  const prod = { NODE_ENV: 'production' };
+
+  it('clean result boots in production', () => {
+    expect(() => assertRlsEnforcedForBoot(clean, prod)).not.toThrow();
+  });
+
+  it('any per-table failure refuses the production boot', () => {
+    expect(() => assertRlsEnforcedForBoot(
+      { ...clean, failed: ['orders: permission denied'] }, prod,
+    )).toThrow(/RLS enforcement incomplete.*orders: permission denied/);
+  });
+
+  it('a missing table refuses the production boot', () => {
+    expect(() => assertRlsEnforcedForBoot(
+      { ...clean, failed: ['ghost_table: missing'] }, prod,
+    )).toThrow(/ghost_table: missing/);
+  });
+
+  it('deny-policy failure / missing sensitive table refuses boot', () => {
+    expect(() => assertRlsEnforcedForBoot(
+      { ...clean, failed: ['deny-policies: boom'] }, prod,
+    )).toThrow(/deny-policies: boom/);
+    expect(() => assertRlsEnforcedForBoot(
+      { ...clean, denyPolicies: ['coupons'] }, prod,
+    )).toThrow(/deny policy not enforced for: platform_backups, platform_backup_chunks/);
+  });
+
+  it('checking zero tables refuses the production boot', () => {
+    expect(() => assertRlsEnforcedForBoot(
+      { tables: 0, alreadyEnabled: 0, enabled: 0, denyPolicies: [], failed: [] },
+      prod,
+    )).toThrow(/no entity tables/);
+  });
+
+  it('Railway markers alone trigger the gate (NODE_ENV forgotten)', () => {
+    expect(() => assertRlsEnforcedForBoot(
+      { ...clean, failed: ['orders: boom'] },
+      { RAILWAY_DEPLOYMENT_ID: 'd' },
+    )).toThrow(/RLS enforcement incomplete/);
+  });
+
+  it('outside production-like the gate is a no-op (log + boot)', () => {
+    const broken = { ...clean, failed: ['orders: boom'], denyPolicies: [] };
+    for (const env of [{}, { NODE_ENV: 'test' }, { NODE_ENV: 'development' }]) {
+      expect(() => assertRlsEnforcedForBoot(broken, env)).not.toThrow();
+    }
+  });
+
+  it('end to end: enforcer failure result trips the production gate', async () => {
+    const { ds } = fakeDs(['orders', 'vendors'], new Set(), new Set(['orders']));
+    const r = await enforceRlsOnAllTables(ds);
+    expect(r.failed).toEqual(['orders: boom']);
+    expect(() => assertRlsEnforcedForBoot(r, prod)).toThrow(/orders: boom/);
+    expect(() => assertRlsEnforcedForBoot(r, { NODE_ENV: 'test' })).not.toThrow();
   });
 });

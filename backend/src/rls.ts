@@ -11,8 +11,12 @@
 // No FORCE — the same posture as the 2026-12-02 fix on all 45
 // tables: the public REST API cannot read/write them, and the backend
 // connects as table owner so it bypasses RLS. Per-table failures are
-// collected and reported, never fatal: a failure here must never fail
-// the boot.
+// collected and reported by the enforcer itself; what happens next
+// is the caller's gate (assertRlsEnforcedForBoot below): local dev
+// logs and continues, production-like FAILS CLOSED — serving with a
+// table missing RLS (public REST API readable) is worse than not
+// serving, and a crash-looping deploy is visible while a silently
+// unprotected table is not (launch-gate audit).
 //
 // Final prod gate (2026-12-13): coupons + the platform backup
 // tables additionally get the explicit posture of
@@ -23,18 +27,56 @@
 // all. Discount codes and full-platform backup payloads must never
 // be reachable by an unauthorized principal, explicitly.
 import type { DataSource } from 'typeorm';
+import { isProductionLike, type ProdEnv } from './prod-env';
 
 export const RLS_DENY_POLICY_TABLES = [
   'coupons', 'platform_backups', 'platform_backup_chunks',
 ] as const;
 
-export async function enforceRlsOnAllTables(ds: DataSource): Promise<{
+export interface RlsEnforcementResult {
   tables: number;
   alreadyEnabled: number;
   enabled: number;
   denyPolicies: string[];
   failed: string[];
-}> {
+}
+
+/** Boot gate over an enforcement result. Production-like envs fail
+ *  closed on ANY imperfection: a per-table failure (including a
+ *  table synchronize/migrations have not created — in production
+ *  the schema is migration-owned, so a missing entity table is
+ *  already a broken deploy), an empty entity list (nothing was
+ *  actually verified), or a sensitive table missing its explicit
+ *  deny posture. Outside production-like envs this is a no-op: the
+ *  caller logs the result and local dev keeps booting. */
+export function assertRlsEnforcedForBoot(
+  result: RlsEnforcementResult,
+  env: ProdEnv = process.env,
+): void {
+  if (!isProductionLike(env)) return;
+  const problems: string[] = [];
+  if (result.tables === 0) {
+    problems.push('no entity tables were checked');
+  }
+  if (result.failed.length) {
+    problems.push(`failed: ${result.failed.join('; ')}`);
+  }
+  const missingDeny = RLS_DENY_POLICY_TABLES
+    .filter((t) => !result.denyPolicies.includes(t));
+  if (missingDeny.length) {
+    problems.push(`deny policy not enforced for: ${missingDeny.join(', ')}`);
+  }
+  if (problems.length) {
+    throw new Error(
+      'Refusing to boot in production: RLS enforcement incomplete — ' +
+        problems.join(' | '),
+    );
+  }
+}
+
+export async function enforceRlsOnAllTables(
+  ds: DataSource,
+): Promise<RlsEnforcementResult> {
   const names = [...new Set(ds.entityMetadatas.map((m) => m.tableName))].sort();
   let alreadyEnabled = 0;
   let enabled = 0;

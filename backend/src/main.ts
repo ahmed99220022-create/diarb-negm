@@ -6,7 +6,7 @@ import { AppModule } from './app.module';
 import { DataSource } from 'typeorm';
 import { Client } from 'pg';
 import { seed, applyOwnerPassword, healMergedAdsActivity, seedDefaultDepartments, backfillRevenueModels, healVendorPaymentModes, backfillDeliveryFeeMatrix, healCategories } from './seed';
-import { enforceRlsOnAllTables } from './rls';
+import { enforceRlsOnAllTables, assertRlsEnforcedForBoot } from './rls';
 import { PeopleService } from './people/people.module';
 import { SubscriptionSchedulerService, schedulerEnabledFromEnv } from './people/subscription-scheduler.service';
 import { CommerceService } from './commerce/commerce.module';
@@ -23,13 +23,13 @@ import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
 import {
   pruneRateLimitMap, rateLimitMapAdmits, normalizePathForRateLimit,
-  globalRateLimitMiddleware,
+  globalRateLimitMiddleware, resolveGlobalRateLimits,
 } from './rate-limit-window';
 import { securityHeadersMiddleware } from './security-headers';
 import { observabilityMiddleware } from './observability';
 import { resolveTrustProxy } from './trust-proxy';
 import { AuthService } from './auth/auth.module';
-import { assertProductionConfig } from './prod-env';
+import { assertProductionConfig, isProductionLike } from './prod-env';
 
 // App timezone — Africa/Cairo (Ahmed's users are in Egypt; the channel
 // schedule and every «today» in the app are Cairo dates). Must run
@@ -292,9 +292,10 @@ async function bootstrap() {
   // precise per-surface limiters below/inside services remain.
   app.use(globalRateLimitMiddleware({
     // Test harnesses (Python FULL) burst >1200 req/min from one IP;
-    // limits are env-tunable, production defaults unchanged.
-    ipLimit: Number(process.env.GLOBAL_RATE_LIMIT_IP) > 0 ? Number(process.env.GLOBAL_RATE_LIMIT_IP) : undefined,
-    userLimit: Number(process.env.GLOBAL_RATE_LIMIT_USER) > 0 ? Number(process.env.GLOBAL_RATE_LIMIT_USER) : undefined,
+    // limits are env-tunable within hard ceilings (resolveGlobal-
+    // RateLimits clamps; assertProductionConfig refuses above-ceiling
+    // or invalid values in production-like envs), defaults unchanged.
+    ...resolveGlobalRateLimits(),
   }));
   // Ultimate-infra: X-Request-Id + slow-request JSON log + counters
   // for /health (src/observability.ts). Before body parsing/routes so
@@ -443,13 +444,17 @@ async function bootstrap() {
   // The backend now enforces RLS itself on every boot, for every entity
   // table (see src/rls.ts — idempotent, per-table failures collected).
   // Runs even when SEED=false, and after synchronize has created the
-  // tables. A failure here must never fail the boot.
+  // tables. Launch-gate audit: a failure here is FATAL in
+  // production-like envs (fail closed, before listen — never serve
+  // with a table missing RLS); local dev logs and continues.
   try {
     const ds = app.get(DataSource);
     const rls = await enforceRlsOnAllTables(ds);
     console.log('[rls]', JSON.stringify(rls));
+    assertRlsEnforcedForBoot(rls);
   } catch (e) {
     console.error('[rls] failed:', (e as Error).message);
+    if (isProductionLike()) throw e;
   }
 
   // Owner password upsert (Ahmed 2026-11-27): applies OWNER_PASSWORD to the

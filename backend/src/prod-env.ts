@@ -8,6 +8,9 @@
 // random-seed-password fallbacks. Production-like now wins over
 // every local-dev signal, everywhere, and test affordances require
 // an explicit local-dev/test signal on a non-production-like env.
+import {
+  GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
+} from './rate-limit-window';
 
 export type ProdEnv = Record<string, string | undefined>;
 
@@ -137,6 +140,27 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
   for (const k of Object.keys(env)) {
     if (k.startsWith('WIPE_TEST_PAUSE_') && present(env[k]) && Number(env[k]) > 0) {
       problems.push(`${k} is a test-only switch and is forbidden in production`);
+    }
+  }
+
+  // Launch-gate audit: the global flood cap is env-tunable for local
+  // test harnesses, so a harness value (huge / Infinity) or a
+  // disabling/invalid one (0, negative, fractional, non-numeric)
+  // must never ride into production. The resolver clamps as defence
+  // in depth; here the misconfiguration refuses the boot instead of
+  // being silently corrected. Unset/blank = the built-in defaults.
+  for (const [k, max] of [
+    ['GLOBAL_RATE_LIMIT_IP', GLOBAL_RATE_LIMIT_IP_MAX],
+    ['GLOBAL_RATE_LIMIT_USER', GLOBAL_RATE_LIMIT_USER_MAX],
+  ] as const) {
+    if (!present(env[k])) continue;
+    const raw = env[k]!.trim();
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(n) || n < 1 || n > max) {
+      problems.push(
+        `${k} must be an integer between 1 and ${max} in production ` +
+        '(values above the ceiling effectively disable the global rate limit)',
+      );
     }
   }
 
