@@ -1,0 +1,6 @@
+# Copy to terraform.tfvars (gitignored) at activation. No secrets here.
+environment            = "staging"
+region                 = "CHANGE_ME_REGION"
+stage_concurrent_users = 10000
+api_image              = "CHANGE_ME_REGISTRY/diarb-negm-api:CHANGE_ME_TAG"
+domain                 = "CHANGE_ME_DOMAIN"

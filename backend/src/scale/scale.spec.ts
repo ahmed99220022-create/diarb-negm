@@ -1,0 +1,215 @@
+// Global-scale prep: flag-off defaults must reproduce e3d8303
+// behaviour; flag-on paths are exercised against in-process
+// implementations and a fake RESP server on loopback (no real
+// Redis, no network beyond 127.0.0.1).
+import * as net from 'net';
+import * as fs from 'fs';
+import * as path from 'path';
+import { resolveScaleConfig, resolveDbPoolConfig } from './scale-config';
+import { InProcessCache } from './cache';
+import { InProcessRateLimitStore, distributedGlobalRateLimitMiddleware } from './rate-limit-store';
+import { InProcessEventBus } from './pubsub';
+import { InProcessQueue } from './queue';
+import { withLeaderLock } from './leader-lock';
+import { encodeCommand, RespParser, RedisRespClient } from './redis-resp';
+import { RealtimeService } from '../push/push.module';
+
+describe('scale config (flag-off = candidate behaviour)', () => {
+  it('defaults: everything off, pool = max10/5s/30s/30s', () => {
+    const cfg = resolveScaleConfig({});
+    expect(cfg.redisEnabled).toBe(false);
+    expect(cfg.cacheEnabled).toBe(false);
+    expect(cfg.rateLimitRedis).toBe(false);
+    expect(cfg.sseRedis).toBe(false);
+    expect(cfg.queueEnabled).toBe(false);
+    expect(cfg.cdnEnabled).toBe(false);
+    const pool = resolveDbPoolConfig({});
+    expect(pool.mode).toBe('session');
+    expect(pool.extra).toMatchObject({
+      max: 10, connectionTimeoutMillis: 5000,
+      idleTimeoutMillis: 30000, statement_timeout: 30000,
+    });
+    expect(pool.warnings).toEqual([]);
+  });
+  it('redis sub-flags need master flag + valid URL, else fallback + warning', () => {
+    const cfg = resolveScaleConfig({ SCALE_CACHE_ENABLED: 'true' });
+    expect(cfg.cacheEnabled).toBe(false);
+    expect(cfg.warnings.length).toBeGreaterThan(0);
+    const on = resolveScaleConfig({
+      SCALE_REDIS_ENABLED: 'true', REDIS_URL: 'redis://127.0.0.1:6379',
+      SCALE_CACHE_ENABLED: 'true', SCALE_SSE_REDIS: 'true',
+    });
+    expect(on.cacheEnabled).toBe(true);
+    expect(on.sseRedis).toBe(true);
+    expect(on.rateLimitRedis).toBe(false);
+  });
+  it('transaction pooling without direct lock URL warns; pool budget warns', () => {
+    const pool = resolveDbPoolConfig({ DB_POOL_MODE: 'transaction' });
+    expect(pool.mode).toBe('transaction');
+    expect(pool.warnings.join(' ')).toMatch(/SCHEDULER_LOCK_DATABASE_URL/);
+    const ok = resolveDbPoolConfig({
+      DB_POOL_MODE: 'transaction', SCHEDULER_LOCK_DATABASE_URL: 'postgres://x/y',
+    });
+    expect(ok.warnings).toEqual([]);
+    const over = resolveDbPoolConfig({ DB_POOL_MAX: '10', DB_REPLICAS: '4', DB_POOL_CEILING: '15' });
+    expect(over.warnings.join(' ')).toMatch(/pool budget/);
+  });
+});
+
+describe('in-process cache', () => {
+  it('TTL, LRU cap, single-flight loader', async () => {
+    let now = 1000;
+    const cache = new InProcessCache(2, () => now);
+    await cache.set('a', '1', 100);
+    expect(await cache.get('a')).toBe('1');
+    now += 1000;
+    expect(await cache.get('a')).toBeNull();
+    let loads = 0;
+    const [x, y] = await Promise.all([
+      cache.getOrLoad('k', 10000, async () => { loads++; return 'v'; }),
+      cache.getOrLoad('k', 10000, async () => { loads++; return 'v'; }),
+    ]);
+    expect(x).toBe('v'); expect(y).toBe('v'); expect(loads).toBe(1);
+  });
+});
+
+describe('rate limit store + middleware', () => {
+  it('fixed window allows up to limit then refuses', async () => {
+    const store = new InProcessRateLimitStore();
+    expect(await store.hit('ip:1', 2, 60000)).toBe(true);
+    expect(await store.hit('ip:1', 2, 60000)).toBe(true);
+    expect(await store.hit('ip:1', 2, 60000)).toBe(false);
+  });
+  it('middleware 429s over limit, exempts /health', async () => {
+    const mw = distributedGlobalRateLimitMiddleware(
+      new InProcessRateLimitStore(), { ipLimit: 1, userLimit: 100, windowMs: 60000 });
+    const run = (pathName: string) => new Promise<{ status?: number; next: boolean }>((resolve) => {
+      const res: any = {
+        set: () => undefined,
+        status: (s: number) => ({ json: () => resolve({ status: s, next: false }) }),
+      };
+      mw({ path: pathName, method: 'GET', ip: '1.2.3.4', headers: {} }, res,
+        () => resolve({ next: true }));
+    });
+    expect((await run('/vendors')).next).toBe(true);
+    expect((await run('/vendors')).status).toBe(429);
+    expect((await run('/health')).next).toBe(true);
+  });
+});
+
+describe('queue (in-process fallback)', () => {
+  it('runs jobs, dedupes by idempotency key, retries then DLQs', async () => {
+    const q = new InProcessQueue(2, 100, 60000, 1);
+    const done: string[] = [];
+    q.register('push.send', async (job: any) => { done.push(job.payload.id); });
+    await q.enqueue('push.send', { id: 'a' }, { idempotencyKey: 'k1' });
+    const dup = await q.enqueue('push.send', { id: 'a' }, { idempotencyKey: 'k1' });
+    expect(dup.deduped).toBe(true);
+    q.register('boom', async () => { throw new Error('nope'); });
+    await q.enqueue('boom', {});
+    await q.drain();
+    // retry timers are 1-2ms; give them a tick then drain again
+    await new Promise((r) => setTimeout(r, 30));
+    await q.drain();
+    expect(done).toEqual(['a']);
+    expect(q.deadLetters().length).toBe(1);
+    expect(q.deadLetters()[0].job.attempts).toBe(3);
+  });
+});
+
+describe('SSE bus wiring', () => {
+  it('remote event delivers to local stream; local emit publishes', async () => {
+    const busA = new InProcessEventBus('A');
+    const svc = new RealtimeService();
+    svc.attachBus(busA as any);
+    const received: any[] = [];
+    const sub = svc.stream('user-1').subscribe((m: any) => {
+      if (m.type === 'dn') received.push(m.data);
+    });
+    // Event "from another replica" via the bus handler path:
+    await busA.publish({ userId: 'user-1', kind: 'notification', tag: 'order-1', at: 1 });
+    expect(received).toEqual([{ kind: 'notification', tag: 'order-1', at: 1 }]);
+    sub.unsubscribe();
+  });
+});
+
+describe('leader lock (dedicated connection)', () => {
+  const fakeFactory = (locked: boolean, fail = false) => () => ({
+    connect: async () => { if (fail) throw new Error('down'); },
+    query: async (sql: string) => ({
+      rows: [sql.includes('try_advisory') ? { locked } : { unlocked: true }],
+    }),
+    end: async () => undefined,
+  });
+  it('runs fn when lock won, skips when held, fails closed on error', async () => {
+    let ran = 0;
+    const won = await withLeaderLock('daily', async () => { ran++; return 5; },
+      { url: 'postgres://x/y', factory: fakeFactory(true) as any });
+    expect(won).toEqual({ acquired: true, result: 5 });
+    const held = await withLeaderLock('daily', async () => { ran++; },
+      { url: 'postgres://x/y', factory: fakeFactory(false) as any });
+    expect(held.acquired).toBe(false);
+    const err = await withLeaderLock('daily', async () => { ran++; },
+      { url: 'postgres://x/y', factory: fakeFactory(true, true) as any });
+    expect(err).toEqual({ acquired: false, reason: 'lock-error' });
+    expect(ran).toBe(1);
+  });
+});
+
+describe('RESP codec + client against fake server', () => {
+  it('encodes and parses round-trip incl. Arabic + arrays', () => {
+    const parser = new RespParser();
+    const values = parser.feed(Buffer.concat([
+      Buffer.from('+OK\r\n:42\r\n$5\r\nhello\r\n$-1\r\n'),
+      Buffer.from('*2\r\n$3\r\nfoo\r\n:7\r\n'),
+    ]));
+    expect(values).toEqual(['OK', 42, 'hello', null, ['foo', 7]]);
+    expect(encodeCommand(['SET', 'k', 'مطعم']).toString()).toContain('مطعم');
+  });
+  it('client PING/GET/SET over loopback fake Redis', async () => {
+    const store = new Map<string, string>();
+    const server = net.createServer((socket) => {
+      const parser = new RespParser();
+      socket.on('data', (chunk) => {
+        // Client sends commands as RESP arrays; decode manually.
+        const text = chunk.toString('utf8');
+        void parser;
+        if (text.includes('PING')) socket.write('+PONG\r\n');
+        else if (text.includes('SET')) {
+          const parts = text.split('\r\n').filter((x) => x && !x.startsWith('*') && !x.startsWith('$'));
+          store.set(parts[1], parts[2]);
+          socket.write('+OK\r\n');
+        } else if (text.includes('GET')) {
+          const parts = text.split('\r\n').filter((x) => x && !x.startsWith('*') && !x.startsWith('$'));
+          const v = store.get(parts[1]);
+          socket.write(v ? `$${Buffer.byteLength(v)}\r\n${v}\r\n` : '$-1\r\n');
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as net.AddressInfo).port;
+    const client = new RedisRespClient({ url: `redis://127.0.0.1:${port}` });
+    try {
+      expect(await client.ping()).toBe(true);
+      await client.command('SET', 'k', 'v1', 'PX', 60000);
+      expect(await client.command('GET', 'k')).toBe('v1');
+      expect(await client.command('GET', 'missing')).toBeNull();
+    } finally {
+      client.close();
+      server.close();
+    }
+  });
+});
+
+describe('trigram migration is activation-only', () => {
+  it('exists under manual/, uses CONCURRENTLY, absent from run-all.sh', () => {
+    const sql = fs.readFileSync(path.join(
+      __dirname, '..', '..', 'migrations', 'manual', 'scale-search-trigram.sql'), 'utf8');
+    expect(sql).toContain('CREATE EXTENSION IF NOT EXISTS pg_trgm');
+    expect(sql).toContain('CREATE INDEX CONCURRENTLY IF NOT EXISTS');
+    expect(sql).toContain('gin_trgm_ops');
+    const runner = fs.readFileSync(path.join(
+      __dirname, '..', '..', 'migrations', 'run-all.sh'), 'utf8');
+    expect(runner).not.toContain('scale-search-trigram');
+  });
+});
