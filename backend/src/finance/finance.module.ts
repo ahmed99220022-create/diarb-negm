@@ -109,7 +109,7 @@ const APPROVAL_ACTION_RE = /(confirmed|approve|approved|rejected|assigned|grante
 export class CreateCostDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
   @IsString() @IsNotEmpty() @MaxLength(255) label!: string;
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
   // مصروفات الشركة: الفئة والإيصال اختياريان (تكاليف قديمة بلا فئة).
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
@@ -119,7 +119,7 @@ export class CreateCostDto {
 export class CreateExpenseDto {
   @IsString() @IsNotEmpty() @Matches(DATE_RE) date!: string;
   @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
 }
@@ -127,7 +127,7 @@ export class CreateExpenseDto {
 export class UpdateExpenseDto {
   @IsOptional() @IsString() @Matches(DATE_RE) date?: string;
   @IsOptional() @IsString() @MaxLength(300) label?: string;
-  @IsOptional() @IsNumber() @Min(0.01) @Max(99999999.99) amount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount?: number;
   // null صراحةً = إزالة الفئة (يرجع «غير مصنّف»).
   @IsOptional() @IsUUID() categoryId?: string | null;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string | null;
@@ -146,11 +146,11 @@ export class UpdateExpenseCategoryDto {
 export class CreateBudgetDto {
   @IsString() @IsNotEmpty() @IsUUID() categoryId!: string;
   @IsString() @IsNotEmpty() @Matches(/^(20\d{2}|2100)-(0[1-9]|1[0-2])$/) month!: string;
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
 }
 
 export class UpdateBudgetDto {
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
 }
 
 export class CopyBudgetsDto {
@@ -162,7 +162,7 @@ export class CopyBudgetsDto {
 export class CreateRecurringRuleDto {
   @IsUUID() categoryId!: string;
   @IsString() @IsNotEmpty() @MaxLength(300) label!: string;
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
   // يوم الشهر للاستحقاق (1–31)؛ إن زاد عن أيام الشهر يستحق آخر يوم فيه.
   @IsInt() @Min(1) @Max(31) dayOfMonth!: number;
 }
@@ -170,7 +170,7 @@ export class CreateRecurringRuleDto {
 export class UpdateRecurringRuleDto {
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(300) label?: string;
-  @IsOptional() @IsNumber() @Min(0.01) @Max(99999999.99) amount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount?: number;
   @IsOptional() @IsInt() @Min(1) @Max(31) dayOfMonth?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -385,7 +385,13 @@ export class FinanceService {
         vendorName: v?.nameAr ?? s.vendorId,
         endsAt: paidUntilByVendor.has(s.vendorId) ? dayStr(paidUntilByVendor.get(s.vendorId)!) ?? s.endsAt : s.endsAt,
         status: s.status,
-        priceMonthly: plan ? Number(plan.priceMonthly) : null,
+        // Finance audit #32: forecast at the vendor's own last
+        // paid subscription amount when known, else plan price.
+        priceMonthly: (() => {
+          const mine = subPayRows.filter((p) => p.vendorId === s.vendorId && Number(p.amount) > 0)
+            .sort((a, b) => new Date(b.paidAt as any).getTime() - new Date(a.paidAt as any).getTime());
+          return mine.length ? Number(mine[0].amount) : (plan ? Number(plan.priceMonthly) : null);
+        })(),
         // عمولة-فقط: لا اشتراك مستحق — لا يُخترع له توقع بسعر الباقة.
         revenueModel: v?.revenueModel ?? null,
       });
@@ -1809,21 +1815,39 @@ export class FinanceService {
           .filter((o): o is Order => !!o);
         const soldItems = soldOrders.flatMap((o) => itemsByOrder.get(o.id) ?? []);
         const orderById = new Map(soldOrders.map((o) => [o.id, o]));
+        // Finance audit #32: allocate each order's paid product
+        // total in exact piastres (largest remainder) so byProduct
+        // sums to the order lines — no 50.01 vs 50.00 drift.
+        const itemsBySoldOrder = new Map<string, typeof soldItems>();
         for (const it of soldItems) {
-          const o = orderById.get(it.orderId);
-          const row = byProductMap.get(it.productId) ?? {
-            id: it.productId, name: it.nameSnapshot,
-            vendorName: o ? vendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
-            sold: 0, amount: 0,
-          };
-          row.sold += Number(it.quantity ?? 0);
-          // تدقيق 2026-12-10: مبلغ المنتج بعد توزيع خصم الطلب
-          // (كوبون) تناسبيًا — قبل كده كان بسعر قبل الخصم فيزيد
-          // عن المدفوع فعلًا. total/subtotal = نسبة ما دُفع.
+          const arr = itemsBySoldOrder.get(it.orderId) ?? [];
+          arr.push(it); itemsBySoldOrder.set(it.orderId, arr);
+        }
+        for (const [orderId, items] of itemsBySoldOrder) {
+          const o = orderById.get(orderId);
           const sub = Number(o?.subtotal ?? 0);
           const netFactor = sub > 0 ? Math.min(1, Number(o?.total ?? 0) / sub) : 1;
-          row.amount = round2(row.amount + Number(it.total ?? 0) * netFactor);
-          byProductMap.set(it.productId, row);
+          const targetPiastres = Math.round(items.reduce((sum, it) => sum + Number(it.total ?? 0), 0) * netFactor * 100);
+          const exact = items.map((it) => Number(it.total ?? 0) * netFactor * 100);
+          const floors = exact.map((x) => Math.floor(x));
+          let remainder = targetPiastres - floors.reduce((a, b) => a + b, 0);
+          const orderIdx = exact.map((x, i) => ({ i, frac: x - Math.floor(x) }))
+            .sort((a, b) => b.frac - a.frac);
+          const allocated = [...floors];
+          for (const { i } of orderIdx) {
+            if (remainder <= 0) break;
+            allocated[i] += 1; remainder--;
+          }
+          items.forEach((it, idx) => {
+            const row = byProductMap.get(it.productId) ?? {
+              id: it.productId, name: it.nameSnapshot,
+              vendorName: o ? vendorById.get(o.vendorId ?? '')?.nameAr ?? null : null,
+              sold: 0, amount: 0,
+            };
+            row.sold += Number(it.quantity ?? 0);
+            row.amount = round2(row.amount + allocated[idx] / 100);
+            byProductMap.set(it.productId, row);
+          });
         }
       }
     }
@@ -3309,7 +3333,9 @@ export class FinanceService {
       // OWNER-24: التاجر يرى صفًا فقط إذا كان تاجره معروفًا ومن أنشطته
       // — التفاصيل أولًا، ثم التاجر المحلول من المورد؛ بلا تاجر معروف
       // يُحجب الصف عنه (لا يمرّر كما كان يفعل الفلتر القديم).
-      if (scope.kind === 'vendor' && scope.vendorIds) {
+      // Finance audit #30: owner person-filter (kind 'all' +
+      // vendorIds) scopes approvals too, not only vendor scope.
+      if (scope.vendorIds) {
         const vId = (detailsOf(r)?.vendorId as string | undefined)
           || (r.resourceId ? vendorOfResource.get(r.resourceId) : undefined);
         if (!vId || !scope.vendorIds.includes(vId)) continue;

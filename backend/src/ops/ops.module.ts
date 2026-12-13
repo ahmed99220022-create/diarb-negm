@@ -206,18 +206,18 @@ export class CreateAdDto {
    *  trusted — the server re-prices from its own package store and
    *  rejects a mismatch (400). Kept in the DTO so older callers'
    *  payloads still validate; the value is checked, never used. */
-  @IsNumber() @Min(0) @Max(99999999.99) price!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) price!: number;
   /** Amount the customer paid while creating the ad (the app's single
    *  ad package is 200 EGP for 30 days — Ahmed 2026-12-09). Recorded
    *  with the payment time; the ad still stays hidden until the owner
    *  approves it. */
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) paidAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) paidAmount?: number;
   @IsOptional() @IsDateString() startsAt?: string;
   @IsOptional() @IsDateString() endsAt?: string;
   /** R35 F-Ads (D2-D5, D15): 'listing' = a market listing (free,
    *  item price in itemPrice); 'campaign' = a sponsored campaign. */
   @IsOptional() @IsIn(['campaign', 'listing']) kind?: 'campaign' | 'listing';
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) itemPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) itemPrice?: number;
   @IsOptional() @IsString() @MaxLength(5000) description?: string;
   @IsOptional() @IsString() @MaxLength(32) contactPhone?: string;
   @IsOptional() @IsInt() @Min(1) @Max(1000000) sizeSqm?: number;

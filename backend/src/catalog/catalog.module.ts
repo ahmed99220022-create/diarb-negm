@@ -177,7 +177,7 @@ export class VendorDto {
  *  «مدفوع» with no server row. */
 export class OwnerVendorDto extends VendorDto {
   @IsString() @MaxLength(128) ownerId!: string;
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) amountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   /** R65 — the per-vendor revenue model (see VendorTermsDto). */
   @IsOptional() @IsIn(REVENUE_MODELS) revenueModel?: string;
@@ -204,7 +204,7 @@ export class OwnerVendorDto extends VendorDto {
 export class VendorTermsDto {
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(128) planId?: string;
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) amountMonthly?: number;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   /** R65 — the per-vendor revenue model (Ahmed 2026-12-06): the
    *  owner chooses per vendor 'subscription' | 'commission' | 'both'.
@@ -235,7 +235,7 @@ export class VendorTermsDto {
  *  planId the frontend sends is only the category-tier default). */
 export class VendorApproveDto {
   @IsOptional() @IsString() @MaxLength(128) ownerId?: string;
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) amountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) amountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsString() @MaxLength(128) planId?: string;
   /** Fix round 15 (R-31a): the owner's publishing-section choice at
@@ -290,7 +290,7 @@ export class PaymentDetailsDto {
    *  زي ما هي. المالك (admin) مبيغيرهاش — قراءة بس (403 لو بعتها).
    *  العربون إجباري مع التقسيم (10–100000 جنيه). */
   @IsOptional() @IsString() @MaxLength(255) paymentMode?: string | null;
-  @IsOptional() @IsNumber() @Max(99999999.99) depositAmount?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) depositAmount?: number | null;
 }
 export class ProductDto {
   /** حد الاسم = حد عموده (255) — نفس حد استيراد Excel. */
@@ -307,7 +307,7 @@ export class ProductDto {
   /** السعر إجباري وأكبر من صفر (الخدمة تفرضه؛ R1-D001). */
   @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' })
   @Max(99999999.99) price!: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) oldPrice?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?: number | null;
   @IsOptional() @IsString() @MaxLength(32) unit?: string;
   /** مخزون الكمية المحدودة: عدد صحيح >= 0. عند quantityType='open'
    *  يُحفظ لكنه لا ينقص ولا يحجب الطلب. */
@@ -344,8 +344,8 @@ export class UpdateProductDto {
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
   // R4-D462 (train 19): same money caps as ProductDto (silent trap);
   // the > 0 / oldPrice > price service contract stays as it was.
-  @IsOptional() @IsNumber({}, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' }) @Max(99999999.99) price?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) oldPrice?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'سعر المنتج لازم يكون أكبر من صفر — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ.' }) @Max(99999999.99) price?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) oldPrice?: number | null;
   @IsOptional() @IsString() @MaxLength(32) unit?: string;
   @IsOptional() @IsInt() @Min(0) @Max(MAX_QUANTITY, { message: 'الكمية بالمخزون كبيرة أوي — الحد الأقصى 1000000، راجع الرقم.' }) stock?: number;
   @IsOptional() @IsIn(QUANTITY_TYPES) quantityType?: QuantityType;

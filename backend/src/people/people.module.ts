@@ -244,7 +244,7 @@ export class DeliveryCompanyCreateDto {
   @IsOptional() @IsString() @MaxLength(254) email?: string;
   @IsOptional() @IsString() @MaxLength(1000) address?: string;
   @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel!: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
 }
 /** Owner edits a delivery company: contact fields any time; terms
@@ -256,7 +256,7 @@ export class DeliveryCompanyUpdateDto {
   @IsOptional() @IsString() @MaxLength(254) email?: string | null;
   @IsOptional() @IsString() @MaxLength(1000) address?: string | null;
   @IsOptional() @IsString() @IsIn(['subscription', 'commission', 'both']) revenueModel?: 'subscription' | 'commission' | 'both';
-  @IsOptional() @IsNumber() @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) subscriptionAmountMonthly?: number;
   @IsOptional() @IsNumber() @Min(0) @Max(100) commissionPercent?: number;
   @IsOptional() @IsBoolean() isActive?: boolean;
 }
@@ -266,7 +266,7 @@ export class DeliveryCompanyUpdateDto {
  *  again is a 409. */
 export class DeliveryCompanyPaymentDto {
   @IsString() @IsIn(['subscription', 'commission']) kind!: 'subscription' | 'commission';
-  @IsNumber() @Min(0.01) @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
   @IsString() @IsIn(['cash', 'wallet', 'instapay', 'bank_transfer']) method!: string;
   @IsOptional() @IsString() @MaxLength(64) periodStart?: string;
   @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
@@ -296,7 +296,7 @@ export class CourierLocationDto {
 export class PlanDto {
   @IsString() @MaxLength(255) nameAr!: string;
   @IsOptional() @IsString() @MaxLength(128) categoryId?: string;
-  @IsNumber() @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) priceMonthly!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الباقة الشهري لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) priceMonthly!: number;
   @IsOptional() features?: Record<string, unknown>;
 }
 /** R4-D460: real all-optional DTO for PATCH plans/:id (was Partial<>).
@@ -320,7 +320,7 @@ export const SUBSCRIPTION_PAYMENT_METHODS = ['cash', 'wallet', 'instapay', 'bank
  *  transfer receipt number. Cash has no receipt number. */
 export class SubmitSubscriptionReceiptDto {
   @IsString() @MaxLength(255) method!: string;
-  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) amount!: number;
   @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
   /** دفع المستحقات (أحمد 2026-12-08): صورة الإيصال — بديل لرقم
    *  الإيصال (واحد من الاتنين يكفي لغير الكاش). رابط عام مرفوع عبر

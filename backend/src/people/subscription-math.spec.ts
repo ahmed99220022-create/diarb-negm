@@ -191,6 +191,12 @@ describe('shouldSuspendVendorDaily (R43: spec-aligned daily-job predicate)', () 
     expect(shouldSuspendVendorDaily({ ...day10, graceDays: 7, owedAmount: 0 })).toBe(false);
     expect(shouldSuspendVendorDaily({ ...day10, graceDays: 0, owedAmount: 300 })).toBe(true);
   });
+  it('finance audit #26: vendor starting Jan 20 is not suspended Jan 21 — grace runs from start', () => {
+    const jan = { ...base, owedMonths: 1, oldestUnpaidMonth: '2027-01', startsAt: '2027-01-20' };
+    expect(shouldSuspendVendorDaily({ ...jan, dayOfMonth: 21, today: '2027-01-21' })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...jan, dayOfMonth: 27, today: '2027-01-27' })).toBe(false);
+    expect(shouldSuspendVendorDaily({ ...jan, dayOfMonth: 28, today: '2027-01-28' })).toBe(true);
+  });
   it('a payment in the last 7 days buys a fresh week even with two months owed', () => {
     expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-08', lastPaidDay: '2026-12-05' })).toBe(false);
     expect(shouldSuspendVendorDaily({ ...base, owedMonths: 2, oldestUnpaidMonth: '2026-11', today: '2026-12-08', lastPaidDay: '2026-11-30' })).toBe(true);

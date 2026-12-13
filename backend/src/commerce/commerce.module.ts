@@ -952,7 +952,7 @@ export class CreateOpenRequestDto {
  *  عند الشراء (+ صورة إيصال المحل اختياريًا). المبلغ يظهر للعميل
  *  فورًا — مفيش مفاجأة عند التسليم. */
 export class RecordPurchaseDto {
-  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) amount!: number;
   @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
 }
 export class CreateBookingDto {
@@ -1014,7 +1014,7 @@ export class SubmitReceiptDto {
    *  this DTO is documentation, not the live validator). */
   @IsOptional() @IsString() @MaxLength(64) receiptNumber?: string;
   @IsOptional() @IsString() @MaxLength(200000) receiptPhotoUrl?: string;
-  @IsNumber() @Max(99999999.99) amount!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) amount!: number;
 }
 export class RejectReceiptDto {
   @IsOptional() @IsString() @MaxLength(2000) reason?: string;
@@ -1042,10 +1042,10 @@ export class CreateResourceDto {
    *  `dayPricePerUnit` (the name the availability endpoint returns), so
    *  the write path accepts it too. ONE price source: pricePerUnit IS the
    *  day rate; there is no second day-price column anywhere. */
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number;
   @IsOptional() @IsNumber() @Max(23) nightFromHour?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
   /** R35 — disabled slots, TWO shapes by resource type (see the
    *  BookableResource column): doctor hours as numbers 0–23 (D6),
    *  field hours as "HH:MM" strings (Fields D4). Declared here so
@@ -1097,10 +1097,10 @@ export class UpdateResourceDto {
   @IsOptional() @IsString() @MaxLength(255) nameAr?: string;
   @IsOptional() @IsNumber({}, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' })
   @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) pricePerUnit?: number;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number | null;
-  @IsOptional() @IsNumber() @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر المورد لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) dayPricePerUnit?: number | null;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'سعر الليل لا يمكن أن يكون سالبًا — اكتب سعرًا صحيحًا بالجنيه قبل الحفظ' }) @Max(99999999.99) nightPricePerUnit?: number | null;
   @IsOptional() @IsNumber() @Max(23) nightFromHour?: number | null;
-  @IsOptional() @IsNumber() @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0, { message: 'مبلغ العربون لا يمكن أن يكون سالبًا — اكتب مبلغًا صحيحًا صفرًا أو أكثر' }) @Max(99999999.99) depositAmount?: number;
   @IsOptional() @IsArray() @ArrayMaxSize(48) disabledSlots?: Array<string | number> | null;
   @IsOptional() @IsString() @MaxLength(2000) depositRefundPolicy?: string;
   @IsOptional() workingHours?: { from: string; to: string; slotMinutes: number };
@@ -1165,16 +1165,16 @@ export class PartialOfferItemDto {
  *  thursdayPremiumPercent defaults to 20 and must stay > 0 — Thursday
  *  costs more than any other day, every week. */
 export class HallPricingDto {
-  @IsNumber() @Max(99999999.99) dayPrice!: number;
-  @IsNumber() @Max(99999999.99) nightPrice!: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) winterDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) winterNightPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) springDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) springNightPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) summerDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) summerNightPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) autumnDayPrice?: number;
-  @IsOptional() @IsNumber() @Max(99999999.99) autumnNightPrice?: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) dayPrice!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) nightPrice!: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) winterDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) winterNightPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) springDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) springNightPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) summerDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) summerNightPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) autumnDayPrice?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Max(99999999.99) autumnNightPrice?: number;
   @IsOptional() @IsNumber() @Max(1000) thursdayPremiumPercent?: number;
 }
 /** Viewing/inspection hours (note 23) — set by the ACTIVITY OWNER.

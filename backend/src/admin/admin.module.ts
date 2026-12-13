@@ -133,7 +133,7 @@ export class UpdateDeliveryFeeDto {
 export class DeliveryFeeMatrixDto {
   @IsIn(DELIVERY_ZONE_IDS) originZoneId!: string;
   @IsIn(DELIVERY_ZONE_IDS) destinationZoneId!: string;
-  @IsNumber() @Min(0) @Max(99999999.99) fee!: number;
+  @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) @Max(99999999.99) fee!: number;
 }
 export class ConfigDto {
   @IsString() @MaxLength(128) key!: string;
