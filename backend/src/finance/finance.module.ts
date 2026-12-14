@@ -3392,12 +3392,7 @@ export class FinanceService {
     const scope = opts.scope ?? await this.resolveScope(user);
     const range = this.parseRange({ from: opts.from, to: opts.to });
     const between = this.between(range.start, range.end);
-    const where: Record<string, unknown> = {};
-    if (between) where.createdAt = Between(between.start, between.end);
-    if (opts.actorId) {
-      if (!UUID_RE.test(opts.actorId)) return [];
-      where.actorId = opts.actorId;
-    }
+    if (opts.actorId && !UUID_RE.test(opts.actorId)) return [];
     // F32 (search-export): the old hard `take: 500` cut the approvals
     // list with no way to page. `limit` (default 500, clamped
     // [1, 1000]) + `offset`; array shape unchanged. The finance-report
@@ -3406,9 +3401,23 @@ export class FinanceService {
     if (!Number.isFinite(limit)) limit = 500;
     limit = Math.min(1000, Math.max(1, limit));
     const offset = clampOffset(opts.offset); // R4-D463
-    const rows = await this.audit.find({
-      where, order: { createdAt: 'DESC' }, take: limit, skip: offset,
-    });
+    // Phase4 final-gate fix: the approval/staff filter MUST run in the
+    // query, before limit/offset — filtering in JS after paging meant
+    // any newer non-approval audit rows (e.g. money2's cost.created)
+    // filled the page and approvals vanished from it entirely.
+    const qb = this.audit.createQueryBuilder('a')
+      .leftJoin('users', 'actor', 'actor.id::text = a."actorId"')
+      .where('(a.action ~ :approvalRe OR actor."customRoleId" IS NOT NULL)',
+        { approvalRe: APPROVAL_ACTION_RE.source })
+      .orderBy('a.createdAt', 'DESC')
+      .take(limit)
+      .skip(offset);
+    if (between) {
+      qb.andWhere('a."createdAt" BETWEEN :rangeStart AND :rangeEnd',
+        { rangeStart: between.start, rangeEnd: between.end });
+    }
+    if (opts.actorId) qb.andWhere('a."actorId" = :actorId', { actorId: opts.actorId });
+    const rows = await qb.getMany();
     const actorIds = [...new Set(rows.map((r) => r.actorId).filter((x): x is string => !!x))];
     const actors = actorIds.length
       ? await this.users.find({ where: actorIds.map((id) => ({ id })) })
@@ -3498,6 +3507,7 @@ export class FinanceService {
       for (const rf of await this.refunds.findBy({ id: In(refundIds) })) if (rf.vendorId) vendorOfResource.set(rf.id, rf.vendorId);
     }
     const out: {
+      id: string;
       action: string; actorName: string | null; actorRole: string | null;
       time: string; resourceName: string | null; details: Record<string, unknown>;
     }[] = [];
@@ -3525,6 +3535,9 @@ export class FinanceService {
       const det = detailsOf(r);
       const storedActor = (r.actorName ?? '').trim();
       out.push({
+        // Stable row id so paged clients can dedupe across pages
+        // (search-export paging contract); additive, shape otherwise same.
+        id: r.id,
         action: r.action,
         actorName: storedActor ? storedActor : (actor?.fullName ?? null),
         actorRole: actor
