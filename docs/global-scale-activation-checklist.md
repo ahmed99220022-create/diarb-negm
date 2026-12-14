@@ -36,7 +36,16 @@ rollback ready before every production change.
       reaches a tab on B; rate limit counted once; scheduler
       runs on exactly one replica (kill the leader, watch
       takeover); push queue drains, DLQ visible; Redis kill ⇒
-      app degrades, does not die.
+      app degrades, does not die. Queue specifically: kill a
+      worker mid-handler and watch the visibility sweeper
+      redeliver (≤5 min); Redis ≥6.2 for BLMOVE (older falls
+      back to BRPOPLPUSH); alert on `:claimed`/`:processing`/
+      `:dlq` list lengths, not just pending.
+- [ ] Per-process limiters (auth login/inbox/flood, import,
+      ad-bump, uploads, backup) multiply by replica count —
+      move to Redis/DB or accept the multiplied caps explicitly
+      before >1 production replica (see global-scale-ready.md
+      stateless audit).
 - [ ] Load stages 1k → 10k on staging; gates in `load/README.md`.
 
 ## 2. CDN / edge

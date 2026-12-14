@@ -17,10 +17,18 @@
 // instance healthy right now", not billing/history questions.
 import { randomUUID } from 'crypto';
 
-export const SLOW_REQUEST_MS = Math.max(
-  100,
-  Number(process.env.SLOW_REQUEST_MS ?? 2000) || 2000,
-);
+/** Bounded parse: Infinity/huge used to disable slow-request
+ *  logging silently; NaN/negative fell through inconsistently.
+ *  Valid range 100ms..60s, anything else = the 2000ms default.
+ *  No external exporter exists (no OTEL/Sentry/metrics flag):
+ *  counters are per-instance and reset on restart by design. */
+export function parseSlowRequestMs(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 2000;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 100 || n > 60_000) return 2000;
+  return Math.floor(n);
+}
+export const SLOW_REQUEST_MS = parseSlowRequestMs(process.env.SLOW_REQUEST_MS);
 
 const startedAt = Date.now();
 const counters = {

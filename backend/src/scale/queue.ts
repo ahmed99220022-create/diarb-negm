@@ -6,6 +6,12 @@
 // list and a worker loop in this process consumes them — the
 // same code path a separate worker deployment will run later;
 // enqueue returns as soon as the job is durably listed.
+// Phase3 Team C: the Redis path is a RELIABLE queue (claim via
+// BLMOVE into a processing list, ack after the handler settles,
+// visibility-timeout sweep requeues claims orphaned by a crashed
+// worker) with an atomic shed-load cap — the previous destructive
+// BRPOP lost any job whose worker died after the pop, and the
+// list itself was unbounded.
 //
 // NEVER queue activation codes / OTP: the payload would sit in
 // Redis and the user is waiting on it. Email jobs are for
@@ -58,20 +64,29 @@ export class InProcessQueue implements JobQueue {
   }
   async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
     const key = opts?.idempotencyKey;
-    // Shed-load check BEFORE consuming the dedupe key: a rejected
-    // enqueue must stay retryable, not deduped into oblivion.
-    if (this.pending.length >= this.maxPending) {
-      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
-    }
+    // Dedupe hit first: it adds no work, so a full queue must not
+    // reject (and thereby retry-amplify) an already-accepted job.
+    // A NEW key is only consumed after the shed-load check below,
+    // so a rejected enqueue stays retryable, not deduped away.
     if (key) {
       const seenAt = this.seenKeys.get(key);
       if (seenAt && Date.now() - seenAt < this.dedupeWindowMs) {
         return { id: `dedupe:${key}`, deduped: true };
       }
+    }
+    if (this.pending.length >= this.maxPending) {
+      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
+    }
+    if (key) {
       this.seenKeys.set(key, Date.now());
       if (this.seenKeys.size > 50000) {
         const cutoff = Date.now() - this.dedupeWindowMs;
         for (const [k, t] of this.seenKeys) if (t < cutoff) this.seenKeys.delete(k);
+        // Still over cap (all keys inside the window): evict oldest
+        // — the map itself must stay bounded under a key flood.
+        while (this.seenKeys.size > 50000) {
+          this.seenKeys.delete(this.seenKeys.keys().next().value as string);
+        }
       }
     }
     const job: Job = {
@@ -130,10 +145,49 @@ export class InProcessQueue implements JobQueue {
   close(): void { /* timers are unref'd; nothing to release */ }
 }
 
-/** Redis-list queue. One BRPOP worker loop per process; retries
- *  requeue with attempt count, then LPUSH to the DLQ list.
- *  Delivery is at-least-once — handlers MUST be idempotent
- *  (push send is: same tag replaces on device). */
+/** Redis-list reliable queue (Phase3 Team C).
+ *
+ *  Lists (all under listKey):
+ *    <listKey>             pending jobs (LPUSH in, claim from RIGHT)
+ *    <listKey>:processing  raw job between BLMOVE claim and wrap
+ *    <listKey>:claimed     {job, claimedAt, owner} while handler runs
+ *    <listKey>:dlq         dead letters (capped in memory too)
+ *
+ *  Claim = BLMOVE pending->processing (BRPOPLPUSH fallback for
+ *  Redis < 6.2), then LPUSH the claimed wrapper, then LREM the raw
+ *  processing entry. Crash windows: before wrap = raw entry the
+ *  sweeper requeues after it persists across sweeps; after wrap =
+ *  claimed entry the sweeper requeues once claimedAt is older than
+ *  the visibility timeout (default 5 min, far above the 10s push
+ *  send bound + retry backoff). Ack = LREM the wrapper after the
+ *  handler settles (success, requeue-for-retry, or DLQ). Delivery
+ *  is at-least-once — handlers MUST be idempotent (push send is:
+ *  same tag replaces on device). Enqueue is one Lua script:
+ *  dedupe-claim + shed-load cap + LPUSH atomically, so N replicas
+ *  cannot race past the cap or double-accept an idempotency key. */
+export interface RedisQueueOptions {
+  maxPending?: number;
+  visibilityTimeoutMs?: number;
+  sweepIntervalMs?: number;
+  instanceId?: string;
+}
+
+const ENQUEUE_LUA = `
+-- dn-queue-enqueue
+if KEYS[2] ~= '' and redis.call('EXISTS', KEYS[2]) == 1 then return 0 end
+if redis.call('LLEN', KEYS[1]) >= tonumber(ARGV[1]) then return -1 end
+if KEYS[2] ~= '' then redis.call('SET', KEYS[2], ARGV[3], 'PX', 600000) end
+redis.call('LPUSH', KEYS[1], ARGV[2])
+return 1`;
+
+const REQUEUE_CLAIMED_LUA = `
+-- dn-queue-requeue
+if redis.call('LREM', KEYS[1], 1, ARGV[1]) == 1 then
+  redis.call('LPUSH', KEYS[2], ARGV[2])
+  return 1
+end
+return 0`;
+
 export class RedisQueue implements JobQueue {
   private handlers = new Map<string, JobHandler>();
   private dead: Array<{ job: Job; error: string }> = [];
@@ -142,18 +196,35 @@ export class RedisQueue implements JobQueue {
   private stopped = false;
   private seq = 0;
   private inflight = 0;
+  private readonly maxPending: number;
+  private readonly visibilityTimeoutMs: number;
+  private readonly sweepIntervalMs: number;
+  private readonly instanceId: string;
+  private sweepTimer: NodeJS.Timeout | null = null;
+  private useLegacyClaim = false;
+  /** Raw processing entries seen by THIS sweeper, first-seen ms. */
+  private processingSeen = new Map<string, number>();
   constructor(
     redisUrl: string,
     private listKey = 'dn:queue:jobs',
     private concurrency = 8,
+    opts: RedisQueueOptions = {},
   ) {
     this.producer = new RedisRespClient({ url: redisUrl });
-    // BRPOP blocks server-side; client timeout must exceed it.
+    // BLMOVE blocks server-side; client timeout must exceed it.
     this.worker = new RedisRespClient({ url: redisUrl, commandTimeoutMs: 15000 });
+    this.maxPending = opts.maxPending ?? 10000;
+    this.visibilityTimeoutMs = opts.visibilityTimeoutMs ?? 5 * 60_000;
+    this.sweepIntervalMs = opts.sweepIntervalMs ?? 60_000;
+    this.instanceId = opts.instanceId
+      ?? `q-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   }
+  private get processingKey(): string { return `${this.listKey}:processing`; }
+  private get claimedKey(): string { return `${this.listKey}:claimed`; }
   register<T>(type: string, handler: JobHandler<T>): void {
     this.handlers.set(type, handler as JobHandler);
     void this.loop();
+    this.startSweeper();
   }
   async enqueue<T>(type: string, payload: T, opts?: { idempotencyKey?: string }) {
     const job: Job = {
@@ -161,22 +232,15 @@ export class RedisQueue implements JobQueue {
       type, payload, idempotencyKey: opts?.idempotencyKey,
       attempts: 0, enqueuedAt: Date.now(),
     };
-    if (opts?.idempotencyKey) {
-      const fresh = await this.producer.command(
-        'SET', `dn:queue:dedupe:${opts.idempotencyKey}`, job.id, 'PX', 600000, 'NX');
-      if (fresh === null) return { id: `dedupe:${opts.idempotencyKey}`, deduped: true };
+    const dedupeKey = opts?.idempotencyKey ? `dn:queue:dedupe:${opts.idempotencyKey}` : '';
+    const res = await this.producer.command(
+      'EVAL', ENQUEUE_LUA, 2, this.listKey, dedupeKey,
+      this.maxPending, JSON.stringify(job), job.id);
+    if (res === 0) return { id: `dedupe:${opts?.idempotencyKey}`, deduped: true };
+    if (res === -1) {
+      throw new Error(`queue full (${this.maxPending} pending) — shed load, do not buffer unboundedly`);
     }
-    try {
-      await this.producer.command('LPUSH', this.listKey, JSON.stringify(job));
-    } catch (e) {
-      // Release the dedupe claim or the caller's retry is deduped
-      // away and the job is silently lost for the whole window.
-      if (opts?.idempotencyKey) {
-        await this.producer.command('DEL', `dn:queue:dedupe:${opts.idempotencyKey}`)
-          .catch(() => undefined);
-      }
-      throw e;
-    }
+    if (res !== 1) throw new Error('queue enqueue: malformed Redis reply');
     return { id: job.id, deduped: false };
   }
   private loopStarted = false;
@@ -190,32 +254,127 @@ export class RedisQueue implements JobQueue {
       }
       let raw: unknown;
       try {
-        raw = await this.worker.command('BRPOP', this.listKey, 5);
-      } catch {
+        raw = this.useLegacyClaim
+          ? await this.worker.command('BRPOPLPUSH', this.listKey, this.processingKey, 5)
+          : await this.worker.command(
+            'BLMOVE', this.listKey, this.processingKey, 'RIGHT', 'LEFT', 5);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!this.useLegacyClaim && /unknown command|wrong number of arguments/i.test(msg)) {
+          this.useLegacyClaim = true; // Redis < 6.2: BRPOPLPUSH equivalent
+          continue;
+        }
         await new Promise((r) => setTimeout(r, 1000)); // Redis down: back off, jobs wait in the list
         continue;
       }
-      if (!Array.isArray(raw) || typeof raw[1] !== 'string') continue;
-      let job: Job;
-      try { job = JSON.parse(raw[1]) as Job; } catch {
-        // Poison frame: dead-letter it (named), never drop silently
-        // and never let it spin the loop.
-        console.error('[queue] malformed job frame dead-lettered');
-        this.pushDead(
-          { id: 'malformed', type: 'unknown', payload: null, attempts: MAX_ATTEMPTS, enqueuedAt: Date.now() },
-          arabicDiagnosticError('مهمة غير مقروءة'));
-        await this.producer.command('LPUSH', `${this.listKey}:dlq`, raw[1]).catch(() => undefined);
+      if (typeof raw !== 'string') {
+        // Timeout tick: nothing claimed. The 10ms floor stops a
+        // misbehaving endpoint that answers null instantly from
+        // spinning this loop at 100% CPU.
+        await new Promise((r) => setTimeout(r, 10));
         continue;
       }
       this.inflight++;
-      void this.run(job).finally(() => { this.inflight--; });
+      void this.claimAndRun(raw).finally(() => { this.inflight--; });
     }
+  }
+  /** Wrap the claimed raw job, drop the raw processing entry, run
+   *  the handler, ack. Every failure path leaves the job in a
+   *  list the sweeper can recover — never only in this process. */
+  private async claimAndRun(raw: string): Promise<void> {
+    const wrapper = JSON.stringify({
+      job: raw, claimedAt: Date.now(), owner: this.instanceId,
+    });
+    try {
+      await this.producer.command('LPUSH', this.claimedKey, wrapper);
+      await this.producer.command('LREM', this.processingKey, 1, raw);
+    } catch (e) {
+      // Redis died mid-claim: the raw entry (and possibly the
+      // wrapper) stays listed; the sweeper requeues it. Do NOT run
+      // the handler unclaimed — a second delivery is fine, a lost
+      // ack trail is not.
+      console.error('[queue] claim wrap failed, job left for sweeper:',
+        e instanceof Error ? e.message : String(e));
+      return;
+    }
+    let job: Job;
+    try { job = JSON.parse(raw) as Job; } catch {
+      console.error('[queue] malformed job frame dead-lettered');
+      this.pushDead(
+        { id: 'malformed', type: 'unknown', payload: null, attempts: MAX_ATTEMPTS, enqueuedAt: Date.now() },
+        arabicDiagnosticError('مهمة غير مقروءة'));
+      await this.producer.command('LPUSH', `${this.listKey}:dlq`, raw).catch(() => undefined);
+      await this.ack(wrapper);
+      return;
+    }
+    // Ack only when the outcome is persisted (success / retry
+    // requeued / DLQ listed). Otherwise leave the wrapper claimed:
+    // the visibility sweeper redelivers instead of the job living
+    // only in this process's memory.
+    if (await this.run(job)) await this.ack(wrapper);
+  }
+  private async ack(wrapper: string): Promise<void> {
+    // Ack failure = visibility sweep redelivers later (at-least-once).
+    await this.producer.command('LREM', this.claimedKey, 1, wrapper)
+      .catch(() => undefined);
+  }
+  private startSweeper(): void {
+    if (this.sweepTimer || this.sweepIntervalMs <= 0) return;
+    const tick = () => { void this.sweepOnce().catch(() => undefined); };
+    tick();
+    this.sweepTimer = setInterval(tick, this.sweepIntervalMs);
+    this.sweepTimer.unref?.();
+  }
+  /** Requeue orphaned claims. Public for tests/ops. */
+  async sweepOnce(now = Date.now()): Promise<{ claimed: number; processing: number }> {
+    let claimed = 0;
+    let processing = 0;
+    const wrappers = await this.producer.command('LRANGE', this.claimedKey, 0, 999);
+    if (Array.isArray(wrappers)) {
+      for (const w of wrappers) {
+        if (typeof w !== 'string') continue;
+        let parsed: { job?: unknown; claimedAt?: unknown };
+        try { parsed = JSON.parse(w); } catch { continue; }
+        if (typeof parsed.job !== 'string' || typeof parsed.claimedAt !== 'number') continue;
+        if (now - parsed.claimedAt < this.visibilityTimeoutMs) continue;
+        const moved = await this.producer.command(
+          'EVAL', REQUEUE_CLAIMED_LUA, 2, this.claimedKey, this.listKey, w, parsed.job);
+        if (moved === 1) claimed++;
+      }
+    }
+    // Raw processing entries are normally wrapped within ms. One
+    // that persists across sweeps (first-seen older than half the
+    // visibility window) belongs to a worker that died mid-claim.
+    const raws = await this.producer.command('LRANGE', this.processingKey, 0, 999);
+    const present = new Set<string>();
+    if (Array.isArray(raws)) {
+      for (const raw of raws) {
+        if (typeof raw !== 'string') continue;
+        present.add(raw);
+        const firstSeen = this.processingSeen.get(raw);
+        if (firstSeen === undefined) {
+          this.processingSeen.set(raw, now);
+        } else if (now - firstSeen >= this.visibilityTimeoutMs / 2) {
+          const moved = await this.producer.command(
+            'EVAL', REQUEUE_CLAIMED_LUA, 2, this.processingKey, this.listKey, raw, raw);
+          if (moved === 1) { processing++; this.processingSeen.delete(raw); }
+        }
+      }
+    }
+    for (const raw of [...this.processingSeen.keys()]) {
+      if (!present.has(raw)) this.processingSeen.delete(raw);
+    }
+    if (claimed || processing) {
+      console.error(`[queue] sweeper requeued ${claimed} claimed + ${processing} processing orphan(s)`);
+    }
+    return { claimed, processing };
   }
   private pushDead(job: Job, error: string): void {
     this.dead.push({ job, error });
     if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
-  private async run(job: Job): Promise<void> {
+  /** True when the outcome is persisted and the claim may ack. */
+  private async run(job: Job): Promise<boolean> {
     const handler = this.handlers.get(job.type);
     try {
       // Count the attempt BEFORE the handler check: a job whose type
@@ -224,36 +383,53 @@ export class RedisQueue implements JobQueue {
       job.attempts++;
       if (!handler) throw new Error(`no handler for ${job.type}`);
       await handler(job);
+      return true;
     } catch (e) {
       if (job.attempts < MAX_ATTEMPTS) {
         await new Promise((r) => setTimeout(r, 1000 * 2 ** (job.attempts - 1)));
         try {
           await this.producer.command('LPUSH', this.listKey, JSON.stringify(job));
+          return true;
         } catch (requeueErr) {
-          // Redis died mid-retry: keep a named in-memory dead letter
-          // instead of silently losing the job.
-          console.error(`[queue] job ${job.type} requeue failed, dead-lettered in memory:`,
+          console.error(`[queue] job ${job.type} requeue failed, claim left for sweeper:`,
             requeueErr instanceof Error ? requeueErr.message : String(requeueErr));
-          this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
+          return false;
         }
       } else {
         console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
-        try { await this.producer.command('LPUSH', `${this.listKey}:dlq`, JSON.stringify(job)); } catch { /* in-memory copy kept */ }
+        try {
+          await this.producer.command('LPUSH', `${this.listKey}:dlq`, JSON.stringify(job));
+          return true;
+        } catch { return false; /* claim left for sweeper; in-memory copy kept */ }
       }
     }
   }
-  async drain(): Promise<void> {
-    // Redis mode: drain = list empty (best-effort, for tests/ops).
-    for (let i = 0; i < 100; i++) {
-      const len = await this.producer.command('LLEN', this.listKey).catch(() => 0);
-      if (len === 0 && this.inflight === 0) return;
+  async drain(timeoutMs = 30_000): Promise<void> {
+    // Redis mode: drain = pending+processing+claimed empty and no
+    // handler in flight. Honest on timeout (throws) instead of the
+    // old silent return after ~10s with jobs still listed.
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const lens = await Promise.all([
+        this.producer.command('LLEN', this.listKey).catch(() => -1),
+        this.producer.command('LLEN', this.processingKey).catch(() => -1),
+        this.producer.command('LLEN', this.claimedKey).catch(() => -1),
+      ]);
+      if (lens.every((n) => n === 0) && this.inflight === 0) return;
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `queue drain timed out after ${timeoutMs}ms `
+          + `(pending=${lens[0]} processing=${lens[1]} claimed=${lens[2]} inflight=${this.inflight})`);
+      }
       await new Promise((r) => setTimeout(r, 100));
     }
   }
   deadLetters() { return [...this.dead]; }
   close(): void {
     this.stopped = true;
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    this.sweepTimer = null;
     this.worker.close();
     this.producer.close();
   }
@@ -266,7 +442,9 @@ export function sharedQueue(): JobQueue | null {
   const cfg = resolveScaleConfig();
   if (!cfg.queueEnabled) return null;
   shared = cfg.redisEnabled && cfg.redisUrl
-    ? new RedisQueue(cfg.redisUrl, 'dn:queue:jobs', cfg.queueConcurrency)
-    : new InProcessQueue(cfg.queueConcurrency);
+    ? new RedisQueue(cfg.redisUrl, 'dn:queue:jobs', cfg.queueConcurrency, {
+      maxPending: cfg.queueMaxPending, instanceId: cfg.instanceId,
+    })
+    : new InProcessQueue(cfg.queueConcurrency, cfg.queueMaxPending);
   return shared;
 }

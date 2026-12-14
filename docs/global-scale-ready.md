@@ -15,7 +15,7 @@ provisioning + flipping flags (see
 | Cache-aside + single-flight | `scale/cache.ts` (`sharedCache()`) | `SCALE_CACHE_ENABLED` | bounded in-process LRU+TTL |
 | Distributed rate limit | `scale/rate-limit-store.ts`, wired in `main.ts` | `SCALE_RATE_LIMIT_REDIS` | existing in-process middleware |
 | SSE fan-out bus | `scale/pubsub.ts`, wired in `RealtimeService` | `SCALE_SSE_REDIS` | local streams only |
-| Job queue (push; email-ready) | `scale/queue.ts`, wired in `PushService.sendToUser` | `SCALE_QUEUE_ENABLED` | direct awaited sends; in-process queue if no Redis |
+| Job queue (push; email-ready) | `scale/queue.ts`, wired in `PushService.sendToUser` | `SCALE_QUEUE_ENABLED` (+`SCALE_QUEUE_MAX_PENDING`) | direct awaited sends; in-process queue if no Redis |
 | PgBouncer-ready pool | `scale/scale-config.ts` `resolveDbPoolConfig`, wired in `app.module.ts` | `DB_POOL_MODE=transaction`, `DB_POOL_MAX`, `DB_POOL_CEILING`/`DB_REPLICAS` | session defaults = candidate values |
 | Scheduler leader lock on direct conn | `scale/leader-lock.ts`, wired in scheduler | `SCHEDULER_LOCK_DATABASE_URL` | pooled advisory lock (existing) |
 | CDN cache headers | `http-cache.ts` (`s-maxage`, `CDN-Cache-Control`, `Surrogate-Control`) | `SCALE_CDN_ENABLED` (+ `SCALE_CDN_S_MAXAGE_SEC`, `SCALE_CDN_SWR_SEC`) | today's headers exactly |
@@ -44,6 +44,49 @@ allowed alternative — narrow + cap:
   aggregation remains a future, separately-audited project —
   do it only with a byte-identical differential test against
   `buildSubscriptionSummary` on production-shaped data.
+
+### Queue reliability (Phase3 Team C, candidate 8b01643)
+
+The Redis queue is a reliable queue, not a destructive pop:
+claim = `BLMOVE` pending→`:processing` (`BRPOPLPUSH` fallback on
+Redis < 6.2), a `:claimed` wrapper `{job, claimedAt, owner}` is
+listed before the handler runs, ack removes it after the outcome
+is persisted (success / retry requeue / DLQ). A sweeper (60s)
+requeues claimed wrappers older than the 5-minute visibility
+timeout and raw processing entries that persist across sweeps —
+a worker crash no longer loses the job. Enqueue is one Lua
+script (dedupe + shed-load cap `SCALE_QUEUE_MAX_PENDING`,
+default 10000 + LPUSH) so replicas cannot race past the cap.
+Delivery stays at-least-once; handlers must be idempotent.
+Monitor list lengths: pending = lag, claimed/processing growth
+= crashing workers, `:dlq` = poison/exhausted jobs.
+`drain()` throws on timeout instead of silently returning.
+
+### Stateless audit (Phase3 Team C) — what is per-process today
+
+DB-backed (replica-safe): auth sessions, all business state,
+scheduler/boot leader election (pg advisory locks, fail-closed
+for exclusive tasks), push subscriptions.
+Per-process by design, bounded: SSE streams (fan-out via
+`SCALE_SSE_REDIS`; events during a Redis outage are lost, tabs
+revalidate/poll), public-response cache in `http-cache.ts`
+(mutation clears only the local replica; other replicas serve
+≤30–60s stale public lists), observability counters (reset on
+restart, owner-visible via hosting panel; **no external
+metrics/trace exporter or flag exists yet** — that is activation
+work, not a hidden switch), in-process queue/cache/rate-limit
+fallbacks when their flags are off.
+Per-process limiters that MULTIPLY by replica count until moved
+to Redis/DB (known blockers for >1 replica, not yet wired):
+auth login-failure + inbox-code-send maps, auth flood
+middleware in `main.ts`, catalog import / ops ad-bump / uploads
+/ backup rate maps, email-code lock map. The global flood cap
+is the only limiter with a Redis mode (`SCALE_RATE_LIMIT_REDIS`).
+`SCALE_CACHE_ENABLED` remains a tested seam with **no production
+caller**; enabling it now logs a boot warning saying so.
+Production boot refuses `SCALE_REDIS_ENABLED=true` with a
+missing/invalid `REDIS_URL` or plaintext `redis://` to a remote
+host (AUTH + payloads in cleartext); flags off = no requirement.
 
 ### Queue contract change (queue mode only)
 
@@ -96,7 +139,7 @@ trigger, under separate approval, per the activation checklist.
 | Global rate limit | 1200/min/IP, 600/min/IP+user; env-raisable only to hard ceilings 12000/6000, prod refuses above-ceiling | `SCALE_RATE_LIMIT_REDIS` shared counting across replicas (same sanitised limits) | >1 replica (per-replica budgets would multiply); CGNAT crowd metrics |
 | Cache | in-process bounded LRU (5000 entries) + single-flight seam; **not yet wired to a caller** — seam only | `SCALE_CACHE_ENABLED` Redis cache-aside | measured hot-read DB load; wire caller-by-caller with invalidation proof |
 | SSE realtime | local streams only | `SCALE_SSE_REDIS` fan-out bus (origin-echo dropped) | >1 replica; reconnect-storm stage gate |
-| Push queue | direct awaited sends | `SCALE_QUEUE_ENABLED` (concurrency 8 default, `SCALE_QUEUE_CONCURRENCY` 1-128, 3 attempts, DLQ, 10k pending shed) | push fan-out latency; queue depth-as-time alert. OTP/activation never queued |
+| Push queue | direct awaited sends | `SCALE_QUEUE_ENABLED` (concurrency 8 default, `SCALE_QUEUE_CONCURRENCY` 1-128, 3 attempts, DLQ, `SCALE_QUEUE_MAX_PENDING` shed cap (10k default, both modes), reliable claim/ack + visibility sweep) | push fan-out latency; queue depth-as-time alert. OTP/activation never queued |
 | CDN headers | today's headers exactly; private = `private, no-cache`/`no-store` | `SCALE_CDN_ENABLED`, `SCALE_CDN_S_MAXAGE_SEC` (60), `SCALE_CDN_SWR_SEC` (300) | CDN provisioned + cache-poisoning proof (two users, Vary honoured) |
 | Vendor summary | narrow selects + scoped plan/price-history loads, linear wallet grouping (always on, money-identical) | SQL aggregation only as separately-audited project with differential test | summary p95 / row counts at stage gate |
 | Pagination | subscribers page cap 500 (totals full-set), ledger 1000/page + metadata headers/`?meta=1` | UI paging for subscribers when row count grows (no-param full list is the known ceiling) | owner-panel payload / subscriber count |

@@ -10,6 +10,9 @@ with generators on separate machines.
 ## Run (staging only)
 
 ```bash
+# 0. Zero-dependency smoke (no k6 install; gate, not capacity):
+BASE_URL=http://localhost:3001 node load/smoke.mjs
+
 # 1. Bring up the staging-shaped stack
 cp infra/compose/.env.example infra/compose/.env   # fill locally
 docker compose -f infra/compose/docker-compose.staging.yml up --build

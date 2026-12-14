@@ -81,7 +81,14 @@ export class RedisEventBus implements EventBus {
         try {
           const event = JSON.parse(message) as BusEvent;
           if (!event || event.origin === this.instanceId) return;
-          if (typeof event.userId !== 'string' || typeof event.kind !== 'string') return;
+          // Bounded shape: anyone able to PUBLISH to the channel
+          // (shared Redis, other app) must not inject unbounded
+          // strings into SSE frames / stream-close reasons.
+          if (typeof event.userId !== 'string' || !event.userId || event.userId.length > 128) return;
+          if (typeof event.kind !== 'string' || !event.kind || event.kind.length > 64) return;
+          if (event.tag !== undefined && event.tag !== null
+            && (typeof event.tag !== 'string' || event.tag.length > 256)) return;
+          if (typeof event.at !== 'number' || !Number.isFinite(event.at)) return;
           handler(event);
         } catch { /* malformed frame: drop */ }
       });

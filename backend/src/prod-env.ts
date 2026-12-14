@@ -184,6 +184,30 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     }
   }
 
+  // Scale flags (Phase3 Team C): flags OFF = no requirement (the
+  // shipped default). But an operator who flips SCALE_REDIS_ENABLED
+  // in production must get a real, encrypted Redis: plaintext
+  // redis:// to a remote host sends the AUTH password and every
+  // queued push payload / SSE event in cleartext, and a missing/
+  // invalid URL would silently degrade to per-replica behaviour
+  // while the operator believes replicas share state.
+  if (['true', '1', 'yes', 'on'].includes(norm(env.SCALE_REDIS_ENABLED))) {
+    const raw = (env.REDIS_URL ?? '').trim();
+    let ok = false;
+    let remotePlaintext = false;
+    try {
+      const u = new URL(raw);
+      const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+      ok = (u.protocol === 'redis:' || u.protocol === 'rediss:') && !!u.hostname;
+      remotePlaintext = ok && u.protocol === 'redis:' && !loopback;
+    } catch { ok = false; }
+    if (!ok) {
+      problems.push('SCALE_REDIS_ENABLED=true requires a valid REDIS_URL (redis:// or rediss://) in production');
+    } else if (remotePlaintext) {
+      problems.push('REDIS_URL must use rediss:// (TLS) for a remote Redis in production — plaintext sends AUTH and payloads in cleartext');
+    }
+  }
+
   if (problems.length) {
     throw new Error(
       'Refusing to boot in production with missing/unsafe config:\n - ' +
