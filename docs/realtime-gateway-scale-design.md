@@ -16,7 +16,7 @@ test plan. Nothing here is a capacity claim.
 | Payload | Signal only `{kind, tag, at}` (<120 B), no title/body/PII; client refetches authorised data | `RealtimeService.emit`, `realtime.spec.ts` |
 | Fan-out | In-process `Map<userId, Set<Subject>>`; optional Redis pub/sub (`SCALE_SSE_REDIS`, off) on one channel `dn:sse:events`, origin-echo dropped | `backend/src/scale/pubsub.ts`, `scale-config.ts` |
 | Heartbeat | `ping` every 25 s, **one RxJS interval timer per connection, no jitter** | `RealtimeService.stream` |
-| Caps | 5 streams/user, 6th evicts oldest **and now really closes its socket** (`event: evicted`, client parks 5 min — before 2026-12-13 eviction completed only the signal subject, the merged heartbeat kept the socket alive forever, so the cap bounded the count, not connections). No global, per-IP, or per-class cap; no admission control | `RealtimeService.stream`, `dnRtConnect` |
+| Caps | 5 streams/user, 6th evicts oldest **and now really closes its socket** (`event: evicted`, client parks 5 min). **Global per-process ceiling added 2026-12-14 (D-2):** `REALTIME_SSE_MAX_CONNECTIONS` (default 5,000, hard ceiling 50,000, invalid/above-ceiling refuses production boot); over it new connects shed `503` + jittered `Retry-After` 15–30 s (client parks, poll covers), existing streams untouched, own-tab replacement at the per-user cap still admitted (net-zero). No per-IP or per-class cap yet | `RealtimeService.stream`, `realtime-capacity.ts`, `dnRtConnect` |
 | Client reconnect | Deterministic backoff 2 s → 30 s (**no jitter**), 401/403 stops until token changes, logout/account-switch aborts | `dnRtConnect` |
 | Missed events | No event id, no `Last-Event-ID`, **no refresh on reconnect** — a signal emitted during a disconnect gap is lost until slow poll (2–4 min) | `dnRtConnect`, `dnRtRefresh` |
 | Auth lifetime | JWT + DB session check at connect only; an open stream survives logout / password change / revocation until it drops | `JwtAuthGuard`, `PushController.events` |
@@ -156,7 +156,7 @@ notifications + orders + tasks + tickets per client).
 3. Redis subscriber never resubscribes; subscribe failure swallowed
    (§1) — cross-replica SSE silently off after a Redis blip.
 4. Open streams survive revocation (§6).
-5. No global/per-class admission cap, no `503 + Retry-After`.
+5. ~~No global/per-class admission cap, no `503 + Retry-After`.~~ Global per-process cap + shed done 2026-12-14 (D-2, `realtime-global-cap.spec.ts`); per-class quotas remain.
 6. No slow-consumer byte cap/coalescing.
 7. Per-connection heartbeat timers, unjittered.
 8. No graceful SSE drain on deploy.
@@ -182,7 +182,7 @@ cap/2); resync fires once per reconnect and not on first connect,
 respecting hidden-tab + 3 s throttle; fake-Redis kill/restart ⇒
 subscriber resubscribes and delivery resumes, health flag flips;
 revocation closes streams ≤ revalidation interval; admission cap ⇒
-503 + `Retry-After` and existing streams unaffected; slow consumer
+503 + `Retry-After` and existing streams unaffected (**done D-2**: unit + real-HTTP loopback proof in `realtime-global-cap.spec.ts`); slow consumer
 (non-reading socket) ⇒ coalesce then close, node memory flat;
 drain ⇒ new connects refused, existing get `drain` + spread closes.
 

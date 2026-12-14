@@ -37,6 +37,11 @@ describe('realtime SSE frontend', () => {
   it('permissions-changed يعيد الاتصال (مش توكن ميت) عشان الصلاحيات تتقرأ من جديد', () => {
     expect(html).toContain("block.indexOf('permissions-changed') >= 0");
   });
+  it('503 shed (D-2 global ceiling) honours Retry-After and parks, no 2s retry', () => {
+    expect(html).toContain("res.headers.get('Retry-After')");
+    expect(html).toContain('__dnRt.shedUntil = Date.now() + sw');
+    expect(html).toContain('if(Date.now() < __dnRt.shedUntil) return;');
+  });
   it('polling البطيء لسه موجود احتياطيًا', () => {
     expect(html).toContain('dnPollIntervalMs');
     expect(html).toContain('120000');

@@ -175,7 +175,16 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     const pg = poolTimeout || dbDown ? null : pgClientError(exception);
     const status = exception instanceof HttpException
       ? exception.getStatus() : poolTimeout || dbDown ? 503 : (pg?.status ?? 500);
-    if (status >= 500) {
+    // D-2: an SSE capacity shed is deliberate load-shedding, not a
+    // fault — RealtimeService already aggregate-logs it (throttled,
+    // counts only). Stack-logging every shed here would turn a
+    // reconnect storm into a log flood.
+    const rawBody = exception instanceof HttpException
+      ? exception.getResponse() : null;
+    const sseShed = status === 503 && !!rawBody
+      && typeof rawBody === 'object'
+      && (rawBody as Record<string, unknown>).code === 'sse-capacity';
+    if (status >= 500 && !sseShed) {
       // eslint-disable-next-line no-console
       // Ultimate-infra: structured prefix ties the line to the
       // X-Request-Id the client saw; path only (query may carry
@@ -193,6 +202,14 @@ export class LoggingExceptionFilter implements ExceptionFilter {
     }
     if (poolTimeout) res.setHeader?.('Retry-After', '2');
     if (dbDown) res.setHeader?.('Retry-After', '5');
+    if (sseShed) {
+      // Controller sets it too; re-assert from the body so the
+      // header survives any SSE/passthrough header handling.
+      const retry = (rawBody as Record<string, unknown>).retryAfterSeconds;
+      if (typeof retry === 'number' && Number.isFinite(retry) && retry > 0) {
+        res.setHeader?.('Retry-After', String(Math.ceil(retry)));
+      }
+    }
     const body = exception instanceof HttpException
       ? exception.getResponse()
       : poolTimeout

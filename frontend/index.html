@@ -48195,7 +48195,7 @@ try{ window.dnOnPushMessage = dnOnPushMessage; }catch(e){}
    تتحدث فورًا من غير polling ثقيل. polling البطيء (2-4 دقائق) احتياطي
    بس لو الاتصال وقع. إعادة اتصال بتراجع تدريجي، ووقف عند الخروج أو
    تبديل الحساب، وتأجيل التحديث لو التبويب مخفي لحد الرجوع. */
-var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false };
+var __dnRt = { ctrl:null, token:'', backoff:2000, dirty:false, lastAt:0, timer:null, deadToken:'', evicted:false, evictedUntil:0, evictedToken:'', revoked:false, revokedRetry:false, shedWait:0, shedUntil:0 };
 function dnRtRefresh(){
   try{
     if(typeof document !== 'undefined' && document.hidden){ __dnRt.dirty = true; return; }
@@ -48227,6 +48227,7 @@ function dnRtConnect(){
     if(!tok){ dnRtStop(); return; }
     if(__dnRt.deadToken && __dnRt.deadToken === tok) return; /* 401: stop until token changes */
     if(__dnRt.evictedToken === tok && Date.now() < __dnRt.evictedUntil) return; /* evicted tab parks 5min: no eviction rotation */
+    if(Date.now() < __dnRt.shedUntil) return; /* 503 shed: park for the server Retry-After, polling covers the gap */
     if(__dnRt.ctrl && __dnRt.token === tok) return;
     dnRtStop();
     __dnRt.token = tok;
@@ -48237,6 +48238,11 @@ function dnRtConnect(){
       signal: ctrl ? ctrl.signal : undefined
     }).then(function(res){
       if(res.status === 401 || res.status === 403){ __dnRt.deadToken = tok; throw new Error('sse auth ' + res.status); }
+      if(res.status === 503){ /* global SSE ceiling shed: honour Retry-After (jittered server-side), never retry in 2s */
+        var ra = parseInt(res.headers && res.headers.get ? res.headers.get('Retry-After') : '', 10);
+        __dnRt.shedWait = (isFinite(ra) && ra > 0 ? Math.min(ra, 300) : 30) * 1000;
+        throw new Error('sse shed 503');
+      }
       if(!res.ok || !res.body || !res.body.getReader) throw new Error('sse ' + res.status);
       __dnRt.backoff = 2000;
       var reader = res.body.getReader();
@@ -48263,6 +48269,7 @@ function dnRtConnect(){
       if(__dnRt.revoked){ __dnRt.revoked = false; __dnRt.deadToken = tok; return; } /* revoked server-side: no reconnect with this token */
       if(__dnRt.revokedRetry) __dnRt.revokedRetry = false; /* revalidate-failed: fall through to backoff reconnect, guard decides */
       if(__dnRt.evicted){ __dnRt.evicted = false; __dnRt.evictedToken = tok; __dnRt.evictedUntil = Date.now() + 300000; return; }
+      if(__dnRt.shedWait){ var sw = __dnRt.shedWait; __dnRt.shedWait = 0; __dnRt.shedUntil = Date.now() + sw; setTimeout(function(){ try{ dnRtConnect(); }catch(e){} }, sw + Math.floor(Math.random() * 2000)); return; }
       /* إعادة اتصال بتراجع 2ث→30ث؛ polling البطيء بيغطي الفجوة */
       var wait = __dnRt.backoff;
       __dnRt.backoff = Math.min(30000, __dnRt.backoff * 2);

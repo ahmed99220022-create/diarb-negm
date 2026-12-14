@@ -11,6 +11,9 @@
 import {
   GLOBAL_RATE_LIMIT_IP_MAX, GLOBAL_RATE_LIMIT_USER_MAX,
 } from './rate-limit-window';
+import {
+  REALTIME_SSE_MAX_CONNECTIONS_CEILING,
+} from './push/realtime-capacity';
 
 export type ProdEnv = Record<string, string | undefined>;
 
@@ -180,6 +183,24 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
       problems.push(
         `${k} must be an integer between 1 and ${max} in production ` +
         '(values above the ceiling effectively disable the global rate limit)',
+      );
+    }
+  }
+
+  // D-2: same rule for the global per-process SSE ceiling — an
+  // invalid or above-ceiling REALTIME_SSE_MAX_CONNECTIONS would
+  // silently disable admission shedding in production. The
+  // resolver clamps as defence in depth; here it refuses boot.
+  // Unset/blank = the built-in safe default.
+  if (present(env.REALTIME_SSE_MAX_CONNECTIONS)) {
+    const raw = env.REALTIME_SSE_MAX_CONNECTIONS!.trim();
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!Number.isSafeInteger(n) || n < 1
+      || n > REALTIME_SSE_MAX_CONNECTIONS_CEILING) {
+      problems.push(
+        'REALTIME_SSE_MAX_CONNECTIONS must be an integer between 1 and '
+        + `${REALTIME_SSE_MAX_CONNECTIONS_CEILING} in production `
+        + '(values above the ceiling effectively disable SSE admission shedding)',
       );
     }
   }

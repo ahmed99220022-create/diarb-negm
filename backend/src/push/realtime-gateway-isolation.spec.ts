@@ -156,7 +156,11 @@ describe('realtime gateway gaps — NOT implemented yet', () => {
   // DONE 2026-12-14 (realtime-revoke.spec.ts): logout / password
   // change / suspend close open streams — immediate closeUser
   // triggers + 15s batched DB revalidation + bus '__revoke'.
-  it.todo('global + per-class admission cap answers 503 + Retry-After (today: per-user cap of 5 only)');
+  // DONE 2026-12-14 D-2 (realtime-global-cap.spec.ts): global
+  // per-process ceiling (REALTIME_SSE_MAX_CONNECTIONS, safe
+  // default) sheds over-ceiling connects with 503 + jittered
+  // Retry-After; per-user cap 5 + own-tab replacement preserved.
+  it.todo('per-class admission quotas (customer/vendor/courier/owner bulkheads)');
   it.todo('slow consumer byte cap with coalesce/drop (today: unbounded socket buffering)');
   it.todo('server honours Retry-After / admission token during reconnect storm');
   it.todo('graceful drain: stop accepting, migrate sockets, then exit (deploy under load)');
