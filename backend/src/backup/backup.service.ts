@@ -32,6 +32,7 @@ import type { BackupCancel } from './backup-math';
 import {
   loadBackupKeyFromEnv, encryptionRequiredFromEnv, keyFingerprint,
 } from './backup-crypto';
+import { buildRlsDenyPostureSql } from '../rls';
 
 export interface BackupActor { id: string | null; label: string; role?: string }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -138,8 +139,11 @@ export class BackupService {
                  ON DELETE CASCADE;
              END IF;
            END $$`);
-        await this.ds.query('ALTER TABLE public.platform_backups ENABLE ROW LEVEL SECURITY');
-        await this.ds.query('ALTER TABLE public.platform_backup_chunks ENABLE ROW LEVEL SECURITY');
+        // Same explicit deny posture as boot (src/rls.ts): ENABLE +
+        // REVOKE PUBLIC/anon/authenticated + deny policy, via the
+        // shared builder so this path can never drift narrower.
+        await this.ds.query(buildRlsDenyPostureSql(
+          ['platform_backups', 'platform_backup_chunks']));
       })().catch((e) => { this.schemaReady = null; throw e; });
     }
     return this.schemaReady;

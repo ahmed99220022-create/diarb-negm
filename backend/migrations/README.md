@@ -67,6 +67,7 @@ later file before an earlier one.
 | 41 | `auth-continuous-sessions.sql` | `auth_sessions` + `auth_refresh_tokens` (continuous sessions: sid registry + rotating refresh, hash-only; RLS enabled in this same migration, no policies; empty-DB safe, idempotent, deletes nothing). Run before deploying the continuous-session code | Auth continuous sessions |
 | 42 | `offline-logout-nonce.sql` | `users."logoutNonceHash"` (sha256 of the JWT `lo` revocation nonce) so POST /auth/logout-pending can complete an offline logout after the client destroyed its bearer token; existing table (RLS already on), empty-DB safe, idempotent, deletes nothing | Team B offline queue |
 | 43 | `offline-logout-nonce-registry.sql` | `logout_nonces` per-session revocation-nonce registry (OFF-02: one hash-only row per token mint, bound to `auth_sessions` via `sessionId`, `revokedAt` stamp; completing a pending logout also revokes that auth session; RLS enabled in this same migration, no policies; empty-DB safe, idempotent, deletes nothing). Run before deploying the registry code | OFF-02 offline + final merge |
+| 44 | `rls-deny-all-tables.sql` | **Chain-end RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 97 domain CHECKs (Phase2 track C added the missed money/percent columns + commission-statement paid≤amount), all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
@@ -97,8 +98,10 @@ later file before an earlier one.
 - **OFF-19 offline/auth slot collision — RESOLVED at the final
   merge (2026-12-14).** Order fixed once: `auth-continuous-sessions.sql`
   is chain file 41, `offline-logout-nonce.sql` 42 and
-  `offline-logout-nonce-registry.sql` 43 (43 chain + 1 convergent =
-  44 `schema_migrations` rows; second run-all skips 43). Decision:
+  `offline-logout-nonce-registry.sql` 43 (then 43 chain + 1 convergent =
+  44 `schema_migrations` rows; file 44 `rls-deny-all-tables.sql`
+  added 2026-12-14 makes it 44 chain + 1 convergent = 45 rows,
+  second run-all skips 44). Decision:
   keep both mechanisms with `auth_sessions` (sid) PRIMARY —
   `logout_nonces` is absorbed into it via `sessionId`, so completing
   a pending offline logout stamps the nonce row AND revokes that
