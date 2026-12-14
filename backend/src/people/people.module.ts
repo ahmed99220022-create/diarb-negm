@@ -3495,14 +3495,23 @@ export class PeopleService {
    *  plans / category slugs) instead of re-querying those four tables
    *  a second time in the same request. Summaries are identical —
    *  same loadSubscriptionContext, same buildSubscriptionSummary. */
-  async subscriptionSummariesBatchWithContext(vendors: Vendor[], from: Date | null, to: Date | null) {
-    const ctx = await this.loadSubscriptionContext(vendors);
+  async subscriptionSummariesBatchWithContext(vendors: Vendor[], from: Date | null, to: Date | null, opts?: { commission?: boolean }) {
+    const ctx = await this.loadSubscriptionContext(vendors, undefined, opts);
     return {
       rows: vendors.map((v) => this.buildSubscriptionSummary(v, ctx, from, to)),
       ctx,
     };
   }
-  private async loadSubscriptionContext(vendors: Vendor[], tx?: TermsTx): Promise<SubscriptionContext> {
+  private async loadSubscriptionContext(vendors: Vendor[], tx?: TermsTx, opts?: { commission?: boolean }): Promise<SubscriptionContext> {
+    // PHASE4-PERF: commission=false skips the Order/Booking/Refund/
+    // Wallet loads (every historical row for the page) that exist
+    // only to accrue commission. The vendor LIST never emits
+    // commissionAccrued/Owed or pendingRefundDeductions (enrichVendor
+    // strips money for non-private readers and does not carry those
+    // fields even for admin), and standing/status/pattern derive
+    // from subs+payments+terms only — so the list was paying the
+    // dominant per-request cost for numbers it throws away.
+    // Default true: subscribers/dues/single-vendor keep full math.
     const owners = new Map<string, User>();
     const catNames = new Map<string, string | null>();
     const catSlugs = new Map<string, string | null>();
@@ -3553,8 +3562,8 @@ export class PeopleService {
       // scale branch's extra id/vendorId are never read downstream,
       // so the narrower perf set wins). Adding a read below
       // without adding the column here breaks the math.
-      () => repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, kind: true, orderId: true, bookingId: true, amount: true, originalTotal: true } }),
-      () => repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { refundRequestId: true, amount: true } }),
+      () => opts?.commission === false ? Promise.resolve([] as RefundRequest[]) : repo(RefundRequest, () => this.refunds).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, kind: true, orderId: true, bookingId: true, amount: true, originalTotal: true } }),
+      () => opts?.commission === false ? Promise.resolve([] as WalletLedgerEntry[]) : repo(WalletLedgerEntry, () => this.walletLedger).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { refundRequestId: true, amount: true } }),
       // R35 (D-17): plan price history, so unpaid months are priced
       // from the price in effect when they accrued.
       // Price history likewise scoped to referenced plans below.
@@ -3570,8 +3579,8 @@ export class PeopleService {
       // (orderMoney/bookingMoney) — notes/addresses/photos stay
       // in the DB instead of riding every summary load. Field
       // sets identical in final-gate-perf and global-scale.
-      () => repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true } }),
-      () => repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentStatus: true, totalPrice: true, paidAmount: true, paymentMethod: true, balanceMethod: true, paidOnlineAmount: true, paidCashAmount: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true, resourceId: true, resourceType: true } }),
+      () => opts?.commission === false ? Promise.resolve([] as Order[]) : repo(Order, () => this.vendors.manager.getRepository(Order)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentMethod: true, paymentStatus: true, total: true, subtotal: true, cashOnDeliveryFee: true, deliveryFee: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true } }),
+      () => opts?.commission === false ? Promise.resolve([] as Booking[]) : repo(Booking, () => this.vendors.manager.getRepository(Booking)).find({ where: vendorIds.map((id) => ({ vendorId: id })), select: { id: true, vendorId: true, status: true, paymentStatus: true, totalPrice: true, paidAmount: true, paymentMethod: true, balanceMethod: true, paidOnlineAmount: true, paidCashAmount: true, commissionRateSnapshot: true, commissionAccruesSnapshot: true, createdAt: true, resourceId: true, resourceType: true } }),
       () => repo(AppConfig, () => this.appConfig).findOne({ where: { key: GLOBAL_COMMISSION_RATE_KEY } })
         .then((r: any) => r ?? repo(AppConfig, () => this.appConfig).findOne({ where: { key: 'commission_global' } })),
       // سجل شروط التجار (تجربة/رسوم/نموذج) — غيابه (جدول لسه
@@ -4556,14 +4565,14 @@ export class PeopleService {
   }
   /** BLOCKER-PERF: subscriptionSummariesFor + the loaded context
    *  (see subscriptionSummariesBatchWithContext). */
-  async subscriptionSummariesWithContextFor(vendorIds: string[], preloaded?: Vendor[]) {
+  async subscriptionSummariesWithContextFor(vendorIds: string[], preloaded?: Vendor[], opts?: { commission?: boolean }) {
     const out: Record<string, any> = {};
     if (!vendorIds.length) return { summaries: out, ctx: null as SubscriptionContext | null };
     const vendors = preloaded && preloaded.length === vendorIds.length
       && preloaded.every((v, i) => v.id === vendorIds[i])
       ? preloaded
       : await this.vendors.find({ where: vendorIds.map((id) => ({ id })) });
-    const { rows, ctx } = await this.subscriptionSummariesBatchWithContext(vendors, null, null);
+    const { rows, ctx } = await this.subscriptionSummariesBatchWithContext(vendors, null, null, opts);
     vendors.forEach((v, i) => { out[v.id] = rows[i]; });
     return { summaries: out, ctx };
   }

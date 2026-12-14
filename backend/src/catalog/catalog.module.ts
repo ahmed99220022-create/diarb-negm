@@ -977,7 +977,9 @@ export class CatalogService {
     // BLOCKER-PERF: return the loaded context too, so enrichVendors
     // reuses owners/subs/plans/slugs instead of re-querying them.
     void withSubs;
-    return this.people.subscriptionSummariesWithContextFor(ids, preloaded);
+    // PHASE4-PERF: the list shape never carries commission accrual
+    // (see loadSubscriptionContext) — skip its 4 historical-row loads.
+    return this.people.subscriptionSummariesWithContextFor(ids, preloaded, { commission: false });
   }
   private async summaryFor(id: string) {
     return (await this.people.subscriptionSummariesFor([id]))[id];
