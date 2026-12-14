@@ -1,0 +1,375 @@
+// Phase 5 Team A — backup AUTOMATION foundations, kept OFF.
+//
+// Everything here is pure (no Nest, no DB, no network except through an
+// injected fetch) so jest covers it directly, like backup-math.ts.
+// Nothing in this module activates anything: every automation switch
+// defaults OFF, config errors are fail-closed codes (never values), and
+// the offsite/alert hooks refuse to pretend — an enabled flag without a
+// complete, safe configuration is an error, not a silent no-op success.
+//
+// Activation (real key, real destination, schedule on) remains an
+// owner-approved operational step; see docs/backup-automation.md and
+// docs/backup-encryption-operations.md (key custody).
+import {
+  NIGHTLY_ALERT_HOUR_CAIRO, NIGHTLY_HOUR_CAIRO, NIGHTLY_KEEP,
+  nightlyDateKey, nightlyDecision,
+} from './backup-math';
+import type { NightlyDecision, NightlyState } from './backup-math';
+
+export interface BackupAutomationConfig {
+  /** PLATFORM_BACKUP_ENABLED — master switch, default OFF. */
+  enabled: boolean;
+  schedule: { hourCairo: number; alertHourCairo: number };
+  retention: {
+    /** BACKUP_RETENTION_TIERS_ENABLED — default OFF = legacy keep-7. */
+    tiersEnabled: boolean;
+    dailyKeep: number;
+    weeklyKeep: number;
+    monthlyKeep: number;
+  };
+  encryptionRequired: boolean;
+  offsite: {
+    /** BACKUP_OFFSITE_ENABLED — default OFF; no destination configured. */
+    enabled: boolean;
+    required: boolean;
+    /** All destination env names present (values never returned). */
+    configured: boolean;
+    prefix: string;
+  };
+  alerts: {
+    /** BACKUP_ALERT_WEBHOOK_ENABLED — default OFF. */
+    webhookEnabled: boolean;
+    /** A valid https webhook URL is present (URL never returned). */
+    webhookConfigured: boolean;
+  };
+  keyCustody: {
+    /** BACKUP_ENCRYPTION_KEY or _KEY_FILE name present (presence only). */
+    keyConfigured: boolean;
+    bothKeyVarsSet: boolean;
+  };
+  /** Fail-closed config error CODES only — never env values. */
+  errors: string[];
+}
+
+const OFFSITE_REQUIRED_VARS = [
+  'BACKUP_OFFSITE_ENDPOINT', 'BACKUP_OFFSITE_BUCKET',
+  'BACKUP_OFFSITE_REGION', 'BACKUP_OFFSITE_ACCESS_KEY_ID',
+  'BACKUP_OFFSITE_SECRET_ACCESS_KEY',
+] as const;
+
+function boolEnv(env: NodeJS.ProcessEnv, name: string): boolean {
+  return (env[name] ?? '').trim() === 'true';
+}
+function present(env: NodeJS.ProcessEnv, name: string): boolean {
+  return (env[name] ?? '').trim().length > 0;
+}
+function intEnv(
+  env: NodeJS.ProcessEnv, name: string, fallback: number,
+  min: number, max: number, errors: string[],
+): number {
+  const raw = (env[name] ?? '').trim();
+  if (!raw) return fallback;
+  if (!/^-?\d+$/.test(raw)) { errors.push(`invalid-${name.toLowerCase()}`); return fallback; }
+  const n = Number(raw);
+  if (n < min || n > max) { errors.push(`out-of-range-${name.toLowerCase()}`); return fallback; }
+  return n;
+}
+
+/** Parse + validate automation config. Defaults reproduce today's
+ *  behaviour exactly (03:00 Cairo, alert 04:00, keep 7, all OFF).
+ *  Any invalid value yields an error code; callers must fail closed
+ *  (no backup creation, no export, no webhook) while errors exist
+ *  AND the master switch is on — a typo can never silently turn a
+ *  required protection into no protection, nor widen retention. */
+export function parseBackupAutomationConfig(
+  env: NodeJS.ProcessEnv = process.env,
+): BackupAutomationConfig {
+  const errors: string[] = [];
+  const hourCairo = intEnv(env, 'BACKUP_NIGHTLY_HOUR_CAIRO',
+    NIGHTLY_HOUR_CAIRO, 0, 23, errors);
+  const alertHourCairo = intEnv(env, 'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
+    Math.min(23, hourCairo + 1) === hourCairo + 1
+      ? hourCairo + 1 : NIGHTLY_ALERT_HOUR_CAIRO, 0, 23, errors);
+  if (alertHourCairo <= hourCairo) errors.push('alert-hour-not-after-schedule-hour');
+
+  const dailyKeep = intEnv(env, 'BACKUP_RETENTION_DAILY_KEEP', NIGHTLY_KEEP, 1, 31, errors);
+  const weeklyKeep = intEnv(env, 'BACKUP_RETENTION_WEEKLY_KEEP', 4, 0, 12, errors);
+  const monthlyKeep = intEnv(env, 'BACKUP_RETENTION_MONTHLY_KEEP', 3, 0, 24, errors);
+
+  const encryptionRequired = boolEnv(env, 'BACKUP_ENCRYPTION_REQUIRED');
+  const offsiteEnabled = boolEnv(env, 'BACKUP_OFFSITE_ENABLED');
+  const offsiteRequired = boolEnv(env, 'BACKUP_OFFSITE_REQUIRED');
+  const offsiteConfigured = OFFSITE_REQUIRED_VARS.every((n) => present(env, n));
+  if (offsiteRequired && !offsiteEnabled) errors.push('offsite-required-but-not-enabled');
+  if (offsiteEnabled && !offsiteConfigured) errors.push('offsite-enabled-but-incomplete-config');
+  // A plaintext full-DB copy must never leave the platform: offsite
+  // export is only meaningful on top of required encryption.
+  if (offsiteEnabled && !encryptionRequired) errors.push('offsite-requires-encryption-required');
+
+  const webhookEnabled = boolEnv(env, 'BACKUP_ALERT_WEBHOOK_ENABLED');
+  let webhookConfigured = false;
+  if (present(env, 'BACKUP_ALERT_WEBHOOK_URL')) {
+    try {
+      const u = new URL((env.BACKUP_ALERT_WEBHOOK_URL ?? '').trim());
+      webhookConfigured = u.protocol === 'https:' && !u.username && !u.password;
+    } catch { webhookConfigured = false; }
+  }
+  if (webhookEnabled && !webhookConfigured) errors.push('alert-webhook-enabled-but-not-https-configured');
+
+  const keyConfigured = present(env, 'BACKUP_ENCRYPTION_KEY')
+    || present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
+  const bothKeyVarsSet = present(env, 'BACKUP_ENCRYPTION_KEY')
+    && present(env, 'BACKUP_ENCRYPTION_KEY_FILE');
+  if (bothKeyVarsSet) errors.push('both-backup-key-vars-set');
+  if (encryptionRequired && !keyConfigured) errors.push('encryption-required-but-no-key-configured');
+
+  const prefixRaw = (env.BACKUP_OFFSITE_PREFIX ?? 'diarb-negm').trim()
+    .replace(/^\/+|\/+$/g, '');
+  const prefix = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(prefixRaw)
+    && !prefixRaw.includes('..') ? prefixRaw : 'diarb-negm';
+  if (prefix !== prefixRaw) errors.push('invalid-backup-offsite-prefix');
+
+  return {
+    enabled: boolEnv(env, 'PLATFORM_BACKUP_ENABLED'),
+    schedule: { hourCairo, alertHourCairo },
+    retention: {
+      tiersEnabled: boolEnv(env, 'BACKUP_RETENTION_TIERS_ENABLED'),
+      dailyKeep, weeklyKeep, monthlyKeep,
+    },
+    encryptionRequired,
+    offsite: {
+      enabled: offsiteEnabled, required: offsiteRequired,
+      configured: offsiteConfigured, prefix,
+    },
+    alerts: { webhookEnabled, webhookConfigured },
+    keyCustody: { keyConfigured, bothKeyVarsSet },
+    errors,
+  };
+}
+
+/** Safe status summary for the admin list endpoint: booleans, counts
+ *  and error codes only — no URLs, bucket, prefix value, or key data. */
+export function backupAutomationStatus(env: NodeJS.ProcessEnv = process.env) {
+  const c = parseBackupAutomationConfig(env);
+  return {
+    enabled: c.enabled,
+    scheduleHourCairo: c.schedule.hourCairo,
+    alertHourCairo: c.schedule.alertHourCairo,
+    retentionTiersEnabled: c.retention.tiersEnabled,
+    retention: {
+      dailyKeep: c.retention.dailyKeep,
+      weeklyKeep: c.retention.weeklyKeep,
+      monthlyKeep: c.retention.monthlyKeep,
+    },
+    encryptionRequired: c.encryptionRequired,
+    keyConfigured: c.keyCustody.keyConfigured,
+    offsiteEnabled: c.offsite.enabled,
+    offsiteRequired: c.offsite.required,
+    offsiteConfigured: c.offsite.configured,
+    alertWebhookEnabled: c.alerts.webhookEnabled,
+    alertWebhookConfigured: c.alerts.webhookConfigured,
+    configErrors: c.errors,
+  };
+}
+
+/** Nightly decision honouring the configured Cairo hours. */
+export function scheduledNightlyDecision(
+  now: Date, state: NightlyState, config: BackupAutomationConfig,
+): NightlyDecision {
+  return nightlyDecision(now, state, {
+    hourCairo: config.schedule.hourCairo,
+    alertHourCairo: config.schedule.alertHourCairo,
+  });
+}
+
+// ---------- Tiered (GFS) retention ----------
+export interface RetentionRow {
+  id: string;
+  kind: string;
+  status: string;
+  nightlyDateCairo: unknown;
+  createdAt?: unknown;
+}
+export interface TieredRetentionPlan {
+  victims: string[];
+  /** id -> tier reasons it is kept ('daily'|'weekly'|'monthly'|'protected'). */
+  kept: Record<string, string[]>;
+}
+
+/** ISO-8601 week key (Mon-start) for a YYYY-MM-DD date, or null. */
+export function isoWeekKey(dateKey: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime())) return null;
+  const day = (d.getUTCDay() + 6) % 7; // Mon=0
+  d.setUTCDate(d.getUTCDate() - day + 3); // Thursday of this week
+  const isoYear = d.getUTCFullYear();
+  const firstThu = new Date(Date.UTC(isoYear, 0, 4));
+  const fDay = (firstThu.getUTCDay() + 6) % 7;
+  firstThu.setUTCDate(firstThu.getUTCDate() - fDay + 3);
+  const week = 1 + Math.round((d.getTime() - firstThu.getTime()) / (7 * 86_400_000));
+  return `${isoYear}-W${String(week).padStart(2, '0')}`;
+}
+
+/** Grandfather-father-son retention over ready nightlies, newest
+ *  first: keep the newest `dailyKeep`, plus the newest backup of each
+ *  of the most recent `weeklyKeep` ISO weeks and `monthlyKeep`
+ *  calendar months (union — a backup kept by any tier survives).
+ *  Manual/running/failed rows are NEVER victims here (manual deletion
+ *  stays manual; failed rows have their own 30-day cleanup), rows
+ *  with an unparseable nightly date are protected (never delete what
+ *  we cannot classify), and the newest ready nightly always survives
+ *  even if dailyKeep were misconfigured to its minimum. */
+export function tieredRetentionPlan(
+  rowsNewestFirst: RetentionRow[],
+  policy: { dailyKeep: number; weeklyKeep: number; monthlyKeep: number },
+): TieredRetentionPlan {
+  const kept: Record<string, string[]> = {};
+  const keep = (id: string, reason: string) => {
+    (kept[id] ??= []).push(reason);
+  };
+  const nightlies = rowsNewestFirst.filter(
+    (r) => r.kind === 'nightly' && r.status === 'ready');
+  for (const r of rowsNewestFirst) {
+    if (!(r.kind === 'nightly' && r.status === 'ready')) keep(r.id, 'protected');
+  }
+  nightlies.slice(0, Math.max(1, policy.dailyKeep))
+    .forEach((r) => keep(r.id, 'daily'));
+  const seenWeeks = new Set<string>();
+  const seenMonths = new Set<string>();
+  for (const r of nightlies) {
+    const dateKey = nightlyDateKey(r.nightlyDateCairo);
+    if (!dateKey) { keep(r.id, 'protected'); continue; }
+    const week = isoWeekKey(dateKey);
+    if (week && !seenWeeks.has(week)) {
+      seenWeeks.add(week);
+      if (seenWeeks.size <= policy.weeklyKeep) keep(r.id, 'weekly');
+    }
+    const month = dateKey.slice(0, 7);
+    if (!seenMonths.has(month)) {
+      seenMonths.add(month);
+      if (seenMonths.size <= policy.monthlyKeep) keep(r.id, 'monthly');
+    }
+  }
+  const victims = nightlies.filter((r) => !kept[r.id]).map((r) => r.id);
+  return { victims, kept };
+}
+
+// ---------- Offsite export interface (OFF) ----------
+export interface OffsiteExportInput {
+  backupId: string;
+  fileName: string;
+  sha256: string | null;
+  sizeBytes: number;
+  encrypted: boolean;
+  keyId?: string | null;
+}
+export type OffsiteExportPlan =
+  | { action: 'skip-disabled' }
+  | { action: 'refuse'; reason: string }
+  | {
+      action: 'export'; objectKey: string; sha256SidecarKey: string;
+      manifestKey: string; verifyAfterPut: true; deleteLocalAfterExport: false;
+    };
+
+/** Plan (never perform) the offsite export of one ready DB backup.
+ *  The actual S3 upload stays in the operator CLI
+ *  (backend/tools/media-backup.js export-db) until activation wires a
+ *  service-side exporter behind this same plan; the service audits
+ *  'planned' vs 'refused' so enabling the flag can never silently
+ *  look like a completed offsite copy. Plaintext is always refused. */
+export function offsiteExportPlan(
+  input: OffsiteExportInput, config: BackupAutomationConfig,
+): OffsiteExportPlan {
+  if (!config.offsite.enabled) return { action: 'skip-disabled' };
+  if (config.errors.length) return { action: 'refuse', reason: 'config-invalid' };
+  if (!input.encrypted) return { action: 'refuse', reason: 'plaintext-backup' };
+  if (!input.sha256 || !/^[0-9a-f]{64}$/i.test(input.sha256)) {
+    return { action: 'refuse', reason: 'missing-sha256' };
+  }
+  if (!(input.sizeBytes > 0)) return { action: 'refuse', reason: 'empty-backup' };
+  // Refuse (never silently basename-sanitize) any path-bearing name:
+  // a traversal-shaped fileName means the caller is not the backup
+  // service's own generated name.
+  const safeName = input.fileName;
+  if (/[\\/]/.test(safeName) || safeName.includes('..')
+    || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.enc$/.test(safeName)) {
+    return { action: 'refuse', reason: 'unsafe-file-name' };
+  }
+  const objectKey = `${config.offsite.prefix}/database/${safeName}`;
+  return {
+    action: 'export',
+    objectKey,
+    sha256SidecarKey: `${objectKey}.sha256`,
+    manifestKey: `${objectKey}.manifest.json`,
+    verifyAfterPut: true,
+    deleteLocalAfterExport: false,
+  };
+}
+
+// ---------- Alerting hooks (owner notify + optional webhook OFF) ----------
+export type BackupAlertType =
+  | 'backup_nightly_missing' | 'backup_quota' | 'backup_config_invalid'
+  | 'backup_offsite_refused' | 'backup_failed';
+export interface BackupAlertEvent {
+  type: BackupAlertType;
+  /** Dedupe key (per Cairo day / per backup) — sinks must honour it. */
+  dedupeKey: string;
+  backupId?: string | null;
+  /** Machine code only (e.g. 'quota-refused'); never raw error text. */
+  reasonCode?: string;
+}
+export interface BackupAlertSinks {
+  ownerNotify: (event: BackupAlertEvent) => Promise<void>;
+  /** Injected for tests; defaults to global fetch. Only called when
+   *  the webhook is enabled AND https-configured. */
+  fetchFn?: typeof fetch;
+  webhookUrl?: string;
+  timeoutMs?: number;
+}
+export interface BackupAlertResult {
+  ownerNotified: boolean;
+  webhook: 'disabled' | 'sent' | 'failed';
+}
+
+/** Dispatch one alert. Owner in-app notify is the always-on sink
+ *  (existing behaviour); the webhook is an OFF-by-default second sink.
+ *  Payload is an allowlist (type/dedupe/backupId/reasonCode/time) —
+ *  no file names, sizes, hashes, env values or error text leave.
+ *  Alert failure never throws into the backup path. */
+export async function dispatchBackupAlert(
+  event: BackupAlertEvent,
+  config: BackupAutomationConfig,
+  sinks: BackupAlertSinks,
+): Promise<BackupAlertResult> {
+  let ownerNotified = false;
+  try { await sinks.ownerNotify(event); ownerNotified = true; } catch { /* logged by sink */ }
+  if (!config.alerts.webhookEnabled || !config.alerts.webhookConfigured
+    || !sinks.webhookUrl || config.errors.length) {
+    return { ownerNotified, webhook: 'disabled' };
+  }
+  const fetchFn = sinks.fetchFn ?? fetch;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), sinks.timeoutMs ?? 5000);
+  try {
+    const res = await fetchFn(sinks.webhookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: event.type,
+        dedupeKey: event.dedupeKey,
+        backupId: event.backupId ?? null,
+        reasonCode: event.reasonCode ?? null,
+        at: new Date().toISOString(),
+      }),
+      signal: ctrl.signal,
+      redirect: 'error',
+    });
+    return { ownerNotified, webhook: res.ok ? 'sent' : 'failed' };
+  } catch {
+    return { ownerNotified, webhook: 'failed' };
+  } finally {
+    clearTimeout(timer);
+  }
+}

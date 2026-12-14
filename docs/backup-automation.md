@@ -1,0 +1,117 @@
+# Backup automation foundations — Phase 5 Team A (kept OFF)
+
+Status: **implemented and locally proven on synthetic data, NOT
+activated.** No real key exists, no offsite destination is configured,
+no webhook URL is set, and `PLATFORM_BACKUP_ENABLED` stays unset.
+Every activation step needs the owner's separate explicit approval.
+Companion docs: `docs/backup-encryption-operations.md` (key custody,
+rotation, RPO/RTO), `docs/offsite-media-backup.md` (media + DB export
+CLI), `docs/restore-procedure.md`.
+
+Code: `backend/src/backup/backup-automation.ts` (pure config/plan/
+dispatch logic, jest-covered) wired into `backup.service.ts`
+(nightly tick, retention, offsite plan hook, alert hook, admin list
+status). Defaults reproduce pre-Phase-5 behaviour exactly.
+
+## Schedule
+
+- Existing scheduler task `platform-backup-nightly` ticks every
+  minute (exclusive, one runner); decision is Cairo-time based and
+  self-healing within the same Cairo day, max 3 attempts 15 min
+  apart, quota refusals don't consume attempts.
+- `BACKUP_NIGHTLY_HOUR_CAIRO` (default `3`) and
+  `BACKUP_NIGHTLY_ALERT_HOUR_CAIRO` (default schedule+1, i.e. `4`)
+  are now configurable, validated 0–23 with alert strictly after
+  schedule. Invalid values are config errors (below), never a
+  silently shifted schedule.
+
+## Retention tiers (GFS), OFF by default
+
+- Default: legacy rule — newest 7 ready nightlies kept, rest deleted
+  after each nightly. Manual backups are never auto-deleted; failed
+  rows keep their separate 30-day cleanup.
+- `BACKUP_RETENTION_TIERS_ENABLED=true` switches to
+  grandfather-father-son: newest `BACKUP_RETENTION_DAILY_KEEP`
+  (default 7, 1–31) **plus** the newest backup of each of the most
+  recent `BACKUP_RETENTION_WEEKLY_KEEP` ISO weeks (default 4, 0–12)
+  and `BACKUP_RETENTION_MONTHLY_KEEP` calendar months (default 3,
+  0–24); union wins. Manual/running/failed rows and rows with an
+  unparseable nightly date are never victims; the newest ready
+  nightly always survives.
+- Cost warning: tiers keep up to ~14 in-DB backups instead of 7.
+  In-DB storage counts against the DB quota — the existing quota
+  guard still refuses creation before endangering the app, and
+  refusal never deletes older backups. Prefer enabling tiers only
+  together with offsite export (then in-DB retention can stay short
+  and tiers live offsite; that split is an activation decision).
+
+## Encrypted backup
+
+Unchanged envelope (AES-256-GCM, `backup-crypto.ts`):
+`BACKUP_ENCRYPTION_REQUIRED=true` + exactly one of
+`BACKUP_ENCRYPTION_KEY` (platform secret store) or
+`BACKUP_ENCRYPTION_KEY_FILE` (`0600` file). Required-without-key and
+both-vars-set are now also surfaced as automation config errors
+before any creation attempt. Key custody/rotation: see
+`docs/backup-encryption-operations.md` — owner-generated
+`openssl rand -base64 32`, password manager + secret store, sealed
+second custodian, forward-only rotation, old key kept until the last
+backup with its `key_id` ages out of retention (with 7/4/3 tiers:
+≥ ~3 months after rotation).
+
+## Offsite export interface/config, OFF
+
+- Switches: `BACKUP_OFFSITE_ENABLED`, `BACKUP_OFFSITE_REQUIRED`,
+  destination names `BACKUP_OFFSITE_ENDPOINT/BUCKET/REGION/
+  ACCESS_KEY_ID/SECRET_ACCESS_KEY/PREFIX/FORCE_PATH_STYLE`.
+- Fail-closed validation: required-but-not-enabled,
+  enabled-but-incomplete, enabled-without-encryption-required, and
+  traversal-shaped prefix are all config errors.
+- After each ready nightly the service computes an export **plan**
+  (`offsiteExportPlan`): deterministic object key
+  `<prefix>/database/<file>.enc` + `.sha256` + `.manifest.json`
+  sidecars, verify-after-PUT, never delete the local copy. Plaintext,
+  missing-sha256, empty, or path-bearing file names are refused.
+- The service performs **no upload** and holds no destination
+  credentials in this phase: a plan is audited
+  `backup.offsite_planned` (explicitly "plan only"), a refusal is
+  audited `backup.offsite_refused` and alerts the owner. The actual
+  exporter remains the operator CLI
+  (`backend/tools/media-backup.js export-db`, plus media
+  backup/restore/reconcile) until activation wires a service-side
+  exporter behind the same plan. Enabling the flag therefore can
+  never masquerade as a completed offsite copy.
+
+## Alerting hooks
+
+- Owner in-app notification remains the always-on sink (existing
+  quota / nightly-missing alerts, deduped per Cairo day).
+- New events: `backup_config_invalid` (once per Cairo day) and
+  `backup_offsite_refused` (per backup), through the same sink.
+- Optional second sink, OFF by default:
+  `BACKUP_ALERT_WEBHOOK_ENABLED=true` + `BACKUP_ALERT_WEBHOOK_URL`
+  (https only, no embedded credentials). Payload is an allowlist —
+  `type`, `dedupeKey`, `backupId`, `reasonCode`, `at` — no file
+  names, sizes, hashes, env values, or raw error text. 5 s timeout,
+  redirects refused, failure never throws into the backup path.
+- Config errors while `PLATFORM_BACKUP_ENABLED=true` fail closed:
+  the nightly tick creates nothing, logs error **codes** only, and
+  alerts the owner. The admin backup list exposes a safe
+  `automation` status (booleans/counts/error codes — no URLs,
+  bucket, prefix, or key data).
+
+## Activation checklist (owner approval required, not done)
+
+1. Owner generates the encryption key; custody per
+   `docs/backup-encryption-operations.md`; set
+   `BACKUP_ENCRYPTION_REQUIRED=true` + key in the secret store.
+2. Choose/create the offsite destination (least-privilege,
+   prefix-scoped keys, separate account from the key copy); set the
+   `BACKUP_OFFSITE_*` names; run one CLI export + reconcile drill.
+3. Decide retention split (in-DB vs offsite tiers) against quota;
+   only then consider `BACKUP_RETENTION_TIERS_ENABLED`.
+4. Optionally set the alert webhook (https) and send a test alert.
+5. Set `PLATFORM_BACKUP_ENABLED=true`; watch the first nightly,
+   its audit rows (`backup.created`, `backup.offsite_planned`), and
+   run the quarterly restore drill before calling RPO ≤ 24 h.
+   Until then production RPO remains unbounded.

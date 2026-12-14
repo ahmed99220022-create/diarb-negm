@@ -107,17 +107,22 @@ export type NightlyDecision =
 /** قرار فحص الجدولة (كل دقيقة): ذاتي التعويض — إن فات الموعد
  *  والخادم متوقف ثم عاد في اليوم نفسه تُنشأ ليلية اليوم؛ لا تُختلق
  *  ليلية بتاريخ ماضٍ أبدًا. */
-export function nightlyDecision(now: Date, state: NightlyState): NightlyDecision {
+export function nightlyDecision(
+  now: Date, state: NightlyState,
+  opts?: { hourCairo?: number; alertHourCairo?: number },
+): NightlyDecision {
+  const hour = opts?.hourCairo ?? NIGHTLY_HOUR_CAIRO;
+  const alertHour = opts?.alertHourCairo ?? NIGHTLY_ALERT_HOUR_CAIRO;
   const p = cairoParts(now);
   if (state.hasTonight) return { action: 'wait', reason: 'tonight-exists' };
-  if (p.hour < NIGHTLY_HOUR_CAIRO) return { action: 'wait', reason: 'before-hour' };
+  if (p.hour < hour) return { action: 'wait', reason: 'before-hour' };
   if (state.failedAttempts >= NIGHTLY_MAX_ATTEMPTS) {
-    return p.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+    return p.hour >= alertHour
       ? { action: 'alert-missing' }
       : { action: 'wait', reason: 'attempts-exhausted' };
   }
   if (state.quotaBlocked) {
-    return p.hour >= NIGHTLY_ALERT_HOUR_CAIRO
+    return p.hour >= alertHour
       ? { action: 'alert-missing' }
       : { action: 'wait', reason: 'quota-blocked' };
   }
