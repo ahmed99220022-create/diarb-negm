@@ -90,9 +90,9 @@ FILES=(
   offline-logout-nonce-registry.sql
   phase4-d3-ledger-sum-indexes.sql
   fk-support-indexes.sql
+  taskd-legacy-tables-rls.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
-  taskd-legacy-tables-rls.sql
 )
 
 CONVERGENT=(

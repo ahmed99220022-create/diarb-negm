@@ -107,9 +107,9 @@ FILES=(
   offline-logout-nonce-registry.sql
   phase4-d3-ledger-sum-indexes.sql
   fk-support-indexes.sql
+  taskd-legacy-tables-rls.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
-  taskd-legacy-tables-rls.sql
   ultimate-db-hardening.sql
 )
 
@@ -132,9 +132,9 @@ check "schema_migrations rows after run-all" 49 "$(psql -d mig_verify_empty -t -
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
   check "run-all.sh second run skips" 48 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
-# Deny-all sweep (file 46): every public table the chain built has RLS on.
+# Deny-all sweep (file 47, penultimate chain file): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"
-# D-4 future-table proof (file 47): objects created AFTER the chain
+# D-4 future-table proof (file 48, last chain file): objects created AFTER the chain
 # inherit no PUBLIC privileges from the planted default grant, even
 # before RLS is enabled on them (the creating migration must still
 # enable RLS — AGENTS.md rule — this proves grants alone no longer

@@ -4,8 +4,10 @@
 // (explicit ALTER TABLE ... ENABLE ROW LEVEL SECURITY, or a dynamic
 // same-file sweep that names the table). The only exceptions are the
 // 4 legacy tables created before the rule in already-applied,
-// checksum-immutable files; those must stay covered by the appended
-// taskd-legacy-tables-rls.sql chain file. Editing an applied file to
+// checksum-immutable files; those must stay covered by the
+// taskd-legacy-tables-rls.sql chain file (file 46, immediately before
+// the penultimate deny-all sweep so the sweep stays chain-end).
+// Editing an applied file to
 // add RLS would break its recorded checksum (run-all.sh fails
 // closed), so the allowlist below is exact and must never grow: a
 // new table without same-file RLS fails this spec.

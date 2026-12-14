@@ -35,7 +35,7 @@
 // a new table (entity or not) is covered on the next boot with no
 // code change, and the result only ever claims tables that were in
 // the executed SQL. The migration-chain mirror is
-// migrations/rls-deny-all-tables.sql (last chain file, same dynamic
+// migrations/rls-deny-all-tables.sql (penultimate chain file, same dynamic
 // sweep) for synchronize-off deploys; applied migration files are
 // checksum-immutable, so older files keep their narrower posture and
 // the final sweep + boot bring every table to the same end state.
