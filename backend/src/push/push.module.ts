@@ -26,7 +26,7 @@
 // public-key endpoint reports {configured:false} and every mutating
 // endpoint answers 503 push-not-configured; the app otherwise works.
 import {
-  Module, Injectable, Controller, Get, Post, Delete, Body, Sse,
+  Module, Injectable, Controller, Get, Post, Delete, Body, Sse, Res,
   UseGuards, BadRequestException, ServiceUnavailableException,
   Inject, Optional, Logger, MessageEvent,
 } from '@nestjs/common';
@@ -45,6 +45,10 @@ import { createHash } from 'crypto';
 import { eventBusFromEnv, type EventBus } from '../scale/pubsub';
 import { sessionPolicyExpired } from '../auth/session-policy';
 import { sharedQueue, type JobQueue } from '../scale/queue';
+import {
+  RealtimeCapacityError, REALTIME_SSE_PER_USER_MAX,
+  realtimeSseRetryAfterSeconds, resolveRealtimeSseMaxConnections,
+} from './realtime-capacity';
 
 /** DI token for the push sender so unit tests can substitute a fake
  *  without touching the network. Production factory wraps the real
@@ -228,7 +232,11 @@ function vapidConfig(): { publicKey: string; privateKey: string; subject: string
  *  ولا نص ولا بيانات حساسة) لحظة إنشاء أي إشعار للمستخدم، والواجهة
  *  تحدّث الإشعارات/الطلبات فورًا. نبضة قلب كل 25 ثانية (~30 بايت)
  *  تُبقي الاتصال حيًا عبر Railway. polling البطيء (2-4 دقائق) يفضل
- *  احتياطيًا لو الاتصال وقع. حد 5 اتصالات للمستخدم (تبويبات/أجهزة). */
+ *  احتياطيًا لو الاتصال وقع. حد 5 اتصالات للمستخدم (تبويبات/أجهزة).
+ *  D-2: plus a global per-process ceiling
+ *  (REALTIME_SSE_MAX_CONNECTIONS, safe default — see
+ *  realtime-capacity.ts); over it, new connects shed with
+ *  503 + Retry-After instead of growing sockets/timers unboundedly. */
 export interface RealtimeEvent { kind: string; tag?: string | null; at: number }
 
 /** Revoke-closes-open-stream (2026-12-14): auth used to be checked
@@ -312,6 +320,7 @@ interface StreamEntry {
 
 @Injectable()
 export class RealtimeService {
+  private readonly logger = new Logger(RealtimeService.name);
   private streams = new Map<string, Set<StreamEntry>>();
   // Global-scale: Redis fan-out bus when SCALE_SSE_REDIS=true,
   // else null and delivery is local-only exactly as before.
@@ -320,10 +329,75 @@ export class RealtimeService {
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
   private sweepFailures = 0;
   private sweeping = false;
+  // D-2 global ceiling state. activeConnections is maintained
+  // incrementally and decremented ONLY via removeEntry(), which
+  // no-ops when the entry was already removed — eviction/revoke/
+  // expiry all remove first and close second, and the resulting
+  // finalize() removal then finds nothing to double-count.
+  private readonly maxConnections = resolveRealtimeSseMaxConnections();
+  private activeConnections = 0;
+  private admittedTotal = 0;
+  private shedTotal = 0;
+  private evictedTotal = 0;
+  private peakConnections = 0;
+  private lastShedLogAt = 0;
+  private shedSinceLog = 0;
 
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {
     this.checker = ds ? (bindings) => this.checkAgainstDb(bindings) : null;
     if (this.bus) this.attachBus(this.bus);
+  }
+
+  /** D-2 metrics seam: counts only, no user ids / PII. Counters
+   *  are per-process since boot (reset on restart), like the
+   *  observability counters. */
+  capacitySnapshot(): {
+    activeConnections: number; maxConnections: number;
+    connectedUsers: number; admittedTotal: number;
+    shedTotal: number; evictedTotal: number; peakConnections: number;
+  } {
+    return {
+      activeConnections: this.activeConnections,
+      maxConnections: this.maxConnections,
+      connectedUsers: this.streams.size,
+      admittedTotal: this.admittedTotal,
+      shedTotal: this.shedTotal,
+      evictedTotal: this.evictedTotal,
+      peakConnections: this.peakConnections,
+    };
+  }
+
+  /** Remove one entry from the registry exactly once. Returns
+   *  false when it was already gone (finalize after an explicit
+   *  evict/revoke/expiry removal). The map key is dropped only
+   *  when it still points at this set, so a reentrant reconnect
+   *  during a close can never lose its fresh registration. */
+  private removeEntry(userId: string, entry: StreamEntry): boolean {
+    const set = this.streams.get(userId);
+    if (!set || !set.delete(entry)) return false;
+    this.activeConnections -= 1;
+    if (set.size === 0 && this.streams.get(userId) === set) {
+      this.streams.delete(userId);
+    }
+    return true;
+  }
+
+  /** Shed bookkeeping: count every shed, log at most one
+   *  aggregate line per minute (a storm must not become a log
+   *  flood). Counts only — never the shed user's id. */
+  private noteShed(): void {
+    this.shedTotal += 1;
+    this.shedSinceLog += 1;
+    const now = Date.now();
+    if (now - this.lastShedLogAt < 60_000) return;
+    this.lastShedLogAt = now;
+    const shed = this.shedSinceLog;
+    this.shedSinceLog = 0;
+    this.logger.warn(
+      `[sse-capacity] shedding connects: shed=${shed} `
+      + `active=${this.activeConnections} cap=${this.maxConnections} `
+      + `users=${this.streams.size} shedTotal=${this.shedTotal}`,
+    );
   }
 
   /** Wire a bus (env factory above; tests inject a fake). Events
@@ -465,8 +539,7 @@ export class RealtimeService {
     for (const [userId, set] of [...this.streams.entries()]) {
       const dead = [...set].filter(
         (e) => e.expiresAtMs !== null && e.expiresAtMs <= nowMs);
-      for (const entry of dead) set.delete(entry);
-      if (set.size === 0) this.streams.delete(userId);
+      for (const entry of dead) this.removeEntry(userId, entry);
       for (const entry of dead) {
         try { entry.close('revoked', 'token-expired'); } catch { /* */ }
         expiredClosed++;
@@ -553,8 +626,7 @@ export class RealtimeService {
         || (!!e.impBy && !!w.impersonators?.has(e.impBy));
     });
     // Remove first: an emit racing the close finds no stream.
-    for (const entry of entries) set.delete(entry);
-    if (set.size === 0) this.streams.delete(userId);
+    for (const entry of entries) this.removeEntry(userId, entry);
     for (const entry of entries) {
       try { entry.close('revoked', reason); } catch { /* */ }
     }
@@ -592,14 +664,34 @@ export class RealtimeService {
     return closed;
   }
 
+  /** Admit one stream or shed it (D-2). Admission + registration
+   *  are synchronous, so concurrent connects cannot race past the
+   *  ceiling in this process. Throws RealtimeCapacityError when
+   *  the global ceiling is full AND admitting would grow the
+   *  total; a user already at the per-user cap replacing their
+   *  own oldest tab is net-zero and is always admitted. A shed
+   *  connect registers nothing (no map entry, no timer). */
   stream(userId: string, opts: { tokenVersion?: number | null; sid?: string | null; impBy?: string | null; expiresAtMs?: number | null } = {}): Observable<MessageEvent> {
     let set = this.streams.get(userId);
+    const replacingOwn = !!set && set.size >= REALTIME_SSE_PER_USER_MAX;
+    if (!replacingOwn && this.activeConnections >= this.maxConnections) {
+      this.noteShed();
+      throw new RealtimeCapacityError(realtimeSseRetryAfterSeconds());
+    }
     if (!set) { set = new Set(); this.streams.set(userId, set); }
-    if (set.size >= 5) {
+    if (replacingOwn) {
       // أقدم اتصال يُقفل لصالح الجديد (تبويب قديم منسي) — قفل
       // فعلي للسوكت، مش بس حذف من العداد.
       const oldest = set.values().next().value as StreamEntry;
-      set.delete(oldest); try { oldest.close('evicted'); } catch { /* */ }
+      this.removeEntry(userId, oldest);
+      this.evictedTotal += 1;
+      try { oldest.close('evicted'); } catch { /* */ }
+      // The evicted tab's finalize may have dropped the (now
+      // empty) map entry only if this was its last stream — it
+      // was not (cap >= 1 other streams remain) — but re-fetch
+      // defensively so the new entry lands in the live set.
+      set = this.streams.get(userId) ?? set;
+      if (!this.streams.has(userId)) this.streams.set(userId, set);
     }
     const subj = new Subject<MessageEvent>();
     const done = new Subject<void>();
@@ -625,6 +717,11 @@ export class RealtimeService {
       },
     };
     set.add(entry);
+    this.activeConnections += 1;
+    this.admittedTotal += 1;
+    if (this.activeConnections > this.peakConnections) {
+      this.peakConnections = this.activeConnections;
+    }
     this.syncSweepTimer();
     const heartbeat = interval(25000).pipe(
       map((): MessageEvent => ({ type: 'ping', data: { at: Date.now() } })),
@@ -632,8 +729,8 @@ export class RealtimeService {
     return merge(subj.asObservable(), heartbeat).pipe(
       takeUntil(done),
       finalize(() => {
-        set.delete(entry);
-        if (set.size === 0) this.streams.delete(userId);
+        // No-op if evict/revoke/expiry already removed it.
+        this.removeEntry(userId, entry);
         this.syncSweepTimer();
       }),
     );
@@ -864,21 +961,41 @@ export class PushController {
   /** قناة التحديث اللحظي (SSE) للمستخدم الحالي — إشارات صغيرة بس. */
   @UseGuards(JwtAuthGuard)
   @Sse('events')
-  events(@CurrentUser() user: AuthedUser): Observable<MessageEvent> {
+  events(
+    @CurrentUser() user: AuthedUser,
+    @Res({ passthrough: true }) res: { setHeader?: (k: string, v: string) => void },
+  ): Observable<MessageEvent> {
     // Bind the stream to the tokenVersion AND auth session (sid)
     // the guard just verified: global revoke moves the version,
     // per-device revoke kills the sid row, suspend flips status —
     // immediate close triggers plus the periodic revalidation
     // then close this open stream. Reconnect re-runs the guard,
     // so a revoked token/session can never resubscribe.
-    return this.realtime.stream(user.id, {
-      tokenVersion: user.tv ?? 0, sid: user.sid ?? null,
-      // Impersonation tokens have no registry session and cannot
-      // refresh: bound the stream by the JWT expiry and by the
-      // impersonating owner staying active (sweep-enforced).
-      impBy: user.imp ? (user.impBy ?? null) : null,
-      expiresAtMs: user.imp && user.exp ? user.exp * 1000 : null,
-    });
+    try {
+      return this.realtime.stream(user.id, {
+        tokenVersion: user.tv ?? 0, sid: user.sid ?? null,
+        // Impersonation tokens have no registry session and cannot
+        // refresh: bound the stream by the JWT expiry and by the
+        // impersonating owner staying active (sweep-enforced).
+        impBy: user.imp ? (user.impBy ?? null) : null,
+        expiresAtMs: user.imp && user.exp ? user.exp * 1000 : null,
+      });
+    } catch (e) {
+      // D-2 shed: global per-process ceiling full. Answer before
+      // any SSE headers — 503 + jittered Retry-After; the client
+      // parks for it and slow polling covers the gap. Auth already
+      // passed (guard ran first), so this never masks a 401.
+      if (e instanceof RealtimeCapacityError) {
+        res?.setHeader?.('Retry-After', String(e.retryAfterSeconds));
+        throw new ServiceUnavailableException({
+          statusCode: 503,
+          code: 'sse-capacity',
+          message: 'التحديث اللحظي مشغول دلوقتي — هيشتغل لوحده بعد لحظات',
+          retryAfterSeconds: e.retryAfterSeconds,
+        });
+      }
+      throw e;
+    }
   }
 
   /** Public: the frontend needs the public key to subscribe, and the
