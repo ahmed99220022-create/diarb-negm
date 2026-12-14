@@ -92,6 +92,7 @@ FILES=(
   fk-support-indexes.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
+  taskd-legacy-tables-rls.sql
 )
 
 CONVERGENT=(
