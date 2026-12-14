@@ -2175,7 +2175,11 @@ export class FinanceService {
           id: o.id, vendorId: o.vendorId,
           date: dayStr(at) ?? '', time: timeStr(at), kind: 'order',
           label: `تحصيل نقدي عند التسليم — ${o.orderNumber}`,
-          amount: round2(Number(o.total)), direction: 'in',
+          // رصيد محفظة مطبَّق على طلب كاش (صفوف قديمة قبل قصر الصرف
+          // على الدفع المباشر) ليس نقدًا استلمه المندوب — النقدي
+          // الفعلي = الإجمالي − الرصيد، وإلا اتحسب المال مرتين.
+          amount: Math.max(0, round2(Number(o.total) - Number(o.walletCreditApplied ?? 0))),
+          direction: 'in',
           ref: o.orderNumber, actorName: null,
         });
       }
@@ -2198,7 +2202,9 @@ export class FinanceService {
       const bkList = await this.bookings.find({ where: bkWhere as never, order: { paidAt: 'DESC' } });
       for (const b of bkList) {
         const cash = round2(Number(b.paidCashAmount ?? 0));
-        if (!(cash > 0) || b.status === 'cancelled') continue;
+        // حجز اتلغى بعد تحصيل كاش: التحصيل حدث فعلًا ويقابله سطر
+        // الاسترداد الخارج — استبعاده كان يخلي الصافي سالبًا وهميًا.
+        if (!(cash > 0)) continue;
         const at = b.balancePaidAt ?? b.paidAt ?? b.createdAt;
         if (!inRange(at)) continue;
         push({
@@ -3580,6 +3586,7 @@ export class FinanceService {
         if (v) vendorById.set(v.id, v);
         const item = codCashHeld({
           orderId: o.id, orderNumber: o.orderNumber, total: Number(o.total),
+          walletCreditApplied: Number(o.walletCreditApplied ?? 0),
           vendorId: o.vendorId, vendorName: v?.nameAr ?? null,
           orderStatus: o.status, paymentStatus: o.paymentStatus,
           paymentMethod: o.paymentMethod ?? null,
@@ -4038,9 +4045,11 @@ export class FinanceService {
       if (range.to && c.date > range.to) return false;
       return true;
     });
+    const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
     return costsExportCsv(
       inRange.map((c) => ({
         date: c.date, label: c.label, amount: round2(Number(c.amount)),
+        categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
         actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
       })),
       range.from, range.to,

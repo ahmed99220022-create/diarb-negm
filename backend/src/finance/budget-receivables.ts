@@ -218,6 +218,8 @@ export interface CodCashHeldInput {
   orderNumber: string;
   /** مال التاجر فقط (Order.total — بلا رسوم التوصيل). */
   total: number;
+  /** رصيد محفظة مطبَّق على الطلب — ليس نقدًا بحوزة المندوب. */
+  walletCreditApplied?: number | null;
   vendorId: string;
   vendorName: string | null;
   orderStatus: string;
@@ -236,7 +238,8 @@ export function codCashHeld(input: CodCashHeldInput): ReceivableItem | null {
   if (input.orderStatus !== 'delivered') return null;
   if (input.paymentStatus !== 'pending_cod') return null;
   if (!input.delivery || !input.delivery.courierId) return null;
-  const amount = round2(Number(input.total) || 0);
+  const amount = Math.max(0, round2(
+    (Number(input.total) || 0) - Number(input.walletCreditApplied ?? 0)));
   if (!(amount > 0)) return null;
   const dueDate = dayKey(input.delivery.deliveredAt) ?? input.today;
   return {

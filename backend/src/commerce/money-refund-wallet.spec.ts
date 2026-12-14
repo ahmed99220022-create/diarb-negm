@@ -9,7 +9,7 @@
 // 5) دفعة الباقي split_online تسجّل تاريخها وطريقتها (عمولتها).
 import {
   CommerceService, refundAccountedAmount, supplementaryRefundAmount,
-  bookingConfirmedPaidAmount, walletLockKey,
+  bookingConfirmedPaidAmount, walletLockKey, orderNumber,
 } from './commerce.module';
 import { RefundRequest, WalletLedgerEntry } from '../entities';
 
@@ -391,5 +391,40 @@ describe('6) طلب استرداد مكرر بعد حسم المال = 409 لا 
     svc.presentRefund = async (r: any) => r;
     const out = await svc.requestRefund(user, { orderId: UUID, defective: true });
     expect(out.id).toBe('new');
+  });
+});
+
+describe('6) تدقيق مال 63a3840 — عكس صرف بعد تسوية + تسلسل الأرقام', () => {
+  it('عكس صرف طلب ملغي بعد تسوية كاش الباقي يعيد فتح الطلب معتمدًا بإثبات نظيف', async () => {
+    const svc = makeSvc();
+    const req: any = {
+      id: 'r1', requestNumber: 'RF-1', status: 'settled_cash', cashHold: true,
+      proofImageUrl: 'x', proofNote: 'y', proofImageSha: 'z',
+      proofSubmittedAt: new Date(), receiptNumber: '123', payoutMethod: 'cash',
+      settledAt: new Date(),
+    };
+    const saved: any[] = [];
+    const tx: any = {
+      query: async (sql: string) => sql.includes('SUM(amount)')
+        ? [{ total: '0.00', entries: '3' }] : [],
+      find: async (_e: any, opts: any) => opts?.where?.kind === 'wallet_spend'
+        ? [{ refundRequestId: 'r1', kind: 'wallet_spend', amount: -40 }] : [],
+      findOne: async () => req,
+      create: (_e: any, obj: any) => obj,
+      save: async (obj: any) => { saved.push(obj); return obj; },
+    };
+    svc.ds = { transaction: async (fn: any) => fn(tx) };
+    await svc.reverseWalletSpend({ id: 'o1', userId: UUID, vendorId: UUID2 });
+    expect(req.status).toBe('approved');
+    expect(req.settledAt).toBeNull();
+    expect(req.cashHold).toBe(false);
+    expect(req.proofSubmittedAt).toBeNull();
+    expect(req.receiptNumber).toBeNull();
+    expect(saved.some((x) => x.kind === 'spend_reversal' && x.amount === 40)).toBe(true);
+  });
+  it('أرقام الطلب/الاسترداد بعشرة أحرف عشوائية ولا تتكرر في دفعة واحدة', () => {
+    const nums = new Set(Array.from({ length: 5000 }, () => orderNumber('DN')));
+    expect(nums.size).toBe(5000);
+    for (const n of nums) expect(n).toMatch(/^DN-[0-9A-Z]+-[0-9A-Z]{10}$/);
   });
 });
