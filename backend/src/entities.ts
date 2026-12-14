@@ -3620,7 +3620,7 @@ export class BudgetAlert {
  *  (running/ready فقط) — يُنشآن في هجرة platform-backup.sql ويُفرضان
  *  عند الإقلاع من BackupService.ensureSchema (نفس درس rls.ts: لا
  *  مشغّل هجرات في مسار الإقلاع). RLS تُفعَّل في الهجرة نفسها وعند
- *  الإقلاع عبر enforceRlsOnAllTables (بلا policies، بلا FORCE). */
+ *  الإقلاع عبر enforceRlsOnAllTables (deny policy لـanon/authenticated، بلا FORCE). */
 @Entity('platform_backups')
 // status/created name MUST match platform-backup.sql (fresh-DB
 // creator); kind/nightly is the non-unique lookup index the SQL file

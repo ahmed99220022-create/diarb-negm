@@ -88,6 +88,7 @@ FILES=(
   auth-continuous-sessions.sql
   offline-logout-nonce.sql
   offline-logout-nonce-registry.sql
+  rls-deny-all-tables.sql
 )
 
 CONVERGENT=(
