@@ -42,7 +42,7 @@ import {
 import {
   orderBucket, bookingBucket, orderMoney, bookingMoney, computeTotals, round2,
   bookingPaymentParts, isSoldBookingStatus, isSoldOrderStatus,
-  isDirectPaymentMethod, isCodPaymentMethod,
+  isDirectPaymentMethod, isCodPaymentMethod, allocateProductAmounts,
 } from './finance-buckets';
 import { commissionOf } from '../money';
 import { computeEmployeeCommission, employeeOrderCollected } from '../employee-commission';
@@ -1835,19 +1835,11 @@ export class FinanceService {
         }
         for (const [orderId, items] of itemsBySoldOrder) {
           const o = orderById.get(orderId);
-          const sub = Number(o?.subtotal ?? 0);
-          const netFactor = sub > 0 ? Math.min(1, Number(o?.total ?? 0) / sub) : 1;
-          const targetPiastres = Math.round(items.reduce((sum, it) => sum + Number(it.total ?? 0), 0) * netFactor * 100);
-          const exact = items.map((it) => Number(it.total ?? 0) * netFactor * 100);
-          const floors = exact.map((x) => Math.floor(x));
-          let remainder = targetPiastres - floors.reduce((a, b) => a + b, 0);
-          const orderIdx = exact.map((x, i) => ({ i, frac: x - Math.floor(x) }))
-            .sort((a, b) => b.frac - a.frac);
-          const allocated = [...floors];
-          for (const { i } of orderIdx) {
-            if (remainder <= 0) break;
-            allocated[i] += 1; remainder--;
-          }
+          // Phase4 money: exact-piastre largest-remainder allocation
+          // (allocateProductAmounts) — byProduct sums to the order
+          // total to the piastre, no float netFactor drift.
+          const allocated = allocateProductAmounts(
+            items.map((it) => Number(it.total ?? 0)), Number(o?.total ?? 0));
           items.forEach((it, idx) => {
             const row = byProductMap.get(it.productId) ?? {
               id: it.productId, name: it.nameSnapshot,
@@ -1855,7 +1847,7 @@ export class FinanceService {
               sold: 0, amount: 0,
             };
             row.sold += Number(it.quantity ?? 0);
-            row.amount = round2(row.amount + allocated[idx] / 100);
+            row.amount = round2(row.amount + allocated[idx]);
             byProductMap.set(it.productId, row);
           });
         }

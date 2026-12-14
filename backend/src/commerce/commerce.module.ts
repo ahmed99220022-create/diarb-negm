@@ -354,6 +354,30 @@ export function bookingConfirmedPaidAmount(b: {
 export function walletLockKey(userId: string, vendorId: string): string {
   return `wallet:${userId}:${vendorId}`;
 }
+/** Phase4 money — وسيلة إثبات دفع الاسترداد: المثبّتة على الأصلية
+ *  إن وُجدت (S4)، وإلا اختيار التاجر من وسائل التحويل المباشر فقط
+ *  (محفظة/إنستاباي/بنك — الكاش له مسار إثباته الخاص). قبل هذا كان
+ *  أي نص حر («fawry» مثلًا) يُخزَّن وسيلةَ دفع، وغياب الوسيلة مع
+ *  رقم إيصال كان يتخطى فحص تكرار الرقم كليًا فيُعاد استخدام نفس
+ *  الإيصال لتسوية استردادين. يرجع الوسيلة أو رسالة الرفض. */
+export function resolveRefundPayoutMethod(
+  originalMethod: string | null | undefined,
+  submitted: string | null | undefined,
+): { method: string } | { error: string } {
+  const pinned = (originalMethod ?? '').trim() || null;
+  const chosen = (submitted ?? '').trim() || null;
+  if (pinned && chosen && chosen !== pinned) {
+    return { error: `الاسترداد لازم يتدفع بنفس وسيلة الدفع الأصلية (${pinned}) — مش وسيلة تانية` };
+  }
+  const method = chosen ?? pinned;
+  if (!method) {
+    return { error: 'اختار وسيلة دفع الاسترداد (محفظة أو إنستاباي أو تحويل بنكي) — إثبات التحويل لازم يتربط بوسيلة' };
+  }
+  if (!pinned && !(DIRECT_PAYMENT_METHODS as string[]).includes(method)) {
+    return { error: 'وسيلة دفع الاسترداد لازم تكون محفظة أو إنستاباي أو تحويل بنكي — الدفع النقدي له مسار إثبات الكاش' };
+  }
+  return { method };
+}
 /** "HH:MM" -> numeric hour (16:30 -> 16.5) for renderers that add hours. */
 function hourNum(t: string | null | undefined): number | null {
   if (!t) return null;
@@ -7885,9 +7909,16 @@ export class CommerceService {
   private async mutateApprovedRefund(
     r: RefundRequest, errorAr: string,
     mutate: (fresh: RefundRequest) => boolean,
+    // Phase4 money: optional in-transaction guard (advisory lock +
+    // re-check) run under the wallet lock before the mutation, so a
+    // proof-dedup check and the write it protects are atomic across
+    // different wallets/refunds — the old read-then-write dedup let
+    // two concurrent submissions reuse one receipt/photo.
+    guard?: (tx: EntityManager) => Promise<void>,
   ): Promise<boolean> {
     return this.ds.transaction(async (tx) => {
       await this.lockWallet(tx, r.userId, r.vendorId);
+      if (guard) await guard(tx);
       const fresh = await tx.findOne(RefundRequest, { where: { id: r.id } });
       if (!fresh || fresh.status !== 'approved') throw new BadRequestException(errorAr);
       const changed = mutate(fresh);
@@ -8614,14 +8645,38 @@ export class CommerceService {
     if (Number(r.amount) <= 0) {
       throw new BadRequestException('طلب الاسترداد ده مفيهوش مبلغ يتدفع كاش.');
     }
+    // Phase4 money: cash proof photo is evidence money left the
+    // vendor — the same photo must not settle two refunds (the
+    // transfer-proof path already deduped by SHA-256; the cash path
+    // stored no hash at all, so one photo could zero many wallets
+    // on admin approval). Hash when readable (data URL always is);
+    // an unfetchable upload URL stays fail-open with the audit row
+    // payoutProofPhotoHash already writes, never blocking a legit
+    // cash handover on a fetch failure.
+    const photoSha = await this.payoutProofPhotoHash(dto.proofImageUrl, user.id, r);
+    if (photoSha) {
+      const others = await this.refunds.find({ where: { proofImageSha: photoSha } });
+      if (others.some((x) => x.id !== r.id)) {
+        throw new ConflictException('صورة إثبات الكاش دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إثباتها الخاص');
+      }
+    }
     await this.mutateApprovedRefund(r,
       'إثبات الدفع النقدي لطلب استرداد معتمد بس — الطلب ده لسه مش معتمد.',
       (fresh) => {
         fresh.status = 'cash_pending_admin';
         fresh.proofImageUrl = dto.proofImageUrl;
+        fresh.proofImageSha = photoSha;
         fresh.proofNote = dto.proofNote ?? null;
         return true;
-      });
+      },
+      photoSha ? async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`refund-proof-photo:${photoSha}`]);
+        const clash = await tx.find(RefundRequest, { where: { proofImageSha: photoSha } });
+        if (clash.some((x) => x.id !== r.id)) {
+          throw new ConflictException('صورة إثبات الكاش دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إثباتها الخاص');
+        }
+      } : undefined);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'refund.cash_proof_submitted', resourceType: 'refund_request',
       resourceId: r.id, details: { requestNumber: r.requestNumber, proofImageUrl: dto.proofImageUrl },
@@ -8815,7 +8870,7 @@ export class CommerceService {
     await this.assertRefundNotSelf(admin, r);
     const claim = await this.refunds.update(
       { id: r.id, status: 'cash_pending_admin' },
-      { status: 'approved', proofImageUrl: null, proofNote: null, cashHold: false });
+      { status: 'approved', proofImageUrl: null, proofNote: null, proofImageSha: null, cashHold: false });
     if (!claim.affected) {
       throw new BadRequestException('مفيش إثبات دفع نقدي معلّق على طلب الاسترداد ده.');
     }
@@ -8867,14 +8922,12 @@ export class CommerceService {
     // S4 — نفس الوسيلة الأصلية: لو الاسترداد مثبّت على وسيلة دفع
     // أصلية، التاجر يدفع عليها هي؛ بلا وسيلة أصلية (كاش أصلًا) أي
     // وسيلة من الأربع مقبولة.
-    const payoutMethod = (dto.payoutMethod ?? '').trim() || null;
-    if (r.originalMethod && payoutMethod && payoutMethod !== r.originalMethod) {
-      throw new BadRequestException(`الاسترداد لازم يتدفع بنفس وسيلة الدفع الأصلية (${r.originalMethod}) — مش وسيلة تانية`);
-    }
-    const method = payoutMethod ?? r.originalMethod ?? null;
+    const resolved = resolveRefundPayoutMethod(r.originalMethod, dto.payoutMethod);
+    if ('error' in resolved) throw new BadRequestException(resolved.error);
+    const method = resolved.method;
     // S4 — رقم المرجع لا يتكرر نهائيًا في وسيلة الدفع (بين طلبات
     // الاسترداد كلها؛ نفس الطلب نفسه مستثنًى — إعادة الإرفاق).
-    if (receiptNumber && method) {
+    if (receiptNumber) {
       const norm = normalizeReceiptRef(receiptNumber);
       const others = await this.refunds.find({ where: { payoutMethod: method } });
       const clash = others.find((x) => x.id !== r.id && x.receiptNumber && normalizeReceiptRef(x.receiptNumber) === norm);
@@ -8904,6 +8957,32 @@ export class CommerceService {
         fresh.proofSubmittedAt = new Date();
         fresh.cashHold = true;
         return true;
+      },
+      async (tx) => {
+        // Phase4 money: re-check receipt/photo dedup INSIDE the
+        // transaction under per-proof advisory locks — two
+        // concurrent submissions for different refunds (different
+        // wallets, so the wallet lock does not serialise them)
+        // could both pass the pre-check above and settle two
+        // refunds with one transfer receipt/photo.
+        if (receiptNumber) {
+          const norm = normalizeReceiptRef(receiptNumber);
+          await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [`refund-payout-receipt:${method}:${norm}`]);
+          const others = await tx.find(RefundRequest, { where: { payoutMethod: method } });
+          if (others.some((x) => x.id !== r.id && x.receiptNumber
+            && normalizeReceiptRef(x.receiptNumber) === norm)) {
+            throw new ConflictException('رقم الإيصال دا مستخدم قبل كده في استرداد تاني على نفس وسيلة الدفع — كل عملية دفع ليها إيصالها الخاص');
+          }
+        }
+        if (photoSha) {
+          await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+            [`refund-proof-photo:${photoSha}`]);
+          const others = await tx.find(RefundRequest, { where: { proofImageSha: photoSha } });
+          if (others.some((x) => x.id !== r.id)) {
+            throw new ConflictException('صورة الإثبات دي مستخدمة قبل كده في استرداد تاني — كل عملية دفع ليها إيصالها الخاص');
+          }
+        }
       });
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'refund.payout_proof_submitted', resourceType: 'refund_request',
@@ -12992,9 +13071,15 @@ export class CommerceService {
         });
         if (!locked) throw new NotFoundException('الحجز غير موجود');
         b = locked;
-        if (b.paymentStatus !== 'paid') {
+        // Phase4 money: a partially-paid booking (hall deposit /
+        // split mode) HAS collected money — the cap below is the
+        // collected paidAmount, so a direct admin refund of the
+        // deposit must work like the cancel path does. The old
+        // paid-only gate forced a full cancel to return a deposit.
+        if (b.paymentStatus !== 'paid' && b.paymentStatus !== 'partially_paid') {
           throw new BadRequestException('الحجز ده مفيهوش مبلغ محصّل يتسترد — الاسترداد بعد تحصيل الدفع بس.');
         }
+        const collectedPaymentStatus = b.paymentStatus;
         // السقف هو المحصّل فعلًا (paidAmount) لا إجمالي الحجز.
         const collected = round2(Number(b.paidAmount ?? 0) > 0
           ? Number(b.paidAmount) : Number(b.totalPrice));
@@ -13055,9 +13140,12 @@ export class CommerceService {
             await this.creditWalletForApproved(request, user, em, { markRefunded: !partial });
           }
           if (partial) {
+            // Preserve the ORIGINAL collection state: a partial
+            // refund of a partially-paid booking must not flip it
+            // to fully 'paid' — the balance is still owed.
             const fresh = await em.findOne(Booking, { where: { id: b.id } });
-            if (fresh && fresh.paymentStatus !== 'paid') {
-              fresh.paymentStatus = 'paid';
+            if (fresh && fresh.paymentStatus !== collectedPaymentStatus) {
+              fresh.paymentStatus = collectedPaymentStatus;
               await em.save(Booking, fresh);
               b = fresh;
             }
