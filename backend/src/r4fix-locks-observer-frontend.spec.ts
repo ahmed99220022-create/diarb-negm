@@ -166,9 +166,12 @@ describe('R4-D458 — ad idempotency key stable per intent', () => {
       [
         "var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;",
         extractFn('dnIdemHash'),
+        extractFn('dnIdemHashLegacy'),
         extractFn('dnIdemLoad'),
         extractFn('dnIdemSave'),
         extractFn('dnNewIdemKey'),
+        extractFn('dnTokenClaims'),
+        extractFn('dnIdemScope'),
         extractFn('dnIdemKey'),
         extractFn('dnIdemClear'),
         extractFn('adImgFp'),

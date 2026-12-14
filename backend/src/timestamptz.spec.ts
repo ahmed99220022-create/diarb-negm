@@ -96,7 +96,10 @@ describe('R-17 timestamptz rule (fix round 15)', () => {
     // (سجل شروط التاجر التاريخي، إصلاح فلوس 2026-12-11) = 193.
     // + 2 for LogoutNonce.revokedAt/createdAt (OFF-02 per-session
     // registry, 2026-12-14) = 195.
-    expect(timestamptz).toBe(195);
+    // + 9 for continuous-session registry: AuthSession.authTimeAt/
+    // expiresAt/lastUsedAt/revokedAt/createdAt/updatedAt (6) +
+    // AuthRefreshToken.expiresAt/usedAt/createdAt (3) = 204.
+    expect(timestamptz).toBe(204);
     await ds.destroy().catch(() => undefined);
   });
 });

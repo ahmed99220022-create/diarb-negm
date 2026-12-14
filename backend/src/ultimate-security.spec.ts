@@ -19,13 +19,16 @@ import { isSafeProductImageUrl } from './product-contract';
 describe('1) JwtAuthGuard role/phone come from DB, not stale JWT', () => {
   it('demoted admin token no longer carries admin role', async () => {
     const jwt = new JwtService({ secret: 'ultimate-test-secret' });
-    const token = jwt.sign({ sub: 'u1', role: 'admin', phone: '01000000001', tv: 0 });
+    const token = jwt.sign({ sub: 'u1', role: 'admin', phone: '01000000001', tv: 0, typ: 'access', sid: 's1' });
     const dbUser = {
       id: 'u1', status: 'active', tokenVersion: 0, mustChangePassword: false,
       role: 'customer', emailVerified: true, phoneVerified: true, phone: '01000000002',
     };
     const guard = new JwtAuthGuard(jwt, { getAllAndOverride: () => undefined } as never,
-      { get: () => ({ getRepository: () => ({ findOne: async () => dbUser }) }) } as never);
+      { get: () => ({ getRepository: (e: { name?: string }) => ({ findOne: async () =>
+        e?.name === 'AuthSession'
+          ? { id: 's1', userId: 'u1', revokedAt: null, expiresAt: new Date(Date.now() + 86400000), createdAt: new Date(), lastUsedAt: new Date(), authTimeAt: new Date() }
+          : dbUser }) }) } as never);
     const req: any = { headers: { authorization: `Bearer ${token}` }, method: 'GET', path: '/orders' };
     const ctx = {
       switchToHttp: () => ({ getRequest: () => req }),

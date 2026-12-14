@@ -3746,6 +3746,7 @@ export class AuthRefreshToken {
  *  Migration: offline-logout-nonce-registry.sql (RLS enabled in
  *  that same migration, no policies). */
 @Entity('logout_nonces')
+@Index('IDX_logout_nonces_hash', ['nonceHash'], { unique: true })
 @Index('IDX_logout_nonces_user', ['userId', 'revokedAt'])
 @Index('IDX_logout_nonces_session', ['sessionId', 'revokedAt'])
 export class LogoutNonce {
@@ -3753,7 +3754,7 @@ export class LogoutNonce {
   @Column({ type: 'uuid' }) userId!: string;
   /** auth_sessions.id this nonce was minted for (sid-primary merge). */
   @Column({ type: 'uuid', nullable: true }) sessionId?: string | null;
-  @Column({ type: 'varchar', length: 64, unique: true }) nonceHash!: string;
+  @Column({ type: 'varchar', length: 64 }) nonceHash!: string; // unique via IDX_logout_nonces_hash (migration-owned name; unique:true would drift as UQ_ constraint)
   @Column({ type: 'int', default: 0 }) tokenVersion!: number;
   @Column({ type: 'timestamptz', nullable: true }) revokedAt?: Date | null;
   @CreateDateColumn({ type: 'timestamptz' }) createdAt!: Date;

@@ -358,11 +358,18 @@ s, b = call("POST", f"/badges/vendors/{badge_vid}/grant", admin, {"status": "ver
 check("badge for payment rejected BADGE_NOT_FOR_PAYMENT", s == 400 and "BADGE_NOT_FOR_PAYMENT" in json.dumps(b), b)
 import base64 as _b64, uuid as _uuid
 _vendor_sub = json.loads(_b64.urlsafe_b64decode(vendor.split(".")[1] + "=="))["sub"]
-_storage = os.environ.get("E2E_STORAGE_BASE", "http://127.0.0.1:3865")
+# Backend validates fileUrl against its SUPABASE_URL (the fake
+# storage). Derive from FAKE_STORAGE_PORT when the harness moved
+# it off the CI default 3865, else the URL is rightly rejected
+# as external (document-bad-file-url).
+_storage = os.environ.get("E2E_STORAGE_BASE") or f"http://127.0.0.1:{os.environ.get('FAKE_STORAGE_PORT', '3865')}"
 _doc_url = f"{_storage}/storage/v1/object/photos-private/document/{_vendor_sub}/{_uuid.uuid4()}.jpg"
 s, doc = call("POST", f"/badges/vendors/{badge_vid}/documents", vendor, {"docType": "trade_license", "fileUrl": _doc_url})
 check("vendor submits verification doc", s in (200, 201) and doc.get("status") == "pending", doc)
-s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
+if doc.get("id"):
+    s, b = call("POST", f"/badges/vendors/{badge_vid}/documents/{doc['id']}/review", admin, {"status": "approved"})
+else:  # submit failed above: record, never crash the whole suite
+    s, b = 0, {"error": "no document id (submit failed)"}
 check("admin approves doc", s in (200, 201) and b.get("status") == "approved", b)
 s, b = call("POST", f"/badges/vendors/{badge_vid}/verify-phone", admin)
 check("admin marks phone verified", s in (200, 201) and b.get("phoneVerified") is True, b)
@@ -1081,7 +1088,7 @@ check("R34 A simulated stale poll cannot resurrect the deleted vendor", _r34_vid
 _r34_approve = "apiPost('/vendors/' + vendorId + '/approve', approveBody, {timeoutMs: 60000, retries: 0})"
 check("R34 B both approve call sites use {timeoutMs: 60000, retries: 0}", _r34_fe.count(_r34_approve) == 2, f"occurrences={_r34_fe.count(_r34_approve)}")
 check("R34 B no bare approve POST (defaults) remains", "apiPost('/vendors/' + vendorId + '/approve', approveBody)" not in _r34_fe.replace(_r34_approve, ""), "")
-check("R34 B api() wrapper still forwards opts to apiAttempt", "function api(path, method, body, opts){ return apiAttempt(path, method, body, 0, opts); }" in _r34_fe and "function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }" in _r34_fe, "")
+check("R34 B api() wrapper still forwards opts to apiAttempt", "return apiAttempt(path, method, body, 0, opts)" in _r34_fe and "function apiPost(path, body, opts){ return dnBumpGetGen(api(path, 'POST', body || {}, opts)); }" in _r34_fe, "")
 s, _r34_cu = call("DELETE", f"/admin/users/{_s2_uid_u1d}", admin)
 check("R34 fixture user deleted", s == 200 and _r34_cu.get("deleted") is True, _r34_cu)
 
@@ -1753,13 +1760,14 @@ def psql(q):
     db = os.environ.get("DB_NAME") or os.environ.get("E2E_DB", "diarbnegm")
     # W1: parallel waves run their own Postgres on other ports (W2 :5434,
     # W4 :5432, W1 :5435). Honor PGPORT (default 5432 = upstream behavior).
-    port = os.environ.get("PGPORT", "5432")
+    port = os.environ.get("PGPORT") or os.environ.get("DB_PORT", "5432")
+    host = os.environ.get("PGHOST") or os.environ.get("DB_HOST", "localhost")
     # R65: this VM's postgres is the per-worker pgw1 instance on :5435
     # with binaries in /var/tmp/pgw1-bin/bin (no /usr/bin/psql, nothing
     # on 5432). Honor the harness PGPASSWORD when set (run-all.sh
     # exports it); fall back to the upstream dev password.
     env = {"PGPASSWORD": os.environ.get("PGPASSWORD", "diarbnegm_dev"), "PATH": os.environ.get("PATH", "") + ":/var/tmp/pgw1-bin/bin:/usr/bin:/bin:/usr/local/bin"}
-    r = subprocess.run(["psql", "-h", "localhost", "-p", port, "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
+    r = subprocess.run(["psql", "-h", host, "-p", port, "-U", "diarbnegm", "-d", db,                        "-v", "ON_ERROR_STOP=1", "-t", "-A", "-c", q],                       capture_output=True, text=True, env=env)
     assert r.returncode == 0, f"psql failed: {r.stderr.strip()} :: {q[:160]}"
     return r.stdout.strip()
 

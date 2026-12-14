@@ -146,7 +146,7 @@ describe('R4-D459 — global error handler + stale indicator on 5xx refresh', ()
   });
 
   it('F6: apiAttempt no longer shadows caller opts on retry', () => {
-    expect(HTML).toContain('var fetchOpts = {method: method || \'GET\', headers: headers};');
+    expect(HTML).toContain("var fetchOpts = {method: method || 'GET', headers: headers, credentials: 'include'};");
     expect(HTML).toContain('fetch(API_BASE + path, fetchOpts)');
     expect(HTML).not.toContain('var opts = {method: method');
   });

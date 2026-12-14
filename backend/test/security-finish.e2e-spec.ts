@@ -6,7 +6,8 @@
 //  1. login lockout (5 failures = 15 min, clears on success, phone-format
 //     variants share one canonical key, email 'admin' alias shares the
 //     owner's budget)
-//  2. tokenVersion revocation (logout kills every session; owner password
+//  2. session revocation (device logout kills only that device,
+//     logout-all kills every session; owner password
 //     reset kills already-issued tokens; suspend/terminate kill staff
 //     powers immediately on the SAME token)
 //  3. temp passwords (crypto strength, rotation, owner-only employee
@@ -210,19 +211,25 @@ describe('security-finish: login lockout', () => {
 });
 
 describe('security-finish: tokenVersion revocation', () => {
-  it('logout kills the token on every session (two devices, one logout)', async () => {
+  it('device logout kills only that device; logout-all kills every session', async () => {
     const c = await freshCustomer();
     const second = await loginPhone(c.phone, c.password);
     expect([200, 201]).toContain(second.status);
     const token2 = second.body.token as string;
-    // NOTE: tokens carry no `jti` — two sign-ins in the same second
-    // produce the same token string, so the two "devices" hold the same
-    // value here. The property under test is that one logout kills that
-    // value everywhere (both holders), not that the values differ.
+    // Continuous sessions: each sign-in is its own registry session
+    // (sid), so the two devices hold distinct tokens. A plain logout
+    // is per-device by design (other devices stay signed in);
+    // {all:true} is the central revoke.
+    expect(token2).not.toBe(c.token);
     expect((await get('/auth/me', token2)).status).toBe(200);
     const out = await req('POST', '/auth/logout', c.token);
     expect([200, 201]).toContain(out.status);
+    expect(out.body.scope).toBe('device');
     expect((await get('/auth/me', c.token)).status).toBe(401);
+    expect((await get('/auth/me', token2)).status).toBe(200);
+    const outAll = await req('POST', '/auth/logout', token2, { all: true });
+    expect([200, 201]).toContain(outAll.status);
+    expect(outAll.body.scope).toBe('all');
     expect((await get('/auth/me', token2)).status).toBe(401);
     // Re-login works immediately with a fresh token.
     const again = await loginPhone(c.phone, c.password);

@@ -165,8 +165,8 @@ describe('R3-D503 — بصمة idempotency في الواجهة تشمل المح
     // Team B: idem keys persist in localStorage (hashed fingerprint).
     const factory = new Function('window', 'localStorage',
       `var DN_IDEM_KEYS_KEY = 'dn-idem-keys-v1'; var DN_QUEUE_TTL_MS = 604800000;\n`
-      + `${extractFn('dnIdemHash')}\n${extractFn('dnIdemLoad')}\n${extractFn('dnIdemSave')}\n`
-      + `${extractFn('dnNewIdemKey')}\n${extractFn('dnIdemKey')}\n`
+      + `${extractFn('dnIdemHash')}\n${extractFn('dnIdemHashLegacy')}\n${extractFn('dnIdemLoad')}\n${extractFn('dnIdemSave')}\n`
+      + `${extractFn('dnNewIdemKey')}\n${extractFn('dnTokenClaims')}\n${extractFn('dnIdemScope')}\n${extractFn('dnIdemKey')}\n`
       + `${extractFn('dnIdemClear')}; return { dnIdemKey, dnIdemClear };`);
     const store = new Map<string, string>();
     const { dnIdemKey, dnIdemClear } = factory({}, {
