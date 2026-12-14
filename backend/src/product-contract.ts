@@ -116,8 +116,21 @@ export function sensitivePhotoOwnerId(v: unknown): string | null {
   return owner;
 }
 export function isOwnSensitivePhotoUrl(v: unknown, userId: string): boolean {
-  const owner = sensitivePhotoOwnerId(v);
-  return owner === null || owner === userId;
+  if (typeof v !== 'string') return true;
+  // Phase4 permsec2 (signer-oracle bypass): checking only the FIRST
+  // sensitive URL let a planter prefix his OWN receipt URL and embed
+  // a victim's after it (space- or ?u=-separated) — the read-side
+  // signer rewrites EVERY match in a sensitive field, so the victim
+  // URL came back signed. Every sensitive storage URL in the value
+  // must belong to the writer; any foreign/invalid owner fails.
+  const re = /\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt|document)\/([^/\s"'<>?#]*)\//g;
+  for (const m of v.matchAll(re)) {
+    let owner = m[1];
+    try { owner = decodeURIComponent(owner); } catch { return false; }
+    if (!owner || owner === '.' || owner === '..' || /[/\\%]/.test(owner)) return false;
+    if (owner !== userId) return false;
+  }
+  return true;
 }
 export const SENSITIVE_PHOTO_NOT_OWN_ERROR_AR =
   'رابط صورة الإيصال ده مش بتاعك — ارفع الصورة من حسابك وحاول تاني.';
