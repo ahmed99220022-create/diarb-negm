@@ -6,7 +6,10 @@
 -- continue). Each constraint is attempted independently: failures
 -- are reported as NOTICEs and left NOT VALID (still enforcing new
 -- writes) — fix the rows orphan-scan.sql names, then re-run.
--- Exit code is 0 even with failures; read the output / final count.
+-- After attempting every constraint, the script RAISES if any are
+-- still NOT VALID, so `psql -v ON_ERROR_STOP=1` exits non-zero and
+-- automation cannot mistake a partial validation for success
+-- (Task E audit 2026-12-14; previously it exited 0 with failures).
 DO $$
 DECLARE c record; ok int := 0; failed int := 0;
 BEGIN
@@ -32,3 +35,14 @@ SELECT conname, conrelid::regclass AS tbl, convalidated
  WHERE conname LIKE 'FK_dbh\_%' OR conname LIKE 'CK_dbh\_%'
     OR conname = 'FK_platform_backup_chunks_backup'
  ORDER BY convalidated, conname;
+DO $$
+DECLARE remaining int;
+BEGIN
+  SELECT count(*) INTO remaining FROM pg_constraint
+   WHERE (conname LIKE 'FK_dbh\_%' OR conname LIKE 'CK_dbh\_%'
+      OR conname = 'FK_platform_backup_chunks_backup')
+     AND NOT convalidated;
+  IF remaining > 0 THEN
+    RAISE EXCEPTION 'validate-constraints: % constraint(s) still NOT VALID — fix the rows orphan-scan.sql names and re-run', remaining;
+  END IF;
+END $$;

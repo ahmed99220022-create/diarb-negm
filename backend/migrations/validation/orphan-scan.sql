@@ -1,6 +1,10 @@
 -- validation/orphan-scan.sql — READ-ONLY. Counts, per classified
--- relationship column (fk-classification.json; users.customRoleId is
--- included deliberately so legacy role-NAME values show up):
+-- relationship column that has a single parent table
+-- (fk-classification.json: all A/B/C/E rows = 167 columns;
+-- users.customRoleId is included deliberately so legacy role-NAME
+-- values show up. The 13 D-non-fk columns with no parent table
+-- (polymorphic/grouping/zone-enum) cannot be orphan-scanned and
+-- stay app-enforced):
 --   orphans     = non-null values with no parent row
 --   non_uuid    = values that are not uuid-shaped (blocks the
 --                 varchar->uuid conversion for class C/E)
@@ -171,5 +175,11 @@ INSERT INTO dbh_orphan_scan SELECT 'ad_campaigns','reviewedBy','users','E-actor'
 INSERT INTO dbh_orphan_scan SELECT 'payment_receipts','confirmedBy','users','E-actor', (SELECT count(*) FROM "payment_receipts" x WHERE x."confirmedBy" IS NOT NULL AND x."confirmedBy" <> '' AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id::text = x."confirmedBy")), (SELECT count(*) FROM "payment_receipts" x WHERE x."confirmedBy" IS NOT NULL AND x."confirmedBy" <> '' AND x."confirmedBy" !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') WHERE to_regclass('public.payment_receipts') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
 INSERT INTO dbh_orphan_scan SELECT 'refund_requests','reviewedBy','users','E-actor', (SELECT count(*) FROM "refund_requests" x WHERE x."reviewedBy" IS NOT NULL AND x."reviewedBy" <> '' AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id::text = x."reviewedBy")), (SELECT count(*) FROM "refund_requests" x WHERE x."reviewedBy" IS NOT NULL AND x."reviewedBy" <> '' AND x."reviewedBy" !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') WHERE to_regclass('public.refund_requests') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
 INSERT INTO dbh_orphan_scan SELECT 'settlements','paidBy','users','E-actor', (SELECT count(*) FROM "settlements" x WHERE x."paidBy" IS NOT NULL AND x."paidBy" <> '' AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id::text = x."paidBy")), (SELECT count(*) FROM "settlements" x WHERE x."paidBy" IS NOT NULL AND x."paidBy" <> '' AND x."paidBy" !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') WHERE to_regclass('public.settlements') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'auth_sessions','userId','users','B-uuid-ready', (SELECT count(*) FROM "auth_sessions" x WHERE x."userId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."userId")), (0) WHERE to_regclass('public.auth_sessions') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'auth_refresh_tokens','sessionId','auth_sessions','B-uuid-ready', (SELECT count(*) FROM "auth_refresh_tokens" x WHERE x."sessionId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "auth_sessions" p WHERE p.id = x."sessionId")), (0) WHERE to_regclass('public.auth_refresh_tokens') IS NOT NULL AND to_regclass('public.auth_sessions') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'auth_refresh_tokens','userId','users','B-uuid-ready', (SELECT count(*) FROM "auth_refresh_tokens" x WHERE x."userId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."userId")), (0) WHERE to_regclass('public.auth_refresh_tokens') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'auth_refresh_tokens','replacedById','auth_refresh_tokens','B-uuid-ready', (SELECT count(*) FROM "auth_refresh_tokens" x WHERE x."replacedById" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "auth_refresh_tokens" p WHERE p.id = x."replacedById")), (0) WHERE to_regclass('public.auth_refresh_tokens') IS NOT NULL AND to_regclass('public.auth_refresh_tokens') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'logout_nonces','userId','users','B-uuid-ready', (SELECT count(*) FROM "logout_nonces" x WHERE x."userId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "users" p WHERE p.id = x."userId")), (0) WHERE to_regclass('public.logout_nonces') IS NOT NULL AND to_regclass('public.users') IS NOT NULL;
+INSERT INTO dbh_orphan_scan SELECT 'logout_nonces','sessionId','auth_sessions','B-uuid-ready', (SELECT count(*) FROM "logout_nonces" x WHERE x."sessionId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM "auth_sessions" p WHERE p.id = x."sessionId")), (0) WHERE to_regclass('public.logout_nonces') IS NOT NULL AND to_regclass('public.auth_sessions') IS NOT NULL;
 SELECT * FROM dbh_orphan_scan WHERE orphans > 0 OR non_uuid > 0 ORDER BY class, tbl, col;
 SELECT count(*) AS columns_scanned, sum(orphans) AS total_orphans, sum(non_uuid) AS total_non_uuid FROM dbh_orphan_scan;

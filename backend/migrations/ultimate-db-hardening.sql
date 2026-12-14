@@ -1,6 +1,6 @@
 -- ultimate-db-hardening.sql — FK + CHECK hardening, phase 2.
 --
--- WHAT: 17 foreign keys for the uuid-typed relationship columns
+-- WHAT: 23 foreign keys for the uuid-typed relationship columns
 -- (class B in fk-classification.json) + domain CHECK constraints
 -- (money >= 0, percent 0..100, lat/lng ranges, stars 1..5, ...).
 -- Every constraint is added NOT VALID: existing rows are NOT scanned
@@ -46,7 +46,19 @@ BEGIN
       ('recurring_reminder_alerts', 'categoryId', 'expense_categories', 'SET NULL', 'FK_dbh_recurring_reminder_alerts_categoryId'),
       ('budgets', 'categoryId', 'expense_categories', 'RESTRICT', 'FK_dbh_budgets_categoryId'),
       ('budget_alerts', 'categoryId', 'expense_categories', 'CASCADE', 'FK_dbh_budget_alerts_categoryId'),
-      ('platform_backup_chunks', 'backupId', 'platform_backups', 'CASCADE', 'FK_dbh_platform_backup_chunks_backupId')
+      ('platform_backup_chunks', 'backupId', 'platform_backups', 'CASCADE', 'FK_dbh_platform_backup_chunks_backupId'),
+      -- Auth/session registries (class B in fk-classification.json;
+      -- classified CASCADE/SET NULL there but no migration ever
+      -- created these FKs, so deleting a user/session left live
+      -- session, refresh and logout-nonce orphans — Task E audit
+      -- 2026-12-14). Rotation inserts the successor token before
+      -- stamping replacedById, so the self-FK cannot break refresh.
+      ('auth_sessions', 'userId', 'users', 'CASCADE', 'FK_dbh_auth_sessions_userId'),
+      ('auth_refresh_tokens', 'sessionId', 'auth_sessions', 'CASCADE', 'FK_dbh_auth_refresh_tokens_sessionId'),
+      ('auth_refresh_tokens', 'userId', 'users', 'CASCADE', 'FK_dbh_auth_refresh_tokens_userId'),
+      ('auth_refresh_tokens', 'replacedById', 'auth_refresh_tokens', 'SET NULL', 'FK_dbh_auth_refresh_tokens_replacedById'),
+      ('logout_nonces', 'userId', 'users', 'CASCADE', 'FK_dbh_logout_nonces_userId'),
+      ('logout_nonces', 'sessionId', 'auth_sessions', 'CASCADE', 'FK_dbh_logout_nonces_sessionId')
     ) AS v(tbl, col, target, on_delete, conname)
   LOOP
     IF to_regclass('public.' || fk.tbl) IS NOT NULL
@@ -174,7 +186,34 @@ BEGIN
       ('budget_alerts', 'actual', '"actual" >= 0', 'CK_dbh_budget_alerts_actual'),
       -- Cross-column invariants the services already maintain:
       -- a commission statement can never be paid past its amount.
-      ('commission_statements', 'paidAmount', '"paidAmount" <= "amount"', 'CK_dbh_commission_statements_paid_le_amount')
+      ('commission_statements', 'paidAmount', '"paidAmount" <= "amount"', 'CK_dbh_commission_statements_paid_le_amount'),
+      -- Task E audit 2026-12-14: every remaining numeric entity
+      -- column that is a count/duration/size/version gets a domain
+      -- CHECK, so the only unchecked numeric columns are the two
+      -- signed-by-design ones (wallet_ledger.amount,
+      -- settlements.net). Guarded by
+      -- src/db-constraints-coverage.spec.ts.
+      ('vendors', 'trialDays', '"trialDays" >= 0', 'CK_dbh_vendors_trialDays'),
+      ('vendors', 'prepMinutes', '"prepMinutes" >= 0', 'CK_dbh_vendors_prepMinutes'),
+      ('vendors', 'pickupWindowMinutes', '"pickupWindowMinutes" >= 0', 'CK_dbh_vendors_pickupWindowMinutes'),
+      ('bookable_resources', 'maxBookingsPerHalfHour', '"maxBookingsPerHalfHour" >= 0', 'CK_dbh_bookable_resources_maxBookingsPerHalfHour'),
+      ('bookable_resources', 'maxBookingsPerHour', '"maxBookingsPerHour" >= 0', 'CK_dbh_bookable_resources_maxBookingsPerHour'),
+      ('bookable_resources', 'nightFromHour', '"nightFromHour" BETWEEN 0 AND 23', 'CK_dbh_bookable_resources_nightFromHour'),
+      ('bookable_resources', 'followUpCount', '"followUpCount" >= 0', 'CK_dbh_bookable_resources_followUpCount'),
+      ('bookings', 'followUpOrdinal', '"followUpOrdinal" >= 0', 'CK_dbh_bookings_followUpOrdinal'),
+      ('deliveries', 'prepMinutes', '"prepMinutes" >= 0', 'CK_dbh_deliveries_prepMinutes'),
+      ('deliveries', 'pickupWindowMinutes', '"pickupWindowMinutes" >= 0', 'CK_dbh_deliveries_pickupWindowMinutes'),
+      ('delivery_fees', 'etaMin', '"etaMin" >= 0', 'CK_dbh_delivery_fees_etaMin'),
+      ('ad_campaigns', 'sizeSqm', '"sizeSqm" >= 0', 'CK_dbh_ad_campaigns_sizeSqm'),
+      ('platform_backups', 'sizeBytes', '"sizeBytes" >= 0', 'CK_dbh_platform_backups_sizeBytes'),
+      ('platform_backups', 'formatVersion', '"formatVersion" >= 0', 'CK_dbh_platform_backups_formatVersion'),
+      ('platform_backups', 'tablesCount', '"tablesCount" >= 0', 'CK_dbh_platform_backups_tablesCount'),
+      ('platform_backups', 'rowsTotal', '"rowsTotal" >= 0', 'CK_dbh_platform_backups_rowsTotal'),
+      ('platform_backups', 'attemptNo', '"attemptNo" >= 0', 'CK_dbh_platform_backups_attemptNo'),
+      ('platform_backup_chunks', 'seq', '"seq" >= 0', 'CK_dbh_platform_backup_chunks_seq'),
+      ('auth_refresh_tokens', 'generation', '"generation" >= 0', 'CK_dbh_auth_refresh_tokens_generation'),
+      ('auth_refresh_tokens', 'graceRedemptions', '"graceRedemptions" >= 0', 'CK_dbh_auth_refresh_tokens_graceRedemptions'),
+      ('logout_nonces', 'tokenVersion', '"tokenVersion" >= 0', 'CK_dbh_logout_nonces_tokenVersion')
     ) AS v(tbl, col, expr, conname)
   LOOP
     IF to_regclass('public.' || ck.tbl) IS NOT NULL

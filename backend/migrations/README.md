@@ -70,7 +70,8 @@ later file before an earlier one.
 | 44 | `phase4-d3-ledger-sum-indexes.sql` | Covering indexes for the SQL SUM wallet-balance reads (`IDX_wallet_ledger_user_vendor_amount` (userId, vendorId, amount), `IDX_wallet_ledger_request_amount` (refundRequestId, amount)), CONCURRENTLY, names match `src/entities.ts`; no new table, RLS re-asserted on `wallet_ledger`; empty-DB safe, idempotent | Phase4 D-3 (2026-12-14) |
 | 45 | `rls-deny-all-tables.sql` | **Chain-end RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
 | 46 | `rls-default-privileges.sql` | **Chain-end default-privileges revoke (D-4 future-table window):** file 45 revokes grants on tables that exist at sweep time, but Supabase default privileges would hand PUBLIC/anon/authenticated privileges on every public table created afterwards until the next sweep. This file revokes the defaults themselves — `ALTER DEFAULT PRIVILEGES … [IN SCHEMA public] REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS FROM PUBLIC[, anon][, authenticated]` (both global and schema-public scopes — schema-only cannot suppress built-in PUBLIC EXECUTE on future functions, PG-verified) — for the chain-running role plus `postgres`/`supabase_admin` when they exist (absent roles skipped, unalterable creators NOTICE-named, owner/backend + `service_role` preserved); boot `src/rls.ts` re-asserts it every boot and the production gate refuses if the backend creator's defaults could not be revoked. Does not replace RLS-in-the-creating-migration (AGENTS.md). Empty-DB safe, idempotent, deletes nothing | Phase4 D-4 (2026-12-14) |
-| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 97 domain CHECKs (Phase2 track C added the missed money/percent columns + commission-statement paid≤amount), all `NOT VALID` | DB hardening (2026-12-12) |
+| 47 | `fk-support-indexes.sql` | FK-support indexes for the 6 FK columns that had none (`recurring_order_drafts.confirmedOrderId`, `platform_costs.categoryId`, `delivery_companies.ownerUserId`, `recurring_orders.addressId`, `recurring_reminder_alerts.categoryId`, `auth_refresh_tokens.replacedById`), CONCURRENTLY, names match `src/entities.ts`; empty-DB safe, idempotent | Task E DB audit (2026-12-14) |
+| C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 23 FKs for uuid-typed relationship columns (17 original + 6 auth/session-registry FKs added 2026-12-14 — they were classified class-B CASCADE/SET NULL but no migration created them, so user/session deletion left session/refresh/logout-nonce orphans) + 118 domain CHECKs (Phase2 track C money/percent + commission-statement paid≤amount; Task E added the remaining count/duration/size/version columns, leaving only the two signed-by-design numeric columns unchecked), all `NOT VALID` | DB hardening (2026-12-12); Task E (2026-12-14) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
 (read it before running that file on a live DB).
@@ -163,8 +164,8 @@ Registry handling of the excluded step: `run-all.sh` never runs the
 gated file; after the chain it prints a `GATED ... NOT applied`
 line, or — if a previous era already applied and recorded it —
 checksum-verifies the recorded value against `manual/` and fails
-on mismatch. Chain counts are unchanged: **35 chain files + 1
-convergent = 36 registry rows**, second run skips 35
+on mismatch. Current chain counts: **47 chain files + 1
+convergent = 48 registry rows**, second run skips 47
 (`verify-chain.sh` TEST 1 + TEST 5 assert all of this, including
 columns/keys/data surviving the full chain on a data-bearing
 fixture).
@@ -173,7 +174,11 @@ The physical drop runs only via
 `manual/run-gated-estate-drop.sh`, which refuses unless
 `ESTATE_DROP_APPROVED_BY` names Ahmed's separate explicit approval
 for this deletion, re-verifies archive coverage against the source
-counts, and records the file in `schema_migrations` under its
+counts **and exact row contents** (Task E 2026-12-14: a source row
+mutated after archiving has the same count but different values,
+and the archive is first-snapshot-wins, so counts alone would let
+the drop destroy the only copy of the new values; a partial
+column set also refuses), and records the file in `schema_migrations` under its
 original name + checksum on success. Prerequisites before that
 approval is even requested: restore-tested backup, archive
 verified, `checksum-precheck.sh` clean. Recovery after the drop =
@@ -319,8 +324,18 @@ live data):
    `DB_SYNCHRONIZE=true` + `DB_ALLOW_PROD_SYNCHRONIZE=true` (temporary
    only — it drops FK/CHECK hardening on boot).
 
-`fk-classification.json` classifies all 172 relationship columns
-(5 existing FK / 17 uuid-ready / 101 varchar-convert-first /
-12 non-FK polymorphic-or-enum / 37 actor-history) with a delete
-policy each; `src/fk-classification.spec.ts` fails if a new
-relationship column is not classified.
+`fk-classification.json` classifies all 180 relationship columns
+(5 existing FK / 23 uuid-ready — all 23 now have `FK_dbh_*`
+constraints in the convergent hardening file / 101
+varchar-convert-first / 14 non-FK polymorphic-or-enum / 37
+actor-history) with a delete policy each;
+`src/fk-classification.spec.ts` fails if a new relationship
+column is not classified, and
+`src/db-constraints-coverage.spec.ts` fails if a class-B column
+has no FK, a scannable column is missing from
+`validation/orphan-scan.sql`, or a numeric column has no CHECK
+and is not signed-by-design. The 101 class-C and 37 class-E
+columns still have **no FK** (varchar type / history semantics):
+deleting a parent leaves dangling varchar references there by
+design until the type conversion; `orphan-scan.sql` is the
+detector, never an auto-delete.

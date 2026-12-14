@@ -1,0 +1,128 @@
+// DB constraints coverage (Task E audit 2026-12-14).
+//
+// The fk-classification manifest classified the 6 auth/session
+// relationship columns as class B (uuid-ready, CASCADE/SET NULL),
+// but no migration ever created those FKs and orphan-scan.sql did
+// not scan them: deleting a user/session left live auth_sessions /
+// auth_refresh_tokens / logout_nonces orphans, invisible to the
+// validation tooling. Likewise 21 count/duration/size/version
+// numeric columns had no domain CHECK. This spec pins the
+// invariants so the next classified column cannot drift the same
+// way. Metadata + file contents only, no DB connection.
+import { readFileSync } from 'fs';
+import { join } from 'path';
+import { DataSource } from 'typeorm';
+import { ALL_ENTITIES } from './entities';
+
+const MIG = join(__dirname, '..', 'migrations');
+const hardening = readFileSync(join(MIG, 'ultimate-db-hardening.sql'), 'utf8');
+const orphanScan = readFileSync(
+  join(MIG, 'validation', 'orphan-scan.sql'),
+  'utf8',
+);
+const manifest = JSON.parse(
+  readFileSync(join(MIG, 'fk-classification.json'), 'utf8'),
+) as {
+  columns: {
+    table: string;
+    column: string;
+    target: string | null;
+    class: string;
+    deletePolicy: string;
+  }[];
+};
+
+// ('table', 'column', 'target', 'ON DELETE ...', 'FK_dbh_...') rows.
+const fkRows = [
+  ...hardening.matchAll(
+    /\('(\w+)', '(\w+)', '(\w+)', '(SET NULL|CASCADE|RESTRICT)', '(FK_dbh_\w+)'\)/g,
+  ),
+].map((m) => ({
+  table: m[1],
+  column: m[2],
+  target: m[3],
+  onDelete: m[4],
+  name: m[5],
+}));
+
+// ('table', 'column', 'expr', 'CK_dbh_...') rows.
+const ckRows = [
+  ...hardening.matchAll(/\('(\w+)', '(\w+)', '[^']*', '(CK_dbh_\w+)'\)/g),
+].map((m) => ({ table: m[1], column: m[2], name: m[3] }));
+
+describe('db constraints coverage', () => {
+  it('every class-B column has an FK_dbh constraint with its classified delete policy', () => {
+    const classB = manifest.columns.filter((c) => c.class === 'B-uuid-ready');
+    expect(classB.length).toBe(23);
+    for (const c of classB) {
+      const fk = fkRows.find(
+        (f) => f.table === c.table && f.column === c.column,
+      );
+      expect(fk).toBeDefined();
+      expect(fk!.target).toBe(c.target);
+      expect(fk!.onDelete).toBe(c.deletePolicy);
+    }
+    // No unclassified hardening FK either.
+    expect(fkRows.length).toBe(classB.length);
+  });
+
+  it('orphan-scan covers every column with a single parent table', () => {
+    const scanned = new Set(
+      [...orphanScan.matchAll(/SELECT '(\w+)','(\w+)','(\w+)','([^']+)'/g)].map(
+        (m) => `${m[1]}.${m[2]}`,
+      ),
+    );
+    // All A/B/C/E rows, plus users.customRoleId (the one D row with
+    // a parent table). The other 13 D rows are polymorphic /
+    // grouping / zone-enum with no parent to scan against.
+    const expected = manifest.columns
+      .filter((c) => c.class !== 'D-non-fk' || c.target !== null)
+      .map((c) => `${c.table}.${c.column}`);
+    expect(expected.length).toBe(167);
+    expect([...scanned].sort()).toEqual([...expected].sort());
+  });
+
+  it('every numeric entity column has a CHECK or is signed-by-design', async () => {
+    const signedByDesign = new Set(['wallet_ledger.amount', 'settlements.net']);
+    const checked = new Set(ckRows.map((c) => `${c.table}.${c.column}`));
+    const ds = new DataSource({
+      type: 'postgres',
+      entities: ALL_ENTITIES,
+      synchronize: false,
+    });
+    await (
+      ds as unknown as { buildMetadatas(): Promise<void> }
+    ).buildMetadatas();
+    const numericTypes = new Set([
+      'numeric',
+      'decimal',
+      'int',
+      'integer',
+      'bigint',
+      'smallint',
+      'float',
+      'double',
+      'real',
+      'money',
+    ]);
+    const uncovered: string[] = [];
+    for (const meta of ds.entityMetadatas) {
+      for (const col of meta.columns) {
+        if (!numericTypes.has(String(col.type))) continue;
+        const key = `${meta.tableName}.${col.databaseName}`;
+        if (!checked.has(key) && !signedByDesign.has(key)) uncovered.push(key);
+      }
+    }
+    expect(uncovered).toEqual([]);
+    // Signed columns must stay unchecked (a >= 0 CHECK breaks them).
+    for (const key of signedByDesign) expect(checked.has(key)).toBe(false);
+  });
+
+  it('constraint names are unique and fit the 63-byte identifier limit', () => {
+    const names = [...fkRows.map((f) => f.name), ...ckRows.map((c) => c.name)];
+    expect(new Set(names).size).toBe(names.length);
+    for (const n of names) expect(n.length).toBeLessThanOrEqual(63);
+    expect(fkRows.length).toBe(23);
+    expect(ckRows.length).toBe(118);
+  });
+});
