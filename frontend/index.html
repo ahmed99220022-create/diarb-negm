@@ -1630,18 +1630,23 @@ function apiAttempt(path, method, body, attempt, opts){
        its ORIGINAL idempotencyKey for resync on reconnect; the server
        dedupes, so replay cannot duplicate a financial op. The caller
        still sees the failure (err.queued marks the pending state). */
-    var __queued = false;
-    if((method || 'GET') === 'POST' && !opts.__dnQueueReplay && !opts.__dnNoQueue &&
-       (!e || !e.status || e.status >= 500) && typeof dnOfflineQueueEnqueue === 'function'){
-      try{ __queued = dnOfflineQueueEnqueue(path, body); }catch(e2){ __queued = false; }
-    }
-    var __refusal = (!__queued && typeof dnOfflineQueueLastRefusal === 'function') ? dnOfflineQueueLastRefusal() : null;
-    if(e && e.status){ e.queued = __queued; if(__refusal) e.queueRefusal = __refusal.reason; throw e; }
-    var nerr = new Error('ماقدرناش نتصل بالمنصة');
-    nerr.isNetwork = true;
-    nerr.queued = __queued;
-    if(__refusal) nerr.queueRefusal = __refusal.reason;
-    throw nerr;
+    /* D-1: enqueue is async (WebCrypto encryption at rest); the
+       caller still sees the original failure, flagged queued only
+       once the ciphertext is actually persisted. */
+    return (async function(){
+      var __queued = false;
+      if((method || 'GET') === 'POST' && !opts.__dnQueueReplay && !opts.__dnNoQueue &&
+         (!e || !e.status || e.status >= 500) && typeof dnOfflineQueueEnqueue === 'function'){
+        try{ __queued = await dnOfflineQueueEnqueue(path, body); }catch(e2){ __queued = false; }
+      }
+      var __refusal = (!__queued && typeof dnOfflineQueueLastRefusal === 'function') ? dnOfflineQueueLastRefusal() : null;
+      if(e && e.status){ e.queued = __queued; if(__refusal) e.queueRefusal = __refusal.reason; throw e; }
+      var nerr = new Error('ماقدرناش نتصل بالمنصة');
+      nerr.isNetwork = true;
+      nerr.queued = __queued;
+      if(__refusal) nerr.queueRefusal = __refusal.reason;
+      throw nerr;
+    })();
   });
 }
 function api(path, method, body, opts){
@@ -1896,26 +1901,224 @@ var DN_QUEUE_ALLOW = [
 function dnQueueAllowlisted(path){
   return DN_QUEUE_ALLOW.some(function(re){ return re.test(String(path || '')); });
 }
-function dnOfflineQueueLoad(){
+/* ---- D-1: encryption at rest for queued bodies ----
+   Queue bodies used to sit PLAINTEXT in localStorage for up to 7
+   days (notes, phone, amounts, idempotencyKey). Now each entry is
+   AES-GCM encrypted under a per-account NON-EXTRACTABLE WebCrypto
+   key. CryptoKey objects cannot live in localStorage, so the key
+   lives in IndexedDB (structured-clone storage, extractable=false:
+   even same-origin script cannot export the raw key). localStorage
+   holds only ciphertext + minimal metadata {v,id,subH,dedupe,state,
+   attempts,createdAt,nextRetryAt,lastError,iv,ct} — no path, body,
+   sub or idempotencyKey. subH/dedupe are cyrb53-pair hashes (the
+   sub is an identifier, not a secret; the dedupe hash input
+   includes the random idempotencyKey). AAD binds each ciphertext
+   to its account hash + entry id, so records cannot be swapped
+   between accounts. Decrypted bodies exist only in memory, only
+   for the currently signed-in account.
+   Fail closed: without WebCrypto+IndexedDB (insecure context, very
+   old browser, IDB blocked) NOTHING is queued plaintext — enqueue
+   refuses with an honest not-saved toast; the persisted idem key
+   still protects a manual retry from duplicating a landed op.
+   Legacy plaintext (v1) entries are purged from storage at first
+   read (replaced by ciphertext placeholders) and migrated under
+   their account key; if migration cannot encrypt, the entry is
+   discarded with a toast rather than kept plaintext. A crash
+   mid-migration leaves a body-less placeholder that is marked
+   failed, never sent.
+   Honest limit: this protects bodies at rest (storage dumps,
+   backups, casual shared-device inspection). It does NOT protect
+   against same-origin XSS or a live unlocked session — such code
+   could ask WebCrypto to decrypt while present, though it still
+   cannot export the key for later/offline use. Logout/account
+   switch still purge the outgoing account's entries AND delete
+   its key (OFF-09), so a shared device inherits nothing. */
+var DN_QUEUE_DB = 'dn-offline-queue-keys-v1';
+var DN_QUEUE_STORE = 'keys';
+var __dnQueueDecrypted = {}; /* id -> {sub, path, body}, memory only */
+var __dnQueueLegacyStash = {}; /* id -> {sub, path, body} awaiting migration */
+var __dnQueuePurgeGen = {}; /* subH -> generation, bumped on purge/cancel */
+var __dnQueueChain = Promise.resolve(); /* serializes crypto ops */
+function dnQueueChain(fn){
+  var p = __dnQueueChain.then(fn, fn);
+  __dnQueueChain = p.then(function(){}, function(){});
+  return p;
+}
+function dnOfflineQueueFlushCrypto(){ return __dnQueueChain; }
+function dnQueueSubHash(sub){ return dnIdemHash('dn-queue-sub:' + String(sub)); }
+function dnQueueDedupeHash(sub, path, key){
+  return dnIdemHash('dn-queue-dedupe:' + sub + '|' + path + '|' + key);
+}
+function dnQueueCryptoAvailable(){
+  try{
+    return !!(window.crypto && crypto.subtle && crypto.getRandomValues &&
+      typeof indexedDB !== 'undefined' && indexedDB &&
+      typeof TextEncoder !== 'undefined' && typeof TextDecoder !== 'undefined');
+  }catch(e){ return false; }
+}
+function dnQueueB64(buf){
+  var bytes = new Uint8Array(buf), s = '';
+  for(var i = 0; i < bytes.length; i += 8192){
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  }
+  return btoa(s);
+}
+function dnQueueUnb64(str){
+  var bin = atob(String(str || '')), bytes = new Uint8Array(bin.length);
+  for(var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+function dnQueueIdbOp(mode, fn){
+  return new Promise(function(resolve, reject){
+    var openReq;
+    try{ openReq = indexedDB.open(DN_QUEUE_DB, 1); }catch(e){ reject(e); return; }
+    openReq.onupgradeneeded = function(){
+      try{
+        var db = openReq.result;
+        if(db.objectStoreNames && !db.objectStoreNames.contains(DN_QUEUE_STORE))
+          db.createObjectStore(DN_QUEUE_STORE);
+      }catch(e){}
+    };
+    openReq.onerror = function(){ reject(openReq.error || new Error('idb-open')); };
+    openReq.onblocked = function(){ reject(new Error('idb-blocked')); };
+    openReq.onsuccess = function(){
+      var db = openReq.result;
+      try{
+        var tx = db.transaction(DN_QUEUE_STORE, mode);
+        var req = fn(tx.objectStore(DN_QUEUE_STORE));
+        req.onsuccess = function(){
+          var v = req.result;
+          try{ if(db.close) db.close(); }catch(e){}
+          resolve(v);
+        };
+        req.onerror = function(){ reject(req.error || new Error('idb-op')); };
+      }catch(e){ reject(e); }
+    };
+  });
+}
+function dnQueueKey(sub, create){
+  var id = dnQueueSubHash(sub);
+  return dnQueueIdbOp('readonly', function(s){ return s.get(id); }).then(function(key){
+    if(key) return key;
+    if(!create) return null;
+    return crypto.subtle.generateKey(
+      {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']
+    ).then(function(newKey){
+      /* add() (not put()): if another tab created the key first,
+         keep THEIRS — overwriting would orphan entries already
+         encrypted under it. */
+      return dnQueueIdbOp('readwrite', function(s){ return s.add(newKey, id); })
+        .then(function(){ return newKey; }, function(err){
+          return dnQueueIdbOp('readonly', function(s){ return s.get(id); })
+            .then(function(existing){
+              if(existing) return existing;
+              throw err;
+            });
+        });
+    });
+  });
+}
+function dnQueueAad(subH, id){
+  return new TextEncoder().encode('dn-offline-queue-v2|' + subH + '|' + id);
+}
+function dnQueueEncrypt(sub, id, path, body){
+  return dnQueueKey(sub, true).then(function(key){
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    var plain = new TextEncoder().encode(JSON.stringify({path: path, body: body}));
+    return crypto.subtle.encrypt(
+      {name: 'AES-GCM', iv: iv, additionalData: dnQueueAad(dnQueueSubHash(sub), id)},
+      key, plain
+    ).then(function(ct){ return {iv: dnQueueB64(iv), ct: dnQueueB64(ct)}; });
+  });
+}
+function dnQueueDecrypt(sub, rec){
+  return dnQueueKey(sub, false).then(function(key){
+    if(!key) throw new Error('decrypt-failed:key-missing');
+    return crypto.subtle.decrypt(
+      {name: 'AES-GCM', iv: dnQueueUnb64(rec.iv),
+       additionalData: dnQueueAad(rec.subH, rec.id)},
+      key, dnQueueUnb64(rec.ct)
+    ).then(function(plain){
+      var obj = JSON.parse(new TextDecoder().decode(plain));
+      if(!obj || !obj.path || !obj.body) throw new Error('decrypt-failed:shape');
+      return obj;
+    }, function(){ throw new Error('decrypt-failed'); });
+  });
+}
+function dnOfflineQueueRecords(){
   try{
     var raw = localStorage.getItem(DN_OFFLINE_QUEUE_KEY);
     var arr = raw ? JSON.parse(raw) : [];
     if(!Array.isArray(arr)) return [];
-    var now = Date.now();
-    var live = arr.filter(function(e){
-      return e && e.path && e.body && now - (e.createdAt || 0) <= DN_QUEUE_TTL_MS;
+    var now = Date.now(), live = [], changed = false, sawLegacy = false;
+    arr.forEach(function(e){
+      if(!e || now - (e.createdAt || 0) > DN_QUEUE_TTL_MS){
+        changed = true;
+        if(e && e.id){ delete __dnQueueDecrypted[e.id]; delete __dnQueueLegacyStash[e.id]; }
+        return;
+      }
+      if(e.v === 2 && e.id && e.subH){
+        if(!e.ct && !__dnQueueLegacyStash[e.id] && e.state !== 'failed' &&
+           now - (e.migAt || e.createdAt || 0) > 60000){
+          /* Body-less placeholder from an interrupted migration:
+             the plaintext is already purged and unrecoverable.
+             Mark failed honestly; never send, never loop. */
+          e.state = 'failed'; e.lastError = 'decrypt-failed'; changed = true;
+        }
+        live.push(e);
+        return;
+      }
+      if(e.id && e.path && e.body && e.sub){
+        /* Legacy plaintext: stash in memory, replace in storage
+           with a ciphertext placeholder NOW (synchronous purge),
+           migrate async under the account key. */
+        __dnQueueLegacyStash[e.id] = {sub: String(e.sub), path: e.path, body: e.body};
+        live.push({
+          v: 2, id: e.id, subH: dnQueueSubHash(e.sub),
+          dedupe: (e.body && e.body.idempotencyKey)
+            ? dnQueueDedupeHash(String(e.sub), e.path, e.body.idempotencyKey) : null,
+          state: e.state === 'failed' ? 'failed' : 'pending',
+          attempts: e.attempts || 0, createdAt: e.createdAt || now,
+          nextRetryAt: e.nextRetryAt || 0, lastError: e.lastError || null,
+          iv: null, ct: null, migAt: now
+        });
+        changed = true; sawLegacy = true;
+        return;
+      }
+      changed = true; /* malformed record: drop rather than trust */
     });
-    if(live.length !== arr.length){
+    if(changed){
       try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(live)); }catch(e2){}
     }
+    if(sawLegacy) dnOfflineQueueInit();
     return live;
   }catch(e){ return []; }
 }
-function dnOfflineQueueSave(arr){
+function dnOfflineQueueSaveRecords(records){
   var ok = true;
-  try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(arr)); }catch(e){ ok = false; }
-  dnOfflineQueueRender(arr);
+  try{ localStorage.setItem(DN_OFFLINE_QUEUE_KEY, JSON.stringify(records)); }
+  catch(e){ ok = false; }
+  dnOfflineQueueRender(records);
   return ok;
+}
+/* Back-compat name: records only — never pass decrypted views. */
+function dnOfflineQueueSave(records){ return dnOfflineQueueSaveRecords(records); }
+function dnOfflineQueueLoad(){
+  var records = dnOfflineQueueRecords();
+  var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+  var sub = claims && claims.sub ? String(claims.sub) : null;
+  return records.map(function(r){
+    var d = __dnQueueDecrypted[r.id];
+    var mine = !!(d && sub && d.sub === sub);
+    return {
+      id: r.id, v: 2, subH: r.subH, encrypted: true,
+      sub: mine ? d.sub : null, path: mine ? d.path : null,
+      body: mine ? d.body : null,
+      state: r.state, attempts: r.attempts || 0,
+      createdAt: r.createdAt, nextRetryAt: r.nextRetryAt || 0,
+      lastError: r.lastError || null
+    };
+  });
 }
 function dnOfflineQueuePending(){ return dnOfflineQueueLoad(); }
 var __dnQueueRefusal = null;
@@ -1929,54 +2132,197 @@ function dnUtf8Bytes(str){
   try{ if(typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).length; }catch(e){}
   try{ return unescape(encodeURIComponent(str)).length; }catch(e){ return str.length; }
 }
-function dnOfflineQueueEnqueue(path, body){
-  try{
-    __dnQueueRefusal = null;
-    if(!dnQueueAllowlisted(path)) return false;
-    if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey) return false;
-    var serialized = JSON.stringify(body);
-    /* OFF-15: byte-accurate (Arabic ~2-3 bytes/char) + explicit
-       not-saved UX — never let the user believe it queued. The
-       persisted idem key still protects a manual retry. */
-    if(dnUtf8Bytes(serialized) > DN_QUEUE_MAX_BODY) return dnQueueRefuse('too-large',
-      'العملية كبيرة وماتحفظتش للارسال التلقائي — الاتصال مقطوع، جرّب تاني بنفسك أول ما الاتصال يرجع.');
-    var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
-    var sub = claims && claims.sub ? String(claims.sub) : null;
-    if(!sub) return false; /* guest op: could replay unauthenticated / be held forever */
-    var queue = dnOfflineQueueLoad();
-    var dupe = queue.some(function(e){
-      return e.sub === sub && e.path === path && e.body && e.body.idempotencyKey === body.idempotencyKey;
+function dnQueueMigrateLegacy(){
+  var ids = Object.keys(__dnQueueLegacyStash);
+  if(!ids.length) return Promise.resolve();
+  if(!dnQueueCryptoAvailable()){
+    /* Fail closed: plaintext already purged from storage; discard
+       the in-memory copies too instead of re-storing them. The
+       persisted idem keys still guard a manual retry. */
+    var records = dnOfflineQueueRecords().filter(function(r){
+      return !__dnQueueLegacyStash[r.id];
     });
-    if(dupe) return true; /* already pending: manual retry must not double-queue */
-    if(queue.filter(function(e){ return e.sub === sub; }).length >= DN_QUEUE_MAX)
+    ids.forEach(function(id){ delete __dnQueueLegacyStash[id]; });
+    dnOfflineQueueSaveRecords(records);
+    if(typeof toast === 'function') toast(
+      'عمليات معلّقة قديمة اتلغت وماتحفظتش لأن الجهاز مش قادر يشفّرها بأمان — جرّب تاني بنفسك أول ما الاتصال يرجع.', true);
+    return Promise.resolve();
+  }
+  var chain = Promise.resolve();
+  ids.forEach(function(id){
+    chain = chain.then(function(){
+      var stash = __dnQueueLegacyStash[id];
+      if(!stash) return;
+      /* Purged (logout/switch/cancel) while migrating: do not
+         resurrect, do not create a key for a departed account. */
+      if(!dnOfflineQueueRecords().some(function(r){ return r.id === id; })){
+        delete __dnQueueLegacyStash[id];
+        return;
+      }
+      return dnQueueEncrypt(stash.sub, id, stash.path, stash.body).then(function(enc){
+        var fresh = dnOfflineQueueRecords(), found = false;
+        delete __dnQueueLegacyStash[id];
+        fresh.forEach(function(r){
+          if(r.id === id){ r.iv = enc.iv; r.ct = enc.ct; found = true; }
+        });
+        if(!found) return; /* purged during encrypt */
+        __dnQueueDecrypted[id] = stash;
+        dnOfflineQueueSaveRecords(fresh);
+      }, function(){
+        /* Encryption failed (IDB blocked mid-flight): discard the
+           entry rather than ever writing it back plaintext. */
+        delete __dnQueueLegacyStash[id];
+        dnOfflineQueueSaveRecords(dnOfflineQueueRecords().filter(function(r){
+          return r.id !== id;
+        }));
+        if(typeof toast === 'function') toast(
+          'عملية معلّقة قديمة اتلغت وماتحفظتش لأن الجهاز مش قادر يشفّرها بأمان — جرّب تاني بنفسك أول ما الاتصال يرجع.', true);
+      });
+    });
+  });
+  return chain;
+}
+function dnQueueDecryptCurrent(){
+  var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+  var sub = claims && claims.sub ? String(claims.sub) : null;
+  if(!sub) return Promise.resolve();
+  var subH = dnQueueSubHash(sub);
+  var mine = dnOfflineQueueRecords().filter(function(r){
+    return r.subH === subH && r.ct && !__dnQueueDecrypted[r.id];
+  });
+  if(!mine.length) return Promise.resolve();
+  if(!dnQueueCryptoAvailable()) return Promise.resolve(); /* hold, never send */
+  var chain = Promise.resolve();
+  mine.forEach(function(rec){
+    chain = chain.then(function(){
+      /* Account may have switched/logged out mid-decrypt. */
+      var nowClaims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+      if(!nowClaims || String(nowClaims.sub || '') !== sub) return;
+      if(!dnOfflineQueueRecords().some(function(r){ return r.id === rec.id; })) return;
+      return dnQueueDecrypt(sub, rec).then(function(obj){
+        __dnQueueDecrypted[rec.id] = {sub: sub, path: obj.path, body: obj.body};
+      }, function(err){
+        /* Tampered ciphertext or missing key: never send, mark
+           failed so the badge is honest and sync does not loop. */
+        var fresh = dnOfflineQueueRecords(), wasPending = false;
+        fresh.forEach(function(r){
+          if(r.id !== rec.id) return;
+          wasPending = r.state === 'pending';
+          r.state = 'failed';
+          r.lastError = (err && err.message) || 'decrypt-failed';
+        });
+        dnOfflineQueueSaveRecords(fresh);
+        if(wasPending && typeof toast === 'function') toast(
+          'فيه عملية معلّقة ماقدرناش نفك تشفيرها على الجهاز ده ومش هتتبعت — جرّب تاني بنفسك.', true);
+      });
+    });
+  });
+  return chain.then(function(){ dnOfflineQueueRender(); });
+}
+function dnOfflineQueueInit(){
+  return dnQueueChain(function(){
+    return dnQueueMigrateLegacy().then(dnQueueDecryptCurrent);
+  });
+}
+function dnOfflineQueueEnqueue(path, body){
+  __dnQueueRefusal = null;
+  if(!dnQueueAllowlisted(path)) return Promise.resolve(false);
+  if(!body || typeof body.idempotencyKey !== 'string' || !body.idempotencyKey)
+    return Promise.resolve(false);
+  var serialized = JSON.stringify(body);
+  /* OFF-15: byte-accurate (Arabic ~2-3 bytes/char) + explicit
+     not-saved UX — never let the user believe it queued. The
+     persisted idem key still protects a manual retry. */
+  if(dnUtf8Bytes(serialized) > DN_QUEUE_MAX_BODY) return Promise.resolve(dnQueueRefuse('too-large',
+    'العملية كبيرة وماتحفظتش للارسال التلقائي — الاتصال مقطوع، جرّب تاني بنفسك أول ما الاتصال يرجع.'));
+  var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+  var sub = claims && claims.sub ? String(claims.sub) : null;
+  if(!sub) return Promise.resolve(false); /* guest op: could replay unauthenticated / be held forever */
+  /* D-1 fail closed: no safe key storage -> no queueing at all.
+     Plaintext fallback would reintroduce the defect. */
+  if(!dnQueueCryptoAvailable()) return Promise.resolve(dnQueueRefuse('crypto-unavailable',
+    'العملية ماتحفظتش للارسال التلقائي لأن الجهاز مش قادر يشفّرها بأمان — جرّب تاني بنفسك أول ما الاتصال يرجع.'));
+  var subH = dnQueueSubHash(sub);
+  var dedupe = dnQueueDedupeHash(sub, path, body.idempotencyKey);
+  var gen = __dnQueuePurgeGen[subH] || 0;
+  var aborted = function(){
+    /* Logout/switch/cancel landed while encryption was in flight:
+       committing now would resurrect a purged account's entry
+       (with its key already queued for deletion). Abort silently;
+       the caller sees queued=false. */
+    if((__dnQueuePurgeGen[subH] || 0) !== gen){
+      __dnQueueRefusal = {reason: 'account-changed', at: Date.now()};
+      return true;
+    }
+    return false;
+  };
+  return dnQueueChain(function(){
+    if(aborted()) return false;
+    var records = dnOfflineQueueRecords();
+    if(records.some(function(r){ return r.dedupe === dedupe; }))
+      return true; /* already pending: manual retry must not double-queue */
+    if(records.filter(function(r){ return r.subH === subH; }).length >= DN_QUEUE_MAX)
       return dnQueueRefuse('full',
         'عندك عمليات معلّقة كتير وماتحفظتش العملية دي للارسال التلقائي — استنى الاتصال يرجع أو ألغي المعلّق وجرّب تاني.');
-    queue.push({
-      id: 'q-' + Date.now().toString(36) + '-' + Math.floor(Math.random() * 1e9).toString(36),
-      path: path, body: JSON.parse(serialized),
-      sub: sub,
-      state: 'pending', attempts: 0, createdAt: Date.now(), nextRetryAt: 0, lastError: null
+    var id = 'q-' + Date.now().toString(36) + '-' +
+      Math.floor(Math.random() * 1e9).toString(36);
+    return dnQueueEncrypt(sub, id, path, JSON.parse(serialized)).then(function(enc){
+      if(aborted()) return false;
+      var fresh = dnOfflineQueueRecords();
+      if(fresh.some(function(r){ return r.dedupe === dedupe; })) return true;
+      if(fresh.filter(function(r){ return r.subH === subH; }).length >= DN_QUEUE_MAX)
+        return dnQueueRefuse('full',
+          'عندك عمليات معلّقة كتير وماتحفظتش العملية دي للارسال التلقائي — استنى الاتصال يرجع أو ألغي المعلّق وجرّب تاني.');
+      fresh.push({
+        v: 2, id: id, subH: subH, dedupe: dedupe,
+        state: 'pending', attempts: 0, createdAt: Date.now(),
+        nextRetryAt: 0, lastError: null, iv: enc.iv, ct: enc.ct
+      });
+      __dnQueueDecrypted[id] = {sub: sub, path: path, body: JSON.parse(serialized)};
+      if(!dnOfflineQueueSaveRecords(fresh)){
+        delete __dnQueueDecrypted[id];
+        return dnQueueRefuse('quota',
+          'ماقدرناش نحفظ العملية على الجهاز وماتحفظتش للارسال التلقائي — جرّب تاني بنفسك أول ما الاتصال يرجع.');
+      }
+      if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت مشفّرة وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
+      return true;
+    }, function(){
+      return dnQueueRefuse('crypto-unavailable',
+        'العملية ماتحفظتش للارسال التلقائي لأن الجهاز مش قادر يشفّرها بأمان — جرّب تاني بنفسك أول ما الاتصال يرجع.');
     });
-    if(!dnOfflineQueueSave(queue)) return dnQueueRefuse('quota',
-      'ماقدرناش نحفظ العملية على الجهاز وماتحفظتش للارسال التلقائي — جرّب تاني بنفسك أول ما الاتصال يرجع.');
-    if(typeof toast === 'function') toast('الاتصال مقطوع — العملية اتحفظت وهتتبعت لوحدها أول ما الاتصال يرجع، من غير ما تتكرر.');
-    return true;
-  }catch(e){ return false; }
+  });
 }
-/* OFF-09 decision (2026-12-14): purge, do not encrypt/obfuscate.
-   Queue bodies are plaintext; on logout or account switch the
-   outgoing account's entries (pending AND failed) are removed from
-   storage. Trade-off, stated plainly: a queued op that never synced
-   is discarded by logging out / switching — it is NOT held for a
-   later return on a shared device. Idem keys (hash + key only, no
-   body) are kept so a manual retry after re-login cannot duplicate
-   an op that had in fact landed. */
+/* OFF-09 + D-1: on logout or account switch the outgoing account's
+   entries (pending AND failed) are removed from storage AND its
+   encryption key is deleted from IndexedDB, so nothing decryptable
+   remains for the next user of a shared device. Trade-off, stated
+   plainly: a queued op that never synced is discarded by logging
+   out / switching — it is NOT held for a later return. Idem keys
+   (hash + key only, no body) are kept so a manual retry after
+   re-login cannot duplicate an op that had in fact landed. */
+function dnQueueDeleteKey(sub){
+  var subH = dnQueueSubHash(sub);
+  return dnQueueChain(function(){
+    if(!dnQueueCryptoAvailable()) return;
+    return dnQueueIdbOp('readwrite', function(s){ return s.delete(subH); })
+      .then(function(){}, function(){});
+  });
+}
 function dnOfflineQueuePurgeAccount(sub){
   if(!sub) return 0;
-  var queue = dnOfflineQueueLoad();
-  var kept = queue.filter(function(e){ return e.sub !== String(sub); });
-  var removed = queue.length - kept.length;
-  if(removed) dnOfflineQueueSave(kept);
+  var subH = dnQueueSubHash(sub);
+  __dnQueuePurgeGen[subH] = (__dnQueuePurgeGen[subH] || 0) + 1;
+  var records = dnOfflineQueueRecords();
+  var kept = records.filter(function(r){ return r.subH !== subH; });
+  var removed = records.length - kept.length;
+  records.forEach(function(r){
+    if(r.subH === subH){
+      delete __dnQueueDecrypted[r.id];
+      delete __dnQueueLegacyStash[r.id];
+    }
+  });
+  if(removed) dnOfflineQueueSaveRecords(kept);
+  dnQueueDeleteKey(sub);
   return removed;
 }
 function dnOfflineQueuePurgeOnSwitch(prevTok, newTok){
@@ -1989,119 +2335,138 @@ var __dnQueueCancelledIds = {};
 function dnOfflineQueueDiscardAll(){
   var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
   var sub = claims && claims.sub ? String(claims.sub) : null;
+  var subH = sub ? dnQueueSubHash(sub) : null;
+  if(subH) __dnQueuePurgeGen[subH] = (__dnQueuePurgeGen[subH] || 0) + 1;
   /* OFF-20: remember cancelled ids so sync stops dispatching the
      rest and reports an already in-flight send honestly. */
-  dnOfflineQueueLoad().forEach(function(e){
-    if(e.sub === sub) __dnQueueCancelledIds[e.id] = true;
+  dnOfflineQueueRecords().forEach(function(r){
+    if(r.subH === subH) __dnQueueCancelledIds[r.id] = true;
   });
   /* Shared device: cancel only the current account's entries. */
-  dnOfflineQueueSave(dnOfflineQueueLoad().filter(function(e){ return e.sub !== sub; }));
+  dnOfflineQueueSaveRecords(dnOfflineQueueRecords().filter(function(r){
+    if(r.subH === subH){
+      delete __dnQueueDecrypted[r.id];
+      delete __dnQueueLegacyStash[r.id];
+      return false;
+    }
+    return true;
+  }));
+  if(sub) dnQueueDeleteKey(sub);
   if(typeof toast === 'function') toast('اتلغت العمليات المعلّقة ومش هتتبعت.');
 }
 var __dnQueueSyncPromise = null;
 function dnOfflineQueueSync(force){
   if(__dnQueueSyncPromise) return __dnQueueSyncPromise;
   var run = function(){
-    var queue = dnOfflineQueueLoad();
-    var chain = Promise.resolve();
-    queue.slice().forEach(function(entry){
-      chain = chain.then(function(){
-        if(entry.state !== 'pending') return;
-        /* Re-read CURRENT account per entry: switch/logout mid-sync
-           must never send this entry under another token. */
-        var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
-        var sub = claims && claims.sub ? String(claims.sub) : null;
-        if(!sub || entry.sub !== sub) return; /* held for its own account */
-        var pendingLo = dnPendingLogout();
-        if(pendingLo && pendingLo.sub === entry.sub) return; /* logout first */
-        if(!force && entry.nextRetryAt && entry.nextRetryAt > Date.now()) return;
-        /* OFF-20: cancelled/purged after the snapshot — never dispatch. */
-        if(__dnQueueCancelledIds[entry.id]) return;
-        if(!dnOfflineQueueLoad().some(function(e){ return e.id === entry.id; })) return;
-        entry.attempts = (entry.attempts || 0) + 1;
-        /* OFF-03: replay through api(), never apiAttempt directly.
-           api() is the session gate: after the auth merge it
-           refreshes a 10-min access token on 401 and retries once
-           (opts, incl. __dnQueueReplay, are copied through both
-           retry paths, so a replay can never re-queue itself), and
-           it is where step-up is decided. __dnQueueReplay tells
-           that gate this is a BACKGROUND replay: it must not pop a
-           step-up password prompt — a STEP_UP_REQUIRED answer
-           holds the entry below instead. apiAttempt fallback only
-           for vm harnesses that stub transport without api(). */
-        var __replayOpts = {retries: 0, timeoutMs: 60000, __dnQueueReplay: true};
-        var __send = (typeof api === 'function')
-          ? api(entry.path, 'POST', entry.body, __replayOpts)
-          : apiAttempt(entry.path, 'POST', entry.body, 0, __replayOpts);
-        return __send.then(function(){
-          var q = dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; });
-          dnOfflineQueueSave(q);
-          dnIdemClearByKey(entry.body.idempotencyKey);
-          if(__dnQueueCancelledIds[entry.id]){
-            delete __dnQueueCancelledIds[entry.id];
-            if(typeof toast === 'function') toast('عملية معلّقة كانت اتبعتت فعلًا قبل الإلغاء واتأكدت من المنصة.', true);
-          } else if(typeof toast === 'function') toast('رجع الاتصال — العملية المعلّقة اتبعتت واتأكدت.');
-          /* OFF-16: refresh mirrors/UI so the confirmed op is visible,
-             not just a generic toast. */
-          try{ if(typeof render === 'function') render(); }catch(e2){}
-        }, function(err){
-          if(err && err.status === 401){
-            /* Terminal 401 only: replay went through api(), so with
-               short-lived access tokens the refresh+retry already
-               happened inside the gate and this 401 means revoked/
-               suspended (pre-auth: tokenVersion/status). Purge so
-               it cannot execute stale after a later re-login. */
-            dnOfflineQueueSave(dnOfflineQueueLoad().filter(function(e){ return e.id !== entry.id; }));
-            return;
-          }
-          if(err && err.status === 403 && /STEP_UP_REQUIRED/.test(String(err.message || ''))){
-            /* OFF-03 step-up hold: the op needs a fresh password
-               proof the background queue must never collect or
-               auto-satisfy. Keep it PENDING (not failed) with
-               backoff; it replays after the user next satisfies
-               step-up in the foreground. */
-            var qs = dnOfflineQueueLoad();
-            qs.forEach(function(e){
-              if(e.id !== entry.id) return;
-              e.attempts = entry.attempts;
-              e.lastError = 'step-up-required';
-              e.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
-            });
-            dnOfflineQueueSave(qs);
-            return;
-          }
-          var q = dnOfflineQueueLoad();
-          q.forEach(function(e){
-            if(e.id !== entry.id) return;
-            e.attempts = entry.attempts;
-            e.lastError = err && err.status ? String(err.status) : 'network';
-            if(err && err.status && err.status >= 400 && err.status < 500 &&
-               err.status !== 408 && err.status !== 429){
-              e.state = 'failed'; /* definitive answer: never auto-retry */
-            } else {
-              e.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
+    return dnOfflineQueueInit().then(function(){
+      var records = dnOfflineQueueRecords();
+      var chain = Promise.resolve();
+      records.slice().forEach(function(entry){
+        chain = chain.then(function(){
+          if(entry.state !== 'pending') return;
+          /* Re-read CURRENT account per entry: switch/logout mid-sync
+             must never send this entry under another token. */
+          var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
+          var sub = claims && claims.sub ? String(claims.sub) : null;
+          if(!sub || entry.subH !== dnQueueSubHash(sub)) return; /* held for its own account */
+          var pendingLo = dnPendingLogout();
+          if(pendingLo && String(pendingLo.sub) === sub) return; /* logout first */
+          if(!force && entry.nextRetryAt && entry.nextRetryAt > Date.now()) return;
+          /* OFF-20: cancelled/purged after the snapshot — never dispatch. */
+          if(__dnQueueCancelledIds[entry.id]) return;
+          if(!dnOfflineQueueRecords().some(function(r){ return r.id === entry.id; })) return;
+          var dec = __dnQueueDecrypted[entry.id];
+          if(!dec || dec.sub !== sub) return; /* undecryptable here: hold, never guess */
+          entry.attempts = (entry.attempts || 0) + 1;
+          /* OFF-03: replay through api(), never apiAttempt directly.
+             api() is the session gate: after the auth merge it
+             refreshes a 10-min access token on 401 and retries once
+             (opts, incl. __dnQueueReplay, are copied through both
+             retry paths, so a replay can never re-queue itself), and
+             it is where step-up is decided. __dnQueueReplay tells
+             that gate this is a BACKGROUND replay: it must not pop a
+             step-up password prompt — a STEP_UP_REQUIRED answer
+             holds the entry below instead. apiAttempt fallback only
+             for vm harnesses that stub transport without api(). */
+          var __replayOpts = {retries: 0, timeoutMs: 60000, __dnQueueReplay: true};
+          var __send = (typeof api === 'function')
+            ? api(dec.path, 'POST', dec.body, __replayOpts)
+            : apiAttempt(dec.path, 'POST', dec.body, 0, __replayOpts);
+          return __send.then(function(){
+            var q = dnOfflineQueueRecords().filter(function(r){ return r.id !== entry.id; });
+            delete __dnQueueDecrypted[entry.id];
+            dnOfflineQueueSaveRecords(q);
+            dnIdemClearByKey(dec.body.idempotencyKey);
+            if(__dnQueueCancelledIds[entry.id]){
+              delete __dnQueueCancelledIds[entry.id];
+              if(typeof toast === 'function') toast('عملية معلّقة كانت اتبعتت فعلًا قبل الإلغاء واتأكدت من المنصة.', true);
+            } else if(typeof toast === 'function') toast('رجع الاتصال — العملية المعلّقة اتبعتت واتأكدت.');
+            /* OFF-16: refresh mirrors/UI so the confirmed op is visible,
+               not just a generic toast. */
+            try{ if(typeof render === 'function') render(); }catch(e2){}
+          }, function(err){
+            if(err && err.status === 401){
+              /* Terminal 401 only: replay went through api(), so with
+                 short-lived access tokens the refresh+retry already
+                 happened inside the gate and this 401 means revoked/
+                 suspended (pre-auth: tokenVersion/status). Purge so
+                 it cannot execute stale after a later re-login. */
+              delete __dnQueueDecrypted[entry.id];
+              dnOfflineQueueSaveRecords(dnOfflineQueueRecords().filter(function(r){
+                return r.id !== entry.id;
+              }));
+              return;
             }
+            if(err && err.status === 403 && /STEP_UP_REQUIRED/.test(String(err.message || ''))){
+              /* OFF-03 step-up hold: the op needs a fresh password
+                 proof the background queue must never collect or
+                 auto-satisfy. Keep it PENDING (not failed) with
+                 backoff; it replays after the user next satisfies
+                 step-up in the foreground. */
+              var qs = dnOfflineQueueRecords();
+              qs.forEach(function(r){
+                if(r.id !== entry.id) return;
+                r.attempts = entry.attempts;
+                r.lastError = 'step-up-required';
+                r.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
+              });
+              dnOfflineQueueSaveRecords(qs);
+              return;
+            }
+            var q = dnOfflineQueueRecords();
+            q.forEach(function(r){
+              if(r.id !== entry.id) return;
+              r.attempts = entry.attempts;
+              r.lastError = err && err.status ? String(err.status) : 'network';
+              if(err && err.status && err.status >= 400 && err.status < 500 &&
+                 err.status !== 408 && err.status !== 429){
+                r.state = 'failed'; /* definitive answer: never auto-retry */
+              } else {
+                r.nextRetryAt = Date.now() + Math.min(300000, 5000 * Math.pow(2, Math.min(entry.attempts, 6)));
+              }
+            });
+            dnOfflineQueueSaveRecords(q);
           });
-          dnOfflineQueueSave(q);
         });
       });
+      return chain.then(function(){ dnOfflineQueueRender(); });
     });
-    return chain.then(function(){ dnOfflineQueueRender(); });
   };
   __dnQueueSyncPromise = Promise.resolve().then(run).then(
     function(v){ __dnQueueSyncPromise = null; return v; },
     function(e){ __dnQueueSyncPromise = null; throw e; });
   return __dnQueueSyncPromise;
 }
-function dnOfflineQueueRender(queue){
+function dnOfflineQueueRender(records){
   try{
     if(typeof document === 'undefined' || !document.body) return;
-    queue = queue || dnOfflineQueueLoad();
+    records = records || dnOfflineQueueRecords();
     var claims = dnTokenClaims(typeof getToken === 'function' ? getToken() : '');
     var sub = claims && claims.sub ? String(claims.sub) : null;
-    queue = queue.filter(function(e){ return sub && e.sub === sub; });
-    var pending = queue.filter(function(e){ return e.state === 'pending'; }).length;
-    var failed = queue.filter(function(e){ return e.state === 'failed'; }).length;
+    var subH = sub ? dnQueueSubHash(sub) : null;
+    var mine = records.filter(function(r){ return subH && r.subH === subH; });
+    var pending = mine.filter(function(r){ return r.state === 'pending'; }).length;
+    var failed = mine.filter(function(r){ return r.state === 'failed'; }).length;
     var el = document.getElementById('dnOfflineQueueBadge');
     if(!pending && !failed){ if(el) el.remove(); return; }
     if(!el){
@@ -2112,7 +2477,7 @@ function dnOfflineQueueRender(queue){
       document.body.appendChild(el);
     }
     var msg = pending
-      ? 'عندك ' + pending + ' عملية معلّقة — هتتبعت لوحدها أول ما الاتصال يرجع.'
+      ? 'عندك ' + pending + ' عملية معلّقة مشفّرة — هتتبعت لوحدها أول ما الاتصال يرجع.'
       : 'فيه ' + failed + ' عملية معلّقة اترفضت من المنصة ومش هتتبعت تاني.';
     el.innerHTML = '';
     var span = document.createElement('span');
@@ -2136,6 +2501,11 @@ try{
   window.addEventListener('online', function(){
     dnAttemptPendingLogout().then(function(){ dnOfflineQueueSync(true); });
   });
+}catch(e){}
+/* D-1: migrate/purge any legacy plaintext immediately at boot,
+   not after the 3s sync delay. */
+try{ dnOfflineQueueInit().then(function(){ dnOfflineQueueRender(); }); }catch(e){}
+try{
   setTimeout(function(){
     dnAttemptPendingLogout().then(function(){ dnOfflineQueueSync(); });
     dnOfflineQueueRender();
