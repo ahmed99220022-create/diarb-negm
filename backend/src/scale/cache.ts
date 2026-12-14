@@ -64,12 +64,20 @@ export class RedisCache implements CacheStore {
   async get(key: string): Promise<string | null> {
     try {
       const v = await this.redis.command('GET', this.prefix + key);
+      // Redis answered (hit OR miss): it is authoritative again.
+      // Drop any outage-era fallback copy, else a later Redis
+      // expiry/delete would resurrect the stale fallback value.
+      await this.fallback.del(key);
       return typeof v === 'string' ? v : null;
     } catch { return this.fallback.get(key); }
   }
   async set(key: string, value: string, ttlMs: number): Promise<void> {
     try {
-      await this.redis.command('SET', this.prefix + key, value, 'PX', Math.max(1, Math.floor(ttlMs)));
+      // Same +-10% TTL jitter as the in-process store: without it
+      // hot keys written together expire together on every replica.
+      const jittered = Math.max(1, Math.floor(ttlMs * (1 + 0.1 * (Math.random() * 2 - 1))));
+      await this.redis.command('SET', this.prefix + key, value, 'PX', jittered);
+      await this.fallback.del(key);
     } catch { await this.fallback.set(key, value, ttlMs); }
   }
   async del(key: string): Promise<void> {

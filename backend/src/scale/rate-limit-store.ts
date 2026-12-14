@@ -26,9 +26,14 @@ export class InProcessRateLimitStore implements RateLimitStore {
   }
 }
 
+// PTTL repair: a key that exists without a TTL (pre-existing key,
+// manual SET, restored dump) would otherwise count forever and
+// block the IP permanently — INCR only sets expiry on c==1.
 const FIXED_WINDOW_LUA = `
 local c = redis.call('INCR', KEYS[1])
-if c == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]) end
+if c == 1 or redis.call('PTTL', KEYS[1]) == -1 then
+  redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
 return c`;
 
 export class RedisRateLimitStore implements RateLimitStore {

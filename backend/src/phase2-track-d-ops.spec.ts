@@ -79,26 +79,26 @@ function fakeRedis(handler: (cmd: string[], socket: net.Socket) => void) {
 }
 
 describe('RedisQueue P0s (fake RESP)', () => {
-  it('LPUSH failure releases the dedupe claim so a retry is not lost', async () => {
+  it('enqueue failure does not consume the dedupe key so a retry is not lost', async () => {
+    // Phase3 Team C: dedupe+cap+push are ONE Lua script, so a
+    // failed enqueue cannot leave a dedupe claim behind (the old
+    // SET-then-LPUSH needed a compensating DEL).
     const cmds: string[] = [];
-    let failLpush = true;
+    let failEval = true;
     const { server, url } = await fakeRedis((cmd, socket) => {
       cmds.push(cmd[0]);
-      if (cmd[0] === 'SET') socket.write('+OK\r\n');
-      else if (cmd[0] === 'LPUSH' && failLpush) socket.write('-ERR boom\r\n');
-      else if (cmd[0] === 'LPUSH') socket.write(':1\r\n');
-      else if (cmd[0] === 'DEL') socket.write(':1\r\n');
-      else if (cmd[0] === 'BRPOP') socket.write('*-1\r\n');
+      if (cmd[0] === 'EVAL' && failEval) socket.write('-ERR boom\r\n');
+      else if (cmd[0] === 'EVAL') socket.write(':1\r\n');
       else socket.write('+OK\r\n');
     });
     const q = new RedisQueue(url, 'dn:test:jobs', 1);
     try {
       await expect(q.enqueue('push.send', { x: 1 }, { idempotencyKey: 'k1' }))
         .rejects.toThrow(/boom/);
-      expect(cmds).toContain('DEL');
-      failLpush = false;
+      failEval = false;
       const retry = await q.enqueue('push.send', { x: 1 }, { idempotencyKey: 'k1' });
       expect(retry.deduped).toBe(false);
+      expect(cmds.filter((c) => c === 'EVAL').length).toBe(2);
     } finally { q.close(); server.close(); }
   });
 

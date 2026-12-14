@@ -54,10 +54,15 @@ export const options = {
     },
   },
   thresholds: {
-    // Gates from the architecture addendum §6.3.
+    // Gates from the architecture addendum §6.3. Scoped to
+    // api_mix (Phase3 Team C): SSE holds end in client timeouts
+    // by design, and counting them in the global failure/check
+    // rates made the gate unpassable-or-meaningless. SSE success
+    // is judged by held-connection count + reconnect behaviour in
+    // the stage report, not by http_req_failed.
     'http_req_duration{scenario:api_mix}': ['p(95)<300', 'p(99)<800'],
-    http_req_failed: ['rate<0.001'],
-    checks: ['rate>0.999'],
+    'http_req_failed{scenario:api_mix}': ['rate<0.001'],
+    'checks{scenario:api_mix}': ['rate>0.999'],
   },
 };
 

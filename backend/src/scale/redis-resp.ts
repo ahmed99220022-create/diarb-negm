@@ -15,6 +15,15 @@ import * as tls from 'tls';
 
 export type RespValue = string | number | null | RespValue[];
 
+/** Parser bounds (Phase3 Team C): a broken/hostile endpoint (or a
+ *  non-Redis service at REDIS_URL) must not OOM the process with a
+ *  giant declared bulk length, unbounded buffering, or deeply
+ *  nested arrays. 64MiB is far above any value this layer stores
+ *  (push payloads, cache strings, SSE frames are all KBs). */
+export const RESP_MAX_BULK_BYTES = 64 * 1024 * 1024;
+export const RESP_MAX_ARRAY_ITEMS = 100_000;
+export const RESP_MAX_DEPTH = 32;
+
 export function encodeCommand(args: Array<string | number>): Buffer {
   const parts: Buffer[] = [Buffer.from(`*${args.length}\r\n`)];
   for (const a of args) {
@@ -28,6 +37,9 @@ export function encodeCommand(args: Array<string | number>): Buffer {
 export class RespParser {
   private buf = Buffer.alloc(0);
   feed(chunk: Buffer): RespValue[] {
+    if (this.buf.length + chunk.length > RESP_MAX_BULK_BYTES + 1024 * 1024) {
+      throw new Error('RESP: buffered reply exceeds size bound');
+    }
     this.buf = Buffer.concat([this.buf, chunk]);
     const out: RespValue[] = [];
     for (;;) {
@@ -38,7 +50,8 @@ export class RespParser {
     }
     return out;
   }
-  private tryParse(buf: Buffer, off: number): { value: RespValue; next: number } | null {
+  private tryParse(buf: Buffer, off: number, depth = 0): { value: RespValue; next: number } | null {
+    if (depth > RESP_MAX_DEPTH) throw new Error('RESP: array nesting too deep');
     if (off >= buf.length) return null;
     const type = String.fromCharCode(buf[off]);
     const lineEnd = buf.indexOf('\r\n', off);
@@ -47,20 +60,30 @@ export class RespParser {
     const after = lineEnd + 2;
     if (type === '+') return { value: line, next: after };
     if (type === '-') return { value: new Error(line) as unknown as RespValue, next: after };
-    if (type === ':') return { value: Number(line), next: after };
+    if (type === ':') {
+      const n = Number(line);
+      if (!Number.isFinite(n)) throw new Error('RESP: malformed integer reply');
+      return { value: n, next: after };
+    }
     if (type === '$') {
       const len = Number(line);
+      if (!Number.isInteger(len) || len < -1 || len > RESP_MAX_BULK_BYTES) {
+        throw new Error('RESP: malformed/oversized bulk length');
+      }
       if (len === -1) return { value: null, next: after };
       if (buf.length < after + len + 2) return null;
       return { value: buf.toString('utf8', after, after + len), next: after + len + 2 };
     }
     if (type === '*') {
       const count = Number(line);
+      if (!Number.isInteger(count) || count < -1 || count > RESP_MAX_ARRAY_ITEMS) {
+        throw new Error('RESP: malformed/oversized array length');
+      }
       if (count === -1) return { value: null, next: after };
       const items: RespValue[] = [];
       let cur = after;
       for (let i = 0; i < count; i++) {
-        const item = this.tryParse(buf, cur);
+        const item = this.tryParse(buf, cur, depth + 1);
         if (!item) return null;
         items.push(item.value);
         cur = item.next;
@@ -79,6 +102,10 @@ export interface RedisClientOptions {
    *  close()) — pub/sub uses it to resubscribe after a Redis restart
    *  instead of going silently deaf for the life of the process. */
   onUnexpectedClose?: () => void;
+  /** Cap on pipelined commands awaiting replies; beyond it new
+   *  commands reject fast (callers fall back) instead of piling
+   *  unbounded promises behind a slow Redis. Default 10000. */
+  maxPending?: number;
 }
 
 export class RedisRespClient {
@@ -89,6 +116,12 @@ export class RedisRespClient {
   private closed = false;
   private established = false;
   private onMessage: ((channel: string, message: string) => void) | null = null;
+  private subscribeWaiter: {
+    channel: string;
+    resolve: () => void;
+    reject: (e: Error) => void;
+    timer: NodeJS.Timeout;
+  } | null = null;
   private readonly commandTimeoutMs: number;
   private readonly connectTimeoutMs: number;
 
@@ -147,6 +180,11 @@ export class RedisRespClient {
     const pending = this.pending;
     this.pending = [];
     for (const p of pending) { clearTimeout(p.timer); p.reject(e); }
+    if (this.subscribeWaiter) {
+      clearTimeout(this.subscribeWaiter.timer);
+      this.subscribeWaiter.reject(e);
+      this.subscribeWaiter = null;
+    }
     if (this.socket) { this.socket.destroy(); this.socket = null; }
   }
 
@@ -159,7 +197,25 @@ export class RedisRespClient {
         this.onMessage(String(v[1]), String(v[2]));
         continue;
       }
-      if (Array.isArray(v) && (v[0] === 'subscribe' || v[0] === 'unsubscribe')) continue;
+      if (Array.isArray(v) && (v[0] === 'subscribe' || v[0] === 'unsubscribe' || v[0] === 'pong')) {
+        if (v[0] === 'subscribe' && this.subscribeWaiter
+          && String(v[1]) === this.subscribeWaiter.channel) {
+          clearTimeout(this.subscribeWaiter.timer);
+          this.subscribeWaiter.resolve();
+          this.subscribeWaiter = null;
+        }
+        continue;
+      }
+      // An error frame while SUBSCRIBE is unacked (e.g. NOAUTH on a
+      // subscribe-only ACL) belongs to the subscribe, not to some
+      // later command: surface it so pubsub resubscribes/logs
+      // instead of going silently deaf for the process lifetime.
+      if (v instanceof Error && this.subscribeWaiter && this.pending.length === 0) {
+        clearTimeout(this.subscribeWaiter.timer);
+        this.subscribeWaiter.reject(v);
+        this.subscribeWaiter = null;
+        continue;
+      }
       const p = this.pending.shift();
       if (!p) continue;
       clearTimeout(p.timer);
@@ -170,6 +226,9 @@ export class RedisRespClient {
   private rawCommand(args: Array<string | number>): Promise<RespValue> {
     return new Promise<RespValue>((resolve, reject) => {
       if (!this.socket || this.socket.destroyed) return reject(new Error('redis not connected'));
+      if (this.pending.length >= (this.opts.maxPending ?? 10000)) {
+        return reject(new Error('redis pending-command cap reached — shedding load'));
+      }
       const timer = this.commandTimeoutMs > 0
         ? setTimeout(() => {
           this.failAll(new Error(`redis command timeout: ${String(args[0])}`));
@@ -191,14 +250,27 @@ export class RedisRespClient {
     return (await this.command('PING')) === 'PONG';
   }
 
-  /** Subscribe this connection (dedicated — no other commands after). */
+  /** Subscribe this connection (dedicated — no other commands after).
+   *  Resolves only on the server's subscribe ack; an error frame or
+   *  ack timeout rejects (Phase3 Team C — previously fire-and-forget,
+   *  so a refused SUBSCRIBE left cross-replica SSE silently deaf
+   *  until process restart, with local delivery masking it). */
   async subscribe(channel: string, onMessage: (channel: string, message: string) => void): Promise<void> {
     this.onMessage = onMessage;
     await this.connect();
-    // SUBSCRIBE's ack frame is consumed in onData; fire and forget
-    // the write so the caller is not blocked on a reply that the
-    // parser routes to the subscribe branch.
-    this.socket?.write(encodeCommand(['SUBSCRIBE', channel]));
+    if (!this.socket || this.socket.destroyed) throw new Error('redis not connected');
+    const ack = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.subscribeWaiter = null;
+        reject(new Error('redis subscribe ack timeout'));
+      }, this.connectTimeoutMs);
+      timer.unref?.();
+      this.subscribeWaiter = { channel, resolve, reject, timer };
+    });
+    this.socket.write(encodeCommand(['SUBSCRIBE', channel]), (err) => {
+      if (err) this.failAll(err);
+    });
+    await ack;
   }
 
   close(): void {

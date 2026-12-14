@@ -10,7 +10,17 @@ const PROD_HOSTS = ['diarb-negm-production.up.railway.app', 'ahmed99220022-creat
 
 export function guardBaseUrl() {
   if (!BASE) throw new Error('BASE_URL is required (staging URL, e.g. http://localhost:3001)');
-  const host = BASE.replace(/^https?:\/\//, '').split('/')[0].split(':')[0];
+  // Parse properly (Phase3 Team C): string splitting let
+  // https://anything@<prod-host> slip past the guard because the
+  // "host" segment carried userinfo. URL parsing + scheme and
+  // userinfo refusal close that; trailing-dot hostnames too.
+  let u;
+  try { u = new URL(BASE); } catch { throw new Error(`BASE_URL is not a valid URL: ${BASE}`); }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+    throw new Error(`BASE_URL must be http(s), got ${u.protocol}`);
+  }
+  if (u.username || u.password) throw new Error('BASE_URL must not carry credentials');
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
   if (PROD_HOSTS.includes(host) && __ENV.ALLOW_PROD_LOAD !== 'I_UNDERSTAND') {
     throw new Error(`Refusing to load-test production host ${host}. Use staging, or set ALLOW_PROD_LOAD=I_UNDERSTAND for an approved window.`);
   }

@@ -51,6 +51,10 @@ export interface ScaleConfig {
   sseRedis: boolean;
   queueEnabled: boolean;
   queueConcurrency: number;
+  /** Shed-load cap for the Redis list (in-process queue has the
+   *  same default): enqueue beyond this rejects instead of
+   *  growing Redis memory unboundedly. */
+  queueMaxPending: number;
   cdnEnabled: boolean;
   cdnSMaxAgeSec: number;
   cdnStaleWhileRevalidateSec: number;
@@ -75,21 +79,35 @@ export function resolveScaleConfig(env: ScaleEnv = process.env): ScaleConfig {
     if (on && !redisEnabled) warnings.push(`${name}=true but Redis is off — in-process fallback`);
     return on && redisEnabled;
   };
+  const cacheEnabled = sub('SCALE_CACHE_ENABLED');
+  if (cacheEnabled) {
+    // Honesty (Phase3 Team C): sharedCache() is a tested seam with
+    // NO production caller yet (public-response cache in
+    // http-cache.ts is per-process, bounded 30-60s staleness).
+    // Enabling the flag must not let an operator believe reads are
+    // Redis-cached when nothing changed.
+    warnings.push('SCALE_CACHE_ENABLED=true but the Redis cache seam has no production caller yet — no behaviour change (see docs/global-scale-ready.md)');
+  }
   return {
     redisEnabled,
     redisUrl: usableRedis,
-    cacheEnabled: sub('SCALE_CACHE_ENABLED'),
+    cacheEnabled,
     rateLimitRedis: sub('SCALE_RATE_LIMIT_REDIS'),
     sseRedis: sub('SCALE_SSE_REDIS'),
     // Queue also runs in-process (bounded concurrency + retry) with
     // no Redis at all; Redis only makes it shared/durable-ish.
     queueEnabled: flag(env, 'SCALE_QUEUE_ENABLED'),
     queueConcurrency: intIn(env, 'SCALE_QUEUE_CONCURRENCY', 8, 1, 128, warnings),
+    queueMaxPending: intIn(env, 'SCALE_QUEUE_MAX_PENDING', 10000, 1, 1000000, warnings),
     cdnEnabled: flag(env, 'SCALE_CDN_ENABLED'),
     cdnSMaxAgeSec: intIn(env, 'SCALE_CDN_S_MAXAGE_SEC', 60, 0, 86400, warnings),
     cdnStaleWhileRevalidateSec: intIn(env, 'SCALE_CDN_SWR_SEC', 300, 0, 86400, warnings),
-    instanceId: (env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim()
-      || `inst-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
+    // Always suffix pid+random: SSE origin-echo suppression drops
+    // events whose origin equals ours, so two replicas sharing an
+    // operator-set INSTANCE_ID would silently drop each other's
+    // events. The env value stays as a human-readable prefix only.
+    instanceId: `${(env.INSTANCE_ID ?? env.RAILWAY_REPLICA_ID ?? '').trim() || 'inst'}`
+      + `-${process.pid}-${Math.random().toString(36).slice(2, 10)}`,
     warnings,
   };
 }
@@ -214,6 +232,16 @@ export function resolveDbPoolConfig(env: ScaleEnv = process.env): DbPoolConfig {
       'DB_POOL_MODE=transaction without SCHEDULER_LOCK_DATABASE_URL: ' +
       'session advisory locks are unsafe through a transaction pooler — ' +
       'scheduler leader election needs a direct/session connection');
+  }
+  if (max === 1 && !lockUrlSet) {
+    // The pooled scheduler lock holds the pool's only connection
+    // for the whole task; the task's own queries then queue behind
+    // it until the 5s checkout timeout and the exclusive task
+    // fails every tick. Dedicated lock URL or max>=2 avoids it.
+    warnings.push(
+      'DB_POOL_MAX=1 without SCHEDULER_LOCK_DATABASE_URL: the pooled scheduler '
+      + 'advisory lock holds the only pool connection, starving the task\'s own '
+      + 'queries (checkout timeout) — set DB_POOL_MAX>=2 or a dedicated lock URL');
   }
   // --- D1 pool budget (see block comment above) ---
   const replicasRaw = Number((env.DB_REPLICAS ?? '').trim());
