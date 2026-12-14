@@ -6878,7 +6878,7 @@ check("F15 BD-NEW-1 customer books the chosen offer for real (own booking)",
       s in (200, 201) and _f15sr_bk.get("id"), _f15sr_bk)
 s, _f15sr_conf = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": _f15sr_bk.get("id")})
 check("F15 BD-NEW-1 customer confirms his request (offer chosen) -> 200, bookingId stored",
-      s in (200, 201) and _f15sr_conf.get("status") == "confirmed" and _f15sr_conf.get("bookingId") == _f15sr_bk.get("id"), _f15sr_conf)
+      s in (200, 201) and _f15sr_conf.get("status") == "confirmed" and _f15sr_bk.get("id") and _f15sr_conf.get("bookingId") == _f15sr_bk.get("id"), _f15sr_conf)
 s, _f15sr_done403 = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "done"})
 check("F15 BD-NEW-1 customer cannot mark done (owner/vendor only) -> 403", s == 403, s)
 s, _f15sr_done = call("PATCH", f"/service-requests/{_f15sr_id}", admin, {"status": "done"})
@@ -6934,12 +6934,12 @@ _r35tr_offer = _r35tr_offers[0]
 s, _r35tr_bk = call("POST", "/bookings/service", _f15s_tok,
                     {"vendorId": _r35tr_offer["vendorId"], "productId": _r35tr_offer["productId"],
                      "date": (_cairo_today() + datetime.timedelta(days=_OFF + 51)).isoformat(),
-                     "timeSlot": "14:00", "paymentMethod": "vodafone_cash"})
+                     "timeSlot": "14:00", "paymentMethod": "instapay"})
 check("R35 D-22 customer books the chosen transport offer for real (own booking)",
       s in (200, 201) and _r35tr_bk.get("id"), _r35tr_bk)
 s, _r35tr_conf = call("PATCH", f"/service-requests/{_r35tr_id}", _f15s_tok, {"status": "confirmed", "bookingId": _r35tr_bk.get("id")})
 check("R35 D-22 customer confirms the accepted transport request (offer chosen) -> 200, bookingId stored",
-      s in (200, 201) and _r35tr_conf.get("status") == "confirmed" and _r35tr_conf.get("bookingId") == _r35tr_bk.get("id"), _r35tr_conf)
+      s in (200, 201) and _r35tr_conf.get("status") == "confirmed" and _r35tr_bk.get("id") and _r35tr_conf.get("bookingId") == _r35tr_bk.get("id"), _r35tr_conf)
 # Broadcast requests have no per-vendor reject: one vendor cancelling
 # would close the job for every other matching vendor.
 s, _r35bc = call("POST", "/service-requests", _f15s_tok,

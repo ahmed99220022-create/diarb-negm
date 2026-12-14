@@ -693,6 +693,14 @@ export async function seed(ds: DataSource) {
     // قسم السيارات (2026-12-09): إنستاباي لمكتب التأجير (حجوزات
     // مدفوعة مسبقًا — بلا تفاصيل دفع مبيبقاش قابل للحجز).
     'b-car4': { instapay: 'nour-rental@instapay', instapayName: 'مكتب النور لتأجير السيارات' },
+    // Phase4 unified gate (2026-12-14): home-service / transport
+    // offers are chosen through the same prepaid service-booking
+    // flow (frontend chooseOffer), so the cleaning + transport demo
+    // vendors were unbookable with `{}` — a customer could never
+    // confirm a توصيل طلبات / تنظيف request with a real booking.
+    'b-hsv2': { instapay: 'lamsa-cleaning@instapay', instapayName: 'شركة اللمسة للنظافة ونقل الأثاث' },
+    'b-trn1': { instapay: 'diarb-express@instapay', instapayName: 'ديرب إكسبريس للتوصيل' },
+    'b-trn2': { instapay: 'nour-moving@instapay', instapayName: 'النور لنقل الأثاث' },
   };
   // قسم السيارات — النوع الفرعي لكل نشاط (أحمد 2026-12-09):
   // b-car1 مستعملة / b-car3 جديدة / b-car4 تأجير / b-car2 ورشة.
