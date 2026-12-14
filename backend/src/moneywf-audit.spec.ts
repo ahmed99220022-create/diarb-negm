@@ -1,0 +1,178 @@
+// MoneyWF audit (2026-12-14, candidate 73b813e + e992a51 + a44089f
+// merged locally) — regression pins for defects found by synthetic
+// concurrency probes against a throwaway Postgres + API:
+//  1) Recurring salary: delete+recreate an identical rule generated
+//     the same month TWICE (generation marks were deleted with the
+//     rule). Marks are now tombstones and generation refuses an
+//     orphan-mark duplicate; twin live rules still both generate.
+//  2) Recurring generation used a stale pre-transaction snapshot —
+//     a rule deactivated/repriced meanwhile generated at the old
+//     amount. Now re-read FOR UPDATE inside the tx, fresh row only.
+//  3) Finance update/delete were plain save/remove: update racing
+//     delete could resurrect a deleted expense/budget/rule. Now
+//     conditional update/delete with affected checks (404 loser).
+//  4) Booking idempotency: a concurrent same-key replay lost on
+//     the slot-clash ConflictException and was told «slot taken»
+//     about its OWN booking (sequential replay worked). The catch
+//     now returns the winner on conflict too (source pin; the full
+//     race is proven against Postgres, not mocks).
+//  5) Direct admin refund (order + booking) silently rounded a
+//     raw-body 10.005 to a 10.01 wallet credit. Piastre-exact or
+//     rejected, same policy as commission cash-paid (source pin).
+//  6) approveRefund 500'd on a legacy request with no parent id
+//     (TypeORM null where). No parent = no heal, approval proceeds.
+import * as fs from 'fs';
+import * as path from 'path';
+import { FinanceService } from './finance/finance.module';
+
+const SRC = (p: string) => fs.readFileSync(path.join(__dirname, p), 'utf8');
+const CAT = '11111111-1111-4111-8111-111111111111';
+const RULE = '22222222-2222-4222-8222-222222222222';
+const DEAD_RULE = '33333333-3333-4333-8333-333333333333';
+const COST = '44444444-4444-4444-8444-444444444444';
+const USER = { id: '55555555-5555-4555-8555-555555555555', role: 'admin' } as never;
+
+function financeSvc(over: Record<string, unknown>) {
+  const s: any = Object.create(FinanceService.prototype);
+  s.ensureDefaultCategories = async () => undefined;
+  s.categoryMap = async () => new Map([[CAT, { id: CAT, name: 'رواتب الموظفين' }]]);
+  s.logExpense = async () => undefined;
+  s.recurringGeneratedIds = async () => new Set();
+  Object.assign(s, over);
+  return s;
+}
+
+describe('MoneyWF recurring generation — fresh rule + orphan guard', () => {
+  function build(opts: { freshActive: boolean; freshAmount: number; orphan: boolean }) {
+    const savedCosts: any[] = [];
+    const ruleRow = {
+      id: RULE, categoryId: CAT, label: 'راتب صناعي', amount: 1000,
+      dayOfMonth: 1, isActive: true, createdById: null,
+    };
+    const s = financeSvc({
+      recRules: { find: async () => [ruleRow] },
+      ds: {
+        transaction: async (fn: any) => fn({
+          query: async () => [],
+          findOne: async (entity: any, q: any) => {
+            if (entity.name === 'RecurringExpenseRule') {
+              if (q.where.id === RULE) {
+                return { ...ruleRow, isActive: opts.freshActive, amount: opts.freshAmount };
+              }
+              return null; // orphan owner is dead
+            }
+            if (entity.name === 'PlatformCost') {
+              return opts.orphan
+                ? { id: COST, label: 'راتب صناعي — 2026-11', categoryId: CAT }
+                : null;
+            }
+            return null;
+          },
+          getRepository: (entity: any) => entity.name === 'RecurringExpenseGeneration'
+            ? {
+                findOne: async () => null,
+                find: async () => (opts.orphan
+                  ? [{ ruleId: DEAD_RULE, month: '2026-11', costId: COST }] : []),
+                create: (x: any) => x, save: async (x: any) => x,
+              }
+            : {
+                findOne: async () => (opts.orphan
+                  ? { id: COST, label: 'راتب صناعي — 2026-11', categoryId: CAT } : null),
+                create: (x: any) => x,
+                save: async (x: any) => { savedCosts.push(x); return { ...x, id: 'new-cost' }; },
+              },
+        }),
+      },
+    });
+    return { s, savedCosts };
+  }
+
+  it('generates from the FRESH amount, not the stale plan snapshot', async () => {
+    const { s, savedCosts } = build({ freshActive: true, freshAmount: 2500.5, orphan: false });
+    const out = await s.generateRecurringExpenses(USER, { month: '2026-11' });
+    expect(out.counts.generated).toBe(1);
+    expect(savedCosts[0].amount).toBe(2500.5);
+  });
+
+  it('a rule deactivated meanwhile does not generate', async () => {
+    const { s, savedCosts } = build({ freshActive: false, freshAmount: 1000, orphan: false });
+    const out = await s.generateRecurringExpenses(USER, { month: '2026-11' });
+    expect(out.counts.generated).toBe(0);
+    expect(savedCosts).toHaveLength(0);
+  });
+
+  it('delete+recreate identical rule does not pay the month twice (orphan mark)', async () => {
+    const { s, savedCosts } = build({ freshActive: true, freshAmount: 1000, orphan: true });
+    const out = await s.generateRecurringExpenses(USER, { month: '2026-11' });
+    expect(out.counts.generated).toBe(0);
+    expect(savedCosts).toHaveLength(0);
+  });
+
+  it('deleteRecurringRule keeps generation marks (tombstone, source pin)', () => {
+    const src = SRC('finance/finance.module.ts');
+    expect(src).not.toContain('await this.recGens.delete({ ruleId: id })');
+    expect(src).toContain('generation marks are KEPT as');
+  });
+});
+
+describe('MoneyWF finance conditional update/delete', () => {
+  it('updateExpense loser (deleted meanwhile) is 404, never resurrects', async () => {
+    const s = financeSvc({
+      costs: {
+        findOne: async () => ({
+          id: COST, date: '2026-11-05', label: 'راتب', amount: 100,
+          categoryId: CAT, receiptUrl: null, createdById: null,
+        }),
+        update: async () => ({ affected: 0 }),
+        save: async () => { throw new Error('plain save must not be used'); },
+      },
+      expenseCats: { findOne: async () => ({ id: CAT }) },
+      users: { findOne: async () => null },
+    });
+    await expect(s.updateExpense(USER, COST, { amount: 200 }))
+      .rejects.toThrow(/المصروف غير موجود/);
+  });
+
+  it('updateBudget loser is 404', async () => {
+    const s = financeSvc({
+      budgets: {
+        findOne: async () => ({ id: COST, categoryId: CAT, month: '2026-11', amount: 100 }),
+        update: async () => ({ affected: 0 }),
+        save: async () => { throw new Error('plain save must not be used'); },
+      },
+    });
+    await expect(s.updateBudget(USER, COST, { amount: 200 }))
+      .rejects.toThrow(/الميزانية غير موجودة/);
+  });
+
+  it('deleteBudget double-delete loser is 404 (one audit row only)', async () => {
+    let audits = 0;
+    const s = financeSvc({
+      budgets: {
+        findOne: async () => ({ id: COST, categoryId: CAT, month: '2026-11', amount: 100 }),
+        delete: async () => ({ affected: 0 }),
+      },
+      expenseCats: { findOne: async () => ({ id: CAT, name: 'رواتب' }) },
+    });
+    s.logExpense = async () => { audits += 1; };
+    await expect(s.deleteBudget(USER, COST)).rejects.toThrow(/الميزانية غير موجودة/);
+    expect(audits).toBe(0);
+  });
+});
+
+describe('MoneyWF commerce wiring pins', () => {
+  const src = SRC('commerce/commerce.module.ts');
+  it('booking + service-booking idem catch returns winner on ConflictException', () => {
+    expect(src).toContain('bkIdemKey && (e instanceof ConflictException');
+    expect(src).toContain('svcIdemKey && (e instanceof ConflictException');
+  });
+  it('direct refund amount piastre-exact in both order and booking paths', () => {
+    const hits = src.split('مبلغ الاسترداد لازم يكون بالقرش').length - 1;
+    expect(hits).toBe(2);
+  });
+  it('approveRefund tolerates a missing parent id (no null where)', () => {
+    expect(src).toContain('const parentId = r.kind === \'order\' ? r.orderId : r.bookingId;');
+    expect(src).not.toContain('orderId: r.orderId!');
+    expect(src).not.toContain('bookingId: r.bookingId!');
+  });
+});
