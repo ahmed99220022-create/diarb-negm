@@ -77,6 +77,18 @@ export function publicCacheRule(path: string): PublicCacheRule | undefined {
   return PUBLIC_CACHE_RULES.find((r) => r.pattern.test(path));
 }
 
+/** PHASE3-PERF: cache key with query params in canonical (sorted)
+ *  order — ?limit=100&offset=0 and ?offset=0&limit=100 are the same
+ *  response but used to occupy two entries and miss each other.
+ *  All params are kept (unknown ones may affect the response);
+ *  only their order is normalised. */
+export function normalizeCacheKey(path: string, rawQuery: string): string {
+  if (!rawQuery) return `${path}?`;
+  const pairs = [...new URLSearchParams(rawQuery).entries()]
+    .sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0));
+  return `${path}?${new URLSearchParams(pairs).toString()}`;
+}
+
 /** mutation على المسارات دي مبتغيّرش أي قائمة عامة، فمبتمسحش الكاش
  *  (تسجيل الدخول والإشعارات والمفضلة بتحصل كتير لكل مستخدم). */
 const NO_INVALIDATE_PREFIXES = [
@@ -147,6 +159,10 @@ export class PublicResponseCache {
       this.delete(key);
       return undefined;
     }
+    // PHASE3-PERF: true LRU — a hit refreshes recency, so the hot
+    // /vendors entry is not FIFO-evicted by one-off search keys.
+    this.entries.delete(key);
+    this.entries.set(key, e);
     return { ...e, ageSec: Math.floor(ageMs / 1000) };
   }
 
@@ -154,7 +170,7 @@ export class PublicResponseCache {
     if (entry.body.length > this.maxTotalBytes) return;
     this.delete(key);
     this.entries.set(key, { ...entry, storedAt: this.now() });
-    this.totalBytes += entry.body.length;
+    this.totalBytes += entry.body.length + (entry.gzipped?.length ?? 0);
     while (this.entries.size > this.maxEntries || this.totalBytes > this.maxTotalBytes) {
       const oldest = this.entries.keys().next().value as string;
       this.delete(oldest);
@@ -164,7 +180,17 @@ export class PublicResponseCache {
   /** خزّن نسخة gzip المحسوبة على المدخل نفسه عشان متتحسبش كل مرة. */
   setGzipped(key: string, gzipped: Buffer): void {
     const e = this.entries.get(key);
-    if (e) e.gzipped = gzipped;
+    if (!e) return;
+    // PHASE3-PERF: gzip bytes count toward the memory bound too —
+    // they were unaccounted, so the real footprint exceeded
+    // maxTotalBytes by every cached entry's compressed copy.
+    this.totalBytes += gzipped.length - (e.gzipped?.length ?? 0);
+    e.gzipped = gzipped;
+    while (this.entries.size > this.maxEntries || this.totalBytes > this.maxTotalBytes) {
+      const oldest = this.entries.keys().next().value as string;
+      if (oldest === key && this.entries.size === 1) break;
+      this.delete(oldest);
+    }
   }
 
   clear(): void {
@@ -179,7 +205,7 @@ export class PublicResponseCache {
   private delete(key: string): void {
     const e = this.entries.get(key);
     if (e) {
-      this.totalBytes -= e.body.length;
+      this.totalBytes -= e.body.length + (e.gzipped?.length ?? 0);
       this.entries.delete(key);
     }
   }
@@ -210,6 +236,13 @@ export interface HttpPerfOptions {
 export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
   const cache = options.cache ?? new PublicResponseCache();
   const cdn = options.cdn;
+  // PHASE3-PERF single-flight: on a cache miss/expiry every concurrent
+  // guest request used to run the full controller+DB path (thundering
+  // herd at each 30s TTL boundary). The first miss leads; identical
+  // concurrent GETs wait for it to populate the cache, then serve the
+  // hit. A leader that errors / does not cache wakes waiters, which
+  // then proceed normally; a 10s cap bounds the wait either way.
+  const inFlight = new Map<string, Promise<void>>();
   const publicCc = (maxAgeSec: number) => publicCacheControl(maxAgeSec, cdn);
   const cdnHeaders = (): Record<string, string> | undefined => cdn
     ? {
@@ -219,6 +252,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     : undefined;
 
   return function httpPerf(req: any, res: any, next: () => void): void {
+    // (named so a single-flight waiter can re-enter once, below)
     const method = (req.method ?? 'GET').toUpperCase();
     const path: string = req.path ?? String(req.url ?? '').split('?')[0];
     const isGetLike = method === 'GET' || method === 'HEAD';
@@ -231,7 +265,9 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
       return;
     }
     const rule = isGetLike && !hasCredentials ? publicCacheRule(path) : undefined;
-    const cacheKey = rule ? `${path}?${String(req.url ?? '').split('?')[1] ?? ''}` : undefined;
+    const cacheKey = rule
+      ? normalizeCacheKey(path, String(req.url ?? '').split('?')[1] ?? '')
+      : undefined;
     const wantGzip = acceptsGzip(req.headers?.['accept-encoding']);
 
     // مسح الكاش بعد أي mutation ناجحة ممكن تغيّر قائمة عامة.
@@ -258,6 +294,30 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
           onGzipped: (gz) => cache.setGzipped(cacheKey, gz),
         });
         return;
+      }
+      // PHASE3-PERF single-flight (see inFlight above): wait for the
+      // leader once, then re-enter — normally a HIT; if the leader
+      // failed to cache, this request proceeds as a normal miss
+      // (the flag prevents a second wait / livelock).
+      const leader = inFlight.get(cacheKey);
+      if (leader && !req.__dnCacheWaited) {
+        req.__dnCacheWaited = true;
+        void Promise.race([
+          leader,
+          new Promise<void>((r) => setTimeout(r, 10_000).unref?.()),
+        ]).then(() => httpPerf(req, res, next));
+        return;
+      }
+      if (!leader) {
+        let wake!: () => void;
+        const done = new Promise<void>((r) => { wake = r; });
+        inFlight.set(cacheKey, done);
+        const release = () => {
+          if (inFlight.get(cacheKey) === done) inFlight.delete(cacheKey);
+          wake();
+        };
+        res.once?.('finish', release);
+        res.once?.('close', release);
       }
     }
 

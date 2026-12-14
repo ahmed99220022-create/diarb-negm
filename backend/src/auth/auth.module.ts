@@ -398,17 +398,42 @@ export class AuthService {
     return { deleted };
   }
 
-  async sessionBinding(userId: string): Promise<SessionBinding> {
+  async sessionBinding(
+    userId: string,
+    // PHASE3-PERF: me()/token()/authPayload()/refresh already loaded
+    // the user row — reloading it here (full row, passwordHash
+    // included) was a duplicate round trip on every login/me/refresh.
+    preloadedUser?: User | null,
+  ): Promise<SessionBinding> {
     const [user, emp, mine, cour, teamRows] = await Promise.all([
-      this.users.findOne({ where: { id: userId } }),
-      this.employees.findOne({ where: { userId } }),
-      this.vendors.find({ where: { ownerId: userId } }),
-      this.couriers.findOne({ where: { userId } }),
-      this.teamMembers?.find({ where: { userId, status: 'active' }, order: { createdAt: 'ASC' } }) ?? Promise.resolve([]),
+      preloadedUser !== undefined
+        ? Promise.resolve(preloadedUser)
+        : this.users.findOne({
+          where: { id: userId },
+          select: { id: true, role: true, status: true, scopeVendorId: true, customRoleId: true },
+        }),
+      this.employees.findOne({
+        where: { userId },
+        select: { id: true, jobTitle: true, departmentId: true, accountStatus: true, hireDate: true },
+      }),
+      this.vendors.find({ where: { ownerId: userId }, select: { id: true, status: true } }),
+      this.couriers.findOne({
+        where: { userId },
+        select: {
+          id: true, status: true, availability: true, lat: true, lng: true,
+          lastLocationAt: true, vehicleType: true, coverageAreas: true, company: true,
+        },
+      }),
+      this.teamMembers?.find({
+        where: { userId, status: 'active' }, order: { createdAt: 'ASC' },
+        select: { id: true, vendorId: true, role: true, permissions: true },
+      }) ?? Promise.resolve([]),
     ]);
     const teamVendorIds = [...new Set(teamRows.map((r) => r.vendorId))];
     const teamVendors = teamVendorIds.length
-      ? await this.vendors.find({ where: teamVendorIds.map((id) => ({ id })) })
+      ? await this.vendors.find({
+        where: teamVendorIds.map((id) => ({ id })), select: { id: true, nameAr: true },
+      })
       : [];
     const teamVendorName = new Map(teamVendors.map((v) => [v.id, v.nameAr]));
     const isOwner = user?.role === 'admin';
@@ -461,9 +486,12 @@ export class AuthService {
 
   private async token(
     u: User,
-    opts: { imp?: { impersonatedBy: string }; sid?: string; fam?: string; authTime?: number } = {},
+    opts: { imp?: { impersonatedBy: string }; sid?: string; fam?: string; authTime?: number; binding?: SessionBinding } = {},
   ) {
-    const b = await this.sessionBinding(u.id);
+    // PHASE3-PERF: login/refresh already resolved the binding for
+    // the response body — token() only needs employeeId/vendorId
+    // claims, so re-resolving it was 4 duplicate queries per mint.
+    const b = opts.binding ?? await this.sessionBinding(u.id, u);
     // Continuous sessions: 10-minute access token bound to a registry
     // session (sid). Impersonation stays session-less (no refresh —
     // it can never renew itself) and is also capped at 10 minutes.
@@ -833,7 +861,7 @@ export class AuthService {
       await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
       throw fail();
     }
-    const b = await this.sessionBinding(u.id);
+    const b = await this.sessionBinding(u.id, u);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, gender: u.gender ?? null,
@@ -841,6 +869,7 @@ export class AuthService {
       token: await this.token(u, {
         sid: sess.id, fam: sess.familyId,
         authTime: sess.authTimeAt ? new Date(sess.authTimeAt).getTime() : undefined,
+        binding: b,
       }),
       refreshToken: nextToken, sessionId: sess.id,
       sessionClient: sess.client === 'mobile' ? 'mobile' : 'web',
@@ -856,13 +885,13 @@ export class AuthService {
     method: LoginAuditMethod = 'phone',
     extra: { impersonatedBy?: string; impersonatedByName?: string; ctx?: RequestContext } = {},
   ) {
-    const b = await this.sessionBinding(u.id);
+    const b = await this.sessionBinding(u.id, u);
     await this.logLogin(u, b, method, extra);
     if (extra.impersonatedBy) {
       return {
         id: u.id, phone: u.phone ?? null, email: u.email ?? null,
         fullName: u.fullName, role: u.role,
-        token: await this.token(u, { imp: { impersonatedBy: extra.impersonatedBy } }),
+        token: await this.token(u, { imp: { impersonatedBy: extra.impersonatedBy }, binding: b }),
         accessExpiresIn: jwtExpiresInSeconds(),
         gender: u.gender ?? null,
         mustChangePassword: u.mustChangePassword ?? false,
@@ -873,7 +902,7 @@ export class AuthService {
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role,
-      token: await this.token(u, { sid: sess.sessionId, fam: sess.familyId }),
+      token: await this.token(u, { sid: sess.sessionId, fam: sess.familyId, binding: b }),
       refreshToken: sess.refreshToken, sessionId: sess.sessionId,
       sessionClient: sess.client, refreshExpiresAt: sess.expiresAt,
       accessExpiresIn: jwtExpiresInSeconds(), stepUpRequired: false,
@@ -1870,7 +1899,7 @@ export class AuthService {
   async me(userId: string) {
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u) throw new UnauthorizedException('المستخدم غير موجود');
-    const b = await this.sessionBinding(userId);
+    const b = await this.sessionBinding(userId, u);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
       fullName: u.fullName, role: u.role, status: u.status,
@@ -2349,8 +2378,11 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @Get('permissions')
   async permissions(@CurrentUser() u: AuthedUser) {
-    const eff = await effectivePermissions(this.ds, u);
-    const b = await this.svc.sessionBinding(u.id);
+    // PHASE3-PERF: independent resolutions — were sequential.
+    const [eff, b] = await Promise.all([
+      effectivePermissions(this.ds, u),
+      this.svc.sessionBinding(u.id),
+    ]);
     return {
       role: u.role, permissions: eff.permissions,
       ...b, scopeVendorId: eff.scopeVendorId,

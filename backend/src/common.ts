@@ -87,17 +87,120 @@ const AUTH_ALLOWLIST = [
 /** OFF-02 — is this token's per-session nonce row still live?
  *  Shared by the strict and optional guards so a revoked session
  *  cannot read member data through a public/optional endpoint. */
-async function loSessionLive(ds: DataSource, payload: JwtPayload): Promise<boolean> {
-  const row = await ds.getRepository(LogoutNonce).findOne({
-    where: { nonceHash: hashLogoutNonce(String(payload.lo)) },
-    select: { id: true, userId: true, sessionId: true, revokedAt: true },
-  });
+function loRowLive(
+  row: { userId: string; sessionId?: string | null; revokedAt?: unknown } | null,
+  payload: JwtPayload,
+): boolean {
   // Sid-primary binding: a nonce minted for one auth session must
   // not validate a token naming another. NULL sessionId = pre-merge
   // mint (its token has no sid and the strict guard already rejects
   // it; the optional guard keeps the legacy lo-only behaviour).
   return !!row && row.userId === payload.sub && !row.revokedAt
     && (!row.sessionId || !payload.sid || row.sessionId === payload.sid);
+}
+
+async function loSessionLive(ds: DataSource, payload: JwtPayload): Promise<boolean> {
+  const row = await ds.getRepository(LogoutNonce).findOne({
+    where: { nonceHash: hashLogoutNonce(String(payload.lo)) },
+    select: { id: true, userId: true, sessionId: true, revokedAt: true },
+  });
+  return loRowLive(row, payload);
+}
+
+const GUARD_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface GuardAuthRows {
+  user: {
+    id: string; status: string; tokenVersion: number;
+    mustChangePassword: boolean; role: Role;
+    emailVerified: boolean; phoneVerified: boolean; phone: string | null;
+  } | null;
+  session: {
+    id: string; userId: string; revokedAt: Date | null;
+    expiresAt: Date; stepUpRequired?: boolean;
+    authTimeAt?: Date | null; createdAt: Date; lastUsedAt: Date | null;
+  } | null;
+  /** null when the token carries no `lo` claim (no check applies). */
+  loLive: boolean | null;
+}
+
+/** PHASE3-PERF — the guard's three point lookups (user, auth session,
+ *  logout nonce) were three sequential round trips on EVERY guarded
+ *  or optional-auth request. One LEFT JOIN query returns the same
+ *  gate columns in one round trip on one pool connection; callers
+ *  evaluate the checks in the exact same order with the exact same
+ *  messages. Session/nonce joins are PK / unique-hash lookups, so
+ *  the join can never fan out. A non-UUID sub/sid can match no row
+ *  (and must never reach Postgres as a uuid cast): it resolves to
+ *  user/session null, which both guards already reject / treat as
+ *  guest. Fake-DataSource unit specs without .query keep the
+ *  repository path below, unchanged. */
+export async function loadGuardAuthRows(
+  ds: DataSource, payload: JwtPayload,
+): Promise<GuardAuthRows> {
+  const sid = !payload.imp && payload.sid && GUARD_UUID_RE.test(payload.sid)
+    ? payload.sid : null;
+  // Real TypeORM DataSource only: fake-DS unit specs stub .query for
+  // other statements (returning [] for unknown SQL) and must keep
+  // the repository path — driver/options are the real-DS markers.
+  if (typeof (ds as any).query === 'function' && (ds as any).driver && (ds as any).options) {
+    if (!GUARD_UUID_RE.test(String(payload.sub ?? ''))) {
+      return { user: null, session: null, loLive: payload.lo ? false : null };
+    }
+    const rows = await ds.query(
+      `SELECT u.id AS "u_id", u.status AS "u_status",
+              u."tokenVersion" AS "u_tokenVersion",
+              u."mustChangePassword" AS "u_mustChangePassword",
+              u.role AS "u_role", u."emailVerified" AS "u_emailVerified",
+              u."phoneVerified" AS "u_phoneVerified", u.phone AS "u_phone",
+              s.id AS "s_id", s."userId" AS "s_userId",
+              s."revokedAt" AS "s_revokedAt", s."expiresAt" AS "s_expiresAt",
+              s."stepUpRequired" AS "s_stepUpRequired",
+              s."authTimeAt" AS "s_authTimeAt", s."createdAt" AS "s_createdAt",
+              s."lastUsedAt" AS "s_lastUsedAt",
+              n.id AS "n_id", n."userId" AS "n_userId",
+              n."sessionId" AS "n_sessionId", n."revokedAt" AS "n_revokedAt"
+         FROM users u
+         LEFT JOIN auth_sessions s ON s.id = $2::uuid
+         LEFT JOIN logout_nonces n ON n."nonceHash" = $3
+        WHERE u.id = $1::uuid`,
+      [payload.sub, sid, payload.lo ? hashLogoutNonce(String(payload.lo)) : null],
+    );
+    const r = rows[0];
+    if (!r) return { user: null, session: null, loLive: payload.lo ? false : null };
+    return {
+      user: {
+        id: r.u_id, status: r.u_status, tokenVersion: r.u_tokenVersion,
+        mustChangePassword: r.u_mustChangePassword, role: r.u_role,
+        emailVerified: r.u_emailVerified, phoneVerified: r.u_phoneVerified,
+        phone: r.u_phone ?? null,
+      },
+      session: r.s_id ? {
+        id: r.s_id, userId: r.s_userId, revokedAt: r.s_revokedAt,
+        expiresAt: r.s_expiresAt, stepUpRequired: r.s_stepUpRequired,
+        authTimeAt: r.s_authTimeAt, createdAt: r.s_createdAt,
+        lastUsedAt: r.s_lastUsedAt,
+      } : null,
+      loLive: payload.lo
+        ? loRowLive(r.n_id
+          ? { userId: r.n_userId, sessionId: r.n_sessionId, revokedAt: r.n_revokedAt }
+          : null, payload)
+        : null,
+    };
+  }
+  const user = await ds.getRepository(User).findOne({
+    where: { id: payload.sub },
+    select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
+  }) as GuardAuthRows['user'];
+  let session: GuardAuthRows['session'] = null;
+  if (!payload.imp && payload.typ === 'access' && payload.sid) {
+    session = await ds.getRepository(AuthSession).findOne({
+      where: { id: payload.sid },
+      select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true, createdAt: true, lastUsedAt: true },
+    }) as GuardAuthRows['session'];
+  }
+  const loLive = payload.lo ? await loSessionLive(ds, payload) : null;
+  return { user: user ?? null, session: session ?? null, loLive };
 }
 
 @Injectable()
@@ -143,13 +246,11 @@ export class JwtAuthGuard implements CanActivate {
     }
     // DB session check — fail closed if the user row is gone.
     const ds = this.dataSource();
-    // Audit-arch: select only the gate columns — this runs on EVERY
-    // guarded request and used to haul the full row (passwordHash
-    // included) over the pooler each time.
-    const u = await ds.getRepository(User).findOne({
-      where: { id: payload.sub },
-      select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
-    });
+    // Audit-arch: gate columns only (never passwordHash).
+    // PHASE3-PERF: user + session + logout-nonce in ONE join query
+    // (loadGuardAuthRows); checks below keep their order/messages.
+    const gate = await loadGuardAuthRows(ds, payload);
+    const u = gate.user;
     if (!u) throw new UnauthorizedException('الحساب ده لم يعد موجودًا');
     if (u.status !== 'active') throw new UnauthorizedException('حالة حسابك دلوقتي: ' + u.status);
     // R56 (NEW-3) — logout revocation: the token's version must match
@@ -170,10 +271,7 @@ export class JwtAuthGuard implements CanActivate {
       if (payload.typ !== 'access' || !payload.sid) {
         throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
       }
-      const sess = await ds.getRepository(AuthSession).findOne({
-        where: { id: payload.sid },
-        select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true, createdAt: true, lastUsedAt: true },
-      });
+      const sess = gate.session;
       // Policy expiry, not the stored column alone: idle+cap unset
       // (default, every role) = no inactivity/age logout, even for
       // a legacy row stored under the retired 30d/180d windows.
@@ -190,7 +288,7 @@ export class JwtAuthGuard implements CanActivate {
     // the user's other devices stay signed in. One indexed lookup
     // by unique hash, only for lo tokens. A missing table/row fails
     // closed (migration-before-code is the documented rollout).
-    if (payload.lo && !(await loSessionLive(ds, payload))) {
+    if (payload.lo && !gate.loLive) {
       throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
     }
     // Unified login: the employees row NO LONGER gates the session.
@@ -265,22 +363,18 @@ export class OptionalJwtGuard implements CanActivate {
       try {
         const payload = this.jwt.verify<JwtPayload>(auth.slice(7));
         const ds = this.dataSource();
-        const u = await ds.getRepository(User).findOne({
-          where: { id: payload.sub },
-          select: { id: true, status: true, tokenVersion: true, mustChangePassword: true, role: true, emailVerified: true, phoneVerified: true, phone: true },
-        });
+        // PHASE3-PERF: one join query for user+session+nonce.
+        const gate = await loadGuardAuthRows(ds, payload);
+        const u = gate.user;
         let sessionOk = !!payload.imp;
         if (!payload.imp && payload.typ === 'access' && payload.sid) {
-          const sess = await ds.getRepository(AuthSession).findOne({
-            where: { id: payload.sid },
-            select: { id: true, userId: true, revokedAt: true, expiresAt: true, createdAt: true, lastUsedAt: true },
-          });
+          const sess = gate.session;
           sessionOk = !!sess && sess.userId === payload.sub && !sess.revokedAt
             && !sessionPolicyExpired(u?.role, sess);
         }
         if (u && u.status === 'active' && sessionOk
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)
-          && (!payload.lo || (await loSessionLive(ds, payload)))
+          && (!payload.lo || gate.loLive)
           && !u.mustChangePassword) {
           let vouched = u.role === 'admin' || u.emailVerified || u.phoneVerified;
           if (!vouched) {
