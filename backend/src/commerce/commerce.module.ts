@@ -10537,7 +10537,10 @@ export class CommerceService {
     // Phase4 perm/reports: a viewing.view team member / scoped
     // employee decides his activity's viewing requests (the route
     // permission), confined to that vendor by employeeMayActOnVendor.
-    const empAct = vrVendor ? await this.employeeMayActOnVendor(user, vr.vendorId, 'viewing.view') : false;
+    // Owner/admin already qualify — only consult team/scope grants
+    // for other actors (avoids needless permission DB reads).
+    const empAct = vrVendor && user.role !== 'admin' && vrVendor.ownerId !== user.id
+      ? await this.employeeMayActOnVendor(user, vr.vendorId, 'viewing.view') : false;
     const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id || empAct;
     // تجميد النشاط: قرار صاحب النشاط على طلب معاينة كتابة نشاط؛
     // إلغاء العميل لطلبه والمالك يفضلوا شغالين. موظف جانب النشاط
