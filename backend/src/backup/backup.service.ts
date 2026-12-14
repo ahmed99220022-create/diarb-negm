@@ -18,6 +18,7 @@ import {
   ConflictException, ForbiddenException, HttpException, Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, QueryRunner } from 'typeorm';
 import { createHash, randomUUID } from 'crypto';
@@ -183,7 +184,7 @@ export class BackupService {
     try {
       await this.auditInsert(actor, action, backupId, details, ip, userAgent);
     } catch (e) {
-      console.error('[backup] audit write failed:', (e as Error).message);
+      console.error('[backup] audit write failed:', redactLogString((e as Error).message));
     }
   }
   /** D-BK3: تدقيق فشل-مغلق — إن تعذّرت كتابته لا يخرج التنزيل. */
@@ -194,7 +195,7 @@ export class BackupService {
     try {
       await this.auditInsert(actor, action, backupId, details, ip, userAgent);
     } catch (e) {
-      console.error('[backup] strict audit write failed:', (e as Error).message);
+      console.error('[backup] strict audit write failed:', redactLogString((e as Error).message));
       throw new HttpException('تعذّر تسجيل التدقيق — التنزيل اتوقف حمايةً للبيانات', 500);
     }
   }
@@ -962,7 +963,7 @@ export class BackupService {
           [o.id, type, titleAr, bodyAr, JSON.stringify({ dedupeKey })]);
       }
     } catch (e) {
-      console.error('[backup] owner notify failed:', (e as Error).message);
+      console.error('[backup] owner notify failed:', redactLogString((e as Error).message));
     }
   }
   private async notifyOwnerQuota(): Promise<void> {
@@ -1057,7 +1058,7 @@ export class BackupService {
     if (cfg.errors.length) {
       // Fail closed: a misconfigured automation switch creates
       // nothing and alerts once per Cairo day (codes only, no values).
-      console.error('[backup] automation config invalid:', cfg.errors.join(','));
+      console.error('[backup] automation config invalid:', redactLogString(cfg.errors.join(',')));
       const todayKey = cairoParts(now).date;
       await this.dispatchAlert({
         type: 'backup_config_invalid', dedupeKey: `config-invalid-${todayKey}`,
@@ -1070,7 +1071,7 @@ export class BackupService {
       await this.ensureSchema();
     } catch (e) {
       // جداول غائبة = فشل مغلق بصوت عالٍ في اللوج، بلا رمي كل دقيقة.
-      console.error('[backup] nightly tick blocked:', (e as Error).message);
+      console.error('[backup] nightly tick blocked:', redactLogString((e as Error).message));
       return 'schema-missing';
     }
     await this.reapStale();

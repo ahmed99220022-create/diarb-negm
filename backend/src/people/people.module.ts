@@ -6,6 +6,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe, Optional, Inject, Res,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { prepareNotification, paymentMethodAr, roleAr, permissionsAr, walletProviderAr, nameOrAr, suspensionReasonAr } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -2759,9 +2760,9 @@ export class PeopleService {
           }));
         }
       } catch (e: unknown) {
-        console.warn('[seed-arrears-reset] audit write failed (reset already applied):', e instanceof Error ? e.message : String(e));
+        console.warn('[seed-arrears-reset] audit write failed (reset already applied):', redactLogString(e instanceof Error ? e.message : String(e)));
       }
-      console.log('[seed-arrears-reset]', JSON.stringify({ reset, vendors: [...new Set(vendorIds)].length }));
+      console.log('[seed-arrears-reset]', redactLogString(JSON.stringify({ reset, vendors: [...new Set(vendorIds)].length }), 2000));
     }
     return { examined: candidates.length, reset, vendors: [...new Set(vendorIds)] };
   }
@@ -2819,9 +2820,9 @@ export class PeopleService {
           }));
         }
       } catch (e: unknown) {
-        console.warn('[grace-until-heal] audit write failed (heal already applied):', e instanceof Error ? e.message : String(e));
+        console.warn('[grace-until-heal] audit write failed (heal already applied):', redactLogString(e instanceof Error ? e.message : String(e)));
       }
-      console.log('[grace-until-heal]', JSON.stringify({ healed, vendors: [...new Set(vendorIds)].length }));
+      console.log('[grace-until-heal]', redactLogString(JSON.stringify({ healed, vendors: [...new Set(vendorIds)].length }), 2000));
     }
     return { examined: candidates.length, healed, vendors: [...new Set(vendorIds)] };
   }
@@ -2881,7 +2882,7 @@ export class PeopleService {
       deletedPayments: Number(payVendorRes?.[1] ?? 0) + Number(paySubRes?.[1] ?? 0),
     };
     if (out.deletedSubscriptions || out.deletedPayments) {
-      console.log('[orphan-subscriptions]', JSON.stringify(out));
+      console.log('[orphan-subscriptions]', redactLogString(JSON.stringify(out), 2000));
     }
     return out;
   }
@@ -4201,7 +4202,7 @@ export class PeopleService {
     const p = this.runSubscriptionHealsOnce().catch((e: unknown) => {
       console.warn(
         '[subscription-heals] heal run failed, continuing to read:',
-        e instanceof Error ? e.message : String(e),
+        redactLogString(e instanceof Error ? e.message : String(e)),
       );
     });
     this.healInFlight = p;
@@ -7068,7 +7069,7 @@ export class PeopleService {
       bytes = await fetchReceiptPhotoBytes(photoUrl);
     } catch (e) {
       const host = (() => { try { return new URL(photoUrl).host; } catch { return null; } })();
-      console.warn('[dues-receipt-photo] could not fetch receipt photo', { host, message: (e as any)?.message });
+      console.warn('[dues-receipt-photo] could not fetch receipt photo', { host, message: redactLogString((e as any)?.message) });
       await this.audit.save(this.audit.create({
         actorId: submittedBy, action: 'receipt.photo_unfetchable', resourceType: 'subscription_payment_receipt',
         resourceId: vendorId, details: { photoHost: host },
@@ -8063,7 +8064,7 @@ export class PeopleService {
     void this.runDueSubscriptionSweep().catch((e: unknown) => {
       console.warn(
         '[due-sweep] background sweep failed:',
-        e instanceof Error ? e.message : String(e),
+        redactLogString(e instanceof Error ? e.message : String(e)),
       );
     });
   }

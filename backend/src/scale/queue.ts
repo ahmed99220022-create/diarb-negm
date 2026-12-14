@@ -306,7 +306,7 @@ export class RedisQueue implements JobQueue {
       // the handler unclaimed — a second delivery is fine, a lost
       // ack trail is not.
       console.error('[queue] claim wrap failed, job left for sweeper:',
-        e instanceof Error ? e.message : String(e));
+        redactLogString(e instanceof Error ? e.message : String(e)));
       return;
     }
     let job: Job;
@@ -415,7 +415,7 @@ export class RedisQueue implements JobQueue {
           return true;
         } catch (requeueErr) {
           console.error(`[queue] job ${job.type} requeue failed, claim left for sweeper:`,
-            requeueErr instanceof Error ? requeueErr.message : String(requeueErr));
+            redactLogString(requeueErr instanceof Error ? requeueErr.message : String(requeueErr)));
           return false;
         }
       } else {

@@ -19,6 +19,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -5508,7 +5509,7 @@ export class CommerceService {
     if (!bytes) {
       let host = 'unparseable-url';
       try { host = new URL(photoUrl).host || 'unparseable-url'; } catch { /* keep the fallback */ }
-      console.warn('[receipt-photo] unfetchable receipt photo — image dedup skipped (fail-open)', JSON.stringify({ kind, recordId, customerId, host }));
+      console.warn('[receipt-photo] unfetchable receipt photo — image dedup skipped (fail-open)', redactLogString(JSON.stringify({ kind, recordId, customerId, host }), 2000));
       await this.audit.save(this.audit.create({
         actorId: customerId, action: 'receipt.photo_unfetchable', resourceType: 'payment_receipt',
         resourceId: recordId, details: { kind, host },
@@ -6858,7 +6859,7 @@ export class CommerceService {
         // Finance audit #10: one poison receipt must not stop the
         // sweep for everyone behind it.
         errors++;
-        console.error(`[receipt-escalation] receipt ${r.id} failed:`, e instanceof Error ? e.message : String(e));
+        console.error(`[receipt-escalation] receipt ${r.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
         await this.receipts.update(
           { id: r.id, escalationNotifiedAt: claimAt },
           { escalationNotifiedAt: null }).catch(() => undefined);
@@ -6897,12 +6898,12 @@ export class CommerceService {
           escalated++;
         } catch (e) {
           errors++;
-          console.error(`[receipt-escalation] ${c.id} failed:`, e instanceof Error ? e.message : String(e));
+          console.error(`[receipt-escalation] ${c.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
         }
       }
     } catch (e) {
       errors++;
-      console.error('[receipt-escalation] dues/ad sweep failed:', e instanceof Error ? e.message : String(e));
+      console.error('[receipt-escalation] dues/ad sweep failed:', redactLogString(e instanceof Error ? e.message : String(e)));
     }
     return { escalated, errors } as { escalated: number };
   }
@@ -6973,7 +6974,7 @@ export class CommerceService {
         }));
         out.reminded++;
       } catch (e: unknown) {
-        console.error(`[stale-order-sweep] order ${o.id} failed:`, e instanceof Error ? e.message : String(e));
+        console.error(`[stale-order-sweep] order ${o.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
         out.errors.push(arabicDiagnosticError(`طلب ${o.id}`));
       }
     }
@@ -7448,7 +7449,7 @@ export class CommerceService {
       ...(entries != null ? { entries } : {}),
     };
     console.error('[wallet-ledger-negative] negative wallet ledger sum — spendable clamped to 0, investigate before any payout',
-      JSON.stringify(details));
+      redactLogString(JSON.stringify(details), 2000));
     try {
       await this.audit.save(this.audit.create({
         action: 'wallet.ledger_negative', resourceType: 'wallet_ledger',
@@ -7479,7 +7480,7 @@ export class CommerceService {
     const piasters = total == null ? 0n : parsePiastersStrict(total);
     if (piasters === null) {
       console.error('[wallet-ledger-negative] unreadable ledger SUM — failing closed',
-        JSON.stringify({ whereSql, params, total }));
+        redactLogString(JSON.stringify({ whereSql, params, total }), 2000));
       throw new Error('wallet ledger sum unreadable');
     }
     return { piasters, entries: Number(rows?.[0]?.entries ?? 0) || 0 };
@@ -9024,7 +9025,7 @@ export class CommerceService {
     if (!bytes) {
       let host = 'unparseable-url';
       try { host = new URL(photoUrl).host || 'unparseable-url'; } catch { /* keep */ }
-      console.warn('[refund-payout-proof] unfetchable payout proof photo — image dedup skipped (fail-open)', JSON.stringify({ requestId: r.id, host }));
+      console.warn('[refund-payout-proof] unfetchable payout proof photo — image dedup skipped (fail-open)', redactLogString(JSON.stringify({ requestId: r.id, host }), 2000));
       await this.audit.save(this.audit.create({
         actorId, action: 'refund.payout_photo_unfetchable', resourceType: 'refund_request',
         resourceId: r.id, details: { requestNumber: r.requestNumber, host },

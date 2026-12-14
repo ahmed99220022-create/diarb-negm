@@ -16,6 +16,7 @@
 import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { prepareNotification } from '../notification-copy';
 import { RealtimeService } from '../push/push.module';
 import { Optional } from '@nestjs/common';
@@ -300,12 +301,12 @@ export class RecurringService {
         try {
           await this.generateOne(sub, now, report);
         } catch (e: unknown) {
-          console.error(`[recurring-sweep] subscription ${sub.id} failed:`, e instanceof Error ? e.message : String(e));
+          console.error(`[recurring-sweep] subscription ${sub.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
           report.errors.push(arabicDiagnosticError(`اشتراك متكرر ${sub.id}`));
         }
       }
     } catch (e: unknown) {
-      console.error('[recurring-sweep] sweep failed:', e instanceof Error ? e.message : String(e));
+      console.error('[recurring-sweep] sweep failed:', redactLogString(e instanceof Error ? e.message : String(e)));
       report.errors.push(arabicDiagnosticError('جولة الطلبات المتكررة'));
     }
     return report;

@@ -38,6 +38,7 @@ import {
   ForbiddenException, NotFoundException, NestInterceptor, ExecutionContext,
   CallHandler, CanActivate,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { APP_INTERCEPTOR } from '@nestjs/core';
 import { Observable, map } from 'rxjs';
 import { createHmac, timingSafeEqual } from 'crypto';
@@ -546,7 +547,7 @@ export class UploadsService {
       return await this.fetchImpl()(url, { ...init, signal: ctrl.signal });
     } catch (e) {
       this.logger.error(
-        `Photo storage request failed: ${e instanceof Error ? e.message : String(e)}`,
+        `Photo storage request failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',
@@ -571,7 +572,7 @@ export class UploadsService {
 
   private logStorageErrorText(step: string, status: number, body: string): void {
     this.logger.error(
-      `Photo storage ${step} failed: HTTP ${status} — ${body.slice(0, 500) || '(empty body)'}`,
+      `Photo storage ${step} failed: HTTP ${status} — ${redactLogString(body.slice(0, 500)) || '(empty body)'}`,
     );
   }
 
@@ -881,7 +882,7 @@ export class UploadsService {
         // diagnostic at the source; raw detail in the server log
         // only. Shape ({path, reason}) unchanged.
         this.logger.error(
-          `Storage object delete failed for ${p}: ${e instanceof Error ? e.message : String(e)}`,
+          `Storage object delete failed for ${p}: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
         );
         failed.push({ path: p, reason: arabicDiagnosticError('حذف ملف من التخزين') });
       }
@@ -974,7 +975,7 @@ export class UploadsService {
       buf = await readResponseBodyCapped(res, MAX_PHOTO_BYTES);
     } catch (e) {
       this.logger.error(
-        `Photo storage download body failed: ${e instanceof Error ? e.message : String(e)}`,
+        `Photo storage download body failed: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
       );
       throw new BadGatewayException({
         statusCode: 502, code: 'photo-storage-error',

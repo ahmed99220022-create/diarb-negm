@@ -5,6 +5,7 @@
 // so a pre-migration DB cannot break the primary action — the account
 // status / mustChangePassword / tokenVersion gates still apply.
 import type { DataSource } from 'typeorm';
+import { redactLogString } from '../observability';
 import { ForbiddenException } from '@nestjs/common';
 import { stepUpSatisfied, sessionPolicyExpired } from './session-policy';
 
@@ -43,7 +44,7 @@ export async function revokeAllUserSessions(
       [userId, reason],
     );
   } catch (e) {
-    console.error('[auth] session revoke failed:', (e as Error).message);
+    console.error('[auth] session revoke failed:', redactLogString((e as Error).message));
   }
   try {
     await ds.query(
@@ -51,6 +52,6 @@ export async function revokeAllUserSessions(
       [userId],
     );
   } catch (e) {
-    console.error('[auth] tokenVersion bump failed:', (e as Error).message);
+    console.error('[auth] tokenVersion bump failed:', redactLogString((e as Error).message));
   }
 }

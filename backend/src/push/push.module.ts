@@ -30,6 +30,7 @@ import {
   UseGuards, BadRequestException, ForbiddenException, ServiceUnavailableException,
   Inject, Optional, Logger, MessageEvent,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { Observable, Subject, interval, merge, map, finalize, takeUntil } from 'rxjs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -919,7 +920,7 @@ export class PushService {
         // send, never fail the order/booking transition that awaited
         // this (the bell row is already the durable record).
         this.logger.error(
-          `Push queue enqueue failed, falling back to direct send: ${e instanceof Error ? e.message : String(e)}`);
+          `Push queue enqueue failed, falling back to direct send: ${redactLogString(e instanceof Error ? e.message : String(e))}`);
         return this.sendToUserDirect(userId, payload, { skipRealtime: true });
       }
       return { subscriptions: 0, sent: 0, failed: 0, results: [], queued: true };
@@ -985,7 +986,7 @@ export class PushService {
           return { endpoint: row.endpoint, ok: false, statusCode: status, pruned: true };
         }
         this.logger.error(
-          `Push send failed (status ${status ?? 'n/a'}): ${e instanceof Error ? e.message : String(e)}`,
+          `Push send failed (status ${status ?? 'n/a'}): ${redactLogString(e instanceof Error ? e.message : String(e))}`,
         );
         return {
           endpoint: row.endpoint, ok: false, statusCode: status,

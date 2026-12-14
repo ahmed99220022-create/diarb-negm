@@ -10,6 +10,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ValidationPipe,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import {
   isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
 } from '../product-contract';
@@ -2329,7 +2330,7 @@ export class FinanceService {
     // تاريخها — التنبيه ثانوي ولا يجب أن يُفشل تسجيل التكلفة نفسه.
     if (row.categoryId) {
       try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
-      catch (e) { console.error('budget alert check failed', e); }
+      catch (e) { console.error('budget alert check failed', redactLogString(e instanceof Error ? e.message : String(e))); }
     }
     return {
       id: row.id, date: row.date, label: row.label,
@@ -2519,7 +2520,7 @@ export class FinanceService {
     // تاريخه — التنبيه ثانوي ولا يجب أن يُفشل تسجيل المصروف نفسه.
     if (row.categoryId) {
       try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
-      catch (e) { console.error('budget alert check failed', e); }
+      catch (e) { console.error('budget alert check failed', redactLogString(e instanceof Error ? e.message : String(e))); }
     }
     const cats = await this.categoryMap();
     return this.expenseView(row, cats, new Map([[user.id, actor?.fullName ?? null]]));

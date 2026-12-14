@@ -9,6 +9,7 @@ import {
   Module, Injectable, NotFoundException, ForbiddenException,
   BadRequestException, ConflictException, Logger,
 } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { DataSource, In } from 'typeorm';
@@ -891,7 +892,7 @@ export class ResetService {
         // R4-D502: raw cause to the server log only; the body
         // carries the Arabic diagnostic below.
         this.logger.error(
-          `Storage delete after reset threw: ${e instanceof Error ? e.message : String(e)}`,
+          `Storage delete after reset threw: ${redactLogString(e instanceof Error ? e.message : String(e))}`,
         );
         storageReport = {
           deleted: 0,
@@ -899,7 +900,7 @@ export class ResetService {
         };
       }
       if (storageReport.failed.length > 0) {
-        this.logger.error(`Storage delete after reset left ${storageReport.failed.length} object(s): ${storageReport.failed.map((f) => f.path).join(', ')}`);
+        this.logger.error(`Storage delete after reset left ${storageReport.failed.length} object(s): ${redactLogString(storageReport.failed.map((f) => f.path).join(', '))}`);
       }
       // D20 + D25 — البذرة بعد تثبيت المسح، في وضع demo فقط،
       // idempotent لكل قسم (WGF2): فشلها أو قتلها منتصفها يترك
@@ -913,7 +914,7 @@ export class ResetService {
           seeded = await this.demoSeed(admin, true);
         } catch (e) {
           const seedErrorRaw = e instanceof Error ? e.message : 'demo seed failed';
-          this.logger.error(`Demo seed after reset failed: ${seedErrorRaw}`);
+          this.logger.error(`Demo seed after reset failed: ${redactLogString(seedErrorRaw)}`);
           seedError = arabicDiagnosticError('بذر البيانات التجريبية بعد إعادة التعيين');
         }
       }
@@ -1121,7 +1122,7 @@ export class ResetService {
       try {
         listed = await this.uploads.listObjects(prefix);
       } catch (e) {
-        this.logger.error(`Bucket list failed for prefix ${prefix}: ${e instanceof Error ? e.message : e}`);
+        this.logger.error(`Bucket list failed for prefix ${prefix}: ${redactLogString(e instanceof Error ? e.message : e)}`);
         continue;
       }
       for (const full of listed) {
@@ -1620,7 +1621,7 @@ export class ResetService {
         const messageAr = arabicDiagnosticError(`بذر قسم ${section.slug}`);
         errors.push({ slug: section.slug, error: messageAr });
         entry.error = messageAr;
-        this.logger.error(`Demo seed failed for section ${section.slug}: ${message}`);
+        this.logger.error(`Demo seed failed for section ${section.slug}: ${redactLogString(message)}`);
       }
       bySection[section.slug] = entry;
       // WGF2 — نقطة حقن قتل داخل البذرة (اختبار فقط): بعد N أقسام.

@@ -98,9 +98,9 @@ async function dedupeDuplicateEmails() {
          ) ranked WHERE rn > 1
        )`,
     );
-    console.log('[dedupe-emails]', JSON.stringify({ nulled: r.rowCount ?? 0 }));
+    console.log('[dedupe-emails]', redactLogString(JSON.stringify({ nulled: r.rowCount ?? 0 }), 2000));
   } catch (e) {
-    console.error('[dedupe-emails] skipped:', (e as Error).message);
+    console.error('[dedupe-emails] skipped:', redactLogString((e as Error).message));
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -151,9 +151,9 @@ async function convertLegacyTimestamps() {
         failed.push(`${r.table_name}.${r.column_name}: ${(e as Error).message}`);
       }
     }
-    console.log('[timestamps-to-timestamptz]', JSON.stringify({ found: rows.length, converted, failed }));
+    console.log('[timestamps-to-timestamptz]', redactLogString(JSON.stringify({ found: rows.length, converted, failed }), 2000));
   } catch (e) {
-    console.error('[timestamps-to-timestamptz] skipped:', (e as Error).message);
+    console.error('[timestamps-to-timestamptz] skipped:', redactLogString((e as Error).message));
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -216,10 +216,10 @@ async function assertNoDuplicateLiveReceipts(healNorms = true) {
             `UPDATE ${table} SET "receiptNumberNorm" = $1 WHERE id = $2`, [norm, r.id]);
           healed++;
         } catch (e) {
-          console.error('[receipt-norm-heal] collision left for human review:', JSON.stringify({ table, id: r.id, norm, error: (e as Error).message }));
+          console.error('[receipt-norm-heal] collision left for human review:', redactLogString(JSON.stringify({ table, id: r.id, norm, error: redactLogString((e as Error).message) }), 2000));
         }
       }
-      if (healed) console.log('[receipt-norm-heal]', JSON.stringify({ table, healed }));
+      if (healed) console.log('[receipt-norm-heal]', redactLogString(JSON.stringify({ table, healed }), 2000));
     }
     const { rows } = await client.query(
       `SELECT method, "receiptNumberNorm" AS receipt_number_norm, count(*) AS live_rows,
@@ -256,13 +256,13 @@ async function assertNoDuplicateLiveReceipts(healNorms = true) {
     ).catch(() => ({ rows: [] as never[] }));
     const all = [...rows, ...hashRows.rows, ...subRows.rows, ...subHashRows.rows];
     if (all.length) {
-      console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers/photo hashes still present — run backend/migrations/s4-receipt-antifraud.sql first:', JSON.stringify(all));
+      console.error('[duplicate-receipts] FATAL: live duplicate receipt numbers/photo hashes still present — run backend/migrations/s4-receipt-antifraud.sql first:', redactLogString(JSON.stringify(all), 2000));
       await client.end().catch(() => undefined);
       process.exit(1);
     }
-    console.log('[duplicate-receipts]', JSON.stringify({ duplicates: 0 }));
+    console.log('[duplicate-receipts]', redactLogString(JSON.stringify({ duplicates: 0 }), 2000));
   } catch (e) {
-    console.error('[duplicate-receipts] skipped:', (e as Error).message);
+    console.error('[duplicate-receipts] skipped:', redactLogString((e as Error).message));
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -285,7 +285,7 @@ async function bootstrap() {
     ? { runBootWork: true, reason: 'synchronize-on', release: async () => undefined }
     : await acquireBootLeaderLock();
   const runBootWork = bootGate.runBootWork;
-  console.log('[boot-leader]', JSON.stringify({ runBootWork, reason: bootGate.reason }));
+  console.log('[boot-leader]', redactLogString(JSON.stringify({ runBootWork, reason: bootGate.reason }), 2000));
   if (!runBootWork) {
     console.log('[boot-leader] another replica holds the boot lock — skipping seed/RLS/heals/backfills on this replica');
   }
@@ -354,7 +354,7 @@ async function bootstrap() {
   // بيرد بنفس الـETag من غير ما يبني الرد من القاعدة).
   app.getHttpAdapter().getInstance().set('etag', false);
   const scaleCfg = resolveScaleConfig();
-  for (const w of scaleCfg.warnings) console.warn(`[scale] ${w}`);
+  for (const w of scaleCfg.warnings) console.warn(`[scale] ${redactLogString(w)}`);
   // Phase6 Team C: cross-instance cache coherence. With
   // SCALE_SSE_REDIS on, a mutation here broadcasts '__invalidate'
   // and every other replica clears its public cache / tiers cache
@@ -527,12 +527,12 @@ async function bootstrap() {
     try {
       const ds = app.get(DataSource);
       const result = await seed(ds);
-      console.log('[seed]', JSON.stringify(result));
+      console.log('[seed]', redactLogString(JSON.stringify(result), 2000));
     } catch (e) {
       // R35 (D-40): a seed failure is FATAL — booting without the seed
       // (e.g. passwords unconfigured outside local dev) would leave an
       // empty or half-seeded database behind a live API.
-      console.error('[seed] failed:', (e as Error).message);
+      console.error('[seed] failed:', redactLogString((e as Error).message));
       throw e;
     }
   }
@@ -552,10 +552,10 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const rls = await enforceRlsOnAllTables(ds);
-    console.log('[rls]', JSON.stringify(rls));
+    console.log('[rls]', redactLogString(JSON.stringify(rls), 2000));
     assertRlsEnforcedForBoot(rls);
   } catch (e) {
-    console.error('[rls] failed:', (e as Error).message);
+    console.error('[rls] failed:', redactLogString((e as Error).message));
     if (isProductionLike()) throw e;
   }
 
@@ -569,7 +569,7 @@ async function bootstrap() {
     const r = await applyOwnerPassword(ds);
     if (r.applied) console.log('[owner-password] applied to owner account');
   } catch (e) {
-    console.error('[owner-password] failed:', (e as Error).message);
+    console.error('[owner-password] failed:', redactLogString((e as Error).message));
   }
 
   // Round-16 departments heal (fix round 16, D-ROL-6): seed the three
@@ -582,9 +582,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const r16deps = await seedDefaultDepartments(ds);
-    console.log('[departments]', JSON.stringify(r16deps));
+    console.log('[departments]', redactLogString(JSON.stringify(r16deps), 2000));
   } catch (e) {
-    console.error('[departments] failed:', (e as Error).message);
+    console.error('[departments] failed:', redactLogString((e as Error).message));
   }
 
   // Round-15 ads heal (fix round 15, R-18 — «قسم واحد بس»): merge any
@@ -597,9 +597,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const r15ads = await healMergedAdsActivity(ds, { force: true }); // ULTIMATE-PERF: boot always converges, never TTL-cached
-    console.log('[ads-merge-heal]', JSON.stringify(r15ads));
+    console.log('[ads-merge-heal]', redactLogString(JSON.stringify(r15ads), 2000));
   } catch (e) {
-    console.error('[ads-merge-heal] failed:', (e as Error).message);
+    console.error('[ads-merge-heal] failed:', redactLogString((e as Error).message));
   }
 
   // قسم الخروجات والألعاب (2026-12-09) — categories heal: قاعدة اتبذرت
@@ -610,9 +610,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const rCats = await healCategories(ds);
-    console.log('[categories-heal]', JSON.stringify(rCats));
+    console.log('[categories-heal]', redactLogString(JSON.stringify(rCats), 2000));
   } catch (e) {
-    console.error('[categories-heal] failed:', (e as Error).message);
+    console.error('[categories-heal] failed:', redactLogString((e as Error).message));
   }
 
   // R65 — one-time revenue-model backfill: vendors that were de facto
@@ -623,9 +623,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const r65 = await backfillRevenueModels(ds);
-    console.log('[revenue-model-backfill]', JSON.stringify(r65));
+    console.log('[revenue-model-backfill]', redactLogString(JSON.stringify(r65), 2000));
   } catch (e) {
-    console.error('[revenue-model-backfill] failed:', (e as Error).message);
+    console.error('[revenue-model-backfill] failed:', redactLogString((e as Error).message));
   }
   // سياسة دفع التاجر (Ahmed 2026-12-08 20:24 + 20:29) — heal: تجار
   // قاعات بعربون ولسه مظبطوش سياستهم بيبقوا 'split_online' عشان
@@ -634,9 +634,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const vpm = await healVendorPaymentModes(ds);
-    console.log('[vendor-payment-modes-heal]', JSON.stringify(vpm));
+    console.log('[vendor-payment-modes-heal]', redactLogString(JSON.stringify(vpm), 2000));
   } catch (e) {
-    console.error('[vendor-payment-modes-heal] failed:', (e as Error).message);
+    console.error('[vendor-payment-modes-heal] failed:', redactLogString((e as Error).message));
   }
   // Zone-to-zone (2026-12-08) — one-time matrix backfill: the live
   // city → zone fees become the city row of the fee matrix, so the
@@ -646,9 +646,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ds = app.get(DataSource);
     const z2z = await backfillDeliveryFeeMatrix(ds);
-    console.log('[delivery-fee-matrix-backfill]', JSON.stringify(z2z));
+    console.log('[delivery-fee-matrix-backfill]', redactLogString(JSON.stringify(z2z), 2000));
   } catch (e) {
-    console.error('[delivery-fee-matrix-backfill] failed:', (e as Error).message);
+    console.error('[delivery-fee-matrix-backfill] failed:', redactLogString((e as Error).message));
   }
   // Subscription truth heal (fix round 4, G1): materialise missing
   // category-tier terms for approved vendors that have none (the seed
@@ -661,9 +661,9 @@ async function bootstrap() {
     const people = app.get(PeopleService);
     const terms = await people.ensureSubscriptionTerms();
     const backfill = await people.backfillSubscriptionPayments();
-    console.log('[subscriptions]', JSON.stringify({ ...terms, ...backfill }));
+    console.log('[subscriptions]', redactLogString(JSON.stringify({ ...terms, ...backfill }), 2000));
   } catch (e) {
-    console.error('[subscriptions] heal failed:', (e as Error).message);
+    console.error('[subscriptions] heal failed:', redactLogString((e as Error).message));
   }
 
   // R44 — phantom seed-arrears reset (binding parent decision):
@@ -679,9 +679,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const people = app.get(PeopleService);
     const r44 = await people.resetSeedVendorArrears();
-    console.log('[seed-arrears-reset]', JSON.stringify(r44));
+    console.log('[seed-arrears-reset]', redactLogString(JSON.stringify(r44), 2000));
   } catch (e) {
-    console.error('[seed-arrears-reset] heal failed:', (e as Error).message);
+    console.error('[seed-arrears-reset] heal failed:', redactLogString((e as Error).message));
   }
 
   // R46 — grace-date heal (2026-12-04 00:41–00:53 +03 mass
@@ -699,9 +699,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const people = app.get(PeopleService);
     const r46 = await people.healGraceUntilKuwaitMidnight();
-    console.log('[grace-until-heal]', JSON.stringify(r46));
+    console.log('[grace-until-heal]', redactLogString(JSON.stringify(r46), 2000));
   } catch (e) {
-    console.error('[grace-until-heal] heal failed:', (e as Error).message);
+    console.error('[grace-until-heal] heal failed:', redactLogString((e as Error).message));
   }
 
   // Roles heal (fix round 5): the `vendor_receptionist` role was added
@@ -712,9 +712,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const admin = app.get(AdminService);
     const r = await admin.ensureVendorReceptionistRole();
-    console.log('[roles]', JSON.stringify(r));
+    console.log('[roles]', redactLogString(JSON.stringify(r), 2000));
   } catch (e) {
-    console.error('[roles] heal failed:', (e as Error).message);
+    console.error('[roles] heal failed:', redactLogString((e as Error).message));
   }
 
   // Orphan subscription heal (fix round 6, I1(c)): subscription rows and
@@ -726,9 +726,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const people = app.get(PeopleService);
     const cleaned = await people.cleanupOrphanSubscriptions();
-    console.log('[orphan-subscriptions]', JSON.stringify(cleaned));
+    console.log('[orphan-subscriptions]', redactLogString(JSON.stringify(cleaned), 2000));
   } catch (e) {
-    console.error('[orphan-subscriptions] heal failed:', (e as Error).message);
+    console.error('[orphan-subscriptions] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-8c user-names heal (2026-11-28): strip «تجريبي» from seed
@@ -740,9 +740,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const people = app.get(PeopleService);
     const r8c = await people.cleanTrialUserNames();
-    console.log('[round8c-user-names]', JSON.stringify(r8c));
+    console.log('[round8c-user-names]', redactLogString(JSON.stringify(r8c), 2000));
   } catch (e) {
-    console.error('[round8c-user-names] heal failed:', (e as Error).message);
+    console.error('[round8c-user-names] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-8 catalog heal (fix round 8, 2026-11-28): hall total 3000 ->
@@ -755,9 +755,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const r8 = await catalog.healRound8Catalog();
-    console.log('[round8-catalog]', JSON.stringify(r8));
+    console.log('[round8-catalog]', redactLogString(JSON.stringify(r8), 2000));
   } catch (e) {
-    console.error('[round8-catalog] heal failed:', (e as Error).message);
+    console.error('[round8-catalog] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-8b trial-wording heal (2026-11-28): strip user-visible
@@ -769,9 +769,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const r8b = await catalog.cleanTrialWording();
-    console.log('[round8b-trial-wording]', JSON.stringify(r8b));
+    console.log('[round8b-trial-wording]', redactLogString(JSON.stringify(r8b), 2000));
   } catch (e) {
-    console.error('[round8b-trial-wording] heal failed:', (e as Error).message);
+    console.error('[round8b-trial-wording] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-8 jobs heal: seed the 4 frontend JOBS_SEED jobs when the jobs
@@ -779,9 +779,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const jobs = app.get(JobsService);
     const r8j = await jobs.healJobsSeed();
-    console.log('[round8-jobs]', JSON.stringify(r8j));
+    console.log('[round8-jobs]', redactLogString(JSON.stringify(r8j), 2000));
   } catch (e) {
-    console.error('[round8-jobs] heal failed:', (e as Error).message);
+    console.error('[round8-jobs] heal failed:', redactLogString((e as Error).message));
   }
 
   // Fix round 2 (D7) — coupon seed heal: DIARB10 (10% off) must keep
@@ -790,9 +790,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const coupons = app.get(CouponsService);
     const r2c = await coupons.healCouponsSeed();
-    console.log('[r2-coupons]', JSON.stringify(r2c));
+    console.log('[r2-coupons]', redactLogString(JSON.stringify(r2c), 2000));
   } catch (e) {
-    console.error('[r2-coupons] heal failed:', (e as Error).message);
+    console.error('[r2-coupons] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-9 ad-ledger heal (fix round 9, N7): orphan ad_payments rows
@@ -805,9 +805,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const ops = app.get(OpsService);
     const r9 = await ops.healAdLedger();
-    console.log('[ad-ledger-heal]', JSON.stringify(r9));
+    console.log('[ad-ledger-heal]', redactLogString(JSON.stringify(r9), 2000));
   } catch (e) {
-    console.error('[ad-ledger-heal] heal failed:', (e as Error).message);
+    console.error('[ad-ledger-heal] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-10 heal (fix round 10, 2026-11-29): doctor slots 30 -> 60
@@ -819,9 +819,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const doc = await catalog.healDoctorSlotMinutes();
-    console.log('[round10-heals]', JSON.stringify({ ...doc }));
+    console.log('[round10-heals]', redactLogString(JSON.stringify({ ...doc }), 2000));
   } catch (e) {
-    console.error('[round10-heals] heal failed:', (e as Error).message);
+    console.error('[round10-heals] heal failed:', redactLogString((e as Error).message));
   }
 
   // Round-14 heal (fix round 14, 2026-11-29): doctor follow-up
@@ -832,9 +832,9 @@ async function bootstrap() {
   if (runBootWork) try {
     const catalog = app.get(CatalogService);
     const r14 = await catalog.healDoctorFollowUpDefaults();
-    console.log('[round14-heals]', JSON.stringify(r14));
+    console.log('[round14-heals]', redactLogString(JSON.stringify(r14), 2000));
   } catch (e) {
-    console.error('[round14-heals] heal failed:', (e as Error).message);
+    console.error('[round14-heals] heal failed:', redactLogString((e as Error).message));
   }
 
   // D2 — boot work done (or skipped as non-leader): free the leader
@@ -879,7 +879,7 @@ async function bootstrap() {
     const backupGauges = app.get(BackupService);
     registerGaugeProvider('backup', () => backupGauges.metricsSnapshot());
   } catch (e) {
-    console.error('[observability] gauge registration failed:', (e as Error).message);
+    console.error('[observability] gauge registration failed:', redactLogString((e as Error).message));
   }
   const server = await app.listen(port);
   // Audit-api-edge (LOW): explicit server timeouts instead of
@@ -978,13 +978,13 @@ async function bootstrap() {
     sched.start();
     console.log('[daily-job] subscription scheduler started (boot run + Cairo-midnight ticks)');
   } catch (e) {
-    console.error('[daily-job] scheduler failed to start:', (e as Error).message);
+    console.error('[daily-job] scheduler failed to start:', redactLogString((e as Error).message));
   }
 }
 bootstrap().catch((e) => {
   // Audit-arch: a boot failure (seed/config/DB) must exit non-zero
   // so the platform restarts/alerts — an unhandled rejection left a
   // zombie process that never listened and never died.
-  console.error('[bootstrap] fatal:', e instanceof Error ? (e.stack ?? e.message) : e);
+  console.error('[bootstrap] fatal:', redactLogString(e instanceof Error ? (e.stack ?? e.message) : String(e), 4000));
   process.exit(1);
 });

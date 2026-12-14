@@ -192,13 +192,13 @@ export class LoggingExceptionFilter implements ExceptionFilter {
       // codes/tokens). Stack follows for diagnosis.
       console.error(
         '[http-500]',
-        JSON.stringify({
+        redactLogString(JSON.stringify({
           requestId: req.requestId ?? null,
           ...(req.traceContext ? { traceId: req.traceContext.traceId } : {}),
           method: req.method,
           path: logSafePath(req.path ?? req.url ?? ''),
           status,
-        }),
+        }), 2000),
         // Phase6 Team D: stacks/messages routinely embed connection
         // strings, bearer tokens and user emails/phones — redact
         // before the log sink (was logged raw).

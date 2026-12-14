@@ -32,6 +32,7 @@
 // owner can trigger it
 // from POST /subscriptions/admin/run-daily-job.
 import { Injectable, Inject, Optional, forwardRef, OnModuleDestroy } from '@nestjs/common';
+import { redactLogString } from '../observability';
 import { DataSource } from 'typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { PeopleService } from './people.module';
@@ -179,7 +180,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
            JSON.stringify({ dedupeKey })]);
       }
     } catch (e) {
-      console.error('[scheduler] owner failure-notify failed:', (e as Error).message);
+      console.error('[scheduler] owner failure-notify failed:', redactLogString((e as Error).message));
     }
   }
 
@@ -249,7 +250,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       locked = rows[0].locked;
     } catch (e) {
       console.error(`[scheduler-lock ${name}] lock check failed:`,
-        e instanceof Error ? e.message : String(e));
+        redactLogString(e instanceof Error ? e.message : String(e)));
       await runner.release().catch(() => undefined);
       if (exclusive) return { acquired: false, reason: 'lock-error' };
       console.error(`[scheduler-lock ${name}] concurrent-safe task running unlocked`);
@@ -316,7 +317,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           if (!acquired) console.error(`[interval-task ${name}] tick skipped (${reason ?? 'lock-held'}) — exclusive task fails closed`);
         })
         .catch((e: unknown) => {
-          console.error(`[interval-task ${name}] run failed:`, e instanceof Error ? e.message : String(e));
+          console.error(`[interval-task ${name}] run failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
           void this.notifyOwnersFailure(
             `interval-${name}-${dayStr(new Date())}`,
             'مهمة دورية فشلت أثناء التشغيل — راجع سجلات الخادم أو شغّل المهمة اليومية يدويًا من لوحتك.');
@@ -353,7 +354,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
     if (this.timer) return;
     this.started = true;
     this.runDailyJob(new Date(), { suspend: false }).catch((e: unknown) => {
-      console.error('[daily-job] boot run failed:', e instanceof Error ? e.message : String(e));
+      console.error('[daily-job] boot run failed:', redactLogString(e instanceof Error ? e.message : String(e)));
     });
     // R4-D422: لا boot+24h بعد دلوقتي — سلسلة setTimeout يعاد
     // حسابها كل مرة لمنتصف ليل القاهرة التالي (صح عبر DST:
@@ -376,7 +377,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
       // منتصف الليل اللي بعده ولا يوقف السلسلة.
       this.scheduleNextDaily(false);
       this.runDailyJob().catch((e: unknown) => {
-        console.error('[daily-job] run failed:', e instanceof Error ? e.message : String(e));
+        console.error('[daily-job] run failed:', redactLogString(e instanceof Error ? e.message : String(e)));
       });
     }, delay);
     // Don't keep the process alive for the timer alone in tests.
@@ -545,12 +546,12 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
               }
             }
           } catch (e: unknown) {
-            console.error(`[daily-job] vendor ${vendor.id} failed:`, e instanceof Error ? e.message : String(e));
+            console.error(`[daily-job] vendor ${vendor.id} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
             report.errors.push(arabicDiagnosticError(`نشاط ${vendor.id}`));
           }
         }
       } catch (e: unknown) {
-        console.error('[daily-job] snapshot failed:', e instanceof Error ? e.message : String(e));
+        console.error('[daily-job] snapshot failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('لقطة الاشتراكات'));
       }
       // كشف العمولة الشهري (أحمد 2026-12-09): في أول يوم من الشهر
@@ -567,21 +568,21 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
         const s = await this.people.runMonthlyCommissionSettlement();
         report.commissionSettlement = { period: s.period, created: s.created, notified: s.notified, skippedZero: s.skippedZero, skippedExisting: s.skippedExisting, alreadySettled: (s as any).alreadySettled ?? false, markerInitialized: (s as any).markerInitialized ?? false };
       } catch (e: unknown) {
-        console.error('[daily-job] commission-settlement failed:', e instanceof Error ? e.message : String(e));
+        console.error('[daily-job] commission-settlement failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('تسوية العمولة الشهرية'));
       }
       try {
         const r = await this.people.runCommissionReminderSweep(today);
         report.commissionReminders = { date: r.date, reminded: r.reminded, escalated: r.escalated, skipped: r.skipped };
       } catch (e: unknown) {
-        console.error('[daily-job] commission-reminders failed:', e instanceof Error ? e.message : String(e));
+        console.error('[daily-job] commission-reminders failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('تذكيرات العمولة'));
       }
       try {
         const a = await this.people.runActivationSweep(today);
         report.activationTransitions = a.transitioned;
       } catch (e: unknown) {
-        console.error('[daily-job] activation-sweep failed:', e instanceof Error ? e.message : String(e));
+        console.error('[daily-job] activation-sweep failed:', redactLogString(e instanceof Error ? e.message : String(e)));
         report.errors.push(arabicDiagnosticError('فحص تفعيل الأنشطة'));
       }
       // (4) Registered daily tasks (D-19 hook — e.g. booking expiry).
@@ -590,7 +591,7 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           const result = await fn();
           report.tasks[name] = { ok: true, result: result ?? null };
         } catch (e: unknown) {
-          console.error(`[daily-job] task ${name} failed:`, e instanceof Error ? e.message : String(e));
+          console.error(`[daily-job] task ${name} failed:`, redactLogString(e instanceof Error ? e.message : String(e)));
           report.tasks[name] = { ok: false, error: arabicDiagnosticError(`مهمة ${name}`) };
           report.errors.push(arabicDiagnosticError(`مهمة ${name}`));
         }
@@ -607,14 +608,14 @@ export class SubscriptionSchedulerService implements OnModuleDestroy {
           'المهمة اليومية خلصت بأخطاء — افتح تقرير المهمة اليومية في لوحتك وشوف التفاصيل.');
       }
       if (report.suspended.length || report.suspensionSkipped.length || report.graceExpired.length || report.remindersSent) {
-        console.log('[daily-job]', JSON.stringify({
+        console.log('[daily-job]', redactLogString(JSON.stringify({
           date: report.date, suspended: report.suspended.length,
           alreadySuspended: report.alreadySuspended.length,
           suspendedTotal: report.suspendedTotal,
           suspensionSkipped: report.suspensionSkipped.length,
           graceExpired: report.graceExpired.length, remindersSent: report.remindersSent,
           errors: report.errors.length,
-        }));
+        }), 2000));
       }
       return report;
   }
