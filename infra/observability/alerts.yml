@@ -1,0 +1,107 @@
+# Diarb Negm alert rules — Phase6 Team D, config-as-code ONLY.
+# NOT ACTIVATED: no Prometheus/Alertmanager is running, /metrics is
+# OFF by default (OBSERVABILITY_METRICS_ENABLED + strong token), and
+# nothing here pages anyone. Activation is a separate, approved step
+# (docs/observability-phase6.md) — free/self-hosted only, no paid
+# monitoring, no card. Thresholds are starting points to tune on
+# staging load evidence, not proven SLOs.
+# Metric names are the contract emitted by backend/src/observability.ts
+# (renderPrometheusMetrics) — phase6-observability.spec.ts guards sync.
+groups:
+  - name: diarb-negm-availability
+    rules:
+      - alert: DiarbHigh5xxRate
+        expr: |
+          sum(rate(diarb_http_errors_5xx_total[5m]))
+            / clamp_min(sum(rate(diarb_http_requests_total[5m])), 0.001) > 0.02
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "5xx rate above 2% for 5m"
+          runbook: "docs/observability-phase6.md#diarbhigh5xxrate"
+      - alert: DiarbInstanceDown
+        # Scrape target absent: use the exporter's own `up` series.
+        expr: up{job="diarb-negm"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "Backend scrape failing (instance down or /metrics gated off)"
+          runbook: "docs/observability-phase6.md#diarbinstancedown"
+      - alert: DiarbP95LatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(diarb_http_request_duration_ms_bucket[5m])) by (le)) > 1000
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "p95 latency above 1000ms for 10m"
+          runbook: "docs/observability-phase6.md#diarbp95latencyhigh"
+      - alert: DiarbSlowRequestSurge
+        expr: rate(diarb_http_slow_requests_total[5m]) > 0.1
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Slow requests (>SLOW_REQUEST_MS) above 6/min"
+          runbook: "docs/observability-phase6.md#diarbp95latencyhigh"
+  - name: diarb-negm-resources
+    rules:
+      - alert: DiarbDbPoolWaiting
+        expr: diarb_db_pool_waiting > 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "Requests waiting for a DB pool connection"
+          runbook: "docs/observability-phase6.md#diarbdbpoolwaiting"
+      - alert: DiarbDbPoolSaturated
+        expr: diarb_db_pool_total >= diarb_db_pool_max and diarb_db_pool_idle == 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "DB pool fully checked out, none idle"
+          runbook: "docs/observability-phase6.md#diarbdbpoolwaiting"
+      - alert: DiarbSseSaturation
+        expr: diarb_sse_active_connections / clamp_min(diarb_sse_max_connections, 1) > 0.85
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "SSE connections above 85% of per-process cap"
+          runbook: "docs/observability-phase6.md#diarbsseorqueuepressure"
+      - alert: DiarbSseShedding
+        expr: rate(diarb_sse_shed_total[5m]) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "SSE admission shedding connections"
+          runbook: "docs/observability-phase6.md#diarbsseorqueuepressure"
+      - alert: DiarbQueueDeadLetters
+        expr: diarb_queue_dead_letters > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Queue dead letters present (poison/exhausted jobs)"
+          runbook: "docs/observability-phase6.md#diarbsseorqueuepressure"
+      - alert: DiarbQueueBacklog
+        expr: diarb_queue_pending > 1000
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Queue pending above 1000 for 10m"
+          runbook: "docs/observability-phase6.md#diarbsseorqueuepressure"
+  - name: diarb-negm-backup
+    rules:
+      - alert: DiarbBackupStale
+        # Only meaningful once PLATFORM_BACKUP_ENABLED=true; while
+        # backup is disabled the age series is absent by design.
+        expr: diarb_backup_enabled == 1 and diarb_backup_last_ready_age_seconds > 93600
+        for: 30m
+        labels: { severity: page }
+        annotations:
+          summary: "No ready backup for over 26h"
+          runbook: "docs/observability-phase6.md#diarbbackupstale"
+      - alert: DiarbBackupFailures
+        expr: diarb_backup_failed_last_24h > 0
+        for: 15m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Backup failures in the last 24h"
+          runbook: "docs/observability-phase6.md#diarbbackupstale"

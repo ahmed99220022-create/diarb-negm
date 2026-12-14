@@ -3,7 +3,7 @@
 // synchronize is DEV ONLY — production schema is owned by
 // backend/migrations/run-all.sh (see src/db-config.ts: production-like
 // envs default synchronize OFF and need a double opt-in to re-enable).
-import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException } from '@nestjs/common';
+import { Module, Controller, Get, Optional, Inject, ServiceUnavailableException, NotFoundException, Headers, Header } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ALL_ENTITIES } from './entities';
@@ -33,6 +33,10 @@ import { HostingModule } from './hosting/hosting.module';
 import { RecurringModule } from './recurring/recurring.module';
 import { BackupModule } from './backup/backup.module';
 import { resolveDbPoolConfig } from './scale/scale-config';
+import {
+  collectGauges, metricsAccessAllowed, observabilitySnapshot,
+  renderPrometheusMetrics,
+} from './observability';
 
 // Global-scale: PgBouncer-ready pool (defaults = e3d8303 values).
 // (observabilitySnapshot import dropped by final-gate-observability:
@@ -112,6 +116,22 @@ export class HealthController {
       if (timer) clearTimeout(timer);
     }
     return { status: 'ready', db: 'ok', commit: healthBuildInfo().commit };
+  }
+  /** Phase6 Team D: Prometheus exposition, OFF by default.
+   *  OBSERVABILITY_METRICS_ENABLED must be on AND the scraper must
+   *  present OBSERVABILITY_METRICS_TOKEN (>=32 chars) in the
+   *  x-metrics-token header; every other case is a plain 404 so the
+   *  endpoint is indistinguishable from absent. Public /health
+   *  stays minimal; owner counters stay in the hosting panel. */
+  @Get('metrics')
+  @Header('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')
+  @Header('Cache-Control', 'no-store')
+  async metrics(@Headers('x-metrics-token') token: string | undefined) {
+    if (!metricsAccessAllowed(process.env, token)) {
+      throw new NotFoundException();
+    }
+    return renderPrometheusMetrics(
+      observabilitySnapshot(), await collectGauges());
   }
   @Get()
   root() {
