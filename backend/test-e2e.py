@@ -6856,9 +6856,29 @@ s, _f15sr_badmove = call("PATCH", f"/service-requests/{_f15sr2_id}", _f15_hsv_ow
 check("F15 BD-NEW-1 accepted -> open is an illegal move -> 400", s == 400, _f15sr_badmove)
 s, _f15sr_v403 = call("PATCH", f"/service-requests/{_f15sr_id}", vendor, {"status": "accepted"})
 check("F15 BD-NEW-1 non-matching vendor cannot accept -> 403", s == 403, _f15sr_v403)
-s, _f15sr_conf = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-f15-test"})
+# Phase4 workflows hardening: bookingId must be a REAL booking owned
+# by the requester — a fake/other-customer id is rejected, never
+# stored. Negatives first (request stays open), then book the chosen
+# offer for real and attach that own booking.
+s, _f15sr_fake = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-f15-test"})
+check("F15 BD-NEW-1 confirm with a fake non-UUID bookingId -> 400 (never stored)",
+      s == 400, _f15sr_fake)
+s, _f15sr_unknown = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "00000000-0000-0000-0000-000000000000"})
+check("F15 BD-NEW-1 confirm with an unknown booking UUID -> 400",
+      s == 400, _f15sr_unknown)
+s, _f15sr_other = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": bk["id"]})
+check("F15 BD-NEW-1 confirm with ANOTHER customer's booking -> 403",
+      s == 403, _f15sr_other)
+_f15_offer = _f15sr_offers[0]
+s, _f15sr_bk = call("POST", "/bookings/service", _f15s_tok,
+                    {"vendorId": _f15_offer["vendorId"], "productId": _f15_offer["productId"],
+                     "date": (_cairo_today() + datetime.timedelta(days=_OFF + 50)).isoformat(),
+                     "timeSlot": "14:00", "paymentMethod": "vodafone_cash"})
+check("F15 BD-NEW-1 customer books the chosen offer for real (own booking)",
+      s in (200, 201) and _f15sr_bk.get("id"), _f15sr_bk)
+s, _f15sr_conf = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "confirmed", "bookingId": _f15sr_bk.get("id")})
 check("F15 BD-NEW-1 customer confirms his request (offer chosen) -> 200, bookingId stored",
-      s in (200, 201) and _f15sr_conf.get("status") == "confirmed" and _f15sr_conf.get("bookingId") == "bk-f15-test", _f15sr_conf)
+      s in (200, 201) and _f15sr_conf.get("status") == "confirmed" and _f15sr_conf.get("bookingId") == _f15sr_bk.get("id"), _f15sr_conf)
 s, _f15sr_done403 = call("PATCH", f"/service-requests/{_f15sr_id}", _f15s_tok, {"status": "done"})
 check("F15 BD-NEW-1 customer cannot mark done (owner/vendor only) -> 403", s == 403, s)
 s, _f15sr_done = call("PATCH", f"/service-requests/{_f15sr_id}", admin, {"status": "done"})
@@ -6907,9 +6927,19 @@ check("R35 D-22 homesvc-only vendor owner does NOT see the توصيل طلبات
 s, _r35tr_acc = call("PATCH", f"/service-requests/{_r35tr_id}", _r35_trn_owner, {"status": "accepted"})
 check("R35 D-22 transport vendor accepts the request -> 200 accepted",
       s in (200, 201) and _r35tr_acc.get("status") == "accepted", _r35tr_acc)
-s, _r35tr_conf = call("PATCH", f"/service-requests/{_r35tr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-r35-trn"})
+s, _r35tr_fake = call("PATCH", f"/service-requests/{_r35tr_id}", _f15s_tok, {"status": "confirmed", "bookingId": "bk-r35-trn"})
+check("R35 D-22 confirm with a fake non-UUID bookingId -> 400 (never stored)",
+      s == 400, _r35tr_fake)
+_r35tr_offer = _r35tr_offers[0]
+s, _r35tr_bk = call("POST", "/bookings/service", _f15s_tok,
+                    {"vendorId": _r35tr_offer["vendorId"], "productId": _r35tr_offer["productId"],
+                     "date": (_cairo_today() + datetime.timedelta(days=_OFF + 51)).isoformat(),
+                     "timeSlot": "14:00", "paymentMethod": "vodafone_cash"})
+check("R35 D-22 customer books the chosen transport offer for real (own booking)",
+      s in (200, 201) and _r35tr_bk.get("id"), _r35tr_bk)
+s, _r35tr_conf = call("PATCH", f"/service-requests/{_r35tr_id}", _f15s_tok, {"status": "confirmed", "bookingId": _r35tr_bk.get("id")})
 check("R35 D-22 customer confirms the accepted transport request (offer chosen) -> 200, bookingId stored",
-      s in (200, 201) and _r35tr_conf.get("status") == "confirmed" and _r35tr_conf.get("bookingId") == "bk-r35-trn", _r35tr_conf)
+      s in (200, 201) and _r35tr_conf.get("status") == "confirmed" and _r35tr_conf.get("bookingId") == _r35tr_bk.get("id"), _r35tr_conf)
 # Broadcast requests have no per-vendor reject: one vendor cancelling
 # would close the job for every other matching vendor.
 s, _r35bc = call("POST", "/service-requests", _f15s_tok,
