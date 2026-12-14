@@ -27,7 +27,7 @@
 // endpoint answers 503 push-not-configured; the app otherwise works.
 import {
   Module, Injectable, Controller, Get, Post, Delete, Body, Sse,
-  UseGuards, BadRequestException, ServiceUnavailableException,
+  UseGuards, BadRequestException, ForbiddenException, ServiceUnavailableException,
   Inject, Optional, Logger, MessageEvent,
 } from '@nestjs/common';
 import { Observable, Subject, interval, merge, map, finalize, takeUntil } from 'rxjs';
@@ -41,7 +41,7 @@ import * as webpush from 'web-push';
 import { PushSubscription, User, AuthSession } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
-import { createHash } from 'crypto';
+import { createHash, timingSafeEqual } from 'crypto';
 import { eventBusFromEnv, type EventBus } from '../scale/pubsub';
 import { sessionPolicyExpired } from '../auth/session-policy';
 import { sharedQueue, type JobQueue } from '../scale/queue';
@@ -644,6 +644,20 @@ export class RealtimeService {
   }
 }
 
+/** D-5: do the supplied subscription keys prove possession of the
+ *  stored subscription? Both keys must match (p256dh AND auth —
+ *  either alone is not the browser subscription). Digests keep the
+ *  compare constant-time regardless of key length. */
+function pushKeysMatch(
+  stored: { p256dh: string; auth: string }, p256dh: string, auth: string,
+): boolean {
+  const norm = (v: string) => String(v ?? '').trim()
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const digest = (v: string) => createHash('sha256').update(norm(v)).digest();
+  return timingSafeEqual(digest(stored.p256dh), digest(p256dh))
+    && timingSafeEqual(digest(stored.auth), digest(auth));
+}
+
 @Injectable()
 export class PushService {
   private readonly logger = new Logger(PushService.name);
@@ -697,7 +711,18 @@ export class PushService {
     };
   }
 
-  /** Store (or refresh) one browser subscription for the user. */
+  /** Store (or refresh) one browser subscription for the user.
+   *
+   *  D-5 proof-of-possession: an endpoint already registered to a
+   *  DIFFERENT user is only reassigned when BOTH supplied keys match
+   *  the stored keys — that is exactly what the same browser presents
+   *  after a legitimate same-device account switch (same subscription,
+   *  same endpoint + keys), while merely knowing/guessing a victim's
+   *  endpoint URL proves nothing and must not steal the row (victim
+   *  silenced, attacker notifications landing on the victim device).
+   *  Same-user re-subscribe may rotate keys freely. Comparison is
+   *  constant-time over digests of the base64url-normalised keys
+   *  (padding / +/ vs -_ spelling differences are the same key). */
   // سجّل اشتراك إشعارات جديدًا لهذا المستخدم (نقطة نهاية المتصفح + مفاتيحه).
   async subscribe(userId: string, dto: SubscribeDto) {
     this.requireConfigured();
@@ -707,13 +732,18 @@ export class PushService {
     if (endpoint.length > 2000 || !isAllowedPushEndpoint(endpoint)) {
       throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
     }
+    const existing = await this.subs.findOne({ where: { endpoint } });
+    if (existing && existing.userId !== userId
+      && !pushKeysMatch(existing, p256dh, auth)) {
+      throw new ForbiddenException(
+        'مش قادرين نتحقق إن الجهاز ده بتاعك — فعّل الإشعارات من الجهاز نفسه');
+    }
     // سقف اشتراكات للمستخدم: أجهزة حقيقية قليلة؛ بلا سقف يقدر حساب
     // واحد يزرع آلاف النقاط ويحوّل كل إشعار لسيل طلبات صادرة.
     const mine = await this.subs.find({ where: { userId } });
     if (mine.length >= 10 && !mine.some((r) => r.endpoint === endpoint)) {
       throw new BadRequestException('وصلت لأقصى عدد أجهزة للإشعارات — أوقف الإشعارات من جهاز قديم الأول');
     }
-    const existing = await this.subs.findOne({ where: { endpoint } });
     if (existing) {
       existing.userId = userId;
       existing.p256dh = p256dh;
