@@ -69,6 +69,7 @@ later file before an earlier one.
 | 43 | `offline-logout-nonce-registry.sql` | `logout_nonces` per-session revocation-nonce registry (OFF-02: one hash-only row per token mint, bound to `auth_sessions` via `sessionId`, `revokedAt` stamp; completing a pending logout also revokes that auth session; RLS enabled in this same migration, no policies; empty-DB safe, idempotent, deletes nothing). Run before deploying the registry code | OFF-02 offline + final merge |
 | 44 | `phase4-d3-ledger-sum-indexes.sql` | Covering indexes for the SQL SUM wallet-balance reads (`IDX_wallet_ledger_user_vendor_amount` (userId, vendorId, amount), `IDX_wallet_ledger_request_amount` (refundRequestId, amount)), CONCURRENTLY, names match `src/entities.ts`; no new table, RLS re-asserted on `wallet_ledger`; empty-DB safe, idempotent | Phase4 D-3 (2026-12-14) |
 | 45 | `rls-deny-all-tables.sql` | **Chain-end RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
+| 46 | `rls-default-privileges.sql` | **Chain-end default-privileges revoke (D-4 future-table window):** file 45 revokes grants on tables that exist at sweep time, but Supabase default privileges would hand PUBLIC/anon/authenticated privileges on every public table created afterwards until the next sweep. This file revokes the defaults themselves — `ALTER DEFAULT PRIVILEGES … [IN SCHEMA public] REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS FROM PUBLIC[, anon][, authenticated]` (both global and schema-public scopes — schema-only cannot suppress built-in PUBLIC EXECUTE on future functions, PG-verified) — for the chain-running role plus `postgres`/`supabase_admin` when they exist (absent roles skipped, unalterable creators NOTICE-named, owner/backend + `service_role` preserved); boot `src/rls.ts` re-asserts it every boot and the production gate refuses if the backend creator's defaults could not be revoked. Does not replace RLS-in-the-creating-migration (AGENTS.md). Empty-DB safe, idempotent, deletes nothing | Phase4 D-4 (2026-12-14) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 97 domain CHECKs (Phase2 track C added the missed money/percent columns + commission-statement paid≤amount), all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
@@ -100,10 +101,10 @@ later file before an earlier one.
   merge (2026-12-14).** Order fixed once: `auth-continuous-sessions.sql`
   is chain file 41, `offline-logout-nonce.sql` 42 and
   `offline-logout-nonce-registry.sql` 43 (then 43 chain + 1 convergent =
-  44 `schema_migrations` rows; file 45 `rls-deny-all-tables.sql`
-  added 2026-12-14 and file 44 `phase4-d3-ledger-sum-indexes.sql`
-  make it 45 chain + 1 convergent = 46 rows,
-  second run-all skips 45). Decision:
+  44 `schema_migrations` rows; file 44 `phase4-d3-ledger-sum-indexes.sql`,
+  file 45 `rls-deny-all-tables.sql` and file 46
+  `rls-default-privileges.sql` (D-4), all added 2026-12-14, make it
+  46 chain + 1 convergent = 47 rows, second run-all skips 46). Decision:
   keep both mechanisms with `auth_sessions` (sid) PRIMARY —
   `logout_nonces` is absorbed into it via `sessionId`, so completing
   a pending offline logout stamps the nonce row AND revokes that

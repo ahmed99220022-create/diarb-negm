@@ -41,6 +41,37 @@
 // the final sweep + boot bring every table to the same end state.
 // service_role is untouched: server-side credential with BYPASSRLS,
 // not an unauthorized principal.
+//
+// Default privileges (2026-12-14, D-4 future-table window): the
+// sweep above revokes grants on tables that EXIST at sweep time,
+// but Supabase default privileges hand anon/authenticated (and
+// PUBLIC, where granted) privileges on every public-schema table
+// created AFTER the sweep — by a later migration, a synchronize
+// boot, or the dashboard — until the next boot/chain run. With
+// RLS enabled in the creating migration (AGENTS.md rule) those
+// grants alone cannot read rows, but a table created without RLS
+// in that window is REST-readable, which is exactly the incident
+// class this file exists to prevent. So every boot ALSO revokes
+// the default privileges themselves, global + schema-public, on
+// TABLES + SEQUENCES + FUNCTIONS, from PUBLIC and from anon/
+// authenticated when those roles exist (local throwaway PG has
+// neither — PUBLIC-only there, no error), for every creator role
+// whose defaults this connection may alter: the backend role
+// itself (current_user — the synchronize/migration creator), plus
+// postgres and supabase_admin when they exist and differ. A
+// creator we may not alter (not a member) is skipped and named
+// in the result, never silently claimed; failure for the backend
+// role itself is a boot failure and the production gate refuses.
+// The owner/backend role and service_role are never grantees of
+// the revoke, so backend access is preserved. The migration-chain
+// mirror is migrations/rls-default-privileges.sql (new chain-end
+// file) for synchronize-off deploys: once it has run, a future
+// migration's tables inherit no API grants at creation time.
+// Residual, stated plainly: a table created by a role whose
+// default privileges neither the chain nor the boot could alter
+// (e.g. supabase_admin, if the backend is not a member) still
+// relies on RLS-in-the-creating-migration + the next boot sweep;
+// defaultPrivilegesSkipped in the [rls] boot log names that case.
 import type { DataSource } from 'typeorm';
 import { isProductionLike, type ProdEnv } from './prod-env';
 
@@ -90,6 +121,21 @@ export interface RlsEnforcementResult {
   /** Every public table included in the executed deny-posture SQL,
    *  sorted. Empty when the posture SQL failed — never claimed. */
   protectedTables: string[];
+  /** Creator roles whose default privileges (global + public
+   *  schema) were revoked from PUBLIC/anon/authenticated this
+   *  boot (D-4).
+   *  Empty means the future-table window is still open — the
+   *  production gate refuses to boot on that. */
+  defaultPrivilegesRevokedFor: string[];
+  /** Known creator roles (postgres/supabase_admin) that exist but
+   *  whose default privileges this connection may not alter.
+   *  Reported, never claimed as revoked. */
+  defaultPrivilegesSkipped: string[];
+  /** API roles (anon/authenticated) that exist and were included
+   *  as grantees of the default-privilege revokes. Empty on a
+   *  local PG without Supabase roles (PUBLIC-only revoke) — the
+   *  boot log shows which case production is actually in. */
+  defaultPrivilegeApiRoles: string[];
   failed: string[];
 }
 
@@ -123,6 +169,37 @@ export function buildRlsDenyPostureSql(tables: readonly string[]): string {
         END $$`;
 }
 
+/** ALTER DEFAULT PRIVILEGES revokes for one creator role (D-4):
+ *  future TABLES/SEQUENCES/FUNCTIONS created by
+ *  `creatorRole` inherit no privileges for PUBLIC or for the
+ *  given API roles (anon/authenticated, only those that exist —
+ *  revoking from a nonexistent role errors). BOTH the global
+ *  defaults and the schema-public defaults are revoked: verified
+ *  on PG 16, a schema-only revoke leaves a global default grant
+ *  in force for future public tables, and cannot suppress the
+ *  built-in PUBLIC EXECUTE on future functions at all (the
+ *  schema entry is deleted and the built-in returns) — only the
+ *  global revoke closes those. The creator/owner
+ *  role and service_role are never in the grantee list, so
+ *  backend access is preserved. Idempotent: revoking a default
+ *  privilege that was never granted is a no-op. */
+export function buildRlsDefaultPrivilegesSql(
+  creatorRole: string,
+  apiRoles: readonly string[],
+): string {
+  const quote = (r: string) => `"${r.replace(/"/g, '""')}"`;
+  const grantees = ['PUBLIC', ...apiRoles.map(quote)].join(', ');
+  const scopes = [
+    `ALTER DEFAULT PRIVILEGES FOR ROLE ${quote(creatorRole)}`,
+    `ALTER DEFAULT PRIVILEGES FOR ROLE ${quote(creatorRole)} IN SCHEMA public`,
+  ];
+  return scopes.flatMap((forRole) => [
+    `${forRole} REVOKE ALL ON TABLES FROM ${grantees}`,
+    `${forRole} REVOKE ALL ON SEQUENCES FROM ${grantees}`,
+    `${forRole} REVOKE ALL ON FUNCTIONS FROM ${grantees}`,
+  ]).join(';\n');
+}
+
 /** Boot gate over an enforcement result. Production-like envs fail
  *  closed on ANY imperfection: a per-table failure (including a
  *  table synchronize/migrations have not created — in production
@@ -147,6 +224,12 @@ export function assertRlsEnforcedForBoot(
   if (result.protectedTables.length === 0) {
     problems.push('no tables received the deny posture');
   }
+  if (result.defaultPrivilegesRevokedFor.length === 0) {
+    problems.push(
+      'default privileges not revoked for any creator role ' +
+      '(future tables would inherit anon/authenticated grants)',
+    );
+  }
   const missingDeny = RLS_DENY_POLICY_TABLES
     .filter((t) => !result.denyPolicies.includes(t));
   if (missingDeny.length) {
@@ -167,6 +250,59 @@ export async function enforceRlsOnAllTables(
   let alreadyEnabled = 0;
   let enabled = 0;
   const failed: string[] = [];
+  // D-4 first, before touching existing tables: close the
+  // future-table window before anything else this boot might
+  // create. Discover which of the API/creator roles exist (local
+  // PG has none of them); current_user is always a creator.
+  const defaultPrivilegesRevokedFor: string[] = [];
+  const defaultPrivilegesSkipped: string[] = [];
+  let defaultPrivilegeApiRoles: string[] = [];
+  try {
+    // rolname::text matters: rolname is type `name`, and node-pg
+    // returns name[] unparsed ("{anon,authenticated}") — without
+    // the cast, role discovery silently sees NO API roles and the
+    // revoke degrades to PUBLIC-only (caught by the D-4 real-PG
+    // boot proof). The string form is still parsed defensively.
+    const rows: Array<{ currentUser: string; roles: string[] | string | null }> =
+      await ds.query(
+        `SELECT current_user AS "currentUser",
+                ARRAY(SELECT rolname::text FROM pg_roles
+                       WHERE rolname IN ('anon', 'authenticated', 'postgres', 'supabase_admin')) AS roles`,
+      );
+    const currentUser = rows[0]?.currentUser;
+    if (!currentUser) throw new Error('current_user not returned');
+    const rawRoles = rows[0].roles ?? [];
+    const roleList = Array.isArray(rawRoles)
+      ? rawRoles
+      : rawRoles.replace(/^[{}]|[{}]$/g, '').split(',').filter(Boolean);
+    const existing = new Set(roleList);
+    const apiRoles = ['anon', 'authenticated']
+      .filter((r) => existing.has(r) && r !== currentUser);
+    defaultPrivilegeApiRoles = apiRoles;
+    const creators = [...new Set([
+      currentUser,
+      ...['postgres', 'supabase_admin'].filter((r) => existing.has(r)),
+    ])];
+    for (const creator of creators) {
+      try {
+        await ds.query(buildRlsDefaultPrivilegesSql(creator, apiRoles));
+        defaultPrivilegesRevokedFor.push(creator);
+      } catch (e) {
+        if (creator === currentUser) {
+          // The backend's own future tables would still inherit
+          // API grants — a real boot failure, gate trips in prod.
+          failed.push(`default-privileges: ${creator}: ${(e as Error).message}`);
+        } else {
+          // Not a member of that creator role: cannot alter its
+          // defaults from here. Named in the result/log, and the
+          // creating-migration RLS rule + next sweep still apply.
+          defaultPrivilegesSkipped.push(creator);
+        }
+      }
+    }
+  } catch (e) {
+    failed.push(`default-privileges: ${(e as Error).message}`);
+  }
   const presentEntities: string[] = [];
   for (const table of names) {
     try {
@@ -224,6 +360,8 @@ export async function enforceRlsOnAllTables(
     .sort();
   return {
     tables: names.length, alreadyEnabled, enabled,
-    denyPolicies, nonEntityProtected, protectedTables, failed,
+    denyPolicies, nonEntityProtected, protectedTables,
+    defaultPrivilegesRevokedFor, defaultPrivilegesSkipped,
+    defaultPrivilegeApiRoles, failed,
   };
 }

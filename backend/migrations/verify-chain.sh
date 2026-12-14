@@ -7,8 +7,15 @@
 #
 # Checks:
 #  1. EMPTY DB (no tables at all): every file exits 0, twice in a row;
-#     run-all.sh records all 45 chain files + 1 convergent and skips
+#     run-all.sh records all 46 chain files + 1 convergent and skips
 #     the chain on the second run (convergent re-runs by design).
+#     D-4 future-table proof: a PUBLIC default-privilege grant is
+#     planted before the chain; after it, a newly created table /
+#     sequence / function inherits no PUBLIC grant (owner access
+#     preserved). anon/authenticated need the Supabase roles and
+#     are proven on a dedicated throwaway cluster, not here —
+#     roles are cluster-global and this script must not create
+#     them on a shared PG.
 #  2. FIXTURE DB (minimal schema + adversarial receipt rows): the chain
 #     runs in order; S4 backfill values match normalizeReceiptRef
 #     (incl. degenerate ' - . ' / '   ' -> NULL, Arabic-Indic digits,
@@ -100,26 +107,44 @@ FILES=(
   offline-logout-nonce-registry.sql
   phase4-d3-ledger-sum-indexes.sql
   rls-deny-all-tables.sql
+  rls-default-privileges.sql
   ultimate-db-hardening.sql
 )
 
 # ---------------------------------------------------------------- test 1: empty DB
 say "TEST 1 — empty DB (no tables): every file exits 0, twice"
 mkdb mig_verify_empty
+# D-4 setup: simulate the Supabase default-privilege grant (PUBLIC
+# flavour; per-database, creator = $PGUSER, touches no other DB).
+# The chain-end rls-default-privileges.sql must revoke it.
+psql -d mig_verify_empty -v ON_ERROR_STOP=1 -q -c "ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO PUBLIC; ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT ALL ON TABLES TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT ALL ON SEQUENCES TO PUBLIC; ALTER DEFAULT PRIVILEGES GRANT ALL ON FUNCTIONS TO PUBLIC;" || bad "D-4 default-grant setup"
 for round in 1 2; do
   for f in "${FILES[@]}"; do
     if run_file mig_verify_empty "$f"; then ok "empty round $round: $f"; else bad "empty round $round: $f (see /tmp/mig-verify-last.log)"; tail -5 /tmp/mig-verify-last.log; fi
   done
 done
-# run-all.sh on the empty DB records 45 chain + 1 convergent = 46,
-# then skips the 45 chain files (convergent re-runs).
+# run-all.sh on the empty DB records 46 chain + 1 convergent = 47,
+# then skips the 46 chain files (convergent re-runs).
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall.log 2>&1; then ok "run-all.sh on empty DB"; else bad "run-all.sh on empty DB"; cat /tmp/mig-verify-runall.log; fi
-check "schema_migrations rows after run-all" 45 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
+check "schema_migrations rows after run-all" 47 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM schema_migrations;')"
 if "$DIR/run-all.sh" "postgresql://$PGUSER@$PGHOST:$PGPORT/mig_verify_empty" > /tmp/mig-verify-runall2.log 2>&1; then
-  check "run-all.sh second run skips" 44 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
+  check "run-all.sh second run skips" 46 "$(grep -c '^SKIP' /tmp/mig-verify-runall2.log)"
 else bad "run-all.sh second run"; cat /tmp/mig-verify-runall2.log; fi
 # Deny-all sweep (file 45): every public table the chain built has RLS on.
 check "public tables with RLS off after chain" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND NOT rowsecurity;")"
+# D-4 future-table proof (file 46): objects created AFTER the chain
+# inherit no PUBLIC privileges from the planted default grant, even
+# before RLS is enabled on them (the creating migration must still
+# enable RLS — AGENTS.md rule — this proves grants alone no longer
+# open the window). Owner/backend access is preserved.
+psql -d mig_verify_empty -v ON_ERROR_STOP=1 -q -c "CREATE TABLE d4_future_probe (id int); CREATE SEQUENCE d4_future_seq; CREATE FUNCTION d4_future_fn() RETURNS int LANGUAGE sql AS 'SELECT 1'; INSERT INTO d4_future_probe VALUES (1);" || bad "D-4 future-object creation"
+check "future table PUBLIC grants (expect 0)" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname='d4_future_probe' AND a.grantee=0;")"
+check "future sequence PUBLIC grants (expect 0)" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname='d4_future_seq' AND a.grantee=0;")"
+check "future function PUBLIC grants (expect 0)" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_proc p, aclexplode(p.proacl) a WHERE p.proname='d4_future_fn' AND a.grantee=0;")"
+check "future table owner access preserved" 1 "$(psql -d mig_verify_empty -t -A -c 'SELECT count(*) FROM d4_future_probe;')"
+check "default ACL PUBLIC entries global+public (expect 0)" 0 "$(psql -d mig_verify_empty -t -A -c "SELECT count(*) FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE d.defaclnamespace IN (0, 'public'::regnamespace) AND a.grantee=0;")"
+check "future table PUBLIC SELECT privilege (expect f)" f "$(psql -d mig_verify_empty -t -A -c "SELECT has_table_privilege('public','d4_future_probe','SELECT');")"
+check "future function PUBLIC EXECUTE privilege (expect f)" f "$(psql -d mig_verify_empty -t -A -c "SELECT has_function_privilege('public','d4_future_fn()','EXECUTE');")"
 
 # ---------------------------------------------------------------- test 2: fixture DB
 say "TEST 2 — fixture DB: backfill correctness + chain convergence"

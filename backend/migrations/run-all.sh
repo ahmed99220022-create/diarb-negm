@@ -90,6 +90,7 @@ FILES=(
   offline-logout-nonce-registry.sql
   phase4-d3-ledger-sum-indexes.sql
   rls-deny-all-tables.sql
+  rls-default-privileges.sql
 )
 
 CONVERGENT=(
