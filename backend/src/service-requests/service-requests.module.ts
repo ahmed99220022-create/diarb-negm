@@ -500,17 +500,57 @@ export class ServiceRequestsService {
     }
     if (!(dto.price > 0)) throw new BadRequestException('سعر العرض لازم يكون أكبر من صفر');
     assertMoneyCap(dto.price, 'سعر العرض'); // R4-D462 decimal(10,2) ceiling
-    const existing = await this.quotes.findOne({
-      where: { requestId, vendorId: product.vendorId, status: 'open' },
+    // Workflows rerun (2026-12-14): the duplicate check was
+    // check-then-insert with no lock and no unique index — two
+    // concurrent submits from the same vendor both passed and left
+    // two open quotes on one request. Serialise per request+vendor
+    // (advisory xact lock, same pattern as courier upsert) and
+    // re-check the request is still quotable under the lock, so a
+    // quote cannot land on a request cancelled/confirmed meanwhile.
+    const saved = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`svc-quote:${requestId}:${product.vendorId}`]);
+      // Row-lock the request itself: the advisory lock only serialises
+      // quote-vs-quote; without FOR UPDATE a concurrent cancel/confirm
+      // (conditional update in update()/choose-quote) could commit
+      // between this read and the insert, landing a quote on a closed
+      // request. With the lock the transition waits, then re-checks.
+      const fresh = await tx.findOne(ServiceRequest, {
+        where: { id: requestId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!fresh || !['open', 'accepted', 'assigned'].includes(fresh.status)) {
+        throw new BadRequestException(`ماينفعش تقدّم عرض سعر وطلبك حالته «${fresh?.status ?? r.status}»`);
+      }
+      const existing = await tx.findOne(ServiceRequestQuote, {
+        where: { requestId, vendorId: product.vendorId, status: 'open' },
+      });
+      if (existing) throw new ConflictException('عندك عرض سعر مفتوح على الطلب ده أصلًا');
+      return tx.save(tx.create(ServiceRequestQuote, {
+        requestId, vendorId: product.vendorId, productId: product.id,
+        price: dto.price, note: dto.note?.trim() || undefined, status: 'open',
+      }));
     });
-    if (existing) throw new ConflictException('عندك عرض سعر مفتوح على الطلب ده أصلًا');
-    const saved = await this.quotes.save(this.quotes.create({
-      requestId, vendorId: product.vendorId, productId: product.id,
-      price: dto.price, note: dto.note?.trim() || undefined, status: 'open',
-    }));
-    // R35 HOOK (F-AuthNotify owns notifications): notify the customer
-    // + owner here when the notification helper lands — a new quote
-    // currently creates NO notification (S4-D13).
+    // Workflows rerun (2026-12-14): a new quote notified NOBODY
+    // (stale R35 HOOK — the notify helper landed long ago), so the
+    // customer never learned an offer arrived on his request and
+    // no SSE instant update fired either. Tell the customer (the
+    // concerned party) and the owner; the quoting vendor is the
+    // actor and needs no bell for his own action.
+    const quoteVendor = await this.vendors.findOne({ where: { id: product.vendorId } });
+    const quoteData = {
+      serviceRequestId: requestId, requestNumber: r.requestNumber,
+      quoteId: saved.id, vendorId: product.vendorId,
+      merchantName: quoteVendor?.nameAr ?? null, customerId: r.userId,
+      type: r.type, price: Number(dto.price),
+    };
+    if (r.userId !== user.id) {
+      await this.notify(r.userId, 'service_request', 'وصل عرض سعر جديد على طلبك',
+        `قدّم «${quoteVendor?.nameAr ?? 'نشاط'}» عرض سعر ${Number(dto.price)} جنيه على طلب الخدمة «${r.type}» (${r.requestNumber}) — افتح الطلب لاختيار العرض المناسب`,
+        quoteData);
+    }
+    await this.notifyAdmins('service_request', 'عرض سعر جديد على طلب خدمة',
+      `قدّم «${quoteVendor?.nameAr ?? 'نشاط'}» عرض سعر ${Number(dto.price)} جنيه على طلب الخدمة «${r.type}» (${r.requestNumber})`,
+      quoteData, [user.id]);
     return (await this.presentQuotes(requestId)).find((q) => q.id === saved.id);
   }
 
@@ -587,9 +627,39 @@ export class ServiceRequestsService {
           }        }
       }
     }
+    // Workflows rerun (2026-12-14): dto.bookingId was attached
+    // unchecked — a customer could pin ANOTHER customer's booking
+    // on his request (and the vendor notification below then
+    // resolved that booking's vendor). A booking may only be
+    // attached by its own customer.
+    if (dto.bookingId) {
+      if (!UUID_RE.test(dto.bookingId)) throw new BadRequestException('معرّف الحجز غير صحيح');
+      const bkRows = await this.ds.query(
+        'SELECT "userId" FROM bookings WHERE id = $1', [dto.bookingId]);
+      if (!bkRows?.length) throw new BadRequestException('الحجز المرتبط غير موجود');
+      if (bkRows[0].userId !== r.userId) {
+        throw new ForbiddenException('الحجز المرتبط لازم يكون حجز صاحب الطلب نفسه');
+      }
+    }
+    // Workflows rerun (2026-12-14): plain save(r) let two
+    // concurrent transitions both pass the map check on the same
+    // stale status — last writer won (e.g. vendor 'done' over a
+    // customer 'cancelled', both sides notified contradictory
+    // outcomes). Conditional claim on the status read above:
+    // exactly one transition lands, the loser gets an Arabic 409
+    // and sends no notifications.
+    const statusBefore = r.status;
+    const claim = await this.requests.update(
+      { id: r.id, status: statusBefore },
+      { status: dto.status, ...(dto.bookingId !== undefined ? { bookingId: dto.bookingId || null } : {}) });
+    if (!claim.affected) {
+      const fresh = await this.requests.findOne({ where: { id: r.id } });
+      throw new ConflictException(
+        `تغيّرت حالة الطلب — حالته دلوقتي «${fresh?.status ?? statusBefore}»، حدّث الصفحة وحاول مرة أخرى`);
+    }
     r.status = dto.status;
     if (dto.bookingId !== undefined) r.bookingId = dto.bookingId || null;
-    const saved = await this.requests.save(r);
+    const saved = r;
     // F32 (notifs-matrix): a status change created NO notification at
     // all — a vendor accepting / finishing a job told the customer
     // nothing, and a customer cancelling told the vendor nothing.
