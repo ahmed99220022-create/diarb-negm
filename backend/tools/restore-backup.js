@@ -49,6 +49,63 @@ function unwrapBackupFile(buf, { key = null, allowPlaintext = false, requireEncr
 
 function quoteIdent(name) { return '"' + String(name).replace(/"/g, '""') + '"'; }
 
+/** Normalize a manifest field that is a Postgres array in the catalog.
+ *  New backups capture `roles::text[]` / labels as text[], which node-pg
+ *  returns as a JS array. Backups taken before that cast stored the raw
+ *  `name[]` value, which node-pg returns as the PG array-literal string
+ *  "{anon,authenticated}" — restore must accept BOTH, or every
+ *  policy-bearing (i.e. production-shaped, deny-all) backup crashes.
+ *  Also accepts a bare single value; malformed literals throw so the
+ *  restore fails closed inside its transaction. */
+function parsePgTextArray(value, field = 'array') {
+  if (value === null || value === undefined) return [];
+  if (Array.isArray(value)) return value.map((v) => String(v));
+  if (typeof value !== 'string') {
+    throw new Error(`manifest ${field}: expected array or PG array literal, got ${typeof value}`);
+  }
+  const s = value.trim();
+  if (!s) return [];
+  if (!s.startsWith('{')) return [s];
+  if (!s.endsWith('}')) throw new Error(`manifest ${field}: malformed PG array literal`);
+  const inner = s.slice(1, -1);
+  if (!inner) return [];
+  const out = [];
+  let i = 0;
+  while (i < inner.length) {
+    let elem = '';
+    if (inner[i] === '"') {
+      i++;
+      let closed = false;
+      while (i < inner.length) {
+        const ch = inner[i];
+        if (ch === '\\' && i + 1 < inner.length) { elem += inner[i + 1]; i += 2; continue; }
+        if (ch === '"') { closed = true; i++; break; }
+        elem += ch; i++;
+      }
+      if (!closed) throw new Error(`manifest ${field}: unterminated quoted element`);
+    } else {
+      while (i < inner.length && inner[i] !== ',') { elem += inner[i]; i++; }
+      if (elem === 'NULL') throw new Error(`manifest ${field}: NULL element not allowed`);
+    }
+    out.push(elem);
+    if (i < inner.length) {
+      if (inner[i] !== ',') throw new Error(`manifest ${field}: malformed PG array literal`);
+      i++;
+      if (i >= inner.length) throw new Error(`manifest ${field}: trailing comma in PG array literal`);
+    }
+  }
+  return out;
+}
+
+/** SQL role list for CREATE POLICY ... TO ... — each role quoted as an
+ *  identifier (a hostile/odd role name cannot break out), except PUBLIC
+ *  which is a keyword in this position, not a quotable role name. */
+function policyRolesSql(roles) {
+  return parsePgTextArray(roles, 'policy roles')
+    .map((r) => (r.toLowerCase() === 'public' ? 'PUBLIC' : quoteIdent(r)))
+    .join(', ');
+}
+
 // نفس التسلسل القانوني في src/backup/backup-math.ts حرفيًا.
 function normalizeValue(v) {
   if (v === null || v === undefined) return null;
@@ -228,7 +285,8 @@ async function main() {
       });
     }
     for (const en of objs.enums || []) {
-      const labels = en.labels.map((l) => `'${String(l).replace(/'/g, "''")}'`).join(', ');
+      const labels = parsePgTextArray(en.labels, 'enum labels')
+        .map((l) => `'${String(l).replace(/'/g, "''")}'`).join(', ');
       await client.query(`CREATE TYPE public.${quoteIdent(en.name)} AS ENUM (${labels})`);
     }
     for (const d of objs.domains || []) {
@@ -329,8 +387,12 @@ async function main() {
           await client.query(`ALTER TABLE public.${quoteIdent(t.name)} FORCE ROW LEVEL SECURITY`);
         }
         for (const p of t.rls.policies || []) {
-          const roles = (p.roles || []).join(', ');
-          let sql = `CREATE POLICY ${quoteIdent(p.name)} ON public.${quoteIdent(t.name)} FOR ${p.cmd}`;
+          const roles = policyRolesSql(p.roles);
+          const cmd = String(p.cmd || 'ALL').toUpperCase();
+          if (!['ALL', 'SELECT', 'INSERT', 'UPDATE', 'DELETE'].includes(cmd)) {
+            throw new Error(`manifest policy ${p.name}: invalid cmd ${p.cmd}`);
+          }
+          let sql = `CREATE POLICY ${quoteIdent(p.name)} ON public.${quoteIdent(t.name)} FOR ${cmd}`;
           if (roles) sql += ` TO ${roles}`;
           if (p.qual) sql += ` USING (${p.qual})`;
           if (p.with_check) sql += ` WITH CHECK (${p.with_check})`;
@@ -411,4 +473,4 @@ async function main() {
 if (require.main === module) {
   main().catch((e) => { console.error('restore failed:', e.message); process.exit(1); });
 }
-module.exports = { denormalize, canonicalRow, normalizeValue, manifestProblems, unwrapBackupFile };
+module.exports = { denormalize, canonicalRow, normalizeValue, manifestProblems, unwrapBackupFile, parsePgTextArray, policyRolesSql };

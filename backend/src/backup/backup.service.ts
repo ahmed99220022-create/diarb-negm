@@ -665,8 +665,11 @@ export class BackupService {
                   AS constraint_backed
            FROM pg_indexes WHERE schemaname = 'public' AND tablename = $1
           ORDER BY indexname`, [tr.name]);
+      // roles is name[]: cast to text[] so node-pg returns a JS array.
+      // Raw, it arrives as the string "{anon,authenticated}" and restore
+      // (which also accepts that legacy shape) cannot join it.
       const policies = await q(
-        `SELECT policyname AS name, cmd, roles, qual, with_check
+        `SELECT policyname AS name, cmd, roles::text[] AS roles, qual, with_check
            FROM pg_policies WHERE schemaname = 'public' AND tablename = $1
           ORDER BY policyname`, [tr.name]);
       const triggers = await q(
@@ -723,7 +726,7 @@ export class BackupService {
       `SELECT extname AS name, extversion AS version FROM pg_extension ORDER BY extname`);
     const enums = await q(
       `SELECT t.typname AS name,
-              array_agg(e.enumlabel ORDER BY e.enumsortorder) AS labels
+              array_agg(e.enumlabel ORDER BY e.enumsortorder)::text[] AS labels
          FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid
          JOIN pg_namespace n ON n.oid = t.typnamespace
         WHERE n.nspname = 'public' GROUP BY t.typname ORDER BY t.typname`);
