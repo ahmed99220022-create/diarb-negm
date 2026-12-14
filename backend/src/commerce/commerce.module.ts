@@ -89,7 +89,7 @@ import { UploadsModule, UploadsService, extractStoragePath } from '../uploads/up
 // Fix round 2 (D7) — server-side coupons: discount validated +
 // computed here at order creation, never trusted from the client.
 import { CouponsModule, CouponsService, computeCouponDiscount } from '../coupons/coupons.module';
-import { markupWholeEgp } from '../money';
+import { markupWholeEgp, toPiasters, fromPiasters, parsePiastersStrict, piastersToString } from '../money';
 // قرار منتج 3 (Subs F3) — لقطة شروط عمولة التاجر وقت إنشاء الطلب.
 import {
   effectiveCommissionPercentForModel, commissionAccrues,
@@ -1214,6 +1214,9 @@ export class RescheduleViewingRequestDto {
 
 @Injectable()
 export class CommerceService {
+  /** Phase4 D-3 — negative-ledger alarm dedup: scope+sum -> last
+   *  alerted epoch ms. Lazily created (see alarmNegativeLedger). */
+  private negativeLedgerAlarms?: Map<string, number>;
   constructor(
     @InjectRepository(Order) private orders: Repository<Order>,
     @InjectRepository(OrderItem) private orderItems: Repository<OrderItem>,
@@ -7273,20 +7276,111 @@ export class CommerceService {
       generalFullHours: num('generalFullHours', 24),
     };  }
 
-  /** Per-business wallet balance for a customer (EGP, derived = sum of
-   *  ledger rows). Never negative — debits are always capped by the
-   *  balance at write time. `em` reads inside a running transaction
-   *  (R35 atomicity — approve/approve-cash). */
-  private async walletBalance(userId: string, vendorId: string, em?: EntityManager): Promise<number> {
-    const rows = await (em ? em.getRepository(WalletLedgerEntry) : this.ledger).find({ where: { userId, vendorId } });
-    const sum = rows.reduce((s, e) => s + Number(e.amount), 0);
-    return Math.max(0, round2(sum));
+  /** Phase4 D-3 — a NEGATIVE ledger sum means over-debit/corruption:
+   *  debits are capped by the balance at write time, so it must never
+   *  happen. The old Math.max(0, …) masked it silently. Now it is
+   *  logged, audited and alerted to admins (deduped per scope+sum for
+   *  an hour so list reads cannot spam), while callers still get 0
+   *  spendable — fail-safe, no credit is ever invented from a broken
+   *  ledger. Best-effort: an alarm failure never breaks the read. */
+  private async alarmNegativeLedger(
+    scope: { kind: 'wallet' | 'request'; userId?: string; vendorId?: string; refundRequestId?: string },
+    piasters: bigint, entries?: number,
+  ): Promise<void> {
+    if (piasters >= 0n) return;
+    const key = [scope.kind, scope.userId ?? '', scope.vendorId ?? '',
+      scope.refundRequestId ?? '', piasters.toString()].join(':');
+    const alarms = (this.negativeLedgerAlarms ??= new Map());
+    const now = Date.now();
+    if (now - (alarms.get(key) ?? 0) < 3_600_000) return;
+    alarms.set(key, now);
+    if (alarms.size > 512) {
+      for (const [k, t] of alarms) if (now - t >= 3_600_000) alarms.delete(k);
+    }
+    const details = {
+      scope: scope.kind,
+      ...(scope.userId ? { userId: scope.userId } : {}),
+      ...(scope.vendorId ? { vendorId: scope.vendorId } : {}),
+      ...(scope.refundRequestId ? { refundRequestId: scope.refundRequestId } : {}),
+      sumPiasters: piasters.toString(),
+      sumEgp: piastersToString(piasters),
+      ...(entries != null ? { entries } : {}),
+    };
+    console.error('[wallet-ledger-negative] negative wallet ledger sum — spendable clamped to 0, investigate before any payout',
+      JSON.stringify(details));
+    try {
+      await this.audit.save(this.audit.create({
+        action: 'wallet.ledger_negative', resourceType: 'wallet_ledger',
+        resourceId: scope.refundRequestId ?? scope.userId, details,
+      }));
+    } catch { /* log line above is the durable minimum */ }
+    try {
+      await this.notifyAdmins('refund', 'تنبيه: رصيد محفظة سالب في الدفتر',
+        `مجموع قيود محفظة الاستردادات طلع سالب (${piastersToString(piasters)} جنيه) — الصرف واقف عند صفر لحد ما تراجع الدفتر. العميل: ${scope.userId ?? '—'}، النشاط: ${scope.vendorId ?? '—'}، طلب الاسترداد: ${scope.refundRequestId ?? '—'}`,
+        { ...details, senderName: 'ديرب نجم', actionKind: 'wallet_ledger_negative' });
+    } catch { /* audit + log already recorded */ }
   }
 
-  /** Money still owed on one approved request (credit minus its debits). */
+  /** Phase4 D-3 — SQL SUM over the covering indexes
+   *  (IDX_wallet_ledger_user_vendor_amount /
+   *  IDX_wallet_ledger_request_amount), parsed from the decimal text
+   *  to exact piasters — no row load, no JS float sum. `em` reads
+   *  inside the caller's transaction (R35 atomicity). An unreadable
+   *  sum fails closed (throws) rather than inventing a balance. */
+  private async ledgerSumPiasters(
+    whereSql: string, params: string[], em?: EntityManager,
+  ): Promise<{ piasters: bigint; entries: number }> {
+    const rows = await (em ?? this.ds).query(
+      `SELECT COALESCE(SUM(amount), 0)::text AS total, COUNT(*)::text AS entries
+         FROM wallet_ledger WHERE ${whereSql}`, params) as
+      Array<{ total: string | null; entries: string }>;
+    const total = rows?.[0]?.total;
+    const piasters = total == null ? 0n : parsePiastersStrict(total);
+    if (piasters === null) {
+      console.error('[wallet-ledger-negative] unreadable ledger SUM — failing closed',
+        JSON.stringify({ whereSql, params, total }));
+      throw new Error('wallet ledger sum unreadable');
+    }
+    return { piasters, entries: Number(rows?.[0]?.entries ?? 0) || 0 };
+  }
+
+  /** RAW per-business balance in piasters (may be negative — alarmed).
+   *  Writers derive balanceAfter from this, never from the clamped
+   *  spendable value, so a credit on a broken ledger cannot overstate
+   *  the snapshot. */
+  private async walletBalancePiasters(
+    userId: string, vendorId: string, em?: EntityManager,
+  ): Promise<bigint> {
+    const { piasters, entries } = await this.ledgerSumPiasters(
+      '"userId" = $1 AND "vendorId" = $2', [userId, vendorId], em);
+    await this.alarmNegativeLedger({ kind: 'wallet', userId, vendorId }, piasters, entries);
+    return piasters;
+  }
+
+  /** balanceAfter snapshot from a RAW piastre total: clamped only
+   *  for the balanceAfter >= 0 CHECK, never inflated by a clamped
+   *  spendable balance (D-3). */
+  private balanceAfterOf(rawPiasters: bigint): number {
+    return rawPiasters > 0n ? fromPiasters(rawPiasters) : 0;
+  }
+
+  /** Per-business wallet balance for a customer (EGP, derived = SQL
+   *  SUM of ledger rows). Spendable value: never negative — a negative
+   *  raw sum alarms (above) and reads as 0. API shape unchanged. */
+  private async walletBalance(userId: string, vendorId: string, em?: EntityManager): Promise<number> {
+    const piasters = await this.walletBalancePiasters(userId, vendorId, em);
+    return piasters > 0n ? fromPiasters(piasters) : 0;
+  }
+
+  /** Money still owed on one approved request (credit minus its
+   *  debits), spendable value: a negative raw sum alarms and reads 0,
+   *  so no payout/spend can be sized from a broken ledger. */
   private async remainingForRequest(requestId: string, em?: EntityManager): Promise<number> {
-    const rows = await (em ? em.getRepository(WalletLedgerEntry) : this.ledger).find({ where: { refundRequestId: requestId } });
-    return Math.max(0, round2(rows.reduce((s, e) => s + Number(e.amount), 0)));
+    const { piasters, entries } = await this.ledgerSumPiasters(
+      '"refundRequestId" = $1', [requestId], em);
+    await this.alarmNegativeLedger(
+      { kind: 'request', refundRequestId: requestId }, piasters, entries);
+    return piasters > 0n ? fromPiasters(piasters) : 0;
   }
 
   /** Refund loop (2026-12-08) — حالة الدفع المشتقة للعرض: أين وصلت
@@ -7750,7 +7844,7 @@ export class CommerceService {
         where: { refundRequestId: r.id, kind: 'refund_credit' },
       });
       if (already) return;
-      const balance = await this.walletBalance(r.userId, r.vendorId, em);
+      const rawBalance = await this.walletBalancePiasters(r.userId, r.vendorId, em);
       await ledger.save(ledger.create({
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
         // Fix round 21 (Z4): snapshot the vendor name — the history
@@ -7760,7 +7854,9 @@ export class CommerceService {
         // reason (the request row may go with a deleted business).
         requestNumber: r.requestNumber,
         kind: 'refund_credit', amount: round2(Number(r.amount)),
-        balanceAfter: round2(balance + Number(r.amount)),
+        // D-3: from the RAW sum (clamped only for the >= 0 CHECK) —
+        // a credit over a negative ledger must not overstate it.
+        balanceAfter: this.balanceAfterOf(rawBalance + toPiasters(r.amount)),
         note: `استرداد معتمد ${r.requestNumber} — ${r.ruleLabelAr ?? ''}`,
       }));
     }
@@ -7783,9 +7879,12 @@ export class CommerceService {
     // القفل قبل قراءة الرصيد: طلبان متزامنان لنفس العميل عند نفس
     // النشاط يتسلسلان، والتاني يقرأ الرصيد بعد خصم الأول.
     await this.lockWallet(tx, userId, vendorId);
-    const entries = await tx.find(WalletLedgerEntry, { where: { userId, vendorId } });
-    const balance = round2(entries.reduce((s, e) => s + Number(e.amount), 0));
+    // D-3: spendable balance from SQL SUM (negative alarms + reads 0,
+    // so a broken ledger spends nothing); rows load only for the FIFO
+    // per-request plan once there is something to spend.
+    const balance = await this.walletBalance(userId, vendorId, tx);
     if (balance <= 0 || round2(total) <= 0) return 0;
+    const entries = await tx.find(WalletLedgerEntry, { where: { userId, vendorId } });
     // R35 (refunds D7 / D-04) — a request HELD for cash payout is NOT
     // spent here: its money is on its way out as cash, and spending it
     // on a later order between the handover and the photo proof would
@@ -7799,11 +7898,13 @@ export class CommerceService {
     let toSpend = Math.min(balance, round2(total));
     for (const r of requests) {
       if (toSpend <= 0) break;
-      const credit = entries.filter((e) => e.refundRequestId === r.id && e.kind === 'refund_credit')
-        .reduce((s, e) => s + Number(e.amount), 0);
-      const debits = entries.filter((e) => e.refundRequestId === r.id && e.kind !== 'refund_credit')
-        .reduce((s, e) => s + Number(e.amount), 0);
-      const remaining = round2(credit + debits);
+      const remainingP = entries.filter((e) => e.refundRequestId === r.id)
+        .reduce((s, e) => s + toPiasters(e.amount), 0n);
+      if (remainingP < 0n) {
+        await this.alarmNegativeLedger(
+          { kind: 'request', refundRequestId: r.id, userId, vendorId }, remainingP);
+      }
+      const remaining = fromPiasters(remainingP);
       if (remaining <= 0) continue;
       const take = Math.min(remaining, toSpend);
       plan.push({ r, take });
@@ -7825,9 +7926,9 @@ export class CommerceService {
         kind: 'wallet_spend', amount: -take, balanceAfter: running,
         note: `خصم تلقائي من رصيد الاسترداد ${r.requestNumber} في الطلب الجديد`,
       }));
-      const remaining = round2(
-        entries.filter((e) => e.refundRequestId === r.id).reduce((s, e) => s + Number(e.amount), 0) - take,
-      );
+      const remainingP = entries.filter((e) => e.refundRequestId === r.id)
+        .reduce((s, e) => s + toPiasters(e.amount), 0n) - toPiasters(take);
+      const remaining = fromPiasters(remainingP);
       if (remaining <= 0) {
         r.status = 'settled_wallet';
         r.settledAt = new Date();
@@ -7859,12 +7960,13 @@ export class CommerceService {
         where: { orderId: o.id, kind: 'spend_reversal' },
       });
       if (already.length) return;
-      const entries = await tx.find(WalletLedgerEntry, { where: { userId: o.userId, vendorId } });
-      let running = round2(entries.reduce((sum, e) => sum + Number(e.amount), 0));
+      // D-3: running balance from the RAW SQL sum (alarms if negative);
+      // balanceAfter clamps only for the >= 0 CHECK.
+      let running = await this.walletBalancePiasters(o.userId, vendorId, tx);
       const vendorName = await this.merchantNameOf(vendorId);
       for (const spend of spends) {
         const back = round2(Math.abs(Number(spend.amount)));
-        running = round2(running + back);
+        running += toPiasters(back);
         const r = spend.refundRequestId
           ? await tx.findOne(RefundRequest, { where: { id: spend.refundRequestId } })
           : null;
@@ -7873,7 +7975,8 @@ export class CommerceService {
           vendorName,
           refundRequestId: spend.refundRequestId ?? undefined, orderId: o.id,
           requestNumber: r?.requestNumber ?? undefined,
-          kind: 'spend_reversal', amount: back, balanceAfter: running,
+          kind: 'spend_reversal', amount: back,
+          balanceAfter: this.balanceAfterOf(running),
           note: 'إلغاء طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
         }));
         if (r && r.status === 'settled_wallet') {
@@ -7919,10 +8022,16 @@ export class CommerceService {
       ? await this.vendors.find({ where: vendorIds.map((id) => ({ id })) })
       : [];
     const vById = new Map(vendors.map((v) => [v.id, v]));
-    const byVendor = new Map<string, number>();
+    const byVendorP = new Map<string, bigint>();
     for (const e of entries) {
-      byVendor.set(e.vendorId, round2((byVendor.get(e.vendorId) ?? 0) + Number(e.amount)));
+      byVendorP.set(e.vendorId, (byVendorP.get(e.vendorId) ?? 0n) + toPiasters(e.amount));
     }
+    // D-3: a negative per-business total alarms instead of vanishing
+    // behind the > 0 display filter below (API shape unchanged).
+    for (const [vendorId, piasters] of byVendorP) {
+      await this.alarmNegativeLedger({ kind: 'wallet', userId: user.id, vendorId }, piasters);
+    }
+    const byVendor = new Map([...byVendorP].map(([k, v]) => [k, fromPiasters(v)]));
     // Fix round 21 (Z4): the name comes from the per-entry snapshot
     // first — a deleted business has no live row to join against.
     // Pre-round-21 rows (vendorName null) still use the live join.
@@ -8513,7 +8622,7 @@ export class CommerceService {
       if (remaining <= 0) {
         throw new BadRequestException('مفيش مبلغ متبقي يتدفع على طلب الاسترداد ده.');
       }
-      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      const rawBalance = await this.walletBalancePiasters(r.userId, r.vendorId, qr.manager);
       await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
         // Fix round 21 (Z4): snapshot the vendor name — the history
@@ -8522,7 +8631,8 @@ export class CommerceService {
         // Fix round 25 (Z4): snapshot the request number too.
         requestNumber: r.requestNumber,
         kind: 'cash_payout', amount: -remaining,
-        balanceAfter: round2(balance - remaining),
+        // D-3: RAW sum minus payout, clamped only for the CHECK.
+        balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
         note: `استرداد نقدي ${r.requestNumber} — بإثبات صورة مرفقة`,
       }));
       await qr.commitTransaction();
@@ -8737,13 +8847,14 @@ export class CommerceService {
       if (remaining <= 0) {
         throw new BadRequestException('مفيش مبلغ متبقي يتسوى على طلب الاسترداد ده.');
       }
-      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      const rawBalance = await this.walletBalancePiasters(r.userId, r.vendorId, qr.manager);
       await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
         vendorName: await this.merchantNameOf(r.vendorId),
         requestNumber: r.requestNumber,
         kind: 'vendor_payout', amount: -remaining,
-        balanceAfter: round2(balance - remaining),
+        // D-3: RAW sum minus payout, clamped only for the CHECK.
+        balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
         note: `استرداد مدفوع من النشاط ${r.requestNumber} — أكّد العميل الاستلام`,
       }));
       await qr.commitTransaction();
@@ -8923,13 +9034,14 @@ export class CommerceService {
       if (remaining <= 0) {
         throw new BadRequestException('مفيش مبلغ متبقي يتسوى على طلب الاسترداد ده.');
       }
-      const balance = await this.walletBalance(r.userId, r.vendorId, qr.manager);
+      const rawBalance = await this.walletBalancePiasters(r.userId, r.vendorId, qr.manager);
       await qr.manager.save(WalletLedgerEntry, qr.manager.create(WalletLedgerEntry, {
         userId: r.userId, vendorId: r.vendorId, refundRequestId: r.id,
         vendorName: await this.merchantNameOf(r.vendorId),
         requestNumber: r.requestNumber,
         kind: 'vendor_payout', amount: -remaining,
-        balanceAfter: round2(balance - remaining),
+        // D-3: RAW sum minus payout, clamped only for the CHECK.
+        balanceAfter: this.balanceAfterOf(rawBalance - toPiasters(remaining)),
         note: `استرداد مدفوع من النشاط ${r.requestNumber} — حسم المالك النزاع لصالح التاجر`,
       }));
       await qr.commitTransaction();
@@ -9228,9 +9340,12 @@ export class CommerceService {
     const entries = await this.ledger.find({ where: { vendorId } });
     const remainingById = new Map<string, number>();
     for (const r of requests) {
-      const rem = entries.filter((e) => e.refundRequestId === r.id)
-        .reduce((s, e) => s + Number(e.amount), 0);
-      remainingById.set(r.id, Math.max(0, round2(rem)));
+      const remP = entries.filter((e) => e.refundRequestId === r.id)
+        .reduce((s, e) => s + toPiasters(e.amount), 0n);
+      // D-3: negative per-request remainder alarms, reads 0 (as before).
+      await this.alarmNegativeLedger(
+        { kind: 'request', refundRequestId: r.id, userId: r.userId, vendorId }, remP);
+      remainingById.set(r.id, remP > 0n ? fromPiasters(remP) : 0);
     }
     const pendingItems = await Promise.all(
       requests
@@ -9241,10 +9356,14 @@ export class CommerceService {
         .filter((r) => (remainingById.get(r.id) ?? 0) > 0)
         .map(async (r) => ({ ...(await this.presentRefund(r)), remainingBalance: remainingById.get(r.id) ?? 0 })),
     );
-    const owedByUser = new Map<string, number>();
+    const owedByUserP = new Map<string, bigint>();
     for (const e of entries) {
-      owedByUser.set(e.userId, round2((owedByUser.get(e.userId) ?? 0) + Number(e.amount)));
+      owedByUserP.set(e.userId, (owedByUserP.get(e.userId) ?? 0n) + toPiasters(e.amount));
     }
+    for (const [uid, piasters] of owedByUserP) {
+      await this.alarmNegativeLedger({ kind: 'wallet', userId: uid, vendorId }, piasters);
+    }
+    const owedByUser = new Map([...owedByUserP].map(([k, v]) => [k, fromPiasters(v)]));
     const owedUsers = [...owedByUser.entries()].filter(([, b]) => b > 0);
     const customers = owedUsers.length
       ? await this.users.find({ where: owedUsers.map(([id]) => ({ id })) })

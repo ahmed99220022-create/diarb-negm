@@ -118,6 +118,11 @@ describe('2) قفل المحفظة ضد double-spend', () => {
     const saved: any[] = [];
     const tx: any = {
       query: async (sql: string, params: any[]) => {
+        // Phase4 D-3: balance comes from SQL SUM inside the same tx.
+        if (sql.includes('SUM(amount)')) {
+          seq.push('sum-balance');
+          return [{ total: '100.00', entries: '1' }];
+        }
         seq.push(`lock:${params[0]}`);
         expect(sql).toContain('pg_advisory_xact_lock');
         return [];
