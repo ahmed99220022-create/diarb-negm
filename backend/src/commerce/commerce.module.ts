@@ -5182,6 +5182,15 @@ export class CommerceService {
           .filter((r) => APPROVED.includes(r.status) && !r.partialOfferId)
           .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
         const remaining = round2(total - priorApproved);
+        // MoneyWF audit: explicit raw-body amount is piastre-exact
+        // or rejected (same policy as commission cash-paid) —
+        // 10.005 silently rounding to a 10.01 wallet credit pays
+        // money nobody authorised. Omitted amount = full remaining.
+        if (amount !== undefined && amount !== null
+          && (!Number.isFinite(Number(amount))
+            || fromPiasters(toPiasters(Number(amount))) !== Number(amount))) {
+          throw new BadRequestException('مبلغ الاسترداد لازم يكون بالقرش (خانتين عشريتين كحد أقصى)');
+        }
         refundAmount = round2(amount ?? remaining);
         if (!(refundAmount > 0) || refundAmount > remaining) {
           throw new BadRequestException(`مبلغ الاسترداد لازم يكون أكبر من صفر وما يزيدش عن الباقي القابل للاسترداد (${remaining} جنيه) — راجع المبلغ وحاول تاني.`);
@@ -8492,12 +8501,17 @@ export class CommerceService {
       // this same transaction — the approval never credits a refund
       // whose destination is wrong or unknown. The heal is
       // audit-logged below (refund.destination_healed).
-      const confirmedReceipt = await qr.manager.findOne(PaymentReceipt, {
+      // MoneyWF audit: a legacy/orphaned request with no parent id
+      // used to 500 here (TypeORM refuses a null where value) and
+      // could never be approved. No parent = no receipt to heal
+      // from; the approval proceeds on the pinned snapshot.
+      const parentId = r.kind === 'order' ? r.orderId : r.bookingId;
+      const confirmedReceipt = parentId ? await qr.manager.findOne(PaymentReceipt, {
         where: r.kind === 'order'
-          ? { kind: 'order', orderId: r.orderId!, status: 'confirmed' }
-          : { kind: 'booking', bookingId: r.bookingId!, status: 'confirmed' },
+          ? { kind: 'order', orderId: parentId, status: 'confirmed' }
+          : { kind: 'booking', bookingId: parentId, status: 'confirmed' },
         order: { confirmedAt: 'DESC' },
-      });
+      }) : null;
       if (confirmedReceipt && (r.originalMethod !== confirmedReceipt.method || r.originalReference !== confirmedReceipt.receiptNumber)) {
         await qr.manager.update(RefundRequest, { id: r.id }, {
           originalMethod: confirmedReceipt.method,
@@ -8513,9 +8527,9 @@ export class CommerceService {
       // total (snapshot; partial-offer rows excluded, they already
       // reduced the order total).
       {
-        const siblings = await qr.manager.find(RefundRequest, {
-          where: r.kind === 'order' ? { orderId: r.orderId! } : { bookingId: r.bookingId! },
-        });
+        const siblings = parentId ? await qr.manager.find(RefundRequest, {
+          where: r.kind === 'order' ? { orderId: parentId } : { bookingId: parentId },
+        }) : [r];
         const cap = Math.max(0, ...siblings.map((x) => Number(x.originalTotal ?? 0)),
           Number(r.originalTotal ?? 0));
         const approvedOthers = siblings
@@ -11495,14 +11509,23 @@ export class CommerceService {
       // (autoConfirmZeroAmountBooking) يُشعِر تأكيدًا مستقلًا — لا ازدواج.
       await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, { bookingId: presented.id, merchantName: vendor.nameAr, vendorId: vendor.id });
       return { ...this.presentBooking(presented, r, product), unitPrice };    } catch (e) {
+      // MoneyWF audit (2026-12-14): a concurrent same-key replay
+      // usually loses on the in-transaction slot-clash check (the
+      // advisory lock serialised it after the winner committed),
+      // not on the unique index — it was told «slot taken» about
+      // its OWN booking. On ANY conflict with a key, the winner
+      // (same content fingerprint as the entry replay check) IS
+      // this intent's booking: return it.
+      if (bkIdemKey && (e instanceof ConflictException
+        || (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505'))) {
+        const winner = await this.priorBookingByIdempotencyKey(user.id, bkIdemKey, (b) =>
+          b.resourceId === dto.resourceId && String(b.date).slice(0, 10) === dto.date
+          && (normalizeHHMM(dto.startTime) === b.startTime)
+          && ((b.productId ?? null) === (dto.productId ?? null)))
+          .catch(() => null);
+        if (winner) return this.presentPriorBooking(winner);
+      }
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
-        // Concurrent same-key replay lost the unique-index race: the
-        // winner's booking IS this intent's booking — return it.
-        if (bkIdemKey) {
-          const winner = await this.priorBookingByIdempotencyKey(user.id, bkIdemKey, () => true)
-            .catch(() => null);
-          if (winner) return this.presentPriorBooking(winner);
-        }
         throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
       }
       throw e;
@@ -11779,9 +11802,15 @@ export class CommerceService {
         })
       : await this.bookings.save(this.bookings.create(row));
     } catch (e) {
-      if (svcIdemKey && e instanceof QueryFailedError
-        && (e as QueryFailedError & { code?: string }).code === '23505') {
-        const winner = await this.priorBookingByIdempotencyKey(user.id, svcIdemKey, () => true)
+      // MoneyWF audit: same-key concurrent replay can lose on the
+      // lesson-capacity / quote-claim ConflictException, not only
+      // on 23505 — return the winner booking either way (content
+      // fingerprint: same vendor/product/date/start).
+      if (svcIdemKey && (e instanceof ConflictException
+        || (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505'))) {
+        const winner = await this.priorBookingByIdempotencyKey(user.id, svcIdemKey, (b) =>
+          b.vendorId === vendor.id && b.productId === product.id
+          && String(b.date).slice(0, 10) === dto.date && b.startTime === startTime)
           .catch(() => null);
         if (winner) {
           return { ...(await this.presentPriorBooking(winner)), timeSlot: dto.timeSlot, quoteId: dto.quoteId ?? null };
@@ -13126,6 +13155,15 @@ export class CommerceService {
           .filter((r) => APPROVED.includes(r.status))
           .reduce((sum, r) => sum + Number(r.amount ?? 0), 0));
         const remaining = round2(collected - priorApproved);
+        // MoneyWF audit: explicit raw-body amount is piastre-exact
+        // or rejected (same policy as commission cash-paid) —
+        // 10.005 silently rounding to a 10.01 wallet credit pays
+        // money nobody authorised. Omitted amount = full remaining.
+        if (amount !== undefined && amount !== null
+          && (!Number.isFinite(Number(amount))
+            || fromPiasters(toPiasters(Number(amount))) !== Number(amount))) {
+          throw new BadRequestException('مبلغ الاسترداد لازم يكون بالقرش (خانتين عشريتين كحد أقصى)');
+        }
         refundAmount = round2(amount ?? remaining);
         if (!(refundAmount > 0) || refundAmount > remaining) {
           throw new BadRequestException(`مبلغ الاسترداد لازم يكون أكبر من صفر وما يزيدش عن الباقي القابل للاسترداد من المحصّل فعلًا (${remaining} جنيه) — راجع المبلغ وحاول تاني.`);

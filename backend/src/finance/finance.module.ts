@@ -2457,7 +2457,8 @@ export class FinanceService {
       + (await this.budgets.count({ where: { categoryId: id } }))
       + (await this.recRules.count({ where: { categoryId: id } }));
     if (used > 0) throw new BadRequestException('التصنيف ده مستخدم في مصروفات — ماينفعش يتمسح');
-    await this.expenseCats.remove(row);
+    const delCat = await this.expenseCats.delete({ id });
+    if (!delCat.affected) throw new NotFoundException('القسم غير موجود');
     await this.logExpense(user, 'expense.category_deleted', 'expense_category', id, { name: row.name });
     return { deleted: true };
   }
@@ -2546,7 +2547,14 @@ export class FinanceService {
       }
       row.receiptUrl = dto.receiptUrl?.trim() || null;
     }
-    await this.costs.save(row);
+    // MoneyWF audit: conditional update — a plain save() after a
+    // concurrent delete could resurrect the expense (and its audit
+    // row claimed an update to a deleted salary). affected=0 = gone.
+    const updExp = await this.costs.update({ id: row.id }, {
+      date: row.date, label: row.label, amount: row.amount,
+      categoryId: row.categoryId ?? null, receiptUrl: row.receiptUrl ?? null,
+    });
+    if (!updExp.affected) throw new NotFoundException('المصروف غير موجود');
     await this.logExpense(user, 'expense.updated', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
     const cats = await this.categoryMap();
     const actor = row.createdById ? await this.users.findOne({ where: { id: row.createdById } }) : null;
@@ -2557,7 +2565,8 @@ export class FinanceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المصروف غير موجود');
     const row = await this.costs.findOne({ where: { id } });
     if (!row) throw new NotFoundException('المصروف غير موجود');
-    await this.costs.remove(row);
+    const delExp = await this.costs.delete({ id });
+    if (!delExp.affected) throw new NotFoundException('المصروف غير موجود');
     await this.logExpense(user, 'expense.deleted', 'expense', id, { label: row.label, amount: row.amount, date: row.date });
     return { deleted: true };
   }
@@ -2651,7 +2660,10 @@ export class FinanceService {
     if (!row) throw new NotFoundException('الميزانية غير موجودة');
     row.amount = round2(Number(dto.amount));
     row.setById = user.id;
-    await this.budgets.save(row);
+    // MoneyWF audit: conditional update (no resurrect after delete).
+    const updBud = await this.budgets.update({ id: row.id },
+      { amount: row.amount, setById: row.setById });
+    if (!updBud.affected) throw new NotFoundException('الميزانية غير موجودة');
     const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
     await this.logExpense(user, 'budget.updated', 'budget', row.id, {
       categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
@@ -2664,7 +2676,8 @@ export class FinanceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الميزانية غير موجودة');
     const row = await this.budgets.findOne({ where: { id } });
     if (!row) throw new NotFoundException('الميزانية غير موجودة');
-    await this.budgets.remove(row);
+    const delBud = await this.budgets.delete({ id });
+    if (!delBud.affected) throw new NotFoundException('الميزانية غير موجودة');
     const cat = await this.expenseCats.findOne({ where: { id: row.categoryId } });
     await this.logExpense(user, 'budget.deleted', 'budget', id, {
       categoryId: row.categoryId, categoryName: cat?.name ?? null, month: row.month, amount: row.amount,
@@ -2760,7 +2773,13 @@ export class FinanceService {
       row.dayOfMonth = dto.dayOfMonth;
     }
     if (dto.isActive !== undefined) row.isActive = dto.isActive;
-    await this.recRules.save(row);
+    // MoneyWF audit: conditional update (no resurrect after delete;
+    // a deleted salary rule must stay deleted).
+    const updRule = await this.recRules.update({ id: row.id }, {
+      categoryId: row.categoryId, label: row.label, amount: row.amount,
+      dayOfMonth: row.dayOfMonth, isActive: row.isActive,
+    });
+    if (!updRule.affected) throw new NotFoundException('قاعدة التكرار غير موجودة');
     const cats = await this.categoryMap();
     await this.logExpense(user, 'budget.recurring_rule_updated', 'recurring_expense_rule', row.id, {
       label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth,
@@ -2776,10 +2795,15 @@ export class FinanceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('قاعدة التكرار غير موجودة');
     const row = await this.recRules.findOne({ where: { id } });
     if (!row) throw new NotFoundException('قاعدة التكرار غير موجودة');
-    // علامات توليد القاعدة تُمسح معها؛ المصروفات المولَّدة منها
-    // تبقى مصروفات عادية في PlatformCost (لا تُمسح).
-    await this.recGens.delete({ ruleId: id });
-    await this.recRules.remove(row);
+    // MoneyWF audit (2026-12-14): generation marks are KEPT as
+    // tombstones (ruleId is a plain uuid column, no FK). Deleting
+    // them let delete+recreate of an identical salary rule generate
+    // the same month a second time — a duplicate salary expense.
+    // The generated costs stay ordinary PlatformCost rows; the
+    // orphan mark lets generateRecurringExpenses recognise the
+    // month as already generated for this label+category.
+    const del = await this.recRules.delete({ id });
+    if (!del.affected) throw new NotFoundException('قاعدة التكرار غير موجودة');
     await this.logExpense(user, 'budget.recurring_rule_deleted', 'recurring_expense_rule', id, {
       label: row.label, amount: row.amount, dayOfMonth: row.dayOfMonth,
     });
@@ -2856,15 +2880,44 @@ export class FinanceService {
         const cost = await this.ds.transaction(async (man) => {
           const genRepo = man.getRepository(RecurringExpenseGeneration);
           const costRepo = man.getRepository(PlatformCost);
-          const existing = await genRepo.findOne({ where: { ruleId: item.rule.id, month } });
+          // MoneyWF audit (2026-12-14): the plan snapshot was taken
+          // before this transaction — a rule deactivated, repriced
+          // or deleted meanwhile still generated at the stale
+          // amount. Re-read the rule FOR UPDATE inside the tx and
+          // generate from the FRESH row only; the row lock also
+          // serialises against a concurrent update/delete.
+          const fresh = await man.findOne(RecurringExpenseRule, {
+            where: { id: item.rule.id }, lock: { mode: 'pessimistic_write' },
+          });
+          if (!fresh || !fresh.isActive) return null;
+          const existing = await genRepo.findOne({ where: { ruleId: fresh.id, month } });
           if (existing) return null;
+          const genLabel = generatedCostLabel(fresh.label, month);
+          // Orphan-mark duplicate guard: an identical rule that was
+          // deleted after generating this month left its mark +
+          // cost behind. Recreating the rule must not pay the same
+          // salary twice. A generation owned by another LIVE rule
+          // (twin rules, same label) does not block; a deleted
+          // generated cost (admin correction) does not block.
+          await man.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+            [`recurring-gen:${fresh.categoryId}:${genLabel}`]);
+          const monthGens = await genRepo.find({ where: { month } });
+          for (const g of monthGens) {
+            if (g.ruleId === fresh.id) continue;
+            const gCost = await costRepo.findOne({ where: { id: g.costId } });
+            if (!gCost || gCost.label !== genLabel
+              || (gCost.categoryId ?? null) !== fresh.categoryId) continue;
+            const ownerAlive = await man.findOne(RecurringExpenseRule,
+              { where: { id: g.ruleId } });
+            if (!ownerAlive) return null;
+          }
           const c = await costRepo.save(costRepo.create({
-            date: item.dueDate, label: generatedCostLabel(item.rule.label, month),
-            amount: round2(Number(item.rule.amount)),
-            categoryId: item.rule.categoryId, receiptUrl: null, createdById: user.id,
+            date: dueDateForMonth(month, fresh.dayOfMonth), label: genLabel,
+            amount: round2(Number(fresh.amount)),
+            categoryId: fresh.categoryId, receiptUrl: null, createdById: user.id,
           }));
           await genRepo.save(genRepo.create({
-            ruleId: item.rule.id, month, costId: c.id, generatedById: user.id,
+            ruleId: fresh.id, month, costId: c.id, generatedById: user.id,
           }));
           return c;
         });

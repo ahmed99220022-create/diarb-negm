@@ -8,8 +8,10 @@
 //     claim on paymentMethod IS NULL + still-awaiting.
 //  3) markCommissionCashPaid: raw-body 0.001 minted a 0.00 ledger
 //     row; owed+0.009 passed tolerance then stored rounded past
-//     the cap. Now round2 first, exact cap. recordPayment itself
-//     never writes a sub-piastre/zero ledger row.
+//     the cap. Unified with Phase4 money (e992a51) on 73b813e: a
+//     recorded cash receipt is piastre-exact or rejected — never
+//     silently rounded to money not received; exact owed cap.
+//     recordPayment itself never writes a sub-piastre/zero row.
 //  4) Settlements: sales/refundsAmt had no maxDecimalPlaces and
 //     the service stored them unrounded; net 0.001 passed >0.
 //  5) Budget/category duplicate races: check-then-insert losers
@@ -175,15 +177,27 @@ describe('Task-B commission cash piastre + exact cap', () => {
     expect(recorded).toHaveLength(0);
   });
 
-  it('rejects owed+0.01 after rounding (old +0.009 tolerance stored past cap)', async () => {
+  it('rejects owed+0.009 as sub-piastre (old tolerance stored past cap)', async () => {
     const { s, recorded } = build(100);
-    await expect(call(s, 100.009)).rejects.toThrow(/أكبر من العمولة المستحقة/);
+    await expect(call(s, 100.009)).rejects.toThrow(/بالقرش/);
     expect(recorded).toHaveLength(0);
   });
 
-  it('records the exact rounded piastre amount at the cap', async () => {
+  it('rejects owed+0.01 piastre-exact past the cap', async () => {
     const { s, recorded } = build(100);
-    const out = await call(s, 99.995) as { amount: number };
+    await expect(call(s, 100.01)).rejects.toThrow(/أكبر من العمولة المستحقة/);
+    expect(recorded).toHaveLength(0);
+  });
+
+  it('rejects 99.995 instead of silently rounding a cash receipt to 100', async () => {
+    const { s, recorded } = build(100);
+    await expect(call(s, 99.995)).rejects.toThrow(/بالقرش/);
+    expect(recorded).toHaveLength(0);
+  });
+
+  it('records the exact piastre amount at the cap', async () => {
+    const { s, recorded } = build(100);
+    const out = await call(s, 100) as { amount: number };
     expect(out.amount).toBe(100);
     expect(recorded[0].amount).toBe(100);
   });
