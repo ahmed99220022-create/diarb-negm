@@ -201,6 +201,10 @@ describe('R3-F2 money/business rules', () => {
     expect(early.status).toBe(400);
     expect(JSON.stringify(early.body)).toContain('اتسلّمش');
 
+    // Order-sequence audit 2026-12-14: new -> delivered is refused;
+    // confirm first (confirmed -> delivered pickup skip stays legal).
+    const conf = await req('PATCH', `/orders/${orderId}/status`, vendor.ownerToken, { status: 'confirmed' });
+    expect([200, 201]).toContain(conf.status);
     const del = await req('PATCH', `/orders/${orderId}/status`, vendor.ownerToken, { status: 'delivered' });
     expect([200, 201]).toContain(del.status);
     const owed1 = await req('GET', `/subscriptions/vendor/${vendor.vendorId}/commission`, admin);

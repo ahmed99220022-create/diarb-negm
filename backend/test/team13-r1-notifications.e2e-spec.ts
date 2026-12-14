@@ -128,7 +128,9 @@ describe('team13 r1 notifications', () => {
     expect(d.customer.filter((n) => n.data?.orderId === order.id)).toHaveLength(1);
     expect(d.admin.length).toBeGreaterThanOrEqual(1);
 
-    for (const status of ['preparing', 'on_way', 'delivered']) {
+    // Order-sequence audit 2026-12-14: on_way via PATCH needs a courier
+    // who actually picked up; vendor hand-over is preparing -> delivered.
+    for (const status of ['preparing', 'delivered']) {
       before = await snapshot(users);
       const r = await req('PATCH', `/orders/${order.id}/status`, vendorOwner.token, { status });
       expect([200, 201]).toContain(r.status);

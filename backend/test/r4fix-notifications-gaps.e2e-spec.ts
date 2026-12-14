@@ -232,16 +232,22 @@ describe('r4fix notifications gaps D411-D419', () => {
     let d = await delta(people, before);
     expect(d.counts).toEqual({ owner: 1, full: 1, statusEmp: 0, delEmp: 1, customer: 1 });
 
-    // preparing/with_courier/on_way/new (D411) ثم confirmed عبر
-    // PATCH بعد new (تأكيد بغير إيصال D412) — نفس المصفوفة،
-    // وdelEmp صفر لأن مهمة التوصيل قائمة أصلًا.
-    for (const status of ['preparing', 'with_courier', 'on_way', 'new', 'confirmed']) {
+    // preparing (D411) — نفس المصفوفة، وdelEmp صفر لأن مهمة
+    // التوصيل قائمة أصلًا. تدقيق تسلسل الطلب 2026-12-14: الرجوع
+    // لـnew وwith_courier/on_way بلا مندوب مقبول بقوا 400 (مثبت
+    // تحت)، فالمشي للخلف اللي كان هنا اتشال قصدًا.
+    for (const status of ['preparing']) {
       before = await snap(people);
       const st = await req('PATCH', `/orders/${o.id}/status`, statusEmp.token,
         { status, prepMinutes: 0 });
       expect(st.status).toBe(200);
       d = await delta(people, before);
       expect(d.counts).toEqual({ owner: 1, full: 1, statusEmp: 0, delEmp: 0, customer: 1 });
+    }
+    for (const status of ['new', 'with_courier', 'on_way']) {
+      const st = await req('PATCH', `/orders/${o.id}/status`, statusEmp.token,
+        { status, prepMinutes: 0 });
+      expect(st.status).toBe(400);
     }
   });
 

@@ -4249,8 +4249,13 @@ s, _r14b_vendors = call("GET", "/vendors")
 _r14b_hsv = next((v for v in _r14b_vendors if "أبو يوسف" in v["nameAr"]), None)
 s, _r14b_hsvp = call("GET", f"/vendors/{_r14b_hsv['id']}/products")
 _r14b_plumber = next((p for p in _r14b_hsvp if p.get("nameAr") == "محمود السباك"), None)
-_r14b_now = datetime.datetime.now()
-if _r14b_now.hour < 14:
+# Slots are Cairo wall-clock (morning 09:00 / afternoon 15:00 /
+# evening 19:00); the runner may be UTC, so pick by Africa/Cairo.
+from zoneinfo import ZoneInfo as _ZoneInfo
+_r14b_now = datetime.datetime.now(_ZoneInfo("Africa/Cairo"))
+if _r14b_now.hour < 8:
+    _r14b_slot, _r14b_sdate = "morning", _r14b_now.date().isoformat()
+elif _r14b_now.hour < 14:
     _r14b_slot, _r14b_sdate = "afternoon", _r14b_now.date().isoformat()
 elif _r14b_now.hour < 18:
     _r14b_slot, _r14b_sdate = "evening", _r14b_now.date().isoformat()
@@ -7121,8 +7126,10 @@ s, _f15pp_prep = call("PATCH", f"/orders/{_f15pp_id}/status", vendor, {"status":
 check("F15 PATCH-bypass paid order -> preparing still works",
       s in (200, 201) and _f15pp_prep.get("status") == "preparing", _f15pp_prep)
 s, _f15pp_wc = call("PATCH", f"/orders/{_f15pp_id}/status", vendor, {"status": "with_courier"})
-check("F15 PATCH-bypass paid order -> with_courier still works",
-      s in (200, 201) and _f15pp_wc.get("status") == "with_courier", _f15pp_wc)
+# Order-sequence audit 2026-12-14: with_courier via PATCH needs a
+# courier who accepted the job — pool job alone is refused.
+check("F15 PATCH-bypass paid order -> with_courier without accepted courier -> 400",
+      s == 400, _f15pp_wc)
 s, _f15pp_del = call("PATCH", f"/orders/{_f15pp_id}/status", vendor, {"status": "delivered"})
 check("F15 PATCH-bypass paid order -> delivered still works",
       s in (200, 201) and _f15pp_del.get("status") == "delivered", _f15pp_del)
@@ -8184,12 +8191,14 @@ assert s in (200, 201), f"r20b approve -> {s} {_r20b_ap}"
 check("R20 Y1 setup: approved refund gives a wallet balance of 50",
       _r19_wallet_bal(_r20b_vid, _r20b_cust) == 50, _r19_wallet_bal(_r20b_vid, _r20b_cust))
 _r20b_cod = _r20_cod_order(_r20b_vid, _r20b_prod, _r20b_cust)
-check("R20 Y1 COD order auto-applies the refund balance (credit 50, balance 0)",
-      float(_r20b_cod.get("walletCreditApplied") or 0) == 50 and _r19_wallet_bal(_r20b_vid, _r20b_cust) == 0, _r20b_cod)
+# Money audit 2026-12-14: wallet credit on a COD order double-charged
+# (balance deducted AND full cash at delivery) — COD never spends it.
+check("R20 Y1 COD order does NOT spend the refund balance (credit 0, balance 50)",
+      float(_r20b_cod.get("walletCreditApplied") or 0) == 0 and _r19_wallet_bal(_r20b_vid, _r20b_cust) == 50, _r20b_cod)
 s, _r20b_cx = call("POST", f"/orders/{_r20b_cod['id']}/cancel", _r20b_cust, {"reason": "غيرت رأيي"})
-check("R20 Y1 COD order with wallet credit cancels -> 200 cancelled",
+check("R20 Y1 COD order (wallet untouched) cancels -> 200 cancelled",
       s in (200, 201) and _r20b_cx.get("status") == "cancelled", _r20b_cx)
-check("R20 Y1 cancelling the COD order returns the spent credit (balance 50 again)",
+check("R20 Y1 cancelling the COD order leaves the balance at 50",
       _r19_wallet_bal(_r20b_vid, _r20b_cust) == 50, _r19_wallet_bal(_r20b_vid, _r20b_cust))
 
 # --- Round 21 (Z3: cancel restores stock; Z4: wallet vendor-name snapshot) ---
@@ -10091,7 +10100,9 @@ check("R35 vendor confirms receipt — Rx order confirmed + paid",
 s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "preparing"})
 check("R35 vendor moves the paid Rx order to preparing", s == 200 and _r35st.get("status") == "preparing", _r35st)
 s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "on_way"})
-check("R35 vendor moves the Rx order to on_way", s == 200 and _r35st.get("status") == "on_way", _r35st)
+# Order-sequence audit 2026-12-14: on_way via PATCH needs a courier
+# who picked up; vendor hand-over goes preparing -> delivered below.
+check("R35 vendor PATCH on_way without courier pickup -> 400", s == 400, _r35st)
 s, _r35st = call("PATCH", f"/orders/{_r35rxid}/status", vendor, {"status": "delivered"})
 check("R35 vendor delivers the Rx order", s == 200 and _r35st.get("status") == "delivered", _r35st)
 # --- D-RX-5: cancelling a paid Rx order creates a refund request ---
