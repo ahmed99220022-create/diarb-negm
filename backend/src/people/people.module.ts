@@ -58,6 +58,7 @@ import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
 import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
+import { toPiasters, fromPiasters } from '../money';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -6136,7 +6137,17 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    if (!amount || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
+    // Phase4 money: this endpoint takes a raw body (no DTO), so it
+    // was the one money setter accepting sub-piastre amounts —
+    // 0.001 recorded a 0.00 ledger row + audit «payment», and
+    // 10.005 split three ways (ledger decimal rounds to 10.01,
+    // audit kept 10.005, statements applied round2). Piastre-exact
+    // only, same ceiling as every DTO money field.
+    if (!Number.isFinite(amount) || amount <= 0
+      || fromPiasters(toPiasters(amount)) !== amount
+      || amount > 99999999.99) {
+      throw new BadRequestException('المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)');
+    }
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
     if (!allowed.includes(method)) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     // R65 — cap the recorded payment at what the vendor actually

@@ -19,7 +19,7 @@
 //    سالبة بعكس عمولة الجزء المسترد).
 
 /** حُزم التقرير: مباع / معلّق / مسترد / ملغي. */
-import { round2, commissionOf, sumMoney, subMoney } from '../money';
+import { round2, commissionOf, sumMoney, subMoney, toPiasters, fromPiasters } from '../money';
 
 export { round2, commissionOf };
 
@@ -461,4 +461,33 @@ export function bookingPaymentParts(b: {
     parts.push({ amount: rest, at: b.balancePaidAt ?? b.paidAt ?? null });
   }
   return parts;
+}
+
+/** Phase4 money — توزيع إجمالي طلب مدفوع على أصنافه بقروش صحيحة
+ *  (largest remainder بعقلانية exact، بلا float): مجموع الموزَّع =
+ *  min(إجمالي الطلب، مجموع الأصناف) بالقرش دائمًا، فجدول
+ *  byProduct يتصالح مع سطر الطلب حتى مع كوبون يقلّل الإجمالي عن
+ *  مجموع الأصناف أو إجمالي قديم شامل رسم توصيل يفوقه. التوزيع
+ *  السابق بـ float (netFactor × item × 100) كان ممكنًا أن يترك
+ *  باقيًا لا يوزَّع كله أو يختلف قرشًا عن الإجمالي. */
+export function allocateProductAmounts(itemTotals: number[], orderTotal: number): number[] {
+  const itemsP = itemTotals.map((t) => {
+    const p = toPiasters(t);
+    return p > 0n ? p : 0n;
+  });
+  const sumP = itemsP.reduce((a, b) => a + b, 0n);
+  if (sumP <= 0n) return itemsP.map(() => 0);
+  const totalP = toPiasters(orderTotal);
+  const targetP = totalP < 0n ? 0n : totalP > sumP ? sumP : totalP;
+  const floors = itemsP.map((p) => (targetP * p) / sumP);
+  const remainders = itemsP.map((p, i) => ({ i, rem: (targetP * p) % sumP }));
+  let leftover = targetP - floors.reduce((a, b) => a + b, 0n);
+  remainders.sort((a, b) => (a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1));
+  const allocated = [...floors];
+  for (const { i } of remainders) {
+    if (leftover <= 0n) break;
+    allocated[i] += 1n;
+    leftover -= 1n;
+  }
+  return allocated.map((p) => fromPiasters(p));
 }
