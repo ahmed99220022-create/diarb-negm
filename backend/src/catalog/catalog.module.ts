@@ -1393,12 +1393,18 @@ export class CatalogService {
    *  vendor-management permissions (the approval queue lives in their
    *  panel). Everyone else — guests, customers, other vendors,
    *  couriers — sees approved businesses only. */
-  private async maySeeNonApproved(requester?: AuthedUser, mePreloaded?: User | null): Promise<boolean> {
+  private async maySeeNonApproved(
+    requester?: AuthedUser, mePreloaded?: User | null,
+    // PHASE3-PERF: caller already resolved effectivePermissions this
+    // request (listVendors needs it again for the scoped-employee
+    // append) — reuse instead of re-running employee+counts+roles.
+    effPreloaded?: Awaited<ReturnType<typeof effectivePermissions>>,
+  ): Promise<boolean> {
     if (!requester) return false;
     const me = mePreloaded !== undefined ? mePreloaded : await this.users.findOne({ where: { id: requester.id } });
     if (!me) return false;
     if (me.role === 'admin') return true;
-    const eff = await effectivePermissions(this.ds, requester, me);
+    const eff = effPreloaded ?? await effectivePermissions(this.ds, requester, me);
     // Phase1A.2: a scoped merchant employee holding vendors.approve/
     // manage sees non-approved rows ONLY for his scoped vendor —
     // never the whole approval queue (direct-ID/list leak).
@@ -1456,8 +1462,20 @@ export class CatalogService {
     // filter from a public reader returns [] instead of leaking.
     // BLOCKER-PERF: one requester-row load shared by maySeeNonApproved
     // + effectivePermissions + fullVendorIdsFor (was up to 3).
-    const meRow = requester ? await this.users.findOne({ where: { id: requester.id } }) : null;
-    const privileged = await this.maySeeNonApproved(requester, meRow);
+    // PHASE3-PERF: gate columns only (role/status/customRoleId/
+    // scopeVendorId are all the three consumers read — the full row
+    // hauled passwordHash over the pooler on every list request),
+    // and effectivePermissions resolved ONCE: maySeeNonApproved and
+    // the scoped-employee append below each used to run it (employee
+    // + capacity counts + role rows, twice per authenticated list).
+    const meRow = requester ? await this.users.findOne({
+      where: { id: requester.id },
+      select: { id: true, role: true, status: true, customRoleId: true, scopeVendorId: true },
+    }) : null;
+    const effOnce = requester && meRow && meRow.role !== 'admin'
+      ? await effectivePermissions(this.ds, requester, meRow)
+      : undefined;
+    const privileged = await this.maySeeNonApproved(requester, meRow, effOnce);
     const ownScope = !!requester && !!ownerId && ownerId === requester.id;
     const publicOnly = !privileged && !ownScope;
     if (publicOnly && status && status !== 'approved') return [];
@@ -1511,7 +1529,11 @@ export class CatalogService {
         { like },
       );
       if (dbPage && publicOnly) qb.andWhere(activeCategoryGate);
-      qb.orderBy('v."createdAt"', 'DESC');
+      // PHASE3-PERF: id tie-breaker — createdAt ties (seed/clone
+      // batches share timestamps) made page boundaries nondeterministic:
+      // the same vendor could repeat or vanish between limit/offset
+      // pages. (createdAt DESC, id DESC) is a total order on all paths.
+      qb.orderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC');
       if (dbPage) qb.limit(pg.take).offset(pg.skip);
       out = await qb.getMany();
     } else if (dbPage) {
@@ -1520,7 +1542,7 @@ export class CatalogService {
       if (effectiveStatus) qb.andWhere('v.status = :st', { st: effectiveStatus });
       if (ownerId) qb.andWhere('v."ownerId" = :oid', { oid: ownerId });
       if (publicOnly) qb.andWhere(activeCategoryGate);
-      out = await qb.orderBy('v."createdAt"', 'DESC')
+      out = await qb.orderBy('v."createdAt"', 'DESC').addOrderBy('v.id', 'DESC')
         .limit(pg.take).offset(pg.skip).getMany();
     } else {
       out = await this.vendors.find({
@@ -1529,7 +1551,7 @@ export class CatalogService {
           ...(effectiveStatus ? { status: effectiveStatus as Vendor['status'] } : {}),
           ...(ownerId ? { ownerId } : {}),
         },
-        order: { createdAt: 'DESC' },
+        order: { createdAt: 'DESC', id: 'DESC' },
       });
     }
     // بوابات الأقسام: بحث/قائمة العامة لا تُظهر أنشطة قسم معطّل
@@ -1592,7 +1614,8 @@ export class CatalogService {
     // in his catalog even while pending/suspended (his panel reads
     // it from here) — appended for him alone, never other vendors.
     if (requester && publicOnly && !categoryId && !ownerId && !q?.trim()) {
-      const effScope = await effectivePermissions(this.ds, requester, meRow);
+      // PHASE3-PERF: same resolution maySeeNonApproved already used.
+      const effScope = effOnce ?? await effectivePermissions(this.ds, requester, meRow);
       if (effScope.scopeVendorId && (effScope.customRolePermissions ?? []).includes('vendors.view')
         && !out.some((v) => v.id === effScope.scopeVendorId)) {
         const scopeRow = await this.vendors.findOne({ where: { id: effScope.scopeVendorId } });
@@ -1620,11 +1643,21 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // PHASE3-PERF: requester gate row loaded once (narrow select) and
+    // maySeeNonApproved resolved at most once — the two gates below
+    // plus fullVendorIdsFor each used to reload the user, and each
+    // maySee call re-ran effectivePermissions.
+    const meRow = requester ? await this.users.findOne({
+      where: { id: requester.id },
+      select: { id: true, role: true, status: true, customRoleId: true, scopeVendorId: true },
+    }) : null;
+    let maySeeCache: Promise<boolean> | null = null;
+    const maySee = () => (maySeeCache ??= this.maySeeNonApproved(requester, meRow));
     // F32 api-contract (F5): a not-yet-approved business is not public —
     // guests and other users get the same 404 as for a missing vendor.
     // The owner, vendor-managing staff, and the vendor's own owner
     // still read it (maySeeNonApproved covers the first two).
-    if (v.status !== 'approved' && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId
+    if (v.status !== 'approved' && !(await maySee()) && requester?.id !== v.ownerId
       && !(requester && await scopedStaffMayAccessVendor(this.ds, requester, v.id, 'vendors.view'))) {
       throw new NotFoundException('النشاط غير موجود');
     }
@@ -1632,7 +1665,7 @@ export class CatalogService {
     // (نفس معاملة غير المعتمد) — المالك/المخول وصاحب النشاط بس.
     {
       const cat = v.categoryId ? await this.cats.findOne({ where: { id: v.categoryId } }) : null;
-      if (!isCategoryActive(cat) && !(await this.maySeeNonApproved(requester)) && requester?.id !== v.ownerId
+      if (!isCategoryActive(cat) && !(await maySee()) && requester?.id !== v.ownerId
         && !(requester && await scopedStaffMayAccessVendor(this.ds, requester, v.id, 'vendors.view'))) {
         throw new NotFoundException('النشاط غير موجود');
       }
@@ -1645,7 +1678,7 @@ export class CatalogService {
     // S4b (N1/N5) — a live customer is full but NOT private: numbers
     // yes, registered names and subscription money no (one
     // fullVendorIdsFor call serves both checks — N4).
-    const fullIds = await this.fullVendorIdsFor(requester);
+    const fullIds = await this.fullVendorIdsFor(requester, meRow);
     const full = await this.canSeeVendorFull(v, requester, fullIds);
     const priv = await this.seesVendorPrivate(v, requester, fullIds);
     const row = await this.enrichVendorRow(v, full, await this.summaryFor(v.id), { namesVisible: priv, moneyVisible: priv, phoneVisible: !!requester });

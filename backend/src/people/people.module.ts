@@ -3549,7 +3549,27 @@ export class PeopleService {
     ];
     const loaded: any[] = [];
     if (tx) { for (const load of loads) loaded.push(await load()); }
-    else loaded.push(...await Promise.all(loads.map((load) => load())));
+    else {
+      // PHASE3-PERF (pool fairness): firing all 12 loads at once let
+      // ONE /vendors request check out the whole pool (max 10, less
+      // per replica under the D1 budget) and starve every other
+      // request behind pool checkout queueing. Bounded to 4 in
+      // flight: same queries/results/order, a request can no longer
+      // monopolise the pool, and concurrent lists interleave.
+      const MAX_IN_FLIGHT = 4;
+      const results: any[] = new Array(loads.length);
+      let next = 0;
+      await Promise.all(Array.from(
+        { length: Math.min(MAX_IN_FLIGHT, loads.length) },
+        async () => {
+          while (next < loads.length) {
+            const i = next++;
+            results[i] = await loads[i]();
+          }
+        },
+      ));
+      loaded.push(...results);
+    }
     const [users, cats, subs, , payments, refundReqs, walletEntries, , orderRows, bookingRows, globalCfg, termsHist] = loaded;
     // Scoped plan + price-history loads (referenced planIds only).
     const planIds = [...new Set((subs as Subscription[]).map((x) => x.planId).filter(Boolean))];
