@@ -19,6 +19,7 @@ import {
   UseGuards, NotFoundException, ForbiddenException, BadRequestException,
   ConflictException, ValidationPipe,
 } from '@nestjs/common';
+import { randomBytes } from 'crypto';
 import { prepareNotification } from '../notification-copy';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
@@ -176,8 +177,15 @@ function assertSupportedMethod(method: PaymentMethod) {
   }
 }
 
-function orderNumber(prefix: string) {
-  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+export function orderNumber(prefix: string) {
+  // تسلسل أرقام الطلب/الاسترداد: 4 أحرف عشوائية (36^4) على نفس
+  // المللي ثانية كانت تصطدم تحت الحمل (قيد فريد → 500 عند إنشاء
+  // الطلب). 10 أحرف من crypto (36^10) بنفس الشكل الظاهر.
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const bytes = randomBytes(10);
+  let suffix = '';
+  for (const b of bytes) suffix += alphabet[b % 36];
+  return `${prefix}-${Date.now().toString(36).toUpperCase()}-${suffix}`;
 }
 /** Fix round 10 (W20-B2): ids are uuids — a non-uuid id (e.g. the
  *  literal 'mine' hitting a :id route) must 404, never reach Postgres
@@ -3285,7 +3293,10 @@ export class CommerceService {
       // apply against. `useWalletCredit: false` opts out.
       // Fix round 2 (D7): the credit caps at the DISCOUNTED total —
       // a coupon must not let wallet credit exceed what is owed.
-      if (!isRx && dto.useWalletCredit !== false) {
+      // رصيد المحفظة ائتمان على المستحق أونلاين فقط: تطبيقه على
+      // طلب كاش كان يخصم الرصيد ثم يدفع العميل الإجمالي كاملًا
+      // نقدًا عند التسليم (دفع مزدوج) — الكاش لا مستحق أونلاين له.
+      if (isDirect && !isRx && dto.useWalletCredit !== false) {
         const applied = await this.applyWalletCreditTx(tx, user.id, vendor.id, o.id, Number(o.total));
         if (applied > 0) {
           o.walletCreditApplied = applied;
@@ -8015,9 +8026,22 @@ export class CommerceService {
           balanceAfter: this.balanceAfterOf(running),
           note: 'إلغاء طلب غير مدفوع — إعادة رصيد الاسترداد المستخدم فيه',
         }));
-        if (r && r.status === 'settled_wallet') {
+        if (r && ['settled_wallet', 'settled_cash', 'settled_customer', 'cash_pending_admin'].includes(r.status)) {
+          // العكس أعاد جزءًا من المال لذمة التاجر بعد تسوية الباقي
+          // (كاش/تأكيد عميل) أو أثناء انتظار اعتماد إثبات الكاش:
+          // الطلب المُسوّى لا يُصرف منه الرصيد العائد أبدًا (الصرف
+          // للمعتمد فقط) فيتجمّد، وإثبات الكاش القديم كان سيُعتمد
+          // على مبلغ أكبر مما دفعه التاجر فعلًا. يُعاد فتحه معتمدًا
+          // بإثبات نظيف — الجزء العائد مستحق من جديد.
           r.status = 'approved';
           r.settledAt = null;
+          r.cashHold = false;
+          r.proofImageUrl = null;
+          r.proofNote = null;
+          r.proofImageSha = null;
+          r.proofSubmittedAt = null;
+          r.receiptNumber = null;
+          r.payoutMethod = null;
           await tx.save(r);
         }
       }

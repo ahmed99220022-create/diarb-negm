@@ -197,4 +197,25 @@ describe('budget-export — ملخص المصروفات بالفئة', () => {
     const csv = costsExportCsv([]);
     expect(csv).toContain('الإجمالي العام,0,0.00');
   });
+  it('فئات المصروفات الحقيقية تظهر وتتجمع (رواتب/إيجارات لا «غير مصنّف»)', () => {
+    const csv = costsExportCsv([
+      { date: '2026-12-08', label: 'راتب موظف', amount: 100, actorName: 'المالك', categoryName: 'رواتب الموظفين' },
+      { date: '2026-12-08', label: 'راتب آخر', amount: 50, actorName: 'المالك', categoryName: 'رواتب الموظفين' },
+      { date: '2026-12-08', label: 'إيجار', amount: 40, actorName: 'المالك', categoryName: 'إيجارات' },
+      { date: '2026-12-08', label: 'قديمة', amount: 10, actorName: null, categoryName: null },
+    ]);
+    expect(csv).toContain('راتب موظف,رواتب الموظفين,100.00');
+    expect(csv).toContain('رواتب الموظفين,2,150.00');
+    expect(csv).toContain('إيجارات,1,40.00');
+    expect(csv).toContain(`${UNCATEGORIZED_COST_CATEGORY},1,10.00`);
+    expect(csv).toContain('الإجمالي العام,4,200.00');
+  });
+  it('عمولة الموظفين سطر في الإجماليات حتى يتصالح الربح', () => {
+    const r = fixtureReport();
+    r.totals.employeeCommission = 7;
+    r.totals.profit = 57;
+    const csv = reportExportCsv(r);
+    expect(csv).toContain('عمولة موظفين,7.00');
+    expect(csv).toContain('صافي الربح,57.00');
+  });
 });

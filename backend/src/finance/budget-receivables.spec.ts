@@ -83,6 +83,9 @@ describe('budget-receivables (pure)', () => {
     expect(codCashHeld({ ...base, paymentStatus: 'paid' })).toBeNull();
     // بلا شركة: المدين اسم المندوب نفسه.
     expect(codCashHeld({ ...base, companyName: null })!.debtorName).toBe('مندوب');
+    // رصيد محفظة مطبَّق ليس نقدًا بحوزة المندوب.
+    expect(codCashHeld({ ...base, walletCreditApplied: 100 })!.amount).toBe(150);
+    expect(codCashHeld({ ...base, walletCreditApplied: 250 })).toBeNull();
   });
 
   it('مسترد معلّق: pending/approved/cash_pending_admin بمبلغ > 0؛ المُسوّى والمرفوض والصفر خارجها', () => {

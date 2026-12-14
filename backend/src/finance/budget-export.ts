@@ -85,6 +85,9 @@ export interface ExportReportInput {
     count: number; soldCount: number; pendingCount: number; refundedCount: number;
     paid: number; supplied: number; hold: number; refunded: number; gross: number;
     commission: number; subscription: number; adRevenue: number; costs: number;
+    /** عمولة الموظفين (إحالة) — مصروف في معادلة الربح؛ غيابها كان
+     *  يخلي أرقام الملف لا تتصالح مع صافي الربح المنسوخ. */
+    employeeCommission?: number;
     profit: number; profitFormula: string;
   };
   byVendor: {
@@ -112,6 +115,10 @@ export interface ExportLedgerRow {
 
 export interface ExportCostRow {
   date: string; label: string; amount: number; actorName: string | null;
+  /** فئة المصروف (رواتب/إيجارات/...) — null/غيابها = غير مصنّف.
+   *  الفئات موجودة في PlatformCost.categoryId منذ مصروفات الشركة؛
+   *  تجاهلها كان يجمّع الرواتب والإيجارات كلها «غير مصنّف». */
+  categoryName?: string | null;
 }
 
 // ---- التقرير المالي الكامل ----
@@ -146,6 +153,7 @@ export function reportExportCsv(report: ExportReportInput, opts?: { bucket?: str
   rows.push(['اشتراكات', fmtMoney(t.subscription)]);
   rows.push(['إعلانات', fmtMoney(t.adRevenue)]);
   rows.push(['تكاليف المنصة', fmtMoney(t.costs)]);
+  rows.push(['عمولة موظفين', fmtMoney(t.employeeCommission ?? 0)]);
   rows.push(['صافي الربح', fmtMoney(t.profit)]);
   rows.push(['معادلة الربح', t.profitFormula]);
   rows.push([]);
@@ -251,11 +259,12 @@ export function costsExportCsv(costs: ExportCostRow[], from?: string | null, to?
   for (const c of costs) {
     const amount = round2(Number(c.amount ?? 0));
     total = round2(total + amount);
-    const cat = byCategory.get(UNCATEGORIZED_COST_CATEGORY) ?? { count: 0, total: 0 };
+    const category = (c.categoryName || '').trim() || UNCATEGORIZED_COST_CATEGORY;
+    const cat = byCategory.get(category) ?? { count: 0, total: 0 };
     cat.count += 1;
     cat.total = round2(cat.total + amount);
-    byCategory.set(UNCATEGORIZED_COST_CATEGORY, cat);
-    rows.push([c.date, c.label, UNCATEGORIZED_COST_CATEGORY, fmtMoney(amount), c.actorName ?? '']);
+    byCategory.set(category, cat);
+    rows.push([c.date, c.label, category, fmtMoney(amount), c.actorName ?? '']);
   }
   rows.push([]);
   rows.push(['ملخص المصروفات بالفئة']);
