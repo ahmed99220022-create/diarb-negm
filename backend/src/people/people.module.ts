@@ -7691,6 +7691,14 @@ export class PeopleService {
    *  subscription period already ended, it restarts from today (+1 month).
    *  Idempotent — calling it on an already-active vendor is a no-op. */
   async reactivateVendor(vendorId: string, admin: AuthedUser, tz?: string | null) {
+    // Phase4 workflow2: serialise with the sub-pay doors (same key)
+    // — cancel/pay/grace/reactivate/suspend were plain saves racing
+    // each other; a cancelled subscription could be resurrected.
+    return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
+      this.withVendorMoneyLock(`sub-pay:${vendorId}`,
+        () => this.reactivateVendorLocked(vendorId, admin, tz)));
+  }
+  private async reactivateVendorLocked(vendorId: string, admin: AuthedUser, tz?: string | null) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
@@ -7707,6 +7715,12 @@ export class PeopleService {
       await this.vendors.save(v);
     }
     let s = await this.vendorSubscription(vendorId);
+    // Phase4 workflow2 (HIGH, sequential): cancelled is terminal —
+    // reactivate used to flip it to 'grace' (wasPaymentSuspended)
+    // with a fresh graceUntil/endsAt, silently undoing termination.
+    if (s && s.status === 'cancelled') {
+      throw new ConflictException('الاشتراك ده ملغي — اعمل اشتراك جديد بدلًا منه');
+    }
     let reactivationGraceUntil: string | null = null;
     if (s) {
       // R46 — «today» is the GRANTOR's calendar day, not the server's:
@@ -7781,6 +7795,12 @@ export class PeopleService {
    *  was already suspended is re-activated by the extension — grace means
    *  the store keeps operating (D3: ordering must not stay blocked). */
   async extendGrace(id: string, admin: AuthedUser, days: number) {
+    const pre = UUID_RE.test(id) ? await this.subs.findOne({ where: { id } }) : null;
+    const key = pre ? `sub-pay:${pre.vendorId}` : `sub-pay-sub:${id}`;
+    return runReceiptSerialized([key], () => this.withVendorMoneyLock(
+      pre ? key : null, () => this.extendGraceLocked(id, admin, days)));
+  }
+  private async extendGraceLocked(id: string, admin: AuthedUser, days: number) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
@@ -7849,6 +7869,11 @@ export class PeopleService {
    *  extendGrace 409 on them, so a termination can never be silently
    *  undone by a payment or a sweep. 409 when already cancelled. */
   async cancelVendorSubscription(vendorId: string, admin: AuthedUser) {
+    return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
+      this.withVendorMoneyLock(`sub-pay:${vendorId}`,
+        () => this.cancelVendorSubscriptionLocked(vendorId, admin)));
+  }
+  private async cancelVendorSubscriptionLocked(vendorId: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
@@ -7880,7 +7905,17 @@ export class PeopleService {
    *  and automatic (daily job) suspensions go through the same path
    *  so they can never diverge. `actorId` is null for the system job.
    *  The vendor AND every active admin are notified. */
-  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {    const v = await this.vendors.findOne({ where: { id: vendorId } });
+  async suspendVendorInternal(vendorId: string, reason: string, actorId?: string | null) {
+    // Phase4 workflow2: same sub-pay serialisation — the daily job
+    // suspending while a payment/cancel lands must not overwrite a
+    // terminal 'cancelled' back to revivable 'suspended' (the old
+    // status check was check-then-plain-save).
+    return runReceiptSerialized([`sub-pay:${vendorId}`], () =>
+      this.withVendorMoneyLock(`sub-pay:${vendorId}`,
+        () => this.suspendVendorInternalLocked(vendorId, reason, actorId)));
+  }
+  private async suspendVendorInternalLocked(vendorId: string, reason: string, actorId?: string | null) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     v.status = 'suspended'; v.manuallySuspended = false; await this.vendors.save(v);
     const s = await this.vendorSubscription(vendorId);

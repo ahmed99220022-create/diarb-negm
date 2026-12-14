@@ -9504,9 +9504,20 @@ export class CommerceService {
     }
     // رفض → إلغاء الطلب كله بدورة الاسترداد الكاملة (معتمد فورًا —
     // إلغاء من التاجر، بنفس منطق doCancelOrder).
+    // Phase4 workflow2 (HIGH): the accept path claims under a row
+    // lock, but reject was a plain save — an accept committing first
+    // (partial refund already credited) was overwritten to
+    // 'rejected' and the whole order then cancelled for a second,
+    // full refund. Claim pending->rejected atomically; the loser
+    // of accept-vs-reject gets a 409 and cancels nothing.
+    const claim = await this.partialOffers.update(
+      { id: offer.id, status: 'pending' },
+      { status: 'rejected', decidedAt: new Date() });
+    if (!claim.affected) {
+      throw new ConflictException('العرض ده اتحسم أصلًا');
+    }
     offer.status = 'rejected';
     offer.decidedAt = new Date();
-    await this.partialOffers.save(offer);
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'order.partial_rejected', resourceType: 'order',
       resourceId: o.id, details: { orderNumber: o.orderNumber, offerId: offer.id },
@@ -9538,9 +9549,11 @@ export class CommerceService {
   private async voidPendingPartialOffer(orderId: string): Promise<void> {
     const pending = await this.partialOffers.find({ where: { orderId, status: 'pending' } });
     for (const offer of pending) {
-      offer.status = 'void';
-      offer.decidedAt = new Date();
-      await this.partialOffers.save(offer);
+      // Phase4 workflow2: conditional — never overwrite an offer a
+      // concurrent accept/reject just decided.
+      await this.partialOffers.update(
+        { id: offer.id, status: 'pending' },
+        { status: 'void', decidedAt: new Date() });
     }
   }
 
