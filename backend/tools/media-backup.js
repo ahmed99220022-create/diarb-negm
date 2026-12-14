@@ -15,6 +15,8 @@
  *        [--db-backup-file <file>] [--execute]
  *   node tools/media-backup.js restore --source dir:<path>|s3
  *        --target supabase|dir:<path> --prefix <p> [--force] [--execute]
+ *        [--only bucket/path,bucket/prefix/]  (partial restore;
+ *        every selector must match, reconciliation is scoped)
  *   node tools/media-backup.js reconcile --source dir:<path>|s3
  *        --target supabase|dir:<path> --prefix <p>
  *   node tools/media-backup.js export-db --file <backup.json.gz>
@@ -280,9 +282,12 @@ async function main() {
     }
     if (command === 'restore') {
       const prefix = requirePrefix(args);
+      const only = args.only
+        ? String(args.only).split(',').map((x) => x.trim()).filter(Boolean)
+        : null;
       const result = await restoreBuckets({
         source: offsiteStore(args.source), target: bucketStore(args.target),
-        prefix, dryRun, force: !!args.force, ...encryptionOptions(args),
+        prefix, dryRun, force: !!args.force, only, ...encryptionOptions(args),
       });
       print({ command, ...result });
       process.exitCode = result.ok ? 0 : 1;
