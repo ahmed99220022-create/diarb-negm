@@ -257,6 +257,51 @@ function extractBlock(): string {
 const jwtClaims = (c: Record<string, unknown>) =>
   'h.' + Buffer.from(JSON.stringify(c)).toString('base64url') + '.s';
 
+
+// D-1: queue bodies are AES-GCM encrypted under a non-extractable
+// key in IndexedDB; harness provides real WebCrypto + fake IDB
+// (backing shared per storage object so "reload" boots keep keys).
+import { webcrypto } from 'crypto';
+const __idbBackings = new WeakMap<object, Map<string, any>>();
+function makeFakeIdb(storage: object) {
+  if (!__idbBackings.has(storage)) __idbBackings.set(storage, new Map());
+  const backing = __idbBackings.get(storage)!;
+  const req = (produce: () => any) => {
+    const r: any = { result: undefined, error: null, onsuccess: null, onerror: null };
+    setTimeout(() => {
+      try { r.result = produce(); if (r.onsuccess) r.onsuccess({ target: r }); }
+      catch (e) { r.error = e; if (r.onerror) r.onerror({ target: r }); }
+    }, 0);
+    return r;
+  };
+  const db: any = {
+    objectStoreNames: { contains: (n: string) => backing.has('__store__' + n) },
+    createObjectStore: (n: string) => { backing.set('__store__' + n, true); return {}; },
+    transaction: (store: string) => ({
+      objectStore: () => ({
+        get: (k: string) => req(() => backing.get(store + ':' + k)),
+        put: (v: any, k: string) => req(() => { backing.set(store + ':' + k, v); return k; }),
+        add: (v: any, k: string) => req(() => {
+          if (backing.has(store + ':' + k)) throw new Error('ConstraintError');
+          backing.set(store + ':' + k, v); return k;
+        }),
+        delete: (k: string) => req(() => { backing.delete(store + ':' + k); }),
+      }),
+    }),
+    close: () => {},
+  };
+  return {
+    open: () => {
+      const r: any = { result: db, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null };
+      setTimeout(() => {
+        if (!db.objectStoreNames.contains('keys') && r.onupgradeneeded) r.onupgradeneeded({ target: r });
+        if (r.onsuccess) r.onsuccess({ target: r });
+      }, 0);
+      return r;
+    },
+  };
+}
+
 function bootQueue(opts: { apiImpl?: (p: string, m: string, b: any, o: any) => Promise<any> } = {}) {
   const map = new Map<string, string>();
   const storage = {
@@ -268,7 +313,8 @@ function bootQueue(opts: { apiImpl?: (p: string, m: string, b: any, o: any) => P
   };
   const calls: any[] = [];
   const ctx: any = {
-    console, atob, btoa, setTimeout, clearTimeout,
+    console, atob, btoa, setTimeout, clearTimeout, TextEncoder, TextDecoder,
+    crypto: webcrypto, indexedDB: makeFakeIdb(storage),
     localStorage: storage, sessionStorage: storage,
     navigator: { onLine: true },
     document: {
@@ -302,7 +348,7 @@ function bootQueue(opts: { apiImpl?: (p: string, m: string, b: any, o: any) => P
 describe('OFF-03 queue replay through the session gate', () => {
   it('replay routes through api() (refresh/step-up path), not apiAttempt directly', async () => {
     const ctx = bootQueue({ apiImpl: async () => ({ ok: true }) });
-    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.__calls.length).toBe(1);
     expect(ctx.__calls[0].via).toBe('api');
@@ -313,7 +359,7 @@ describe('OFF-03 queue replay through the session gate', () => {
   it('STEP_UP_REQUIRED holds the entry pending — never failed, never auto-satisfied', async () => {
     const err = Object.assign(new Error('لازم تأكّد كلمة المرور الأول — STEP_UP_REQUIRED'), { status: 403 });
     const ctx = bootQueue({ apiImpl: async () => { throw err; } });
-    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     await ctx.dnOfflineQueueSync(true);
     const pending = ctx.dnOfflineQueuePending();
     expect(pending.length).toBe(1);
@@ -324,7 +370,7 @@ describe('OFF-03 queue replay through the session gate', () => {
   it('post-gate 401 (revoked) purges the entry — never executes stale after re-login', async () => {
     const err = Object.assign(new Error('revoked'), { status: 401 });
     const ctx = bootQueue({ apiImpl: async () => { throw err; } });
-    ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
+    await ctx.dnOfflineQueueEnqueue('/orders', { idempotencyKey: 'k1' });
     await ctx.dnOfflineQueueSync(true);
     expect(ctx.dnOfflineQueuePending().length).toBe(0);
   });
