@@ -270,10 +270,19 @@ describe('7) Impersonation token is scoped + short-lived', () => {
     const payload = jwt.verify(out.token) as Record<string, unknown>;
     expect(payload.imp).toBe(true);
     expect(payload.impBy).toBe('admin-1');
+    // Fix D: bound to the owner's session + tokenVersion.
+    expect(payload.impSid).toBe('admin-sid-1');
+    expect(payload.impTv).toBe(0);
     expect(Number(payload.exp) - Number(payload.iat)).toBe(10 * 60) // continuous sessions: impersonation capped at access TTL;
 
     const guard = new JwtAuthGuard(jwt, { getAllAndOverride: () => undefined } as never,
-      { get: () => ({ getRepository: () => ({ findOne: async () => empUser }) }) } as never);
+      { get: () => ({ getRepository: () => ({ findOne: async ({ where }: never) => {
+        const id = (where as { id: string }).id;
+        if (id === 'admin-1') return admin;
+        if (id === 'admin-sid-1') return { id, userId: 'admin-1', revokedAt: null,
+          expiresAt: new Date(Date.now() + 3600_000), createdAt: new Date(), lastUsedAt: new Date() };
+        return empUser;
+      } }) }) } as never);
     const ctx = (method: string, p: string) => ({
       switchToHttp: () => ({
         getRequest: () => ({ headers: { authorization: `Bearer ${out.token}` }, method, path: p }),

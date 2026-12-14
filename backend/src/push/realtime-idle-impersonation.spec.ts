@@ -103,7 +103,11 @@ describe('impersonation (sid=null) stream bounds', () => {
     const sess = { id: 'sid-emp', userId: 'emp', revokedAt: null,
       expiresAt: new Date(Date.UTC(9999, 11, 31)),
       createdAt: new Date(), lastUsedAt: new Date() };
-    const rt = new RealtimeService(fakeDs([employee, owner], [sess]) as never);
+    // Fix D: imp stream bound to owner's session sid-owner + tv 0.
+    const ownerSess = { id: 'sid-owner', userId: 'owner', revokedAt: null,
+      expiresAt: new Date(Date.UTC(9999, 11, 31)),
+      createdAt: new Date(), lastUsedAt: new Date() };
+    const rt = new RealtimeService(fakeDs([employee, owner], [sess, ownerSess]) as never);
     return { employee, owner, rt };
   };
 
@@ -121,7 +125,7 @@ describe('impersonation (sid=null) stream bounds', () => {
   it('imp stream dies when impersonating owner is suspended; own stream lives', async () => {
     const w = world('suspended');
     const imp = collect(w.rt, 'emp', { tokenVersion: 0, sid: null,
-      impBy: 'owner', expiresAtMs: Date.now() + 10 * 60 * 1000 });
+      impBy: 'owner', impSid: 'sid-owner', impTv: 0, expiresAtMs: Date.now() + 10 * 60 * 1000 });
     const own = collect(w.rt, 'emp', { tokenVersion: 0, sid: 'sid-emp' });
     await w.rt.revalidateNow();
     expect(imp.completed).toBe(true);
@@ -132,7 +136,7 @@ describe('impersonation (sid=null) stream bounds', () => {
   it('live imp stream (owner active, token unexpired) survives sweep and receives', async () => {
     const w = world();
     const imp = collect(w.rt, 'emp', { tokenVersion: 0, sid: null,
-      impBy: 'owner', expiresAtMs: Date.now() + 10 * 60 * 1000 });
+      impBy: 'owner', impSid: 'sid-owner', impTv: 0, expiresAtMs: Date.now() + 10 * 60 * 1000 });
     await expect(w.rt.revalidateNow()).resolves.toBe(0);
     expect(imp.completed).toBe(false);
     expect(w.rt.emit('emp', { kind: 'notification', at: 1 })).toBe(1);

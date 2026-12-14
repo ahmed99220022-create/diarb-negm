@@ -104,8 +104,8 @@ describe('periodic revalidation against live auth state', () => {
     expect(a.revoked()).toHaveLength(1);
     expect(b.completed).toBe(false);
     expect(seen).toEqual([[
-      { userId: 'a', tokenVersions: [1], sids: [null], impBys: [null] },
-      { userId: 'b', tokenVersions: [1], sids: [null], impBys: [null] },
+      { userId: 'a', tokenVersions: [1], sids: [null], impBys: [null], impBindings: [null] },
+      { userId: 'b', tokenVersions: [1], sids: [null], impBys: [null], impBindings: [null] },
     ]]);
     expect(rt.emit('a', { kind: 'notification', at: 9 })).toBe(0);
     b.sub.unsubscribe();
