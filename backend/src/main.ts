@@ -867,6 +867,9 @@ async function bootstrap() {
         shed_total: c.shedTotal,
         evicted_total: c.evictedTotal,
         peak_connections: c.peakConnections,
+        slow_consumer_closed_total: c.slowConsumerClosedTotal,
+        dropped_total: c.droppedTotal,
+        queued_events: c.queuedEvents,
       };
     });
     registerGaugeProvider('queue', async () => {

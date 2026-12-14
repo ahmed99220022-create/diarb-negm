@@ -31,7 +31,7 @@ import {
   Inject, Optional, Logger, MessageEvent,
 } from '@nestjs/common';
 import { redactLogString } from '../observability';
-import { Observable, Subject, interval, merge, map, finalize, takeUntil } from 'rxjs';
+import { Observable, Subject, interval, finalize, takeUntil } from 'rxjs';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -48,7 +48,9 @@ import { sessionPolicyExpired } from '../auth/session-policy';
 import { sharedQueue, type JobQueue } from '../scale/queue';
 import {
   RealtimeCapacityError, REALTIME_SSE_PER_USER_MAX,
+  REALTIME_SSE_QUEUE_MAX_EVENTS, REALTIME_SSE_SLOW_CONSUMER_GRACE_MS,
   realtimeSseRetryAfterSeconds, resolveRealtimeSseMaxConnections,
+  resolveRealtimeSseMaxBufferedBytes,
 } from './realtime-capacity';
 
 /** DI token for the push sender so unit tests can substitute a fake
@@ -299,6 +301,18 @@ export type RealtimeValidityChecker = (
 
 interface StreamEntry {
   subj: Subject<MessageEvent>;
+  userId: string;
+  /** Fix E backpressure: bounded coalescing queue in front of the
+   *  socket (key = kind|tag, 'ping' for heartbeat). Signals are
+   *  invalidation hints, so coalescing/dropping overflow is safe. */
+  queue: Map<string, MessageEvent>;
+  /** HTTP response sink (controller passes res); writableLength is
+   *  the real per-connection buffered-byte count. Null for
+   *  internal/test streams, where the queue bound alone applies. */
+  sink: { writableLength?: number } | null;
+  queuedSinceMs: number | null;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  closedFlag: boolean;
   /** tokenVersion verified by JwtAuthGuard at connect; null for
    *  unbound internal/test streams (status still rechecked). */
   tokenVersion: number | null;
@@ -343,6 +357,12 @@ export class RealtimeService {
   private peakConnections = 0;
   private lastShedLogAt = 0;
   private shedSinceLog = 0;
+  // Fix E slow-consumer state (counts only, no user ids).
+  private readonly maxBufferedBytes = resolveRealtimeSseMaxBufferedBytes();
+  private slowConsumerClosedTotal = 0;
+  private droppedTotal = 0;
+  private lastSlowLogAt = 0;
+  private slowSinceLog = 0;
 
   constructor(@Optional() @Inject(DataSource) private ds?: DataSource) {
     this.checker = ds ? (bindings) => this.checkAgainstDb(bindings) : null;
@@ -356,7 +376,13 @@ export class RealtimeService {
     activeConnections: number; maxConnections: number;
     connectedUsers: number; admittedTotal: number;
     shedTotal: number; evictedTotal: number; peakConnections: number;
+    slowConsumerClosedTotal: number; droppedTotal: number;
+    queuedEvents: number; maxBufferedBytes: number;
   } {
+    let queuedEvents = 0;
+    for (const set of this.streams.values()) {
+      for (const e of set) queuedEvents += e.queue.size;
+    }
     return {
       activeConnections: this.activeConnections,
       maxConnections: this.maxConnections,
@@ -365,6 +391,10 @@ export class RealtimeService {
       shedTotal: this.shedTotal,
       evictedTotal: this.evictedTotal,
       peakConnections: this.peakConnections,
+      slowConsumerClosedTotal: this.slowConsumerClosedTotal,
+      droppedTotal: this.droppedTotal,
+      queuedEvents,
+      maxBufferedBytes: this.maxBufferedBytes,
     };
   }
 
@@ -589,14 +619,98 @@ export class RealtimeService {
     }
   }
 
+  /** Fix E: close one slow consumer. Remove first (racing emits
+   *  find no stream), count it, throttled aggregate log with counts
+   *  only. 'evicted' terminal parks the tab 5 min; polling covers
+   *  the gap, so shedding a stalled tab loses no data. */
+  private closeSlowConsumer(entry: StreamEntry): void {
+    if (entry.closedFlag) return;
+    this.removeEntry(entry.userId, entry);
+    this.slowConsumerClosedTotal += 1;
+    this.slowSinceLog += 1;
+    const now = Date.now();
+    if (now - this.lastSlowLogAt >= 60_000) {
+      this.lastSlowLogAt = now;
+      const closed = this.slowSinceLog;
+      this.slowSinceLog = 0;
+      this.logger.warn(
+        `[sse-backpressure] closed slow consumers: closed=${closed} `
+        + `active=${this.activeConnections} droppedTotal=${this.droppedTotal} `
+        + `slowClosedTotal=${this.slowConsumerClosedTotal}`,
+      );
+    }
+    try { entry.close('evicted', 'slow-consumer'); } catch { /* */ }
+    this.syncSweepTimer();
+  }
+
+  /** Fix E: enqueue one signal on a connection's bounded coalescing
+   *  queue, then flush synchronously while the socket is draining.
+   *  Healthy consumer: queue empties in this call (delivery stays
+   *  synchronous, as before). Stalled consumer: writing pauses
+   *  above the high-water mark, duplicates coalesce, overflow drops
+   *  (counted), and past the hard buffered cap — or queued past
+   *  the grace window — the connection is closed, so per-connection
+   *  memory is bounded by queue cap + buffered cap. */
+  private enqueue(entry: StreamEntry, key: string, msg: MessageEvent): boolean {
+    if (entry.closedFlag) return false;
+    if (!entry.queue.has(key)
+      && entry.queue.size >= REALTIME_SSE_QUEUE_MAX_EVENTS) {
+      this.droppedTotal += 1; // overflow drop: signal is a hint, polling covers it
+    } else {
+      entry.queue.set(key, msg); // coalesce duplicates by kind|tag
+    }
+    this.flushEntry(entry);
+    return !entry.closedFlag;
+  }
+
+  private flushEntry(entry: StreamEntry): void {
+    if (entry.closedFlag) return;
+    const buffered = entry.sink?.writableLength ?? 0;
+    if (buffered > this.maxBufferedBytes) {
+      this.closeSlowConsumer(entry);
+      return;
+    }
+    const highWater = Math.floor(this.maxBufferedBytes / 2);
+    while (entry.queue.size > 0) {
+      if ((entry.sink?.writableLength ?? 0) > highWater) break;
+      const [key, msg] = entry.queue.entries().next().value as [string, MessageEvent];
+      entry.queue.delete(key);
+      try { entry.subj.next(msg); } catch { /* ميت */ }
+      if (entry.closedFlag) return;
+    }
+    if (entry.queue.size === 0) {
+      entry.queuedSinceMs = null;
+      if (entry.flushTimer) { clearTimeout(entry.flushTimer); entry.flushTimer = null; }
+      return;
+    }
+    // Still queued = socket not draining. Retry on a timer; if it
+    // stays queued past the grace window it is a slow consumer.
+    const now = Date.now();
+    if (entry.queuedSinceMs === null) entry.queuedSinceMs = now;
+    if (now - entry.queuedSinceMs >= REALTIME_SSE_SLOW_CONSUMER_GRACE_MS) {
+      this.closeSlowConsumer(entry);
+      return;
+    }
+    if (!entry.flushTimer) {
+      entry.flushTimer = setTimeout(() => {
+        entry.flushTimer = null;
+        this.flushEntry(entry);
+      }, 250);
+      (entry.flushTimer as { unref?: () => void }).unref?.();
+    }
+  }
+
   private deliverLocal(userId: string, event: RealtimeEvent): number {
     if (event.kind === REALTIME_REVOKE_KIND
       || event.kind === REALTIME_REVOKE_SESSION_KIND) return 0;
     const set = this.streams.get(userId);
     if (!set || set.size === 0) return 0;
     const msg: MessageEvent = { type: 'dn', data: event };
+    const key = `${event.kind}|${event.tag ?? ''}`;
     let n = 0;
-    for (const entry of set) { try { entry.subj.next(msg); n++; } catch { /* ميت */ } }
+    for (const entry of [...set]) {
+      try { if (this.enqueue(entry, key, msg)) n++; } catch { /* ميت */ }
+    }
     return n;
   }
 
@@ -673,7 +787,7 @@ export class RealtimeService {
    *  total; a user already at the per-user cap replacing their
    *  own oldest tab is net-zero and is always admitted. A shed
    *  connect registers nothing (no map entry, no timer). */
-  stream(userId: string, opts: { tokenVersion?: number | null; sid?: string | null; impBy?: string | null; expiresAtMs?: number | null } = {}): Observable<MessageEvent> {
+  stream(userId: string, opts: { tokenVersion?: number | null; sid?: string | null; impBy?: string | null; expiresAtMs?: number | null; sink?: { writableLength?: number } | null } = {}): Observable<MessageEvent> {
     let set = this.streams.get(userId);
     const replacingOwn = !!set && set.size >= REALTIME_SSE_PER_USER_MAX;
     if (!replacingOwn && this.activeConnections >= this.maxConnections) {
@@ -700,6 +814,12 @@ export class RealtimeService {
     let closed = false;
     const entry: StreamEntry = {
       subj,
+      userId,
+      queue: new Map(),
+      sink: opts.sink ?? null,
+      queuedSinceMs: null,
+      flushTimer: null,
+      closedFlag: false,
       tokenVersion: opts.tokenVersion ?? null,
       sid: opts.sid ?? null,
       impBy: opts.impBy ?? null,
@@ -707,13 +827,16 @@ export class RealtimeService {
       close: (terminal, reason) => {
         if (closed) return;
         closed = true;
+        entry.closedFlag = true;
+        entry.queue.clear();
+        if (entry.flushTimer) { clearTimeout(entry.flushTimer); entry.flushTimer = null; }
         // Tell the tab why, so it does not immediately reconnect:
         // an evicted tab parks for 5 minutes, a revoked tab stops
         // until its token changes (dnRtConnect).
         try {
           subj.next(terminal === 'revoked'
             ? { type: 'revoked', data: { at: Date.now(), reason: reason ?? 'revoked' } }
-            : { type: 'evicted', data: { at: Date.now() } });
+            : { type: 'evicted', data: { at: Date.now(), ...(reason ? { reason } : {}) } });
         } catch { /* */ }
         done.next(); done.complete(); subj.complete();
       },
@@ -725,12 +848,19 @@ export class RealtimeService {
       this.peakConnections = this.activeConnections;
     }
     this.syncSweepTimer();
-    const heartbeat = interval(25000).pipe(
-      map((): MessageEvent => ({ type: 'ping', data: { at: Date.now() } })),
-    );
-    return merge(subj.asObservable(), heartbeat).pipe(
+    // Heartbeat goes through the same bounded queue (coalesced as
+    // 'ping') so a stalled socket cannot accumulate pings either;
+    // the flush timer/grace close bounds it like any signal.
+    const heartbeatSub = interval(25000).subscribe(() => {
+      this.enqueue(entry, 'ping', { type: 'ping', data: { at: Date.now() } });
+    });
+    return subj.asObservable().pipe(
       takeUntil(done),
       finalize(() => {
+        heartbeatSub.unsubscribe();
+        entry.closedFlag = true;
+        entry.queue.clear();
+        if (entry.flushTimer) { clearTimeout(entry.flushTimer); entry.flushTimer = null; }
         // No-op if evict/revoke/expiry already removed it.
         this.removeEntry(userId, entry);
         this.syncSweepTimer();
@@ -1022,7 +1152,7 @@ export class PushController {
   @Sse('events')
   events(
     @CurrentUser() user: AuthedUser,
-    @Res({ passthrough: true }) res: { setHeader?: (k: string, v: string) => void },
+    @Res({ passthrough: true }) res: { setHeader?: (k: string, v: string) => void; writableLength?: number },
   ): Observable<MessageEvent> {
     // Bind the stream to the tokenVersion AND auth session (sid)
     // the guard just verified: global revoke moves the version,
@@ -1032,6 +1162,9 @@ export class PushController {
     // so a revoked token/session can never resubscribe.
     try {
       return this.realtime.stream(user.id, {
+        // Fix E: res is the backpressure sink — its writableLength
+        // bounds bytes buffered for a client that stops reading.
+        sink: res ?? null,
         tokenVersion: user.tv ?? 0, sid: user.sid ?? null,
         // Impersonation tokens have no registry session and cannot
         // refresh: bound the stream by the JWT expiry and by the
