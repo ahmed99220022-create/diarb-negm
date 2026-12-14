@@ -10378,7 +10378,16 @@ export class CommerceService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    await this.assertVendorOwner(user, vendorId);
+    // Phase4 perm/reports: viewing.view is grantable to vendor team
+    // members and scoped merchant employees and the frontend loads
+    // this list for both panels, but the service locked it to the
+    // activity owner — the granted permission was unusable. Same
+    // actor rule as orders/bookings reads (employeeMayReadVendor:
+    // team row or explicit custom-role code, scope-confined).
+    if (v.ownerId !== user.id && user.role !== 'admin'
+      && !(await this.employeeMayReadVendor(user, vendorId, 'viewing.view'))) {
+      throw new ForbiddenException('الإجراء ده لصاحب النشاط بس');
+    }
     const list = await this.viewingRequests.find({ where: { vendorId }, order: { createdAt: 'DESC' } });
     const users = list.length
       ? await this.users.find({ where: [...new Set(list.map((x) => x.userId))].map((id) => ({ id })) })
@@ -10392,7 +10401,8 @@ export class CommerceService {
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     const isOwner = vr.userId === user.id;
-    const isVendor = user.role === 'admin' || await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean);
+    const isVendor = user.role === 'admin' || await this.vendors.findOne({ where: { id: vr.vendorId, ownerId: user.id } }).then(Boolean)
+      || await this.employeeMayReadVendor(user, vr.vendorId, 'viewing.view');
     if (!isOwner && !isVendor) throw new ForbiddenException('طلب المعاينة ده مش بتاعك');
     const [enriched] = await this.enrichViewingRequests([vr]);
     return enriched;
@@ -10407,10 +10417,20 @@ export class CommerceService {
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     const vrVendor = await this.vendors.findOne({ where: { id: vr.vendorId } });
-    const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id;
+    // Phase4 perm/reports: a viewing.view team member / scoped
+    // employee decides his activity's viewing requests (the route
+    // permission), confined to that vendor by employeeMayActOnVendor.
+    const empAct = vrVendor ? await this.employeeMayActOnVendor(user, vr.vendorId, 'viewing.view') : false;
+    const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id || empAct;
     // تجميد النشاط: قرار صاحب النشاط على طلب معاينة كتابة نشاط؛
-    // إلغاء العميل لطلبه والمالك يفضلوا شغالين.
-    if (user.role !== 'admin' && vrVendor?.ownerId === user.id) assertActivityNotFrozen(vrVendor);
+    // إلغاء العميل لطلبه والمالك يفضلوا شغالين. موظف جانب النشاط
+    // (فريق/مقيّد بنطاقه) زي صاحبه وقت التجميد؛ موظف المنصة
+    // الشامل مستثنى.
+    if (user.role !== 'admin' && vrVendor && (vrVendor.ownerId === user.id
+      || await this.teamMemberHasPerm(user.id, vr.vendorId, 'viewing.view')
+      || (await effectivePermissions(this.ds, user)).scopeVendorId === vr.vendorId)) {
+      assertActivityNotFrozen(vrVendor);
+    }
     if (isVendor) {
       const ok: Record<string, ViewingStatus[]> = {
         pending: ['confirmed', 'rejected', 'cancelled'],
@@ -10463,10 +10483,17 @@ export class CommerceService {
     const vr = await this.viewingRequests.findOne({ where: { id } });
     if (!vr) throw new NotFoundException('طلب المعاينة غير موجود');
     const vrVendor = await this.vendors.findOne({ where: { id: vr.vendorId } });
-    const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id;
+    const isVendor = user.role === 'admin' || vrVendor?.ownerId === user.id
+      || (vrVendor ? await this.employeeMayActOnVendor(user, vr.vendorId, 'viewing.view') : false);
     if (!isVendor) throw new ForbiddenException('إعادة جدولة طلب المعاينة لمالك المنصة أو صاحب النشاط بس');
-    // تجميد النشاط: إعادة جدولة معاينة كتابة جانب تاجر وقت التجميد.
-    if (vrVendor) assertActivityNotFrozen(vrVendor, user.role === 'admin');
+    // تجميد النشاط: إعادة جدولة معاينة كتابة جانب تاجر وقت التجميد
+    // (المالك وموظف المنصة الشامل مستثنيان؛ فريق النشاط والمقيّد
+    // بنطاقه زي صاحب النشاط).
+    if (vrVendor && user.role !== 'admin' && (vrVendor.ownerId === user.id
+      || await this.teamMemberHasPerm(user.id, vr.vendorId, 'viewing.view')
+      || (await effectivePermissions(this.ds, user)).scopeVendorId === vr.vendorId)) {
+      assertActivityNotFrozen(vrVendor);
+    }
     if (vr.status !== 'pending' && vr.status !== 'confirmed') {
       throw new BadRequestException(`ماينفعش تعيد جدولة طلب معاينة حالته «${vr.status}»`);
     }
