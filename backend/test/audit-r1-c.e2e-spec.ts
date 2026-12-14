@@ -59,6 +59,21 @@ async function login(phone: string): Promise<string> {
 let nameSeq = 0;
 const uniqName = (base: string) => `${base} AUD-C ${Date.now()}-${nameSeq++}`;
 const datePlus = (days: number) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+// Hall bookings carry the Thursday premium (default +20% on the seeded
+// hall), so a plain datePlus(45) landing on a Thursday charges 12000
+// while D1 asserts the flat seeded 10000 — a calendar-dependent flake
+// (2026-12-14 + 45d = Thu 2027-01-28). Hall dates therefore skip
+// Thursdays (UTC weekday 4, matching the server's isThursday): the nth
+// non-Thursday date at/after datePlus(fromDays). Indexing D1/D2/D3 off
+// the same base keeps them on distinct days — shifting D1 alone by one
+// day would collide with D2's same hall/date/time booking.
+const hallDate = (fromDays: number, nth = 0) => {
+  let seen = -1;
+  for (let offset = fromDays; ; offset++) {
+    const date = datePlus(offset);
+    if (new Date(`${date}T12:00:00Z`).getUTCDay() !== 4 && ++seen === nth) return date;
+  }
+};
 
 describe('Audit R1 team C — sections 11-15', () => {
   let admin: string;
@@ -512,7 +527,8 @@ describe('Audit R1 team C — sections 11-15', () => {
     expect(hall).toBeTruthy();
     expect(Number(hall.pricePerUnit)).toBe(10000);
     expect(Number(hall.depositAmount)).toBe(3000);
-    const date = datePlus(45);
+    const date = hallDate(45, 0); // never a Thursday: no premium on the flat 10000
+    expect(new Date(`${date}T12:00:00Z`).getUTCDay()).not.toBe(4);
     const { status, body } = await req('POST', '/bookings', customer.token, {
       resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
     });
@@ -538,7 +554,7 @@ describe('Audit R1 team C — sections 11-15', () => {
   it('D2 — same hall, same date/time: second booking -> 409 (no double-booking on one resource)', async () => {
     const res = await get('/resources?type=hall', customer.token);
     const hall = (res.body as any[]).find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح');
-    const date = datePlus(46);
+    const date = hallDate(45, 1); // distinct from D1/D3, also non-Thursday
     const first = await req('POST', '/bookings', customer.token, {
       resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
     });
@@ -553,7 +569,7 @@ describe('Audit R1 team C — sections 11-15', () => {
   it('D3 — hall cancel >7 days ahead: full refund, rule hall_full_7d', async () => {
     const res = await get('/resources?type=hall', customer.token);
     const hall = (res.body as any[]).find((x: any) => x.nameAr === 'قاعة ليالينا للأفراح');
-    const date = datePlus(47);
+    const date = hallDate(45, 2); // distinct from D1/D2, also non-Thursday
     const { status, body } = await req('POST', '/bookings', customer.token, {
       resourceId: hall.id, date, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
     });
@@ -613,8 +629,10 @@ describe('Audit R1 team C — sections 11-15', () => {
     });
     expect([200, 201]).toContain(r.status);
     const hall = r.body;
-    const D0 = datePlus(60);
-    const D1 = datePlus(61);
+    // Both non-Thursday so the reschedule cannot cross the Thursday
+    // premium boundary and change the total this test pins as unchanged.
+    const D0 = hallDate(60, 0);
+    const D1 = hallDate(60, 1);
     const bk = await req('POST', '/bookings', customer.token, {
       resourceId: hall.id, date: D0, startTime: '12:00', hoursCount: 1, paymentMethod: 'instapay',
     });
