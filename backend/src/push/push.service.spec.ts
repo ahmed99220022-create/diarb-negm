@@ -150,6 +150,28 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(fakeRepoStore.rows[0].auth).toBe(SUB.keys.auth);
   });
 
+  it('Phase4: subscribe() serialises cap+possession checks under advisory xact locks', async () => {
+    // Live race on 872c6a3: 20 concurrent subscribes landed 11 rows
+    // past the 10-device cap. With a real manager the check+write
+    // must run in one transaction, account lock before endpoint lock.
+    const { svc, repo } = service();
+    const queries: string[] = [];
+    repo.manager = {
+      query: jest.fn(async () => []),
+      transaction: jest.fn(async (cb: any) => cb({
+        query: jest.fn(async (_sql: string, params: string[]) => { queries.push(params[0]); }),
+        getRepository: () => repo,
+      })),
+    };
+    const res = await svc.subscribe('u1', SUB);
+    expect(res).toEqual({ subscribed: true, endpoint: SUB.endpoint, updated: false });
+    expect(repo.manager.transaction).toHaveBeenCalledTimes(1);
+    expect(queries).toEqual([
+      'push-subscribe:user:u1',
+      `push-subscribe:endpoint:${SUB.endpoint}`,
+    ]);
+  });
+
   it('subscribe() rejects a non-http(s) endpoint', async () => {
     const { svc } = service();
     await expect(svc.subscribe('u1', { ...SUB, endpoint: 'ftp://x/y' })).rejects.toMatchObject({ status: 400 });
