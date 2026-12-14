@@ -829,31 +829,58 @@ export class PushService {
     if (endpoint.length > 2000 || !isAllowedPushEndpoint(endpoint)) {
       throw new BadRequestException('نقطة نهاية الإشعارات غير صحيحة');
     }
-    const existing = await this.subs.findOne({ where: { endpoint } });
-    if (existing && existing.userId !== userId
-      && !pushKeysMatch(existing, p256dh, auth)) {
-      throw new ForbiddenException(
-        'مش قادرين نتحقق إن الجهاز ده بتاعك — فعّل الإشعارات من الجهاز نفسه');
+    // Phase4 security audit: the proof-of-possession + 10-device cap
+    // checks were check-then-act with no serialisation — 20 concurrent
+    // subscribes for one account landed 11 rows (cap bypass, proven
+    // live on 872c6a3), and concurrent same-endpoint subscribes raced
+    // the unique index. Run the whole check+write in one transaction
+    // under advisory xact locks keyed by account AND endpoint (fixed
+    // order: account first, then endpoint — no lock-order inversion),
+    // re-reading inside the lock. Fake-repo unit specs without a
+    // manager keep the direct path.
+    const run = async (repo: Repository<PushSubscription>) => {
+      const existing = await repo.findOne({ where: { endpoint } });
+      if (existing && existing.userId !== userId
+        && !pushKeysMatch(existing, p256dh, auth)) {
+        throw new ForbiddenException(
+          'مش قادرين نتحقق إن الجهاز ده بتاعك — فعّل الإشعارات من الجهاز نفسه');
+      }
+      // سقف اشتراكات للمستخدم: أجهزة حقيقية قليلة؛ بلا سقف يقدر حساب
+      // واحد يزرع آلاف النقاط ويحوّل كل إشعار لسيل طلبات صادرة.
+      const mine = await repo.find({ where: { userId } });
+      if (mine.length >= 10 && !mine.some((r) => r.endpoint === endpoint)) {
+        throw new BadRequestException('وصلت لأقصى عدد أجهزة للإشعارات — أوقف الإشعارات من جهاز قديم الأول');
+      }
+      if (existing) {
+        existing.userId = userId;
+        existing.p256dh = p256dh;
+        existing.auth = auth;
+        existing.userAgent = dto.userAgent ?? existing.userAgent;
+        await repo.save(existing);
+        return { subscribed: true, endpoint, updated: true };
+      }
+      const row = repo.create({
+        userId, endpoint, p256dh, auth, userAgent: dto.userAgent ?? undefined,
+      });
+      await repo.save(row);
+      return { subscribed: true, endpoint, updated: false };
+    };
+    const manager: any = (this.subs as any).manager;
+    if (manager && typeof manager.transaction === 'function'
+      && typeof manager.query === 'function') {
+      return manager.transaction(async (tx: any) => {
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`push-subscribe:user:${userId}`],
+        );
+        await tx.query(
+          'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+          [`push-subscribe:endpoint:${endpoint}`],
+        );
+        return run(tx.getRepository(PushSubscription));
+      });
     }
-    // سقف اشتراكات للمستخدم: أجهزة حقيقية قليلة؛ بلا سقف يقدر حساب
-    // واحد يزرع آلاف النقاط ويحوّل كل إشعار لسيل طلبات صادرة.
-    const mine = await this.subs.find({ where: { userId } });
-    if (mine.length >= 10 && !mine.some((r) => r.endpoint === endpoint)) {
-      throw new BadRequestException('وصلت لأقصى عدد أجهزة للإشعارات — أوقف الإشعارات من جهاز قديم الأول');
-    }
-    if (existing) {
-      existing.userId = userId;
-      existing.p256dh = p256dh;
-      existing.auth = auth;
-      existing.userAgent = dto.userAgent ?? existing.userAgent;
-      await this.subs.save(existing);
-      return { subscribed: true, endpoint, updated: true };
-    }
-    const row = this.subs.create({
-      userId, endpoint, p256dh, auth, userAgent: dto.userAgent ?? undefined,
-    });
-    await this.subs.save(row);
-    return { subscribed: true, endpoint, updated: false };
+    return run(this.subs);
   }
 
   // احذف اشتراك إشعارات (أوقف الإشعارات لهذا الجهاز).
