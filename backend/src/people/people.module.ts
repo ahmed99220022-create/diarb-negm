@@ -1570,17 +1570,29 @@ export class PeopleService {
     }
     if (target.id === vendor.ownerId) throw new BadRequestException('صاحب النشاط ما يدعيش نفسه لفريقه');
     if (target.role === 'admin') throw new BadRequestException('حساب مالك المنصة ما يبقاش موظف نشاط');
-    const existingMember = await this.team.findOne({ where: { vendorId: vendor.id, userId: target.id, status: 'active' } });
-    if (existingMember) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
-    const pending = await this.invitations.findOne({
-      where: { vendorId: vendor.id, inviteeUserId: target.id, status: 'pending' },
-    });
-    if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
     if (role === 'courier') await this.assertCourierAttachable(vendor, target);
-    const inv = await this.invitations.save(this.invitations.create({
-      vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
-      role, permissions, status: 'pending',
-    }));
+    // Workflows rerun (2026-12-14): member/pending checks were
+    // check-then-insert with no lock and no unique index — a
+    // double-submit (or two tabs) created two pending invitations
+    // for the same person at the same activity, each separately
+    // acceptable. Serialise per activity+invitee (advisory xact
+    // lock, courier-upsert pattern) and re-check inside.
+    const inv = await this.ds.transaction(async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [`team-invite:${vendor.id}:${target.id}`]);
+      const existingMember = await tx.findOne(VendorTeamMember, {
+        where: { vendorId: vendor.id, userId: target.id, status: 'active' },
+      });
+      if (existingMember) throw new ConflictException('العميل ده عضو نشط في فريق النشاط أصلًا');
+      const pending = await tx.findOne(VendorTeamInvitation, {
+        where: { vendorId: vendor.id, inviteeUserId: target.id, status: 'pending' },
+      });
+      if (pending) throw new ConflictException('في دعوة معلّقة للعميل ده عند النشاط أصلًا — مستنية قبوله');
+      return tx.save(tx.create(VendorTeamInvitation, {
+        vendorId: vendor.id, inviteeUserId: target.id, invitedBy: user.id,
+        role, permissions, status: 'pending',
+      }));
+    });
     await this.notify(target.id, 'team_invitation',
       role === 'courier' ? 'دعوة للانضمام مندوبًا لشركة توصيل' : 'دعوة للانضمام لفريق نشاط',
       role === 'courier'
