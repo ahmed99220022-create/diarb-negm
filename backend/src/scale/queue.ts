@@ -19,6 +19,7 @@
 import { RedisRespClient } from './redis-resp';
 import { resolveScaleConfig } from './scale-config';
 import { arabicDiagnosticError } from '../http-exception-filter';
+import { redactLogString } from '../observability';
 
 export interface Job<T = unknown> {
   id: string;
@@ -37,6 +38,9 @@ export interface JobQueue {
   drain(): Promise<void>;
   deadLetters(): Array<{ job: Job; error: string }>;
   close(): void;
+  /** Phase6 Team D metrics seam: counts only; null = unmeasured. */
+  metricsSnapshot?(): Promise<{ pending: number | null; running: number | null; dead_letters: number | null }>
+    | { pending: number | null; running: number | null; dead_letters: number | null };
 }
 
 const MAX_ATTEMPTS = 3;
@@ -57,6 +61,14 @@ export class InProcessQueue implements JobQueue {
   ) {}
   register<T>(type: string, handler: JobHandler<T>): void {
     this.handlers.set(type, handler as JobHandler);
+  }
+  /** Phase6 Team D metrics seam: counts only, no payloads/ids. */
+  metricsSnapshot(): { pending: number; running: number; dead_letters: number } {
+    return {
+      pending: this.pending.length,
+      running: this.running,
+      dead_letters: this.dead.length,
+    };
   }
   private pushDead(job: Job, error: string): void {
     this.dead.push({ job, error });
@@ -132,7 +144,7 @@ export class InProcessQueue implements JobQueue {
           }
         }, delay + 1).unref?.();
       } else {
-        console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
+        console.error(`[queue] job ${job.type} dead-lettered:`, redactLogString(e instanceof Error ? e.message : String(e)));
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
       }
     }
@@ -407,7 +419,7 @@ export class RedisQueue implements JobQueue {
           return false;
         }
       } else {
-        console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
+        console.error(`[queue] job ${job.type} dead-lettered:`, redactLogString(e instanceof Error ? e.message : String(e)));
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
         try {
           await this.pushDlq(JSON.stringify(job));
@@ -437,6 +449,16 @@ export class RedisQueue implements JobQueue {
     }
   }
   deadLetters() { return [...this.dead]; }
+  /** Counts only (LLEN pending + :dlq, local inflight). A Redis
+   *  error yields null (unmeasured), never a fake zero. */
+  async metricsSnapshot() {
+    const [pending, dlq] = await Promise.all([
+      this.producer.command('LLEN', this.listKey).catch(() => null),
+      this.producer.command('LLEN', `${this.listKey}:dlq`).catch(() => null),
+    ]);
+    const num = (v: unknown) => (typeof v === 'number' && v >= 0 ? v : null);
+    return { pending: num(pending), running: this.inflight, dead_letters: num(dlq) };
+  }
   close(): void {
     this.stopped = true;
     if (this.sweepTimer) clearInterval(this.sweepTimer);

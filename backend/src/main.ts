@@ -26,7 +26,9 @@ import {
   globalRateLimitMiddleware, resolveGlobalRateLimits,
 } from './rate-limit-window';
 import { securityHeadersMiddleware } from './security-headers';
-import { observabilityMiddleware } from './observability';
+import { observabilityMiddleware, registerGaugeProvider, redactLogString } from './observability';
+import { RealtimeService } from './push/push.module';
+import { sharedQueue } from './scale/queue';
 import { resolveTrustProxy } from './trust-proxy';
 import { resolveScaleConfig } from './scale/scale-config';
 import { rateLimitStoreFromEnv, distributedGlobalRateLimitMiddleware } from './scale/rate-limit-store';
@@ -506,13 +508,13 @@ async function bootstrap() {
   // silently (or leave a half-dead event loop); log it with its stack so
   // Railway logs show the cause instead of a bare restart.
   process.on('unhandledRejection', (reason) => {
-    console.error('[unhandledRejection]', reason instanceof Error ? (reason.stack ?? reason.message) : reason);
+    console.error('[unhandledRejection]', redactLogString(reason instanceof Error ? (reason.stack ?? reason.message) : String(reason), 4000));
   });
   process.on('uncaughtException', (err) => {
     // Audit-arch: after an uncaught exception the process state is
     // undefined (Node docs) — log and exit so the platform restarts
     // a clean instance instead of serving from a half-dead one.
-    console.error('[uncaughtException]', err?.stack ?? err);
+    console.error('[uncaughtException]', redactLogString(err?.stack ?? String(err), 4000));
     process.exit(1);
   });
   const port = Number(process.env.PORT ?? 3000);
@@ -840,6 +842,45 @@ async function bootstrap() {
   // A fatal seed/RLS throw above exits the process, which frees the
   // session lock with it; the platform restart retries as leader.
   await bootGate.release();
+  // Phase6 Team D gauge providers for the gated /metrics endpoint
+  // (OFF by default — registration alone exposes nothing). Counts
+  // only, no ids/PII; each provider is defensive and collectGauges
+  // time-boxes them, so a scrape can never break serving.
+  try {
+    const ds = app.get(DataSource);
+    registerGaugeProvider('db_pool', () => {
+      const pool: any = (ds.driver as any)?.master;
+      if (!pool) return { total: null, idle: null, waiting: null, max: null };
+      const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+      return {
+        total: num(pool.totalCount), idle: num(pool.idleCount),
+        waiting: num(pool.waitingCount), max: num(pool.options?.max),
+      };
+    });
+    const realtime = app.get(RealtimeService);
+    registerGaugeProvider('sse', () => {
+      const c = realtime.capacitySnapshot();
+      return {
+        active_connections: c.activeConnections,
+        max_connections: c.maxConnections,
+        connected_users: c.connectedUsers,
+        shed_total: c.shedTotal,
+        evicted_total: c.evictedTotal,
+        peak_connections: c.peakConnections,
+      };
+    });
+    registerGaugeProvider('queue', async () => {
+      const q = sharedQueue();
+      if (!q?.metricsSnapshot) {
+        return { enabled: 0, pending: null, running: null, dead_letters: null };
+      }
+      return { enabled: 1, ...(await q.metricsSnapshot()) };
+    });
+    const backupGauges = app.get(BackupService);
+    registerGaugeProvider('backup', () => backupGauges.metricsSnapshot());
+  } catch (e) {
+    console.error('[observability] gauge registration failed:', (e as Error).message);
+  }
   const server = await app.listen(port);
   // Audit-api-edge (LOW): explicit server timeouts instead of
   // Node defaults (slow-loris header trickle). requestTimeout

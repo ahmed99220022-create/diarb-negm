@@ -1020,6 +1020,37 @@ export class BackupService {
   }
 
   // ---------- فحص الجدولة الليلي (كل دقيقة من مؤقّت التطبيق) ----------
+  /** Phase6 Team D metrics seam: read-only, counts/ages only.
+   *  Unlike list() it never asserts enabled, reaps, or mutates —
+   *  a metrics scrape must not change backup state. Disabled or
+   *  schema-missing = nulls (unmeasured), never a fake zero age. */
+  async metricsSnapshot(): Promise<{
+    enabled: number; last_ready_age_seconds: number | null;
+    failed_last_24h: number | null; running: number | null;
+  }> {
+    if (!this.enabled()) {
+      return { enabled: 0, last_ready_age_seconds: null, failed_last_24h: null, running: null };
+    }
+    try {
+      const rows = await this.ds.query(
+        `SELECT
+           EXTRACT(EPOCH FROM (now() - max("finishedAt") FILTER (WHERE status = 'ready'))) AS age,
+           count(*) FILTER (WHERE status = 'failed' AND "createdAt" > now() - interval '24 hours') AS failed,
+           count(*) FILTER (WHERE status = 'running') AS running
+         FROM platform_backups`);
+      const r = rows[0] ?? {};
+      const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+      return {
+        enabled: 1,
+        last_ready_age_seconds: num(r.age),
+        failed_last_24h: num(r.failed),
+        running: num(r.running),
+      };
+    } catch {
+      return { enabled: 1, last_ready_age_seconds: null, failed_last_24h: null, running: null };
+    }
+  }
+
   async nightlyTick(now = new Date()): Promise<string> {
     if (!this.enabled()) return 'disabled';
     const cfg = parseBackupAutomationConfig(process.env);

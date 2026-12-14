@@ -21,6 +21,7 @@
 import {
   ExceptionFilter, Catch, ArgumentsHost, HttpException,
 } from '@nestjs/common';
+import { logSafePath, redactLogString } from './observability';
 
 const ARABIC = /[؀-ۿ]/;
 const LATIN = /[A-Za-z]/;
@@ -193,11 +194,18 @@ export class LoggingExceptionFilter implements ExceptionFilter {
         '[http-500]',
         JSON.stringify({
           requestId: req.requestId ?? null,
+          ...(req.traceContext ? { traceId: req.traceContext.traceId } : {}),
           method: req.method,
-          path: String(req.path ?? req.url ?? '').split('?')[0],
+          path: logSafePath(req.path ?? req.url ?? ''),
           status,
         }),
-        exception instanceof Error ? (exception.stack ?? exception.message) : exception,
+        // Phase6 Team D: stacks/messages routinely embed connection
+        // strings, bearer tokens and user emails/phones — redact
+        // before the log sink (was logged raw).
+        redactLogString(
+          exception instanceof Error ? (exception.stack ?? exception.message) : String(exception),
+          4000,
+        ),
       );
     }
     if (poolTimeout) res.setHeader?.('Retry-After', '2');

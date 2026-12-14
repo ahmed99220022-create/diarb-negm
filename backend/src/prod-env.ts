@@ -229,6 +229,15 @@ export function assertProductionConfig(env: ProdEnv = process.env): void {
     }
   }
 
+  // Observability (Phase6 Team D): /metrics is OFF by default and
+  // fail-closed at the route; an operator who enables it in
+  // production must also set a strong scrape token, otherwise the
+  // endpoint silently stays 404 while dashboards look 'configured'.
+  if (['true', '1', 'yes', 'on'].includes(norm(env.OBSERVABILITY_METRICS_ENABLED))
+    && (env.OBSERVABILITY_METRICS_TOKEN ?? '').trim().length < 32) {
+    problems.push('OBSERVABILITY_METRICS_ENABLED=true requires OBSERVABILITY_METRICS_TOKEN of at least 32 characters in production');
+  }
+
   if (problems.length) {
     throw new Error(
       'Refusing to boot in production with missing/unsafe config:\n - ' +

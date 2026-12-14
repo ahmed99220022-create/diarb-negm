@@ -27,10 +27,10 @@ describe('api-governance: route inventory', () => {
     summary: Record<string, unknown>; routes: Route[];
   };
 
-  it('pins the total surface (499 routes; auth continuous sessions + offline POST /auth/logout-pending)', () => {
-    expect(inv.summary.total).toBe(499);
+  it('pins the total surface (500 routes; + Phase6 Team D gated GET /metrics, 404 unless flag+token)', () => {
+    expect(inv.summary.total).toBe(500);
     expect(inv.summary.byMethod).toEqual({
-      POST: 197, GET: 192, PATCH: 57, DELETE: 52, PUT: 1,
+      POST: 197, GET: 193, PATCH: 57, DELETE: 52, PUT: 1,
     });
     expect(inv.summary.controllers).toBe(62);
     expect(inv.summary.duplicates).toEqual([]);
@@ -38,7 +38,7 @@ describe('api-governance: route inventory', () => {
   });
 
   it('auth classification: no permissions-only or custom-guard surprises', () => {
-    expect(inv.summary.byAuth).toEqual({ required: 446, public: 39, optional: 14 });
+    expect(inv.summary.byAuth).toEqual({ required: 446, public: 40, optional: 14 });
     expect(inv.summary.withPermissions).toBe(333);
   });
 
@@ -55,6 +55,9 @@ describe('api-governance: route inventory', () => {
     // webhook are public at the guard layer and gate inside the service
     // (env flag / signed path / verify token) — allowlisted as-is; any
     // change to that gating must update this list deliberately.
+    // GET /metrics (Phase6 Team D) is public at the guard layer and
+    // gates inside the handler: 404 unless OBSERVABILITY_METRICS_ENABLED
+    // is on AND a >=32-char metrics token header matches.
     expect(list('public')).toEqual([
       'GET /', 'POST /ads/:id/click', 'POST /ads/:id/impression',
       'GET /ads/areas', 'GET /ads/packages', 'GET /ads/types',
@@ -65,7 +68,7 @@ describe('api-governance: route inventory', () => {
       'POST /auth/resend-phone-code', 'POST /auth/verify-email',
       'POST /auth/verify-phone', 'GET /banners', 'GET /categories',
       'GET /coupons', 'GET /delivery-fees', 'GET /delivery-fees/matrix',
-      'GET /drugs', 'GET /health', 'GET /health/ready', 'GET /jobs',
+      'GET /drugs', 'GET /health', 'GET /health/ready', 'GET /jobs', 'GET /metrics',
       'GET /jobs/:id', 'GET /news', 'GET /products/compare',
       'GET /public-settings', 'GET /push/vapid-public-key', 'GET /reviews',
       'GET /uploads/private/:kind/:userId/:file',
@@ -96,7 +99,7 @@ describe('api-governance: route inventory', () => {
     expect(oa.openapi).toBe('3.1.0');
     const ops = Object.values(oa.paths as Record<string, object>)
       .reduce((n, p) => n + Object.keys(p).length, 0);
-    expect(ops).toBe(499);
+    expect(ops).toBe(500);
     expect(oa.paths['/orders'].post.security).toEqual([{ bearerAuth: [] }]);
     expect(oa.paths['/health'].get.security).toBeUndefined();
     expect(oa.components.schemas.Error.required).toContain('message');
