@@ -99,8 +99,21 @@ export function isSafePublicImageUrl(v: unknown): boolean {
  *  never private-bucket objects. */
 export function sensitivePhotoOwnerId(v: unknown): string | null {
   if (typeof v !== 'string') return null;
-  const m = v.match(/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt)\/([^/\s"'<>?#]+)\//);
-  return m ? m[1] : null;
+  // Phase3 Team B: `document/` was missing here while the signer
+  // (SENSITIVE_URL_RE) and downloadPrivate both treat it as
+  // sensitive — a planter could store a victim's verification-doc
+  // URL in his own receipt/proof field and read it back signed.
+  // Empty/dot owner segments (receipt//<victim>/…, receipt/./…)
+  // and percent-encoded owners fail closed via a sentinel that
+  // never equals a real user id.
+  const m = v.match(/\/storage\/v1\/object\/(?:public\/)?(?:photos-private|photos)\/(?:rx|receipt|document)\/([^/\s"'<>?#]*)\//);
+  if (!m) return null;
+  let owner = m[1];
+  try { owner = decodeURIComponent(owner); } catch { return '__invalid__'; }
+  if (!owner || owner === '.' || owner === '..' || /[/\\%]/.test(owner)) {
+    return '__invalid__';
+  }
+  return owner;
 }
 export function isOwnSensitivePhotoUrl(v: unknown, userId: string): boolean {
   const owner = sensitivePhotoOwnerId(v);
