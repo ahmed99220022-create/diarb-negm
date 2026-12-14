@@ -220,6 +220,13 @@ export function rewriteSensitivePhotoUrls(
     if (!value.includes('/storage/v1/object/')) return value;
     return value.replace(SENSITIVE_URL_RE, (_m, bucket: string, path: string) => {
       if (!authenticated) return '';
+      // Phase3 Team B: only canonical app-issued paths are ever
+      // signed (`<kind>/<uploaderId>/<uuid>.<ext>`). Encoded,
+      // double-slash, dot-segment or nested forms a storage layer
+      // might normalize onto another user's object are stripped,
+      // never signed — even inside a sensitive field.
+      if (!/^(?:rx|receipt|document)\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path)
+        || path.split('/').some((seg) => seg === '.' || seg === '..')) return '';
       const ownerId = path.split('/')[1];
       const inSensitiveField = !!scope.fieldKey && SENSITIVE_PHOTO_FIELDS.has(scope.fieldKey);
       const ownPhoto = !!scope.userId && ownerId === scope.userId;
@@ -944,7 +951,10 @@ export class UploadsService {
       throw new NotFoundException('الصورة غير موجودة');
     }
     const kind = path.split('/')[0];
-    if (!isSensitivePhotoKind(kind) || path.includes('..')) {
+    // Phase3 Team B: canonical segments only — no encoded, empty,
+    // dot or backslash segments the storage layer could normalize.
+    if (!isSensitivePhotoKind(kind)
+      || !/^(?:rx|receipt|document)\/[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(path)) {
       throw new NotFoundException('الصورة غير موجودة');
     }
     const cfg = this.requireConfigured();
