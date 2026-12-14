@@ -80,3 +80,52 @@ storm ≥99% resumed ≤2 min with no API cascade; zero correctness
 violations (double-booking, negative stock/wallet, duplicate
 payment effect); soak RSS growth ≈ 0 after warm-up; cost per
 1k concurrent measured and in budget.
+
+## Failure injection (local, Phase5/6 Team E)
+
+`load/failure.mjs` — zero-dependency, **loopback-only** (refuses any
+non-loopback `BASE_URL`, exit 2; DB stop/lock/worker-kill must never
+point at staging/prod). Own synthetic PG + API only. Phases, each
+with predefined gates printed in the JSON output: baseline mixed
+load (p50/p95/p99/max, errors, API CPU ticks + RSS peak, DB conns/
+active/size) → SSE shed at a small boot cap (exact cap held, excess
+503 + jittered `Retry-After` 15–30 s, slot frees on close) → queue
+backlog against compiled `InProcessQueue` (shed at `maxPending`,
+idempotency dedupe, drain, poison job dead-letters; queue is OFF by
+default in the API — this proves the bounded primitive, not a
+deployed worker fleet) → DB slow (4 s `ACCESS EXCLUSIVE` lock on
+`users`: liveness stays fast, authed requests bounded, recovery
+clean) → backup under load (`pg_dump -Fc` + `pg_restore --list`,
+plus platform backup create when locally enabled with
+`BACKUP_APP_COMMIT` set — it fail-closes on unknown commit) →
+DB down (`pg_ctl -m immediate stop`: `/health` 200, `/health/ready`
+503, authed 503 not 500, recovery ≤30 s **without** API restart) →
+worker crash (`kill -9` API mid-load: in-flight failures bounded,
+no hangs, restart ready ≤60 s, pre-crash token still valid —
+sessions are DB-backed). Session cap/idle env stay **unset** for
+the whole run. See the header of `load/failure.mjs` for exact env.
+
+## Staged execution design (1k–100k executable, 250k–1M planned)
+
+Per stage, in order, stop at first failed gate (do not advance):
+1. **Preflight**: staging shaped like prod (LB/TLS/PgBouncer/Redis/
+   replicas/CDN), data volume ≥ stage model, synthetic accounts
+   only, generators on separate machines/IPs, quotas confirmed,
+   dashboards + abort thresholds armed, rollback = shed + drain.
+2. **Smoke**: `load/smoke.mjs` + `k6 run load/k6/smoke.js`.
+3. **Ramp/hold**: `STAGE=<n> k6 run load/k6/main.js` (API arrival
+   rate + SSE hold per the model table), then 2–4 h soak at stage
+   peak (RSS slope gate), then 5× spike in 5 min.
+4. **Failure matrix at 70% of stage peak** (staging equivalents of
+   the local phases above): kill one API replica (reconnect storm
+   ≥99% resumed ≤2 min), kill queue worker (at-least-once, DLQ,
+   lag <30 s), Redis loss, DB replica loss + primary failover
+   drill, slow-query/lock injection, backup + restore-to-scratch
+   during load, rolling deploy. Each: error budget, p95/p99,
+   saturation ≤70% per tier, zero correctness violations.
+5. **Exit**: all README gates pass twice consecutively; record
+   cost per 1k concurrent; only then is the stage "proven".
+
+250k/500k/1M remain **planned only** (fleet/quota/cost/legal plan
+above) — no extrapolation from 100k for DB contention, hot rows or
+fan-out, and no capacity claim at any stage from localhost numbers.
