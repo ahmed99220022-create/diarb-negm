@@ -15,6 +15,7 @@
 //    كل 15 دقيقة في SubscriptionSchedulerService — لا نظام جدولة جديد.
 import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException,
+  ConflictException,
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import { RealtimeService } from '../push/push.module';
@@ -22,7 +23,7 @@ import { Optional } from '@nestjs/common';
 import { ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR, isActivityFrozen } from '../commission-freeze';
 import { InjectRepository } from '@nestjs/typeorm';
 import { arabicDiagnosticError } from '../http-exception-filter';
-import { Repository } from 'typeorm';
+import { Repository, Not, IsNull } from 'typeorm';
 import { IsString, IsOptional, IsInt, IsArray, IsIn, Min, Max, MaxLength, ValidateNested, ArrayMaxSize } from 'class-validator';
 import { Type } from 'class-transformer';
 import {
@@ -214,12 +215,19 @@ export class RecurringService {
     if (!s) throw new NotFoundException('الطلب المتكرر غير موجود');
     if (user.role !== 'admin' && s.userId !== user.id) throw new ForbiddenException('الطلب المتكرر ده مش بتاعك');
     if (s.status === 'cancelled') return presentSubscription(s, null, 0);
+    // Phase4 workflow2: conditional claim — a plain save raced a
+    // concurrent confirmDraft (its save resurrected the cancelled
+    // draft to 'confirmed' after an order was created from a
+    // cancelled subscription) and a double-cancel re-notified.
+    const claimed = await this.subs.update(
+      { id: s.id, status: Not('cancelled' as const) }, { status: 'cancelled' });
+    if (!claimed.affected) return presentSubscription(s, null, 0);
     s.status = 'cancelled';
-    await this.subs.save(s);
     const pending = await this.drafts.find({ where: { recurringOrderId: s.id, status: 'pending' } });
     for (const d of pending) {
-      d.status = 'cancelled';
-      await this.drafts.save(d);
+      // Only a still-pending draft cancels; one claimed by a
+      // concurrent confirm (status 'confirmed') is that confirm's.
+      await this.drafts.update({ id: d.id, status: 'pending' }, { status: 'cancelled' });
     }
     const vendor = await this.vendors.findOne({ where: { id: s.vendorId } });
     return presentSubscription(s, vendor?.nameAr ?? null, 0);
@@ -247,19 +255,42 @@ export class RecurringService {
     if (!(PAYMENT_METHODS as string[]).includes(method)) {
       throw new BadRequestException('طريقة الدفع غير مدعومة');
     }
-    // createOrder يعيد التحقق من كل شيء حيًا (التاجر معتمد، المخزون،
-    // الأسعار، المقاس) ويعيد التسعير — لقطة المسودة للعرض فقط. أي
-    // فشل هنا يترك المسودة معلقة حتى تنتهي مهلتها، فلا طلب ناقص.
-    const order = await this.commerce.createOrder(user, {
-      vendorId: d.vendorId,
-      items: d.items.map((it) => ({ productId: it.productId, quantity: it.quantity, size: it.size ?? undefined })),
-      addressId: sub.addressId ?? undefined,
-      deliveryType: sub.deliveryType as 'delivery' | 'pickup',
-      paymentMethod: method as PaymentMethod,
-    });
+    // Phase4 workflow2 (HIGH): claim the draft atomically BEFORE
+    // createOrder. The old check-then-create-then-save let a
+    // double-tap / offline replay create TWO orders from one draft,
+    // and a concurrent cancel was overwritten back to 'confirmed'.
+    // The deterministic idempotencyKey is the second line: even a
+    // crash between order-create and the link update replays to the
+    // same order, never a second one. On createOrder failure the
+    // claim reverts (only while still unlinked) so the draft stays
+    // confirmable until expiry, as before.
+    const claim = await this.drafts.update(
+      { id: d.id, status: 'pending' }, { status: 'confirmed' });
+    if (!claim.affected) {
+      throw new ConflictException('المسودة اتحسمت أصلًا — أكّدت أو أُلغيت');
+    }
+    let order: { id: string };
+    try {
+      // createOrder يعيد التحقق من كل شيء حيًا (التاجر معتمد، المخزون،
+      // الأسعار، المقاس) ويعيد التسعير — لقطة المسودة للعرض فقط.
+      order = await this.commerce.createOrder(user, {
+        vendorId: d.vendorId,
+        items: d.items.map((it) => ({ productId: it.productId, quantity: it.quantity, size: it.size ?? undefined })),
+        addressId: sub.addressId ?? undefined,
+        deliveryType: sub.deliveryType as 'delivery' | 'pickup',
+        paymentMethod: method as PaymentMethod,
+        idempotencyKey: `recurring-draft:${d.id}`,
+      }) as { id: string };
+    } catch (e) {
+      await this.drafts.update(
+        { id: d.id, status: 'confirmed', confirmedOrderId: IsNull() },
+        { status: 'pending' }).catch(() => undefined);
+      throw e;
+    }
     d.status = 'confirmed';
-    d.confirmedOrderId = (order as { id: string }).id;
-    await this.drafts.save(d);
+    d.confirmedOrderId = order.id;
+    await this.drafts.update(
+      { id: d.id, status: 'confirmed' }, { confirmedOrderId: order.id });
     const vendor = await this.vendors.findOne({ where: { id: d.vendorId } });
     return { draft: presentDraft(d, vendor?.nameAr ?? null), order };
   }

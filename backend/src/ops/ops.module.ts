@@ -904,10 +904,22 @@ export class OpsService {
     if (!TICKET_TRANSITIONS[t.status].includes(status)) {
       throw new BadRequestException(`ماينفعش تنقل التذكرة من «${t.status}» لـ«${status}»`);
     }
+    // Phase4 workflow2: conditional claim from the read status —
+    // plain save let concurrent resolved-vs-closed both pass the
+    // transition map, last writer won, and the creator got both
+    // contradictory notifications.
+    const from = t.status;
+    const claim = await this.tickets.update(
+      { id: t.id, status: from },
+      { status,
+        ...(status === 'resolved' ? { resolvedAt: new Date() } : {}),
+        ...(status === 'closed' ? { closedAt: new Date() } : {}) });
+    if (!claim.affected) {
+      throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
+    }
     t.status = status;
     if (status === 'resolved') t.resolvedAt = new Date();
     if (status === 'closed') t.closedAt = new Date();
-    await this.tickets.save(t);
     // FINISH-LINE (notifications-audit): resolving/closing a ticket
     // told its creator nothing — he kept waiting for an answer that
     // had already been given (or a closure he never saw).
@@ -929,20 +941,19 @@ export class OpsService {
       const days = (Date.now() - new Date(t.closedAt).getTime()) / 86400000;
       if (days > 7) throw new BadRequestException('التذكرة المقفولة تتفتح تاني خلال 7 أيام من قفلها بس — افتح تذكرة جديدة');
     }
+    // Phase4 workflow2: conditional claim (resolved|closed ->
+    // in_progress) with the stamps nulled in the same write —
+    // plain save raced a concurrent close (resurrected ticket,
+    // both sides notified) and needed a second QB write to null
+    // resolvedAt/closedAt (F32-SUP: save(undefined) is skipped).
+    const claim = await this.tickets.update(
+      { id: t.id, status: t.status },
+      { status: 'in_progress', resolvedAt: null, closedAt: null } as any);
+    if (!claim.affected) {
+      throw new BadRequestException('حالة التذكرة اتغيرت أصلًا — حدّث الصفحة');
+    }
     t.status = 'in_progress';
-    await this.tickets.save(t);
-    // F32-SUP — the old code assigned `undefined` here, which TypeORM
-    // `save` silently skips, so a reopened ticket KEPT its old
-    // resolvedAt/closedAt: the detail showed a close stamp on an open
-    // ticket and the KPIs counted it as resolved with the stale stamp.
-    // Null them explicitly (the `() => 'NULL'` form is the
-    // QueryDeepPartialEntity-accepted way to write SQL NULL).
-    await this.tickets
-      .createQueryBuilder()
-      .update(SupportTicket)
-      .set({ resolvedAt: () => 'NULL', closedAt: () => 'NULL' })
-      .where('id = :id', { id: t.id })
-      .execute();
+    (t as any).resolvedAt = null; (t as any).closedAt = null;
     // Sections audit: reopening told the other side nothing — the
     // assignee/admins never saw the ticket come back, and a staff
     // reopen never reached the creator.

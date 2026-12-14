@@ -116,6 +116,8 @@ describe('sections audit — ticket reopen / ad edit-delete / employee commissio
     svc.hasPerm = async () => false;
     svc.tickets = {
       save: async (x: any) => x,
+      // workflow2: reopen claims via conditional update.
+      update: async () => ({ affected: 1 }),
       createQueryBuilder: () => ({
         update: () => ({ set: () => ({ where: () => ({ execute: async () => undefined }) }) }),
       }),
