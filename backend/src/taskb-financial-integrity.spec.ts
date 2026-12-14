@@ -175,15 +175,20 @@ describe('Task-B commission cash piastre + exact cap', () => {
     expect(recorded).toHaveLength(0);
   });
 
-  it('rejects owed+0.01 after rounding (old +0.009 tolerance stored past cap)', async () => {
+  // Phase4 money supersedes Task-B rounding at this endpoint:
+  // sub-piastre amounts are rejected outright (piastre-exact),
+  // never silently rounded into the ledger/audit.
+  it('rejects owed+0.009 as non-piastre-exact (no tolerance, no rounding past cap)', async () => {
     const { s, recorded } = build(100);
-    await expect(call(s, 100.009)).rejects.toThrow(/أكبر من العمولة المستحقة/);
+    await expect(call(s, 100.009)).rejects.toThrow(/بالقرش/);
     expect(recorded).toHaveLength(0);
   });
 
-  it('records the exact rounded piastre amount at the cap', async () => {
+  it('rejects 99.995 instead of rounding it up to the cap; exact 100 records', async () => {
     const { s, recorded } = build(100);
-    const out = await call(s, 99.995) as { amount: number };
+    await expect(call(s, 99.995)).rejects.toThrow(/بالقرش/);
+    expect(recorded).toHaveLength(0);
+    const out = await call(s, 100) as { amount: number };
     expect(out.amount).toBe(100);
     expect(recorded[0].amount).toBe(100);
   });

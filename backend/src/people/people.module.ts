@@ -58,6 +58,7 @@ import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
 import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
+import { toPiasters, fromPiasters } from '../money';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -6144,11 +6145,18 @@ export class PeopleService {
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
-    // Task-B piastre: raw-body amount bypasses DTO maxDecimalPlaces.
-    // 0.001 used to record a 0.00 ledger row + audit claim; owed+0.009
-    // passed the old tolerance then stored rounded UP past the cap.
-    const amount = Number.isFinite(Number(rawAmount)) ? round2(Number(rawAmount)) : NaN;
-    if (!amount || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
+    // Phase4 money (supersedes Task-B rounding here): raw body, no
+    // DTO — piastre-exact only, same ceiling as every DTO money
+    // field. 0.001 recorded a 0.00 ledger row + audit «payment»;
+    // 10.005 split three ways (ledger rounds to 10.01, audit kept
+    // 10.005, statements round2). Reject, never silently round;
+    // the owed cap below stays exact (no +0.009 tolerance).
+    const amount = Number(rawAmount);
+    if (!Number.isFinite(amount) || amount <= 0
+      || fromPiasters(toPiasters(amount)) !== amount
+      || amount > 99999999.99) {
+      throw new BadRequestException('المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)');
+    }
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
     if (!allowed.includes(method)) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     // R65 — cap the recorded payment at what the vendor actually
