@@ -3196,6 +3196,11 @@ export class PartialOffer {
 @Index(['vendorId'])
 @Index(['refundRequestId'])
 @Index(['orderId'])
+// Phase4 D-3 — covering indexes for the SQL SUM balance reads
+// (walletBalance / remainingForRequest): index-only SUM(amount).
+// Migration twin: migrations/phase4-d3-ledger-sum-indexes.sql.
+@Index('IDX_wallet_ledger_user_vendor_amount', ['userId', 'vendorId', 'amount'])
+@Index('IDX_wallet_ledger_request_amount', ['refundRequestId', 'amount'])
 // Finance audit #12: one refund_credit per refund request, ever.
 @Index('UQ_wallet_ledger_refund_credit', ['refundRequestId'],
   { unique: true, where: `"kind" = 'refund_credit' AND "refundRequestId" IS NOT NULL` })
