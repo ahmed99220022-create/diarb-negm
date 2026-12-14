@@ -38,7 +38,7 @@ import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompat
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -1028,6 +1028,9 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
+    if (c.ownerUserId && await isManagerOf(this.ds, admin.id, c.ownerUserId)) {
+      throw new ForbiddenException('ممنوع تعدّل شركة مديرك — حماية التسلسل');
+    }
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
       if (!name) throw new BadRequestException('اسم الشركة إجباري');
@@ -1096,6 +1099,9 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('شركة التوصيل غير موجودة');
     const c = await this.companies.findOne({ where: { id } });
     if (!c) throw new NotFoundException('شركة التوصيل غير موجودة');
+    if (c.ownerUserId && await isManagerOf(this.ds, admin.id, c.ownerUserId)) {
+      throw new ForbiddenException('ممنوع تمسح شركة مديرك — حماية التسلسل');
+    }
     const mine = await this.couriers.find({ where: { companyId: id } });
     for (const cur of mine) {
       cur.companyId = null; cur.company = null; cur.affiliationSource = null;
@@ -1127,7 +1133,9 @@ export class PeopleService {
     // R1-D302: كشف الشركة لمالك المنصة ولصاحب الشركة المرتبطة
     // نفسه (قراءة بس — ضبط الشروط وتسجيل الدفعات للمالك وحده).
     if (c.ownerUserId !== admin.id) {
-      await this.assertOwner(admin, 'subscriptions.manage');
+      // موظف مقيّد بنطاق نشاط يقرأ كشف شركة نشاطه وحده — لا كشف
+      // أي شركة أخرى بصلاحية subscriptions.manage العامة.
+      await assertOwnerOrGrantedForVendor(this.ds, admin, c.vendorId ?? null, ['subscriptions.manage']);
     }
     if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
       throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا بصيغة YYYY-MM-DD');
@@ -1967,6 +1975,11 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
+    // حماية التسلسل: موظف ممنوح couriers.approve لا يوقف/يرفض
+    // حساب توصيل مديره (نفس قاعدة حذف حساب المدير).
+    if (await isManagerOf(this.ds, adminId, c.userId)) {
+      throw new ForbiddenException('ممنوع تتصرف في حساب توصيل مديرك — حماية التسلسل');
+    }
     // Fix round 18 (B-03): the transition matters, not just the target.
     // An unsuspend (suspended -> approved) is a RESUMPTION, not a new
     // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
@@ -2076,6 +2089,9 @@ export class PeopleService {
     if (!c) throw new NotFoundException('المندوب غير موجود');
     // R64 (D0) — الحساب المرتبط محمي؟ (حساب أحمد 01000000004
     // مسؤول توصيل — لا يُحذف سجله أبدًا).
+    if (await isManagerOf(this.ds, admin.id, c.userId)) {
+      throw new ForbiddenException('ممنوع تمسح حساب توصيل مديرك — حماية التسلسل');
+    }
     const linkedUser = await this.users.findOne({ where: { id: c.userId } });
     if (linkedUser && isProtectedUser(linkedUser, admin.id)) {
       throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
@@ -4420,7 +4436,7 @@ export class PeopleService {
    *  alert flipped to «جميع أصحاب الأنشطة مسددون» while subscribers
    *  still showed unpaid, because it read a different source (local
    *  tier data / a totals field that ignored term-less vendors). */
-  async duesSummary() {
+  async duesSummary(scopeVendorId?: string | null) {
     // Round 32 (U1): probe-first heals — see runSubscriptionHealsIfNeeded.
     // The old code ran the full heal chain (~13 sequential round trips)
     // on EVERY dues read, which cost ~15 s live per read and ~15-30 s
@@ -4430,7 +4446,9 @@ export class PeopleService {
     // runDueSubscriptionSweep): reminders + auto-suspension, throttled
     // to one full sweep per hour per process, best-effort.
     this.kickDueSubscriptionSweep();
-    const vendors = await this.vendors.find({ order: { createdAt: 'ASC' } });
+    const vendors = scopeVendorId
+      ? await this.vendors.find({ where: { id: scopeVendorId } })
+      : await this.vendors.find({ order: { createdAt: 'ASC' } });
     // Fix round 6, I8 — batched (was ~5 queries per vendor).
     const allRows = await this.subscriptionSummariesBatch(vendors, null, null);
     // R35 (B-D6/D-15): the dues money math covers subscribers only —
@@ -7751,6 +7769,10 @@ export class PeopleService {
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
+    const _sv = await this.vendors.findOne({ where: { id: vendorId } });
+    if (_sv && await isManagerOf(this.ds, admin.id, _sv.ownerId)) {
+      throw new ForbiddenException('ممنوع توقف نشاط مديرك — حماية التسلسل');
+    }
     return this.suspendVendorInternal(vendorId, 'manual', admin.id);
   }
   /** R45 (owner-options G3-1) — CANCEL / TERMINATE a subscription.

@@ -5,8 +5,9 @@
 // device never reached the owner, and owner actions (ban / disable /
 // dismiss) never touched the server. Now:
 //   POST /reports            any signed-in user (kind 'ad' | 'content')
-//   GET  /reports            owner (admin.reports), ?status=new|actioned|dismissed
-//   POST /reports/:id/action owner (admin.reports): ban | disable | dismiss
+//   GET  /reports            user_reports.view (NOT admin.reports:
+//                            financial-report readers must not moderate)
+//   POST /reports/:id/action user_reports.manage: ban | disable | dismiss
 // Effects are server-side: 'ban' sets the ad 'banned' (and, with
 // banOwner, all of the advertiser's other ads); 'disable' suspends
 // the vendor (same as PATCH /vendors/:id/active {active:false});
@@ -14,7 +15,7 @@
 // and the owner is notified when a report is filed.
 import {
   Module, Injectable, Controller, Get, Post, Param, Body, Query,
-  UseGuards, NotFoundException, BadRequestException, ConflictException,
+  UseGuards, NotFoundException, BadRequestException, ConflictException, ForbiddenException,
   ValidationPipe, HttpException,
 } from '@nestjs/common';
 import { prepareNotification, reportActionAr } from '../notification-copy';
@@ -27,7 +28,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions } from '../rbac';
+import { PermissionsGuard, RequirePermissions, isManagerOf } from '../rbac';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { FixedWindowLimiter } from '../rate-limit-window';
 
@@ -177,6 +178,23 @@ export class ReportsService {
     if (r.status !== 'new') throw new ConflictException('البلاغ ده اتحسم أصلًا');
     const note = (dto.note ?? '').trim() || undefined;
     let affected: Record<string, unknown> = {};
+    // حماية التسلسل/تضارب المصالح: حامل user_reports.manage لا
+    // يحسم بلاغًا على نشاطه هو ولا على نشاط مديره (صاحب النشاط
+    // الذي هو عضو فريقه / سلسلة مديريه) — الحظر/التعطيل سلطة
+    // على صاحب النشاط نفسه.
+    if (dto.action !== 'dismiss') {
+      const targetVendorId = r.kind === 'content'
+        ? r.targetId
+        : (await this.ads.findOne({ where: { id: r.targetId } }))?.vendorId;
+      const targetVendor = targetVendorId
+        ? await this.vendors.findOne({ where: { id: targetVendorId } }) : null;
+      if (targetVendor && targetVendor.ownerId === user.id) {
+        throw new ForbiddenException('ماينفعش تحسم بلاغًا على نشاطك أنت');
+      }
+      if (targetVendor && await isManagerOf(this.ds, user.id, targetVendor.ownerId)) {
+        throw new ForbiddenException('ممنوع تحسم بلاغًا على نشاط مديرك — حماية التسلسل');
+      }
+    }
     if (dto.action === 'dismiss') {
       r.status = 'dismissed'; r.actionTaken = 'dismiss';
     } else if (dto.action === 'ban') {
@@ -256,11 +274,11 @@ export class ReportsController {
   @Post() create(@CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: CreateReportDto) {
     return this.svc.createReport(u, dto);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('admin.reports')
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('user_reports.view')
   @Get() list(@Query('status') status?: string) {
     return this.svc.listReports(status);
   }
-  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('admin.reports')
+  @UseGuards(JwtAuthGuard, PermissionsGuard) @RequirePermissions('user_reports.manage')
   @Post(':id/action') action(@Param('id') id: string, @CurrentUser() u: AuthedUser, @Body(new ValidationPipe({ whitelist: true })) dto: ActionReportDto) {
     return this.svc.actionReport(id, u, dto);
   }

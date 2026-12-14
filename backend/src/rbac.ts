@@ -177,6 +177,10 @@ export const ADMIN_PERMISSIONS = [
   // أو منع المنح). admin.* فلا تصلها فرق التجار أبدًا.
   'admin.backup',
   'company_tasks.delete', 'user_reports.delete',
+  // بلاغات المستخدمين (تدقيق صلاحيات 2026-12-14): عرض/حسم البلاغات
+  // صلاحية مستقلة عن admin.reports المالية — المحاسب لا يحظر إعلانًا
+  // ولا يعطّل نشاطًا لمجرد أنه يقرأ التقارير المالية.
+  'user_reports.view', 'user_reports.manage',
 ];
 
 /** D1 (fix-temppass, 2026-12-08) — is this user an ACTIVE employee?
@@ -445,7 +449,9 @@ export const PLATFORM_ONLY_PERMISSIONS: ReadonlySet<string> = new Set([
   'expenses.manage', 'badges.manage', 'couriers.approve',
   'couriers.manage', 'couriers.delete', 'tickets.manage',
   'tickets.assign', 'tickets.delete', 'tasks.manage',
-  'company_tasks.delete', 'user_reports.delete', 'ops.view',
+  'company_tasks.delete', 'user_reports.delete', 'user_reports.view',
+  'user_reports.manage', 'employee_commissions.manage',
+  'hosting.view', 'hosting.pay', 'ops.view',
   'things.view', 'stale_orders.cancel', 'vendors.approve',
   'vendors.create', 'ads.manage', 'ads.delete',
 ]);
@@ -453,6 +459,20 @@ export function isPlatformOnlyPermission(code: string): boolean {
   return (code.startsWith('admin.') && code !== 'admin.reports')
     || PLATFORM_ONLY_PERMISSIONS.has(code);
 }
+
+/** أكواد يجوز للموظف المقيّد بنطاق نشاط استعمالها على نشاطه وحده،
+ *  لكن مساراتها بلا هدف نشاط قابل للحلّ هي أسطح منصة كاملة
+ *  (قوائم المشتركين/الدفتر/المستحقات، خطط/شرائح الاشتراك، حذف
+ *  سجلات بلا نشاط…). الحارس كان يمرّرها لأن assertScopeConfines
+ *  لا يجد vendorId فيعود بالسماح — فموظف مقيّد يحمل
+ *  subscriptions.manage كان يقرأ دفتر المنصة كله. القاعدة: كود
+ *  من هذه بلا هدف نشاط = 403 للمقيّد؛ والهدف داخل نطاقه يمرّ. */
+export const SCOPED_NO_TARGET_PLATFORM_PERMISSIONS: ReadonlySet<string> = new Set([
+  'subscriptions.manage', 'subscriptions.delete', 'vendors.manage',
+  'refunds.execute', 'refunds.delete', 'orders.delete',
+  'bookings.delete', 'receipts.delete', 'reviews.delete',
+  'settlements.delete', 'deliveries.delete', 'service_requests.delete',
+]);
 
 export const TEAM_GRANTABLE_PERMISSIONS: ReadonlySet<string> = new Set(
   [...(BASE_ROLE_PERMISSIONS.vendor ?? []), ...(BASE_ROLE_PERMISSIONS.courier ?? [])]
@@ -717,12 +737,13 @@ export class PermissionsGuard implements CanActivate {
       if (required.some((p) => isPlatformOnlyPermission(p))) {
         throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — الإجراء ده شغل إدارة منصة');
       }
-      await this.assertScopeConfines(req, user.id, scopeVendorId);
+      await this.assertScopeConfines(req, user.id, scopeVendorId, required);
     }
     return true;
   }
 
-  private async assertScopeConfines(req: any, userId: string, scopeVendorId: string): Promise<void> {
+  private async assertScopeConfines(req: any, userId: string, scopeVendorId: string, required: string[] = []): Promise<void> {
+    const strictNoTarget = required.some((p) => SCOPED_NO_TARGET_PLATFORM_PERMISSIONS.has(p));
     const params = (req?.params ?? {}) as Record<string, unknown>;
     const query = (req?.query ?? {}) as Record<string, unknown>;
     const deny = () => {
@@ -743,7 +764,7 @@ export class PermissionsGuard implements CanActivate {
       if (vendor) { vendorId = vendor.id; selfRow = vendor.ownerId === userId; }
       if (!vendorId) {
         const order = await find(Order, { vendorId: true, userId: true });
-        if (order) { vendorId = order.vendorId ?? null; selfRow = order.userId === userId; if (!vendorId) return; }
+        if (order) { vendorId = order.vendorId ?? null; selfRow = order.userId === userId; if (!vendorId) { if (strictNoTarget) deny(); return; } }
       }
       if (!vendorId) {
         const booking = await find(Booking, { vendorId: true, resourceId: true, userId: true });
@@ -755,7 +776,7 @@ export class PermissionsGuard implements CanActivate {
               .findOne({ where: { id: booking.resourceId }, select: { vendorId: true } }).catch(() => null);
             vendorId = res?.vendorId ?? null;
           }
-          if (!vendorId) return;
+          if (!vendorId) { if (strictNoTarget) deny(); return; }
         }
       }
       if (!vendorId) {
@@ -779,7 +800,7 @@ export class PermissionsGuard implements CanActivate {
         if (sr) {
           // Broadcast request (no vendor yet): quoting it FOR the
           // scoped vendor is the service's call — never confined here.
-          if (!sr.vendorId) return;
+          if (!sr.vendorId) { if (strictNoTarget) deny(); return; }
           vendorId = sr.vendorId; selfRow = sr.userId === userId;
         }
       }
@@ -799,7 +820,7 @@ export class PermissionsGuard implements CanActivate {
           if (delivery.courierId) {
             const cour = await this.ds.getRepository(Courier)
               .findOne({ where: { id: delivery.courierId }, select: { userId: true } }).catch(() => null);
-            if (cour?.userId === userId) return; // his own courier task
+            if (cour?.userId === userId) { if (strictNoTarget) deny(); return; } // his own courier task
           }
           const anchor = delivery.orderId
             ? await this.ds.getRepository(Order).findOne({ where: { id: delivery.orderId }, select: { vendorId: true } }).catch(() => null)
@@ -816,19 +837,28 @@ export class PermissionsGuard implements CanActivate {
       if (!vendorId) {
         const review = await find(Review, { vendorId: true, userId: true });
         if (review) {
-          if (review.userId === userId) return;
+          if (review.userId === userId) { if (strictNoTarget) deny(); return; }
           if (!review.vendorId) deny();
           vendorId = review.vendorId;
         }
       }
     }
-    if (!vendorId || vendorId === scopeVendorId || selfRow) return;
+    if (vendorId === scopeVendorId) return;
+    if (!vendorId) {
+      // كود منصة بلا هدف نشاط قابل للحلّ = سطح منصة كامل.
+      if (strictNoTarget) deny();
+      return;
+    }
+    // قدرات مكتسبة لا يحبسها النطاق: نشاطه هو أو عضوية فريق نشطة
+    // عند الهدف. صف العميل نفسه لا يكفي لكود صارم (حذف طلبك أنت
+    // بـ orders.delete شغل مالك لا موظف مقيّد).
     const target = await this.ds.getRepository(Vendor)
       .findOne({ where: { id: vendorId }, select: { id: true, ownerId: true } }).catch(() => null);
     if (target?.ownerId === userId) return;
     const team = await this.ds.getRepository(VendorTeamMember)
       .findOne({ where: { userId, vendorId, status: 'active' } }).catch(() => null);
     if (team) return;
+    if (!strictNoTarget && selfRow) return;
     deny();
   }
 

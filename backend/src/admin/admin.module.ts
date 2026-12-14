@@ -2489,6 +2489,7 @@ export class AdminService {
   private async reportAggregates(f: {
     categoryId: string | null; unresolvable: boolean; vendorIds: string[]; vendorFilterActive?: boolean;
     from: string | null; to: string | null; globalPct: number; pharmCatId: string | null;
+    headlineVendorId?: string | null;
   }): Promise<{
     unfiltered: { total: number; bySection: { cat: string | null; rtype: string | null; n: number }[]; ordersTotal: number; ordersCancelled: number };
     ordersByVendor: { vid: string; cat: string; orders: number; revenue: number; commissions: number; refunds: number }[];
@@ -2528,7 +2529,15 @@ export class AdminService {
     // لأقسام البيع الستة بس (oc.slug في استعلام الطلبات).
     const bookingCommissionSql = `CASE WHEN b.status IN ('confirmed','completed') AND (b."resourceType" = 'rental' OR r."type" = 'rental') AND (${bookingAccruesSql}) AND (CASE WHEN b."paymentMethod" IN ('cash_on_delivery','cash_on_site') THEN b.status = 'completed' ELSE b."paymentMethod" IN ('vodafone_cash','etisalat_cash','orange_cash','instapay','bank_transfer') END) THEN ROUND(GREATEST(0, COALESCE(b."paidAmount", CASE WHEN b."paymentStatus" IN ('paid','refunded') THEN b."totalPrice" ELSE 0 END) - COALESCE(rf.amt, 0)) * (${bookingPctSql}) / 100, 2) ELSE 0 END`;
     const [unfTotal, unfSections, unfOrders] = await Promise.all([
-      this.ds.query(`SELECT COUNT(*)::int AS total FROM bookings WHERE status <> 'cancelled'`) as Promise<{ total: number }[]>,
+      // موظف مقيّد: العناوين «غير المفلترة» تُفلتر بنطاقه وحده،
+      // وإلا سربت عدّادات المنصة كلها رغم فلترة الصفوف.
+      this.ds.query(
+        `SELECT COUNT(*)::int AS total FROM bookings b
+         LEFT JOIN bookable_resources r ON r.id::text = b."resourceId"
+         WHERE b.status <> 'cancelled'
+           AND ($1::text IS NULL OR COALESCE(b."vendorId", r."vendorId") = $1::text)`,
+        [f.headlineVendorId ?? null],
+      ) as Promise<{ total: number }[]>,
       this.ds.query(
         `SELECT COALESCE(r."categoryId", v."categoryId", pv."categoryId") AS cat, r."type" AS rtype, COUNT(*)::int AS n
          FROM bookings b
@@ -2536,11 +2545,16 @@ export class AdminService {
          LEFT JOIN vendors v ON v.id::text = COALESCE(b."vendorId", r."vendorId")
          LEFT JOIN products p ON p.id::text = b."productId"
          LEFT JOIN vendors pv ON pv.id = p."vendorId"
-         WHERE b.status <> 'cancelled' GROUP BY cat, rtype`,
+         WHERE b.status <> 'cancelled'
+           AND ($1::text IS NULL OR COALESCE(b."vendorId", r."vendorId", pv.id::text) = $1::text)
+         GROUP BY cat, rtype`,
+        [f.headlineVendorId ?? null],
       ) as Promise<{ cat: string | null; rtype: string | null; n: number }[]>,
       this.ds.query(
         `SELECT COUNT(*) FILTER (WHERE status <> 'cancelled')::int AS orders_total,
-                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS orders_cancelled FROM orders`,
+                COUNT(*) FILTER (WHERE status = 'cancelled')::int AS orders_cancelled FROM orders
+         WHERE ($1::text IS NULL OR "vendorId" = $1::text)`,
+        [f.headlineVendorId ?? null],
       ) as Promise<{ orders_total: number; orders_cancelled: number }[]>,
     ]);
     // One shared WHERE tail for the filtered aggregates: the creation-day
@@ -2716,7 +2730,33 @@ export class AdminService {
     };
   }
 
-  async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
+  /** عزل التقارير (تدقيق 2026-12-14): موظف مقيّد بنطاق نشاط
+   *  يحمل admin.reports كان يقرأ تقرير المنصة كله بلا فلتر —
+   *  الحارس لا يجد vendorId فيمرّر، والخدمة لا تعرف النطاق.
+   *  النطاق يُفرض هنا: فلتر نشاط آخر 403، وفلتر مالك آخر يطابق
+   *  لا شيء، وبلا فلتر يصبح النطاق هو الفلتر. */
+  private async scopedReportOpts(
+    opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string },
+    caller?: AuthedUser,
+  ) {
+    if (!caller) return opts;
+    const eff = await effectivePermissions(this.ds, caller);
+    const scope = eff.scopeVendorId;
+    if (!scope) return opts;
+    if (opts.vendorId && opts.vendorId !== scope) {
+      throw new ForbiddenException('صلاحياتك مقصورة على نشاطك المسند إليك — النشاط ده بره نطاقك');
+    }
+    if (opts.ownerId) {
+      const v = await this.ds.getRepository(Vendor).findOne({ where: { id: scope } });
+      if (!v || v.ownerId !== opts.ownerId) {
+        return { ...opts, vendorId: '00000000-0000-4000-8000-000000000000', ownerId: undefined, __scopeVendorId: scope };
+      }
+    }
+    return { ...opts, vendorId: scope, ownerId: undefined, __scopeVendorId: scope };
+  }
+
+  async bookingsCounts(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}, caller?: AuthedUser) {
+    opts = await this.scopedReportOpts(opts, caller);
     const ctx = await this.reportFilterContext(opts);
     const { categoryId, categoryUnresolvable, vendors, venById, userById, catName, catSlug, globalPct } = ctx;
     const agg = await this.reportAggregates({
@@ -2724,6 +2764,7 @@ export class AdminService {
       vendorIds: [...ctx.allowedVendorIds], vendorFilterActive: ctx.vendorFilterActive,
       from: opts.from ?? null, to: opts.to ?? null,
       globalPct, pharmCatId: ctx.pharmCatId,
+      headlineVendorId: (opts as any).__scopeVendorId ?? null,
     });
     // Unfiltered headline counts (same as before: no category/vendor/date
     // gating — only the cancelled exclusion).
@@ -2871,7 +2912,8 @@ export class AdminService {
       total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
   }
 
-  async revenueReport(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}) {
+  async revenueReport(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}, caller?: AuthedUser) {
+    opts = await this.scopedReportOpts(opts, caller);
     const ctx = await this.reportFilterContext(opts);
     const { categoryId, categoryUnresolvable, vendors, venById, userById, catName, catSlug, globalPct } = ctx;
     const agg = await this.reportAggregates({
@@ -3056,7 +3098,7 @@ export class AdminService {
       u.role === 'admin' ? eff.permissions : (eff.customRolePermissions ?? []));
     const scope = eff.scopeVendorId ?? null;
     const [users, orders, ordersCancelled, bookings] = await Promise.all([
-      vis.users ? this.users.count() : Promise.resolve(null),
+      vis.users && !scope ? this.users.count() : Promise.resolve(null),
       vis.orders
         ? this.orders.count({ where: scope ? { vendorId: scope } : {} })
         : Promise.resolve(null),
@@ -3078,8 +3120,10 @@ export class AdminService {
    *  PeopleService.duesSummary() the dashboard subscription cards
    *  read, exposed under the admin.reports permission (see the
    *  controller comment). Thin alias — no second implementation. */
-  async duesSummaryViaPeople() {
-    return this.people.duesSummary();
+  async duesSummaryViaPeople(caller?: AuthedUser) {
+    if (!caller) return this.people.duesSummary();
+    const eff = await effectivePermissions(this.ds, caller);
+    return this.people.duesSummary(eff.scopeVendorId ?? null);
   }
 
   /** Fix round 15 (R-16) — resolve a `category` filter value to a category
@@ -3143,10 +3187,10 @@ export class AdminService {
    *  (fields/tables/svc/med/rx, today/week/all) and the filtered-set
    *  revenue/commissions/refunds summary, so the export covers the
    *  whole reports screen, not just the details table. */
-  async bookingsCountsCsv(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}): Promise<string> {
-    const rep = await this.bookingsCounts(opts);
+  async bookingsCountsCsv(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}, caller?: AuthedUser): Promise<string> {
+    const rep = await this.bookingsCounts(opts, caller);
     const today = dayStr(new Date()) ?? '';
-    const todayRep = await this.bookingsCounts({ from: today, to: today });
+    const todayRep = await this.bookingsCounts({ from: today, to: today }, caller);
     const cell = (val: unknown): string => {
       // CSV formula injection guard (see finance/budget-export csvCell).
       let s = val == null ? '' : String(val);
@@ -3402,8 +3446,9 @@ export class AdminController {
     @Query('ownerId') ownerId?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @CurrentUser() u?: AuthedUser,
   ) {
-    return this.svc.bookingsCounts({ category, vendorId, ownerId, from, to });
+    return this.svc.bookingsCounts({ category, vendorId, ownerId, from, to }, u);
   }
   /** Fix round 22 (W3) — count-only dashboard counters. Same
    *  permission as the other report endpoints (admin.reports), so the
@@ -3427,7 +3472,7 @@ export class AdminController {
    *  platform-wide. This alias is gated on admin.reports instead,
    *  which vendors do not hold; it returns the exact same summary. */
   @RequirePermissions('admin.reports') @Get('reports/dues')
-  reportsDues() { return this.svc.duesSummaryViaPeople(); }
+  reportsDues(@CurrentUser() u: AuthedUser) { return this.svc.duesSummaryViaPeople(u); }
   /** Fix round 18 (B-06) — owner revenue (paid orders + bookings).
    *  Same filters and permission as bookings-counts. */
   @RequirePermissions('admin.reports') @Get('reports/revenue') revenue(
@@ -3436,8 +3481,9 @@ export class AdminController {
     @Query('ownerId') ownerId?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @CurrentUser() u?: AuthedUser,
   ) {
-    return this.svc.revenueReport({ category, vendorId, ownerId, from, to });
+    return this.svc.revenueReport({ category, vendorId, ownerId, from, to }, u);
   }
   /** Fix round 15 (R-22) — CSV export from the SAME aggregation as the
    *  on-screen report (see bookingsCountsCsv). Same filters, same
@@ -3451,8 +3497,9 @@ export class AdminController {
     @Query('ownerId') ownerId?: string,
     @Query('from') from?: string,
     @Query('to') to?: string,
+    @CurrentUser() u?: AuthedUser,
   ) {
-    return this.svc.bookingsCountsCsv({ category, vendorId, ownerId, from, to });
+    return this.svc.bookingsCountsCsv({ category, vendorId, ownerId, from, to }, u);
   }
 }
 
