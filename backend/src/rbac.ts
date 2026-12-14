@@ -776,7 +776,18 @@ export class PermissionsGuard implements CanActivate {
       ? params.vendorId : null;
     const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
       ? query.vendorId : null;
-    vendorId = vendorIdParam ?? vendorIdQuery;
+    const bodyVendorId = typeof req?.body?.vendorId === 'string' && UUID_RE.test(req.body.vendorId)
+      ? req.body.vendorId : null;
+    // Phase4 perm/reports: target precedence is params.vendorId >
+    // the :id ROW's vendor > query.vendorId > body.vendorId. The
+    // query/body values are caller-supplied and must NEVER override
+    // the row the route actually acts on — a scoped employee
+    // approved ANOTHER vendor's refund by appending
+    // ?vendorId=<his scope> to POST /refunds/:id/approve (guard
+    // trusted the query, service never re-checked scope). Query/body
+    // only name the target when no :id row resolves one
+    // (payments/vendor?vendorId=, POST /settlements {vendorId}).
+    vendorId = vendorIdParam;
     const id = typeof params.id === 'string' && UUID_RE.test(params.id) ? params.id : null;
     if (!vendorId && id) {
       const find = async (e: any, select: any) =>
@@ -864,8 +875,20 @@ export class PermissionsGuard implements CanActivate {
         }
       }
     }
+    if (!vendorId) vendorId = vendorIdQuery ?? bodyVendorId;
     if (vendorId === scopeVendorId) return;
     if (!vendorId) {
+      // GET /settlements is the one strict-code list whose service
+      // filters to the scope itself (SettlementsService.list) — the
+      // blanket no-target denial made that filter dead code and hid
+      // the scoped vendor's own settlements from its employee.
+      // Every other subscriptions.manage list (subscribers /
+      // payments / dues) is platform-wide in its service and stays
+      // denied here.
+      const reqPath = String(req?.path ?? req?.url ?? req?.originalUrl ?? '')
+        .split('?')[0].replace(/\/+$/, '');
+      if (strictNoTarget && String(req?.method ?? 'GET').toUpperCase() === 'GET'
+        && (reqPath === '/settlements' || reqPath.endsWith('/settlements'))) return;
       // كود منصة بلا هدف نشاط قابل للحلّ = سطح منصة كامل.
       if (strictNoTarget) deny();
       return;
