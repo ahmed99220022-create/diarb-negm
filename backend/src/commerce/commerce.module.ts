@@ -10425,8 +10425,21 @@ export class CommerceService {
     } else {
       throw new ForbiddenException('تغيير حالة طلب المعاينة لصاحب النشاط بس (والعميل يقدر يلغي طلبه)');
     }
+    // Workflows rerun (2026-12-14): plain save(vr) let concurrent
+    // confirm-vs-cancel both pass the transition map on the stale
+    // status — last writer won and both sides got contradictory
+    // notifications. Conditional claim: one winner, Arabic 409
+    // for the loser, no notifications from the loser.
+    const vrStatusBefore = vr.status;
+    const vrClaim = await this.viewingRequests.update(
+      { id: vr.id, status: vrStatusBefore }, { status });
+    if (!vrClaim.affected) {
+      const fresh = await this.viewingRequests.findOne({ where: { id: vr.id } });
+      throw new ConflictException(
+        `تغيّرت حالة طلب المعاينة — حالته دلوقتي «${fresh?.status ?? vrStatusBefore}»، حدّث الصفحة وحاول مرة أخرى`);
+    }
     vr.status = status;
-    const saved = await this.viewingRequests.save(vr);
+    const saved = vr;
     if (status === 'confirmed' || status === 'rejected' || status === 'cancelled') {
       const v = await this.vendors.findOne({ where: { id: vr.vendorId } });
       const _vwTitle = status === 'confirmed' ? 'تم تأكيد طلب المعاينة' : status === 'rejected' ? 'تم الاعتذار عن طلب المعاينة' : 'تم إلغاء طلب المعاينة';
@@ -11502,7 +11515,10 @@ export class CommerceService {
     // R35 (D2) — a free service (price 0) owes nothing: no vendor
     // payment detail can be required for it. الكاش بلا رقم: تفاصيل
     // الدفع تُفحص للطرق الأونلاين بس (نمط createBooking نفسه).
-    const zeroTotalService = Number(product.price) === 0;
+    // Workflows audit (2026-12-14): zero-total must follow the price
+    // actually charged — a chosen quote (>0) on a free catalog
+    // service previously bypassed the vendor payment-detail check.
+    const zeroTotalService = (quotedPrice ?? Number(product.price)) === 0;
     const isCashService = dto.paymentMethod === 'cash_on_delivery';
     const detail = zeroTotalService || isCashService ? null : paymentDetailForMethod(dto.paymentMethod, vendor.paymentDetails, vendor.enabledPaymentMethods);
     if (!zeroTotalService && !isCashService && !detail) throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
@@ -11578,7 +11594,10 @@ export class CommerceService {
     const lessonCap = lessonResForCap ? resourceCapacity(lessonResForCap) : { half: 1, hour: 1 };
     let created: Booking;
     try {
-    created = (isLesson || svcIdemKey)
+    // Workflows rerun (2026-12-14): a chosen quote also rides the
+    // transaction — its claim must commit atomically with the
+    // booking (see below), never as a plain save afterwards.
+    created = (isLesson || svcIdemKey || quote)
       ? await this.ds.transaction(async (tx) => {
           // Serialise concurrent lesson bookings for this vendor+date.
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${dto.date}`]);
@@ -11605,8 +11624,34 @@ export class CommerceService {
                   },
             );
           }
+          // Workflows rerun (2026-12-14): claim the quote and its
+          // request conditionally INSIDE this transaction. Before,
+          // both were plain-saved after the booking landed: two
+          // concurrent chooses (different/no idempotency keys) both
+          // read the quote 'open', both created bookings at the
+          // quoted price, and the request's bookingId was
+          // last-writer-wins; a request cancelled meanwhile was
+          // silently resurrected to 'confirmed' by the full-entity
+          // save. Now exactly one choose commits; the loser rolls
+          // back its booking and gets an Arabic 409.
+          if (quote && quoteRequest) {
+            const qClaim = await tx.update(ServiceRequestQuote,
+              { id: quote.id, status: 'open' }, { status: 'chosen' });
+            if (!qClaim.affected) {
+              throw new ConflictException('عرض السعر ده اتختار أو اتقفل خلاص — حدّث الصفحة وحاول مرة أخرى');
+            }
+            const rClaim = await tx.update(ServiceRequest,
+              { id: quoteRequest.id, status: In(['open', 'accepted', 'assigned']) },
+              { status: 'confirmed' });
+            if (!rClaim.affected) {
+              throw new ConflictException('طلب الخدمة ده اتحسم خلاص — حدّث الصفحة وحاول مرة أخرى');
+            }
+          }
           const b = tx.create(Booking, isLesson ? { ...row, resourceType: 'lesson' } : row);
           await tx.save(b);
+          if (quote && quoteRequest) {
+            await tx.update(ServiceRequest, { id: quoteRequest.id }, { bookingId: b.id });
+          }
           if (svcIdemKey) {
             await tx.save(tx.create(PaymentConfirmation, {
               kind: 'booking_create', orderId: b.id,
@@ -11641,16 +11686,9 @@ export class CommerceService {
     await this.notifyAdmins('booking', 'حجز خدمة جديد', `حجز خدمة جديد من «${titledCustomerNameStandalone(_r16sbcnP.gender, _r16sbcn)}» ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه — النشاط: «${vendor.nameAr}»`, _r16sbData, [vendor.ownerId]);
     // جولة إصلاح تدقيق الأدوار (F24): إنشاء حجز الخدمة حدثٌ للعميل أيضًا.
     await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${created.bookingNumber} — ${product.nameAr} بتاريخ ${created.date} الساعة ${created.startTime} بقيمة ${Number(created.totalPrice)} جنيه`, { bookingId: created.id, merchantName: vendor.nameAr, vendorId: vendor.id });
-    // R35 (D-46): a chosen quote closes the loop — the quote is spent
-    // and the request is confirmed with this booking (the customer no
-    // longer PATCHes it from the client).
-    if (quote && quoteRequest) {
-      quote.status = 'chosen';
-      await this.svcQuotes.save(quote);
-      quoteRequest.status = 'confirmed';
-      quoteRequest.bookingId = created.id;
-      await this.svcRequests.save(quoteRequest);
-    }
+    // R35 (D-46): a chosen quote closes the loop — claimed
+    // atomically inside the booking transaction above (workflows
+    // rerun 2026-12-14); nothing left to save here.
     return {
       ...this.presentBooking(created, null, product),
       unitPrice: quotedPrice ?? Number(product.price),
@@ -14025,6 +14063,15 @@ export class CommerceService {
       await this.notify(ownerId, 'delivery', 'تم تغيير مسؤول التوصيل',
         `غيّرت الإدارة مسؤول توصيل الطلب ${o?.orderNumber ?? ''} من «${oldName ?? 'مسؤول التوصيل'}» إلى ${newPhone ? `«${newName ?? 'مسؤول التوصيل'}» (هاتف: ${newPhone})` : `«${newName ?? 'مسؤول التوصيل'}»`} — بانتظار قبوله`,
         { deliveryId: result.id, orderId: result.orderId, courierId, courierName: newName, courierPhone: newPhone, merchantName, vendorId: groupVendors[0]?.id ?? null, actionKind: 'delivery_review' });
+    }
+    // Workflows rerun (2026-12-14): reassign told the old courier,
+    // the new courier and the vendor — but not the customer, whose
+    // tracking/chat counterparty just changed. Tell him too (name
+    // only, no phone — same privacy rule as order chat).
+    if (o) {
+      await this.notify(o.userId, 'delivery', 'تم تغيير مسؤول توصيل طلبك',
+        `غيّرت الإدارة مسؤول توصيل طلبك ${o.orderNumber} — المسؤول الجديد «${newName ?? 'مسؤول التوصيل'}» بانتظار قبوله المهمة`,
+        { deliveryId: result.id, orderId: result.orderId, courierId, courierName: newName, merchantName, vendorId: groupVendors[0]?.id ?? null });
     }
     return this.enrichDelivery(result);
   }
