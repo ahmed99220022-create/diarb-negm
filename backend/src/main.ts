@@ -17,7 +17,7 @@ import { JobsService } from './jobs/jobs.module';
 import { CouponsService } from './coupons/coupons.module';
 import { OpsService } from './ops/ops.module';
 import { LoggingExceptionFilter } from './http-exception-filter';
-import { httpPerfMiddleware } from './http-cache';
+import { httpPerfMiddleware, PublicResponseCache } from './http-cache';
 import { RECEIPT_ESCALATION_SWEEP_MINUTES, normalizeReceiptRef } from './receipt-antifraud';
 import { BackupService } from './backup/backup.service';
 import { corsOptions } from './cors';
@@ -30,6 +30,8 @@ import { observabilityMiddleware } from './observability';
 import { resolveTrustProxy } from './trust-proxy';
 import { resolveScaleConfig } from './scale/scale-config';
 import { rateLimitStoreFromEnv, distributedGlobalRateLimitMiddleware } from './scale/rate-limit-store';
+import { sharedLimiter } from './scale/shared-limiter';
+import { sharedEventBus, publishInvalidation, INVALIDATE_KIND, INVALIDATE_PUBLIC_CACHE, INVALIDATE_TIERS } from './scale/pubsub';
 import { AuthService } from './auth/auth.module';
 import { assertProductionConfig, isProductionLike } from './prod-env';
 import { acquireBootLeaderLock } from './boot-leader';
@@ -351,9 +353,31 @@ async function bootstrap() {
   app.getHttpAdapter().getInstance().set('etag', false);
   const scaleCfg = resolveScaleConfig();
   for (const w of scaleCfg.warnings) console.warn(`[scale] ${w}`);
-  app.use(httpPerfMiddleware(scaleCfg.cdnEnabled
-    ? { cdn: { sMaxAgeSec: scaleCfg.cdnSMaxAgeSec, staleWhileRevalidateSec: scaleCfg.cdnStaleWhileRevalidateSec } }
-    : {}));
+  // Phase6 Team C: cross-instance cache coherence. With
+  // SCALE_SSE_REDIS on, a mutation here broadcasts '__invalidate'
+  // and every other replica clears its public cache / tiers cache
+  // immediately instead of serving bounded-stale copies. Flag off:
+  // sharedEventBus() is null and behaviour is exactly as before.
+  const publicCache = new PublicResponseCache();
+  const invalidateBus = sharedEventBus();
+  if (invalidateBus) {
+    void invalidateBus.subscribe((e) => {
+      if (e.kind !== INVALIDATE_KIND) return;
+      if (e.tag === INVALIDATE_PUBLIC_CACHE) publicCache.clear();
+      else if (e.tag === INVALIDATE_TIERS) {
+        try { app.get(PeopleService).clearTiersCache(); } catch { /* not ready */ }
+      }
+    }).catch(() => undefined);
+  }
+  app.use(httpPerfMiddleware({
+    cache: publicCache,
+    onInvalidate: invalidateBus
+      ? () => publishInvalidation(INVALIDATE_PUBLIC_CACHE)
+      : undefined,
+    ...(scaleCfg.cdnEnabled
+      ? { cdn: { sMaxAgeSec: scaleCfg.cdnSMaxAgeSec, staleWhileRevalidateSec: scaleCfg.cdnStaleWhileRevalidateSec } }
+      : {}),
+  }));
   // D-13: vendor-uploaded product photos persist as resized data URLs
   // (max 880px JPEG 0.82, typically 60-150KB) — the 100kb default would
   // reject them with 413. 2mb covers a photo with ample headroom.
@@ -385,7 +409,8 @@ async function bootstrap() {
   // only (register/login/verify/resend/otp). The per-identifier caps
   // inside AuthService (5 login failures / 15 min, 5 OTP guesses per
   // code) are the precise gates; this is the coarse flood guard.
-  // Process-local; a single-instance backend.
+  // Process-local by default; shared via Redis when
+  // SCALE_RATE_LIMIT_REDIS is on (Phase6, see authLimiter below).
   // History: first cut was 120/min across ALL of /auth/* — the local
   // E2E suite tripped it (run 4: register-email 429 mid-suite), and a
   // blanket 120/min would false-positive any NAT/CGNAT crowd live.
@@ -405,12 +430,35 @@ async function bootstrap() {
   ]);
   const authHits = new Map<string, number[]>();
   const codeHits = new Map<string, number[]>();
+  // Phase6 Team C: with SCALE_RATE_LIMIT_REDIS the auth flood caps
+  // are counted once in Redis for all replicas (before, only the
+  // global cap was shared and these multiplied by replica count).
+  // Same limits/windows; fixed window anchored at first hit instead
+  // of sliding. Flag off = the exact in-process guard below.
+  const authLimiter = rateStore ? sharedLimiter() : null;
   app.use('/auth', (req: any, res: any, next: () => void) => {
     // Audit-api-edge M4: Express routes trailing-slash / case /
     // encoded variants to the same handler — match them too.
     const authPath = normalizePathForRateLimit(req.path ?? '');
     if (!AUTH_SENSITIVE.has(authPath)) return next();
     const ip = req.ip ?? req.socket?.remoteAddress ?? 'unknown';
+    if (authLimiter) {
+      void (async () => {
+        if (CODE_SENDING.has(authPath)
+          && !(await authLimiter.reserve(`auth-code-ip:${ip}`, 60, 60 * 1000))) {
+          res.set('Retry-After', '60');
+          res.status(429).json({ statusCode: 429, message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة' });
+          return;
+        }
+        if (!(await authLimiter.reserve(`auth-ip:${ip}`, 300, 60 * 1000))) {
+          res.set('Retry-After', '60');
+          res.status(429).json({ statusCode: 429, message: 'طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة' });
+          return;
+        }
+        next();
+      })().catch(() => next()); // limiter itself never throws; belt & braces
+      return;
+    }
     const now = Date.now();
     // Audit-arch: bound the per-IP map (rotating IPs leaked memory —
     // entries were only filtered when the same IP returned).

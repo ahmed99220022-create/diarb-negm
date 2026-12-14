@@ -223,6 +223,11 @@ function appendVary(res: any, values: string[]): void {
 
 export interface HttpPerfOptions {
   cache?: PublicResponseCache;
+  /** Phase6 Team C: called when a successful mutation clears the
+   *  local public cache, so main.ts can broadcast the invalidation
+   *  to other replicas (SCALE_SSE_REDIS). Absent = local-only clear,
+   *  the historical behaviour. */
+  onInvalidate?: () => void;
   /** Global-scale CDN mode (SCALE_CDN_ENABLED): public lists also
    *  carry s-maxage + CDN-Cache-Control/Surrogate-Control so a CDN
    *  in front of the API can serve guests without touching origin.
@@ -235,6 +240,7 @@ export interface HttpPerfOptions {
  *  الـroutes، وETag بتاع Express يتقفل هناك. */
 export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
   const cache = options.cache ?? new PublicResponseCache();
+  const onInvalidate = options.onInvalidate;
   const cdn = options.cdn;
   // PHASE3-PERF single-flight: on a cache miss/expiry every concurrent
   // guest request used to run the full controller+DB path (thundering
@@ -273,7 +279,7 @@ export function httpPerfMiddleware(options: HttpPerfOptions = {}) {
     // مسح الكاش بعد أي mutation ناجحة ممكن تغيّر قائمة عامة.
     if (!isGetLike && !NO_INVALIDATE_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`))) {
       res.once('finish', () => {
-        if (res.statusCode < 400) cache.clear();
+        if (res.statusCode < 400) { cache.clear(); onInvalidate?.(); }
       });
     }
 

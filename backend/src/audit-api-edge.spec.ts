@@ -239,11 +239,11 @@ describe('H2 Excel zip-bomb / grid-index DoS', () => {
     expect(grid[0]).toContain('اسم المنتج *');
   });
 
-  it('import rate limit: 20/hour/user then refuses', () => {
+  it('import rate limit: 20/hour/user then refuses', async () => {
     const svc: any = Object.create(CatalogService.prototype);
-    for (let i = 0; i < 20; i++) svc.assertImportRate('vendor-1');
-    expect(() => svc.assertImportRate('vendor-1')).toThrow();
-    expect(() => svc.assertImportRate('vendor-2')).not.toThrow();
+    for (let i = 0; i < 20; i++) await svc.assertImportRate('vendor-1');
+    await expect(svc.assertImportRate('vendor-1')).rejects.toThrow();
+    await expect(svc.assertImportRate('vendor-2')).resolves.toBeUndefined();
   });
 });
 

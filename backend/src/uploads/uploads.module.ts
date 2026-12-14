@@ -47,7 +47,7 @@ import { randomUUID } from 'crypto';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { arabicDiagnosticError } from '../http-exception-filter';
-import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import { readResponseBodyCapped } from '../ssrf-guard';
 
 /** DI token for the HTTP client so unit tests can substitute a fake
@@ -719,31 +719,20 @@ export class UploadsService {
   // account could fill the free 1 GB storage bucket with 5 MB
   // photos. Generous cap (120/hour/user) far above real vendor
   // product-photo work; process-local like the other limiters.
-  private uploadHits = new Map<string, number[]>();
+  // Phase6 Team C: shared 120/hour budget across replicas (flag-gated).
+  private limiter?: SharedLimiter;
   /** Public: UploadRateGuard counts BEFORE multipart parsing
    *  (M3 — the cap used to be checked only after multer had
    *  buffered the file). Direct service callers still count here
    *  via uploadPhoto's default. */
-  assertUploadRate(userId: string) {
-    const now = Date.now();
-    this.uploadHits ??= new Map();
-    const expired = (hits: number[]) => hits.every((t) => now - t >= 60 * 60 * 1000);
-    pruneRateLimitMap(this.uploadHits, expired);
-    if (!rateLimitMapAdmits(this.uploadHits, userId, expired)) {
+  async assertUploadRate(userId: string) {
+    this.limiter ??= sharedLimiter();
+    if (!(await this.limiter.reserve(`upload:${userId}`, 120, 60 * 60 * 1000))) {
       throw new BadRequestException({
         statusCode: 429, code: 'photo-rate-limited',
         message: 'رفعت صور كتير في وقت قصير — استنى شوية وحاول تاني',
       });
     }
-    const hits = (this.uploadHits.get(userId) ?? []).filter((t) => now - t < 60 * 60 * 1000);
-    if (hits.length >= 120) {
-      throw new BadRequestException({
-        statusCode: 429, code: 'photo-rate-limited',
-        message: 'رفعت صور كتير في وقت قصير — استنى شوية وحاول تاني',
-      });
-    }
-    hits.push(now);
-    this.uploadHits.set(userId, hits);
   }
 
   async uploadPhoto(
@@ -786,7 +775,7 @@ export class UploadsService {
         message: 'أبعاد الصورة كبيرة أوي — صغّرها وحاول تاني',
       });
     }
-    if (!opts.rateAlreadyCounted) this.assertUploadRate(userId);
+    if (!opts.rateAlreadyCounted) await this.assertUploadRate(userId);
     const cfg = this.requireConfigured();
     const path = `${kind}/${userId}/${randomUUID()}.${ext}`;
     const sensitive = isSensitivePhotoKind(kind);
@@ -1006,9 +995,9 @@ export class UploadsService {
 @Injectable()
 export class UploadRateGuard implements CanActivate {
   constructor(private uploads: UploadsService) {}
-  canActivate(ctx: ExecutionContext): boolean {
+  async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest();
-    if (req?.user?.id) this.uploads.assertUploadRate(req.user.id);
+    if (req?.user?.id) await this.uploads.assertUploadRate(req.user.id);
     return true;
   }
 }

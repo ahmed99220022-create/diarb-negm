@@ -56,6 +56,7 @@ import {
 } from './vendor-terms-math';
 import { computeCourierStatement } from './courier-statement';
 import { SubscriptionSchedulerService } from './subscription-scheduler.service';
+import { publishInvalidation, INVALIDATE_TIERS } from '../scale/pubsub';
 import { GLOBAL_COMMISSION_RATE_KEY, parseGlobalCommissionRate, commissionAccrues, subscriptionAccrues, isRevenueModel, effectiveCommissionPercentForModel, isOrderCategorySlug, bookingCommissionEligible } from '../commission';
 import { orderMoney, bookingMoney, round2 } from '../finance/finance-buckets';
 import { toPiasters, fromPiasters } from '../money';
@@ -2350,6 +2351,9 @@ export class PeopleService {
    *  tiers are read on the subscribers hot path (heal probe), so a
    *  short cache keeps that read at one round trip. */
   private tiersCache: { at: number; tiers: { category: string; size: string; amount: number }[] } | null = null;
+  /** Phase6 Team C: cross-instance invalidation hook (main.ts bus
+   *  subscriber) — next getCategoryTiers re-reads the DB row. */
+  clearTiersCache(): void { this.tiersCache = null; }
 
   /** R35 (P1-6) — the tier table from the DB, seeded from
    *  DEFAULT_SUBSCRIPTION_TIERS on first read. Never falls back to
@@ -2429,6 +2433,10 @@ export class PeopleService {
       }));
     }
     this.tiersCache = { at: Date.now(), tiers: clean };
+    // Phase6 Team C: other replicas drop their 5-min tiers cache now
+    // instead of pricing new vendors from the old table until expiry
+    // (no-op unless SCALE_SSE_REDIS is on).
+    publishInvalidation(INVALIDATE_TIERS);
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'subscription.tiers_updated', resourceType: 'subscription_tier',
       details: { tiers: clean },

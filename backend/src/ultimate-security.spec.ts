@@ -174,8 +174,9 @@ describe('9) upload per-user rate cap', () => {
     const svc = new UploadsService((async () => { throw new Error('no network in test'); }) as never);
     const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1]);
     const file = { buffer: jpeg, mimetype: 'image/jpeg', size: jpeg.length, originalname: 'x.jpg' };
-    // Seed the window at the cap instead of uploading 120 times.
-    (svc as any).uploadHits.set('u1', Array.from({ length: 120 }, () => Date.now()));
+    // Seed the window at the cap instead of uploading 120 times
+    // (Phase6: cap rides sharedLimiter, seeded via its reserve()).
+    for (let i = 0; i < 120; i++) await svc.assertUploadRate('u1');
     await expect(svc.uploadPhoto('u1', file, 'product'))
       .rejects.toMatchObject({ status: 400 });
   });

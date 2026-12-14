@@ -59,7 +59,7 @@ import { userActivationStatus, ownerActivationFlags } from './activation';
 // كل حامل للقدرة) — دور مخصص غير مقيد بنطاق تاجر فقط.
 import { BACKUP_PERMISSION, isBaseRoleName } from '../backup/backup-math';
 // R64 Path A (D17) — سجل التشغيل الواحد المشترك مع ResetService.
-import { inflightUserDeletes, resetFlight } from '../single-flight';
+import { inflightUserDeletes, resetFlight, tryPlatformDestructiveLock } from '../single-flight';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
@@ -1381,7 +1381,25 @@ export class AdminService {
         message: 'في إعادة ضبط للمنصة شغالة دلوقتي — استنى لما تخلص قبل ما تمسح مستخدم',
       });
     }
+    // Phase6 Team C: same cross-instance destructive lock as
+    // reset/demo-seed — a delete on replica B must not race a reset
+    // (or another delete) on replica A.
     inflightUserDeletes.set(id, { fullName, startedAt: Date.now() });
+    const releasePlatformLock = await tryPlatformDestructiveLock(this.ds)
+      .catch(() => {
+        inflightUserDeletes.delete(id);
+        throw new ConflictException({
+          code: 'DELETE_LOCK_UNAVAILABLE',
+          message: 'تعذّر التأكد إن مفيش عملية مسح شغالة على نسخة تانية — حاول مرة أخرى',
+        });
+      });
+    if (releasePlatformLock === null) {
+      inflightUserDeletes.delete(id);
+      throw new ConflictException({
+        code: 'DELETE_IN_PROGRESS',
+        message: 'في عملية مسح أو إعادة ضبط شغالة دلوقتي — استنى لما تخلص قبل ما تمسح مستخدم',
+      });
+    }
     try {
       // Fix round 17 — per-entity cascaded-row counts for the response
       // (and the audit details), plus the order/booking ids whose
@@ -1695,6 +1713,7 @@ export class AdminService {
       // success AND on any refusal/error inside the transaction, so a
       // failed delete never blocks the next one.
       inflightUserDeletes.delete(id);
+      await releasePlatformLock?.();
     }
   }
 

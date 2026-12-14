@@ -33,6 +33,7 @@ import {
   loadBackupKeyFromEnv, encryptionRequiredFromEnv, keyFingerprint,
 } from './backup-crypto';
 import { buildRlsDenyPostureSql } from '../rls';
+import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
 export interface BackupActor { id: string | null; label: string; role?: string }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,7 +82,8 @@ function isUniqueViolation(e: unknown): boolean {
 @Injectable()
 export class BackupService {
   private schemaReady: Promise<void> | null = null;
-  private rate = new Map<string, number[]>();
+  // Phase6 Team C: shared per-actor budget across replicas (flag-gated).
+  private limiter?: SharedLimiter;
   private deniedAuditAt = new Map<string, number>();
 
   constructor(@InjectDataSource() private ds: DataSource) {}
@@ -195,15 +197,12 @@ export class BackupService {
     await this.audit(actor, 'backup.access_denied', null, { path }, ip);
   }
 
-  private checkRate(actor: BackupActor, action: string, limitPerHour: number): void {
-    const key = `${action}:${actor.id ?? 'system'}`;
-    const now = Date.now();
-    const hits = (this.rate.get(key) ?? []).filter((t) => now - t < 3_600_000);
-    if (hits.length >= limitPerHour) {
+  private async checkRate(actor: BackupActor, action: string, limitPerHour: number): Promise<void> {
+    this.limiter ??= sharedLimiter();
+    const key = `backup:${action}:${actor.id ?? 'system'}`;
+    if (!(await this.limiter.reserve(key, limitPerHour, 3_600_000))) {
       throw new HttpException('طلبات كتير في وقت قصير — استنى شوية وحاول تاني', 429);
     }
-    hits.push(now);
-    this.rate.set(key, hits);
   }
 
   // ---------- حصة ----------
@@ -261,7 +260,7 @@ export class BackupService {
   // ---------- إنشاء ----------
   async createManual(actor: BackupActor, ip?: string, ua?: string): Promise<BackupRow> {
     this.assertEnabled();
-    this.checkRate(actor, 'create', 10);
+    await this.checkRate(actor, 'create', 10);
     return this.create('manual', actor, 1, null, ip, ua);
   }
 
@@ -868,7 +867,7 @@ export class BackupService {
     write: (buf: Buffer) => Promise<void>, ip?: string, ua?: string,
   ): Promise<BackupRow> {
     this.assertEnabled();
-    this.checkRate(actor, 'download', 30);
+    await this.checkRate(actor, 'download', 30);
     await this.ensureSchema();
     const row = await this.getRow(id);
     if (!row || row.status !== 'ready') {

@@ -62,31 +62,75 @@ Monitor list lengths: pending = lag, claimed/processing growth
 = crashing workers, `:dlq` = poison/exhausted jobs.
 `drain()` throws on timeout instead of silently returning.
 
-### Stateless audit (Phase3 Team C) — what is per-process today
+### Stateless audit (Phase3 Team C, updated Phase6 Team C on 1b27387)
 
-DB-backed (replica-safe): auth sessions, all business state,
-scheduler/boot leader election (pg advisory locks, fail-closed
-for exclusive tasks), push subscriptions.
-Per-process by design, bounded: SSE streams (fan-out via
-`SCALE_SSE_REDIS`; events during a Redis outage are lost, tabs
-revalidate/poll), public-response cache in `http-cache.ts`
-(mutation clears only the local replica; other replicas serve
-≤30–60s stale public lists), observability counters (reset on
-restart, owner-visible via hosting panel; **no external
-metrics/trace exporter or flag exists yet** — that is activation
-work, not a hidden switch), in-process queue/cache/rate-limit
-fallbacks when their flags are off.
-Per-process limiters that MULTIPLY by replica count until moved
-to Redis/DB (known blockers for >1 replica, not yet wired):
-auth login-failure + inbox-code-send maps, auth flood
-middleware in `main.ts`, catalog import / ops ad-bump / uploads
-/ backup rate maps, email-code lock map. The global flood cap
-is the only limiter with a Redis mode (`SCALE_RATE_LIMIT_REDIS`).
+DB-backed (replica-safe): auth sessions + tokenVersion (checked per
+request; absolute cap UNSET and idle OFF by default for every role),
+all business state, scheduler/boot leader election (pg advisory
+locks, fail-closed for exclusive tasks), push subscriptions, OTP
+attempt counters, receipt/payment conditional DB claims (the
+in-process receipt mutex is only a same-process fast path).
+
+Phase6 Team C closed the Phase3 "known blockers for >1 replica"
+list, all flag-gated OFF by default:
+
+- **Precise limiters shared** (`backend/src/scale/shared-limiter.ts`,
+  same `SCALE_RATE_LIMIT_REDIS` switch as the global flood cap):
+  login lockout (identifier+IP 5/15min, identifier 20/15min,
+  step-up/change-password/reset-password share it), refresh failure
+  budget, inbox flood (1/min recency + 5/hour), auth flood
+  middleware (300/min/IP, 60 code-sends/min/IP), catalog import
+  20/h, ad bump 30/min, ad create 30/h, uploads 120/h, backup
+  create/download, reports 10/h, reviews 30/h. Redis keys are
+  sha256-hashed (no phone/email/IP in cleartext); Redis outage
+  falls back to the in-process limiter (looser, never absent).
+  Flag off = historical per-process semantics exactly. Redis mode
+  uses fixed windows anchored at first hit where the in-process
+  originals for some surfaces were sliding — same limits.
+- **Email-code serialisation** is now a pg advisory lock per
+  email+purpose behind the in-process gate (no flag needed; DB is
+  already shared). Lock wait bounded 30s, then cooldown 429.
+- **Cache coherence**: with `SCALE_SSE_REDIS`, mutations broadcast
+  `__invalidate` on the SSE bus; other replicas clear their
+  public-response cache immediately (was ≤30–300s stale) and an
+  owner tier-price update drops other replicas' 5-min tiers cache.
+  Flag off = local-only clear, bounded staleness as before.
+- **Platform-destructive lock**: reset + demo-seed + user-delete
+  serialise across replicas on one pg advisory lock (fail-closed
+  409), and a reset replayed to another replica/after restart is
+  answered from the completion audit row's stored result body
+  instead of re-executing the wipe.
+- **Queue**: sweeper reads claimed/processing oldest-first (tail —
+  orphans were unreachable beyond 1000 listed claims); Redis DLQ
+  capped at newest 1000 (was unbounded).
+
+Per-process by design, bounded: SSE streams (fan-out + revoke via
+`SCALE_SSE_REDIS`; without it a revoked stream on another replica
+dies at the 15s revalidation sweep, and events during a Redis
+outage are lost — tabs revalidate/poll), SSE admission ceilings
+(per-process FD/memory bound; N replicas admit N× ceiling),
+public-response cache entries themselves, observability counters
+(reset on restart; **no external metrics/trace exporter or flag
+exists yet** — activation work), backup denied-audit dedupe
+(1/min/actor/process; multiplies audit rows only), in-process
+queue/cache/rate-limit fallbacks when their flags are off.
 `SCALE_CACHE_ENABLED` remains a tested seam with **no production
-caller**; enabling it now logs a boot warning saying so.
+caller**; enabling it logs a boot warning saying so.
 Production boot refuses `SCALE_REDIS_ENABLED=true` with a
 missing/invalid `REDIS_URL` or plaintext `redis://` to a remote
 host (AUTH + payloads in cleartext); flags off = no requirement.
+
+Residual multi-instance notes (not blockers, documented):
+- Queue delivery is at-least-once; handlers must stay idempotent.
+  Visibility timeout (5 min) must stay above worst handler time.
+- Redis cache `del` failure leaves the key until TTL (bounded);
+  `getOrLoad` single-flight is per-process (cross-replica stampede
+  possible on a hot-key expiry, loader is a DB read).
+- Advisory locks assume session-mode pooling or
+  `SCHEDULER_LOCK_DATABASE_URL` for the scheduler; the reset/delete
+  and email-code locks ride the main pool, so transaction-mode
+  pooling without a session connection is unsafe for them too —
+  activation checklist must keep that constraint.
 
 ### Queue contract change (queue mode only)
 

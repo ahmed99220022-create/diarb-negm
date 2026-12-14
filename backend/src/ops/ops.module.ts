@@ -43,7 +43,7 @@ import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify
  *  funnel (delivery-math): public price info, like the ad packages. */
 import { defaultDeliveryFeeOf } from '../delivery-math';
 import { pickAllowed } from '../update-whitelist';
-import { pruneRateLimitMap, rateLimitMapAdmits, FixedWindowLimiter } from '../rate-limit-window';
+import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 import {
   isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
   isOwnSensitivePhotoUrl, SENSITIVE_PHOTO_NOT_OWN_ERROR_AR,
@@ -1541,11 +1541,11 @@ export class OpsService {
     else await this.config.save(this.config.create({ key: 'ad_packages', value: { packages: clean } }));
     return { packages: clean };
   }
-  private adCreateLimiter = new FixedWindowLimiter();
   async createAd(user: AuthedUser, dto: CreateAdDto) {
     // Team Q: per-user ad-creation cap (spam guard; bump cap exists).
-    this.adCreateLimiter ??= new FixedWindowLimiter();
-    if (!this.adCreateLimiter.hit(`ad-create:${user.id}`, 30, 60 * 60 * 1000)) {
+    // Phase6: shared across replicas when SCALE_RATE_LIMIT_REDIS on.
+    this.limiter ??= sharedLimiter();
+    if (!(await this.limiter.reserve(`ad-create:${user.id}`, 30, 60 * 60 * 1000))) {
       throw new HttpException('إعلانات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
     }
     // Audit-api-edge H1: ad imageUrl was arbitrary text (signer
@@ -2382,7 +2382,8 @@ export class OpsService {
   // read-modify-write lost concurrent bumps. Cap per IP+ad+field
   // (60/min — far above human viewing, incl. shared NAT) and
   // increment atomically in one UPDATE.
-  private adBumpHits = new Map<string, number[]>();
+  // Phase6 Team C: shared 30/min budget across replicas (flag-gated).
+  private limiter?: SharedLimiter;
   async bumpAd(id: string, field: 'impressions' | 'clicks', ip = 'unknown') {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('الإعلان غير موجود');
@@ -2394,20 +2395,11 @@ export class OpsService {
     if (a.status !== 'approved' || (start && start > today) || (end && end < today)) {
       throw new BadRequestException('الإعلان ده مش منشور دلوقتي');
     }
-    const now = Date.now();
-    this.adBumpHits ??= new Map();
-    const expiredBump = (hits: number[]) => hits.every((t) => now - t >= 60 * 1000);
-    pruneRateLimitMap(this.adBumpHits, expiredBump);
-    const key = `${ip}:${id}:${field}`;
-    if (!rateLimitMapAdmits(this.adBumpHits, key, expiredBump)) {
+    this.limiter ??= sharedLimiter();
+    const key = `ad-bump:${ip}:${id}:${field}`;
+    if (!(await this.limiter.reserve(key, 30, 60 * 1000))) {
       throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
     }
-    const hits = (this.adBumpHits.get(key) ?? []).filter((t) => now - t < 60 * 1000);
-    if (hits.length >= 30) {
-      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', 429);
-    }
-    hits.push(now);
-    this.adBumpHits.set(key, hits);
     const r = await this.ads.increment({ id }, field, 1);
     if (r && !r.affected) throw new NotFoundException('الإعلان غير موجود');
     const fresh = await this.ads.findOne({ where: { id }, select: { id: true, impressions: true, clicks: true } });

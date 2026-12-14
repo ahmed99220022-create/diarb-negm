@@ -30,7 +30,7 @@ import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, isManagerOf, assertNotSelfDealing } from '../rbac';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
-import { FixedWindowLimiter } from '../rate-limit-window';
+import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -124,11 +124,12 @@ export class ReportsService {
       userId, type, titleAr, bodyAr, _prep.data);
   }
 
-  private reportLimiter = new FixedWindowLimiter();
+  private limiter?: SharedLimiter;
   async createReport(user: AuthedUser, dto: CreateReportDto) {
     // Team Q: per-user report cap (owner-notification spam guard).
-    this.reportLimiter ??= new FixedWindowLimiter();
-    if (!this.reportLimiter.hit(`report:${user.id}`, 10, 60 * 60 * 1000)) {
+    // Phase6: shared across replicas when SCALE_RATE_LIMIT_REDIS on.
+    this.limiter ??= sharedLimiter();
+    if (!(await this.limiter.reserve(`report:${user.id}`, 10, 60 * 60 * 1000))) {
       throw new HttpException('بلاغات كتير في وقت قصير — حاول مرة أخرى بعد ساعة', 429);
     }
     const reason = (dto.reason ?? '').trim();

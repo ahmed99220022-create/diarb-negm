@@ -33,7 +33,7 @@ import { assertStepUpFor } from '../auth/session-revoke';
 import { assertOwnerOrGranted } from '../rbac';
 import { isSparedUserRow, RESET_SPARE, demoPhone, DEMO_PHONE_FIRST, DEMO_PHONE_LAST } from '../reset-spare';
 import { healMergedAdsActivity, CATEGORIES_19 } from '../seed';
-import { inflightUserDeletes, resetFlight } from '../single-flight';
+import { inflightUserDeletes, resetFlight, tryPlatformDestructiveLock } from '../single-flight';
 import { CatalogService, CatalogModule } from '../catalog/catalog.module';
 import { CommerceService, CommerceModule } from '../commerce/commerce.module';
 import { JobsService, JobsModule } from '../jobs/jobs.module';
@@ -778,6 +778,22 @@ export class ResetService {
       if (replay.status === HttpStatus.OK) return { ...replay.body, idempotentReplay: true };
       throw new HttpException({ ...replay.body, idempotentReplay: true }, replay.status);
     }
+    // Phase6 Team C: resetResults is per-process — a replay landing
+    // on another replica (or after a restart) re-executed the wipe.
+    // The completion audit row carries the result body, so consult
+    // it before executing. Best-effort read: a lookup failure must
+    // not block a legitimate first reset (the advisory lock below
+    // still serialises execution).
+    try {
+      const rows = await this.ds.query(
+        `SELECT details FROM audit_logs
+          WHERE action = 'admin.reset' AND details->>'requestId' = $1
+          ORDER BY "createdAt" DESC LIMIT 1`, [requestId]);
+      const prior = Array.isArray(rows) ? rows[0]?.details?.resultBody : null;
+      if (prior && typeof prior === 'object') {
+        return { ...prior, idempotentReplay: true };
+      }
+    } catch { /* fall through to locked execution */ }
     // تشغيل واحد: إعادة ثانية أو حذف مستخدم جارٍ يرفض 409.
     if (resetFlight.running) {
       throw new ConflictException({
@@ -794,8 +810,26 @@ export class ResetService {
         inFlightName: inflight.fullName,
       });
     }
+    // Phase6 Team C: cross-instance single-runner (reset / seed /
+    // user-delete serialise on one pg advisory lock). Held by
+    // another replica = same 409 as a local in-flight reset.
     resetFlight.running = true;
     resetFlight.startedAt = Date.now();
+    const releasePlatformLock = await tryPlatformDestructiveLock(this.ds)
+      .catch(() => {
+        resetFlight.running = false;
+        throw new ConflictException({
+          code: 'RESET_LOCK_UNAVAILABLE',
+          message: 'تعذّر التأكد إن مفيش إعادة ضبط شغالة على نسخة تانية — حاول مرة أخرى',
+        });
+      });
+    if (releasePlatformLock === null) {
+      resetFlight.running = false;
+      throw new ConflictException({
+        code: 'RESET_IN_PROGRESS',
+        message: 'في إعادة ضبط للمنصة شغالة دلوقتي — استنى لما تخلص',
+      });
+    }
     try {
       // D27 — بوابة كلمة المرور قبل لمس أي بيانات: نفس مسار
       // الدخول (bcrypt + عداد القفل المشترك). القيمة لا تُسجَّل
@@ -876,29 +910,13 @@ export class ResetService {
       if (mode === 'demo') {
         await testPause('BEFORE_SEED');
         try {
-          seeded = await this.demoSeed(admin);
+          seeded = await this.demoSeed(admin, true);
         } catch (e) {
           const seedErrorRaw = e instanceof Error ? e.message : 'demo seed failed';
           this.logger.error(`Demo seed after reset failed: ${seedErrorRaw}`);
           seedError = arabicDiagnosticError('بذر البيانات التجريبية بعد إعادة التعيين');
         }
       }
-      await testPause('BEFORE_AUDIT');
-      await this.audit(admin, 'admin.reset', 'platform', null, null, {
-        requestId,
-        mode,
-        deleted: plan.deleted,
-        sparedUsers: plan.sparedUsers.map((u) => u.fullName),
-        sparedVendors: plan.sparedVendors.map((v) => v.nameAr),
-        sparedOrders: plan.sparedOrders,
-        sparedBookings: plan.sparedBookings,
-        sparedMissing: plan.sparedMissing,
-        storageDeleted: storageReport.deleted,
-        storageFailed: storageReport.failed.length,
-        storageFailedPaths: storageReport.failed.map((f) => f.path),
-        seeded: seeded != null,
-        seedError,
-      });
       const body = {
         reset: true,
         mode,
@@ -915,10 +933,29 @@ export class ResetService {
         seedError,
         seedFallback: mode === 'demo' ? 'المسح أولًا ثم البذر على مرحلتين: الحذف يُثبَّت أولًا ثم يُعاد بذر كل قسم بأمان؛ لو توقفت العملية منتصف البذر تبقى حالة غير مكتملة مسجلة وتُستكمل من زر بذر البيانات التجريبية' : null,
       };
+      await testPause('BEFORE_AUDIT');
+      await this.audit(admin, 'admin.reset', 'platform', null, null, {
+        requestId,
+        mode,
+        deleted: plan.deleted,
+        sparedUsers: plan.sparedUsers.map((u) => u.fullName),
+        sparedVendors: plan.sparedVendors.map((v) => v.nameAr),
+        sparedOrders: plan.sparedOrders,
+        sparedBookings: plan.sparedBookings,
+        sparedMissing: plan.sparedMissing,
+        storageDeleted: storageReport.deleted,
+        storageFailed: storageReport.failed.length,
+        storageFailedPaths: storageReport.failed.map((f) => f.path),
+        seeded: seeded != null,
+        seedError,
+        // Phase6 Team C: exact result for cross-instance replay.
+        resultBody: body,
+      });
       storeResetResult(requestId, HttpStatus.OK, body);
       return body;
     } finally {
       resetFlight.running = false;
+      await releasePlatformLock?.();
     }
   }
 
@@ -1354,7 +1391,7 @@ export class ResetService {
    *  بدل تكرار الأقسام. تشغيل واحد فقط في العملية (409 إن كان
    *  آخر جاريًا) لأن بذرتين متزامنتين قد تمسح إحداهما أقسام
    *  الأخرى المنشأة للتو. */
-  async demoSeed(admin: AuthedUser) {
+  async demoSeed(admin: AuthedUser, platformLockHeld = false) {
     await this.assertOwner(admin, 'admin.seed_demo');
     // Tier-1 step-up (auth/stepup-coverage): standalone seed-demo
     // creates approved vendors + payment details through tier-1
@@ -1364,11 +1401,25 @@ export class ResetService {
     if (demoSeedRunning) {
       throw new ConflictException('في بذر تجريبي شغال دلوقتي — استنى لما يخلص');
     }
+    // Phase6 Team C: standalone seed takes the same cross-instance
+    // destructive lock as reset/user-delete; the reset flow already
+    // holds it and passes platformLockHeld.
     demoSeedRunning = true;
+    const releasePlatformLock = platformLockHeld
+      ? undefined
+      : await tryPlatformDestructiveLock(this.ds).catch(() => {
+          demoSeedRunning = false;
+          throw new ConflictException('تعذّر التأكد إن مفيش عملية شغالة على نسخة تانية — حاول مرة أخرى');
+        });
+    if (releasePlatformLock === null) {
+      demoSeedRunning = false;
+      throw new ConflictException('في بذر تجريبي شغال دلوقتي — استنى لما يخلص');
+    }
     try {
       return await this.demoSeedInner(admin);
     } finally {
       demoSeedRunning = false;
+      await releasePlatformLock?.();
     }
   }
 
