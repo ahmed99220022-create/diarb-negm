@@ -68,7 +68,7 @@ import { vendorTitleFor, normalizeGender, titledCustomerName, titledCustomerName
 import { pickAllowed, assertMoneyNotNegative, assertMoneyPositive } from '../update-whitelist';
 import { assertMoneyCap, clampOffset } from '../input-limits';
 import { parsePagination, paginateArray, slimHeavyFields } from '../pagination';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, staffMayReadAll, staffMayAccessVendor, assertOwnerOrGranted, assertNotSelfDealing } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { runReceiptSerialized, RECEIPT_CONFLICT_AR } from '../receipt-atomicity';
 import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompatible, receiptRefLockKey } from '../payment-reference';
@@ -8390,9 +8390,18 @@ export class CommerceService {
    *  (… WHERE status='pending'): two concurrent approves of the same
    *  request cannot both claim it, so the wallet is credited exactly
    *  once — the old sequential save() pair could double-credit. */
+  /** Task C: a delegated refunds.execute holder may not decide a
+   *  refund he requested himself, nor one owed by his own activity. */
+  private async assertRefundNotSelf(admin: AuthedUser, r: RefundRequest) {
+    await assertNotSelfDealing(this.ds, admin, r.userId);
+    const v = await this.vendors.findOne({ where: { id: r.vendorId } });
+    await assertNotSelfDealing(this.ds, admin, v?.ownerId);
+  }
   async approveRefund(id: string, admin: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
+    const pre = await this.refunds.findOne({ where: { id } });
+    if (pre) await this.assertRefundNotSelf(admin, pre);
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -8516,6 +8525,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
+    await this.assertRefundNotSelf(admin, r);
     if (r.status !== 'pending') {
       throw new BadRequestException('طلب الاسترداد ده مش معلّق دلوقتي — اتحسم قبل كده.');
     }
@@ -8694,6 +8704,8 @@ export class CommerceService {
   async approveCashPayout(id: string, admin: AuthedUser) {
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
+    const pre = await this.refunds.findOne({ where: { id } });
+    if (pre) await this.assertRefundNotSelf(admin, pre);
     const qr = this.ds.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -8775,6 +8787,7 @@ export class CommerceService {
     if (!UUID_RE.test(id)) throw new NotFoundException('طلب الاسترداد غير موجود');
     const r = await this.refunds.findOne({ where: { id } });
     if (!r) throw new NotFoundException('طلب الاسترداد غير موجود');
+    await this.assertRefundNotSelf(admin, r);
     const claim = await this.refunds.update(
       { id: r.id, status: 'cash_pending_admin' },
       { status: 'approved', proofImageUrl: null, proofNote: null, cashHold: false });

@@ -28,7 +28,7 @@ import { PushModule, PushService } from '../push/push.module';
 import { dispatchWorkMirror, notifyVendorTeamWithPermShared, stampNotificationEventKey } from '../company-notify';
 import { JwtAuthGuard, CurrentUser, cairoDayStr } from '../common';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, isManagerOf, assertNotSelfDealing } from '../rbac';
 import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { FixedWindowLimiter } from '../rate-limit-window';
 
@@ -182,7 +182,10 @@ export class ReportsService {
     // يحسم بلاغًا على نشاطه هو ولا على نشاط مديره (صاحب النشاط
     // الذي هو عضو فريقه / سلسلة مديريه) — الحظر/التعطيل سلطة
     // على صاحب النشاط نفسه.
-    if (dto.action !== 'dismiss') {
+    // Task C: dismiss is a decision too — the conflict check covers
+    // every action, and the reporter may not decide his own report.
+    await assertNotSelfDealing(this.ds, user, r.reporterId);
+    {
       const targetVendorId = r.kind === 'content'
         ? r.targetId
         : (await this.ads.findOne({ where: { id: r.targetId } }))?.vendorId;

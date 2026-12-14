@@ -37,7 +37,7 @@ import type { EntityManager } from 'typeorm';
 import { JwtAuthGuard, OptionalJwtGuard, CurrentUser, dayStr, cairoDayStartInstant, addCalendarDays } from '../common';
 import type { AuthedUser } from '../common';
 import { formatAddressAr, resolveBookingContact } from '../booking-contact';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, assertNotSelfDealing } from '../rbac';
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 /** S3 — the owner-set default delivery fee, shared with the quote
  *  funnel (delivery-math): public price info, like the ad packages. */
@@ -3098,6 +3098,7 @@ export class OpsService {
     // سلطة الممنوح employees.manage (كان يقدر يستولي على حساب
     // موظف بصلاحيات أعلى منه مش مديره المباشر).
     await assertCanActOnUser(this.ds, user, u.id);
+    await assertNotSelfDealing(this.ds, user, u.id);
     const tempPassword = this.makeTempPassword();
     u.passwordHash = await bcrypt.hash(tempPassword, 10);
     u.mustChangePassword = true;
@@ -3138,6 +3139,7 @@ export class OpsService {
     // سلطة الممنوح employees.manage (كان يقدر يستولي على حساب
     // موظف بصلاحيات أعلى منه مش مديره المباشر).
     await assertCanActOnUser(this.ds, user, u.id);
+    await assertNotSelfDealing(this.ds, user, u.id);
     u.passwordHash = await bcrypt.hash(newPassword, 10);
     u.mustChangePassword = true;
     await this.users.save(u);
@@ -3190,6 +3192,7 @@ export class OpsService {
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
     const emp = employeeId ? await this.requireActiveEmployee(employeeId) : null;
+    await assertNotSelfDealing(this.ds, admin, emp?.userId);
     const prev = v.recruitedByEmployeeId ?? null;
     v.recruitedByEmployeeId = emp ? emp.id : null;
     await this.vendors.save(v);
@@ -3204,6 +3207,7 @@ export class OpsService {
   async setEmployeeCommissionRate(employeeId: string, ratePercent: number, admin: AuthedUser) {
     await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
+    await assertNotSelfDealing(this.ds, admin, emp.userId);
     const rate = Number(ratePercent);
     if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
       throw new BadRequestException('نسبة العمولة لازم تكون رقمًا بين 0 و100');
@@ -3497,6 +3501,7 @@ export class OpsService {
   private async markEmployeeCommissionPaidLocked(employeeId: string, from: string, to: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'employee_commissions.manage');
     const emp = await this.requireActiveEmployee(employeeId);
+    await assertNotSelfDealing(this.ds, admin, emp.userId);
     if (!isRealDateStr(from) || !isRealDateStr(to)) {
       throw new BadRequestException('تاريخ البدء والنهاية لازم يكونا تاريخين حقيقيين بصيغة YYYY-MM-DD');
     }
