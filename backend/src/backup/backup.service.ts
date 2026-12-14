@@ -24,7 +24,7 @@ import { createHash, randomUUID } from 'crypto';
 import {
   BACKUP_FORMAT_VERSION, DEFAULT_DB_QUOTA_BYTES, FAILED_KEEP_DAYS,
   NIGHTLY_ALERT_HOUR_CAIRO, QUOTA_ABORT_RATIO, STALE_RUNNING_MS,
-  backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDateKey, nightlyDecision,
+  backupFileName, cairoIso, cairoParts, canonicalRow, nightlyDateKey,
   nightlyFailureStats, normalizedRow, quotaVerdict, retentionVictims,
   ExternalMediaCollector, runBackupBuild, streamGzipToChunks, throwIfBackupCancelled,
 } from './backup-math';
@@ -33,6 +33,11 @@ import {
   loadBackupKeyFromEnv, encryptionRequiredFromEnv, keyFingerprint,
 } from './backup-crypto';
 import { buildRlsDenyPostureSql } from '../rls';
+import {
+  backupAutomationStatus, dispatchBackupAlert, offsiteExportPlan,
+  parseBackupAutomationConfig, scheduledNightlyDecision, tieredRetentionPlan,
+} from './backup-automation';
+import type { BackupAlertEvent } from './backup-automation';
 
 export interface BackupActor { id: string | null; label: string; role?: string }
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,6 +73,12 @@ const ENV_VAR_NAMES_EXPECTED = [
   // backup, the DB, or logs.
   'BACKUP_ENCRYPTION_REQUIRED', 'BACKUP_ENCRYPTION_KEY',
   'BACKUP_ENCRYPTION_KEY_FILE',
+  // Backup automation foundations (backup-automation.ts) — names
+  // only, every switch OFF by default; see docs/backup-automation.md.
+  'BACKUP_NIGHTLY_HOUR_CAIRO', 'BACKUP_NIGHTLY_ALERT_HOUR_CAIRO',
+  'BACKUP_RETENTION_TIERS_ENABLED', 'BACKUP_RETENTION_DAILY_KEEP',
+  'BACKUP_RETENTION_WEEKLY_KEEP', 'BACKUP_RETENTION_MONTHLY_KEEP',
+  'BACKUP_ALERT_WEBHOOK_ENABLED', 'BACKUP_ALERT_WEBHOOK_URL',
 ];
 
 function quoteIdent(name: string): string {
@@ -370,7 +381,11 @@ export class BackupService {
         ...(encryptionKey ? { keyId: keyFingerprint(encryptionKey) } : {}),
       }, ip, ua);
       console.log(`[backup] created kind=${kind} size=${result.sizeBytes} sha256=${result.sha256.slice(0, 12)} encrypted=${!!encryptionKey}`);
-      if (kind === 'nightly') await this.applyRetention();
+      if (kind === 'nightly') {
+        await this.applyRetention();
+        await this.planOffsiteExport(id, fileName, result.sha256,
+          result.sizeBytes, encryptionKey);
+      }
       return (await this.getRow(id))!;
     } catch (e) {
       const reason = (e as Error).message || 'unknown';
@@ -762,10 +777,17 @@ export class BackupService {
   // ---------- احتفاظ ----------
   async applyRetention(): Promise<string[]> {
     const ready = await this.ds.query(
-      `SELECT id FROM platform_backups
+      `SELECT id, kind, status, "nightlyDateCairo", "createdAt"
+         FROM platform_backups
         WHERE kind = 'nightly' AND status = 'ready'
-        ORDER BY "nightlyDateCairo" DESC, "createdAt" DESC`);
-    const victims = retentionVictims(ready);
+        ORDER BY "nightlyDateCairo" DESC NULLS LAST, "createdAt" DESC`);
+    // Tiered GFS retention is OFF by default: legacy keep-7 exactly.
+    // When the owner enables it, weekly/monthly anchors survive too
+    // (more in-DB bytes — quota guard still refuses creation first).
+    const cfg = parseBackupAutomationConfig(process.env);
+    const victims = cfg.retention.tiersEnabled && !cfg.errors.length
+      ? tieredRetentionPlan(ready, cfg.retention).victims
+      : retentionVictims(ready);
     for (const id of victims) {
       const row = await this.getRow(id);
       await this.ds.transaction(async (em) => {
@@ -773,7 +795,9 @@ export class BackupService {
         await em.query('DELETE FROM platform_backups WHERE id = $1', [id]);
       });
       await this.audit({ id: null, label: 'system' }, 'backup.deleted', id, {
-        kind: 'nightly', reason: 'retention',
+        kind: 'nightly',
+        reason: cfg.retention.tiersEnabled && !cfg.errors.length
+          ? 'retention-tiered' : 'retention',
         createdAt: row?.createdAt, sizeBytes: Number(row?.sizeBytes ?? 0),
       });
     }
@@ -835,6 +859,7 @@ export class BackupService {
       },
       alert,
       tonightFailedCount: tonightFailed.length,
+      automation: backupAutomationStatus(process.env),
       coverageNote: 'النسخة تشمل كل جداول قاعدة البيانات وإعدادات المنصة. الصور/الإيصالات المحفوظة كملفات في التخزين الخارجي مش داخل النسخة — روابطها بس اللي منسوخة.',
     };
   }
@@ -949,9 +974,68 @@ export class BackupService {
       `quota-${today}`);
   }
 
+  /** Alert hook: owner in-app notify always; webhook only when the
+   *  owner enabled + https-configured it (OFF by default, no URL or
+   *  secret ever leaves in the payload — see backup-automation.ts). */
+  private async dispatchAlert(
+    event: BackupAlertEvent, titleAr: string, bodyAr: string,
+  ): Promise<void> {
+    const cfg = parseBackupAutomationConfig(process.env);
+    await dispatchBackupAlert(event, cfg, {
+      ownerNotify: () => this.notifyOwner(event.type, titleAr, bodyAr, event.dedupeKey),
+      webhookUrl: process.env.BACKUP_ALERT_WEBHOOK_URL,
+    }).catch(() => undefined);
+  }
+
+  /** Offsite export hook (OFF by default): plan + audit only. The
+   *  service performs NO upload and holds no destination; the
+   *  operator CLI (tools/media-backup.js export-db) remains the
+   *  exporter until activation. Enabled-but-refused alerts the
+   *  owner so a flag can never masquerade as an offsite copy. */
+  private async planOffsiteExport(
+    id: string, fileName: string, sha256: string, sizeBytes: number,
+    encryptionKey: Buffer | null,
+  ): Promise<void> {
+    const cfg = parseBackupAutomationConfig(process.env);
+    const plan = offsiteExportPlan({
+      backupId: id, fileName, sha256, sizeBytes,
+      encrypted: !!encryptionKey,
+      keyId: encryptionKey ? keyFingerprint(encryptionKey) : null,
+    }, cfg);
+    if (plan.action === 'skip-disabled') return;
+    if (plan.action === 'refuse') {
+      await this.audit({ id: null, label: 'system' },
+        'backup.offsite_refused', id, { reason: plan.reason });
+      await this.dispatchAlert({
+        type: 'backup_offsite_refused', dedupeKey: `offsite-refused-${id}`,
+        backupId: id, reasonCode: plan.reason,
+      }, 'تصدير النسخة الاحتياطية برّه المنصة اترفض',
+        'النسخة الليلية جاهزة جوه المنصة، بس تصديرها الخارجي اترفض حمايةً للبيانات — راجع إعدادات التشفير والتصدير.');
+      return;
+    }
+    await this.audit({ id: null, label: 'system' },
+      'backup.offsite_planned', id, {
+        objectKey: plan.objectKey, verifyAfterPut: plan.verifyAfterPut,
+        note: 'plan only — upload via operator CLI until activation',
+      });
+  }
+
   // ---------- فحص الجدولة الليلي (كل دقيقة من مؤقّت التطبيق) ----------
   async nightlyTick(now = new Date()): Promise<string> {
     if (!this.enabled()) return 'disabled';
+    const cfg = parseBackupAutomationConfig(process.env);
+    if (cfg.errors.length) {
+      // Fail closed: a misconfigured automation switch creates
+      // nothing and alerts once per Cairo day (codes only, no values).
+      console.error('[backup] automation config invalid:', cfg.errors.join(','));
+      const todayKey = cairoParts(now).date;
+      await this.dispatchAlert({
+        type: 'backup_config_invalid', dedupeKey: `config-invalid-${todayKey}`,
+        reasonCode: cfg.errors[0],
+      }, 'إعدادات النسخ الاحتياطي التلقائي مش مضبوطة',
+        'النسخة الليلية اتوقفت حمايةً للبيانات لحد ما الإعدادات تتظبط — راجع إعدادات النسخ الاحتياطي.');
+      return `config-invalid:${cfg.errors.join(',')}`;
+    }
     try {
       await this.ensureSchema();
     } catch (e) {
@@ -975,18 +1059,18 @@ export class BackupService {
       const ratio = (await this.dbBytes()) / this.quotaBytes();
       quotaBlocked = ratio >= 0.8;
     }
-    const decision = nightlyDecision(now, {
+    const decision = scheduledNightlyDecision(now, {
       hasTonight,
       failedAttempts: stats.failedAttempts,
       lastFailedAtMs: stats.lastFailedAtMs,
       quotaBlocked,
-    });
+    }, cfg);
     if (decision.action === 'wait') return `wait:${decision.reason}`;
     if (decision.action === 'alert-missing') {
-      await this.notifyOwner('backup_nightly_missing',
-        'مفيش نسخة احتياطية ليلية جاهزة لليوم',
-        'النسخة الليلية ما اكتملتش — افتح قسم النسخ الاحتياطي في لوحتك وشوف السبب، أو اعمل نسخة يدوية دلوقتي.',
-        `nightly-missing-${today}`);
+      await this.dispatchAlert({
+        type: 'backup_nightly_missing', dedupeKey: `nightly-missing-${today}`,
+      }, 'مفيش نسخة احتياطية ليلية جاهزة لليوم',
+        'النسخة الليلية ما اكتملتش — افتح قسم النسخ الاحتياطي في لوحتك وشوف السبب، أو اعمل نسخة يدوية دلوقتي.');
       return 'alert-missing';
     }
     try {
