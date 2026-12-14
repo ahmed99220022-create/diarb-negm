@@ -1230,14 +1230,16 @@ export class PeopleService {
     if (dto.kind !== 'subscription' && dto.kind !== 'commission') {
       throw new BadRequestException('النوع لازم يكون اشتراك أو عمولة');
     }
-    // R1-D302: شركة مرتبطة اشتراكها من اشتراك النشاط — دفعة اشتراك
-    // شركة مرفوضة ما لم يوجد مستحق اشتراك تاريخي (شركة مستقلة
-    // اتبنّاها نشاط بعد ما تراكم عليها اشتراك؛ تسويته مسموحة).
-    if (c.vendorId && dto.kind === 'subscription' && billing.subscription.totalDue <= 0) {
-      throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس');
+    // Phase4 money2: piastre-exact like commission cash — round2
+    // silently turned 10.005 into a 10.01 ledger row the owner
+    // never typed (DTO maxDecimalPlaces is bypassed by direct
+    // callers / offline replay).
+    const amount = Number(dto.amount);
+    if (!Number.isFinite(amount) || amount <= 0
+      || fromPiasters(toPiasters(amount)) !== amount
+      || amount > 99999999.99) {
+      throw new BadRequestException('المبلغ لازم يكون أكبر من صفر وبالقرش (خانتين عشريتين كحد أقصى)');
     }
-    const amount = Number.isFinite(Number(dto.amount)) ? round2(Number(dto.amount)) : NaN;
-    if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(dto.method)) {
       throw new BadRequestException('طريقة الدفع لازم تكون كاش أو محفظة أو إنستاباي أو تحويل بنكي');
     }
@@ -1246,11 +1248,34 @@ export class PeopleService {
       if (!dto.periodStart || !/^\d{4}-\d{2}-\d{2}$/.test(dto.periodStart)) {
         throw new BadRequestException('تاريخ بدء الفترة إجباري لدفع الاشتراك بصيغة YYYY-MM-DD');
       }
+      if (!isRealDateStr(dto.periodStart)) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
       const d = new Date(dto.periodStart + 'T00:00:00');
       if (isNaN(d.getTime())) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
       const b = this.monthBounds(d);
       if (!b.first || !b.last) throw new BadRequestException('تاريخ بدء الفترة لازم يكون تاريخًا صحيحًا');
       period = { first: b.first, last: b.last };
+    }
+    // Phase4 money2: idempotent replay BEFORE the due caps below.
+    // The caps ran first, so retrying (same key) a payment that had
+    // filled the month/commission due got 409/400 "already paid /
+    // over due" instead of the replayed row — the client could not
+    // distinguish "my payment landed" from a real rejection and a
+    // manual re-entry without the key was the only path left.
+    const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey, {
+      companyId, amount, method: dto.method, kind: dto.kind, periodStart: period?.first ?? null,
+    });
+    if (priorDcp && (priorDcp.details as any)?.companyId === companyId) {
+      const pid = (priorDcp.details as any)?.paymentId;
+      const existing = pid ? await this.companyPayments.findOne({ where: { id: pid } }) : null;
+      if (existing) return existing;
+    }
+    // R1-D302: شركة مرتبطة اشتراكها من اشتراك النشاط — دفعة اشتراك
+    // شركة مرفوضة ما لم يوجد مستحق اشتراك تاريخي (شركة مستقلة
+    // اتبنّاها نشاط بعد ما تراكم عليها اشتراك؛ تسويته مسموحة).
+    if (c.vendorId && dto.kind === 'subscription' && billing.subscription.totalDue <= 0) {
+      throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس');
+    }
+    if (dto.kind === 'subscription') {
       const monthRow = billing.subscription.months.find((m) => m.month === period!.first.slice(0, 7));
       if (monthRow) {
         if (monthRow.due <= 0.009) {
@@ -1272,14 +1297,6 @@ export class PeopleService {
       if (amount > due + 0.009) {
         throw new BadRequestException(`المبلغ ${amount} أكبر من عمولة الشركة المستحقة (${due})`);
       }
-    }
-    const priorDcp = await this.priorIdempotentAudit('delivery_company.payment_recorded', dto.idempotencyKey, {
-      companyId, amount, method: dto.method, kind: dto.kind, periodStart: period?.first ?? null,
-    });
-    if (priorDcp && (priorDcp.details as any)?.companyId === companyId) {
-      const pid = (priorDcp.details as any)?.paymentId;
-      const existing = pid ? await this.companyPayments.findOne({ where: { id: pid } }) : null;
-      if (existing) return existing;
     }
     const saved = await this.companyPayments.save(this.companyPayments.create({
       companyId, kind: dto.kind, amount, method: dto.method,
@@ -3373,6 +3390,11 @@ export class PeopleService {
         }
         if (field === 'periodsCount') {
           return Array.isArray(d.periods) && d.periods.length === Number(want);
+        }
+        if (field === 'monthsCount') {
+          // Legacy audits (pre Phase4 money2) carry no monthsCount:
+          // absent = cannot disprove same intent, replay as before.
+          return d.monthsCount == null || Number(d.monthsCount) === Number(want);
         }
         if (want === null) return d[field] == null;
         return String(d[field] ?? '') === String(want);
@@ -5833,6 +5855,11 @@ export class PeopleService {
     const priorCash = await this.priorIdempotentAudit('subscription.cash_paid', opts.idempotencyKey, {
       vendorId: s.vendorId, method,
       ...(opts.periods?.length ? { periodsCount: new Set(opts.periods).size } : {}),
+      // Phase4 money2: a reused key for a DIFFERENT months/amount
+      // intent must not silently replay (OFF-13/14 scope) — the
+      // second legitimate payment was suppressed behind success.
+      ...(!opts.periods?.length && opts.months !== undefined ? { monthsCount: opts.months } : {}),
+      ...(opts.amount !== undefined ? { amount: Number(opts.amount) } : {}),
     });
     if (priorCash && (priorCash.details as any)?.vendorId === s.vendorId) {
       return { ...s, settled: [], totalAmount: 0, idempotentReplay: true };
@@ -5965,7 +5992,7 @@ export class PeopleService {
     }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'subscription.cash_paid', resourceType: 'subscription',
-      resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), totalAmount: freshTotal, method, idempotencyKey: opts.idempotencyKey ?? null },
+      resourceId: id, details: { vendorId: s.vendorId, periods: fresh.map((r) => r.month), monthsCount: explicit ? fresh.length : (opts.months ?? 1), totalAmount: freshTotal, method, idempotencyKey: opts.idempotencyKey ?? null },
     }));
     // R35 (S11-D-06) — subscription payments were audit-only; the owner
     // is now notified too (standing order: owner notified of everything).

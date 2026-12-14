@@ -116,6 +116,9 @@ export class CreateCostDto {
   // مصروفات الشركة: الفئة والإيصال اختياريان (تكاليف قديمة بلا فئة).
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
+  // Phase4 money2: double-submit/retry of the same intent replays
+  // the first row instead of duplicating the cost in P&L.
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 
 // ---- مصروفات الشركة (Ahmed 2026-12-08 20:34) ----
@@ -125,6 +128,7 @@ export class CreateExpenseDto {
   @IsNumber({ maxDecimalPlaces: 2 }) @Min(0.01) @Max(99999999.99) amount!: number;
   @IsOptional() @IsUUID() categoryId?: string;
   @IsOptional() @IsString() @MaxLength(2000) receiptUrl?: string;
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 
 export class UpdateExpenseDto {
@@ -2307,6 +2311,74 @@ export class FinanceService {
     }));
   }
 
+
+  /** Phase4 money2 audit: expense/cost creation had NO idempotency
+   *  at all — a double-tap, a retried request after a timeout, or an
+   *  offline-queue replay duplicated the salary/rent row and
+   *  understated profit twice (the frontend submit lock covers one
+   *  tab only; /finance/costs had not even that). Same contract as
+   *  the people-module money setters: the key rides in the audit
+   *  details, replay is scoped to the full intent (date+label+
+   *  amount+category), and check+insert+audit run in one transaction
+   *  under an advisory lock so concurrent duplicates serialise.
+   *  createCost also wrote NO audit row before — a P&L cost with no
+   *  actor trail; it now logs 'cost.created' like expenses do. */
+  private async insertCostIdempotent(
+    user: AuthedUser,
+    action: 'expense.created' | 'cost.created',
+    fields: { date: string; label: string; amount: number; categoryId: string | null; receiptUrl: string | null },
+    idempotencyKey?: string,
+  ): Promise<{ row: PlatformCost; replayed: boolean }> {
+    const key = String(idempotencyKey ?? '').trim() || null;
+    const run = async (man: {
+      getRepository: (e: never) => Repository<never>;
+      query: (q: string, params?: unknown[]) => Promise<unknown>;
+    }) => {
+      const costs = man.getRepository(PlatformCost as never) as unknown as Repository<PlatformCost>;
+      const audit = man.getRepository(AuditLog as never) as unknown as Repository<AuditLog>;
+      if (key) {
+        await man.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+          [`finance-cost-idem:${action}:${key}`]);
+        const priors = await audit.createQueryBuilder('a')
+          .where('a.action = :action', { action })
+          .andWhere(`a.details ->> 'idempotencyKey' = :k`, { k: key })
+          .orderBy('a."createdAt"', 'ASC')
+          .getMany();
+        for (const prior of priors) {
+          const d = (prior.details ?? {}) as Record<string, unknown>;
+          const sameIntent = d.date === fields.date && d.label === fields.label
+            && Math.abs(Number(d.amount) - fields.amount) < 0.005
+            && (d.categoryId ?? null) === fields.categoryId;
+          if (!sameIntent) continue;
+          const existing = d.expenseId
+            ? await costs.findOne({ where: { id: String(d.expenseId) } }) : null;
+          if (existing) return { row: existing, replayed: true };
+        }
+      }
+      const row = await costs.save(costs.create({ ...fields, createdById: user.id }));
+      const actor = await this.users.findOne({ where: { id: user.id } });
+      await audit.save(audit.create({
+        actorId: user.id, actorName: actor?.fullName ?? null,
+        action, resourceType: 'expense', resourceId: row.id,
+        resourceName: fields.label,
+        details: {
+          label: fields.label, amount: fields.amount, date: fields.date,
+          categoryId: fields.categoryId, expenseId: row.id,
+          idempotencyKey: key,
+        },
+      }));
+      return { row, replayed: false };
+    };
+    if (typeof this.ds?.transaction === 'function') {
+      return this.ds.transaction(async (man) => run(man as never));
+    }
+    return run({
+      getRepository: (e: never) => (e === (PlatformCost as never)
+        ? this.costs : this.audit) as unknown as Repository<never>,
+      query: async () => undefined,
+    });
+  }
+
   // سجّل تكلفة جديدة (المالك أو حامل budget.manage) — تظهر في التقرير وتُطرح من الربح.
   async createCost(user: AuthedUser, dto: CreateCostDto) {
     assertRealDateStr(dto.date, 'تاريخ التكلفة'); // R4-D464: regex-only DTO let 2026-02-30 500 at the date column
@@ -2320,14 +2392,13 @@ export class FinanceService {
       const cat = await this.expenseCats.findOne({ where: { id: dto.categoryId } });
       if (!cat) throw new NotFoundException('القسم غير موجود');
     }
-    const row = await this.costs.save(this.costs.create({
+    const { row, replayed } = await this.insertCostIdempotent(user, 'cost.created', {
       date: dto.date, label, amount: round2(Number(dto.amount)),
       categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
-      createdById: user.id,
-    }));
+    }, dto.idempotencyKey);
     // تنبيهات الميزانية (شريحة 8): فحص فئة التكلفة الجديدة في شهر
     // تاريخها — التنبيه ثانوي ولا يجب أن يُفشل تسجيل التكلفة نفسه.
-    if (row.categoryId) {
+    if (row.categoryId && !replayed) {
       try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
       catch (e) { console.error('budget alert check failed', e); }
     }
@@ -2509,15 +2580,13 @@ export class FinanceService {
       throw new BadRequestException(SENSITIVE_PHOTO_NOT_OWN_ERROR_AR);
     }
     const actor = await this.users.findOne({ where: { id: user.id } });
-    const row = await this.costs.save(this.costs.create({
+    const { row, replayed } = await this.insertCostIdempotent(user, 'expense.created', {
       date: dto.date, label, amount: round2(Number(dto.amount)),
       categoryId: dto.categoryId ?? null, receiptUrl: dto.receiptUrl?.trim() || null,
-      createdById: user.id,
-    }));
-    await this.logExpense(user, 'expense.created', 'expense', row.id, { label: row.label, amount: row.amount, date: row.date });
+    }, dto.idempotencyKey);
     // تنبيهات الميزانية (شريحة 8): فحص فئة المصروف الجديد في شهر
     // تاريخه — التنبيه ثانوي ولا يجب أن يُفشل تسجيل المصروف نفسه.
-    if (row.categoryId) {
+    if (row.categoryId && !replayed) {
       try { await this.checkBudgetAlertsForCategory(user, row.categoryId, monthOfExpenseDate(row.date)); }
       catch (e) { console.error('budget alert check failed', e); }
     }

@@ -2157,8 +2157,27 @@ export class OpsService {
         a.startsAt = d.startsAt; a.endsAt = d.endsAt;
       }
     }
+    // Phase4 money2 audit: conditional claim on the status read
+    // above. Read-then-save let a concurrent approve+reject both
+    // "win": the loser's full-row save resurrected its status while
+    // the winner's ledger insert/remove had already landed, leaving
+    // an approved ad with no ad_revenue row (or a rejected ad still
+    // counted as revenue). One CAS winner proceeds; the loser 409s
+    // and re-reads. Same-status re-review still claims (status
+    // unchanged), and the adPayments unique index keeps the ledger
+    // exactly-once there.
+    const prevStatus = a.status;
+    const claim = await this.ads.update(
+      { id, status: prevStatus },
+      {
+        status, reviewedBy: user.id, reviewNote: note ?? undefined,
+        startsAt: a.startsAt ?? null, endsAt: a.endsAt ?? null,
+      },
+    );
+    if (!claim.affected) {
+      throw new ConflictException('حالة الإعلان اتغيرت في نفس اللحظة — حدّث الصفحة وراجع الحالة الحالية قبل ما تقرر');
+    }
     a.status = status; a.reviewedBy = user.id; a.reviewNote = note ?? undefined;
-    await this.ads.save(a);
     // Finance audit #4: ledger follows verification exactly once;
     // rejection/ban reverses any ledger row (re-approval recreates
     // one row only, so reject->resubmit->approve = one revenue).
@@ -2181,7 +2200,7 @@ export class OpsService {
       }
       if (a.paymentStatus !== 'verified') {
         a.paymentStatus = 'verified';
-        await this.ads.save(a);
+        await this.ads.update({ id, status }, { paymentStatus: 'verified' });
       }
     }
     if (status === 'rejected' || status === 'banned') {
@@ -2189,7 +2208,7 @@ export class OpsService {
       if (rows.length) await this.adPayments.remove(rows);
       if (a.paymentStatus === 'verified') {
         a.paymentStatus = 'receipt_submitted';
-        await this.ads.save(a);
+        await this.ads.update({ id, status }, { paymentStatus: 'receipt_submitted' });
       }
     }
     // R35 F-Ads (D-75): banning the ADVERTISER bans all of his ads —
@@ -2201,8 +2220,18 @@ export class OpsService {
         if (sib.id === id || sib.status === 'banned' || sib.status === 'rejected') continue;
         const sameOwner = (a.createdById && sib.createdById === a.createdById) || (!a.createdById && sib.vendorId === a.vendorId);
         if (!sameOwner) continue;
+        const sibPrev = sib.status;
         sib.status = 'banned'; sib.reviewedBy = user.id; sib.reviewNote = note ?? 'banned with the advertiser';
-        await this.ads.save(sib);
+        const sibClaim = await this.ads.update(
+          { id: sib.id, status: sibPrev },
+          { status: 'banned', reviewedBy: user.id, reviewNote: sib.reviewNote });
+        if (!sibClaim.affected) continue;
+        // A sibling that was revenue-bearing loses its ledger row too
+        // (same rule as the main rejected/banned branch above) —
+        // banning the advertiser must not leave banned ads counted
+        // as ad revenue.
+        const sibRows = await this.adPayments.find({ where: { adId: sib.id } });
+        if (sibRows.length) await this.adPayments.remove(sibRows);
         bannedSiblingIds.push(sib.id);
       }
     }

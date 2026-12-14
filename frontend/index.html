@@ -24209,10 +24209,17 @@ function expSave(){
     var body = {date: v.date, label: v.label, amount: v.amount};
     if(v.categoryId) body.categoryId = v.categoryId;
     if(receiptUrl) body.receiptUrl = receiptUrl;
+    /* Phase4 money2: one persisted key per expense intent — a lost
+       response / retry replays server-side instead of duplicating
+       the salary/rent row in P&L. Cleared only on confirmed success. */
+    if(!EXPENSES.editingId && typeof dnIdemKey === 'function'){
+      body.idempotencyKey = dnIdemKey('expense-create', [v.date, v.label, v.amount, v.categoryId || ''].join('|'));
+    }
     var p = EXPENSES.editingId
       ? apiPatch('/finance/expenses/' + EXPENSES.editingId, body)
       : apiPost('/finance/expenses', body);
     return p.then(function(){
+      if(!EXPENSES.editingId && typeof dnIdemClear === 'function') dnIdemClear('expense-create');
       expUnlock();
       toast(EXPENSES.editingId ? 'تم حفظ التعديل.' : 'تم تسجيل المصروف.');
       EXPENSES.editingId = null; EXPENSES.data = null;
@@ -47187,12 +47194,20 @@ function wfinAddCost(){
   var dEl = document.getElementById('wfin-cost-date'), lEl = document.getElementById('wfin-cost-label'), aEl = document.getElementById('wfin-cost-amount');
   var date = dEl ? dEl.value : '', label = lEl ? lEl.value.trim() : '', amount = aEl ? parseFloat(aEl.value) : NaN;
   if(!date || !label || !(amount > 0)){ toast('أدخل التاريخ والبيان ومبلغًا صحيحًا.', true); return; }
-  apiPost('/finance/costs', {date: date, label: label, amount: amount}).then(function(){
+  /* Phase4 money2: this form had NO submit lock and NO idempotency
+     key — a double-click duplicated the cost in P&L. Lock in flight
+     + one persisted key per intent (server replays on retry). */
+  if(typeof dnSubmitLock === 'function' && dnSubmitLock('wfin-cost')){ toast('جاري تسجيل التكلفة — انتظر لحظة.', true); return; }
+  var costBody = {date: date, label: label, amount: amount};
+  if(typeof dnIdemKey === 'function') costBody.idempotencyKey = dnIdemKey('cost-create', [date, label, amount].join('|'));
+  apiPost('/finance/costs', costBody).then(function(){
+    if(typeof dnSubmitUnlock === 'function') dnSubmitUnlock('wfin-cost');
+    if(typeof dnIdemClear === 'function') dnIdemClear('cost-create');
     toast('اتسجّلت التكلفة — هتظهر في الربح على طول.');
     wfinLoad('owner', true);
     /* قائمة الدخل مفتوحة؟ أعد تحميلها هي الأخرى حتى يتحدث صافيها. */
     try{ if(typeof WFIN_VIEWS !== 'undefined' && WFIN_VIEWS['budget'] && WFIN_VIEWS['budget'].data) wfinLoad('budget', true); }catch(e){}
-  }).catch(function(e){ toast((e && e.message) || 'ماقدرناش نتسجيل التكلفة.', true); });
+  }).catch(function(e){ if(typeof dnSubmitUnlock === 'function') dnSubmitUnlock('wfin-cost'); toast((e && e.message) || 'ماقدرناش نتسجيل التكلفة.', true); });
 }
 function wfinLedgerHTML(view){
   var st = wfinState(view);
