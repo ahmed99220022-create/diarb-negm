@@ -2350,6 +2350,18 @@ export class FinanceService {
   // الصلاحية يفرضها الحارس على نقاط النهاية (expenses.view/manage)؛
   // الخدمة نفسها لا تعيد فحصها — القسم كله لموظفي الشركة فقط (بلا
   // نطاق تاجر/عميل: مصروف الشركة يُرى كاملًا لمن يحمل الصلاحية).
+  /** Task-B: unique-violation (23505) from a concurrent duplicate
+   *  is the same Arabic 400 the sequential dup check returns —
+   *  never a bare 500. Rethrows anything else. */
+  private rethrowDupAsBadRequest(e: unknown, messageAr: string): never {
+    const code = (e as { code?: string; driverError?: { code?: string } })?.driverError?.code
+      ?? (e as { code?: string })?.code;
+    if (e instanceof QueryFailedError && code === '23505') {
+      throw new BadRequestException(messageAr);
+    }
+    throw e;
+  }
+
   private async logExpense(user: AuthedUser, action: string, resourceType: string, resourceId: string, details: Record<string, unknown> = {}) {
     const actor = await this.users.findOne({ where: { id: user.id } });
     await this.audit.save(this.audit.create({
@@ -2364,11 +2376,19 @@ export class FinanceService {
   private async ensureDefaultCategories(): Promise<void> {
     const n = await this.expenseCats.count();
     if (n > 0) return;
-    await this.expenseCats.save(
-      DEFAULT_EXPENSE_CATEGORIES.map((name) =>
-        this.expenseCats.create({ name, isDefault: true }),
-      ),
-    );
+    try {
+      await this.expenseCats.save(
+        DEFAULT_EXPENSE_CATEGORIES.map((name) =>
+          this.expenseCats.create({ name, isDefault: true }),
+        ),
+      );
+    } catch (e) {
+      // Task-B: two first-uses raced the seed; name is unique, so
+      // the loser takes 23505 — the defaults exist either way.
+      const code = (e as { code?: string; driverError?: { code?: string } })?.driverError?.code
+        ?? (e as { code?: string })?.code;
+      if (!(e instanceof QueryFailedError && code === '23505')) throw e;
+    }
   }
 
   private async categoryMap(): Promise<Map<string, ExpenseCategory>> {
@@ -2410,7 +2430,10 @@ export class FinanceService {
     if (!name) throw new BadRequestException('الاسم إجباري');
     const dup = await this.expenseCats.findOne({ where: { name } });
     if (dup) throw new BadRequestException('التصنيف ده موجود أصلًا');
-    const row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
+    let row: ExpenseCategory;
+    try {
+      row = await this.expenseCats.save(this.expenseCats.create({ name, isDefault: false, createdById: user.id }));
+    } catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
     await this.logExpense(user, 'expense.category_created', 'expense_category', row.id, { name });
     return { id: row.id, name: row.name, isDefault: row.isDefault, expenseCount: 0, createdAt: row.createdAt };
   }
@@ -2424,7 +2447,8 @@ export class FinanceService {
     const dup = await this.expenseCats.findOne({ where: { name } });
     if (dup && dup.id !== id) throw new BadRequestException('التصنيف ده موجود أصلًا');
     row.name = name;
-    await this.expenseCats.save(row);
+    try { await this.expenseCats.save(row); }
+    catch (e) { this.rethrowDupAsBadRequest(e, 'التصنيف ده موجود أصلًا'); }
     await this.logExpense(user, 'expense.category_updated', 'expense_category', row.id, { name });
     return { id: row.id, name: row.name, isDefault: row.isDefault, createdAt: row.createdAt };
   }
@@ -2614,10 +2638,13 @@ export class FinanceService {
     if (!cat) throw new NotFoundException('القسم غير موجود');
     const dup = await this.budgets.findOne({ where: { categoryId: dto.categoryId, month: dto.month } });
     if (dup) throw new BadRequestException('في ميزانية للتصنيف والشهر دول أصلًا');
-    const row = await this.budgets.save(this.budgets.create({
-      categoryId: dto.categoryId, month: dto.month,
-      amount: round2(Number(dto.amount)), setById: user.id,
-    }));
+    let row: Budget;
+    try {
+      row = await this.budgets.save(this.budgets.create({
+        categoryId: dto.categoryId, month: dto.month,
+        amount: round2(Number(dto.amount)), setById: user.id,
+      }));
+    } catch (e) { this.rethrowDupAsBadRequest(e, 'في ميزانية للتصنيف والشهر دول أصلًا'); }
     await this.logExpense(user, 'budget.created', 'budget', row.id, {
       categoryId: row.categoryId, categoryName: cat.name, month: row.month, amount: row.amount,
     });
@@ -2782,11 +2809,21 @@ export class FinanceService {
     let skipped = 0;
     for (const b of source) {
       if (existing.has(b.categoryId)) { skipped += 1; continue; }
-      await this.budgets.save(this.budgets.create({
-        categoryId: b.categoryId, month: dto.toMonth,
-        amount: Number(b.amount), setById: user.id,
-      }));
-      copied += 1;
+      try {
+        await this.budgets.save(this.budgets.create({
+          categoryId: b.categoryId, month: dto.toMonth,
+          amount: Number(b.amount), setById: user.id,
+        }));
+        copied += 1;
+      } catch (e) {
+        // Task-B: a concurrent copy/setBudget won this category —
+        // it is 'already set in target' = skipped, not a 500 that
+        // abandons the rest of the month half-copied.
+        const code = (e as { code?: string; driverError?: { code?: string } })?.driverError?.code
+          ?? (e as { code?: string })?.code;
+        if (!(e instanceof QueryFailedError && code === '23505')) throw e;
+        skipped += 1;
+      }
     }
     await this.logExpense(user, 'budget.copied', 'budget', `${dto.fromMonth}->${dto.toMonth}`, {
       fromMonth: dto.fromMonth, toMonth: dto.toMonth, copied, skipped,

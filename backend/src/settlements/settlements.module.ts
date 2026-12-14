@@ -28,6 +28,7 @@ import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
 import { assertMoneyCap } from '../input-limits';
+import { round2 } from '../money';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -40,9 +41,9 @@ export class CreateSettlementDto {
   @IsString() @MinLength(1) @MaxLength(64) period!: string;
   // R4-D461+D462: settlement amounts are money — never negative,
   // never above the decimal(10,2) ceiling.
-  @IsOptional() @IsNumber({}, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' })
   @Min(0, { message: 'مبلغ المبيعات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) sales?: number;
-  @IsOptional() @IsNumber({}, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' })
   @Min(0, { message: 'مبلغ الاستردادات في التسوية لا يمكن أن يكون سالبًا' }) @Max(99999999.99) refundsAmt?: number;
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'صافي مبلغ التسوية لازم يكون أكبر من صفر' }) @Max(99999999.99) net?: number;
 }
@@ -137,7 +138,13 @@ export class SettlementsService {
     assertMoneyCap(dto.sales ?? 0, 'المبيعات');
     assertMoneyCap(dto.refundsAmt ?? 0, 'الاستردادات');
     assertMoneyCap(dto.net ?? 0, 'الصافي');
-    const net = dto.net ?? 0;
+    // Task-B piastre: service-level rounding too (direct callers
+    // bypass the DTO) — 10.005 must not store as a silent 10.01
+    // while the audit/notify claim 10.005, and net 0.001 is not > 0
+    // money (it stored as 0.00).
+    const sales = round2(dto.sales ?? 0);
+    const refundsAmt = round2(dto.refundsAmt ?? 0);
+    const net = round2(dto.net ?? 0);
     if (!(net > 0)) throw new BadRequestException('صافي التسوية لازم يكون أكبر من صفر');
     const period = dto.period.trim();
     // R3-D120: «تسوية واحدة لكل تاجر + فترة» كانت فحصًا ثم إنشاءً بلا
@@ -170,8 +177,8 @@ export class SettlementsService {
         const s = tx.create(Settlement, {
           vendorId: dto.vendorId,
           period,
-          sales: dto.sales ?? 0,
-          refundsAmt: dto.refundsAmt ?? 0,
+          sales,
+          refundsAmt,
           net,
           status: 'review',
           createdBy: u.id,
