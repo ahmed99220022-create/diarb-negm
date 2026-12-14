@@ -1479,6 +1479,9 @@ export class Courier {
 // في Postgres فشركات المالك القديمة بلا نشاط ما تتعارضش).
 // Name matches idea2-delivery-company-couriers.sql (blocker-drift).
 @Index('IDX_delivery_companies_vendorId', ['vendorId'], { unique: true })
+// FK-support index (fk-support-indexes.sql, chain 47): parent user
+// DELETE ... SET NULL must not seq-scan delivery_companies.
+@Index('IDX_dbh_delivery_companies_owner', ['ownerUserId'])
 export class DeliveryCompany {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** فكرة 2 (أحمد 2026-12-10) — الشركة تسجّل كعميل وتطلب تكون تاجر:
@@ -3344,6 +3347,8 @@ export class Settlement {
  *  التكاليف القديمة بلا فئة صالحة (تظهر «غير مصنّف»). */
 @Entity('platform_costs')
 @Index(['date'])
+// FK-support index (fk-support-indexes.sql, chain 47).
+@Index('IDX_dbh_platform_costs_category', ['categoryId'])
 export class PlatformCost {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** يوم التكلفة (تقويم القاهرة YYYY-MM-DD — يوم وليس لحظة). */
@@ -3398,6 +3403,8 @@ export class ExpenseCategory {
 @Index('IDX_recurring_orders_vendorId', ['vendorId'])
 @Index('IDX_recurring_orders_status', ['status'])
 @Index('IDX_recurring_orders_nextRunAt', ['nextRunAt'])
+// FK-support index (fk-support-indexes.sql, chain 47).
+@Index('IDX_dbh_recurring_orders_address', ['addressId'])
 export class RecurringOrder {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() userId!: string;
@@ -3462,6 +3469,8 @@ export class RecurringExpenseRule {
 @Index('IDX_recurring_drafts_user', ['userId'])
 @Index('IDX_recurring_drafts_status', ['status'])
 @Index('IDX_recurring_drafts_expires', ['expiresAt'])
+// FK-support index (fk-support-indexes.sql, chain 47).
+@Index('IDX_dbh_drafts_confirmed_order', ['confirmedOrderId'])
 export class RecurringOrderDraft {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column() recurringOrderId!: string;
@@ -3545,6 +3554,8 @@ export class RecurringExpenseGeneration {
 @Entity('recurring_reminder_alerts')
 @Index(['ruleId', 'level', 'dueMonth'], { unique: true })
 @Index(['dueMonth'])
+// FK-support index (fk-support-indexes.sql, chain 47).
+@Index('IDX_dbh_recurring_reminder_category', ['categoryId'])
 export class RecurringReminderAlert {
   @PrimaryGeneratedColumn('uuid') id!: string;
   /** القاعدة المتكررة (recurring_expense_rules.id). */
@@ -3718,6 +3729,9 @@ export class AuthSession {
 @Index('IDX_auth_refresh_session', ['sessionId', 'generation'])
 @Index('IDX_auth_refresh_user', ['userId'])
 @Index('IDX_auth_refresh_expires', ['expiresAt'])
+// FK-support index for the replacedById self-FK
+// (fk-support-indexes.sql, chain 47).
+@Index('IDX_auth_refresh_replaced_by', ['replacedById'])
 export class AuthRefreshToken {
   @PrimaryGeneratedColumn('uuid') id!: string;
   @Column({ type: 'uuid' }) sessionId!: string;
@@ -3743,7 +3757,9 @@ export class AuthRefreshToken {
  *  /auth/logout-pending stamps revokedAt on exactly this row; the
  *  guards reject a token whose `lo` row is revoked/missing, so
  *  revocation is per-device and tokenVersion stays the all-device
- *  kill switch. No FK (mirrors auth_sessions). Final merge
+ *  kill switch. FKs are FK_dbh_* in the convergent
+ *  ultimate-db-hardening.sql (userId CASCADE, sessionId CASCADE;
+ *  mirrors auth_sessions). Final merge
  *  (2026-12-14): auth_sessions is the PRIMARY registry and this
  *  table is absorbed into it via sessionId — completing a pending
  *  logout stamps this row AND revokes that auth session (refresh

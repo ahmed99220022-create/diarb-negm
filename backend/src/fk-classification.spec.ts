@@ -1,7 +1,7 @@
 // DB hardening — every relationship column must be classified in
 // backend/migrations/fk-classification.json (target table, FK class,
-// delete policy) before it ships. The app has 172 relationship
-// columns and only 5 real FKs; the classification is the plan that
+// delete policy) before it ships. The app has 180 relationship
+// columns, 5 entity FKs + 23 hardening FKs (class B); the classification is the plan that
 // stops the next column from becoming another unexamined dangling
 // reference. Metadata-only, no DB connection.
 import { readFileSync } from 'fs';
