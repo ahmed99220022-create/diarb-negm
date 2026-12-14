@@ -1070,7 +1070,7 @@ async function exportBackupFile({ dest, prefix, fileName, body, expectedSha256 =
  * when verifyTarget and not dryRun, the target is reconciled
  * against the manifest and must come back clean.
  */
-async function restoreBuckets({ source, target, prefix, dryRun = true, force = false, verifyTarget = true, encryptionKey = null, requireEncryption = false }) {
+async function restoreBuckets({ source, target, prefix, dryRun = true, force = false, verifyTarget = true, encryptionKey = null, requireEncryption = false, only = null }) {
   assertSafeKey(prefix, 'export prefix');
   // Manifest first: wrong/missing key or plaintext-in-required-mode
   // throws here, before a single target write.
@@ -1079,13 +1079,36 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
     throw new Error(`no media manifest at ${manifestKey(prefix)} or ${manifestKey(prefix, true)} — incomplete or wrong export prefix, refusing to restore`);
   }
   const manifest = loaded.manifest;
+  // Partial media restore (Phase 5): `only` selects exact
+  // bucket/path objects or bucket/prefix/ selectors. Every selector
+  // must match >=1 manifest object or the whole restore refuses
+  // BEFORE any write (a typo must not silently restore nothing /
+  // a subset). Unselected objects are neither fetched nor written,
+  // and reconciliation is scoped to the selection.
+  let selectedObjects = manifest.objects;
+  if (only !== null && only !== undefined) {
+    if (!Array.isArray(only) || only.length === 0) {
+      throw new Error('only must be a non-empty array of bucket/path or bucket/prefix/ selectors');
+    }
+    for (const sel of only) assertSafeKey(sel.endsWith('/') ? sel.slice(0, -1) : sel, 'only selector');
+    const matches = (o, sel) => {
+      const name = `${o.bucket}/${o.path}`;
+      return sel.endsWith('/') ? name.startsWith(sel) : name === sel;
+    };
+    for (const sel of only) {
+      if (!manifest.objects.some((o) => matches(o, sel))) {
+        throw new Error(`only selector matches no object in this export: ${sel} — refusing partial restore`);
+      }
+    }
+    selectedObjects = manifest.objects.filter((o) => only.some((sel) => matches(o, sel)));
+  }
   const restored = [];
   const planned = [];
   const skippedIdentical = [];
   const conflicts = [];
   const corruptSource = [];
   const missingSource = [];
-  for (const o of manifest.objects) {
+  for (const o of selectedObjects) {
     const name = `${o.bucket}/${o.path}`;
     const key = mediaObjectKey(prefix, o.bucket, o.path, manifest.encrypted);
     const got = await source.getObject(key);
@@ -1158,7 +1181,10 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
   }
   let reconciliation = null;
   if (verifyTarget && !dryRun) {
-    reconciliation = await reconcileBuckets({ manifest, target });
+    const scoped = selectedObjects === manifest.objects ? manifest
+      : buildMediaManifest(selectedObjects, new Date(manifest.created_at_utc),
+        { encrypted: manifest.encrypted, keyId: manifest.key_id || null });
+    reconciliation = await reconcileBuckets({ manifest: scoped, target });
   }
   const ok = conflicts.length === 0 && corruptSource.length === 0
     && missingSource.length === 0 && (reconciliation === null || reconciliation.ok);
@@ -1166,6 +1192,7 @@ async function restoreBuckets({ source, target, prefix, dryRun = true, force = f
     ok, dry_run: dryRun, force, prefix, encrypted: manifest.encrypted,
     manifest_sha256: manifest.manifest_sha256,
     objects_count: manifest.objects_count,
+    only: only || null, selected_count: selectedObjects.length,
     restored, planned, skipped_identical: skippedIdentical,
     conflicts, corrupt_source: corruptSource, missing_source: missingSource,
     reconciliation,

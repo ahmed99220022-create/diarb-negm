@@ -107,3 +107,64 @@ size before quoting any RTO/RPO externally.
    with zero writes; plaintext must refuse in required mode.
 6. Record timings and sizes; destroy drill targets and any plaintext
    produced. Never drill against production.
+
+## Partial restore (Phase 5 team B, local foundation)
+
+Full restore stays empty-target/all-or-nothing. For the incident
+shape "one/few tables or media objects lost, rest alive":
+
+- Tables: `backend/tools/partial-restore.js <file.enc> --tables a,b
+  --schema restore_<name> [--sha256 <hex>] [--dry-run]` with
+  `PARTIAL_RESTORE_DATABASE_URL`. Selected tables are restored into
+  a NEW `restore_*` staging schema in ONE transaction, verified by
+  count + `content_sha256`; public/live tables are never written
+  and there is no auto-merge — compare/merge staging -> live is a
+  deliberate operator step, then drop the staging schema. FKs are
+  recreated only when both ends are selected; FKs to unselected
+  tables, triggers and exclusion constraints are skipped AND named
+  in the JSON report. RLS is enabled/forced as in the manifest; a
+  policy whose roles are absent in the target is skipped and named
+  (RLS stays on). Wrong key/tamper/truncation/plaintext/sha
+  mismatch/unknown-or-duplicate table/existing-or-non-`restore_*`
+  schema all refuse with zero writes; any mid-restore failure
+  rolls back leaving no staging schema.
+- Media: `media-backup.js restore ... --only bucket/path,bucket/prefix/`
+  restores only the selection (exact object or prefix). Every
+  selector must match >=1 manifest object or the restore refuses
+  before any write; reconciliation is scoped to the selection.
+  Without `--force`, a differing target object is still a conflict,
+  never overwritten.
+
+## Achievable RPO under the proposed schedule (definition)
+
+Production RPO today remains **unbounded**: nothing is activated
+(no `PLATFORM_BACKUP_ENABLED`, no encryption key, no offsite
+destination, no PITR). The numbers below are what the code would
+achieve IF the owner separately approves activation exactly as
+proposed — they are not a current production guarantee:
+
+- Schedule in code: nightly tick every minute, creation from
+  03:00 Africa/Cairo, self-healing same-day if the server was down
+  at 03:00, max 3 attempts with 15-minute gaps, missing-nightly
+  alert from 04:00 Cairo, retention = last 7 nightly `ready`.
+- If nightly + encrypted offsite export both run successfully:
+  worst-case data loss is bounded by the interval since the last
+  successful nightly, i.e. **RPO <= ~24 h** (plus the backup's own
+  creation duration; the snapshot point is inside the creation
+  transaction). A failed night that exhausts its 3 attempts moves
+  the bound to ~48 h until the next success — the 04:00 alert is
+  the control that keeps that from passing unnoticed.
+- Media RPO is bounded the same way ONLY if the media export runs
+  on the same nightly cadence; the DB backup file alone contains
+  storage references, not the objects.
+- Anything tighter (hourly, PITR) needs a schedule/infrastructure
+  change and, for PITR, a paid plan — not implemented, not claimed.
+
+Phase 5 synthetic measurement (2026-12-14, local, 31,501 rows /
+7 tables, 200 media objects, primary DB dropped after backup):
+encrypted create ~7.7 s, DB restore ~5.1 s, media restore ~1.8 s,
+RTO (DB+media) ~6.9 s wall ~8.4 s from loss under parallel load
+(an earlier same-day run measured ~4.0 s — treat as order-of-
+magnitude, not a production RTO). Post-backup writes (2 rows) were
+lost exactly as the nightly RPO definition predicts. Evidence:
+`diarb-negm-1b27387-phase5-teamB-recovery-evidence-2026-12-14/`.
