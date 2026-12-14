@@ -42,7 +42,7 @@ import { PushSubscription, User, AuthSession } from '../entities';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { createHash, timingSafeEqual } from 'crypto';
-import { eventBusFromEnv, type EventBus } from '../scale/pubsub';
+import { eventBusFromEnv, INVALIDATE_KIND, type EventBus } from '../scale/pubsub';
 import { sessionPolicyExpired } from '../auth/session-policy';
 import { sharedQueue, type JobQueue } from '../scale/queue';
 import {
@@ -411,6 +411,7 @@ export class RealtimeService {
         this.closeLocal(e.userId, typeof e.tag === 'string' && e.tag ? e.tag : 'revoked');
         return;
       }
+      if (e.kind === INVALIDATE_KIND) return; // cache coherence, not a user signal
       if (e.kind === REALTIME_REVOKE_SESSION_KIND) {
         if (typeof e.tag === 'string' && e.tag) {
           this.closeLocal(e.userId, 'revoked', { sids: new Set([e.tag]) });

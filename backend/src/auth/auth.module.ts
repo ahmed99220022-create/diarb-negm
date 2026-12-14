@@ -33,7 +33,7 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
-import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import { sharedLimiter } from '../scale/shared-limiter';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 import {
   ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, REFRESH_GRACE_MAX_REDEMPTIONS,
@@ -711,12 +711,12 @@ export class AuthService {
   }
   async stepUp(userId: string, sid: string | null | undefined, password: string) {
     const key = `stepup:${userId}`;
-    this.reserveLoginAttempt(key);
+    await this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { id: userId } });
     if (!u || !(await bcrypt.compare(password ?? '', u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
     }
-    this.clearLoginFailures(key);
+    await this.clearLoginFailures(key);
     const now = new Date();
     // Phase2 track B: step-up is bound to a live registry session.
     // A no-sid (impersonation/legacy) token must never mint a stepped-up
@@ -760,7 +760,7 @@ export class AuthService {
     // No token at all = guest boot probe, not a failure to budget.
     if (!parsed || !presented || !this.sessions || !this.refreshTokens) throw dead();
     const failKey = `refresh:${ctx.ip ?? 'unknown'}:${parsed.sessionId}`;
-    this.assertFailureBudget(failKey);
+    await this.assertFailureBudget(failKey);
     const fail = () => { this.recordFailure(failKey); return dead(); };
     const row = await this.refreshTokens.findOne({
       where: { tokenHash: hashRefreshToken(presented) },
@@ -948,45 +948,27 @@ export class AuthService {
   /** R35 (S11-D-11) — login attempt limiting. Failed logins are counted
    *  per identifier (phone / email / employee id) in a 15-minute window;
    *  5 failures lock that identifier out for the rest of the window
-   *  (429). Process-local (single-instance backend); a successful login
-   *  clears the count. OTP codes carry their own persistent counter on
-   *  the OtpCode row (see assertOtpAttempts) — that one survives
-   *  restarts. */
-  private loginFailures = new Map<string, { count: number; firstAt: number }>();
+   *  (429); a successful login clears the count. OTP codes carry their
+   *  own persistent counter on the OtpCode row (see assertOtpAttempts).
+   *  Phase6 Team C: counting rides sharedLimiter() — in-process with
+   *  the historical semantics by default, one Redis budget for all
+   *  replicas when SCALE_RATE_LIMIT_REDIS is on (before, the lockout
+   *  multiplied by replica count and reset on every restart). Keys are
+   *  hashed before Redis, so no phone/email sits there in cleartext. */
+  private limiter = sharedLimiter();
   private static readonly LOGIN_MAX_ATTEMPTS = 5;
   private static readonly LOGIN_WINDOW_MS = 15 * 60 * 1000;
-  /** R3-D123: حجز خانة المحاولة ذرّيًا قبل أي await. كان الفحص
-   *  (check) ثم التسجيل بعد bcrypt (record) — 10 كلمات خاطئة
-   *  متزامنة مرّت كلها من الفحص قبل أن يُسجَّل أي إخفاق، فكلها
-   *  401 بلا 429 أثناء الدفعة. الآن العدّ يزيد متزامنًا (JS أحادي
-   *  الخيط: لا await بين الفحص والزيادة) لحظة بدء المحاولة:
-   *  أول 5 محاولات في النافذة تُفحص كلماتها، والسادسة فأكثر 429
-   *  فورًا حتى وهي متزامنة. الدلالة التسلسلية كما هي بالضبط:
-   *  5 إخفاقات ثم 429، ونجاح واحد يصفّر العداد. محاولة بكلمة
-   *  صحيحة لكنها محجوبة لسبب آخر (حساب غير مفعّل/موقوف) تُحرَّر
-   *  خاناتها بـreleaseLoginAttempt فلا تُحسب إخفاقًا كما قبل. */
-  private reserveLoginAttempt(key: string, limit = AuthService.LOGIN_MAX_ATTEMPTS) {
-    const now = Date.now();
-    // Audit-arch: bound the map (rotating identifiers leaked memory).
-    const expiredRec = (rec: { firstAt: number }) =>
-      now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS;
-    pruneRateLimitMap(this.loginFailures, expiredRec);
-    // Audit-api-edge M4: rotating identifiers must not evict an
-    // active lockout. A NEW identifier at cap is refused (429)
-    // rather than recorded by evicting someone else's lockout;
-    // the per-IP auth flood guard bounds the rotation itself.
-    if (!rateLimitMapAdmits(this.loginFailures, key, expiredRec)) {
+  /** R3-D123: حجز خانة المحاولة ذرّيًا قبل bcrypt. أول 5 محاولات في
+   *  النافذة تُفحص كلماتها، والسادسة فأكثر 429 فورًا حتى وهي متزامنة
+   *  (in-process: جسم reserve متزامن بلا await بين الفحص والزيادة؛
+   *  Redis: سكربت Lua واحد). نجاح واحد يصفّر العداد، ومحاولة بكلمة
+   *  صحيحة محجوبة لسبب آخر تُحرَّر خاناتها بـreleaseLoginAttempt. */
+  private async reserveLoginAttempt(key: string, limit = AuthService.LOGIN_MAX_ATTEMPTS) {
+    const ok = await this.limiter.reserve(
+      `login:${key}`, limit, AuthService.LOGIN_WINDOW_MS);
+    if (!ok) {
       throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
     }
-    const rec = this.loginFailures.get(key);
-    if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
-      this.loginFailures.set(key, { count: 1, firstAt: now });
-      return;
-    }
-    if (rec.count >= limit) {
-      throw new HttpException('محاولات دخول كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
-    }
-    rec.count += 1;
   }
   /** Team L (lockout DoS): the 5-failure budget used to be keyed by
    *  identifier alone, so anyone who knew a victim's email/phone
@@ -1003,48 +985,48 @@ export class AuthService {
       [identKey, AuthService.LOGIN_MAX_ATTEMPTS * 4],
     ];
   }
-  private reserveLoginAttempts(identKey: string, ip?: string): string[] {
+  private async reserveLoginAttempts(identKey: string, ip?: string): Promise<string[]> {
     const keys = this.loginAttemptKeys(identKey, ip);
     const reserved: string[] = [];
     try {
-      for (const [key, limit] of keys) { this.reserveLoginAttempt(key, limit); reserved.push(key); }
+      for (const [key, limit] of keys) { await this.reserveLoginAttempt(key, limit); reserved.push(key); }
     } catch (e) {
-      for (const key of reserved) this.releaseLoginAttempt(key);
+      for (const key of reserved) await this.releaseLoginAttempt(key);
       throw e;
     }
     return reserved;
   }
-  private releaseLoginAttempts(keys: string[]) { for (const k of keys) this.releaseLoginAttempt(k); }
-  private clearLoginAttempts(keys: string[]) { for (const k of keys) this.clearLoginFailures(k); }
+  private async releaseLoginAttempts(keys: string[]) {
+    for (const k of keys) await this.releaseLoginAttempt(k);
+  }
+  private async clearLoginAttempts(keys: string[]) {
+    for (const k of keys) await this.clearLoginFailures(k);
+  }
   /** تحرير خانة محاولة لم تكن إخفاق كلمة مرور (كلمة صحيحة وحساب
    *  غير مفعّل/موقوف، أو مستخدم غير موجود في changePassword). */
-  private releaseLoginAttempt(key: string) {
-    const rec = this.loginFailures.get(key);
-    if (!rec) return;
-    rec.count -= 1;
-    if (rec.count <= 0) this.loginFailures.delete(key);
+  private async releaseLoginAttempt(key: string) {
+    await this.limiter.release(`login:${key}`);
   }
-  private clearLoginFailures(key: string) { this.loginFailures.delete(key); }
+  private async clearLoginFailures(key: string) {
+    await this.limiter.clear(`login:${key}`);
+  }
   /** Failure-only budget (refresh): peek without reserving, record
    *  only on failure. Reserving on every refresh made >5 concurrent
    *  tab refreshes 429 each other before any could clear on success;
    *  a 256-bit token needs no guessing budget, only abuse damping.
-   *  NOTE multi-instance: this map is process-local, so the effective
-   *  limit is limit × instances — a shared (DB/Redis) counter is a
-   *  pre-scale follow-up; revocation itself is DB-checked per request
-   *  and is NOT process-local. */
-  private assertFailureBudget(key: string, limit = 20) {
-    const rec = this.loginFailures.get(key);
-    if (rec && Date.now() - rec.firstAt < AuthService.LOGIN_WINDOW_MS && rec.count >= limit) {
+   *  Phase6: shared via sharedLimiter() like the lockout above. */
+  private async assertFailureBudget(key: string, limit = 20) {
+    const n = await this.limiter.count(`login:${key}`, AuthService.LOGIN_WINDOW_MS);
+    if (n >= limit) {
       throw new HttpException('محاولات كثيرة جدًا — حاول مرة أخرى بعد 15 دقيقة', 429);
     }
   }
   private recordFailure(key: string) {
-    const now = Date.now();
-    const rec = this.loginFailures.get(key);
-    if (!rec || now - rec.firstAt >= AuthService.LOGIN_WINDOW_MS) {
-      this.loginFailures.set(key, { count: 1, firstAt: now });
-    } else rec.count += 1;
+    // Fire-and-forget by design (callers throw synchronously); the
+    // in-process limiter counts synchronously, Redis mode lands
+    // within a round trip — this is abuse damping, not a guess gate.
+    void this.limiter.reserve(
+      `login:${key}`, Number.MAX_SAFE_INTEGER, AuthService.LOGIN_WINDOW_MS);
   }
 
   /** R35 (S11-D-11 / D-67) — OTP attempt limiting. A code that already
@@ -1244,7 +1226,7 @@ export class AuthService {
     // password. The lockout key uses the canonical form too, so failures
     // for one number count together however it was typed.
     const phone = canonicalLoginPhone(dto.phone);
-    const keys = this.reserveLoginAttempts(`phone:${phone}`, ip);
+    const keys = await this.reserveLoginAttempts(`phone:${phone}`, ip);
     const u = await this.users.findOne({ where: { phone } });
     // مقارنة وهمية لغير الموجود: زمن الرد ما يفضحش وجود الحساب.
     const ok = await bcrypt.compare(dto.password, u?.passwordHash ?? AuthService.DUMMY_HASH);
@@ -1256,11 +1238,11 @@ export class AuthService {
     // verification on the same account). Unified login: an ACTIVE
     // employee record vouches for the account (see hasActiveEmployee).
     if (!u.phoneVerified && !u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
-      this.releaseLoginAttempts(keys);
+      await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى موبايلك');
     }
-    if (u.status !== 'active') { this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
-    this.clearLoginAttempts(keys);
+    if (u.status !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    await this.clearLoginAttempts(keys);
     return this.authPayload(u, 'phone', { ctx });
   }
 
@@ -1275,11 +1257,11 @@ export class AuthService {
     const u = await this.users.findOne({ where: { id: adminId } });
     if (!u || u.role !== 'admin') throw new ForbiddenException('الإجراء ده لمالك المنصة بس');
     const key = u.phone ? `phone:${u.phone}` : `id:${u.id}`;
-    this.reserveLoginAttempt(key);
+    await this.reserveLoginAttempt(key);
     if (!password || !(await bcrypt.compare(password, u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور غير صحيحة');
     }
-    this.clearLoginFailures(key);
+    await this.clearLoginFailures(key);
     // Tier-2 password proof in the request (auth/stepup-coverage):
     // stamp the caller's session stepped-up, so the tier-1 gates on
     // the demo-seed inner paths (vendor approval / payment details)
@@ -1344,9 +1326,11 @@ export class AuthService {
   // statuses [201, 201], 3 outbox mails for one register + one resend
   // round). Holding a per-key gate across the whole issue makes the
   // second caller re-read the cooldown AFTER the first send committed,
-  // so it gets 429 instead of a second mail. Single-instance backend
-  // (same assumption as the process-local login lockout above); a
-  // multi-replica deploy would need a DB-level lock instead.
+  // so it gets 429 instead of a second mail. Phase6 Team C: the
+  // in-process gate is now backed by a pg advisory lock on the same
+  // key, so the serialisation holds across replicas too (the local
+  // gate still collapses same-process bursts without a DB round
+  // trip each). No DataSource (unit fakes) = local gate only.
   private emailCodeLocks = new Map<string, Promise<void>>();
 
   private async withEmailCodeLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
@@ -1362,9 +1346,45 @@ export class AuthService {
     const chained = prev.then(() => gate);
     this.emailCodeLocks.set(key, chained);
     await prev;
+    // Cross-instance half: session advisory lock held across the
+    // issue (one pooled connection for the send's duration; the
+    // 30s lock_timeout bounds queueing behind a hung send on
+    // another replica, then the caller gets the cooldown 429).
+    const ds = (this.users as unknown as {
+      manager?: { connection?: { createQueryRunner?: unknown } };
+    })?.manager?.connection;
+    let runner: {
+      connect(): Promise<void>;
+      query(sql: string, params?: unknown[]): Promise<unknown>;
+      release(): Promise<void>;
+    } | null = null;
+    try {
+      if (typeof ds?.createQueryRunner === 'function') {
+        runner = (ds.createQueryRunner as () => NonNullable<typeof runner>)();
+        await runner.connect();
+        await runner.query("SET lock_timeout = '30s'");
+        await runner.query(
+          'SELECT pg_advisory_lock(hashtext($1))', [`dn-email-code:${key}`]);
+      }
+    } catch {
+      await runner?.release().catch(() => undefined);
+      release();
+      if (this.emailCodeLocks.get(key) === chained) this.emailCodeLocks.delete(key);
+      throw new HttpException('انتظر دقيقة قبل طلب كود جديد', HttpStatus.TOO_MANY_REQUESTS);
+    }
     try {
       return await fn();
     } finally {
+      if (runner) {
+        try {
+          await runner.query(
+            'SELECT pg_advisory_unlock(hashtext($1))', [`dn-email-code:${key}`]);
+        } catch {
+          await runner.query('SELECT pg_terminate_backend(pg_backend_pid())')
+            .catch(() => undefined);
+        }
+        await runner.release().catch(() => undefined);
+      }
       release();
       if (this.emailCodeLocks.get(key) === chained) this.emailCodeLocks.delete(key);
     }
@@ -1384,36 +1404,33 @@ export class AuthService {
     }
     return `${local}@${domain}`;
   }
-  private inboxCodeSends = new Map<string, number[]>();
-  private assertInboxFloodCap(email: string) {
+  /** Phase6 Team C: inbox flood cap on sharedLimiter() — 1 code/min
+   *  (recency claim) and 5/hour (counter) per canonical inbox, one
+   *  budget across replicas when SCALE_RATE_LIMIT_REDIS is on,
+   *  in-process otherwise. Hourly is reserved first and released if
+   *  the recency claim fails, so a refused send counts against
+   *  neither budget (historical semantics). */
+  private async assertInboxFloodCap(email: string) {
     const key = this.canonicalInbox(email);
-    const now = Date.now();
-    // Audit-api-edge M4: rotating emails grew this map forever.
-    const expiredHits = (hits: number[]) => hits.every((t) => now - t >= 60 * 60 * 1000);
-    pruneRateLimitMap(this.inboxCodeSends, expiredHits);
-    if (!rateLimitMapAdmits(this.inboxCodeSends, key, expiredHits)) {
-      throw new HttpException('طلبات كثيرة جدًا — حاول مرة أخرى بعد دقيقة', HttpStatus.TOO_MANY_REQUESTS);
-    }
-    const hits = (this.inboxCodeSends.get(key) ?? []).filter((t) => now - t < 60 * 60 * 1000);
-    // كود واحد في الدقيقة و5 في الساعة لنفس الصندوق مهما اختلفت الصيغة.
-    if (hits.length && now - hits[hits.length - 1] < AuthService.RESEND_COOLDOWN_MS) {
-      throw new HttpException('انتظر دقيقة قبل طلب كود جديد', HttpStatus.TOO_MANY_REQUESTS);
-    }
-    if (hits.length >= 5) {
+    const hourly = await this.limiter.reserve(`inbox-hour:${key}`, 5, 60 * 60 * 1000);
+    if (!hourly) {
       throw new HttpException('طلبت أكواد كتير — حاول مرة أخرى بعد ساعة', HttpStatus.TOO_MANY_REQUESTS);
     }
-    hits.push(now);
-    this.inboxCodeSends.set(key, hits);
+    const recent = await this.limiter.claimOnce(
+      `inbox-recent:${key}`, AuthService.RESEND_COOLDOWN_MS);
+    if (!recent) {
+      await this.limiter.release(`inbox-hour:${key}`);
+      throw new HttpException('انتظر دقيقة قبل طلب كود جديد', HttpStatus.TOO_MANY_REQUESTS);
+    }
   }
   /** Successful verification proves inbox ownership, so the 1-minute
    *  recency gate (not the 5/hour cap) is lifted for that inbox:
    *  without this, owner-deleting an account (which removes its OTP
-   *  rows) still left the in-memory flood map blocking the freed
-   *  email from re-registering for a minute. An attacker flooding a
-   *  victim inbox cannot verify, so the anti-flood gate is intact. */
-  private clearInboxRecencyGate(email: string) {
-    const hits = this.inboxCodeSends.get(this.canonicalInbox(email));
-    if (hits?.length) hits[hits.length - 1] -= AuthService.RESEND_COOLDOWN_MS;
+   *  rows) still left the flood gate blocking the freed email from
+   *  re-registering for a minute. An attacker flooding a victim
+   *  inbox cannot verify, so the anti-flood gate is intact. */
+  private async clearInboxRecencyGate(email: string) {
+    await this.limiter.clear(`inbox-recent:${this.canonicalInbox(email)}`);
   }
 
   private async issueEmailCode(
@@ -1423,7 +1440,7 @@ export class AuthService {
     return this.withEmailCodeLock(`${email}:${purpose}`, async () => {
       await this.assertResendCooldown(email, purpose);
       await this.assertOtpIssueBudget({ email, purpose });
-      this.assertInboxFloodCap(email);
+      await this.assertInboxFloodCap(email);
       const code = this.makeCode();
       // R51: save the new code row FIRST, then send. The old code
       // invalidated every prior code BEFORE sending — so a failed or
@@ -1550,7 +1567,7 @@ export class AuthService {
     if (u && !u.emailVerified) {
       return this.issueEmailCode(u.email!, 'activation', u.fullName);
     }
-    this.assertInboxFloodCap(em);
+    await this.assertInboxFloodCap(em);
     return { email: em, purpose: 'activation', sent: true };
   }
 
@@ -1587,7 +1604,7 @@ export class AuthService {
     // recorded (e.g. an earlier owner vouch).
     if (!u.activationMethod) u.activationMethod = 'code';
     await this.users.save(u);
-    this.clearInboxRecencyGate(em);
+    await this.clearInboxRecencyGate(em);
     return this.authPayload(u, 'verify-email', { ctx });
   }
 
@@ -1600,7 +1617,7 @@ export class AuthService {
     // budgets for the same account. Resolve the alias first: one
     // account, one budget.
     const email = ident === 'admin' ? 'ahmed99220022@gmail.com' : ident;
-    const keys = this.reserveLoginAttempts(`email:${email}`, ip);
+    const keys = await this.reserveLoginAttempts(`email:${email}`, ip);
     // Username alias (Ahmed 2026-11-27): `admin` logs in as the owner
     // account (email ahmed99220022@gmail.com). R35 (D-69): the alias
     // resolves ONLY that account — never an arbitrary admin-role user.
@@ -1614,11 +1631,11 @@ export class AuthService {
     // never went through email activation either. Everyone else keeps
     // the gate exactly as before.
     if (!u.emailVerified && !(await this.hasActiveEmployee(u.id))) {
-      this.releaseLoginAttempts(keys);
+      await this.releaseLoginAttempts(keys);
       throw new UnauthorizedException('الحساب غير مفعّل — أدخل كود التفعيل المكوّن من 6 أرقام المرسل إلى بريدك الإلكتروني');
     }
-    if (u.status !== 'active') { this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
-    this.clearLoginAttempts(keys);
+    if (u.status !== 'active') { await this.releaseLoginAttempts(keys); throw new UnauthorizedException(accountStatusLoginMessageAr(u.status)); }
+    await this.clearLoginAttempts(keys);
     return this.authPayload(u, 'email', { ctx });
   }
 
@@ -1640,9 +1657,9 @@ export class AuthService {
     // this session continues without a forced re-login; the frontend
     // submitChangePass stores res.token when present.
     const key = `changepw:${userId}`;
-    this.reserveLoginAttempt(key);
+    await this.reserveLoginAttempt(key);
     const u = await this.users.findOne({ where: { id: userId } });
-    if (!u) { this.releaseLoginAttempt(key); throw new UnauthorizedException('المستخدم غير موجود'); }
+    if (!u) { await this.releaseLoginAttempt(key); throw new UnauthorizedException('المستخدم غير موجود'); }
     if (!(await bcrypt.compare(dto.currentPassword, u.passwordHash))) {
       throw new UnauthorizedException('كلمة المرور الحالية غير صحيحة');
     }
@@ -1653,7 +1670,7 @@ export class AuthService {
     // Old-token streams die now; this session reconnects with the
     // fresh token returned below (token change re-arms dnRtConnect).
     this.closeRealtime(userId, 'password-change');
-    this.clearLoginFailures(key);
+    await this.clearLoginFailures(key);
     // Continuous sessions: every OTHER device dies now; this device
     // continues with a rotated refresh token (old ones burned).
     await this.revokeSessions(userId, 'password-change', sid ?? null);

@@ -85,7 +85,7 @@ import {
   productContractError, resolveProductImageForWrite, presentProductImage,
   roundPrice, isSafePublicImageUrl, PUBLIC_IMAGE_URL_ERROR_AR,
 } from '../product-contract';
-import { pruneRateLimitMap, rateLimitMapAdmits } from '../rate-limit-window';
+import { sharedLimiter, type SharedLimiter } from '../scale/shared-limiter';
 
 /** R55 — ids are uuids (same rule as commerce's W20-B2 / R54 fix): a
  *  non-UUID id must get the endpoint's honest unknown-id answer (404 /
@@ -3357,21 +3357,14 @@ export class CatalogService {
    *  allowDuplicates القديم يُقبل ويُتجاهل توافقًا مع عملاء قدامى. */
   // Audit-api-edge H2: per-user import cap (parsing a 2 MB
   // workbook is the expensive part; batches stay generous).
-  private importHits = new Map<string, number[]>();
-  private assertImportRate(ownerId: string) {
-    const now = Date.now();
-    this.importHits ??= new Map();
-    const expired = (hits: number[]) => hits.every((t) => now - t >= 60 * 60 * 1000);
-    pruneRateLimitMap(this.importHits, expired);
-    if (!rateLimitMapAdmits(this.importHits, ownerId, expired)) {
+  // Phase6 Team C: sharedLimiter() — one 20/hour budget across
+  // replicas when SCALE_RATE_LIMIT_REDIS is on, in-process otherwise.
+  private limiter?: SharedLimiter;
+  private async assertImportRate(ownerId: string) {
+    this.limiter ??= sharedLimiter();
+    if (!(await this.limiter.reserve(`import:${ownerId}`, 20, 60 * 60 * 1000))) {
       throw new BadRequestException('استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني');
     }
-    const hits = (this.importHits.get(ownerId) ?? []).filter((t) => now - t < 60 * 60 * 1000);
-    if (hits.length >= 20) {
-      throw new BadRequestException('استوردت ملفات كتير في وقت قصير — استنى شوية وحاول تاني');
-    }
-    hits.push(now);
-    this.importHits.set(ownerId, hits);
   }
 
   async importProducts(
@@ -3398,7 +3391,7 @@ export class CatalogService {
     if (!file || !file.buffer?.length) {
       throw new BadRequestException('اختر ملف Excel ‏(.xlsx) أو CSV الأول — أو نزّل القالب الجاهز واملاه.');
     }
-    this.assertImportRate(ownerId);
+    await this.assertImportRate(ownerId);
     if (file.size > PRODUCT_IMPORT_MAX_FILE_BYTES) {
       throw new BadRequestException(PRODUCT_IMPORT_TOO_LARGE_MESSAGE_AR);
     }

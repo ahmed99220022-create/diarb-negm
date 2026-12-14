@@ -303,7 +303,7 @@ export class RedisQueue implements JobQueue {
       this.pushDead(
         { id: 'malformed', type: 'unknown', payload: null, attempts: MAX_ATTEMPTS, enqueuedAt: Date.now() },
         arabicDiagnosticError('مهمة غير مقروءة'));
-      await this.producer.command('LPUSH', `${this.listKey}:dlq`, raw).catch(() => undefined);
+      await this.pushDlq(raw).catch(() => undefined);
       await this.ack(wrapper);
       return;
     }
@@ -329,7 +329,10 @@ export class RedisQueue implements JobQueue {
   async sweepOnce(now = Date.now()): Promise<{ claimed: number; processing: number }> {
     let claimed = 0;
     let processing = 0;
-    const wrappers = await this.producer.command('LRANGE', this.claimedKey, 0, 999);
+    // Oldest-first (tail): LPUSH puts newest at the head, orphans
+    // age at the tail — LRANGE 0 999 never reached them once more
+    // than 1000 claims were listed (Phase6 Team C).
+    const wrappers = await this.producer.command('LRANGE', this.claimedKey, -1000, -1);
     if (Array.isArray(wrappers)) {
       for (const w of wrappers) {
         if (typeof w !== 'string') continue;
@@ -345,7 +348,7 @@ export class RedisQueue implements JobQueue {
     // Raw processing entries are normally wrapped within ms. One
     // that persists across sweeps (first-seen older than half the
     // visibility window) belongs to a worker that died mid-claim.
-    const raws = await this.producer.command('LRANGE', this.processingKey, 0, 999);
+    const raws = await this.producer.command('LRANGE', this.processingKey, -1000, -1);
     const present = new Set<string>();
     if (Array.isArray(raws)) {
       for (const raw of raws) {
@@ -373,6 +376,14 @@ export class RedisQueue implements JobQueue {
     this.dead.push({ job, error });
     if (this.dead.length > 1000) this.dead.splice(0, this.dead.length - 1000);
   }
+  /** DLQ is capped like the in-memory dead list (newest 1000): a
+   *  poison-job flood must not grow Redis memory unboundedly
+   *  (Phase6 Team C — the pending list had a shed-load cap, the
+   *  DLQ had none). */
+  private async pushDlq(raw: string): Promise<void> {
+    await this.producer.command('LPUSH', `${this.listKey}:dlq`, raw);
+    await this.producer.command('LTRIM', `${this.listKey}:dlq`, 0, 999);
+  }
   /** True when the outcome is persisted and the claim may ack. */
   private async run(job: Job): Promise<boolean> {
     const handler = this.handlers.get(job.type);
@@ -399,7 +410,7 @@ export class RedisQueue implements JobQueue {
         console.error(`[queue] job ${job.type} dead-lettered:`, e instanceof Error ? e.message : String(e));
         this.pushDead(job, arabicDiagnosticError(`مهمة ${job.type}`));
         try {
-          await this.producer.command('LPUSH', `${this.listKey}:dlq`, JSON.stringify(job));
+          await this.pushDlq(JSON.stringify(job));
           return true;
         } catch { return false; /* claim left for sweeper; in-memory copy kept */ }
       }

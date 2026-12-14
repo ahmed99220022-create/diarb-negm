@@ -84,7 +84,7 @@ describe('HIGH pre-hijack via unverified re-register', () => {
     await svc.registerEmail({ ...VICTIM, password: 'AttackerPass2026!', phone: '01012345671' });
     // victim arrives later, re-registers with HER password/phone
     await new Promise((r) => setTimeout(r, 5));
-    (svc as any).inboxCodeSends?.clear?.();
+    await (svc as any).limiter?.clear?.('inbox-recent:victim@example.test');
     // bypass 60s cooldown by ageing the first code row
     const otps = (svc as any).otps.rows as Row[];
     otps.forEach((o) => { o.createdAt = new Date(Date.now() - 120000); });
@@ -104,7 +104,7 @@ describe('HIGH pre-hijack via unverified re-register', () => {
     await svc.registerEmail({ ...VICTIM });
     const otps = (svc as any).otps.rows as Row[];
     otps.forEach((o) => { o.createdAt = new Date(Date.now() - 120000); });
-    (svc as any).inboxCodeSends?.clear?.();
+    await (svc as any).limiter?.clear?.('inbox-recent:victim@example.test');
     await svc.registerEmail({ ...VICTIM, password: 'AttackerPass2026!', phone: '01012345671' });
     const code = sent[sent.length - 1].code; // code lands in victim inbox
     await expect(svc.verifyEmail(VICTIM.email, code, VICTIM.password)).rejects.toThrow();
@@ -118,7 +118,7 @@ describe('HIGH pre-hijack via unverified re-register', () => {
     await svc.registerEmail({ ...VICTIM, password: 'AttackerPass2026!', phone: '01012345671' });
     const otps = (svc as any).otps.rows as Row[];
     otps.forEach((o) => { o.createdAt = new Date(Date.now() - 120000); });
-    (svc as any).inboxCodeSends?.clear?.();
+    await (svc as any).limiter?.clear?.('inbox-recent:victim@example.test');
     await svc.registerEmail({ ...VICTIM });
     const code = sent[sent.length - 1].code;
     await expect(svc.verifyEmail(VICTIM.email, code)).rejects.toThrow();

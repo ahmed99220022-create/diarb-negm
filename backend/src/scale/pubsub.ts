@@ -118,3 +118,31 @@ export function eventBusFromEnv(): EventBus | null {
   if (!cfg.sseRedis || !cfg.redisUrl) return null;
   return new RedisEventBus(cfg.redisUrl, cfg.instanceId);
 }
+
+/** Phase6 Team C — cross-instance cache invalidation rides the same
+ *  bus (kind '__invalidate', userId '__system', tag = which cache).
+ *  Before this, a mutation cleared only the local replica's public-
+ *  response cache (other replicas served up to 30-300s stale) and an
+ *  owner tier-price update left other replicas pricing from a 5-min
+ *  in-process cache. RealtimeService ignores this kind (never a
+ *  user signal); origin echo suppression means the mutating replica
+ *  does not re-clear itself. */
+export const INVALIDATE_KIND = '__invalidate';
+export const INVALIDATE_PUBLIC_CACHE = 'public-cache';
+export const INVALIDATE_TIERS = 'subscription-tiers';
+
+let sharedBus: EventBus | null | undefined;
+/** One bus per process for invalidation publishers/subscribers
+ *  (RealtimeService keeps its own SSE bus instance). Null when
+ *  SCALE_SSE_REDIS is off — invalidation stays local, as before. */
+export function sharedEventBus(): EventBus | null {
+  if (sharedBus === undefined) sharedBus = eventBusFromEnv();
+  return sharedBus;
+}
+
+export function publishInvalidation(tag: string): void {
+  const bus = sharedEventBus();
+  if (!bus) return;
+  void bus.publish({ userId: '__system', kind: INVALIDATE_KIND, tag, at: Date.now() })
+    .catch(() => undefined);
+}
