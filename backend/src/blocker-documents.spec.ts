@@ -29,6 +29,9 @@ function makeSvc() {
   };
   svc.verificationFor = async () => ({ status: 'docs_pending' });
   svc.verifs = { save: async (x: any) => x };
+  // Sections audit: submitDocument now notifies admins (notifyAdmins
+  // reads this.users) — empty admin list keeps the gate isolated.
+  svc.users = { find: async () => [] };
   return { svc: svc as OpsService, saved };
 }
 

@@ -142,7 +142,18 @@ function companySvc(company: any, deliveries: any[] = [], payments: any[] = []) 
       create: (x: any) => x,
     },
     audit: { save: jest.fn(async (x: any) => x), create: (x: any) => x },
-    ds: { getRepository: () => ({ find: jest.fn(async () => deliveries.map((d) => ({ id: d.orderId, orderNumber: `DN-${d.orderId}` }))) }) },
+    // Sections audit: recording a company payment now notifies the owner.
+    notifications: { save: jest.fn(async (x: any) => x), create: (x: any) => x, find: jest.fn(async () => []) },
+    // Perm audit 2026-12-14: updateDeliveryCompany/getDeliveryCompanyBilling
+    // now resolve the actor in DB (isManagerOf / assertOwnerOrGrantedForVendor),
+    // so the fake ds must answer User findOne by id (admin vs stranger).
+    ds: { getRepository: (e: any) => ({
+      find: jest.fn(async () => e?.name === 'Order'
+        ? deliveries.map((d) => ({ id: d.orderId, orderNumber: `DN-${d.orderId}` })) : []),
+      findOne: jest.fn(async (q: any) => e?.name === 'User'
+        ? { id: q?.where?.id, role: q?.where?.id === 'admin' ? 'admin' : 'customer', status: 'active' } : null),
+      count: jest.fn(async () => 0),
+    }) },
   });
   (svc as any).assertOwner = jest.fn(async (u: any) => {
     if (u.id !== 'admin') throw new Error('forbidden');
@@ -188,7 +199,7 @@ describe('شركة توصيل مرتبطة بنشاط نقل (R1-D302)', () => {
     const own: any = await svc.getDeliveryCompanyBilling(CID, { id: 'company-owner' } as never, null, null);
     expect(own.commission.totalAccrued).toBe(8);
     await expect(svc.getDeliveryCompanyBilling(CID, { id: 'stranger' } as never, null, null))
-      .rejects.toThrow('forbidden');
+      .rejects.toThrow(/مالك المنصة/);
   });
 
   it('تسوية عمولة الأجرة بدفعة شركة تعمل؛ دفعة اشتراك شركة مرفوضة', async () => {
