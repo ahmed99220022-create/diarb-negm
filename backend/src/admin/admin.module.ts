@@ -40,7 +40,7 @@ import { effectiveCommissionPercentForModel } from '../commission';
 import { round2 } from '../money';
 import { pickAllowed, assertMoneyNotNegative } from '../update-whitelist';
 import type { AuthedUser } from '../common';
-import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission } from '../rbac';
+import { PermissionsGuard, RequirePermissions, effectivePermissions, assertOwnerOrGranted, assertPlatformOwnerOnly, isManagerOf, assertCanActOnUser, isAdminOnlyPermission, assertNotSelfDealing } from '../rbac';
 import { PeopleModule, PeopleService } from '../people/people.module';
 import { CatalogModule, CatalogService } from '../catalog/catalog.module';
 import { ResetModule, ResetService } from '../reset/reset.module';
@@ -2280,6 +2280,7 @@ export class AdminService {
     // يعيد ضبط كلمة مرور مالك المنصة نفسه ويسجل دخول كمالك، أو
     // مديره، أو موظف أعلى صلاحية. المالك نفسه بس فوق السقف.
     await assertCanActOnUser(this.ds, admin, u.id);
+    await assertNotSelfDealing(this.ds, admin, u.id);
     const tempPassword = this.makeTempPassword();
     const bcrypt = await import('bcrypt');
     u.passwordHash = await bcrypt.hash(tempPassword, 10);

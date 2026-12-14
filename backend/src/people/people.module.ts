@@ -38,7 +38,7 @@ import { assertPaymentReferenceFree, claimPaymentReference, paymentMethodsCompat
 import { JwtAuthGuard, RolesGuard, Roles, CurrentUser, dayStr, dayStrInTz, dayStart, dayEnd, monthKey, monthBoundsOf, endOfCalendarMonth, shiftMonthKey, addCalendarMonth, addCalendarDays, calendarDayDiff, isProtectedUser, PROTECTED_ACCOUNT_MESSAGE, escapeLikePattern } from '../common';
 import type { AuthedUser } from '../common';
 import { assertStepUpFor } from '../auth/session-revoke';
-import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf } from '../rbac';
+import { PermissionsGuard, RequirePermissions, validateTeamPermissions, assertOwnerOrGranted, assertOwnerOrGrantedForVendor, assertActivityOwnerOnly, assertPlatformOwnerOnly, effectivePermissions, staffMayAccessVendor, isManagerOf, assertNotSelfDealing } from '../rbac';
 import {
   normalizePendingTerms, termsAreZero, initialActivationState, activationPowersOn,
   dueActivationTransition, stateAfterAgreement, termsDetailsAr, PendingTerms,
@@ -2002,6 +2002,7 @@ export class PeopleService {
     if (await isManagerOf(this.ds, adminId, c.userId)) {
       throw new ForbiddenException('ممنوع تتصرف في حساب توصيل مديرك — حماية التسلسل');
     }
+    await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, c.userId);
     // Fix round 18 (B-03): the transition matters, not just the target.
     // An unsuspend (suspended -> approved) is a RESUMPTION, not a new
     // approval — it must not re-send «تم اعتماد حساب التوصيل» nor
@@ -2078,6 +2079,7 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
+    await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, c.userId);
     if (c.status === 'suspended') throw new ConflictException('المندوب موقوف أصلًا');
     if (c.status === 'pending_approval' || c.status === 'rejected') throw new ConflictException('المندوب ده عمره ما اتعتمد');
     return this.setCourierStatus(id, 'suspended', adminId, sid);
@@ -2090,6 +2092,7 @@ export class PeopleService {
     if (!UUID_RE.test(id)) throw new NotFoundException('المندوب غير موجود');
     const c = await this.couriers.findOne({ where: { id } });
     if (!c) throw new NotFoundException('المندوب غير موجود');
+    await assertNotSelfDealing(this.ds, { id: adminId } as AuthedUser, c.userId);
     if (c.status !== 'suspended') throw new ConflictException('المندوب مش موقوف أصلًا');
     return this.setCourierStatus(id, 'approved', adminId, sid);
   }
@@ -2114,6 +2117,7 @@ export class PeopleService {
     if (await isManagerOf(this.ds, admin.id, c.userId)) {
       throw new ForbiddenException('ممنوع تمسح حساب توصيل مديرك — حماية التسلسل');
     }
+    await assertNotSelfDealing(this.ds, admin, c.userId);
     const linkedUser = await this.users.findOne({ where: { id: c.userId } });
     if (linkedUser && isProtectedUser(linkedUser, admin.id)) {
       throw new ForbiddenException(PROTECTED_ACCOUNT_MESSAGE);
@@ -6564,6 +6568,7 @@ export class PeopleService {
     await this.assertOwner(admin, 'subscriptions.manage');
     await assertStepUpFor(this.ds, admin.id, admin.sid ?? null); // Tier-1 step-up (auth/stepup-coverage)
     const userId = typeof dto?.userId === 'string' ? dto.userId.trim() : '';
+    await assertNotSelfDealing(this.ds, admin, userId || null);
     if (userId) {
       if (!UUID_RE.test(userId)) throw new BadRequestException('معرّف المستخدم غير صحيح');
       const u = await this.users.findOne({ where: { id: userId } });

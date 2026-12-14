@@ -521,6 +521,27 @@ export function assertActivityOwnerOnly(
   throw new ForbiddenException(PERM_GRANT_ACTIVITY_OWNER_ONLY);
 }
 
+/** Task C (2026-12-14) — conflict-of-interest / self-dealing guard:
+ *  a delegated (non-owner) actor may never decide his OWN money or
+ *  status through a platform-delegated permission: his commission
+ *  rate / mark-paid / recruiter assignment, the escalation delegate
+ *  (self-appointment), his own refund, a report on his own activity,
+ *  his own vendor's revenue terms, his own courier status, or his
+ *  own password via the admin reset path (which bypasses the
+ *  current-password check). The platform owner (DB role 'admin')
+ *  is exempt — he is the principal, not a delegate. Delegation to
+ *  OTHER people is untouched. */
+export async function assertNotSelfDealing(
+  ds: DataSource | EntityManager, user: AuthedUser,
+  targetUserId: string | null | undefined,
+): Promise<void> {
+  if (!targetUserId || targetUserId !== user.id) return;
+  const db = await ds.getRepository(User).findOne({ where: { id: user.id } });
+  if (db?.role === 'admin') return;
+  throw new ForbiddenException(
+    'ماينفعش تقرّر في فلوسك أو حالتك أنت بصلاحية مفوَّضة — ده لمالك المنصة أو موظف تاني');
+}
+
 export async function assertOwnerOrGranted(
   ds: DataSource | EntityManager, user: AuthedUser, grantedPermissions: string[] = [],
 ): Promise<void> {
