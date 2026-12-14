@@ -91,6 +91,7 @@ FILES=(
   phase4-d3-ledger-sum-indexes.sql
   fk-support-indexes.sql
   taskd-legacy-tables-rls.sql
+  fix-d-session-revocation.sql
   rls-deny-all-tables.sql
   rls-default-privileges.sql
 )

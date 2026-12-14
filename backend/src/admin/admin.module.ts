@@ -432,6 +432,7 @@ export class AdminService {
     if (!UUID_RE.test(id)) throw new NotFoundException('الدور غير موجود');
     const r = await this.roles.findOne({ where: { id } });
     if (!r) throw new NotFoundException('الدور غير موجود');
+    const nameBefore = r.name;
     const permsBefore = [...(r.permissions ?? [])];
     if (dto.name !== undefined) {
       const name = (dto.name ?? '').trim();
@@ -459,6 +460,32 @@ export class AdminService {
     // المحرر قد تُبقي admin.backup مزروعة سابقًا على دور أساسي).
     this.assertBackupNotOnBaseRole(r.name, r.permissions ?? []);
     const saved = await this.roles.save(r);
+    // Fix D (session-revocation FAIL §7): rewriting a role's
+    // permission set must force every holder's open SSE stream to
+    // reconnect+resync under the new set, exactly as assignRole
+    // does for one user. Holders are customRoleId = id (current
+    // storage) or the role NAME (legacy rows), plus — for a base
+    // role row, whose extras union into every holder of the
+    // capacity — everyone whose DB role is that name. Best-effort
+    // like assignRole's close: API authorization already re-reads
+    // the DB per request, so a close failure never fails the save.
+    try {
+      const where: Array<Record<string, unknown>> = [
+        { customRoleId: id }, { customRoleId: nameBefore },
+        { customRoleId: saved.name },
+      ];
+      if (isBaseRoleName(nameBefore) || isBaseRoleName(saved.name)) {
+        where.push({ role: nameBefore }, { role: saved.name });
+      }
+      const holders = await this.users.find({
+        where: where as never, select: { id: true },
+      });
+      for (const holderId of new Set(holders.map((h) => h.id))) {
+        try { this.realtime?.closeUser(holderId, 'permissions-changed'); } catch { /* */ }
+      }
+    } catch (e) {
+      console.error('[admin] updateRole stream resync failed:', (e as Error).message);
+    }
     await this.audit.save(this.audit.create({
       actorId: admin.id, action: 'role.updated', resourceType: 'role',
       resourceId: id, resourceName: saved.name, details: { permissions: saved.permissions },

@@ -27,7 +27,7 @@ import {
   COMMISSION_CONTACT_PERMISSION, commissionStatementDueOn,
   isCommissionStatementLate, extendedDueOn, shouldSuppressFrozenNotification,
 } from '../commission-freeze';
-import { PushModule, PushService } from '../push/push.module';
+import { PushModule, PushService, RealtimeService } from '../push/push.module';
 import { zoneIdFromPlaceType, AREA_ZONE_KEYWORDS, numCoord, courierNearDestination, etaMinutesAr } from '../delivery-math';
 import { normalizeReceiptRef, isValidReceiptRef, RECEIPT_REF_INVALID_AR, fetchReceiptPhotoBytes, sha256Hex } from '../receipt-antifraud';
 import {
@@ -449,6 +449,11 @@ export class PeopleService {
     // وحدة اختبار تُنشئ PeopleService من غير PushModule — والجرس هو السجل
     // الدائم، والـ push جهد إضافي.
     @Optional() @Inject(PushService) private push?: PushService,
+    // Fix D (session-revocation FAIL §7): company-courier
+    // permission changes/removal must force the courier's open
+    // SSE stream to reconnect+resync, as ops team update/remove
+    // already do. Optional for positional unit construction.
+    @Optional() @Inject(RealtimeService) private realtime?: RealtimeService,
   ) {}
 
   /** Fix round 2 (D9c) — نفس نمط commerce: صفوف تأكيد إيصالات
@@ -1857,6 +1862,7 @@ export class PeopleService {
         permissions: clean, status: 'active', addedBy: user.id,
       }));
     }
+    try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
     await this.notify(courier.userId, 'team', 'اتحدّثت صلاحياتك عند الشركة',
       `حدّثت شركة «${company.name}» صلاحياتك عندها: ${permissionsAr(clean)}.`,
       { vendorId: vendor.id, merchantName: company.name, courierId: courier.id, senderName: company.name, actorId: user.id });
@@ -1887,6 +1893,7 @@ export class PeopleService {
     courier.affiliationSource = null;
     const saved = await this.couriers.save(courier);
     await this.team.delete({ vendorId: vendor.id, userId: courier.userId, role: 'courier' });
+    try { this.realtime?.closeUser(courier.userId, 'permissions-changed'); } catch { /* */ }
     await this.notify(courier.userId, 'courier_company', 'تمت إزالتك من شركة توصيل',
       `شالتك شركة «${company.name}» من مناديبها — بقيت مندوبًا حرًا، ومهامك وإشعاراتك وكشفك المنفصل زي ما هم.`,
       { courierId: courier.id, companyId: company.id, companyName: company.name, vendorId: vendor.id, senderName: company.name, actorId: user.id });

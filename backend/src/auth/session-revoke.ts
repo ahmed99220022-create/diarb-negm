@@ -35,7 +35,50 @@ export async function assertStepUpFor(
 
 export async function revokeAllUserSessions(
   ds: DataSource, userId: string, reason: string,
-): Promise<void> {
+): Promise<boolean> {
+  // Fix D: atomic on a real DataSource — session rows and the
+  // tokenVersion bump commit or roll back together (previously two
+  // independent best-effort updates: a failed session update left
+  // refresh tokens that could resurrect the account after
+  // reactivation, and a failed tv bump left imp/access tokens
+  // live). Returns whether the atomic revoke landed. Fallback
+  // (fake DS in unit specs, or a pre-migration DB where the
+  // transaction rolls back): the tv bump alone is retried — it is
+  // the kill switch for access/imp tokens and, with session-tv
+  // equality in refresh, for refresh tokens too.
+  const bump = async (): Promise<boolean> => {
+    try {
+      await ds.query(
+        `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1 WHERE id = $1`,
+        [userId],
+      );
+      return true;
+    } catch (e) {
+      console.error('[auth] tokenVersion bump failed:', (e as Error).message);
+      return false;
+    }
+  };
+  if (typeof ds.transaction === 'function'
+    && (ds as unknown as Record<string, unknown>).driver
+    && (ds as unknown as Record<string, unknown>).options) {
+    try {
+      await ds.transaction(async (tx) => {
+        await tx.query(
+          `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
+            WHERE "userId" = $1 AND "revokedAt" IS NULL`,
+          [userId, reason],
+        );
+        await tx.query(
+          `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1 WHERE id = $1`,
+          [userId],
+        );
+      });
+      return true;
+    } catch (e) {
+      console.error('[auth] atomic session revoke failed, tv-bump fallback:', (e as Error).message);
+      return bump();
+    }
+  }
   try {
     await ds.query(
       `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
@@ -45,12 +88,5 @@ export async function revokeAllUserSessions(
   } catch (e) {
     console.error('[auth] session revoke failed:', (e as Error).message);
   }
-  try {
-    await ds.query(
-      `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1 WHERE id = $1`,
-      [userId],
-    );
-  } catch (e) {
-    console.error('[auth] tokenVersion bump failed:', (e as Error).message);
-  }
+  return bump();
 }

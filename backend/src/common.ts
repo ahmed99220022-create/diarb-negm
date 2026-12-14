@@ -32,6 +32,13 @@ export interface JwtPayload {
    *  موسومة وقصيرة العمر (30 دقيقة)، والحارس يمنعها من إجراءات
    *  الحساب الحساسة. impBy = معرّف المالك المنتحِل. */
   imp?: boolean; impBy?: string;
+  /** Fix D: impersonation is bound to the OWNER's live registry
+   *  session (impSid) and tokenVersion at mint (impTv). Owner
+   *  logout-all / password change (tv bump), per-device revoke of
+   *  that sid, or owner disable therefore kill the imp token on
+   *  the next request — no ≤10-min residual window. Tokens minted
+   *  before this binding (no impSid/impTv) fail closed. */
+  impSid?: string; impTv?: number;
   /** JWT expiry (seconds) — bounds impersonation SSE streams. */
   exp?: number;
   /** Continuous sessions (2026-12-13): typ='access' + sid = the
@@ -119,9 +126,34 @@ export interface GuardAuthRows {
     id: string; userId: string; revokedAt: Date | null;
     expiresAt: Date; stepUpRequired?: boolean;
     authTimeAt?: Date | null; createdAt: Date; lastUsedAt: Date | null;
+    /** Fix D: tokenVersion the session was minted under (null =
+     *  pre-migration row, backfilled by the migration). */
+    tokenVersion?: number | null;
   } | null;
   /** null when the token carries no `lo` claim (no check applies). */
   loLive: boolean | null;
+  /** Fix D: impersonating owner + his bound session (imp only). */
+  impersonator?: {
+    id: string; status: string; role: Role; tokenVersion: number;
+  } | null;
+  impSession?: GuardAuthRows['session'];
+}
+
+/** Fix D — an impersonation token lives only while its binding
+ *  does: owner exists, is the active platform admin, his
+ *  tokenVersion still equals impTv (logout-all / password change
+ *  / admin revoke-all move it), and the exact owner session named
+ *  by impSid is still live (per-device revoke kills it). Missing
+ *  claims (pre-fix token) fail closed. */
+export function impersonationLive(payload: JwtPayload, gate: GuardAuthRows): boolean {
+  if (!payload.impBy || !payload.impSid || typeof payload.impTv !== 'number') return false;
+  const owner = gate.impersonator;
+  const sess = gate.impSession;
+  return !!owner && owner.id === payload.impBy
+    && owner.status === 'active' && owner.role === 'admin'
+    && (owner.tokenVersion ?? 0) === payload.impTv
+    && !!sess && sess.id === payload.impSid && sess.userId === payload.impBy
+    && !sess.revokedAt && !sessionPolicyExpired(owner.role, sess);
 }
 
 /** PHASE3-PERF — the guard's three point lookups (user, auth session,
@@ -140,6 +172,10 @@ export async function loadGuardAuthRows(
 ): Promise<GuardAuthRows> {
   const sid = !payload.imp && payload.sid && GUARD_UUID_RE.test(payload.sid)
     ? payload.sid : null;
+  const impBy = payload.imp && payload.impBy && GUARD_UUID_RE.test(payload.impBy)
+    ? payload.impBy : null;
+  const impSid = payload.imp && payload.impSid && GUARD_UUID_RE.test(payload.impSid)
+    ? payload.impSid : null;
   // Real TypeORM DataSource only: fake-DS unit specs stub .query for
   // other statements (returning [] for unknown SQL) and must keep
   // the repository path — driver/options are the real-DS markers.
@@ -157,14 +193,21 @@ export async function loadGuardAuthRows(
               s."revokedAt" AS "s_revokedAt", s."expiresAt" AS "s_expiresAt",
               s."stepUpRequired" AS "s_stepUpRequired",
               s."authTimeAt" AS "s_authTimeAt", s."createdAt" AS "s_createdAt",
-              s."lastUsedAt" AS "s_lastUsedAt",
+              s."lastUsedAt" AS "s_lastUsedAt", s."tokenVersion" AS "s_tokenVersion",
+              iu.id AS "iu_id", iu.status AS "iu_status", iu.role AS "iu_role",
+              iu."tokenVersion" AS "iu_tokenVersion",
+              imps.id AS "imps_id", imps."userId" AS "imps_userId",
+              imps."revokedAt" AS "imps_revokedAt", imps."expiresAt" AS "imps_expiresAt",
+              imps."createdAt" AS "imps_createdAt", imps."lastUsedAt" AS "imps_lastUsedAt",
               n.id AS "n_id", n."userId" AS "n_userId",
               n."sessionId" AS "n_sessionId", n."revokedAt" AS "n_revokedAt"
          FROM users u
          LEFT JOIN auth_sessions s ON s.id = $2::uuid
          LEFT JOIN logout_nonces n ON n."nonceHash" = $3
+         LEFT JOIN users iu ON iu.id = $4::uuid
+         LEFT JOIN auth_sessions imps ON imps.id = $5::uuid
         WHERE u.id = $1::uuid`,
-      [payload.sub, sid, payload.lo ? hashLogoutNonce(String(payload.lo)) : null],
+      [payload.sub, sid, payload.lo ? hashLogoutNonce(String(payload.lo)) : null, impBy, impSid],
     );
     const r = rows[0];
     if (!r) return { user: null, session: null, loLive: payload.lo ? false : null };
@@ -179,7 +222,16 @@ export async function loadGuardAuthRows(
         id: r.s_id, userId: r.s_userId, revokedAt: r.s_revokedAt,
         expiresAt: r.s_expiresAt, stepUpRequired: r.s_stepUpRequired,
         authTimeAt: r.s_authTimeAt, createdAt: r.s_createdAt,
-        lastUsedAt: r.s_lastUsedAt,
+        lastUsedAt: r.s_lastUsedAt, tokenVersion: r.s_tokenVersion ?? null,
+      } : null,
+      impersonator: r.iu_id ? {
+        id: r.iu_id, status: r.iu_status, role: r.iu_role,
+        tokenVersion: r.iu_tokenVersion,
+      } : null,
+      impSession: r.imps_id ? {
+        id: r.imps_id, userId: r.imps_userId, revokedAt: r.imps_revokedAt,
+        expiresAt: r.imps_expiresAt, createdAt: r.imps_createdAt,
+        lastUsedAt: r.imps_lastUsedAt,
       } : null,
       loLive: payload.lo
         ? loRowLive(r.n_id
@@ -196,11 +248,25 @@ export async function loadGuardAuthRows(
   if (!payload.imp && payload.typ === 'access' && payload.sid) {
     session = await ds.getRepository(AuthSession).findOne({
       where: { id: payload.sid },
-      select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true, createdAt: true, lastUsedAt: true },
+      select: { id: true, userId: true, revokedAt: true, expiresAt: true, stepUpRequired: true, authTimeAt: true, createdAt: true, lastUsedAt: true, tokenVersion: true },
     }) as GuardAuthRows['session'];
   }
+  let impersonator: GuardAuthRows['impersonator'] = null;
+  let impSession: GuardAuthRows['impSession'] = null;
+  if (payload.imp && payload.impBy) {
+    impersonator = await ds.getRepository(User).findOne({
+      where: { id: payload.impBy },
+      select: { id: true, status: true, role: true, tokenVersion: true },
+    }) as GuardAuthRows['impersonator'];
+    if (payload.impSid) {
+      impSession = await ds.getRepository(AuthSession).findOne({
+        where: { id: payload.impSid },
+        select: { id: true, userId: true, revokedAt: true, expiresAt: true, createdAt: true, lastUsedAt: true },
+      }) as GuardAuthRows['impSession'];
+    }
+  }
   const loLive = payload.lo ? await loSessionLive(ds, payload) : null;
-  return { user: user ?? null, session: session ?? null, loLive };
+  return { user: user ?? null, session: session ?? null, loLive, impersonator, impSession };
 }
 
 @Injectable()
@@ -267,7 +333,12 @@ export class JwtAuthGuard implements CanActivate {
     // admin disable / password change / reuse detection take effect
     // immediately instead of at the old 30-day expiry, and it retires
     // legacy no-sid tokens (one fresh sign-in, then continuous).
-    if (!payload.imp) {
+    if (payload.imp) {
+      // Fix D: bound to the owner's live session + tokenVersion.
+      if (!impersonationLive(payload, gate)) {
+        throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
+      }
+    } else {
       if (payload.typ !== 'access' || !payload.sid) {
         throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
       }
@@ -276,7 +347,13 @@ export class JwtAuthGuard implements CanActivate {
       // (default, every role) = no inactivity/age logout, even for
       // a legacy row stored under the retired 30d/180d windows.
       if (!sess || sess.userId !== u.id || sess.revokedAt
-        || sessionPolicyExpired(u.role, sess)) {
+        || sessionPolicyExpired(u.role, sess)
+        // Fix D: a session minted under an older tokenVersion
+        // (login racing a central revoke) is dead even if the
+        // revoke snapshot missed its row. Null = pre-migration
+        // row (migration backfills; see fix-D migration).
+        || (sess.tokenVersion != null
+          && sess.tokenVersion !== (u.tokenVersion ?? 0))) {
         throw new UnauthorizedException('انتهت جلستك — سجّل دخولك مرة أخرى');
       }
       req.__dnSession = sess;
@@ -366,11 +443,13 @@ export class OptionalJwtGuard implements CanActivate {
         // PHASE3-PERF: one join query for user+session+nonce.
         const gate = await loadGuardAuthRows(ds, payload);
         const u = gate.user;
-        let sessionOk = !!payload.imp;
+        let sessionOk = payload.imp ? impersonationLive(payload, gate) : false;
         if (!payload.imp && payload.typ === 'access' && payload.sid) {
           const sess = gate.session;
           sessionOk = !!sess && sess.userId === payload.sub && !sess.revokedAt
-            && !sessionPolicyExpired(u?.role, sess);
+            && !sessionPolicyExpired(u?.role, sess)
+            && (sess.tokenVersion == null
+              || sess.tokenVersion === (u?.tokenVersion ?? 0));
         }
         if (u && u.status === 'active' && sessionOk
           && (payload.tv ?? 0) === (u.tokenVersion ?? 0)

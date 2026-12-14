@@ -186,6 +186,120 @@ export class RedisSharedLimiter implements SharedLimiter {
   }
 }
 
+/** Fix D — DB-backed limiter (auth_lockout_counters): the same
+ *  fixed-window semantics as InProcessSharedLimiter, but counted
+ *  once in Postgres for every replica and surviving restarts, so
+ *  the login lockout no longer multiplies by replica count while
+ *  SCALE_RATE_LIMIT_REDIS is off (the default). Keys are sha256
+ *  hashes, never cleartext identifiers. Reserve is ONE atomic
+ *  upsert: at/over the limit inside a live window the row is not
+ *  touched and no row returns (refused, uncounted — a refused
+ *  burst cannot extend its own window); an expired window resets
+ *  to 1. Any DB failure (pre-migration table missing, outage)
+ *  falls back to in-process counting: looser, never absent — the
+ *  same contract as the Redis limiter. */
+export type LimiterQuery = (sql: string, params?: unknown[]) => Promise<unknown>;
+
+export class DbSharedLimiter implements SharedLimiter {
+  private fallback = new InProcessSharedLimiter();
+  private warned = false;
+  constructor(private query: LimiterQuery) {}
+
+  private hash(key: string): string {
+    return createHash('sha256').update(key).digest('hex');
+  }
+  private fail(e: unknown): void {
+    if (!this.warned) {
+      this.warned = true;
+      console.error('[auth] DB lockout counter unavailable, in-process fallback:',
+        (e as Error)?.message ?? e);
+    }
+  }
+  async reserve(key: string, limit: number, windowMs: number): Promise<boolean> {
+    if (limit < 1) return false;
+    try {
+      const rows = await this.query(
+        `INSERT INTO auth_lockout_counters ("keyHash", "count", "windowStart", "windowMs", "updatedAt")
+         VALUES ($1, 1, now(), $3, now())
+         ON CONFLICT ("keyHash") DO UPDATE SET
+           "count" = CASE WHEN auth_lockout_counters."windowStart"
+                            + make_interval(secs => $3 / 1000.0) <= now()
+                          THEN 1 ELSE auth_lockout_counters."count" + 1 END,
+           "windowStart" = CASE WHEN auth_lockout_counters."windowStart"
+                            + make_interval(secs => $3 / 1000.0) <= now()
+                          THEN now() ELSE auth_lockout_counters."windowStart" END,
+           "windowMs" = $3, "updatedAt" = now()
+         WHERE auth_lockout_counters."windowStart"
+                 + make_interval(secs => $3 / 1000.0) <= now()
+            OR auth_lockout_counters."count" < $2
+         RETURNING "count"`,
+        [this.hash(key), limit, windowMs],
+      ) as unknown[];
+      return Array.isArray(rows) && rows.length === 1;
+    } catch (e) {
+      this.fail(e);
+      return this.fallback.reserve(key, limit, windowMs);
+    }
+  }
+  async release(key: string): Promise<void> {
+    await this.fallback.release(key);
+    try {
+      const rows = await this.query(
+        `UPDATE auth_lockout_counters SET "count" = "count" - 1, "updatedAt" = now()
+          WHERE "keyHash" = $1 AND "count" > 1 RETURNING "count"`,
+        [this.hash(key)],
+      ) as unknown[];
+      if (!Array.isArray(rows) || rows.length === 0) {
+        await this.query(
+          `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1 AND "count" <= 1`,
+          [this.hash(key)],
+        );
+      }
+    } catch (e) { this.fail(e); }
+  }
+  async clear(key: string): Promise<void> {
+    await this.fallback.clear(key);
+    try {
+      await this.query(
+        `DELETE FROM auth_lockout_counters WHERE "keyHash" = $1`, [this.hash(key)]);
+    } catch (e) { this.fail(e); }
+  }
+  async count(key: string, windowMs: number): Promise<number> {
+    try {
+      const rows = await this.query(
+        `SELECT "count" FROM auth_lockout_counters
+          WHERE "keyHash" = $1
+            AND "windowStart" + make_interval(secs => $2 / 1000.0) > now()`,
+        [this.hash(key), windowMs],
+      ) as Array<{ count: number }>;
+      const n = Array.isArray(rows) && rows[0] ? Number(rows[0].count) : 0;
+      return (Number.isFinite(n) && n > 0 ? n : 0)
+        + (await this.fallback.count(key, windowMs));
+    } catch (e) {
+      this.fail(e);
+      return this.fallback.count(key, windowMs);
+    }
+  }
+  async claimOnce(key: string, ttlMs: number): Promise<boolean> {
+    try {
+      const rows = await this.query(
+        `INSERT INTO auth_lockout_counters ("keyHash", "count", "windowStart", "windowMs", "updatedAt")
+         VALUES ($1, 1, now(), $2, now())
+         ON CONFLICT ("keyHash") DO UPDATE SET
+           "windowStart" = now(), "windowMs" = $2, "updatedAt" = now()
+         WHERE auth_lockout_counters."windowStart"
+                 + make_interval(secs => $2 / 1000.0) <= now()
+         RETURNING "count"`,
+        [this.hash(`claim:${key}`), ttlMs],
+      ) as unknown[];
+      return Array.isArray(rows) && rows.length === 1;
+    } catch (e) {
+      this.fail(e);
+      return this.fallback.claimOnce(key, ttlMs);
+    }
+  }
+}
+
 let sharedRedis: SharedLimiter | null = null;
 /** Limiter per env flags: Redis when SCALE_RATE_LIMIT_REDIS is on
  *  (same flag as the global flood cap — one switch for "limits are

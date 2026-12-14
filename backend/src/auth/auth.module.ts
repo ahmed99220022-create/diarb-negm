@@ -33,7 +33,8 @@ import { DataSource, QueryFailedError } from 'typeorm';
 import { MailerService } from '../mail/mailer.service';
 import { MailModule } from '../mail/mail.module';
 import { assertPasswordByteCap, MAX_PASSWORD_BYTES } from '../input-limits';
-import { sharedLimiter } from '../scale/shared-limiter';
+import { sharedLimiter, DbSharedLimiter } from '../scale/shared-limiter';
+import { resolveScaleConfig } from '../scale/scale-config';
 import { isProductionLike, isLocalDevEnv, testAffordancesAllowed } from '../prod-env';
 import {
   ACCESS_TOKEN_TTL_SECONDS, REFRESH_REUSE_LEEWAY_MS, REFRESH_GRACE_MAX_REDEMPTIONS,
@@ -486,7 +487,7 @@ export class AuthService {
 
   private async token(
     u: User,
-    opts: { imp?: { impersonatedBy: string }; sid?: string; fam?: string; authTime?: number; binding?: SessionBinding } = {},
+    opts: { imp?: { impersonatedBy: string; sid?: string | null; tv?: number }; sid?: string; fam?: string; authTime?: number; binding?: SessionBinding } = {},
   ) {
     // PHASE3-PERF: login/refresh already resolved the binding for
     // the response body — token() only needs employeeId/vendorId
@@ -562,7 +563,13 @@ export class AuthService {
       auth_time: opts.authTime ?? Date.now(),
       ...(lo ? { lo } : {}),
       employeeId: b.employee?.id ?? null, vendorId: b.vendorId,
-      ...(opts.imp ? { imp: true, impBy: opts.imp.impersonatedBy } : {}),
+      // Fix D: bind to the owner's session + tokenVersion so any
+      // owner revoke kills this token immediately (guard-checked).
+      ...(opts.imp ? {
+        imp: true, impBy: opts.imp.impersonatedBy,
+        ...(opts.imp.sid ? { impSid: opts.imp.sid } : {}),
+        ...(typeof opts.imp.tv === 'number' ? { impTv: opts.imp.tv } : {}),
+      } : {}),
     }, { expiresIn: jwtExpiresInSeconds() });
   }
 
@@ -595,6 +602,8 @@ export class AuthService {
       ipHash: ipHash(ctx.ip), authTimeAt: now, stepUpRequired: false,
       riskReason: null, expiresAt, lastUsedAt: now,
       revokedAt: null, revokeReason: null,
+      // Fix D: mint-time tokenVersion (see AuthSession.tokenVersion).
+      tokenVersion: u.tokenVersion ?? 0,
     }));
     const refreshToken = mintRefreshToken(sess.id);
     await this.refreshTokens.save(this.refreshTokens.create({
@@ -632,23 +641,97 @@ export class AuthService {
     } catch { /* pre-migration DB: sid/tv checks already landed */ }
   }
 
+  /** Real EntityManager only (fake repos in unit specs have no
+   *  dataSource/connection marker and keep the repository path). */
+  private realManager(): {
+    query: (sql: string, p?: unknown[]) => Promise<unknown>;
+    transaction: (fn: (tx: never) => Promise<void>) => Promise<void>;
+  } | null {
+    const mgr = (this.sessions as unknown as {
+      manager?: Record<string, unknown>;
+    } | undefined)?.manager;
+    if (mgr && typeof mgr.query === 'function'
+      && typeof mgr.transaction === 'function'
+      && (mgr.dataSource || mgr.connection)) {
+      return mgr as never;
+    }
+    return null;
+  }
+
   async revokeSessions(userId: string, reason: string, exceptSessionId?: string | null) {
-    if (this.sessions) {
-      const rows = await this.sessions.find({ where: { userId, revokedAt: IsNull() } });
-      const now = new Date();
+    if (!this.sessions) return;
+    const mgr = this.realManager();
+    if (mgr) {
+      // Fix D: ONE conditional UPDATE instead of snapshot + per-row
+      // updates — a session row created after the old snapshot but
+      // before the loop finished could survive; now every live row
+      // at statement time dies, and one created after it carries
+      // the pre-bump tokenVersion and fails guard/refresh equality.
+      const rows = await mgr.query(
+        `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
+          WHERE "userId" = $1 AND "revokedAt" IS NULL
+            AND ($3::uuid IS NULL OR id <> $3::uuid)
+          RETURNING id`,
+        [userId, reason, exceptSessionId ?? null],
+      ) as Array<{ id: string }>;
       for (const r of rows) {
-        if (exceptSessionId && r.id === exceptSessionId) continue;
-        await this.sessions.update({ id: r.id, revokedAt: IsNull() },
-          { revokedAt: now, revokeReason: reason });
-        // Per-device revoke does not move tokenVersion — close
-        // that session's open SSE streams explicitly (the sweep
-        // against auth_sessions is the backstop).
         this.closeRealtimeSession(userId, r.id, reason);
         await this.stampLogoutNonces(userId, r.id);
       }
+      return;
+    }
+    const rows = await this.sessions.find({ where: { userId, revokedAt: IsNull() } });
+    const now = new Date();
+    for (const r of rows) {
+      if (exceptSessionId && r.id === exceptSessionId) continue;
+      await this.sessions.update({ id: r.id, revokedAt: IsNull() },
+        { revokedAt: now, revokeReason: reason });
+      // Per-device revoke does not move tokenVersion — close
+      // that session's open SSE streams explicitly (the sweep
+      // against auth_sessions is the backstop).
+      this.closeRealtimeSession(userId, r.id, reason);
+      await this.stampLogoutNonces(userId, r.id);
     }
   }
   async centralRevoke(userId: string, reason: string) {
+    const mgr = this.realManager();
+    if (mgr) {
+      // Fix D: sessions + tokenVersion + nonce stamps commit or
+      // roll back together — no window where sessions are dead but
+      // tv has not moved (imp/access tokens still live) or the
+      // reverse. SSE closes fire after commit. A pre-migration DB
+      // (missing table/column) rolls back and falls through to the
+      // best-effort sequential path below, whose tv bump is the
+      // kill switch that must not be lost.
+      try {
+        let revokedIds: string[] = [];
+        await mgr.transaction(async (tx: {
+          query: (sql: string, p?: unknown[]) => Promise<unknown>;
+        }) => {
+          const rows = await tx.query(
+            `UPDATE auth_sessions SET "revokedAt" = now(), "revokeReason" = $2, "updatedAt" = now()
+              WHERE "userId" = $1 AND "revokedAt" IS NULL RETURNING id`,
+            [userId, reason],
+          ) as Array<{ id: string }>;
+          revokedIds = rows.map((r) => r.id);
+          await tx.query(
+            `UPDATE users SET "tokenVersion" = COALESCE("tokenVersion", 0) + 1,
+                    "logoutNonceHash" = NULL WHERE id = $1`,
+            [userId],
+          );
+          await tx.query(
+            `UPDATE logout_nonces SET "revokedAt" = now()
+              WHERE "userId" = $1 AND "revokedAt" IS NULL`,
+            [userId],
+          );
+        });
+        for (const id of revokedIds) this.closeRealtimeSession(userId, id, reason);
+        this.closeRealtime(userId, reason);
+        return;
+      } catch (e) {
+        console.error('[auth] central revoke transaction failed, falling back:', (e as Error).message);
+      }
+    }
     await this.revokeSessions(userId, reason);
     await this.users.increment({ id: userId }, 'tokenVersion', 1);
     // No nonce (registry row or legacy slot) may outlive a central
@@ -796,6 +879,12 @@ export class AuthService {
     // concurrent presentations of one generation.
     const u = await this.users.findOne({ where: { id: row.userId } });
     if (!u || u.status !== 'active') throw fail();
+    // Fix D: session minted under an older tokenVersion (login
+    // racing logout-all/password-change/reuse-revoke) must not
+    // refresh into the new version. Null = pre-migration row.
+    if (sess.tokenVersion != null && sess.tokenVersion !== (u.tokenVersion ?? 0)) {
+      throw fail();
+    }
     if (!u.emailVerified && !u.phoneVerified && u.role !== 'admin'
       && !(await this.hasActiveEmployee(u.id))) throw dead();
     // Idle window + absolute cap (both opt-in via env only; unset =
@@ -861,6 +950,19 @@ export class AuthService {
       await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
       throw fail();
     }
+    // Fix D: a central revoke landing mid-refresh bumps tv after
+    // the check above; re-read before returning so refresh never
+    // hands back a usable pair for a just-revoked version (the
+    // access token would already fail the guard's tv check, and
+    // the next refresh the session-tv check — burn now instead).
+    const uNow = await this.users.findOne({
+      where: { id: u.id }, select: { id: true, tokenVersion: true, status: true },
+    }).catch(() => null);
+    if (uNow && ((uNow.tokenVersion ?? 0) !== (u.tokenVersion ?? 0)
+      || uNow.status !== 'active')) {
+      await this.refreshTokens.update({ id: next.id }, { usedAt: now, expiresAt: now });
+      throw fail();
+    }
     const b = await this.sessionBinding(u.id, u);
     return {
       id: u.id, phone: u.phone ?? null, email: u.email ?? null,
@@ -883,7 +985,7 @@ export class AuthService {
   private async authPayload(
     u: User,
     method: LoginAuditMethod = 'phone',
-    extra: { impersonatedBy?: string; impersonatedByName?: string; ctx?: RequestContext } = {},
+    extra: { impersonatedBy?: string; impersonatedByName?: string; impSid?: string | null; impTv?: number; ctx?: RequestContext } = {},
   ) {
     const b = await this.sessionBinding(u.id, u);
     await this.logLogin(u, b, method, extra);
@@ -891,7 +993,7 @@ export class AuthService {
       return {
         id: u.id, phone: u.phone ?? null, email: u.email ?? null,
         fullName: u.fullName, role: u.role,
-        token: await this.token(u, { imp: { impersonatedBy: extra.impersonatedBy }, binding: b }),
+        token: await this.token(u, { imp: { impersonatedBy: extra.impersonatedBy, sid: extra.impSid, tv: extra.impTv }, binding: b }),
         accessExpiresIn: jwtExpiresInSeconds(),
         gender: u.gender ?? null,
         mustChangePassword: u.mustChangePassword ?? false,
@@ -955,7 +1057,23 @@ export class AuthService {
    *  replicas when SCALE_RATE_LIMIT_REDIS is on (before, the lockout
    *  multiplied by replica count and reset on every restart). Keys are
    *  hashed before Redis, so no phone/email sits there in cleartext. */
-  private limiter = sharedLimiter();
+  // Fix D: with SCALE_RATE_LIMIT_REDIS on, the Redis limiter (one
+  // budget for all replicas); otherwise DB-backed counters shared
+  // by every replica + surviving restarts (scale flags stay OFF by
+  // default — this only removes the per-process multiplication).
+  // Fake repos (unit specs, no real manager) keep in-process.
+  private limiter = (() => {
+    const cfg = resolveScaleConfig();
+    if (cfg.rateLimitRedis && cfg.redisUrl) return sharedLimiter();
+    const mgr = (this.users as unknown as {
+      manager?: Record<string, unknown>;
+    })?.manager;
+    if (mgr && typeof mgr.query === 'function' && (mgr.dataSource || mgr.connection)) {
+      const query = (mgr.query as (sql: string, p?: unknown[]) => Promise<unknown>).bind(mgr);
+      return new DbSharedLimiter(query);
+    }
+    return sharedLimiter();
+  })();
   private static readonly LOGIN_MAX_ATTEMPTS = 5;
   private static readonly LOGIN_WINDOW_MS = 15 * 60 * 1000;
   /** R3-D123: حجز خانة المحاولة ذرّيًا قبل bcrypt. أول 5 محاولات في
@@ -1704,7 +1822,9 @@ export class AuthService {
           expiresAt: recomputed, usedAt: null, replacedById: null,
         }));
         await this.sessions.update({ id: sid },
-          { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now, expiresAt: recomputed });
+          { authTimeAt: now, stepUpRequired: false, riskReason: null, lastUsedAt: now, expiresAt: recomputed,
+            // Fix D: this device continues under the NEW version.
+            tokenVersion: u.tokenVersion ?? 0 });
       } else {
         // No live session, or a configured cap already passed:
         // password proof is present, so mint a fresh session below
@@ -2028,6 +2148,9 @@ export class AuthService {
     if (u.status !== 'active') throw new BadRequestException(accountStatusLoginMessageAr(u.status));
     const payload = await this.authPayload(u, 'impersonate', {
       impersonatedBy: admin.id, impersonatedByName: admin.fullName,
+      // Fix D: adminSid was step-up-verified above; bind the imp
+      // token to that exact owner session + current tokenVersion.
+      impSid: adminSid ?? null, impTv: admin.tokenVersion ?? 0,
     });
     return { ...payload, employeeId: e.id, jobTitle: e.jobTitle, impersonated: true, impersonatedBy: admin.id };
   }
