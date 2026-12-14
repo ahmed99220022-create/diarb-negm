@@ -311,6 +311,7 @@ interface StreamEntry {
    *  internal/test streams, where the queue bound alone applies. */
   sink: { writableLength?: number } | null;
   queuedSinceMs: number | null;
+  slowClosed: boolean;
   flushTimer: ReturnType<typeof setTimeout> | null;
   closedFlag: boolean;
   /** tokenVersion verified by JwtAuthGuard at connect; null for
@@ -625,6 +626,7 @@ export class RealtimeService {
    *  the gap, so shedding a stalled tab loses no data. */
   private closeSlowConsumer(entry: StreamEntry): void {
     if (entry.closedFlag) return;
+    entry.slowClosed = true;
     this.removeEntry(entry.userId, entry);
     this.slowConsumerClosedTotal += 1;
     this.slowSinceLog += 1;
@@ -660,7 +662,9 @@ export class RealtimeService {
       entry.queue.set(key, msg); // coalesce duplicates by kind|tag
     }
     this.flushEntry(entry);
-    return !entry.closedFlag;
+    // Accepted unless shed as a slow consumer; a subscriber that
+    // unsubscribes inside its own delivery callback still counts.
+    return !entry.slowClosed;
   }
 
   private flushEntry(entry: StreamEntry): void {
@@ -818,6 +822,7 @@ export class RealtimeService {
       queue: new Map(),
       sink: opts.sink ?? null,
       queuedSinceMs: null,
+      slowClosed: false,
       flushTimer: null,
       closedFlag: false,
       tokenVersion: opts.tokenVersion ?? null,
