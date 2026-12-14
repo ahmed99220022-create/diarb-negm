@@ -2232,6 +2232,12 @@ export class CatalogService {
     if (!UUID_RE.test(id)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // حماية التسلسل: موظف ممنوح vendors.approve/manage لا يوقف
+    // ولا يرفض نشاط مديره (الحذف كان محميًا والحالة لا).
+    if (adminId && status !== 'approved'
+      && await isManagerOf(this.ds, adminId, v.ownerId)) {
+      throw new ForbiddenException('ممنوع توقف أو ترفض نشاط مديرك — حماية التسلسل');
+    }
     const prevStatus = v.status;
     // R1-D202: اعتماد جديد/إعادة تفعيل لنشاط مبوبة غير المدمج
     // مرفوض قبل أي نقل قسم/مالك — المعلّق يفضل معلّقًا بلا تغيير.
