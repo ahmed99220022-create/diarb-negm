@@ -100,6 +100,56 @@ describe('PushService (R55 VAPID web push)', () => {
     expect(repo.save).toHaveBeenCalledWith(expect.objectContaining({ p256dh: SUB.keys.p256dh }));
   });
 
+  // D-5 (phase4 audit): knowing a victim's endpoint URL must not let
+  // another account steal the row. Reassignment to a DIFFERENT user
+  // requires proof of possession: BOTH subscription keys exactly as
+  // stored (the same browser re-subscribing after an account switch
+  // presents the identical endpoint + keys). Same-user key rotation
+  // stays allowed.
+  it('D-5: subscribe() refuses cross-user reassignment when p256dh differs', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'victim', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const { svc, repo } = service();
+    await expect(svc.subscribe('attacker', {
+      endpoint: SUB.endpoint,
+      keys: { p256dh: 'BAttackerKeyAttackerKeyAttackerKeyAttackerKey12', auth: SUB.keys.auth },
+    })).rejects.toMatchObject({ status: 403 });
+    expect(fakeRepoStore.rows[0].userId).toBe('victim');
+    expect(fakeRepoStore.rows[0].p256dh).toBe(SUB.keys.p256dh);
+    expect(repo.save).not.toHaveBeenCalled();
+  });
+
+  it('D-5: subscribe() refuses cross-user reassignment when only auth differs', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'victim', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth }];
+    const { svc, repo } = service();
+    await expect(svc.subscribe('attacker', {
+      endpoint: SUB.endpoint,
+      keys: { p256dh: SUB.keys.p256dh, auth: 'attackerAuthSecret00' },
+    })).rejects.toMatchObject({ status: 403 });
+    expect(fakeRepoStore.rows[0].userId).toBe('victim');
+    expect(fakeRepoStore.rows[0].auth).toBe(SUB.keys.auth);
+    expect(repo.save).not.toHaveBeenCalled();
+  });
+
+  it('D-5: subscribe() allows same-device account switch when both keys match', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: SUB.keys.p256dh, auth: SUB.keys.auth, userAgent: 'Chrome' }];
+    const { svc } = service();
+    const res = await svc.subscribe('u2', SUB);
+    expect(res).toEqual({ subscribed: true, endpoint: SUB.endpoint, updated: true });
+    expect(fakeRepoStore.rows[0].userId).toBe('u2');
+    expect(fakeRepoStore.rows[0].p256dh).toBe(SUB.keys.p256dh);
+    expect(fakeRepoStore.rows[0].auth).toBe(SUB.keys.auth);
+  });
+
+  it('D-5: subscribe() allows same-user key rotation on its own endpoint', async () => {
+    fakeRepoStore.rows = [{ id: 'r1', userId: 'u1', endpoint: SUB.endpoint, p256dh: 'oldP256dhValue000', auth: 'oldAuthValue00000' }];
+    const { svc } = service();
+    const res = await svc.subscribe('u1', SUB);
+    expect(res.updated).toBe(true);
+    expect(fakeRepoStore.rows[0].userId).toBe('u1');
+    expect(fakeRepoStore.rows[0].p256dh).toBe(SUB.keys.p256dh);
+    expect(fakeRepoStore.rows[0].auth).toBe(SUB.keys.auth);
+  });
+
   it('subscribe() rejects a non-http(s) endpoint', async () => {
     const { svc } = service();
     await expect(svc.subscribe('u1', { ...SUB, endpoint: 'ftp://x/y' })).rejects.toMatchObject({ status: 400 });

@@ -7010,7 +7010,7 @@ function rescheduleAffectedBatch(bizId){
 }
 /* ================= إدارة فريق صاحب النشاط — موظفون بصلاحيات محددة =================
    صاحب النشاط لا يشارك كلمة مروره أبدًا: كل عضو فريق يدخل بحسابه الخاص
-   (كلمة مرور مؤقتة يمنحها المالك ويمكنه إعادة تعيينها).
+   على المنصة بعد قبول دعوة صاحب النشاط (بلا كلمات مرور محلية).
    الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/حذف المنتجات (كل واحدة لوحدها)،
    عرض المدفوعات. ممنوع دائمًا: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات
    الدفع، إدارة الفريق نفسه (للمالك بس). التخزين: S.vendorTeams مفتاحه
@@ -7185,50 +7185,11 @@ function teamLogActivity(bizId, memberId, action){
   m.activity.unshift({date: nowStr(), action: action});
   if(m.activity.length > 30) m.activity.length = 30;
 }
-/* توليد كلمة مرور مؤقتة تجريبية — تُعرض للمالك مرة واحدة بس */
-function teamTempPass(){
-  return 'TM-' + Math.floor(1000 + Math.random()*9000);
-}
-/* البحث في المستخدمين التجريبيين الموجودين بالاسم أو الهاتف (لاختيار عضو منهم) */
-function teamCustomerSearch(q){
-  var query = (q||'').trim();
-  if(!query) return [];
-  return (S.customers||[]).filter(function(c){
-    return c.status==='active' && ((c.name||'').indexOf(query) > -1 || (c.phone||'').indexOf(query) > -1);
-  });
-}
-/* إضافة عضو فريق — من مستخدم موجود (بالمعرّف) أو حساب تجريبي جديد بالاسم */
-function addTeamMember(){
-  if(guardVendorOwner('إضافة أعضاء الفريق')) return;
-  var bizId = VENDOR_BIZ;
-  var custId = (document.getElementById('tm-customer')||{value:''}).value;
-  var newName = (document.getElementById('tm-new-name')||{value:''}).value.trim();
-  var name = '';
-  var source = 'demo';
-  var customerId = null;
-  if(custId){
-    var c = null;
-    (S.customers||[]).forEach(function(x){ if(x.id===custId) c = x; });
-    if(!c){ toast('ماقدرناش نلاقي هذا المستخدم.', true); return; }
-    if(teamOf(bizId).some(function(m){ return m.customerId===custId; })){ toast('هذا المستخدم عضو في فريقك بالفعل.', true); return; }
-    name = c.name; source = 'customer'; customerId = custId;
-  } else if(newName){
-    name = newName; source = 'demo'; customerId = null;
-  } else {
-    toast('اختر مستخدمًا موجودًا من القائمة، أو اكتب اسمًا لحساب جديد.', true); return;
-  }
-  var perms = {};
-  TEAM_PERMS.forEach(function(p){
-    var el = document.getElementById('tm-perm-' + p.key);
-    perms[p.key] = !!(el && el.checked);
-  });
-  var pass = teamTempPass();
-  var m = {id:'tm'+Date.now(), name:name, source:source, customerId:customerId, tempPass:pass, perms:perms, active:true, created: nowStr(), activity:[{date: nowStr(), action:'اتضاف إلى الفريق'}]};
-  teamOf(bizId).push(m);
-  addLog('أضاف صاحب النشاط «'+(bizOf(bizId)||{}).name+'» عضو فريق جديد: «'+name+'» ('+(source==='customer' ? 'من المستخدمين الموجودين' : 'حساب جديد')+').');
-  saveState(); render();
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>اتضاف عضو الفريق</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> بقى عضوًا في فريق نشاطك.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(pass)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ تقدر تعيد تعيينها في أي وقت من تبويب «فريقي». لا تشارك كلمة مرور حسابك أنت أبدًا.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
-}
+/* D-5: النسخة المحلية التجريبية (بكلمة مؤقتة
+   مولّدة محليًا) اتحذفت — إضافة عضو الفريق من الخادم بس
+   (دعوة بالاسم والموبايل، تعريفها في كتلة W4 تحت). الإعلان ده
+   بيخلي الجسر والتعيين اللاحق شغالين زي ما هما. */
+var addTeamMember;
 /* مسح عضو فريق — للمالك بس */
 function removeTeamMember(memberId){
   if(guardVendorOwner('مسح أعضاء الفريق')) return;
@@ -7267,34 +7228,10 @@ function toggleTeamMember(memberId, on){
   saveState(); render();
   toast(on ? 'تم تفعيل «'+m.name+'».' : 'تم تعطيل «'+m.name+'» — مش هيقدر يدخل.');
 }
-/* إعادة تعيين كلمة المرور المؤقتة لعضو فريق — للمالك بس */
-function resetTeamPass(memberId){
-  if(guardVendorOwner('إعادة تعيين كلمات مرور أعضاء الفريق')) return;
-  var m = teamMemberOf(VENDOR_BIZ, memberId);
-  if(!m){ toast('ماقدرناش نلاقي هذا العضو.', true); return; }
-  var pass = teamTempPass();
-  m.tempPass = pass;
-  teamLogActivity(VENDOR_BIZ, memberId, 'أعاد المالك تعيين كلمة مروره المؤقتة');
-  addLog('أعاد صاحب النشاط تعيين كلمة المرور المؤقتة للعضو «'+m.name+'».');
-  saveState(); render();
-  openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>كلمة مرور مؤقتة جديدة</h3><div class="notice notice-green">'+icon('info')+'<span>كلمة المرور المؤقتة الجديدة لـ <b>'+esc(m.name)+'</b>: <b dir="ltr">'+esc(pass)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
-}
-/* دخول عضو فريق بحسابه الخاص — لا يستخدم حساب المالك أبدًا */
-function staffLogin(){
-  var bizId = VENDOR_BIZ;
-  var memberId = (document.getElementById('staff-member')||{value:''}).value;
-  var pass = (document.getElementById('staff-pass')||{value:''}).value;
-  var m = teamMemberOf(bizId, memberId);
-  if(!m){ toast('اختر عضو فريق الأول.', true); return; }
-  if(!m.active){ toast('هذا العضو معطَّل من صاحب النشاط — ماينفعش يدخل.', true); return; }
-  if(!pass || pass !== m.tempPass){ toast('كلمة المرور المؤقتة غير صحيحة — اطلب من صاحب النشاط إعادة تعيينها.', true); return; }
-  vendorStaff = {bizId: bizId, memberId: memberId};
-  if(vendorTab==='team') vendorTab = 'orders';
-  teamLogActivity(bizId, memberId, 'دخل لوحة النشاط بحسابه الخاص');
-  addLog('دخل عضو الفريق «'+m.name+'» لوحة النشاط «'+(bizOf(bizId)||{}).name+'» بحسابه الخاص.');
-  saveState(); render();
-  toast('أهلًا «'+m.name+'» — أنت الآن داخل لوحة النشاط بصلاحياتك بس.');
-}
+/* D-5: إعادة التعيين المحلية ودخول عضو الفريق بكلمة مؤقتة محلية
+   اتحذفوا — العضو يدخل بحسابه الخاص على المنصة،
+   وتعريف resetTeamPass الخادمي في كتلة W4 تحت. */
+var resetTeamPass;
 /* خروج عضو الفريق والعودة إلى حساب المالك */
 function staffLogout(){
   if(vendorStaff){
@@ -7307,7 +7244,7 @@ function staffLogout(){
   saveState(); render();
   toast('عُدتَ إلى حساب صاحب النشاط.');
 }
-/* شريط جلسة الفريق أعلى لوحة صاحب النشاط — يظهر بس أثناء دخول عضو فريق، أو نموذج الدخول للمالك */
+/* شريط جلسة الفريق أعلى لوحة صاحب النشاط — يظهر بس أثناء دخول موظف/عضو فريق بحسابه */
 function vendorStaffBarHTML(){
   /* فكرة 1: موظف حقيقي داخل بحسابه — شريط بصلاحياته بس */
   try{
@@ -7323,68 +7260,26 @@ function vendorStaffBarHTML(){
     var granted = TEAM_PERMS.filter(function(p){ return teamPermOn(m, p.key); }).map(function(p){ return p.label; });
     return '<div class="notice notice-gold" style="margin-bottom:12px">'+icon('info')+'<span><b>أنت داخل كعضو فريق: '+esc(m ? m.name : '')+'</b> — صلاحياتك بس: '+(granted.length ? esc(granted.join('، ')) : 'لا توجد صلاحيات ممنوحة')+'. تبويب «فريقي» وإعدادات الاشتراك والدفع مخفية عنك تمامًا. <button class="btn btn-ghost btn-sm" onclick="staffLogout()">خروج والعودة لحساب المالك</button></span></div>';
   }
-  var team = teamOf(VENDOR_BIZ);
-  if(!team.length) return '';
-  /* جلسة خادم حقيقية: الموظف يدخل بحسابه هو، مفيش دخول بكلمة مؤقتة */
-  try{ if(typeof accountActive === 'function' && accountActive()) return ''; }catch(e){}
-  return '<details class="card form-card" style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:800">دخول عضو فريق بحسابه الخاص</summary>'
-    + '<p class="small muted">اختر عضو الفريق وأدخل كلمته المؤقتة — لا تستخدم حساب صاحب النشاط أبدًا. أعضاء الفريق لا يرون تبويب «فريقي» ولا إعدادات الاشتراك أو الدفع.</p>'
-    + '<div class="form-grid"><div class="field"><label for="staff-member">عضو الفريق</label><select id="staff-member">'
-    + team.filter(function(x){ return x.active; }).map(function(x){ return '<option value="'+x.id+'">'+esc(x.name)+'</option>'; }).join('')
-    + '</select></div><div class="field"><label for="staff-pass">كلمة المرور المؤقتة</label><input id="staff-pass" type="password" dir="ltr" placeholder="TM-••••" /></div></div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="staffLogin()">دخول كعضو فريق</button></div></details>';
+  /* D-5: نموذج دخول عضو الفريق بكلمة مؤقتة محلية اتحذف — الموظف
+     الحقيقي يدخل بحسابه الخاص وجلسة الخادم هي اللي تحدد صلاحياته. */
+  return '';
 }
-/* تبويب «فريقي» — للمالك بس؛ يُخفى عن عضو الفريق من الكتلتين T4/T5 */
-function vendorTeamTab(b){
-  var team = teamOf(b.id);
-  var h = '<section class="card form-card" style="margin-bottom:16px"><h3 style="margin:0 0 4px">فريقي — موظفو نشاطي بصلاحيات محددة <span class="demo-badge">للمالك بس</span></h3>'
-    + '<p class="small muted" style="margin:0 0 12px">أضف موظفين إلى نشاطك بصلاحيات محددة — <b>دون مشاركة كلمة مرورك أبدًا</b>. كل عضو يدخل بحسابه الخاص وكلمة مرور مؤقتة تمنحها له أنت. الصلاحيات الممكنة بس: عرض الطلبات، تحديث حالة الطلب، إضافة/تعديل/مسح المنتجات (كل واحدة لوحدها)، عرض المدفوعات. <b>مايقدرش أي عضو</b>: إدارة أصحاب أنشطة آخرين، تغيير الاشتراك أو بيانات الدفع، أو إدارة الفريق (هذه الشاشة لك وحدك).</p>'
-    + '<div class="form-grid">'
-    + '<div class="field"><label for="tm-customer">اختيار مستخدم موجود (ابحث بالاسم أو الهاتف)</label><select id="tm-customer"><option value="">— اختر مستخدمًا —</option>'
-    + (S.customers||[]).filter(function(c){ return c.status==='active'; }).map(function(c){ return '<option value="'+c.id+'">'+esc(c.name)+' — '+esc(c.phone)+'</option>'; }).join('')
-    + '</select></div>'
-    + '<div class="field"><label for="tm-new-name">أو اسم لحساب جديد (بلا رقم هاتف)</label><input id="tm-new-name" placeholder="مثال: أحمد الشريف — كاشير" /></div>'
-    + '</div>'
-    + '<div class="sec-head" style="margin-top:10px"><h2>الصلاحيات الممنوحة للعضو الجديد</h2><span class="line"></span></div>'
-    + '<div style="display:flex;gap:14px;flex-wrap:wrap">'
-    + TEAM_PERMS.map(function(p){ return '<label style="display:inline-flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" id="tm-perm-'+p.key+'"'+(p.key==='viewOrders'?' checked':'')+' /> '+esc(p.label)+'</label>'; }).join('')
-    + '</div>'
-    + '<div class="form-actions"><button class="btn btn-green" onclick="addTeamMember()">إرسال دعوة انضمام للفريق</button></div></section>'
-    + i1PendingInvitationsHTML(bizId);
-  if(!team.length){
-    h += '<div class="empty">لا يوجد أعضاء في فريقك بعد — أضف أول عضو من النموذج أعلاه.</div>';
-    return h;
-  }
-  h += '<div class="grid" style="gap:10px">';
-  team.forEach(function(m){
-    h += '<div class="card row-card" style="align-items:flex-start"><div class="grow">'
-      + '<b class="t">'+esc(m.name)+'</b> <span class="demo-badge">'+(m.source==='customer' ? 'من المستخدمين' : 'حساب جديد')+'</span> '+(m.active ? '<span class="pill pill-paid">نشط</span>' : '<span class="pill pill-late">معطَّل</span>')+'<br />'
-      + '<span class="small muted">اتضاف: '+esc(m.created)+'</span><br />'
-      + '<span class="small">الصلاحيات:</span> '
-      + TEAM_PERMS.map(function(p){
-          return '<label style="display:inline-flex;gap:5px;align-items:center;font-weight:700;font-size:.85rem;margin-inline-end:10px"><input type="checkbox" '+(teamPermOn(m, p.key) ? 'checked' : '')+' onchange="setTeamPerm(\''+m.id+'\',\''+p.key+'\',this.checked)" /> '+esc(p.label)+'</label>';
-        }).join('')
-      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'
-      + '<button class="btn btn-soft btn-sm" onclick="resetTeamPass(\''+m.id+'\')">إعادة تعيين كلمة المرور المؤقتة</button>'
-      + '<button class="btn '+(m.active ? 'btn-ghost' : 'btn-green')+' btn-sm" onclick="toggleTeamMember(\''+m.id+'\','+(!m.active)+')">'+(m.active ? 'تعطيل العضو' : 'تفعيل العضو')+'</button>'
-      + '<button class="btn btn-danger btn-sm" onclick="removeTeamMember(\''+m.id+'\')">مسح من الفريق</button>'
-      + '</div>'
-      + ((m.activity||[]).length ? '<div class="small muted" style="margin-top:8px"><b>نشاط العضو:</b><br />'+m.activity.slice(0,5).map(function(a){ return '• '+esc(a.date)+' — '+esc(actionLabelAr(a.action)); }).join('<br />')+'</div>' : '')
-      + '</div></div>';
-  });
-  return h + '</div>';
-}
-/* ---- بذر فريق صاحب النشاط (بيانات تجريبية موسومة) ----
-   يُستدعى مرة عند الترقية (وفي resetState) — لا يُعيد الكتابة فوق فرق موجودة. */
+/* D-5: تبويب «فريقي» المحلي التجريبي اتحذف — التبويب الخادمي
+   (دعوات/صلاحيات من الخادم) تعريفه في كتلة W4 تحت. */
+var vendorTeamTab;
+/* تنظيف حالة محفوظة قديمة: أعضاء البذر التجريبي (tm-seed1/2 بكلمات
+   مؤقتة معروفة) وأي tempPass محفوظ محليًا يتشالوا — الفريق الحقيقي
+   بييجي من الخادم (w4SyncTeam) وبلا كلمات مرور محلية أصلًا. */
 function migrateVendorTeam(){
   if(!S.vendorTeams) S.vendorTeams = {};
-  if(!S.vendorTeams['b-food1']){
-    /* مطعم دار الضيافة — عضوان تجريبيان: أحدهما من المستخدمين الموجودين (cu2)، والآخر حساب تجريبي */
-    S.vendorTeams['b-food1'] = [
-      {id:'tm-seed1', name:'محمد السيد (تجريبي)', source:'customer', customerId:'cu2', tempPass:'TM-1001', perms:{viewOrders:true, updateOrderStatus:true, manageProducts:false, viewPayments:false}, active:true, created: nowStr(), activity:[{date: nowStr(), action:'اتضاف إلى الفريق (بذر تجريبي)'}]},
-      {id:'tm-seed2', name:'أمينة الكاشير (تجريبي)', source:'demo', customerId:null, tempPass:'TM-1002', perms:{viewOrders:true, updateOrderStatus:false, manageProducts:true, viewPayments:false}, active:true, created: nowStr(), activity:[{date: nowStr(), action:'اتضافت إلى الفريق (بذر تجريبي)'}]}
-    ];
-  }
+  Object.keys(S.vendorTeams).forEach(function(bizId){
+    var list = S.vendorTeams[bizId];
+    if(!Array.isArray(list)) return;
+    S.vendorTeams[bizId] = list.filter(function(m){
+      return m && m.id !== 'tm-seed1' && m.id !== 'tm-seed2';
+    });
+    S.vendorTeams[bizId].forEach(function(m){ if(m) delete m.tempPass; });
+  });
 }
 /* ================= R63: طرق الدفع المفعّلة لكل نشاط ================= */
 /* جدول الطرق الست (أكواد الخادم) — يُستخدم في تبويب بيانات الدفع
@@ -13102,55 +12997,9 @@ function clearEmployeeForm(){
   set('emp-f-manager', ''); set('emp-f-status', 'active'); set('emp-f-role', '');
   set('emp-f-commrate', ''); window.__empCommRateLoaded = null;
 }
-/* حفظ سجل موظف (إضافة أو تعديل) — يتحقق قبل أي تغيير (نمط QA-fix M21). */
-function saveEmployeeForm(){
-  if(guardOwnerOnly('إدارة الموظفين')) return;
-  var idEl = document.getElementById('emp-f-id'), nameEl = document.getElementById('emp-f-name'), titleEl = document.getElementById('emp-f-title');
-  var deptEl = document.getElementById('emp-f-dept'), mgrEl = document.getElementById('emp-f-manager'), hireEl = document.getElementById('emp-f-hire');
-  var stEl = document.getElementById('emp-f-status'), roleEl = document.getElementById('emp-f-role');
-  if(!nameEl || !titleEl || !deptEl || !mgrEl || !hireEl || !stEl || !roleEl){ toast('ماقدرناش نقراءة نموذج الموظف — حدّث الصفحة وحاول تاني.', true); return; }
-  var id = idEl.value.trim();
-  var name = nameEl.value.trim(), title = titleEl.value.trim(), deptId = deptEl.value, managerId = mgrEl.value || null;
-  var hireDate = hireEl.value.trim(), status = stEl.value, roleId = roleEl.value || null;
-  if(!name){ toast('أدخل اسم الموظف.', true); return; }
-  if(!title){ toast('أدخل المسمى الوظيفي للموظف.', true); return; }
-  if(!deptId || deptName(deptId)==='قسم محذوف'){ toast('اختر قسمًا موجودًا للموظف.', true); return; }
-  if(['active','suspended','onleave'].indexOf(status)<0){ toast('حالة الحساب غير صالحة.', true); return; }
-  if(hireDate && !/^\d{4}-\d{2}-\d{2}$/.test(hireDate)){ toast('تاريخ التعيين بصيغة غير صالحة — استخدم منتقي التاريخ (سنة-شهر-يوم).', true); return; }
-  if(id && managerId===id){ toast('ماينفعش يكون الموظف مديرًا لنفسه.', true); return; }
-  if(managerId && !employeeById(managerId)){ toast('المدير المباشر المختار غير موجود.', true); return; }
-  var e = id ? employeeById(id) : null;
-  if(e){
-    e.name = name; e.title = title; e.deptId = deptId; e.managerId = managerId; e.hireDate = hireDate; e.status = status; e.roleId = roleId;
-    addLog('حدّث المالك سجل الموظف '+name+': المسمى «'+title+'»، القسم «'+deptName(deptId)+'»، المدير المباشر '+(managerId?employeeById(managerId).name:'بدون مدير')+'، تاريخ التعيين '+(hireDate||'—')+'، الحالة: '+empStatusLabel(status)+'، الدور: '+(roleOf(roleId)?roleOf(roleId).name:'لا دور مُسندًا')+'.');
-    saveState(); render();
-    toast('حُفظ سجل الموظف '+name+'.');
-  }else{
-    var temp = empTempPass();
-    var ne = {id:'e'+Date.now(), name:name, roleId:roleId, title:title, deptId:deptId, managerId:managerId, hireDate:hireDate, status:status, tempPassword:temp, mustChangePassword:true, password:''};
-    S.employees.unshift(ne);
-    addLog('أضاف المالك موظفًا جديدًا: '+name+' — المسمى «'+title+'»، القسم «'+deptName(deptId)+'»، الحالة: '+empStatusLabel(status)+'، الدور: '+(roleOf(roleId)?roleOf(roleId).name:'لا دور مُسندًا')+' — ووُلّدت له كلمة مرور مؤقتة تُعرض للمالك مرة واحدة بس، ويجب تغييرها عند أول دخول.');
-    saveState(); render();
-    openModal('<button class="x" onclick="closeModal()" aria-label="إغلاق">✕</button><h3>اتضاف الموظف — كلمة مروره المؤقتة</h3><div class="notice notice-green">'+icon('info')+'<span><b>'+esc(name)+'</b> بقى في سجلات الشركة ويقدر الدخول بنفسه من «تسجيل الدخول» بإيميله أو رقم موبايله وكلمة المرور المؤقتة.<br />كلمة المرور المؤقتة: <b dir="ltr">'+esc(temp)+'</b><br />أرسلها له مرة واحدة — ولن تظهر مرة أخرى بهذه الشاشة؛ سيُجبر على تغييرها عند أول دخول، وتقدر تعيد تعيينها في أي وقت من زر «إعادة تعيين كلمة المرور» في بطاقته.</span></div><div class="form-actions"><button class="btn btn-green" onclick="closeModal()">فهمت</button></div>');
-  }
-  /* عمولة الموظف على التجار اللي جابهم (Ahmed 2026-12-08 19:01) — حفظ
-     النسبة على الخادم إن تغيّرت (موظف خادم بس — id بصيغة UUID؛ موظف محلي
-     جديد بلا سجل خادم بعد تُضبط نسبته بعدين من بطاقته). */
-  try{
-    var crEl = document.getElementById('emp-f-commrate');
-    var crVal = crEl ? crEl.value.trim() : '';
-    if(crVal !== '' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)){
-      var crNum = parseFloat(crVal);
-      if(!isNaN(crNum) && crNum >= 0 && crNum <= 100 && crNum !== window.__empCommRateLoaded){
-        apiPatch('/admin/employees/' + id + '/commission-rate', {ratePercent: crNum}).then(function(){
-          window.__empCommRateLoaded = crNum;
-          addLog('حدّد المالك نسبة عمولة التجار اللي جابهم للموظف '+name+': '+crNum+'% — تسري من النهارده لقدام، والطلبات القديمة بنسبتها القديمة.');
-          toast('تم حفظ نسبة عمولة الموظف '+crNum+'%.');
-        }).catch(function(err){ toast('ماقدرناش نحفظ نسبة العمولة: ' + srvErrMsg(err, 'حاول مرة أخرى.'), true); });
-      }
-    }
-  }catch(e){}
-}
+/* D-5: حفظ الموظف المحلي التجريبي اتحذف — إنشاء/تعديل الموظف من
+   الخادم بس (تعريفه في كتلة W4 تحت، والكلمة المؤقتة من الخادم). */
+var saveEmployeeForm;
 /* تغيير حالة حساب موظف (نشط/موقوف/إجازة) — الإيقاف يمنعه من تنفيذ أفعال
    إدارية عبر وضع «تصرّف كموظف» حتى إعادة تفعيله (يُفحص في startActAs بعدين
    عبر actingEmployee؛ والمالك يرى الحالة هنا وفي البطاقة). */
@@ -13164,24 +13013,9 @@ function setEmpStatus(empId, st){
   saveState(); render();
   toast('بقى حساب '+e.name+': '+empStatusLabel(st)+'.');
 }
-/* توليد كلمة مرور مؤقتة للموظف — تُعرض للمالك مرة واحدة بس (نفس نمط كلمات مرور
-   أعضاء فريق صاحب النشاط teamTempPass)، ولا تُسجَّل قيمتها في سجل العمليات أبدًا. */
-function empTempPass(){ return 'Diarb-Temp-' + Math.floor(1000 + Math.random()*9000); }
-/* إعادة تعيين كلمة المرور: تولّد كلمة مؤقتة تجريبية ظاهرة للمالك مرة واحدة،
-   وتجبر تغييرها عند أول دخول. القيمة نفسها لا تُسجَّل في سجل العمليات أبدًا
-   (يُسجَّل الحدث بس) — وفي الخادم الحقيقي يجب تشفيرها وعدم تسجيلها. */
-function resetEmpPassword(empId){
-  if(guardOwnerOnly('إعادة تعيين كلمة مرور موظف')) return;
-  var e = employeeById(empId);
-  if(!e){ toast('ماقدرناش نلاقي هذا الموظف.', true); return; }
-  var temp = empTempPass();
-  e.tempPassword = temp;
-  e.password = '';
-  e.mustChangePassword = true;
-  addLog('إعادة تعيين كلمة مرور الموظف '+e.name+' بواسطة المالك — كلمة مرور مؤقتة جديدة، ويجب تغييرها عند أول دخول.');
-  saveState(); render();
-  toast('اتعاد تعيين كلمة مرور '+e.name+' — المؤقتة: '+temp+' — ويجب تغييرها عند أول دخول.');
-}
+/* D-5: مولّد الكلمة المؤقتة المحلي وإعادة التعيين
+   المحلية اتحذفوا — إعادة التعيين من الخادم بس (كتلة W4 تحت). */
+var resetEmpPassword;
 /* مسح موظف — يُمنع مسح من هو في وضع «تصرّف كموظف» الآن، وتُفك إدارة مرؤوسيه. */
 function deleteEmployee(empId){
   if(guardOwnerOnly('مسح موظف')) return;
@@ -19009,7 +18843,7 @@ function migrateEmployees(){
     if(e.managerId===undefined) e.managerId = (df.managerId!==undefined ? df.managerId : null);
     if(e.hireDate===undefined) e.hireDate = df.hireDate || '';
     if(e.status===undefined || ['active','suspended','onleave'].indexOf(e.status)<0) e.status = df.status || 'active';
-    if(e.tempPassword===undefined) e.tempPassword = null;
+    e.tempPassword = null; /* D-5: كلمة مؤقتة محلية محفوظة من النسخة التجريبية تُلغى — المؤقتة الحقيقية من الخادم بس ولا تُحفظ هنا */
     if(e.mustChangePassword===undefined) e.mustChangePassword = false;
   });
   /* مدير مباشر يشير لموظف محذوف، أو الموظف مدير نفسه: يُصحح إلى «بدون مدير». */
@@ -21841,7 +21675,6 @@ __bridge('setTask',function(){return setTask;},function(v){setTask=v;});
 __bridge('setTeamPerm',function(){return setTeamPerm;},function(v){setTeamPerm=v;});
 __bridge('setTicketStatus',function(){return setTicketStatus;},function(v){setTicketStatus=v;});
 __bridge('setVendorVis',function(){return setVendorVis;},function(v){setVendorVis=v;});
-__bridge('staffLogin',function(){return staffLogin;},function(v){staffLogin=v;});
 __bridge('staffLogout',function(){return staffLogout;},function(v){staffLogout=v;});
 __bridge('startActAs',function(){return startActAs;},function(v){startActAs=v;});
 __bridge('startCourierSetup',function(){return startCourierSetup;},function(v){startCourierSetup=v;});
@@ -26466,7 +26299,6 @@ __bridge('gotoAdminAction',function(){return gotoAdminAction;},function(v){gotoA
 __bridge('openLogin',function(){return openLogin;},function(v){openLogin=v;});
 __bridge('submitLogin',function(){return submitLogin;},function(v){submitLogin=v;});
 __bridge('empLogout',function(){return empLogout;},function(v){empLogout=v;});
-__bridge('empTempPass',function(){return empTempPass;},function(v){empTempPass=v;});
 __bridge('EMP_SESSION',function(){return EMP_SESSION;},function(v){EMP_SESSION=v;});
 __bridge('doLogout',function(){return doLogout;},function(v){doLogout=v;});
 __bridge('openChangePass',function(){return openChangePass;},function(v){openChangePass=v;});
@@ -35058,11 +34890,9 @@ function w4SyncUsers(){
   return p;
 }
 var __w4orig_adminRoles = (typeof adminRoles === 'function') ? adminRoles : null;
-var __w4orig_saveEmployeeForm = (typeof saveEmployeeForm === 'function') ? saveEmployeeForm : null;
 var __w4orig_openEmpForm = (typeof openEmpForm === 'function') ? openEmpForm : null;
 var __w4orig_clearEmployeeForm = (typeof clearEmployeeForm === 'function') ? clearEmployeeForm : null;
 var __w4orig_openEmpDetails = (typeof openEmpDetails === 'function') ? openEmpDetails : null;
-var __w4orig_resetEmpPassword = (typeof resetEmpPassword === 'function') ? resetEmpPassword : null;
 var __w4orig_deleteEmployee = (typeof deleteEmployee === 'function') ? deleteEmployee : null;
 var __w4orig_assignRole = (typeof assignRole === 'function') ? assignRole : null;
 var __w4orig_addDept = (typeof addDept === 'function') ? addDept : null;
@@ -36793,12 +36623,9 @@ renderMineOrders = function(){
 };
 
 /* ================= فريق صاحب النشاط — من الخادم ================= */
-var __w4orig_vendorTeamTab = (typeof vendorTeamTab === 'function') ? vendorTeamTab : null;
-var __w4orig_addTeamMember = (typeof addTeamMember === 'function') ? addTeamMember : null;
 var __w4orig_removeTeamMember = (typeof removeTeamMember === 'function') ? removeTeamMember : null;
 var __w4orig_setTeamPerm = (typeof setTeamPerm === 'function') ? setTeamPerm : null;
 var __w4orig_toggleTeamMember = (typeof toggleTeamMember === 'function') ? toggleTeamMember : null;
-var __w4orig_resetTeamPass = (typeof resetTeamPass === 'function') ? resetTeamPass : null;
 
 vendorTeamTab = function(b){
   /* الموظف لا يرى شاشة منح الصلاحيات أصلًا (أحمد 2026-12-11). */
