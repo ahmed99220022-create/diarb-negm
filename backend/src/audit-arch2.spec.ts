@@ -112,7 +112,7 @@ describe('migration chain completeness', () => {
     const verify = chainOf('verify-chain.sh');
     expect([...runAll].sort()).toEqual(sqlFiles);
     expect(verify).toEqual(runAll);
-    expect(runAll.length).toBe(45); // 44 chain + 1 convergent (auth sessions 41 + offline nonce 42/43 + rls deny-all 44)
+    expect(runAll.length).toBe(46); // 45 chain + 1 convergent (auth sessions 41 + offline nonce 42/43 + rls deny-all 44 + rls default-privileges 45)
   });
   it('README documents every chained file', () => {
     const readme = readFileSync(join(MIGRATIONS, 'README.md'), 'utf8');

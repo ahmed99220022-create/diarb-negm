@@ -68,6 +68,7 @@ later file before an earlier one.
 | 42 | `offline-logout-nonce.sql` | `users."logoutNonceHash"` (sha256 of the JWT `lo` revocation nonce) so POST /auth/logout-pending can complete an offline logout after the client destroyed its bearer token; existing table (RLS already on), empty-DB safe, idempotent, deletes nothing | Team B offline queue |
 | 43 | `offline-logout-nonce-registry.sql` | `logout_nonces` per-session revocation-nonce registry (OFF-02: one hash-only row per token mint, bound to `auth_sessions` via `sessionId`, `revokedAt` stamp; completing a pending logout also revokes that auth session; RLS enabled in this same migration, no policies; empty-DB safe, idempotent, deletes nothing). Run before deploying the registry code | OFF-02 offline + final merge |
 | 44 | `rls-deny-all-tables.sql` | **Chain-end RLS deny-all sweep:** discovers EVERY public table from `pg_tables` (entity, sensitive `coupons`/platform-backup/`auth_sessions`/`auth_refresh_tokens`, non-entity backup/archive, `schema_migrations`, future tables) and applies one posture to all — ENABLE RLS (no FORCE) + REVOKE from PUBLIC/anon/authenticated + `deny_anon_authenticated` policy. Fixes the hardcoded-list drift that omitted the auth tables from REVOKE+deny; boot `src/rls.ts` runs the same discovery sweep every boot. Empty-DB safe, idempotent, deletes nothing | Gate A RLS fix (2026-12-14) |
+| 45 | `rls-default-privileges.sql` | **Chain-end default-privileges revoke (D-4 future-table window):** file 44 revokes grants on tables that exist at sweep time, but Supabase default privileges would hand PUBLIC/anon/authenticated privileges on every public table created afterwards until the next sweep. This file revokes the defaults themselves — `ALTER DEFAULT PRIVILEGES … [IN SCHEMA public] REVOKE ALL ON TABLES/SEQUENCES/FUNCTIONS FROM PUBLIC[, anon][, authenticated]` (both global and schema-public scopes — schema-only cannot suppress built-in PUBLIC EXECUTE on future functions, PG-verified) — for the chain-running role plus `postgres`/`supabase_admin` when they exist (absent roles skipped, unalterable creators NOTICE-named, owner/backend + `service_role` preserved); boot `src/rls.ts` re-asserts it every boot and the production gate refuses if the backend creator's defaults could not be revoked. Does not replace RLS-in-the-creating-migration (AGENTS.md). Empty-DB safe, idempotent, deletes nothing | Phase4 D-4 (2026-12-14) |
 | C1 | `ultimate-db-hardening.sql` | **Convergent** (re-runs every time): 17 FKs for uuid-typed relationship columns + 97 domain CHECKs (Phase2 track C added the missed money/percent columns + commission-statement paid≤amount), all `NOT VALID` | DB hardening (2026-12-12) |
 
 `RUNBOOK-r35-receipt-cleanup.md` is the operator runbook for file 3
@@ -101,7 +102,9 @@ later file before an earlier one.
   `offline-logout-nonce-registry.sql` 43 (then 43 chain + 1 convergent =
   44 `schema_migrations` rows; file 44 `rls-deny-all-tables.sql`
   added 2026-12-14 makes it 44 chain + 1 convergent = 45 rows,
-  second run-all skips 44). Decision:
+  second run-all skips 44; file 45 `rls-default-privileges.sql`
+  added 2026-12-14 (D-4) makes it 45 chain + 1 convergent = 46
+  rows, second run-all skips 45). Decision:
   keep both mechanisms with `auth_sessions` (sid) PRIMARY —
   `logout_nonces` is absorbed into it via `sessionId`, so completing
   a pending offline logout stamps the nonce row AND revokes that
