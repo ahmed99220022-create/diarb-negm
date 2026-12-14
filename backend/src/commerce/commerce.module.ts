@@ -114,6 +114,9 @@ import {
   isValidOpenRequestText, isValidOpenRequestShop, isValidPurchaseAmount,
   cashTotalDue, canCancelOpenRequest, canRecordPurchase,
 } from '../open-request';
+import {
+  orderTransitionAllowed, courierStageAllowsOrderStatus, groupOrderDeliveredEligible,
+} from '../order-workflow';
 import type { Coupon } from '../entities';
 import {
   NEAR_MERCHANT_KM, allMerchantsNear, maxPairwiseKm,
@@ -4036,6 +4039,37 @@ export class CommerceService {
         ? RECEIPT_CONFLICT_AR.orderAlreadyCancelled
         : RECEIPT_CONFLICT_AR.orderAlreadyConfirmed);
     }
+    // تدقيق التسلسل (2026-12-14): خريطة انتقال صريحة زي المعاينة/
+    // طلبات الخدمة/مراحل المندوب — لا رجوع للخلف، لا awaiting→new
+    // هروبًا من بوابة الدفع، لا new→delivered بلا تأكيد (كان يسلّم
+    // COD بلا مهمة توصيل ولا أجرة). المالك يقدر يجبر بforce صريح
+    // مدقَّق (نفس عقد بوابة الإيصال/التسليم النهائي فوق).
+    let sequenceForced = false;
+    if (!orderTransitionAllowed(statusBefore, status)) {
+      const dbUser = statusActorKind === 'admin'
+        ? await this.users.findOne({ where: { id: user.id } }) : null;
+      if (!opts.force || !dbUser || dbUser.role !== 'admin') {
+        throw new BadRequestException(
+          `ماينفعش تنقل طلب حالته «${statusBefore}» لحالة «${status}» — حالات الطلب بالترتيب: تأكيد ثم تجهيز ثم مع مسؤول التوصيل ثم تسليم`);
+      }
+      sequenceForced = true;
+      await this.audit.save(this.audit.create({
+        actorId: user.id, action: 'order.sequence_forced', resourceType: 'order',
+        resourceId: o.id, details: { orderNumber: o.orderNumber, from: statusBefore, forcedStatus: status },
+      }));
+    }
+    // «مع مسؤول التوصيل»/«في الطريق» لازم مندوب قبل المهمة فعلًا
+    // (الواجهة QA-fix C06 كانت الحارس الوحيد؛ الخادم كان يقبل طلب
+    // استلام أو مهمة في المجمّع). إجبار المالك المدقَّق فوق يستثنى.
+    if (!sequenceForced && (status === 'with_courier' || status === 'on_way')
+      && status !== statusBefore) {
+      const dj = await this.findDeliveryForOrder(o);
+      if (!courierStageAllowsOrderStatus(dj, status)) {
+        throw new BadRequestException(status === 'with_courier'
+          ? 'ماينفعش نقل الطلب إلى «مع مسؤول التوصيل» قبل قبول مسؤول توصيل فعلي للمهمة'
+          : 'ماينفعش نقل الطلب إلى «في الطريق» قبل ما مسؤول التوصيل يستلمه فعلًا');
+      }
+    }
     // التوفير الجزئي §7 — مينفعش يجهز من غير ما يبلّغ العميل الأول:
     // طلب فيه عرض جزئي معلّق لا يتحول لـ preparing حتى يقرر العميل
     // (قبول أو رفض)؛ وإلا جهّز التاجر أصنافًا العميل لسه مقررش فيها.
@@ -4163,7 +4197,8 @@ export class CommerceService {
         const ids = d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId];
         const groupOrders = await this.orders.find({ where: ids.map((id) => ({ id })) });
         for (const go of groupOrders) {
-          if (go.status !== 'delivered') {
+          // عضو ملغي/مستني دفع ما يرجعش «تم التسليم» بتسليم المجموعة.
+          if (groupOrderDeliveredEligible(go.status)) {
             go.status = 'delivered';
             await this.orders.save(go);
           }
@@ -4175,7 +4210,8 @@ export class CommerceService {
       // delivers every member order, so every member is notified.
       const deliveredIds = d ? (d.groupOrderIds?.length ? d.groupOrderIds : [d.orderId]) : [o.id];
       const deliveredOrders = deliveredIds.length > 1
-        ? await this.orders.find({ where: deliveredIds.map((id) => ({ id })) })
+        ? (await this.orders.find({ where: deliveredIds.map((id) => ({ id })) }))
+          .filter((x) => x.status === 'delivered')
         : [o];
       for (const dOrder of deliveredOrders) await this.notifyOrderDelivered(dOrder, user);
       // R4-D413: شركة المندوب تعرف اكتمال التسليم (مرة للمهمة).
@@ -12625,11 +12661,16 @@ export class CommerceService {
     if (!b) throw new NotFoundException('الحجز غير موجود');
     const vendorId = await this.vendorIdForBooking(b);
     const v = vendorId ? await this.vendors.findOne({ where: { id: vendorId } }) : null;
-    if (!v || (v.ownerId !== user.id && user.role !== 'admin')) {
-      throw new ForbiddenException('تعليم الحجز كمكتمل لصاحب النشاط بس');
+    // تدقيق الأدوار (2026-12-14): زر «تأكيد الحضور/تم التنفيذ» في
+    // الواجهة يظهر لموظف bookings.confirm_payment، والخادم كان
+    // يرفضه (صاحب النشاط/المالك بس) — الاستقبال ما يقدرش يقفل
+    // حجز ملعب/طاولة/خدمة. نفس فاعل تأكيد دفع الحجز بالظبط.
+    const actorKind = await this.receiptActorKind(v, user, 'bookings.confirm_payment');
+    if (!v || !actorKind) {
+      throw new ForbiddenException('تعليم الحجز كمكتمل لصاحب النشاط أو موظف مخوّل بس');
     }
     // تجميد النشاط: إكمال حجز كتابة جانب تاجر — قراءة فقط وقت التجميد.
-    assertActivityNotFrozen(v, user.role === 'admin');
+    assertActivityNotFrozen(v, actorKind === 'admin');
     if (b.status === 'completed') return this.presentBookingLoaded(b);
     if (b.status !== 'confirmed') {
       throw new BadRequestException(`التعليم كمكتمل لحجز مؤكد بس (حالة الحجز دلوقتي «${b.status}»)`);
@@ -12649,7 +12690,7 @@ export class CommerceService {
     b.status = 'completed';
     await this.audit.save(this.audit.create({
       actorId: user.id, action: 'booking.completed', resourceType: 'booking',
-      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId },
+      resourceId: b.id, details: { bookingNumber: b.bookingNumber, vendorId, viaTeamMember: actorKind === 'team' },
     }));
     const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
     const _cmpltTitle = (await this.vendorTitleForVendorId(vendorId)) ?? 'صاحب النشاط';
@@ -13951,7 +13992,8 @@ export class CommerceService {
       await tx.save(d);
       const justDelivered: Order[] = [];
       for (const o of lockedOrders) {
-        if (o.status !== 'delivered') {
+        // عضو مجموعة ملغي/مستني دفع لا يُحييه تأكيد كود التسليم.
+        if (groupOrderDeliveredEligible(o.status)) {
           o.status = 'delivered';
           await tx.save(o);
           justDelivered.push(o);
