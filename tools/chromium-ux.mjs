@@ -9,10 +9,17 @@
 // with SEED_DEFAULT_PASSWORD/OWNER_PASSWORD; process env wins),
 // FRONTEND_URL (default http://127.0.0.1:18043/), CHROME_BIN,
 // CDP_PORT (default 19241). External requests are blocked.
+// Parity restore (2026-12-14): this file was added in 681016a from
+// the older 14-step browser-roles harness (2026-12-13 15:30 UTC),
+// silently dropping the stronger 15-step phase1a2 harness
+// (2026-12-13 16:10 UTC, diarb-negm-phase1a2-chromium-evidence):
+// the merchant-employee mobile scoped-dashboard-after-reload step
+// and the customer حسابي wfin/render crash-count assertions are
+// restored below verbatim in substance; determinism fixes kept.
 import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 const OUT=process.env.UX_OUT||'/tmp/chromium-ux'; fs.mkdirSync(OUT,{recursive:true});
-const FRONTEND=process.env.FRONTEND_URL||FRONTEND;
+const FRONTEND=process.env.FRONTEND_URL||'http://127.0.0.1:18043/';
 const envFile=process.env.UX_ENV_FILE||'/tmp/finalreg-ux.env';
 const env={...(fs.existsSync(envFile)?Object.fromEntries(fs.readFileSync(envFile,'utf8').trim().split('\n').filter(Boolean).map(l=>{const i=l.indexOf('=');return [l.slice(0,i),l.slice(i+1)]})):{}),...process.env};
 const CDP=process.env.CDP_PORT||'19241';
@@ -128,7 +135,22 @@ await step('customer','login UI + account/orders tabs',async()=>{await login('01
  try{await clickText('حسابي')}catch{} await sleep(1500);await shot('customer-account-mobile');
  return {excerpt:(await text()).slice(0,500),metrics:await metrics('customer-mobile')}});
 await viewport(1280,800,false);
-await step('customer','desktop session persists after reload',async()=>{await send('Page.reload');await sleep(3500);await enter();const s=await text();return {persisted:s.includes('حسابي')||s.includes('تسجيل الخروج'),bytes:await shot('customer-desktop')}});
+await step('customer','حسابي restore/reload no wfinActivationLabel crash',async()=>{
+ // ensure we are on حسابي before reload so boot restores that screen (prior defect 2)
+ try{await clickText('حسابي')}catch{} await sleep(1500);
+ const before=consoleErrors.length;
+ await send('Page.reload');await sleep(4000);await enter();await sleep(1500);
+ // second reload for restore-path repeatability
+ await send('Page.reload');await sleep(4000);await enter();await sleep(1500);
+ const s=await text();
+ const newErrs=consoleErrors.slice(before);
+ const wfinAll=consoleErrors.filter(e=>/wfinActivationLabel|\[render\] crash/.test(e.text));
+ const wfinNew=newErrs.filter(e=>/wfinActivationLabel|\[render\] crash/.test(e.text));
+ const renderAll=consoleErrors.filter(e=>/\[render\] crash/.test(e.text));
+ await shot('customer-desktop'); await shot('customer-account-desktop');
+ if(wfinAll.length) throw new Error('wfin/render crash in console x'+wfinAll.length+': '+wfinAll[0].text.slice(0,400));
+ if(!(s.includes('حسابي')||s.includes('تسجيل الخروج'))) throw new Error('customer session/account not restored after reload: '+s.slice(0,500));
+ return {persisted:true,accountVisible:s.includes('حسابي'),wfinCrashCount:wfinAll.length,renderCrashCount:renderAll.length,wfinCrashNew:wfinNew.length,consoleErrorsBefore:before,consoleErrorsAfter:consoleErrors.length,excerpt:s.slice(0,500)}});
 
 // MERCHANT
 await step('merchant','login UI + dashboard tabs',async()=>{await login('01000000001',seedPw);await waitAny(['إدارة نشاطي','المنتجات','الطلبات'],20000);await shot('merchant-desktop');
@@ -138,9 +160,18 @@ await step('merchant','mobile dashboard',async()=>{await send('Page.reload');awa
 
 // MERCHANT EMPLOYEE (company/team employee scope)
 await viewport(1280,800,false);
-await step('merchant-employee','login UI + scoped dashboard (no revenue/payment confirm)',async()=>{await login('01000000002',seedPw);await waitAny(['إدارة نشاطي','الطلبات'],20000);const s=await text();if(!s.includes('إدارة نشاطي'))throw new Error('employee dashboard not shown '+s.slice(0,500));
- if(s.includes('لا يوجد نشاط تجاري مسجل'))throw new Error('scoped employee sees no activity: '+s.slice(0,700));await shot('merchant-employee-desktop');
- return {excerpt:s.slice(0,700),hasOrders:s.includes('الطلبات'),hasPaymentConfirm:s.includes('تحويلات بانتظار تأكيدي'),metrics:await metrics('merchant-employee')}});
+await step('merchant-employee','login UI + scoped dashboard shows scoped activity (not لا يوجد نشاط)',async()=>{await login('01000000002',seedPw);await waitAny(['إدارة نشاطي','الطلبات','لا يوجد نشاط'],20000);await sleep(2000);const s=await text();await shot('merchant-employee-desktop');
+ const scopedName='مطعم الشيف';
+ if(s.includes('لا يوجد نشاط')) throw new Error('DEFECT PRESENT: scoped employee sees لا يوجد نشاط تجاري: '+s.slice(0,700));
+ if(!s.includes('إدارة نشاطي')) throw new Error('employee dashboard not shown '+s.slice(0,700));
+ if(!s.includes(scopedName)) throw new Error('scoped activity name '+scopedName+' not shown in dashboard: '+s.slice(0,700));
+ return {excerpt:s.slice(0,900),scopedActivityShown:s.includes(scopedName),noActivityBanner:s.includes('لا يوجد نشاط'),hasOrders:s.includes('الطلبات'),hasPaymentConfirm:s.includes('تحويلات بانتظار تأكيدي'),metrics:await metrics('merchant-employee')}});
+await viewport(390,844,true);
+await step('merchant-employee','mobile scoped dashboard after reload',async()=>{await send('Page.reload');await sleep(4000);await enter();await sleep(1500);try{await clickText('إدارة نشاطي')}catch{} await sleep(2000);const s=await text();await shot('merchant-employee-mobile');
+ if(!s.includes('مطعم الشيف')) throw new Error('scoped activity not shown on mobile dashboard: '+s.slice(0,700));
+ if(s.includes('لا يوجد نشاط')) throw new Error('DEFECT PRESENT (mobile/reload): لا يوجد نشاط: '+s.slice(0,700));
+ return {bytes:await shot('merchant-employee-mobile'),scopedActivityShown:s.includes('مطعم الشيف'),dashboardShown:s.includes('إدارة نشاطي'),metrics:await metrics('merchant-employee-mobile'),excerpt:s.slice(0,500)}});
+await viewport(1280,800,false);
 
 // COURIER
 await step('courier','login UI + delivery panel',async()=>{await login('01000000004',seedPw);try{await clickText('فتح مهام التوصيل')}catch{try{await clickText('مهام التوصيل')}catch{}} await waitAny(['مهام التوصيل','سجل التوصيلات','أرباحي'],20000);await shot('courier-desktop');
@@ -165,12 +196,12 @@ await step('guest','keyboard Tab focus visible element',async()=>{try{await clic
  for(let i=0;i<8;i++){await send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9});await sleep(150)}
  return ev(`(()=>{const e=document.activeElement;return {tag:e.tagName,text:(e.innerText||e.placeholder||e.getAttribute('aria-label')||'').slice(0,80),outline:getComputedStyle(e).outlineStyle+' '+getComputedStyle(e).outlineWidth}})()`)});
 const summary={candidate:process.env.UX_CANDIDATE||'local candidate (frontend copy, API_BASE patched to local backend only)',
- backend:'real local Nest backend dist + throwaway PG 127.0.0.1:55441, seeded synthetic',frontend:FRONTEND,
+ backend:process.env.UX_BACKEND||'real local Nest backend dist + throwaway PG, seeded synthetic',frontend:FRONTEND,
  results,consoleErrors:consoleErrors.slice(0,50),consoleErrorCount:consoleErrors.length,
  networkHosts:[...new Set(network.map(n=>{try{return new URL(n.url).host}catch{return n.url}}))],
  networkStatuses:Object.fromEntries([...new Set(network.map(n=>n.status))].map(s=>[s,network.filter(n=>n.status===s).length])),
  blockedExternalCount:blocked.length,blockedExternalSample:[...new Set(blocked.map(u=>{try{return new URL(u).host}catch{return u}}))],
- failures};
+ failures,wfinCrashCount:consoleErrors.filter(e=>/wfinActivationLabel|\[render\] crash/.test(e.text)).length,renderCrashCount:consoleErrors.filter(e=>/\[render\] crash/.test(e.text)).length};
 fs.writeFileSync(`${OUT}/results.json`,JSON.stringify(summary,null,2));
 console.log(JSON.stringify({pass:results.filter(r=>r.status==='PASS').length,fail:failures,consoleErrorCount:consoleErrors.length,blockedExternalCount:blocked.length,networkHosts:summary.networkHosts},null,2));
 ws.close(); chrome.kill('SIGTERM');
