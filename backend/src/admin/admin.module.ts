@@ -1218,6 +1218,13 @@ export class AdminService {
       resourceType: 'user', resourceId: id,
       resourceName: u.fullName, details: { from, to: canReview },
     }));
+    // Sections audit: losing/gaining review rights was silent.
+    if (from !== canReview) {
+      await this.notifyUser(id, 'account',
+        canReview ? 'رجعتلك صلاحية التقييم' : 'اتوقفت صلاحية التقييم عندك',
+        canReview ? 'تقدر تقيّم الأنشطة تاني' : 'مالك المنصة وقف صلاحية التقييم على حسابك',
+        { senderName: 'مالك المنصة' });
+    }
     return { id: u.id, fullName: u.fullName, canReview: u.canReview };
   }
   /** R35 F-Ads — owner toggle for one user's right to post ads:
@@ -1243,6 +1250,12 @@ export class AdminService {
       resourceType: 'user', resourceId: id,
       resourceName: u.fullName, details: { from, to: canAds },
     }));
+    if (from !== canAds) {
+      await this.notifyUser(id, 'account',
+        canAds ? 'رجعتلك صلاحية نشر الإعلانات' : 'اتوقفت صلاحية نشر الإعلانات عندك',
+        canAds ? 'تقدر تنشر إعلانات تاني' : 'مالك المنصة وقف صلاحية نشر الإعلانات على حسابك',
+        { senderName: 'مالك المنصة' });
+    }
     return { id: u.id, fullName: u.fullName, canAds: u.canAds };  }
 
   /** S4b — owner unlocks a customer's online payment after the
@@ -2877,8 +2890,12 @@ export class AdminService {
     // Fix round 23 (X2) / fix round 24 (Y1) — windowed aggregates over
     // the SAME filtered rows as `rows` above, bucketed by CREATION day
     // (dayStr(createdAt), Africa/Cairo) for both orders and bookings.
-    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number; halls: number; lessons: number }; refunds: number };
-    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0, lessons: 0 }, refunds: 0 });
+    // Sections audit: outings (section 19, Ahmed 2026-12-09 — «عدّاد
+    // حجوزات القسم منفصل في التقارير زي باقي الأقسام») and car
+    // rental bookings counted in w.bookings but in NO section
+    // bucket, so the per-section table never summed to the headline.
+    type WindowAgg = { orders: number; bookings: number; sections: { fields: number; tables: number; svc: number; med: number; rx: number; halls: number; lessons: number; outings: number; rental: number }; refunds: number };
+    const blankWindow = (): WindowAgg => ({ orders: 0, bookings: 0, sections: { fields: 0, tables: 0, svc: 0, med: 0, rx: 0, halls: 0, lessons: 0, outings: 0, rental: 0 }, refunds: 0 });
     const windows = { today: blankWindow(), week: blankWindow(), all: blankWindow() };
     const winTodayStr = dayStr(new Date()) ?? '';
     const winWeekStartDay = addCalendarDays(winTodayStr, -6); // R4-D426: أسبوع تقويمي عبر DST
@@ -2905,11 +2922,13 @@ export class AdminService {
         else if (b.rtype === 'doctor') w.sections.med += b.bookings;
         else if (b.rtype === 'hall') w.sections.halls += b.bookings;
         else if (b.rtype === 'lesson') w.sections.lessons += b.bookings;
+        else if (b.rtype === 'outings') w.sections.outings += b.bookings;
+        else if (b.rtype === 'rental') w.sections.rental += b.bookings;
       });
     }
     for (const w of [windows.today, windows.week, windows.all]) w.refunds = round2(w.refunds);
     return {
-      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
+      total, bySection, byType, ordersTotal, ordersCancelled, windows,      note: 'total = sum of bySection; cancelled bookings excluded. Filtered rows: bookings by booking date, orders by creation date (YYYY-MM-DD inclusive); revenue = إجمالي قيمة الطلبات والحجوزات غير الملغاة (بما فيها غير المدفوعة) — هذا الرقم ليس الإيراد المحصّل؛ الإيراد القانوني = المدفوع فقط (بطاقات today/week/all في revenueReport، paymentStatus=\'paid\') — C2-DEF-01، الأرقام لم تتغير، التسمية فقط؛ commissions = المحصّل من الطلبات x effective commission % (المدفوع بإجماليه + COD عند التسليم، وغير المدفوع صفر — audit-decisions-6: العمولة تتراكم مع كل دفعة محصّلة)؛ refunds = money ALREADY refunded (refunded orders: refundAmount ?? total) — the same definition revenueReport uses; refundsOwed = money STILL OWED on approved / cash-pending refund requests (wallet-ledger remaining), same definition in both reports; pendingOwed (F-A3) = طلبات استرداد pending لسه بلا قرار — «مستحق معلّق»، سطر مستقل لا يدخل refunds ولا refundsOwed. windows: {today, week, all} x {orders, bookings, sections {fields, tables, svc, med, rx, halls, lessons, outings, rental}, refunds} over the same filtered rows; today = current Cairo calendar day, week = last 7 Cairo calendar days incl. today, all = whole filtered set (incl. future-dated bookings); windows bucket by CREATION day (dayStr(createdAt), Africa/Cairo) for both orders and bookings — a booking made today for a future slot is today\'s activity — while the from/to filter still gates bookings by slot date, so windows.all === totals; booking sections field→fields, table→tables, doctor→med, hall→halls, lesson→lessons, outings→outings, rental→rental, resource-less service bookings→svc; order sections pharmacy-category vendors→rx; refunds bucketed by the order\'s Cairo creation day.',      rows: byVendorArr, totals,      filters: { category: opts.category ?? null, categoryId: categoryId ?? null, vendorId: opts.vendorId ?? null, ownerId: opts.ownerId ?? null, from: opts.from ?? null, to: opts.to ?? null },    };
   }
 
   async revenueReport(opts: { category?: string; vendorId?: string; ownerId?: string; from?: string; to?: string } = {}, caller?: AuthedUser) {

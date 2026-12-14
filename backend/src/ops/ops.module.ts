@@ -551,6 +551,14 @@ export class OpsService {
     const d = await this.docs.save(this.docs.create({ vendorId, docType: dto.docType, fileUrl, status: 'pending' }));
     const v = await this.verificationFor(vendorId);
     if (v.status === 'unverified') { v.status = 'docs_pending'; await this.verifs.save(v); }
+    // Sections audit: submitting a verification document told the
+    // owner NOTHING — the review queue only moved if he happened to
+    // open it. Notify admins (skip the submitter himself).
+    if (user.role !== 'admin') {
+      await this.notifyAdmins('vendor', 'مستند توثيق جديد بانتظار المراجعة',
+        `نشاط «${docVendor.nameAr}» رفع مستند توثيق (${dto.docType}) — راجعه ووافق عليه أو ارفضه`,
+        { vendorId, merchantName: docVendor.nameAr, senderName: docVendor.nameAr, actionKind: 'badge_review' });
+    }
     return d;
   }
   async reviewDocument(vendorId: string, docId: string, user: AuthedUser, status: 'approved' | 'rejected', note?: string) {
@@ -567,6 +575,18 @@ export class OpsService {
     v.documentsComplete = all.length > 0 && all.every((x) => x.status === 'approved');
     await this.verifs.save(v);
     await this.log(user.id, `verification_document.${status}`, 'verification_document', docId, { vendorId });
+    // Sections audit: the vendor never learned his document was
+    // approved/rejected. 'vendor' type = standing notice (reaches a
+    // frozen vendor too, like activation notices).
+    const _docVendor = await this.vendors.findOne({ where: { id: vendorId } });
+    if (_docVendor && _docVendor.ownerId !== user.id) {
+      await this.notify(_docVendor.ownerId, 'vendor',
+        status === 'approved' ? 'تم قبول مستند التوثيق' : 'تم رفض مستند التوثيق',
+        status === 'approved'
+          ? `مستند التوثيق (${d.docType}) لنشاط «${_docVendor.nameAr}» اتقبل${v.documentsComplete ? ' — مستنداتك بقت كاملة' : ''}`
+          : `مستند التوثيق (${d.docType}) لنشاط «${_docVendor.nameAr}» اترفض${note ? ` — ${note}` : ''} — ارفع مستند صحيح`,
+        { vendorId, merchantName: _docVendor.nameAr, senderName: 'مالك المنصة' });
+    }
     return d;
   }
   async verifyPhone(vendorId: string, user: AuthedUser) {
@@ -574,6 +594,12 @@ export class OpsService {
     v.phoneVerified = true;
     await this.verifs.save(v);
     await this.log(user.id, 'vendor.phone_verified', 'vendor', vendorId);
+    const _pv = await this.vendors.findOne({ where: { id: vendorId } });
+    if (_pv && _pv.ownerId !== user.id) {
+      await this.notify(_pv.ownerId, 'vendor', 'تم توثيق رقم هاتف نشاطك',
+        `رقم هاتف نشاط «${_pv.nameAr}» اتوثّق — خطوة من شروط شارة الثقة خلصت`,
+        { vendorId, merchantName: _pv.nameAr, senderName: 'مالك المنصة' });
+    }
     return v;
   }
   /** Grant a badge. HARD RULE: a badge is NEVER granted for paying a
@@ -606,6 +632,12 @@ export class OpsService {
     v.revokedAt = undefined; v.revokeReason = undefined;
     await this.verifs.save(v);
     await this.log(user.id, 'badge.granted', 'vendor', vendorId, { badge: dto.status });
+    const _gv = await this.vendors.findOne({ where: { id: vendorId } });
+    if (_gv && _gv.ownerId !== user.id) {
+      await this.notify(_gv.ownerId, 'vendor', 'مبروك — نشاطك خد شارة الثقة',
+        `نشاط «${_gv.nameAr}» حصل على شارة الثقة — هتظهر للعملاء على صفحته`,
+        { vendorId, merchantName: _gv.nameAr, senderName: 'مالك المنصة' });
+    }
     return v;
   }
   async revokeBadge(vendorId: string, user: AuthedUser, reason?: string) {
@@ -613,6 +645,12 @@ export class OpsService {
     v.status = 'unverified'; v.revokedAt = new Date(); v.revokeReason = reason ?? undefined;
     await this.verifs.save(v);
     await this.log(user.id, 'badge.revoked', 'vendor', vendorId, { reason: reason ?? null });
+    const _rv = await this.vendors.findOne({ where: { id: vendorId } });
+    if (_rv && _rv.ownerId !== user.id) {
+      await this.notify(_rv.ownerId, 'vendor', 'اتشالت شارة الثقة من نشاطك',
+        `شارة الثقة اتشالت من نشاط «${_rv.nameAr}»${reason ? ` — ${reason}` : ''}`,
+        { vendorId, merchantName: _rv.nameAr, senderName: 'مالك المنصة' });
+    }
     return v;
   }
   async addViolation(vendorId: string, user: AuthedUser, dto: ViolationDto) {
@@ -628,6 +666,15 @@ export class OpsService {
     }
     await this.verifs.save(v);
     await this.log(user.id, 'vendor.violation', 'vendor', vendorId, { severity: dto.severity ?? 'minor', reason: dto.reason });
+    // Sections audit: a recorded violation (which can auto-revoke
+    // the badge) was silent — the vendor only found out by opening
+    // his badge page, if ever.
+    const _vv = await this.vendors.findOne({ where: { id: vendorId } });
+    if (_vv && _vv.ownerId !== user.id) {
+      await this.notify(_vv.ownerId, 'vendor', 'اتسجلت مخالفة على نشاطك',
+        `اتسجلت مخالفة على نشاط «${_vv.nameAr}»: ${dto.reason}${v.revokedAt && (dto.severity === 'major' || dto.severity === 'critical') ? ' — وشارة الثقة اتشالت بسببها' : ''}`,
+        { vendorId, merchantName: _vv.nameAr, senderName: 'مالك المنصة' });
+    }
     return viol;
   }
 
@@ -896,6 +943,24 @@ export class OpsService {
       .set({ resolvedAt: () => 'NULL', closedAt: () => 'NULL' })
       .where('id = :id', { id: t.id })
       .execute();
+    // Sections audit: reopening told the other side nothing — the
+    // assignee/admins never saw the ticket come back, and a staff
+    // reopen never reached the creator.
+    if (user.id === t.createdById) {
+      if (t.assigneeId && t.assigneeId !== user.id) {
+        await this.notify(t.assigneeId, 'ticket', 'اتفتحت تذكرة مسندة إليك تاني',
+          `صاحب التذكرة ${t.ticketNumber} «${t.subject}» فتحها تاني — راجعها ورد عليه`,
+          { ticketId: t.id, ticketNumber: t.ticketNumber });
+      } else {
+        await this.notifyAdmins('ticket', 'اتفتحت تذكرة دعم تاني',
+          `التذكرة ${t.ticketNumber} «${t.subject}» اتفتحت تاني من صاحبها — راجعها ورد عليه`,
+          { ticketId: t.id, ticketNumber: t.ticketNumber, actionKind: 'ticket_review' });
+      }
+    } else {
+      await this.notify(t.createdById, 'ticket', 'اتفتحت تذكرتك تاني',
+        `فريق الدعم فتح تذكرتك ${t.ticketNumber} «${t.subject}» تاني وبيتابعها`,
+        { ticketId: t.id, ticketNumber: t.ticketNumber, senderName: 'فريق الدعم' });
+    }
     return { ...t, resolvedAt: null, closedAt: null };
   }
   async ticketKpis() {
@@ -2244,6 +2309,13 @@ export class OpsService {
     }
     const saved = await this.ads.save(a);
     await this.log(user.id, 'ad.updated', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
+    // Sections audit: an owner edit to someone's ad was silent.
+    const _adTarget = a.createdById ?? (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
+    if (_adTarget && _adTarget !== user.id) {
+      await this.notify(_adTarget, 'ad', 'اتعدّل إعلانك',
+        `مالك المنصة عدّل إعلانك «${a.titleAr}» — راجعه من لوحتك`,
+        { adId: a.id, vendorId: a.vendorId, senderName: 'مالك المنصة' });
+    }
     return saved;
   }
   async deleteAd(id: string, user: AuthedUser) {
@@ -2262,7 +2334,16 @@ export class OpsService {
     // (same reversal policy as the ledger: a deleted listing's payment
     // evidence does not outlive it).
     await this.adReceipts.delete({ kind: 'ad', adId: id });
+    const _delTarget = a.createdById ?? (await this.vendors.findOne({ where: { id: a.vendorId } }))?.ownerId;
+    const _delTitle = a.titleAr;
     await this.ads.remove(a);
+    // Sections audit: deleting someone's ad (and reversing its
+    // ledger) told the advertiser nothing.
+    if (_delTarget && _delTarget !== user.id) {
+      await this.notify(_delTarget, 'ad', 'اتحذف إعلانك',
+        `مالك المنصة حذف إعلانك «${_delTitle}»${ledgerRows.length ? ` — واتعكس مبلغ ${reversedAmount} جنيه من دفتر الإعلان` : ''}`,
+        { vendorId: a.vendorId, senderName: 'مالك المنصة' });
+    }
     await this.log(user.id, 'ad.deleted', 'ad_campaign', id, { vendorId: a.vendorId, titleAr: a.titleAr });
     if (ledgerRows.length) {
       await this.log(user.id, 'ad.ledger_reversed', 'ad_campaign', id, {
@@ -3133,6 +3214,13 @@ export class OpsService {
     await this.log(admin.id, 'employee.commission_rate_set', 'employee', emp.id, {
       name: await this.employeeDisplayName(emp), ratePercent: rate,
     });
+    // Sections audit: the employee's own commission rate changed
+    // silently — money terms must reach the person they bind.
+    if (emp.userId && emp.userId !== admin.id) {
+      await this.notify(emp.userId, 'employee', 'اتحدّثت نسبة عمولتك',
+        `نسبة عمولتك بقت ${rate}% من دلوقتي`,
+        { employeeId: emp.id, senderName: 'مالك المنصة' });
+    }
     return { employeeId: emp.id, ratePercent: rate, effectiveFrom: row.effectiveFrom, id: row.id };
   }
 
@@ -3389,14 +3477,22 @@ export class OpsService {
     // 2 paid-period rows for the same days. One advisory xact lock
     // per employee serialises check+insert across processes; losers
     // re-read after the winner commits and take the overlap 409.
-    if (typeof this.ds?.transaction !== 'function') {
-      return this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin);
+    const result = typeof this.ds?.transaction !== 'function'
+      ? await this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin)
+      : await this.ds.transaction(async (tx) => {
+        await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+          [`employee-commission-paid:${employeeId}`]);
+        return this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin);
+      });
+    // Notify after commit — never hold the advisory lock across a
+    // push send.
+    const { _notifyUserId, ...pub } = result as typeof result & { _notifyUserId?: string | null };
+    if (_notifyUserId && _notifyUserId !== admin.id) {
+      await this.notify(_notifyUserId, 'employee', 'اتعلّمت عمولتك مدفوعة',
+        `عمولتك عن الفترة من ${from} لحد ${to} اتعلّمت مدفوعة`,
+        { employeeId, senderName: 'مالك المنصة' });
     }
-    return this.ds.transaction(async (tx) => {
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-        [`employee-commission-paid:${employeeId}`]);
-      return this.markEmployeeCommissionPaidLocked(employeeId, from, to, admin);
-    });
+    return pub;
   }
   private async markEmployeeCommissionPaidLocked(employeeId: string, from: string, to: string, admin: AuthedUser) {
     await this.assertOwner(admin, 'employee_commissions.manage');
@@ -3417,7 +3513,7 @@ export class OpsService {
     await this.log(admin.id, 'employee.commission_marked_paid', 'employee', emp.id, {
       name: await this.employeeDisplayName(emp), fromDate: from, toDate: to,
     });
-    return { employeeId: emp.id, fromDate: row.fromDate, toDate: row.toDate, paidAt: row.paidAt };
+    return { employeeId: emp.id, fromDate: row.fromDate, toDate: row.toDate, paidAt: row.paidAt, _notifyUserId: emp.userId ?? null };
   }
 }
 

@@ -245,6 +245,16 @@ export class ReportsService {
       }
       affected = { disabledVendorId: v.id };
       r.status = 'actioned'; r.actionTaken = 'disable';
+      // Sections audit: 'ban' notified the vendor, 'disable' (the
+      // heavier action — whole activity suspended) told him nothing.
+      await this.notify(v.ownerId, 'vendor', 'تم تعطيل نشاطك',
+        `نشاط «${v.nameAr}» اتعطّل بعد مراجعة بلاغ${note ? ` — ${note}` : ''} — تواصل مع مالك المنصة`,
+        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة', actorId: user.id });
+      await notifyVendorTeamWithPermShared(this.ds,
+        (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+        v, ['vendors.update_own'], 'vendor', 'تم تعطيل نشاطكم',
+        `نشاط «${v.nameAr}» اتعطّل بعد مراجعة بلاغ`,
+        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' }, user.id);
     }
     r.actionBy = user.id; r.actionNote = note ?? null;
     await this.reports.save(r);

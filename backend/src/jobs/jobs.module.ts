@@ -282,7 +282,14 @@ export class JobsService {
     if (dto.salaryText !== undefined) j.salaryText = dto.salaryText;
     if (dto.description !== undefined) j.description = dto.description;
     if (dto.specialization !== undefined) j.specialization = dto.specialization;
-    return presentJob(await this.jobs.save(j));
+    const savedJob = await this.jobs.save(j);
+    // Sections audit: an owner edit to a vendor's job was silent.
+    if (v && v.ownerId !== user.id) {
+      await this.notify(v.ownerId, 'job', 'اتعدّلت وظيفة عندك',
+        `مالك المنصة عدّل وظيفة «${savedJob.title}» في نشاط «${v.nameAr}»`,
+        { jobId: savedJob.id, vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+    }
+    return presentJob(savedJob);
   }
 
   /** R35 (S4-D04): a vendor deletes ONE of his own jobs (admin: any).
@@ -308,6 +315,11 @@ export class JobsService {
     await this.jobs.remove(j);
     // R64 (D5) — صف تدقيق بعد الحذف.
     await this.log(user.id, 'job.deleted', 'job', id, { title: j.title, vendorId: j.vendorId, editedBy: user.role === 'admin' ? 'owner' : 'vendor' });
+    if (v && v.ownerId !== user.id) {
+      await this.notify(v.ownerId, 'job', 'اتحذفت وظيفة عندك',
+        `مالك المنصة حذف وظيفة «${j.title}» من نشاط «${v.nameAr}»`,
+        { vendorId: v.id, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+    }
     return { deleted: true, jobId: id };
   }
 
@@ -587,9 +599,24 @@ export class JobsService {
     if (user.role !== 'admin' && a.userId !== user.id) {
       throw new ForbiddenException('مسح طلب التقديم ده لصاحبه أو مالك المنصة بس');
     }
+    const _job = await this.jobs.findOne({ where: { id: a.jobId } });
     await this.apps.remove(a);
     // R64 (D5) — صف تدقيق بعد الحذف.
     await this.log(user.id, 'application.deleted', 'job_application', id, { jobId: a.jobId, name: a.name, editedBy: user.role === 'admin' ? 'owner' : 'applicant' });
+    // Sections audit: withdrawing/deleting an application told the
+    // other side nothing.
+    if (user.id === a.userId) {
+      const _v = _job ? await this.vendors.findOne({ where: { id: _job.vendorId } }) : null;
+      if (_v && _v.ownerId !== user.id) {
+        await this.notify(_v.ownerId, 'job', 'اتسحب طلب تقديم',
+          `«${a.name}» سحب طلب تقديمه على وظيفة «${_job?.title ?? ''}»`,
+          { jobId: a.jobId, vendorId: _v.id, merchantName: _v.nameAr, customerName: a.name });
+      }
+    } else if (a.userId !== user.id) {
+      await this.notify(a.userId, 'job', 'اتحذف طلب تقديمك',
+        `مالك المنصة حذف طلب تقديمك على وظيفة «${_job?.title ?? ''}»`,
+        { jobId: a.jobId, senderName: 'مالك المنصة' });
+    }
     return { deleted: true, applicationId: id };
   }
 
