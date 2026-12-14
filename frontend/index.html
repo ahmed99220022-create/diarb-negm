@@ -1756,7 +1756,24 @@ function dnBumpGetGen(p){ return p.then(function(v){ __dnGetGen++; return v; });
    Approve POSTs keep their own inline {timeoutMs: 60000, retries: 0}
    (R34) and are NOT routed here (their 409 handling differs). */function dnCreatePost(path, body){
   try{ window.__dnMutCount = (window.__dnMutCount || 0) + 1; }catch(e){}
+  /* Sections audit (offline bookings): mint/persist one idempotency
+     key per booking intent at this single choke point (all booking
+     call sites route here), clear it only on confirmed success.
+     A lost response / offline queue replay re-sends the SAME key,
+     so the server returns the original booking, never a duplicate. */
+  var __bkScope = null;
+  try{
+    if((path === '/bookings' || path === '/bookings/service') && body && !body.idempotencyKey
+       && typeof dnIdemKey === 'function'){
+      __bkScope = 'booking:' + path + ':' + (body.resourceId || body.vendorId || '');
+      body = Object.assign({}, body, {idempotencyKey: dnIdemKey(__bkScope, JSON.stringify(body))});
+    }
+  }catch(e){ __bkScope = null; }
   var __p = apiPost(path, body, {timeoutMs: 60000, retries: 0});
+  if(__bkScope){
+    var __bkClear = function(){ try{ dnIdemClear(__bkScope); }catch(e){} };
+    __p.then(__bkClear, function(){});
+  }
   var __clear = function(){ try{ window.__dnMutCount = Math.max(0, (window.__dnMutCount || 0) - 1); }catch(e){} };
   __p.then(__clear, __clear);
   return __p;
@@ -1892,6 +1909,12 @@ function dnIdemClearByKey(key){
 var DN_QUEUE_ALLOW = [
   /^\/orders$/,
   /^\/orders\/open-request$/,
+  /* Sections audit: bookings now carry the same server
+     idempotency contract (kind 'booking_create') — an offline
+     field/doctor/hall/lesson/outings/rental/service booking queues
+     and replays instead of being lost. */
+  /^\/bookings$/,
+  /^\/bookings\/service$/,
   /^\/ads$/,
   /^\/subscriptions\/[^/]+\/mark-cash-paid$/,
   /^\/subscriptions\/[^/]+\/record-payment$/,
@@ -19040,7 +19063,7 @@ function statsAgg(){
      statsAgg() لا يستدعيه إلا adminStats. */
   try{
     var w19Rep = (typeof W4 !== 'undefined' && W4 && W4.reports) ? W4.reports : null;
-    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…', halls:'…', lessons:'…'};    /* R23 (X2): نوافذ الخادم تملأ اليوم/آخر 7 أيام/كل الفترة — طلبات
+    var w19Blank = {fields:'…', tables:'…', svc:'…', med:'…', rx:'…', halls:'…', lessons:'…', outings:'…', rental:'…'};    /* R23 (X2): نوافذ الخادم تملأ اليوم/آخر 7 أيام/كل الفترة — طلبات
        وحجوزات وأقسام واستردادات من الخادم لا من المرايا المحلية الفارغة.
        «…» تبقى بس ما دام التقرير لم يُحمَّل بعد (W4.reportsLoaded false)
        أو غابت النوافذ (خادم أقدم) — أما «كل الفترة» فتُقرأ من النوافذ لا
@@ -19083,7 +19106,7 @@ function statsAgg(){
    تُحسب صفر؛ «…» إن لم تُحمَّل الأقسام بعد. */
 function w26SecSum(s){
   if(!s) return '…';
-  var vs = [s.fields, s.tables, s.svc, s.med, s.halls, s.lessons];
+  var vs = [s.fields, s.tables, s.svc, s.med, s.halls, s.lessons, s.outings, s.rental];
   var tot = 0;
   for(var i = 0; i < vs.length; i++){
     if(typeof vs[i] === 'string') return '…';

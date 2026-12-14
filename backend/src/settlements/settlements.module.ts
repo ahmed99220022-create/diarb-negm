@@ -19,7 +19,11 @@ import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { IsString, IsOptional, IsNumber, MinLength, Min, Max, MaxLength } from 'class-validator';
 import { assertMoneyNotNegative } from '../update-whitelist';
-import { Settlement, Vendor, User, AuditLog } from '../entities';
+import { Settlement, Vendor, User, AuditLog, Notification } from '../entities';
+import { PushModule, PushService } from '../push/push.module';
+import { prepareNotification } from '../notification-copy';
+import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
+import { shouldSuppressFrozenNotification } from '../commission-freeze';
 import { JwtAuthGuard, CurrentUser } from '../common';
 import type { AuthedUser } from '../common';
 import { PermissionsGuard, RequirePermissions, assertOwnerOrGranted, effectivePermissions } from '../rbac';
@@ -61,7 +65,41 @@ export class SettlementsService {
     @InjectRepository(User) private users: Repository<User>,
     @InjectRepository(AuditLog) private audit: Repository<AuditLog>,
     @InjectDataSource() private ds: DataSource,
+    // Appended last: existing positional constructions in specs
+    // keep working; Nest resolves by type/decorator either way.
+    private push: PushService,
+    @InjectRepository(Notification) private notifications: Repository<Notification>,
   ) {}
+
+  /** Sections audit: settlements (owner payout records) were created
+   *  and marked paid SILENTLY and with no audit row — the vendor
+   *  whose money it is never learned a settlement existed or was
+   *  paid. Same notify shape as the other modules (bell + best-
+   *  effort push + work mirror); type 'settlement' is freeze-allowed
+   *  (a money record, like dues). */
+  private async notify(userId: string, type: string, titleAr: string, bodyAr: string, data: Record<string, unknown> = {}) {
+    if (await shouldSuppressFrozenNotification(this.ds, userId, type, data)) return;
+    const _prep = prepareNotification(userId, type, titleAr, bodyAr, { ...data });
+    await stampNotificationEventKey(this.ds, type, _prep.data);
+    await this.notifications.save(this.notifications.create({
+      userId, type, titleAr: _prep.titleAr, bodyAr: _prep.bodyAr, data: _prep.data,
+    }));
+    try {
+      await this.push.sendToUser(userId, { title: _prep.titleAr, body: _prep.bodyAr, url: _prep.url });
+    } catch { /* best-effort: bell row is the durable record */ }
+    try {
+      await dispatchWorkMirror(this.ds, this.notifications,
+        (uid, t, ti, bo, da) => this.notify(uid, t, ti, bo, da),
+        userId, type, _prep.titleAr, _prep.bodyAr, _prep.data);
+    } catch { /* best-effort */ }
+  }
+
+  private async notifyVendorOwner(vendorId: string, actorId: string, titleAr: string, bodyAr: string, data: Record<string, unknown>) {
+    const v = await this.vendors.findOne({ where: { id: vendorId } });
+    if (!v || v.ownerId === actorId) return;
+    await this.notify(v.ownerId, 'settlement', titleAr, bodyAr,
+      { ...data, vendorId, merchantName: v.nameAr, senderName: 'مالك المنصة' });
+  }
 
   /** R64 (D1-7) — owner-only guard (F6): the DB role must be admin —
    *  a route permission alone is not the check. */
@@ -113,8 +151,9 @@ export class SettlementsService {
     // الفهرس الفريد فقط إن لم توجد تكرارات (وإلا تحذّر ولا تحذف
     // شيئًا — التنظيف قرار مالك موثق). و23505 إن وُجد الفهرس يُترجم
     // هنا إلى نفس الـ409، لا 500 أبدًا (R3-D122 نمطًا).
+    let created: ReturnType<typeof presentSettlement>;
     try {
-      return await this.ds.transaction(async (tx) => {
+      created = await this.ds.transaction(async (tx) => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
           `settlement:${dto.vendorId}:${period}`,
         ]);
@@ -145,6 +184,16 @@ export class SettlementsService {
       }
       throw e;
     }
+    const actor = await this.users.findOne({ where: { id: u.id } });
+    await this.audit.save(this.audit.create({
+      actorId: u.id, actorName: actor?.fullName ?? null,
+      action: 'settlement.created', resourceType: 'settlement', resourceId: created.id,
+      resourceName: period, details: { vendorId: dto.vendorId, period, net },
+    }));
+    await this.notifyVendorOwner(dto.vendorId, u.id, 'تسوية جديدة لنشاطك',
+      `اتعملت تسوية لنشاطك عن فترة ${period} بصافي ${net} جنيه — قيد المراجعة لحد ما تتصرف`,
+      { settlementId: created.id, period, net });
+    return created;
   }
 
   async markPaid(id: string, u: AuthedUser) {
@@ -160,6 +209,16 @@ export class SettlementsService {
     );
     if ((res.affected ?? 0) === 1) {
       const s = await this.settlements.findOne({ where: { id } });
+      const actor = await this.users.findOne({ where: { id: u.id } });
+      await this.audit.save(this.audit.create({
+        actorId: u.id, actorName: actor?.fullName ?? null,
+        action: 'settlement.marked_paid', resourceType: 'settlement', resourceId: id,
+        resourceName: s!.period,
+        details: { vendorId: s!.vendorId, period: s!.period, net: Number(s!.net) },
+      }));
+      await this.notifyVendorOwner(s!.vendorId, u.id, 'اتصرفت تسويتك',
+        `تسوية فترة ${s!.period} بصافي ${Number(s!.net)} جنيه اتعلّمت مدفوعة`,
+        { settlementId: id, period: s!.period, net: Number(s!.net) });
       return presentSettlement(s!);
     }
     const s = await this.settlements.findOne({ where: { id } });
@@ -241,7 +300,7 @@ export class SettlementsController {
 }
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Settlement, Vendor, User, AuditLog])],
+  imports: [PushModule, TypeOrmModule.forFeature([Settlement, Vendor, User, AuditLog, Notification])],
   providers: [SettlementsService],
   controllers: [SettlementsController],
   exports: [SettlementsService],

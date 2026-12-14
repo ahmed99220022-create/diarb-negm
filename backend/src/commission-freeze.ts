@@ -51,6 +51,9 @@ export const ACTIVITY_FROZEN_CUSTOMER_MESSAGE_AR =
  *  (vendor_terms_pending). كلها «يدفعوا المستحقات ويعرفوا حالة
  *  حسابهم»، مش إشعارات نشاط تشغيلية. */
 export const FREEZE_ALLOWED_NOTIFICATION_TYPES = new Set([
+  // Sections audit: a settlement is the owner's payout record for
+  // the vendor's own money — a money/standing notice like dues.
+  'settlement',
   'commission',
   'commission_monthly_due',
   'commission_due_reminder',

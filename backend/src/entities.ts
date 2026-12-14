@@ -2503,7 +2503,10 @@ export class EmployeeCommissionPayment {
 @Index('IDX_arch2_payment_confirmations_order', ['orderId'])
 export class PaymentConfirmation {
   @PrimaryGeneratedColumn('uuid') id!: string;
-  @Column({ type: 'varchar' }) kind!: 'payment_confirmation' | 'refund';
+  // 'booking_create' (sections audit): offline-queue replay of a
+  // booking create dedupes on (kind, idempotencyKey) exactly like
+  // payment confirmations/refunds — varchar column, no migration.
+  @Column({ type: 'varchar' }) kind!: 'payment_confirmation' | 'refund' | 'booking_create';
   @Column() orderId!: string;
   @Column() idempotencyKey!: string;
   @Column({ nullable: true }) actorId?: string;

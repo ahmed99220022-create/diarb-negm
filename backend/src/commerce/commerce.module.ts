@@ -977,6 +977,11 @@ export class CreateBookingDto {
    *  home-services pricing): must belong to the resource's vendor; when
    *  present, price/deposit come from the product, not the resource. */
   @IsOptional() @IsString() @MaxLength(128) productId?: string;
+  /** Sections audit (offline): same idempotency contract as orders —
+   *  one key per booking intent; an offline-queued replay (or a
+   *  retry after a lost response) returns the ORIGINAL booking
+   *  instead of double-booking / 409ing on its own slot. */
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** Fix round 8 (service bookings) — a priced service booked directly
  *  from a vendor's service product (home services, courses, car
@@ -997,6 +1002,8 @@ export class CreateServiceBookingDto {
    *  confirmed with this booking. The quote's product must match
    *  productId. */
   @IsOptional() @IsString() @MaxLength(128) quoteId?: string;
+  /** Sections audit (offline): same contract as CreateBookingDto. */
+  @IsOptional() @IsString() @MaxLength(128) idempotencyKey?: string;
 }
 /** Day-part labels for service bookings (the frontend's createSvcBooking
  *  offers morning/afternoon/evening slots). HH:MM passes through. */
@@ -2813,6 +2820,35 @@ export class CommerceService {
       throw new BadRequestException('مفتاح عدم التكرار (idempotencyKey) غير صالح — أعد المحاولة من التطبيق');
     }
     return key;
+  }
+  /** Sections audit (offline bookings): prior booking for this
+   *  idempotency key, or null. A key minted by ANOTHER user never
+   *  returns his booking (409, no leak); same key + different
+   *  content is a 409, not a silent replay of the wrong booking. */
+  private async priorBookingByIdempotencyKey(
+    userId: string, key: string,
+    match: (b: Booking) => boolean,
+  ): Promise<Booking | null> {
+    const prior = await this.idem.findOne({ where: { kind: 'booking_create', idempotencyKey: key } });
+    if (!prior) return null;
+    if (prior.actorId && prior.actorId !== userId) {
+      throw new ConflictException('مفتاح عدم التكرار ده مستخدم في حجز تاني — أعد المحاولة من التطبيق');
+    }
+    const b = await this.bookings.findOne({ where: { id: prior.orderId } });
+    if (!b) return null;
+    if (b.userId !== userId || !match(b)) {
+      throw new ConflictException('نفس مفتاح عدم التكرار بمحتوى حجز مختلف — أعد المحاولة من التطبيق');
+    }
+    return b;
+  }
+  private async presentPriorBooking(b: Booking) {
+    const r = b.resourceId ? await this.resources.findOne({ where: { id: b.resourceId } }) : null;
+    const product = b.productId ? await this.products.findOne({ where: { id: b.productId } }) : null;
+    return {
+      ...this.presentBooking(b, r ?? null, product ?? null),
+      unitPrice: Number(b.totalPrice) / Math.max(1, Number(b.hoursCount) || 1),
+      idempotentReplay: true,
+    };
   }
   /** R3-D503 — نفس المفتاح بمحتوى مختلف ليس إعادة إرسال: 409
    *  عربي صريح يطلب محاولة جديدة، بدل رجوع الأصلي بصمت. البصمة
@@ -10777,6 +10813,17 @@ export class CommerceService {
   }
 
   async createBooking(user: AuthedUser, dto: CreateBookingDto) {
+    // Offline replay FIRST: the original may have landed while the
+    // response was lost — every later validation (slot clash with
+    // ITSELF, past-time, vendor state) would wrongly reject it.
+    const bkIdemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
+    if (bkIdemKey) {
+      const priorBk = await this.priorBookingByIdempotencyKey(user.id, bkIdemKey, (b) =>
+        b.resourceId === dto.resourceId && String(b.date).slice(0, 10) === dto.date
+        && (normalizeHHMM(dto.startTime) === b.startTime)
+        && ((b.productId ?? null) === (dto.productId ?? null)));
+      if (priorBk) return this.presentPriorBooking(priorBk);
+    }
     const r = await this.getResourceRaw(dto.resourceId);
     if (!r.isActive) throw new BadRequestException('المورد ده مش نشط دلوقتي');
     // R35 fix (Fields D5, Doctors D10/D11) — server-side date/time
@@ -11222,6 +11269,12 @@ export class CommerceService {
           visitReason, patientName, followUpOrdinal,
         });
         await tx.save(b);
+        if (bkIdemKey) {
+          await tx.save(tx.create(PaymentConfirmation, {
+            kind: 'booking_create', orderId: b.id,
+            idempotencyKey: bkIdemKey, actorId: user.id, amount: totalPrice,
+          }));
+        }
         return b;
       });
       // R35 (D2) — a zero-total booking (a free follow-up) owes nothing:
@@ -11253,6 +11306,13 @@ export class CommerceService {
       await this.notify(user.id, 'booking', 'تم استلام حجزك', `استلمنا حجزك ${presented.bookingNumber} — ${r.nameAr} بتاريخ ${presented.date} الساعة ${presented.startTime} بقيمة ${Number(presented.totalPrice)} جنيه`, { bookingId: presented.id, merchantName: vendor.nameAr, vendorId: vendor.id });
       return { ...this.presentBooking(presented, r, product), unitPrice };    } catch (e) {
       if (e instanceof QueryFailedError && (e as QueryFailedError & { code?: string }).code === '23505') {
+        // Concurrent same-key replay lost the unique-index race: the
+        // winner's booking IS this intent's booking — return it.
+        if (bkIdemKey) {
+          const winner = await this.priorBookingByIdempotencyKey(user.id, bkIdemKey, () => true)
+            .catch(() => null);
+          if (winner) return this.presentPriorBooking(winner);
+        }
         throw new ConflictException('الموعد ده محجوز أصلًا — اختر وقت تاني');
       }
       throw e;
@@ -11285,6 +11345,18 @@ export class CommerceService {
   }
 
   async createServiceBooking(user: AuthedUser, dto: CreateServiceBookingDto) {
+    // Offline replay FIRST (same rule as createBooking): a landed
+    // original already spent its quote — re-validating would 400.
+    const svcIdemKey = this.normalizeIdempotencyKey(dto.idempotencyKey);
+    if (svcIdemKey) {
+      const slotStart = SERVICE_TIME_SLOTS[dto.timeSlot] ?? dto.timeSlot;
+      const priorSvc = await this.priorBookingByIdempotencyKey(user.id, svcIdemKey, (b) =>
+        b.vendorId === dto.vendorId && b.productId === dto.productId
+        && String(b.date).slice(0, 10) === dto.date && b.startTime === slotStart);
+      if (priorSvc) {
+        return { ...(await this.presentPriorBooking(priorSvc)), vendorName: undefined, timeSlot: dto.timeSlot, quoteId: dto.quoteId ?? null };
+      }
+    }
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(dto.vendorId)) throw new NotFoundException('النشاط غير موجود');
     const vendor = await this.vendors.findOne({ where: { id: dto.vendorId } });
@@ -11444,7 +11516,9 @@ export class CommerceService {
       ? await this.resources.findOne({ where: { vendorId: vendor.id, type: 'lesson' } })
       : null;
     const lessonCap = lessonResForCap ? resourceCapacity(lessonResForCap) : { half: 1, hour: 1 };
-    let created = isLesson
+    let created: Booking;
+    try {
+    created = (isLesson || svcIdemKey)
       ? await this.ds.transaction(async (tx) => {
           // Serialise concurrent lesson bookings for this vendor+date.
           await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`lesson:${vendor.id}:${dto.date}`]);
@@ -11454,7 +11528,10 @@ export class CommerceService {
           const sMin = minutesOf(startTime);
           const eMinRaw = minutesOf(endTime);
           const eMin = eMinRaw <= sMin ? eMinRaw + 1440 : eMinRaw;
-          if (!capacityAllows(live, sMin, eMin, lessonCap.half, lessonCap.hour)) {
+          // Capacity is a LESSON rule only — a keyed non-lesson
+          // service booking rides this transaction solely so the
+          // booking + idempotency record commit atomically.
+          if (isLesson && !capacityAllows(live, sMin, eMin, lessonCap.half, lessonCap.hour)) {
             throw new ConflictException(
               lessonCap.half === 1 && lessonCap.hour === 1
                 ? 'وقت الدرس ده محجوز أصلًا عند المدرّس ده — اختر وقت تاني'
@@ -11468,11 +11545,28 @@ export class CommerceService {
                   },
             );
           }
-          const b = tx.create(Booking, { ...row, resourceType: 'lesson' });
+          const b = tx.create(Booking, isLesson ? { ...row, resourceType: 'lesson' } : row);
           await tx.save(b);
+          if (svcIdemKey) {
+            await tx.save(tx.create(PaymentConfirmation, {
+              kind: 'booking_create', orderId: b.id,
+              idempotencyKey: svcIdemKey, actorId: user.id, amount: Number(b.totalPrice),
+            }));
+          }
           return b;
         })
       : await this.bookings.save(this.bookings.create(row));
+    } catch (e) {
+      if (svcIdemKey && e instanceof QueryFailedError
+        && (e as QueryFailedError & { code?: string }).code === '23505') {
+        const winner = await this.priorBookingByIdempotencyKey(user.id, svcIdemKey, () => true)
+          .catch(() => null);
+        if (winner) {
+          return { ...(await this.presentPriorBooking(winner)), timeSlot: dto.timeSlot, quoteId: dto.quoteId ?? null };
+        }
+      }
+      throw e;
+    }
     // R35 (D2) — a free service owes nothing: auto-confirm at creation,
     // mirroring the order path, instead of leaving it awaiting a
     // receipt that can never exist.

@@ -1187,7 +1187,7 @@ export class PeopleService {
     // Finance audit #21 + audit finance-deep (H3): serialised per
     // company — in-process mutex plus a cross-process advisory xact
     // lock, so concurrent records cannot both pass the due cap.
-    return runReceiptSerialized([`dcp-pay:${companyId}`], () =>
+    const saved: any = await runReceiptSerialized([`dcp-pay:${companyId}`], () =>
       typeof this.ds?.transaction !== 'function'
         ? this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto)
         : this.ds.transaction(async (tx) => {
@@ -1195,6 +1195,19 @@ export class PeopleService {
           [`company-payment:${companyId}`]);
         return this.recordDeliveryCompanyPaymentLocked(companyId, admin, dto);
       }));
+    // Notify after commit — never hold the advisory lock across a
+    // push send / pool reads (R4-D440 pattern).
+    if (saved?._notifyOwnerId && saved._notifyOwnerId !== admin.id) {
+      await this.notify(saved._notifyOwnerId, dto.kind === 'commission' ? 'commission' : 'subscription',
+        dto.kind === 'commission' ? 'اتسجل دفع عمولة شركتك' : 'اتسجل دفع اشتراك شركتك',
+        `اتسجل دفع ${saved._notifyAmount} جنيه (${dto.kind === 'commission' ? 'عمولة' : 'اشتراك'}) لشركة «${saved._notifyCompanyName}»`,
+        { companyId, vendorId: saved._notifyVendorId ?? undefined, amount: saved._notifyAmount, senderName: 'مالك المنصة' });
+    }
+    if (saved && typeof saved === 'object') {
+      delete saved._notifyOwnerId; delete saved._notifyAmount;
+      delete saved._notifyCompanyName; delete saved._notifyVendorId;
+    }
+    return saved;
   }
   private async recordDeliveryCompanyPaymentLocked(companyId: string, admin: AuthedUser, dto: DeliveryCompanyPaymentDto) {
     await this.assertOwner(admin, 'subscriptions.manage');
@@ -1270,7 +1283,16 @@ export class PeopleService {
       resourceId: companyId, resourceName: c.name,
       details: { kind: dto.kind, amount, method: dto.method, periodStart: period?.first ?? null, companyId, paymentId: saved.id, idempotencyKey: dto.idempotencyKey ?? null },
     }));
-    return saved;
+    // Sections audit: recording a delivery company's subscription/
+    // commission payment told the company owner nothing (the vendor
+    // equivalent paths all notify). Idempotent replay returns above
+    // before this point, so no duplicate notice.
+    const _dcOwnerId = c.ownerUserId
+      ?? (c.vendorId ? (await this.vendors.findOne({ where: { id: c.vendorId } }))?.ownerId : null);
+    return Object.assign(saved, {
+      _notifyOwnerId: _dcOwnerId ?? null, _notifyAmount: amount,
+      _notifyCompanyName: c.name, _notifyVendorId: c.vendorId ?? null,
+    });
   }
   // ---------- فكرة 2 (أحمد 2026-12-10): الشركة تاجر، والمندوب موظفها ----------
   // «الشركة هتسجل كعميل وتطلب تكون تاجر والمندوب هيسجل كعميل عادي
