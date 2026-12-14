@@ -875,8 +875,29 @@ export class PermissionsGuard implements CanActivate {
         }
       }
     }
+    // Phase4 permsec2: a caller-supplied query/body vendorId must
+    // never ESTABLISH the target for a strict (platform-surface)
+    // code. Strict routes whose :id row does not resolve to a vendor
+    // (subscription plans, admin/run-*, delegate, tiers, owner
+    // wallet, disputes/:ticketId) are platform surfaces; appending
+    // ?vendorId=<scope> or {vendorId: <scope>} used to pass the guard
+    // and the service only re-checked the code, so a scoped employee
+    // could edit/delete plans, set the commission delegate, or run
+    // platform sweeps. The one exception is /settlements, whose
+    // service scope-checks create and filters list to the scope.
+    const callerSuppliedTarget = !vendorId && !!(vendorIdQuery ?? bodyVendorId);
     if (!vendorId) vendorId = vendorIdQuery ?? bodyVendorId;
-    if (vendorId === scopeVendorId) return;
+    if (vendorId === scopeVendorId) {
+      if (strictNoTarget && callerSuppliedTarget) {
+        const reqPath = String(req?.path ?? req?.url ?? req?.originalUrl ?? '')
+          .split('?')[0].replace(/\/+$/, '');
+        const method = String(req?.method ?? 'GET').toUpperCase();
+        const settlementsOwnScope = (reqPath === '/settlements' || reqPath.endsWith('/settlements'))
+          && (method === 'GET' || method === 'POST');
+        if (!settlementsOwnScope) deny();
+      }
+      return;
+    }
     if (!vendorId) {
       // GET /settlements is the one strict-code list whose service
       // filters to the scope itself (SettlementsService.list) — the
@@ -935,8 +956,15 @@ export class PermissionsGuard implements CanActivate {
     const query = (req?.query ?? {}) as Record<string, unknown>;
     const vendorIdQuery = typeof query.vendorId === 'string' && UUID_RE.test(query.vendorId)
       ? query.vendorId : null;
-    let vendorId: string | null = vendorIdParam ?? vendorIdQuery;
-    if (!vendorId && id && UUID_RE.test(id)) {
+    // Phase4 permsec2: target precedence is the :id ROW's vendor >
+    // :vendorId param > ?vendorId= query. The query used to win over
+    // the row, so a team member of vendor A passed the guard on
+    // vendor B's order/product/refund by appending ?vendorId=A —
+    // the same spoof assertScopeConfines was fixed for, left open
+    // here for every guard-only service behind a team grant.
+    let vendorId: string | null = null;
+    let broadcastRow = false;
+    if (id && UUID_RE.test(id)) {
       const order = await this.ds.getRepository(Order).findOne({ where: { id }, select: { vendorId: true } });
       if (order?.vendorId) vendorId = order.vendorId;
       if (!vendorId) {
@@ -974,10 +1002,31 @@ export class PermissionsGuard implements CanActivate {
         }
       }
       if (!vendorId) {
+        // viewing.manage / jobs.create team grants: the viewing
+        // request's / job's vendor is the scope (previously only a
+        // spoofable ?vendorId= could open these for team members).
+        for (const e of [ViewingRequest, Job] as any[]) {
+          const row = await this.ds.getRepository(e).findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
+          if (row?.vendorId) { vendorId = row.vendorId; break; }
+        }
+      }
+      if (!vendorId) {
+        const sr = await this.ds.getRepository(ServiceRequest)
+          .findOne({ where: { id }, select: { vendorId: true } }).catch(() => null);
+        if (sr) {
+          if (sr.vendorId) vendorId = sr.vendorId;
+          else broadcastRow = true; // quoting a broadcast request FOR a team vendor
+        }
+      }
+      if (!vendorId) {
         const vendor = await this.ds.getRepository(Vendor).findOne({ where: { id }, select: { id: true } });
         if (vendor) vendorId = vendor.id;
       }
+      // An :id that resolves to no vendor-owned row never falls
+      // back to a caller-supplied vendorId (broadcast SR excepted).
+      if (!vendorId && !broadcastRow) return false;
     }
+    if (!vendorId) vendorId = vendorIdParam ?? vendorIdQuery;
     if (!vendorId) {
       // فريق ٤ جولة ١: GET /deliveries/vendor بلا أي معرّف نشاط —
       // الخدمة نفسها تنطّق الصفوف بأنشطة الموظف (readableVendorIds
