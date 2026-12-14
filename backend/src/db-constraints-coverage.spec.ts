@@ -82,6 +82,21 @@ describe('db constraints coverage', () => {
     expect([...scanned].sort()).toEqual([...expected].sort());
   });
 
+  it('orphan-scan platform_backup rows are EXECUTE-guarded (restored DB lacks them)', () => {
+    // platform_backups/platform_backup_chunks are excluded from
+    // backups, so a restored DB has neither table; a plain
+    // INSERT..SELECT dies at parse time despite the to_regclass
+    // WHERE guard. Those two rows must stay dynamic.
+    const rows = orphanScan
+      .split('\n')
+      .filter((l) => l.includes("SELECT 'platform_backup"));
+    expect(rows.length).toBe(2);
+    for (const r of rows) {
+      expect(r).toContain('EXECUTE $orphan_stmt$');
+      expect(r).not.toMatch(/^INSERT INTO dbh_orphan_scan/);
+    }
+  });
+
   it('every numeric entity column has a CHECK or is signed-by-design', async () => {
     const signedByDesign = new Set(['wallet_ledger.amount', 'settlements.net']);
     const checked = new Set(ckRows.map((c) => `${c.table}.${c.column}`));
