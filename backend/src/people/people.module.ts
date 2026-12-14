@@ -1235,7 +1235,7 @@ export class PeopleService {
     if (c.vendorId && dto.kind === 'subscription' && billing.subscription.totalDue <= 0) {
       throw new BadRequestException('الشركة دي مربوطة بنشاط نقل — اشتراكها يُدفع من اشتراك النشاط، وهنا عمولة أجرة التوصيل بس');
     }
-    const amount = Number(dto.amount);
+    const amount = Number.isFinite(Number(dto.amount)) ? round2(Number(dto.amount)) : NaN;
     if (!Number.isFinite(amount) || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     if (!(SUBSCRIPTION_PAYMENT_METHODS as readonly string[]).includes(dto.method)) {
       throw new BadRequestException('طريقة الدفع لازم تكون كاش أو محفظة أو إنستاباي أو تحويل بنكي');
@@ -3310,11 +3310,15 @@ export class PeopleService {
     amount: number; method?: string | null; paidAt: Date; source?: 'live' | 'backfill';
     period?: { first: string; last: string } | null;
   }) {
-    if (!p.amount || Number(p.amount) <= 0) return null;
+    // Task-B piastre: the ledger is decimal(10,2); a sub-piastre
+    // amount (0.001) must never mint a 0.00 ledger row, and every
+    // stored amount is the exact rounded piastre value.
+    const amount = round2(Number(p.amount));
+    if (!amount || amount <= 0) return null;
     const b = p.period ?? (p.kind === 'subscription' ? this.monthBounds(p.paidAt) : null);
     return this.payments.save(this.payments.create({
       vendorId: p.vendorId, subscriptionId: p.subscriptionId ?? null,
-      kind: p.kind, amount: Number(p.amount), method: p.method ?? null,
+      kind: p.kind, amount, method: p.method ?? null,
       paidAt: p.paidAt,
       periodStart: b ? b.first : null, periodEnd: b ? b.last : null,
       source: p.source ?? 'live',
@@ -6129,13 +6133,17 @@ export class PeopleService {
       () => this.withVendorMoneyLock(`commission-pay:${vendorId}`,
         () => this.markCommissionCashPaidLocked(vendorId, admin, amount, method, idempotencyKey)));
   }
-  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, amount: number, method = 'cash', idempotencyKey?: string) {
+  private async markCommissionCashPaidLocked(vendorId: string, admin: AuthedUser, rawAmount: number, method = 'cash', idempotencyKey?: string) {
     // R35 (D-65) — see markCashPaid.
     await this.assertOwner(admin, 'subscriptions.manage');
     // R55: a non-UUID id must 404 here, never reach Postgres as a uuid cast and 500.
     if (!UUID_RE.test(vendorId)) throw new NotFoundException('النشاط غير موجود');
     const v = await this.vendors.findOne({ where: { id: vendorId } });
     if (!v) throw new NotFoundException('النشاط غير موجود');
+    // Task-B piastre: raw-body amount bypasses DTO maxDecimalPlaces.
+    // 0.001 used to record a 0.00 ledger row + audit claim; owed+0.009
+    // passed the old tolerance then stored rounded UP past the cap.
+    const amount = Number.isFinite(Number(rawAmount)) ? round2(Number(rawAmount)) : NaN;
     if (!amount || amount <= 0) throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     const allowed = ['cash', 'wallet', 'instapay', 'bank_transfer'];
     if (!allowed.includes(method)) throw new BadRequestException('طريقة الدفع لازم تكون واحدة من: كاش أو محفظة أو إنستاباي أو تحويل بنكي');
@@ -6152,8 +6160,8 @@ export class PeopleService {
       return { vendorId, amount: Number((priorComm.details as any)?.amount ?? amount), method, paidAt: priorComm.createdAt, commissionPercent: Number(v.commissionPercent), revenueModel: (v as Vendor).revenueModel ?? 'subscription', idempotentReplay: true };
     }
     const summary = await this.subscriptionSummary(v, null, null);
-    const owed = Number((summary as any).commissionOwed ?? 0);
-    if (amount > owed + 0.009) {
+    const owed = round2(Number((summary as any).commissionOwed ?? 0));
+    if (amount > owed) {
       throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
     const paidAt = new Date();
@@ -7253,13 +7261,13 @@ export class PeopleService {
     if (!commissionAccrues((v as Vendor).revenueModel ?? 'subscription')) {
       throw new BadRequestException('النشاط ده اشتراك بس — مفيش عمولة مستحقة تتدفع');
     }
-    const amount = Number(dto?.amount);
+    const amount = Number.isFinite(Number(dto?.amount)) ? round2(Number(dto?.amount)) : NaN;
     if (!Number.isFinite(amount) || amount <= 0) {
       throw new BadRequestException('المبلغ لازم يكون أكبر من صفر');
     }
     const summary = await this.subscriptionSummary(v, null, null);
-    const owed = Number((summary as any).commissionOwed ?? 0);
-    if (amount > owed + 0.009) {
+    const owed = round2(Number((summary as any).commissionOwed ?? 0));
+    if (amount > owed) {
       throw new BadRequestException(`المبلغ ${amount} أكبر من العمولة المستحقة (${owed})`);
     }
     const receiptNumber = String(dto?.receiptNumber ?? '').trim();

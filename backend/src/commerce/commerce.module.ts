@@ -3795,7 +3795,12 @@ export class CommerceService {
     }
     // تجميد النشاط: كتابة جانب تاجر — قراءة فقط للتاجر وفريقه وقت التجميد؛ المالك مستثنى.
     assertActivityNotFrozen(v, user.role === 'admin');
-    const price = typeof body?.price === 'number' ? body.price : Number(body?.price);
+    const rawPrice = typeof body?.price === 'number' ? body.price : Number(body?.price);
+    // Task-B piastre: raw-body price bypasses DTO maxDecimalPlaces.
+    // Round half-up to the piastre BEFORE storing/notifying, and
+    // reject a sub-piastre price (0.001 stored as decimal(10,2)=0.00
+    // left a priced-at-zero Rx order nobody could pay).
+    const price = Number.isFinite(rawPrice) ? round2(rawPrice) : rawPrice;
     if (!Number.isFinite(price) || price <= 0) {
       throw new BadRequestException('السعر لازم يكون رقم أكبر من صفر');
     }
@@ -3815,12 +3820,23 @@ export class CommerceService {
     // gate above already blocks any change.
     const wasPriced = Number(o.total) > 0;
     const itemsText = typeof body?.itemsText === 'string' ? body.itemsText.trim().slice(0, 1000) : '';
+    const notes = itemsText
+      ? (o.notes ? `${o.notes} — أدوية: ${itemsText}` : `أدوية: ${itemsText}`)
+      : o.notes;
+    // Task-B atomicity: conditional claim, never a full-entity save.
+    // A save(o) here raced confirmPayment/cancel: the stale entity
+    // (awaiting_payment_confirmation) overwrote a just-paid/cancelled
+    // order back to awaiting with a new total. Only a still-awaiting
+    // order may be (re)priced; the loser gets an Arabic 409.
+    const claim = await this.orders.update(
+      { id: o.id, status: 'awaiting_payment_confirmation', paymentStatus: 'awaiting_payment_confirmation' },
+      { subtotal: price, total: price, ...(itemsText ? { notes } : {}) });
+    if (!claim.affected) {
+      throw new ConflictException('الطلب اتغيّرت حالته دلوقتي — التسعير لطلب روشتة لسه مستني الدفع بس، راجع حالة الطلب');
+    }
     o.subtotal = price;
     o.total = price;
-    if (itemsText) {
-      o.notes = o.notes ? `${o.notes} — أدوية: ${itemsText}` : `أدوية: ${itemsText}`;
-    }
-    await this.orders.save(o);
+    o.notes = notes;
     await this.orders.manager.save(OrderStatusHistory, {
       orderId: o.id, status: o.status, changedBy: user.id,
       note: `${wasPriced ? 'Pharmacist re-priced the prescription' : 'Pharmacist priced the prescription'} — ${price} EGP`,
@@ -3875,9 +3891,18 @@ export class CommerceService {
     if (!detail) {
       throw new BadRequestException('النشاط ده مش بيوفّر طريقة الدفع دي — اختر طريقة تانية');
     }
+    // Task-B atomicity: conditional claim (method still unset +
+    // still awaiting), never a full-entity save that could resurrect
+    // a concurrently cancelled/paid order or overwrite a method a
+    // racing request just chose.
+    const claim = await this.orders.update(
+      { id: o.id, status: 'awaiting_payment_confirmation', paymentStatus: 'awaiting_payment_confirmation', paymentMethod: IsNull() },
+      { paymentMethod: paymentMethod as PaymentMethod, vendorPaymentDetail: detail });
+    if (!claim.affected) {
+      throw new ConflictException('طريقة دفع الطلب ده اتحددت أو حالته اتغيّرت دلوقتي — راجع حالة الطلب');
+    }
     o.paymentMethod = paymentMethod as PaymentMethod;
     o.vendorPaymentDetail = detail;
-    await this.orders.save(o);
     const fresh = await this.orders.findOne({ where: { id: o.id } });
     return this.presentOrder(fresh ?? o);
   }
