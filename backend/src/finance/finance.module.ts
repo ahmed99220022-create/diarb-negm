@@ -66,8 +66,10 @@ import {
 } from './expenses';
 import {
   reportExportCsv, ledgerExportCsv, costsExportCsv,
+  reportExportXlsx, ledgerExportXlsx, costsExportXlsx,
 } from './budget-export';
-import { reconcileWalletLedger } from './wallet-reconciliation';
+import { XLSX_CONTENT_TYPE } from '../xlsx';
+import { reconcileWalletLedger, walletAccountsOverview } from './wallet-reconciliation';
 import { reportCatalog } from './report-catalog';
 import {
   isValidMonth, currentBudgetMonth, monthRangeOf,
@@ -2105,8 +2107,20 @@ export class FinanceService {
     const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 500;
     const offset = clampOffset(q.offset); // R4-D463: ?offset=1e30 ceiling
     const items = rows.slice(offset, offset + limit);
+    // Batch gaps: ledger screen totals over the WHOLE filtered set
+    // (not the page) — same rows the export serialises, so screen
+    // totals reconcile with the file to the piastre.
+    let inTotal = 0; let outTotal = 0;
+    for (const r of rows) {
+      if (r.direction === 'out') outTotal = round2(outTotal + Number(r.amount ?? 0));
+      else inTotal = round2(inTotal + Number(r.amount ?? 0));
+    }
     return {
       items,
+      totals: {
+        count: rows.length, inTotal, outTotal,
+        net: round2(inTotal - outTotal),
+      },
       total: rows.length,
       truncated: offset + items.length < rows.length,
       filters: {
@@ -4379,6 +4393,102 @@ export class FinanceService {
     return { scope: scope.kind, ...reconcileWalletLedger(rows) };
   }
 
+
+  /** ADM-018 wallet-accounts overview (batch gaps): accounts are
+   *  derived ONLY from real wallet_ledger rows under the same
+   *  server scope as walletReconciliation (owner/reports all,
+   *  vendor his activities, customer his own, courier 403,
+   *  scoped employee confined to his activity). Names only — no
+   *  phone/payment details. Totals reconcile with the ledger. */
+  async walletAccounts(user: AuthedUser) {
+    const scope = await this.resolveScope(user);
+    if (scope.kind === 'courier') {
+      throw new ForbiddenException('حسابات المحفظة مش متاحة لحساب المندوب');
+    }
+    const eff = await effectivePermissions(this.ds, user);
+    const repo = this.ds.getRepository(WalletLedgerEntry);
+    const qb = repo.createQueryBuilder('w')
+      .select(['w.id', 'w.userId', 'w.vendorId', 'w.vendorName', 'w.refundRequestId', 'w.orderId', 'w.kind', 'w.amount', 'w.balanceAfter', 'w.createdAt'])
+      .orderBy('w.createdAt', 'ASC').addOrderBy('w.id', 'ASC');
+    if (eff.scopeVendorId) {
+      qb.where('w.vendorId = :vid', { vid: eff.scopeVendorId });
+    } else if (scope.kind === 'vendor') {
+      if (!scope.vendorIds?.length) {
+        return { scope: scope.kind, accounts: [], totals: walletAccountsOverview([]).totals };
+      }
+      qb.where('w.vendorId IN (:...vids)', { vids: scope.vendorIds });
+    } else if (scope.kind === 'customer') {
+      qb.where('w.userId = :uid', { uid: user.id });
+    }
+    const rows = await qb.getMany();
+    const overview = walletAccountsOverview(rows);
+    const userIds = [...new Set(overview.accounts.map((a) => a.userId))];
+    const vendorIds = [...new Set(overview.accounts.map((a) => a.vendorId))];
+    const [users, vendors] = await Promise.all([
+      userIds.length ? this.users.find({ where: userIds.map((id) => ({ id })) }) : [],
+      vendorIds.length ? this.vendors.find({ where: vendorIds.map((id) => ({ id })) }) : [],
+    ]);
+    const userName = new Map<string, string>(users.map((u: User): [string, string] => [u.id, u.fullName]));
+    const vendorName = new Map<string, string>(vendors.map((v: Vendor): [string, string] => [v.id, v.nameAr]));
+    const snapshot = new Map<string, string>();
+    for (const r of rows) {
+      if (r.vendorName) snapshot.set(r.vendorId, r.vendorName);
+    }
+    return {
+      scope: scope.kind,
+      totals: overview.totals,
+      accounts: overview.accounts.map((a) => ({
+        ...a,
+        customerName: userName.get(a.userId) ?? null,
+        vendorName: vendorName.get(a.vendorId) ?? snapshot.get(a.vendorId) ?? null,
+      })),
+    };
+  }
+
+  // ---- .xlsx حرفي (batch gaps): نفس بوابات CSV بالحرف (تصدير
+  // حساس منفصل عن العرض، أعمدة حساسة للمالك/تقارير المنصة بس)
+  // ونفس الصفوف، فإجماليات الملف = إجماليات الشاشة.
+  async exportReportXlsx(user: AuthedUser, q: { from?: string; to?: string; personType?: string; personId?: string; bucket?: string } & FinanceFilterOpts) {
+    if (q.bucket && !['sold', 'pending', 'refunded', 'cancelled'].includes(q.bucket)) {
+      throw new BadRequestException('تصنيف التقرير لازم يكون: مباع أو معلّق أو مسترد أو ملغي');
+    }
+    const gate = await this.assertCanExport(user);
+    const rep = await this.report(user, { ...q });
+    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
+    return reportExportXlsx(rep, { bucket: q.bucket || undefined, includeSensitiveColumns: gate.sensitive, filters });
+  }
+
+  async exportLedgerXlsx(user: AuthedUser, q: { from?: string; to?: string } & FinanceFilterOpts) {
+    await this.assertCanExport(user);
+    const rows = await this.ledgerRows(user, q);
+    const filters = Object.entries(q).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('؛ ') || undefined;
+    return ledgerExportXlsx(rows, { from: q.from ?? null, to: q.to ?? null, filters });
+  }
+
+  async exportCostsXlsx(user: AuthedUser, q: { from?: string; to?: string }) {
+    await this.assertCanViewCosts(user);
+    const range = this.parseRange(q);
+    const rows = await this.costs.find({ order: { date: 'DESC', createdAt: 'DESC' } });
+    const creatorIds = [...new Set(rows.map((c) => c.createdById).filter((x): x is string => !!x))];
+    const creators = creatorIds.length
+      ? await this.users.find({ where: creatorIds.map((id) => ({ id })) }) : [];
+    const creatorById = new Map(creators.map((u) => [u.id, u]));
+    const inRange = rows.filter((c) => {
+      if (range.from && c.date < range.from) return false;
+      if (range.to && c.date > range.to) return false;
+      return true;
+    });
+    const catNames = new Map((await this.expenseCats.find()).map((c) => [c.id, c.name]));
+    return costsExportXlsx(
+      inRange.map((c) => ({
+        date: c.date, label: c.label, amount: round2(Number(c.amount)),
+        categoryName: c.categoryId ? catNames.get(c.categoryId) ?? null : null,
+        actorName: c.createdById ? creatorById.get(c.createdById)?.fullName ?? null : null,
+      })),
+      range.from, range.to,
+    );
+  }
+
   // ---- تصدير CSV (شريحة ميزانية الشركة — تصدير التقارير) ----
   // نفس الردود القانونية بصيغة ملف: التقرير يبنيه report()
   // والدفتر تبنيه ledgerRows() كاملًا بلا سقف صفحة — فلا رقم في الملف إلا من التقرير
@@ -4463,6 +4573,12 @@ export class FinanceController {
   @Get('catalog')
   catalog(@CurrentUser() u: AuthedUser) {
     return this.svc.catalog(u);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('wallet-accounts')
+  walletAccounts(@CurrentUser() u: AuthedUser) {
+    return this.svc.walletAccounts(u);
   }
 
   @UseGuards(JwtAuthGuard)
@@ -4594,6 +4710,14 @@ export class FinanceController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('export/report.xlsx')
+  @Header('Content-Type', XLSX_CONTENT_TYPE)
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-report.xlsx"')
+  exportReportXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.exportReportXlsx(u, q ?? {});
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get('export/ledger.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.csv"')
@@ -4602,11 +4726,27 @@ export class FinanceController {
   }
 
   @UseGuards(JwtAuthGuard)
+  @Get('export/ledger.xlsx')
+  @Header('Content-Type', XLSX_CONTENT_TYPE)
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-ledger.xlsx"')
+  exportLedgerXlsx(@CurrentUser() u: AuthedUser, @Query() q: Record<string, string>) {
+    return this.svc.exportLedgerXlsx(u, q ?? {});
+  }
+
+  @UseGuards(JwtAuthGuard)
   @Get('export/costs.csv')
   @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-costs.csv"')
   exportCosts(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
     return this.svc.exportCosts(u, { from, to });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Get('export/costs.xlsx')
+  @Header('Content-Type', XLSX_CONTENT_TYPE)
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-finance-costs.xlsx"')
+  exportCostsXlsx(@CurrentUser() u: AuthedUser, @Query('from') from?: string, @Query('to') to?: string) {
+    return this.svc.exportCostsXlsx(u, { from, to });
   }
 
   // المستحقات (ليه وعليه) — قراءة فقط؛ النطاق يُفرض من الخادم.

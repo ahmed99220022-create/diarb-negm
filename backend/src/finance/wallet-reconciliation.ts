@@ -177,3 +177,59 @@ export function reconcileWalletLedger(rows: WalletLedgerRow[], issueCap = 200) {
     issuesTruncated: issueTotal > issues.length,
   };
 }
+
+/** ADM-018 wallet-accounts overview (batch gaps): per-(customer,
+ *  activity) accounts derived ONLY from real wallet_ledger rows —
+ *  balance is the signed SUM, never a stored/invented figure.
+ *  Totals reconcile by construction: Σ balances = credits − debits
+ *  (piastre-exact). Negative balances are flagged, never clamped
+ *  away in the overview (the spendable clamp lives in commerce). */
+export function walletAccountsOverview(rows: WalletLedgerRow[]) {
+  const accounts = new Map<string, {
+    userId: string; vendorId: string; balance: bigint;
+    credits: bigint; debits: bigint; entries: number;
+    lastEntryAt: string | null;
+  }>();
+  let totalCredit = 0n;
+  let totalDebit = 0n;
+  for (const r of rows) {
+    const amt = toPiasters(r.amount as never);
+    const key = `${r.userId}|${r.vendorId}`;
+    const a = accounts.get(key) ?? {
+      userId: r.userId, vendorId: r.vendorId, balance: 0n,
+      credits: 0n, debits: 0n, entries: 0, lastEntryAt: null,
+    };
+    a.balance += amt;
+    if (amt > 0n) { a.credits += amt; totalCredit += amt; }
+    else if (amt < 0n) { a.debits += -amt; totalDebit += -amt; }
+    a.entries += 1;
+    const at = r.createdAt instanceof Date
+      ? r.createdAt.toISOString() : String(r.createdAt ?? '');
+    if (at && (!a.lastEntryAt || at > a.lastEntryAt)) a.lastEntryAt = at;
+    accounts.set(key, a);
+  }
+  const list = [...accounts.values()]
+    .sort((x, y) => (y.balance > x.balance ? 1 : y.balance < x.balance ? -1
+      : `${x.userId}|${x.vendorId}`.localeCompare(`${y.userId}|${y.vendorId}`)))
+    .map((a) => ({
+      userId: a.userId,
+      vendorId: a.vendorId,
+      balance: fromPiasters(a.balance),
+      credits: fromPiasters(a.credits),
+      debits: fromPiasters(a.debits),
+      entries: a.entries,
+      lastEntryAt: a.lastEntryAt,
+      negative: a.balance < 0n,
+    }));
+  return {
+    accounts: list,
+    totals: {
+      accounts: list.length,
+      entries: rows.length,
+      totalCredit: fromPiasters(totalCredit),
+      totalDebit: fromPiasters(totalDebit),
+      totalBalance: fromPiasters(totalCredit - totalDebit),
+      negativeAccounts: list.filter((a) => a.negative).length,
+    },
+  };
+}

@@ -9,6 +9,8 @@ import {
 } from '@nestjs/common';
 import { prepareNotification } from '../notification-copy';
 import { redactLogString, redactAuditDetails, redactAuditText } from '../observability';
+import { exportRowsToXlsx } from '../finance/budget-export';
+import { XLSX_CONTENT_TYPE } from '../xlsx';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import * as crypto from 'crypto';
 import { InjectRepository, InjectDataSource } from '@nestjs/typeorm';
@@ -3615,7 +3617,7 @@ export class AdminService {
    *  (fields/tables/svc/med/rx, today/week/all) and the filtered-set
    *  revenue/commissions/refunds summary, so the export covers the
    *  whole reports screen, not just the details table. */
-  async bookingsCountsCsv(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<string> {
+  async bookingsCountsRows(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<unknown[][]> {
     const rep = await this.bookingsCounts(opts, caller);
     const today = dayStr(new Date()) ?? '';
     // Filter intersection (verify 2026-12-15): the «today» summary is
@@ -3628,16 +3630,8 @@ export class AdminService {
     const todayRep = todayInRange
       ? await this.bookingsCounts({ ...opts, from: today, to: today }, caller)
       : { totals: { bookings: 0, orders: 0, revenue: 0, commissions: 0, refunds: 0, refundsOwed: 0, pendingOwed: 0 } };
-    const cell = (val: unknown): string => {
-      // CSV formula injection guard (see finance/budget-export csvCell).
-      let s = val == null ? '' : String(val);
-      // Pure numeric strings stay numeric (negative amounts); see budget-export.
-      if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
-        && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
-      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    const line = (vals: unknown[]): string => vals.map(cell).join(',');
-    const out: string[] = [];
+    const out: unknown[][] = [];
+    const line = (vals: unknown[]): unknown[] => vals;
     // Summary block — the single consistent «today» count.
     out.push(line(['البيان', 'القيمة']));
     out.push(line(['اليوم', today]));
@@ -3647,7 +3641,7 @@ export class AdminService {
     // اليوم بما فيها غير المدفوع — مش الإيراد المحصّل (المدفوع
     // فقط). التسمية بس اتغيرت؛ الرقم زي ما هو.
     out.push(line(['إجمالي قيمة طلبات/حجوزات اليوم (ج.م) — تشمل غير المدفوع', formatMoney(todayRep.totals.revenue)]));
-    out.push('');
+    out.push([]);
     // Detail rows — identical to the JSON report's rows for this query.
     // Vendor titles: the old first header 'التاجر' mislabelled a
     // BUSINESS-name column as a person title. Split into two columns:
@@ -3666,7 +3660,7 @@ export class AdminService {
       out.push(line([r.ownerTitle ?? 'صاحب النشاط', r.ownerName ?? '', r.vendorName, r.categoryName, r.revenueModel, r.bookings, r.orders, formatMoney(r.revenue), formatMoney(r.commissions), formatMoney(r.refunds), formatMoney(r.refundsOwed), formatMoney(r.pendingOwed)]));
     }
     out.push(line(['الإجمالي', '', '', '', '', rep.totals.bookings, rep.totals.orders, formatMoney(rep.totals.revenue), formatMoney(rep.totals.commissions), formatMoney(rep.totals.refunds), formatMoney(rep.totals.refundsOwed), formatMoney(rep.totals.pendingOwed)]));
-    out.push('');
+    out.push([]);
     // R35 (S12-D-08) — the per-section table of the same reports screen
     // (fields/tables/svc/med + rx) for the same filtered set, from the
     // same windows aggregation the screen's table reads. Columns match
@@ -3694,7 +3688,7 @@ export class AdminService {
       sec(w).fields + sec(w).tables + sec(w).svc + sec(w).med + sec(w).halls
       + sec(w).lessons + sec(w).outings + sec(w).rental + sec(w).rx;
     out.push(line(['الإجمالي (مجموع الأقسام الظاهرة)', secSum(rep.windows.today), secSum(rep.windows.week), secSum(rep.windows.all)]));
-    out.push('');
+    out.push([]);
     // R35 (S12-D-08) — the filtered-set summary behind the screen's
     // summary cards (same totals object as the details table above).
     out.push(line(['ملخص المجموعة المفلترة', 'القيمة (ج.م)']));
@@ -3707,8 +3701,24 @@ export class AdminService {
     out.push(line(['طلبات استرداد معلّقة — بانتظار القرار (مستحق معلّق)', formatMoney(rep.totals.pendingOwed)]));
     out.push(line(['إجمالي الحجوزات', rep.totals.bookings]));
     out.push(line(['إجمالي الطلبات', rep.totals.orders]));
+    return out;
+  }
+
+  async bookingsCountsCsv(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<string> {
+    const rows = await this.bookingsCountsRows(opts, caller);
+    const cell = (val: unknown): string => {
+      let s = val == null ? '' : String(val);
+      if (typeof val === 'string' && !/^[+-]?\d+(\.\d+)?$/.test(s)
+        && /^[\t\r ]*[=+\-@|%]/.test(s)) s = `'${s}`;
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
     // BOM so Excel opens the Arabic text as UTF-8.
-    return '\uFEFF' + out.join('\r\n') + '\r\n';
+    return '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+  }
+
+  /** .xlsx حرفي (batch gaps): نفس صفوف CSV/الشاشة بالحرف. */
+  async bookingsCountsXlsx(opts: ReportFilterOpts = {}, caller?: AuthedUser): Promise<Buffer> {
+    return exportRowsToXlsx('تقرير الحجوزات', await this.bookingsCountsRows(opts, caller));
   }
 }
 
@@ -3953,6 +3963,12 @@ export class AdminController {
   @Header('Content-Disposition', 'attachment; filename="diarb-negm-report.csv"')
   csvCounts(@Query() q: ReportFilterOpts, @CurrentUser() u?: AuthedUser) {
     return this.svc.bookingsCountsCsv(q ?? {}, u);
+  }
+  @RequirePermissions('admin.reports') @Get('reports/bookings-counts.xlsx')
+  @Header('Content-Type', XLSX_CONTENT_TYPE)
+  @Header('Content-Disposition', 'attachment; filename="diarb-negm-report.xlsx"')
+  xlsxCounts(@Query() q: ReportFilterOpts, @CurrentUser() u?: AuthedUser) {
+    return this.svc.bookingsCountsXlsx(q ?? {}, u);
   }
 }
 

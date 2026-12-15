@@ -50,6 +50,7 @@ import {
 import { dispatchWorkMirror, stampNotificationEventKey } from '../company-notify';
 import { randomUUID } from 'crypto';
 import { teamNameMatches } from '../team-candidate-match';
+import { duesContext } from '../dues-context';
 import { unpaidMonths, priceAtMonth, pickSettlementMonths, isSeedVendor, seedTermsStartsAt, SEED_ARREARS_RESET_STARTS_AT, SUBSCRIPTION_GRACE_DAYS_KEY, DEFAULT_SUBSCRIPTION_GRACE_DAYS, subscriptionGraceDaysOf, rollingWindowStart, rollingWindowEnd, shouldSuspendVendorRolling, paidWithinDays, commissionSettlementDuePeriod } from './subscription-math';
 import { computeCompanyBilling, companyBillable } from './delivery-company-math';
 import {
@@ -4791,9 +4792,14 @@ export class PeopleService {
         totalPaidLifetime: r.totalPaidLifetime, startsAt: r.startsAt,
         // R65 — the per-vendor revenue model, on every overdue row.
         revenueModel: r.revenueModel ?? 'subscription',
-        // R45 (follow-up 5) — the grace end date, so the dashboard
-        // dues alert can name it wherever «في مهلة» appears.
-        graceUntil: (r as any).graceUntil ?? null,
+        // R45 grace end date + batch-gaps pending-grace vs due vs
+        // suspended context (duesContext carries graceUntil) —
+        // amount alone never says whether it is enforceable yet.
+        ...duesContext(
+          { status: r.status, owedAmount: r.owedAmount,
+            endsAt: (r as any).endsAt ?? null,
+            graceUntil: (r as any).graceUntil ?? null },
+          dayStr(new Date()) ?? ''),
         // R35 (settings C-D1) — commission still owed, beside the
         // subscription debt (a separate line, never mixed into it).
         commissionOwed: r.commissionOwed ?? 0,
@@ -4804,6 +4810,13 @@ export class PeopleService {
       // owed (Σ per-vendor commissionOwed).
       totalCommissionOwed: rows.reduce((a, r) => a + Number(r.commissionOwed ?? 0), 0),
       overdueCount: overdue.length,
+      // Batch gaps: phase split of the same overdue rows.
+      pendingGraceCount: overdue.filter((r: any) => r.phase === 'pending_grace').length,
+      pendingGraceOwed: overdue.filter((r: any) => r.phase === 'pending_grace')
+        .reduce((a: number, r: any) => a + Number(r.owedAmount ?? 0), 0),
+      dueNowCount: overdue.filter((r: any) => r.phase === 'due' || r.phase === 'suspended').length,
+      dueNowOwed: overdue.filter((r: any) => r.phase === 'due' || r.phase === 'suspended')
+        .reduce((a: number, r: any) => a + Number(r.owedAmount ?? 0), 0),
       overdue,
       noSubscriptionCount,
       // R35 (B-D8): totalMonthly sums the included rows — the same
